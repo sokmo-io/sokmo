@@ -12,6 +12,7 @@ mod environment_imports;
 mod php_sites;
 mod site_changes;
 mod site_data;
+mod site_databases;
 mod site_log_streams;
 mod site_logs;
 mod site_look;

@@ -1,4 +1,5 @@
 use laravel::time::Timestamp;
+use sokmo_engine::look::{DatabaseLook, PostgresLook};
 
 use super::*;
 
@@ -18,6 +19,7 @@ fn works() -> SiteLook {
             connections: Some((3, 100)),
         }),
         login: Some(LoginLook::Ok),
+        database: None,
         log_read: true,
         error: None,
     }
@@ -30,12 +32,17 @@ struct Picture {
 
 impl Picture {
     fn of(code: Option<i32>, look: Option<&SiteLook>, database: Database) -> Self {
+        Self::with(code, look, database, DatabaseKind::Postgresql)
+    }
+
+    fn with(code: Option<i32>, look: Option<&SiteLook>, database: Database, program: DatabaseKind) -> Self {
         let known = Known {
             web_server: WebServer::Nginx,
             health_path: "/up",
             check: code.map(|code| (code, Timestamp::UNIX_EPOCH)),
             look,
             database,
+            program: Some(program),
         };
         let parts = known.parts();
         Self {
@@ -105,6 +112,58 @@ fn it_stops_between_the_app_and_a_database_that_refuses_its_login() {
             picture.fact(PartKind::Database),
             "PostgreSQL 18 runs. 3 of 100 connections are used"
         );
+    }
+}
+
+#[test]
+fn mysql_is_named_and_postgresql_beside_it_says_nothing() {
+    let look = |runs, connections, login| SiteLook {
+        answer: Some(500),
+        // PostgreSQL runs on the same server, for other sites.
+        database: Some(DatabaseLook {
+            kind: DatabaseKind::Mysql,
+            version: "9.7".into(),
+            runs,
+            connections,
+        }),
+        login: Some(login),
+        ..works()
+    };
+    let drawn = |look: &SiteLook| {
+        let picture = Picture::with(Some(500), Some(look), Database::Here, DatabaseKind::Mysql);
+        (
+            picture.drawn(),
+            picture.fact(PartKind::Database).to_owned(),
+            picture.reason.unwrap(),
+        )
+    };
+    for (look, signs, fact, reason) in [
+        (
+            look(false, None, LoginLook::NotReachable),
+            "o-o-B?B",
+            "MySQL 9.7 does not run",
+            "MySQL does not run on its server.",
+        ),
+        (
+            look(true, Some((3, 200)), LoginLook::DoesNotExist),
+            "o-o-Bxo",
+            "MySQL 9.7 runs. 3 of 200 connections are used",
+            "MySQL does not know the database or the login of the app.",
+        ),
+        (
+            look(true, Some((3, 200)), LoginLook::RefusedPassword),
+            "o-o-Bxo",
+            "MySQL 9.7 runs. 3 of 200 connections are used",
+            "The database refuses the password of the app.",
+        ),
+        (
+            look(true, Some((200, 200)), LoginLook::TooManyConnections),
+            "o-o-B?B",
+            "Every connection is in use",
+            "The database has no free connection for the app.",
+        ),
+    ] {
+        assert_eq!(drawn(&look), (signs.to_owned(), fact.to_owned(), reason.to_owned()));
     }
 }
 

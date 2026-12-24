@@ -24,6 +24,7 @@ pub(crate) fn spec(id: u64) -> SiteSpec {
         php_extensions_held: Default::default(),
         redirects: vec![],
         web_server: WebServer::Caddy,
+        database_kind: Default::default(),
     }
 }
 
@@ -498,6 +499,7 @@ fn site_keys_close_open_sessions_only_when_a_key_is_taken_away() {
         version.set(version.get() + 1);
         SiteKeys {
             database_address: Some(std::net::Ipv4Addr::LOCALHOST.into()),
+            database_kind: Default::default(),
             version: version.get(),
             keys: list.iter().map(|key| (*key).to_owned()).collect(),
         }
@@ -551,6 +553,7 @@ fn site_keys_close_open_sessions_only_when_a_key_is_taken_away() {
     // A slow request with an older list is ignored: it must not put A back.
     let stale = SiteKeys {
         database_address: Some(std::net::Ipv4Addr::LOCALHOST.into()),
+        database_kind: Default::default(),
         version: 1,
         keys: vec![A.to_owned(), B.to_owned()],
     };
@@ -598,6 +601,7 @@ fn site_keys_refuse_a_shell_while_sshd_reads_keys_from_home() {
     let site = spec(1).target().unwrap();
     let request = SiteKeys {
         database_address: Some(std::net::Ipv4Addr::LOCALHOST.into()),
+        database_kind: Default::default(),
         version: 1,
         keys: vec!["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHGyPZOZ7RwcsKpAgGTF20qbMR/+iyB0Ro2LjbvrAfBv".into()],
     };

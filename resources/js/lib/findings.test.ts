@@ -3,7 +3,6 @@ import {
     atAGlance,
     cannotRun,
     changedWithBranch,
-    databaseNotes,
     findings,
     healthPath,
     keysToAdd,
@@ -13,7 +12,6 @@ import {
     phpReason,
     whyNot,
     type Answer,
-    type AppDatabase,
     type AppFeature,
     type Detection,
     type PhpFindings,
@@ -187,22 +185,6 @@ it('counts the keys and names what Sokmo cannot run', () => {
         'Sokmo cannot run Horizon and Reverb yet.',
     );
     expect(cannotRun({ ...project, running: run('queue') })).toBeUndefined();
-});
-
-it('warns about a database that Sokmo does not set up', () => {
-    const notes = (value: AppDatabase, certainty: 'found' | 'guessed') =>
-        databaseNotes({ ...project, database: { value, certainty, file: 'x' } });
-    expect(databaseNotes(project)).toEqual({});
-    expect(databaseNotes(null)).toEqual({});
-    expect(notes('mysql', 'guessed')).toEqual({
-        now: 'Your app probably uses MySQL. Sokmo sets up PostgreSQL.',
-        field: 'To keep MySQL, choose None and enter your own server later.',
-    });
-    expect(notes('mariadb', 'found').now).toContain('Your app is built for MariaDB');
-    expect(notes('sqlite', 'found').now).toContain('has to support');
-    // Every new Laravel app starts with it, so it is nothing to stop for.
-    expect(notes('sqlite', 'guessed').now).toBeUndefined();
-    expect(notes('sqlite', 'guessed').field).toContain('has to support');
 });
 
 it('shows what it looked for when it is not a Laravel app', () => {

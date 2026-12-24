@@ -466,7 +466,7 @@ impl<H: Host> Jobs<'_, H> {
             }
         };
         // The same mark that guards a site's database everywhere else.
-        let DatabaseIdentity { name, owner } = database;
+        let DatabaseIdentity { name, owner, .. } = database;
         let sql = format!(
             "SELECT count(*) FROM pg_database d JOIN pg_roles r ON r.oid = d.datdba \
              WHERE d.datname = '{name}' AND r.rolname = '{name}' \

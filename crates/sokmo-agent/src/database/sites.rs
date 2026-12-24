@@ -1,0 +1,145 @@
+//! The databases of sites in MySQL, with the statements of `sokmo_engine::mysql`. Every operation asks
+//! first whose the name is. The callers hold the lock for sites, so nothing changes between the two.
+
+use anyhow::{Context, Result, bail, ensure};
+use sokmo_engine::agent::DatabaseIdentity;
+use sokmo_engine::mysql::{
+    Found, columns_sql, connections_sql, create_sql, drop_sql, facts_sql, find_sql, lock_sql, queue_sql, read_facts,
+    read_queue, sizes_sql,
+};
+use std::net::IpAddr;
+
+use super::{ask, ask_as, other};
+use crate::host::Host;
+
+/// How often it looks for connections that are still there.
+const TRIES: u32 = 100;
+/// A report never waits longer, in seconds.
+const REPORT: &str = "12";
+
+fn find(host: &impl Host, site: &DatabaseIdentity) -> Result<Found> {
+    let program = site.kind.name();
+    ensure!(
+        other(host)? == Some(site.kind),
+        "This server has no {program} from Sokmo"
+    );
+    let sql = find_sql(&site.name).map_err(anyhow::Error::msg)?;
+    let answer = ask(host, &sql).with_context(|| format!("{program} does not answer"))?;
+    Ok(Found::read(&answer, &site.owner))
+}
+
+fn own(host: &impl Host, site: &DatabaseIdentity) -> Result<Vec<String>> {
+    match find(host, site)? {
+        Found::Nothing => Ok(Vec::new()),
+        Found::Own(hosts) => Ok(hosts),
+        Found::Foreign => bail!(
+            "{} already has a database or a user {} that is not of this site.",
+            site.kind.name(),
+            site.name
+        ),
+    }
+}
+
+/// Refuses a name that is in use, also one with the mark of this site: nothing here knows about it.
+pub fn unused(host: &impl Host, site: &DatabaseIdentity) -> Result<()> {
+    ensure!(
+        own(host, site)?.is_empty(),
+        "{} already has a user {}.",
+        site.kind.name(),
+        site.name
+    );
+    Ok(())
+}
+
+/// Refuses only what belongs to somebody else.
+pub fn available(host: &impl Host, site: &DatabaseIdentity) -> Result<()> {
+    own(host, site).map(drop)
+}
+
+/// Makes it, goes on where a run before was cut off, or gives the app another password.
+pub fn create(
+    host: &impl Host,
+    site: &DatabaseIdentity,
+    password: &str,
+    source: IpAddr,
+    encrypted: bool,
+) -> Result<()> {
+    let hosts = own(host, site)?;
+    let sql = create_sql(&site.name, password, &site.owner, source, encrypted, &hosts).map_err(anyhow::Error::msg)?;
+    ask(host, &sql).with_context(|| format!("{} did not make the database", site.kind.name()))?;
+    Ok(())
+}
+
+/// Lets nobody in any more, and removes the data only when a person chose that.
+pub fn revoke(host: &impl Host, site: &DatabaseIdentity, drop_database: bool) -> Result<()> {
+    let hosts = own(host, site)?;
+    if hosts.is_empty() {
+        return Ok(());
+    }
+    let refused = || format!("{} did not close the database", site.kind.name());
+    ask(host, &lock_sql(&site.name, &hosts).map_err(anyhow::Error::msg)?).with_context(refused)?;
+    disconnect(host, site)?;
+    if drop_database {
+        let sql = drop_sql(&site.name, &hosts).map_err(anyhow::Error::msg)?;
+        ask(host, &sql).with_context(|| format!("{} did not remove the database", site.kind.name()))?;
+    }
+    Ok(())
+}
+
+/// A connection stays open after its account is locked or gone.
+fn disconnect(host: &impl Host, site: &DatabaseIdentity) -> Result<()> {
+    let sql = connections_sql(&site.name).map_err(anyhow::Error::msg)?;
+    for _ in 0..TRIES {
+        let open = ask(host, &sql)?;
+        if open.trim().is_empty() {
+            return Ok(());
+        }
+        for id in open.split_whitespace() {
+            let id: u64 = id.parse().context("Unexpected connection")?;
+            // It can end by itself before this.
+            let _ = ask(host, &format!("KILL {id};"));
+        }
+        std::thread::sleep(host.session_poll_interval());
+    }
+    bail!("{} still has open connections of the site", site.kind.name())
+}
+
+/// The numbers for the page of the site, or its queue.
+pub fn report(host: &impl Host, site: &DatabaseIdentity, queue: bool) -> Result<String> {
+    ensure!(matches!(find(host, site)?, Found::Own(_)), "Unknown database");
+    let run = |user: &str, sql: Result<String, &'static str>| {
+        ask_as(host, user, &sql.map_err(anyhow::Error::msg)?, REPORT, &["--raw"])
+    };
+    let report = if queue {
+        let columns = run("root", columns_sql(&site.name))?;
+        // What is in the tables is read with the rights of the site.
+        let answer = match queue_sql(&site.name, &columns).map_err(anyhow::Error::msg)? {
+            Some(sql) => Some(run(&site.name, Ok(sql))?),
+            None => None,
+        };
+        read_queue(answer.as_deref())
+    } else {
+        read_facts(&run("root", facts_sql(&site.name))?)
+    };
+    let report = report.with_context(|| format!("Unexpected answer of {}", site.kind.name()))?;
+    Ok(in_lines(&report))
+}
+
+/// The panel puts them together again. It cuts a line that is too long.
+fn in_lines(report: &str) -> String {
+    let mut lines = String::new();
+    for (at, letter) in report.chars().enumerate() {
+        if at > 0 && at % 3000 == 0 {
+            lines.push('\n');
+        }
+        lines.push(letter);
+    }
+    lines.push('\n');
+    lines
+}
+
+/// The size of every database, one on each line, in the words of PostgreSQL's answer.
+pub fn sizes(host: &impl Host, names: &[&str]) -> Result<String> {
+    let sql = sizes_sql(names).map_err(anyhow::Error::msg)?;
+    Ok(ask(host, &sql)?.replace('\t', "|"))
+}

@@ -264,6 +264,7 @@ impl Fixture {
             database: DatabaseIdentity {
                 name: format!("sokmo_5r_{name}"),
                 owner: "owner-1".into(),
+                kind: Default::default(),
             },
             id: format!(
                 "019b4d3c-7a00-7c3e-9b1a-{:08x}{:04x}",

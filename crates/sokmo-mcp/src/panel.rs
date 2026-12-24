@@ -888,6 +888,9 @@ pub struct SiteStatus {
     pub database_network: Option<String>,
     /// The site.
     pub site: Site,
+    /// Its setup on the server, while that is not done. The first deploy waits for it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub setup: Option<SiteSetup>,
     /// The live release, or `null` before the first deploy.
     pub current_release: Option<Release>,
     /// The latest deployment, or `null` if there is none.
@@ -904,6 +907,15 @@ pub struct SiteStatus {
     /// Only while the site is down: where it stops, asked on its server at most 25 seconds ago.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stops_at: Option<StopsAt>,
+}
+
+/// How far the setup of a site is.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct SiteSetup {
+    /// waiting, installing_database, running or failed.
+    pub state: String,
+    /// Why it failed.
+    pub error: Option<String>,
 }
 
 /// Where the way from a visitor to the database of a site that is down stops. It says what is, not why.
@@ -1178,16 +1190,28 @@ pub struct WrongDnsRecord {
     pub address: std::net::IpAddr,
 }
 
-/// Managed PostgreSQL placement.
+/// Where Sokmo makes the database.
 #[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum DatabaseChoice {
-    /// Use PostgreSQL on the app server.
+    /// On the app server.
     Local,
     /// Use the selected database server.
     Server,
     /// Skip database creation.
     None,
+}
+
+/// The database of a new site.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum DatabaseKindChoice {
+    /// PostgreSQL.
+    Postgresql,
+    /// MySQL.
+    Mysql,
+    /// One file in the folder of the site.
+    Sqlite,
 }
 
 /// Inputs for site setup.
@@ -1198,6 +1222,13 @@ pub struct NewSite {
     pub project: Option<String>,
     /// local (default for app_database), server (default for app), or none.
     pub database: Option<DatabaseChoice>,
+    /// postgresql (default), mysql or sqlite. A server without MySQL gets it first, and the site's
+    /// setup waits for that. sqlite is a file in the site's folder: leave out database then.
+    /// Sokmo does not back up MySQL or SQLite yet.
+    pub database_kind: Option<DatabaseKindChoice>,
+    /// With mysql on a server that does not have it yet: 9.7 (default) or 8.4. It is one version for
+    /// all sites whose database is there.
+    pub database_version: Option<String>,
     /// Ready database host in the app server’s project from list_servers, required with server.
     pub database_server_id: Option<i64>,
     /// Ready app or app_database server from list_servers. Needed when there are several.

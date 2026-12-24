@@ -1,6 +1,9 @@
 import type { CSSProperties } from 'react';
 
+import { Card } from '@/components/Card';
+import { Icon } from '@/components/Icon';
 import { StatusMark } from '@/components/StatusLed';
+import { useRoomy } from '@/hooks/useWide';
 import { cn } from '@/lib/cn';
 import { memoryLayers, type MemoryLayer } from '@/lib/databasePrograms';
 import { formatGigabytes as gigabytes } from '@/lib/format';
@@ -14,6 +17,12 @@ const looks: Record<MemoryLayer['key'], { all: string; now?: string }> = {
     mariadb: { all: 'bg-cell-quiet', now: 'bg-cell-ok' },
     free: { all: '' },
 };
+
+/** Where a person chooses a database, the chosen one is the green one. */
+const lookOf = (key: MemoryLayer['key'], chosen?: string | null) =>
+    chosen === undefined || key === 'kept' || key === 'free'
+        ? looks[key]
+        : looks[key === chosen ? 'mysql' : 'postgresql'];
 
 const share = ({ now, mb }: MemoryLayer) => (now ? Math.min(100, (now / mb) * 100) : 0);
 
@@ -35,7 +44,15 @@ export function MemoryLeft({ memory, className }: { memory: ServerMemory; classN
 }
 
 /** The memory of a server, standing, with a name beside each part. */
-export function MemoryTower({ memory, className }: { memory: ServerMemory; className?: string }) {
+export function MemoryTower({
+    memory,
+    chosen,
+    className,
+}: {
+    memory: ServerMemory;
+    chosen?: string | null;
+    className?: string;
+}) {
     const { layers } = memoryLayers(memory);
     return (
         <ul
@@ -54,11 +71,11 @@ export function MemoryTower({ memory, className }: { memory: ServerMemory; class
                 >
                     <span
                         aria-hidden="true"
-                        className={cn('relative overflow-hidden rounded-[5px]', looks[layer.key].all)}
+                        className={cn('relative overflow-hidden rounded-[5px]', lookOf(layer.key, chosen).all)}
                     >
-                        {looks[layer.key].now && share(layer) > 0 && (
+                        {lookOf(layer.key, chosen).now && share(layer) > 0 && (
                             <i
-                                className={cn('absolute inset-x-0 bottom-0 min-h-[3px]', looks[layer.key].now)}
+                                className={cn('absolute inset-x-0 bottom-0 min-h-[3px]', lookOf(layer.key, chosen).now)}
                                 style={{ height: `${share(layer)}%` }}
                             />
                         )}
@@ -89,8 +106,21 @@ export function MemoryTower({ memory, className }: { memory: ServerMemory; class
     );
 }
 
-/** The same, lying down with its names under it, for places with little height. */
-export function MemoryStrip({ memory, className }: { memory: ServerMemory; className?: string }) {
+/**
+ * The same, lying down with its names under it, for places with little height. On a phone each name has a
+ * row, with the newest first.
+ */
+export function MemoryStrip({
+    memory,
+    rows = false,
+    chosen,
+    className,
+}: {
+    memory: ServerMemory;
+    rows?: boolean;
+    chosen?: string | null;
+    className?: string;
+}) {
     const { layers } = memoryLayers(memory);
     return (
         <div className={cn('flex flex-col gap-3', className)}>
@@ -101,12 +131,15 @@ export function MemoryStrip({ memory, className }: { memory: ServerMemory; class
                 {layers.map((layer) => (
                     <span
                         key={layer.key}
-                        className={cn('relative min-w-1.5 overflow-hidden rounded-[4px]', looks[layer.key].all)}
+                        className={cn(
+                            'relative min-w-1.5 overflow-hidden rounded-[4px]',
+                            lookOf(layer.key, chosen).all,
+                        )}
                         style={{ flex: `${layer.mb} 1 0px` }}
                     >
-                        {looks[layer.key].now && share(layer) > 0 && (
+                        {lookOf(layer.key, chosen).now && share(layer) > 0 && (
                             <i
-                                className={cn('absolute inset-y-0 left-0 min-w-[2px]', looks[layer.key].now)}
+                                className={cn('absolute inset-y-0 left-0 min-w-[2px]', lookOf(layer.key, chosen).now)}
                                 style={{ width: `${share(layer)}%` }}
                             />
                         )}
@@ -115,21 +148,37 @@ export function MemoryStrip({ memory, className }: { memory: ServerMemory; class
             </div>
             <ul
                 aria-label={`${gigabytes(memory.total)} of memory`}
-                className="flex flex-wrap gap-x-4 gap-y-1.5 text-[12px] leading-4"
+                className={cn('text-[12px] leading-4', rows ? 'grid gap-2' : 'flex flex-wrap gap-x-4 gap-y-1.5')}
             >
-                {layers.map((layer) => (
-                    <li key={layer.key} className="nums flex items-center gap-1.5 whitespace-nowrap text-fg-muted">
-                        <Swatch layer={layer} />
-                        {layer.label} <span className="text-fg">{gigabytes(layer.mb)}</span>
-                    </li>
-                ))}
+                {rows
+                    ? layers
+                          .filter(({ key }) => key !== 'free')
+                          .reverse()
+                          .map((layer) => (
+                              <li key={layer.key} className="nums flex items-center gap-2 text-fg-muted">
+                                  <Swatch layer={layer} chosen={chosen} />
+                                  <span className="flex-1 text-[13px] leading-5 font-medium text-fg">
+                                      {layer.label}
+                                  </span>
+                                  {layer.key === 'kept' ? gigabytes(layer.mb) : `at most ${gigabytes(layer.mb)}`}
+                              </li>
+                          ))
+                    : layers.map((layer) => (
+                          <li
+                              key={layer.key}
+                              className="nums flex items-center gap-1.5 whitespace-nowrap text-fg-muted"
+                          >
+                              <Swatch layer={layer} chosen={chosen} />
+                              {layer.label} <span className="text-fg">{gigabytes(layer.mb)}</span>
+                          </li>
+                      ))}
             </ul>
         </div>
     );
 }
 
-function Swatch({ layer }: { layer: MemoryLayer }) {
-    const { all, now } = looks[layer.key];
+function Swatch({ layer, chosen }: { layer: MemoryLayer; chosen?: string | null }) {
+    const { all, now } = lookOf(layer.key, chosen);
     return (
         <i
             aria-hidden="true"
@@ -140,6 +189,49 @@ function Swatch({ layer }: { layer: MemoryLayer }) {
         >
             {now && <span className={cn('absolute inset-x-0 bottom-0 h-1', now)} />}
         </i>
+    );
+}
+
+/** What a new site means for the memory of a server. */
+export function MemoryCard({
+    server,
+    memory,
+    chosen,
+    className,
+}: {
+    server: string;
+    /** Null before the first reading. */
+    memory: ServerMemory | null;
+    chosen: string | null;
+    className?: string;
+}) {
+    const roomy = useRoomy();
+    return (
+        <Card as="section" aria-label={`Memory of ${server}`} className={cn('flex flex-col', className)}>
+            <div className="flex min-h-11 items-center gap-2 px-4 pt-3 pb-2">
+                <Icon name="memory" size={16} className="shrink-0 text-fg-2" />
+                <h2 title={server} className="min-w-0 flex-1 truncate text-title text-fg">
+                    Memory of {server}
+                </h2>
+                {memory && (
+                    <span className="nums shrink-0 text-[12px] leading-4 text-fg-muted">{gigabytes(memory.total)}</span>
+                )}
+            </div>
+            {memory ? (
+                <div className="flex flex-1 flex-col gap-2.5 px-4 pb-4">
+                    <MemoryLeft memory={memory} />
+                    {roomy ? (
+                        <MemoryTower memory={memory} chosen={chosen} className="flex-1" />
+                    ) : (
+                        <MemoryStrip memory={memory} chosen={chosen} rows />
+                    )}
+                </div>
+            ) : (
+                <p className="px-4 pb-4 text-[12.5px] leading-5 text-fg-muted">
+                    Sokmo has no reading of this server yet. Its memory shows here after the first one.
+                </p>
+            )}
+        </Card>
     );
 }
 

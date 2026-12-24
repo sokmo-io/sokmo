@@ -6,6 +6,7 @@ use serde_json::json;
 use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::{SitePlan, SiteSetupOutcome, SiteTemplates, StepEvent, run_site_setup};
 
+use crate::actions::database_programs::{self, Standing};
 use crate::actions::{environments, php_versions, restore_tests};
 use crate::models::{
     ActorType, AuditLog, Deployment, DeploymentStatus, Server, ServerStatus, SetupStatus, Site, SiteDatabase,
@@ -15,8 +16,7 @@ use crate::services::remote::{Connection, Remote};
 use crate::support::redact::Redactor;
 use crate::support::writes::once;
 
-/// Puts a new site on its server: the PHP version of a Laravel PHP site, a PostgreSQL role and
-/// database, the systemd units, the web server's file, the scheduler's timer, and the first `shared/.env`.
+/// Puts a new site on its server: the PHP version of a Laravel PHP site, a database and its user, the systemd units, the web server's file, the scheduler's timer, and the first `shared/.env`.
 ///
 /// It shares the site's lock with deploys: it does not start while a deploy is queued or running,
 /// and no deploy starts while it runs.
@@ -35,6 +35,10 @@ impl SetUpSite {
         // A site on a server that is still provisioning waits: provisioning sets it up when it ends.
         let server = Server::find_or_fail(self.site.server_id).await?;
         if server.status != ServerStatus::Ready {
+            return Ok(());
+        }
+        // So does one whose database program is being installed: the end of that sends the setup again.
+        if matches!(database_programs::standing(&self.site).await?, Standing::Installing) {
             return Ok(());
         }
 
@@ -173,6 +177,10 @@ async fn set_up(remote: &dyn Remote, site: &mut Site) -> laravel::Result<()> {
         )));
     }
 
+    if let Standing::Missing(reason) = database_programs::standing(site).await? {
+        return Err(laravel::Error::msg(reason));
+    }
+
     let target = site.target()?;
     let connection = remote.connect(&server).await?;
     Box::pin(crate::actions::agent_updates::ready_for(&connection, &mut server, site))
@@ -186,13 +194,6 @@ async fn set_up(remote: &dyn Remote, site: &mut Site) -> laravel::Result<()> {
     let existing_public = site.database_network.as_deref() == Some("public");
     if existing_public {
         progress(site, "database").await;
-        let kind = site.database_program();
-        if kind != DatabaseKind::Postgresql {
-            return Err(laravel::Error::msg(format!(
-                "Sokmo cannot make a database in {} yet.",
-                kind.name()
-            )));
-        }
         Box::pin(crate::actions::databases::refresh_public(
             remote,
             &mut server,
@@ -238,7 +239,7 @@ async fn set_up(remote: &dyn Remote, site: &mut Site) -> laravel::Result<()> {
     if existing_public && connection.agent() {
         return Ok(());
     }
-    if !existing_public && site.database != "none" && !site.databases().exists().await? {
+    if !existing_public && site.uses_program() && !site.databases().exists().await? {
         progress(site, "database").await;
         if site.database_server_id.is_some() {
             Box::pin(crate::actions::databases::create(
@@ -249,7 +250,7 @@ async fn set_up(remote: &dyn Remote, site: &mut Site) -> laravel::Result<()> {
             ))
             .await?;
         } else {
-            Box::pin(create_database(&connection, site)).await?;
+            Box::pin(create_database(&connection, &mut server, site)).await?;
         }
     }
     progress(site, "files").await;
@@ -298,12 +299,21 @@ async fn agent_files(connection: &Connection, site: &mut Site) -> laravel::Resul
 }
 
 /// The site's role and database, once. The password goes into `DATABASE_URL` and nowhere else.
-async fn create_database(connection: &Connection, site: &mut Site) -> laravel::Result<()> {
+async fn create_database(connection: &Connection, server: &mut Server, site: &mut Site) -> laravel::Result<()> {
+    let kind = site.database_program();
+    if !connection.agent() && kind != DatabaseKind::Postgresql {
+        return Err(laravel::Error::msg(format!(
+            "Switch {} to the Sokmo agent first. A site with {} needs it.",
+            server.name,
+            kind.name()
+        )));
+    }
+    Box::pin(crate::actions::databases::ready_for(connection, server, kind)).await?;
     let name = site.database_name();
     let password = laravel::str::random(32);
     let owner = site.public_id.to_string();
     let command = if connection.agent() {
-        commands::agent_database(site.id, &password)?
+        commands::agent_database(site.id, kind, &password)?
     } else {
         commands::create_database(&name, &password, &owner)?
     };
@@ -323,6 +333,6 @@ async fn create_database(connection: &Connection, site: &mut Site) -> laravel::R
     }))
     .await?;
 
-    let url = format!("postgres://{name}:{password}@127.0.0.1:5432/{name}");
+    let url = crate::actions::databases::url(kind, &name, &password, std::net::Ipv4Addr::LOCALHOST.into());
     environments::set_database_url(site, &url).await
 }

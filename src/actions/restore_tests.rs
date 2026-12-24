@@ -11,6 +11,7 @@ use laravel::validation::invalid;
 use serde_json::{Value, json};
 use sokmo_engine::job::{JobAnswer, JobState};
 
+use super::databases::not_yet;
 use super::restores::{End, Fault, Why, seconds};
 use super::status_report::array;
 use super::{backup_plans, backups};
@@ -52,7 +53,7 @@ pub async fn start_due() -> laravel::Result<()> {
 /// The locks make a second scheduler wait, and then find that the next test is in the future.
 async fn start_one(site_id: u64) -> laravel::Result<()> {
     db::transaction(async |_| {
-        let Some(site) = locked(site_id).await? else {
+        let Some(site) = locked(site_id).await?.filter(|site| not_yet(site, "tests").is_none()) else {
             return Ok(());
         };
         let Some(mut plan) = plan_of(site.id).await?.filter(|plan| plan.every != BackupEvery::Off) else {
@@ -92,6 +93,9 @@ pub async fn start_now(user: &User, site: &Site) -> laravel::Result<()> {
         };
         if site.setup_status != SetupStatus::Ok || !site.databases().exists().await? {
             invalid!(test => "Finish the site setup first.");
+        }
+        if let Some(reason) = not_yet(&site, "restore tests") {
+            invalid!(test => reason);
         }
         let server = Box::pin(Server::find_or_fail(backups::database_server(&site))).await?;
         if !server.on_agent() {

@@ -17,6 +17,7 @@ import { StatusMark } from '@/components/StatusLed';
 import { Unknown } from '@/components/Unknown';
 import { useRoomy } from '@/hooks/useWide';
 import { cn } from '@/lib/cn';
+import { NO_BACKUPS } from '@/lib/databaseChoice';
 import { exactBytes, formatBytes, plural } from '@/lib/format';
 import type { SiteDetail } from '@/types/models';
 import type { SiteDatabase, SiteShowPageProps, SshAccess } from '@/types/pages';
@@ -53,6 +54,8 @@ export function DatabasePanel({
     const loading = database === undefined;
     const facts = database?.facts;
     const name = host?.database ?? database?.name;
+    const program = partName(site.database_kind ?? 'postgresql');
+    const postgres = program === partName('postgresql');
     return (
         <div className="flex min-w-0 flex-col gap-3.5 text-ui tabular-nums">
             <div
@@ -72,7 +75,7 @@ export function DatabasePanel({
                         {facts ? (
                             <span>
                                 <b className="font-medium text-fg">
-                                    {partName(site.database_kind ?? 'postgresql')} {facts.version}
+                                    {program} {facts.version}
                                 </b>{' '}
                                 answers.
                             </span>
@@ -106,13 +109,18 @@ export function DatabasePanel({
                     />
                     <FromYourComputer
                         siteId={site.id}
+                        kind={site.database_kind}
                         access={access}
                         host={host}
                         name={name}
                         user={host?.database ?? database?.role}
                         canManage={canManage}
                     />
-                    <Logins siteId={site.id} tunnel={access?.database_tunnel} canManage={canManage} />
+                    {postgres ? (
+                        <Logins siteId={site.id} tunnel={access?.database_tunnel} canManage={canManage} />
+                    ) : (
+                        <NotYet kind={program}>Sokmo cannot make logins for people in {program} yet.</NotYet>
+                    )}
                     <LargestTables facts={facts} loading={loading} />
                 </div>
                 {(loading || facts) && (
@@ -126,6 +134,42 @@ export function DatabasePanel({
                 )}
             </div>
         </div>
+    );
+}
+
+/** What this kind of database cannot do yet, said where a person would look for it. */
+function NotYet({ kind, children }: { kind: string; children: ReactNode }) {
+    return (
+        <Card as="section" aria-label={`Not possible with ${kind} yet`}>
+            <CardHeader title="Logins for people" icon="user" />
+            <p className="border-t border-line-muted p-4 text-[12.5px] leading-[18px] text-fg-2">{children}</p>
+        </Card>
+    );
+}
+
+/** A SQLite database is a file, so there is no login and no server to ask. */
+export function DatabaseFile({ baseDir }: { baseDir: string }) {
+    const file = `${baseDir}/shared/database.sqlite`;
+    return (
+        <Card as="section" aria-labelledby="database-file-title">
+            <CardHeader id="database-file-title" title="One file" icon="database" />
+            <div className="flex flex-col gap-4 border-t border-line-muted p-4">
+                <div className="flex min-w-0 items-center gap-3.5">
+                    <PartMark part="sqlite" size={30} />
+                    <div className="min-w-0">
+                        <p className="text-[13px] leading-5 font-medium text-fg">SQLite</p>
+                        <p className="text-[12.5px] leading-[18px] text-fg-2">
+                            Every release of the app opens the same file. A deploy never replaces it.
+                        </p>
+                    </div>
+                </div>
+                <CommandLine label="Copy path" value={file} />
+                <p className="text-[12.5px] leading-[18px] text-fg-2">
+                    {NO_BACKUPS.sqlite} The file goes with the site when you delete it, so copy it first if you need the
+                    data.
+                </p>
+            </div>
+        </Card>
     );
 }
 
@@ -232,7 +276,7 @@ function AppConnection({
 function End({ label, mark, name, place }: { label: string; mark: ReactNode; name: ReactNode; place?: ReactNode }) {
     return (
         <div className="flex min-w-0 items-center gap-3 rounded-lg border border-line-strong bg-subtle px-3.5 py-3 max-sm:flex-col max-sm:items-start max-sm:gap-2 max-sm:px-3">
-            <span className="grid size-6 shrink-0 place-items-center">{mark}</span>
+            <span className="grid h-6 min-w-6 shrink-0 place-items-center">{mark}</span>
             <div className="w-full min-w-0">
                 <dt className="text-[11.5px] leading-4 text-fg-muted">{label}</dt>
                 <dd
@@ -249,6 +293,7 @@ function End({ label, mark, name, place }: { label: string; mark: ReactNode; nam
 
 function FromYourComputer({
     siteId,
+    kind,
     access,
     host,
     name,
@@ -256,6 +301,7 @@ function FromYourComputer({
     canManage,
 }: {
     siteId: string;
+    kind?: SiteDetail['database_kind'];
     access?: SshAccess;
     host?: Host;
     name?: string;
@@ -263,6 +309,7 @@ function FromYourComputer({
     canManage: boolean;
 }) {
     const tunnel = access?.database_tunnel;
+    const near = kind === 'mysql' ? `mysql://${user}@127.0.0.1:3307` : `postgres://${user}@127.0.0.1:5433`;
     const roomy = useRoomy();
     const steps = (
         <>
@@ -309,10 +356,7 @@ function FromYourComputer({
                                     The password is in <code>DATABASE_URL</code> in the site’s environment. Owners and
                                     admins can see it here.
                                 </p>
-                                <CommandLine
-                                    label="Copy address"
-                                    value={name && user && `postgres://${user}@127.0.0.1:5433/${name}`}
-                                />
+                                <CommandLine label="Copy address" value={name && user && `${near}/${name}`} />
                             </>
                         )}
                     </Step>

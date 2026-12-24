@@ -26,6 +26,7 @@ import { useLivePoll } from '@/hooks/useLivePoll';
 import { Context, FormLayout } from '@/layouts/FormLayout';
 import { enoughNights, lastNight, nightNote, nightsWithout, nightWords } from '@/lib/backups';
 import { cn } from '@/lib/cn';
+import { NO_BACKUPS } from '@/lib/databaseChoice';
 import { formatBytes, plural } from '@/lib/format';
 import { canMove } from '@/lib/motion';
 import { toneText } from '@/lib/status';
@@ -42,6 +43,17 @@ function showCopies() {
     title.style.outline = 'none';
     title.focus({ preventScroll: true });
     title.closest('section')?.scrollIntoView?.({ block: 'start', behavior: canMove() ? 'smooth' : 'auto' });
+}
+
+/** For a database that no backup can be made of. */
+export function NoBackups({ kind }: { kind: keyof typeof NO_BACKUPS }) {
+    return (
+        <EmptyState art="storage" title={NO_BACKUPS[kind]}>
+            {kind === 'mysql'
+                ? 'It cannot restore it either. Make your own copies of the data until then.'
+                : 'It cannot restore it either. Make your own copies of shared/database.sqlite until then.'}
+        </EmptyState>
+    );
 }
 
 export function BackupsPanel({

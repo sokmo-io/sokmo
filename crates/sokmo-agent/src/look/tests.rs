@@ -38,6 +38,7 @@ impl Server {
             ),
             ("dash", "1\n".into()),
             ("journalctl", String::new()),
+            ("mysqld", String::new()),
         ];
         Self {
             says: RefCell::new(says.map(|(program, said)| (program, Some(said))).into()),
@@ -85,6 +86,7 @@ impl Host for Server {
             "systemctl",
             "head",
             "dash",
+            "mysqld",
         ] {
             if call.contains(name) {
                 return self.says.borrow()[name].clone().context("failed");
@@ -173,6 +175,7 @@ fn a_site_that_works_says_so_for_every_part() {
                     runs: true,
                     connections: Some((3, 100))
                 }),
+                database: None,
                 login: Some(LoginLook::Ok),
                 log_read: true,
                 error: None,
@@ -186,6 +189,33 @@ fn a_site_that_works_says_so_for_every_part() {
             assert!(!calls.contains(changes), "{changes}: {calls}");
         }
     }
+}
+
+#[test]
+fn a_site_in_mysql_hears_about_mysql() {
+    let spec = SiteSpec {
+        database_kind: DatabaseKind::Mysql,
+        ..php()
+    };
+    let refused = "ERROR 1045 (28000): Access denied for user 'shop'@'127.0.0.1' (using password: YES)";
+    let mut server = Server::new()
+        .with("head", format!("DB_URL=mysql://shop:{SECRET}@127.0.0.1:3306/shop\n"))
+        .with("dash", refused);
+    server.config.insert(
+        "/var/lib/sokmo/database.json",
+        r#"{"kind":"mysql","version":"9.7"}"#.into(),
+    );
+    let look = server.look(spec);
+    assert_eq!((look.postgres, look.login), (None, Some(LoginLook::RefusedPassword)));
+    // The units of the site are what this server says to every question about a unit.
+    let database = look.database.unwrap();
+    assert_eq!(
+        (database.kind, database.version.as_str(), database.runs),
+        (DatabaseKind::Mysql, "9.7", false)
+    );
+    let calls = server.calls.borrow().join("\n");
+    assert!(!calls.contains("pg_lsclusters") && !calls.contains(SECRET));
+    assert!(calls.contains("/usr/bin/mysql --no-defaults") || calls.contains("exec /usr/bin/timeout 3 /usr/bin/mysql"));
 }
 
 #[test]

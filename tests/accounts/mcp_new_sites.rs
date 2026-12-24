@@ -4,10 +4,13 @@ use crate::support;
 
 use std::sync::Arc;
 
-use app::models::{AccessToken, Runtime, Server, ServerRole, ServerStatus, Site, Team, TeamRole, TokenScope, User};
+use app::jobs::{InstallDatabase, SetUpSite};
+use app::models::{
+    AccessToken, Runtime, Server, ServerMetric, ServerRole, ServerStatus, Site, Team, TeamRole, TokenScope, User,
+};
 use app::services::github::GitHub;
 use app::services::ssh_keys;
-use laravel::model::update;
+use laravel::model::{create, update};
 use laravel::queue;
 use laravel::testing::prelude::*;
 use serde_json::Value;
@@ -74,6 +77,19 @@ impl Agent {
             .respond(201, TOKEN)
             .respond(200, json!([{"type":"file","name":name,"size":90}]).to_string())
             .respond(200, text)
+            .respond(404, "");
+    }
+
+    /// A Laravel PHP app whose `.env.example` names MySQL.
+    fn holds_mysql_app(&self) {
+        let files = json!([
+            {"type":"file","name":"composer.json","size":90}, {"type":"file","name":".env.example","size":90}
+        ]);
+        self.http
+            .respond(201, TOKEN)
+            .respond(200, files.to_string())
+            .respond(200, r#"{"require":{"php":"^8.3","laravel/framework":"^13.0"}}"#)
+            .respond(200, "APP_NAME=Laravel\nDB_CONNECTION=mysql\n")
             .respond(404, "");
     }
 
@@ -243,7 +259,7 @@ async fn a_repository_and_a_domain_are_enough_for_a_site(app: Application) -> la
     assert_eq!((site.name.as_str(), site.runtime), ("shop-2", Runtime::Go));
     assert_eq!((site.branch.as_str(), site.health_path.as_str()), ("next", "/ready"));
     assert_eq!(site.binary_name, "shop");
-    queue.assert_pushed_times::<app::jobs::SetUpSite>(2);
+    queue.assert_pushed_times::<SetUpSite>(2);
     Ok(())
 }
 
@@ -342,6 +358,58 @@ async fn a_repository_without_a_laravel_app_makes_no_site(app: Application) -> l
     let refused = agent.refusal("create_site", site).await;
     assert!(refused.contains("What is the app in acme/shop?"), "{refused}");
     assert_eq!(Site::query().count().await?, 0);
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_app_made_for_mysql_asks_which_database_it_gets(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (user, team) = support::owner().await?;
+    let mut server = server(&team, "alpha").await?;
+    update!(server {
+        agent_version: "0.15.0"
+    })
+    .await?;
+    create!(ServerMetric {
+        server_id: server.id,
+        captured_at: laravel::now(),
+        mem_total_bytes: Some(4 * 1024 * 1024 * 1024),
+        mem_used_bytes: Some(1024 * 1024 * 1024),
+    })
+    .await?;
+    let agent = Agent::new(app, &user, &team, TokenScope::Admin).await?;
+    let mut site = json!({"repository":"acme/shop","domain":"shop.example.com"});
+    agent.holds_mysql_app();
+    let refused = agent.refusal("create_site", site.clone()).await;
+    assert!(
+        refused.contains("Pass mysql or postgresql as database_kind."),
+        "{refused}"
+    );
+    // The same words as in the form, and nothing begins.
+    site["database_kind"] = json!("mysql");
+    site["database_version"] = json!("5.7");
+    agent.holds_mysql_app();
+    let refused = agent.refusal("create_site", site.clone()).await;
+    assert!(refused.contains("Choose MySQL 9.7 or 8.4."), "{refused}");
+    assert_eq!(Site::query().count().await?, 0);
+    queue.assert_nothing_pushed();
+
+    site["database_version"] = json!("8.4");
+    agent.holds_mysql_app();
+    let made = agent.answer("create_site", site).await;
+    let notes = made["to_do"].to_string();
+    assert!(notes.contains("installs MySQL on alpha first"), "{made}");
+    assert!(notes.contains("does not back up MySQL yet"), "{made}");
+    queue.assert_pushed_times::<InstallDatabase>(1);
+    queue.assert_not_pushed::<SetUpSite>();
+    let status = agent.answer("site_status", json!({ "site_id": made["site_id"] })).await;
+    assert_eq!(status["site"]["database_kind"], "mysql");
+    assert_eq!(status["setup"]["state"], "installing_database");
+    let servers = agent.answer("list_servers", json!({})).await;
+    assert_eq!(
+        servers["servers"][0]["databases"][1],
+        json!({ "kind": "mysql", "version": "8.4", "state": "installing" })
+    );
     Ok(())
 }
 

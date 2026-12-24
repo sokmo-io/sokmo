@@ -41,6 +41,11 @@ pub enum DatabaseKind {
 }
 
 impl DatabaseKind {
+    /// Requests leave PostgreSQL out, so that an agent from before the other two understands them.
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
     /// All of them, in the order of a list.
     pub const ALL: [Self; 3] = [Self::Postgresql, Self::Mysql, Self::Mariadb];
 

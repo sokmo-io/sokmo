@@ -733,3 +733,89 @@ async fn each_role_can_do_its_part_and_other_teams_see_nothing(app: Application)
         .assert_invalid(&["storage"]);
     Ok(())
 }
+
+#[laravel::test(app = local_storage)]
+async fn a_site_in_mysql_gets_none_of_it_and_postgresql_is_never_asked(app: Application) -> laravel::Result<()> {
+    use app::actions::{backup_plans, database_people, restore_tests, restores};
+    use app::models::{BackupEvery, BackupPlan, BackupRestore, LoginAccess};
+    let world = World::ready(app).await?;
+    let choice = backup_plans::Choice {
+        every: BackupEvery::Daily,
+        keep_days: 14,
+        storage: Some(world.connection.public_id),
+        new_sites: Some(true),
+    };
+    let sites = || vec![world.site.public_id];
+    // From the days when the site was in PostgreSQL.
+    Box::pin(backup_plans::configure(&world.owner, sites(), &choice, "UTC", true)).await?;
+    let (old, _) = world.finished().await?;
+    let mut site = Site::find_or_fail(world.site.id).await?;
+    update!(site { database_kind: "mysql" }).await?;
+
+    let runner = support::FakeRemote::new().runner;
+    let remote = remote(&runner);
+    let refused = [
+        (
+            "backups",
+            backups::request(&world.owner, &site, world.connection.public_id)
+                .await
+                .err(),
+        ),
+        (
+            "backups",
+            Box::pin(backup_plans::configure(&world.owner, sites(), &choice, "UTC", true))
+                .await
+                .err(),
+        ),
+        ("restores", restores::request(&world.owner, &old).await.err()),
+        (
+            "restore tests",
+            restore_tests::start_now(&world.owner, &site).await.err(),
+        ),
+        (
+            "logins for people",
+            Box::pin(database_people::add(
+                &world.owner,
+                &remote,
+                &site,
+                "Reports",
+                LoginAccess::Read,
+            ))
+            .await
+            .err(),
+        ),
+    ];
+    for (what, error) in refused {
+        let error = format!("{:?}", error.expect("a refusal"));
+        assert!(
+            error.contains(&format!("Sokmo cannot make {what} for MySQL yet.")),
+            "{error}"
+        );
+    }
+    assert!(!database_people::possible(&site));
+
+    // Neither does the schedule, nor the plan of new sites.
+    world.app.travel(30.days());
+    backup_plans::start_due().await?;
+    restore_tests::start_due().await?;
+    assert_eq!(
+        (Backup::query().count().await?, BackupRestore::query().count().await?),
+        (1, 0)
+    );
+    BackupPlan::query().delete().await?;
+    backup_plans::start_due().await?;
+    assert!(!BackupPlan::query().exists().await?);
+    assert!(runner.keys().is_empty());
+
+    // Turning a plan off always works.
+    let off = backup_plans::Choice {
+        every: BackupEvery::Off,
+        ..choice
+    };
+    assert!(
+        Box::pin(backup_plans::configure(&world.owner, sites(), &off, "UTC", true))
+            .await
+            .is_ok()
+    );
+    Ok(())
+}

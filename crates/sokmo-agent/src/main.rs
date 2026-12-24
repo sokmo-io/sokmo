@@ -9,6 +9,7 @@ mod listen;
 mod logins;
 mod logs;
 mod look;
+mod openings;
 mod php;
 mod registry;
 mod release;
@@ -19,11 +20,11 @@ mod usage;
 mod worker;
 
 use anyhow::{Context, Result, bail, ensure};
-use serde::Deserialize;
 use sokmo_engine::{
     SiteFile, SiteFiles, SiteTarget, WebServer,
-    agent::{DatabaseIdentity, PROTOCOL, SiteKeys, SiteSpec},
-    database::{account_sql, database_sql, ownership_sql, unused_role_sql},
+    agent::{DatabaseIdentity, PROTOCOL, SiteDatabaseRequest, SiteKeys, SiteSpec},
+    database::{DatabaseKind, account_sql, database_sql, ownership_sql, unused_role_sql},
+    diagnosis::DatabasePlace,
     laravel_php,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -40,12 +41,6 @@ const JOURNALCTL: &str = "/usr/bin/journalctl";
 const LIMIT: usize = 64 * 1024;
 /// Root-owned authorized_keys files, one per user, outside every home.
 const KEYS_DIR: &str = "/etc/ssh/sokmo/authorized_keys";
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Credentials {
-    password: String,
-}
 
 fn input(reader: impl Read, limit: usize) -> Result<Vec<u8>> {
     let mut data = Vec::new();
@@ -130,6 +125,35 @@ fn main() -> Result<()> {
             println!("{}", serde_json::to_string(&look)?);
             return Ok(());
         }
+        ["db", report @ ("status" | "queue"), id] => {
+            ensure!(data.is_empty(), "Unexpected input");
+            System.check_directory("/var/lib/sokmo")?;
+            System.check_directory(registry::DIR)?;
+            registry::check_parents()?;
+            let (id, records): (u64, _) = (id.parse()?, registry::load()?);
+            let record = records.iter().find(|r| r.site.id == id).context("Unregistered site")?;
+            let site = record.site.database_identity();
+            // PostgreSQL answers the site's own user, without the agent.
+            ensure!(site.kind != DatabaseKind::Postgresql, "Unknown database");
+            print!("{}", database::sites::report(&System, &site, *report == "queue")?);
+            return Ok(());
+        }
+        ["db", "sizes"] => {
+            ensure!(data.is_empty(), "Unexpected input");
+            System.check_directory("/var/lib/sokmo")?;
+            System.check_directory(registry::DIR)?;
+            registry::check_parents()?;
+            let sites = registry::load()?.into_iter().map(|record| record.site);
+            let names: Vec<_> = sites
+                .filter(|site| site.database_kind != DatabaseKind::Postgresql)
+                .map(|site| site.database_name())
+                .collect();
+            if !names.is_empty() {
+                let names: Vec<_> = names.iter().map(String::as_str).collect();
+                print!("{}", database::sites::sizes(&System, &names)?);
+            }
+            return Ok(());
+        }
         // Jobs have their own lock: a deploy or a removal must not wait for one.
         ["job", rest @ ..] => return jobs::execute(rest, &data),
         // The apt hook of agents before 0.13.0 calls it by this name.
@@ -163,6 +187,9 @@ fn main() -> Result<()> {
     }
     let role = system::role(&System)?;
     if role == sokmo_engine::provision::ProvisionRole::Database {
+        if args == ["db", "expire"] && data.is_empty() {
+            return openings::expire(&System, updates::now()?);
+        }
         ensure!(args == ["db", "remote"], "Database server operation required");
         return remote_db::execute(&System, &data);
     }
@@ -182,7 +209,7 @@ fn main() -> Result<()> {
         | ["site", "remove", id, "--drop-database"]
         | ["site", "keys", id]
         | ["site", "release", id, _, _]
-        | ["site", "pg-ca", id]
+        | ["site", "pg-ca" | "database-ca", id]
         | ["db", "create", id]
         | ["db", "login", id, "add" | "remove"] => id.parse()?,
         _ => bail!("Unknown operation"),
@@ -223,11 +250,16 @@ fn main() -> Result<()> {
         // No message of its own: the last line is the app's, which says what went wrong.
         std::process::exit(code);
     }
-    if matches!(args.as_slice(), ["site", "pg-ca", _]) {
+    if let ["site", operation @ ("pg-ca" | "database-ca"), _] = args.as_slice() {
         ensure!(
             sokmo_engine::agent::valid_postgres_ca(std::str::from_utf8(&data)?),
-            "Invalid PostgreSQL CA"
+            "Invalid database CA"
         );
+        let kind = if *operation == "pg-ca" {
+            DatabaseKind::Postgresql
+        } else {
+            DatabaseKind::Mysql
+        };
         System.run(
             "/usr/sbin/runuser",
             &[
@@ -236,9 +268,10 @@ fn main() -> Result<()> {
                 "--",
                 "/usr/bin/dash",
                 "-c",
-                sokmo_engine::agent::INSTALL_POSTGRES_CA,
+                sokmo_engine::agent::INSTALL_DATABASE_CA,
                 "pg-ca",
                 &site.base_dir,
+                sokmo_engine::agent::database_ca_file(kind),
             ],
             &data,
             &[0],
@@ -246,7 +279,6 @@ fn main() -> Result<()> {
         return Ok(());
     }
     if args[0] == "db" {
-        ensure!(role.needs("postgresql"), "No local PostgreSQL");
         return match args.as_slice() {
             ["db", "login", _, verb] => logins::execute(&System, &record.site.database_identity(), verb, &data),
             _ => create_database(&System, record, &data),
@@ -301,7 +333,17 @@ fn registered<'a>(
 
 fn diagnose(host: &impl Host, records: &[Record], id: u64, since: Option<u64>) -> Result<sokmo_engine::Diagnosis> {
     let (record, site, _, _) = registered(host, records, id)?;
-    let script = sokmo_engine::diagnosis::script(&site, Some(record.uid), since);
+    let place = if record.site.database_kind != DatabaseKind::Postgresql {
+        DatabasePlace::Mysql
+    } else if look::database_address(host, &site).is_ok_and(|address| {
+        // The agent has no record of a database on another server. The app's own address says it.
+        address.is_some_and(|address| address.kind() != DatabaseKind::Postgresql)
+    }) {
+        DatabasePlace::MysqlElsewhere
+    } else {
+        DatabasePlace::Postgresql
+    };
+    let script = sokmo_engine::diagnosis::script(&site, place, Some(record.uid), since);
     let output = host.exec("/usr/bin/dash", &["-c", &script])?;
     sokmo_engine::Diagnosis::from_report(&output).context("Incomplete diagnosis")
 }
@@ -317,11 +359,34 @@ fn retirement(retiring: Option<&str>, keys: &str) -> String {
 }
 
 fn create_database(host: &impl Host, record: &Record, data: &[u8]) -> Result<()> {
-    let credentials: Credentials =
+    let request: SiteDatabaseRequest =
         serde_json::from_slice(data).map_err(|_| anyhow::anyhow!("Invalid database request"))?;
-    let sql = database_sql(&record.site.database_name(), &credentials.password, &record.site.owner)
-        .map_err(anyhow::Error::msg)?;
-    postgres(host, &sql)
+    let mut site = record.site.database_identity();
+    let first = site.kind == DatabaseKind::Postgresql && request.kind != site.kind;
+    ensure!(
+        first || request.kind == site.kind,
+        "The site has its database in {}",
+        site.kind.name()
+    );
+    let postgresql = system::role(host)?.needs("postgresql");
+    if request.kind == DatabaseKind::Postgresql {
+        ensure!(postgresql, "No local PostgreSQL");
+        let sql = database_sql(&site.name, &request.password, &site.owner).map_err(anyhow::Error::msg)?;
+        return postgres(host, &sql);
+    }
+    site.kind = request.kind;
+    if first {
+        database::sites::available(host, &site)?;
+        if postgresql {
+            // With data there already, the site cannot begin again in another program.
+            postgres(host, &unused_role_sql(&site.name).map_err(anyhow::Error::msg)?)?;
+        }
+        // First the record, so that a removal knows about a database that was made halfway.
+        let mut record = record.clone();
+        record.site.database_kind = request.kind;
+        record.save(host)?;
+    }
+    database::sites::create(host, &site, &request.password, Ipv4Addr::LOCALHOST.into(), false)
 }
 
 fn postgres(host: &impl Host, sql: &str) -> Result<()> {
@@ -352,7 +417,13 @@ fn apply(host: &impl Host, mut spec: SiteSpec, records: &[Record]) -> Result<()>
         spec.php_extensions = old.site.php_extensions;
         spec.php_extensions_until = old.site.php_extensions_until;
         spec.php_extensions_held = old.site.php_extensions_held;
+        // `db create` writes it.
+        spec.database_kind = old.site.database_kind;
     } else {
+        ensure!(
+            spec.database_kind == DatabaseKind::default(),
+            "The database comes after the site is there"
+        );
         ensure!(
             spec.php_extensions.is_empty()
                 && spec.php_extensions_until.is_none()
@@ -694,6 +765,7 @@ fn preserve_grants(host: &impl Host, source: &Record) -> Result<()> {
         .collect::<Result<_>>()?;
     let list = SiteKeys {
         database_address: Some(Ipv4Addr::LOCALHOST.into()),
+        database_kind: DatabaseKind::Postgresql,
         version: legacy_version(host, id)?,
         keys,
     };
@@ -777,7 +849,9 @@ fn union(
                 keys.len() - 1
             });
             if let Some(ip) = list.database_address {
-                keys[index].endpoints.insert(SocketAddr::new(ip, 5432));
+                keys[index]
+                    .endpoints
+                    .insert(SocketAddr::new(ip, list.database_kind.port()));
             }
         }
     }
@@ -959,12 +1033,18 @@ fn unregister(host: &impl Host, records: &[Record], id: u64, drop_database: bool
         let next = change::pending(host, record)?;
         let next = next.as_ref().unwrap_or(&files);
         let legacy = check_files(host, &site, &files, registry::Access::Update(record, next))?;
-        let local = system::role(host)?.needs("postgresql");
-        ensure!(!drop_database || local, "No local PostgreSQL");
+        let database = record.site.database_identity();
+        let in_postgresql = database.kind == DatabaseKind::Postgresql;
+        let local = !in_postgresql || system::role(host)?.needs("postgresql");
+        // A site can be for the other program and have stopped before it got a database.
+        let nothing_yet = !local && database::other(host)?.is_some();
+        ensure!(!drop_database || local || nothing_yet, "No local PostgreSQL");
         if pending.is_none() {
             host.save(&marker, if legacy.is_some() { b"cron" } else { b"timer" })?;
         }
-        if local {
+        if !in_postgresql {
+            database::sites::revoke(host, &database, drop_database)?;
+        } else if local {
             revoke_database(host, &site.database, &record.site.owner, drop_database)?;
         }
         remove_services(host, records, record, &site, &files, legacy)?;
@@ -1173,6 +1253,7 @@ SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename='{name}';
     let site = DatabaseIdentity {
         name: name.into(),
         owner: owner.into(),
+        kind: DatabaseKind::Postgresql,
     };
     logins::remove(host, &site, None)?;
     if drop_database {

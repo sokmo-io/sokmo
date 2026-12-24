@@ -10,15 +10,16 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use sokmo_engine::SiteTarget;
+use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::look::{
-    DatabaseAddress, ErrorLook, LoginLook, PostgresLook, SiteLook, TRY_LOGIN, UnitLook, UnitState, error_in,
+    DatabaseAddress, DatabaseLook, ErrorLook, LoginLook, PostgresLook, SiteLook, UnitLook, UnitState, error_in,
 };
 use sokmo_engine::target::validate_health_path;
 
 use crate::fastcgi::Page;
 use crate::host::{Host, account};
 use crate::registry::{self, Record, validate};
-use crate::{JOURNALCTL, SYSTEMCTL, journal_source, release, system};
+use crate::{JOURNALCTL, SYSTEMCTL, database, journal_source, release, system};
 
 const ANSWER: Duration = Duration::from_secs(2);
 const TIMEOUT: &str = "/usr/bin/timeout";
@@ -46,7 +47,10 @@ pub fn look(host: &impl Host, records: &[Record], id: u64, path: &str, since: i6
         web_server,
         app,
         answer: answer(host, &site, path, app),
-        postgres: postgres(host).ok().flatten(),
+        postgres: (record.site.database_kind == DatabaseKind::Postgresql)
+            .then(|| postgres(host).ok().flatten())
+            .flatten(),
+        database: beside(host, record.site.database_kind),
         login: login(host, &site).ok().flatten(),
         log_read: error.is_ok(),
         error: error.ok().flatten(),
@@ -132,6 +136,17 @@ pub fn web_page(port: u16, domain: &str, path: &str, limit: Duration) -> Result<
     Ok(status.get(..3).context("Not an HTTP answer")?.parse()?)
 }
 
+/// The program of a site that has its data on this server, but not in PostgreSQL.
+fn beside(host: &impl Host, kind: DatabaseKind) -> Option<DatabaseLook> {
+    let program = database::beside(host).ok()??;
+    (kind != DatabaseKind::Postgresql && program.kind == kind).then(|| DatabaseLook {
+        kind,
+        version: program.version,
+        runs: program.running,
+        connections: program.connections.zip(program.max_connections),
+    })
+}
+
 fn postgres(host: &impl Host) -> Result<Option<PostgresLook>> {
     if !system::role(host)?.needs("postgresql") {
         return Ok(None);
@@ -176,25 +191,27 @@ fn postgres(host: &impl Host) -> Result<Option<PostgresLook>> {
     }))
 }
 
-/// Tries the app's own login, as the app's own user, who may read these values anyway.
-fn login(host: &impl Host, site: &SiteTarget) -> Result<Option<LoginLook>> {
+/// How the app signs in, read as the app's own user, who may read these values anyway.
+pub fn database_address(host: &impl Host, site: &SiteTarget) -> Result<Option<DatabaseAddress>> {
     let file = format!("{}/shared/.env", site.base_dir);
-    let as_site = ["-u", &*site.user, "--"];
-    let read = ["/usr/bin/head", "-c", "262144", "--", &*file];
-    let environment = host.exec(RUNUSER, &[&as_site[..], &read].concat())?;
-    let Some(address) = DatabaseAddress::from_environment(&environment) else {
+    let read = ["-u", &*site.user, "--", "/usr/bin/head", "-c", "262144", "--", &*file];
+    Ok(DatabaseAddress::from_environment(&host.exec(RUNUSER, &read)?))
+}
+
+/// Tries the app's own login, as the app's own user.
+fn login(host: &impl Host, site: &SiteTarget) -> Result<Option<LoginLook>> {
+    let Some(address) = database_address(host, site)? else {
         return Ok(None);
     };
-    let ask = ["/usr/bin/dash", "-c", TRY_LOGIN];
+    let as_site = ["-u", &*site.user, "--"];
+    let ask = ["/usr/bin/dash", "-c", address.script()];
     let said = host.run(
         RUNUSER,
         &[&as_site[..], &ask].concat(),
         &address.input(),
         &[0, 1, 2, 3, 124],
     );
-    Ok(Some(
-        said.map_or(LoginLook::Unknown, |said| LoginLook::from_psql(&said)),
-    ))
+    Ok(Some(said.map_or(LoginLook::Unknown, |said| address.read(&said))))
 }
 
 #[derive(Deserialize)]

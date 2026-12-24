@@ -26,8 +26,11 @@ pub async fn refresh(connection: &Connection, server: &Server) -> laravel::Resul
     let command = if server.role == ServerRole::Database {
         RemoteDatabase::Sizes {}.command()?
     } else {
-        let targets: Vec<_> = sites.iter().filter_map(|site| site.target().ok()).collect();
-        site_data::sizes(&targets, connection.agent())
+        let (postgres, others): (Vec<_>, Vec<_>) = sites
+            .iter()
+            .partition(|site| site.database_program() == DatabaseKind::Postgresql);
+        let targets: Vec<_> = postgres.iter().filter_map(|site| site.target().ok()).collect();
+        site_data::sizes(&targets, connection.agent(), !others.is_empty())
     };
     let answer = commands::capture_data(&*connection.runner, &command).await?;
     if !answer.succeeded {
@@ -40,7 +43,7 @@ pub async fn refresh(connection: &Connection, server: &Server) -> laravel::Resul
     keep(server, &parse(&answer.lines)).await
 }
 
-/// The sites whose PostgreSQL database is on this server. The agent has no such question for the others.
+/// The sites whose database is on this server.
 async fn kept_on(server: &Server) -> laravel::Result<Vec<Site>> {
     let here = if server.role == ServerRole::Database {
         Site::database_server_id.eq(server.id) & Site::database_network.is_not_null()
@@ -49,7 +52,6 @@ async fn kept_on(server: &Server) -> laravel::Result<Vec<Site>> {
     };
     Site::query()
         .filter(here)
-        .filter(Site::database_kind.eq(DatabaseKind::Postgresql.key()))
         .filter(Site::id.is_in(SiteDatabase::query().select_column(SiteDatabase::site_id)))
         .filter(Site::setup_status.eq(SetupStatus::Ok) & Site::removing_at.is_null())
         .get()

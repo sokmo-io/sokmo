@@ -40,6 +40,7 @@ import type {
     ServerMetrics,
     MetricsWeek,
     SiteAnswerTimes,
+    DatabaseHost,
     ServerOption,
     ServerSummary,
     ServerInstalls,
@@ -429,23 +430,31 @@ export interface ServerPrograms {
     >;
     /** Null before the first reading of the server. */
     memory: ServerMemory | null;
-    offer: {
-        kind: DatabaseKind;
-        suggested: string;
-        versions: Array<{ version: string; until: string }>;
-        /** Why it cannot be added to this server. */
-        refusal: string | null;
-    } | null;
+    offer:
+        | (NewProgram & {
+              /** Why it cannot be added to this server. */
+              refusal: string | null;
+          })
+        | null;
     /** The last installation, unless it is over and worked. */
-    installation: {
-        kind: DatabaseKind;
-        version: string;
-        state: 'installing' | 'failed';
-        error: string | null;
-        log: OutputLine[];
-        started_at: Timestamp;
-        finished_at: Timestamp | null;
-    } | null;
+    installation: ProgramInstallation | null;
+}
+
+/** The program that Sokmo can add to a server. */
+export interface NewProgram {
+    kind: DatabaseKind;
+    suggested: string;
+    versions: Array<{ version: string; until: string }>;
+}
+
+export interface ProgramInstallation {
+    kind: DatabaseKind;
+    version: string;
+    state: 'installing' | 'failed';
+    error: string | null;
+    log: OutputLine[];
+    started_at: Timestamp;
+    finished_at: Timestamp | null;
 }
 
 /** What a server carries. */
@@ -639,7 +648,15 @@ export interface SitesIndexPageProps {
 
 export interface SiteCreatePageProps {
     has_database_servers?: boolean;
-    database_servers?: { project_id?: string; id: string; name: string; private_ip_address?: string | null }[];
+    database_servers?: {
+        project_id?: string;
+        id: string;
+        name: string;
+        private_ip_address?: string | null;
+        databases?: DatabaseHost;
+    }[];
+    /** What Sokmo can add to a server, with its versions. */
+    new_program?: NewProgram;
     site_names: string[];
     reserved_slugs: string[];
     reserved_names: string[];
@@ -750,7 +767,9 @@ export interface SiteShowPageProps {
     database?: SiteDatabase | null;
     /** Used and total bytes of the disk the database is on; null when the server has not told lately. */
     database_disk?: [number, number] | null;
-    database_choice?: 'local' | 'server' | 'none';
+    database_choice?: 'local' | 'server' | 'file' | 'none';
+    /** The database program that its setup waits for, or failed on. */
+    setup_database?: (ProgramInstallation & { server_id: PublicId; server_name: string }) | null;
     /** Null when Sokmo looks after no database of this site. */
     database_logins?: DatabaseLogins | null;
     database_login_change?: PasswordChange | null;

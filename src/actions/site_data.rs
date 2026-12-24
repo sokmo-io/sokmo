@@ -19,6 +19,9 @@ pub struct Database {
 #[derive(Serialize, Deserialize)]
 struct Facts {
     version: u32,
+    /// Such as `9.7`, for a program whose first number does not say enough.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    release: Option<String>,
     bytes: u64,
     connections: u64,
     tables: u64,
@@ -40,7 +43,7 @@ impl Database {
         self.facts.tables
     }
 
-    /// PostgreSQL's major version.
+    /// The first number of the program's version.
     pub fn version(&self) -> u32 {
         self.facts.version
     }
@@ -56,7 +59,7 @@ pub(super) async fn forget_database(site_id: Option<u64>) -> laravel::Result<()>
 }
 
 pub async fn database(site: &Site, refresh: bool) -> laravel::Result<Database> {
-    if site.database == "none" {
+    if !site.uses_program() {
         return Err(laravel::abort(404));
     }
     let key = format!("site:database:{}", site.public_id);
@@ -158,7 +161,7 @@ async fn query<T: DeserializeOwned>(site: &Site, target: &SiteTarget, report: Re
         (remote.connect_for_poll(&host).await?, command)
     } else {
         let connection = remote.connect_for_poll(&site.server).await?;
-        let command = report.command(target, connection.agent());
+        let command = report.command(target, site.database_program(), connection.agent());
         (connection, command)
     };
     let mut running = connection.runner.run(&command).await?;

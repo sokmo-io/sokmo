@@ -289,8 +289,11 @@ impl JobRequest {
             memory_mib,
             file_mib,
         } = self.limits;
+        // Backups and restores know only PostgreSQL. With another program they must never begin.
         let identity = |database: &DatabaseIdentity| {
-            crate::database::is_identifier(&database.name) && crate::database::valid_owner(&database.owner)
+            database.kind == DatabaseKind::Postgresql
+                && crate::database::is_identifier(&database.name)
+                && crate::database::valid_owner(&database.owner)
         };
         let work = match &self.work {
             JobWork::MeasureDump { database } => identity(database),
@@ -842,6 +845,7 @@ mod tests {
         DatabaseIdentity {
             name: "shop".into(),
             owner: "owner-1".into(),
+            kind: DatabaseKind::Postgresql,
         }
     }
 
@@ -910,6 +914,7 @@ mod tests {
                 database: DatabaseIdentity {
                     name: "shop host=203.0.113.9".into(),
                     owner: "owner-1".into(),
+                    kind: DatabaseKind::Postgresql,
                 },
             };
         }));
@@ -918,6 +923,7 @@ mod tests {
                 database: DatabaseIdentity {
                     name: "shop".into(),
                     owner: "'".into(),
+                    kind: DatabaseKind::Postgresql,
                 },
             };
         }));

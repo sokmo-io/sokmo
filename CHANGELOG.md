@@ -7,6 +7,15 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+**Create a site** lets you choose the database: **MySQL**, **PostgreSQL** or **SQLite**. The one that your app uses is
+suggested, from `DB_CONNECTION` in its `.env.example`. Each card says what the program needs in memory on that server, or that it
+runs there already. When the server has no MySQL yet, you pick 9.7 or 8.4, and Sokmo installs it first. The setup of the site
+waits for it, and the page of the site shows both. When the installation fails, the site says why, and **Retry setup** does both
+again. The database can also be on a database server of the same project: the page shows what each of them runs. When MySQL cannot
+work on a server, its card says why. SQLite is one file in the `shared` folder of the site, so a deploy never replaces it.
+Sokmo does not back up MySQL and SQLite yet, and it cannot make logins for people in MySQL; the pages say so. AI agents choose
+with `database_kind` and `database_version` in `create_site`, and read `setup` from `site_status`.
+
 When the first deploy of a site fails, **Deploy now** offers the same build again and says at which step it failed. Before, it
 only said that there was no untried build, also after you had added what was missing. The page of the site has **Deploy again**.
 
@@ -18,7 +27,7 @@ the line between them. The line says how they are connected, **Private network**
 site stands beside its database, with the size of that database, and every server shows its memory and storage in GB. When a
 database server does not answer, the first sentence names it and says how many sites use it. One server that does everything
 looks as simple as before, and a project with many servers shows them as a list. The page never waits for a server: it shows
-the last known values. The size of a PostgreSQL database is read once an hour; for MySQL and MariaDB the page shows no size yet.
+the last known values. The size of each database is read once an hour.
 
 **App and database on two servers** is a new choice on **Add a server**. Sokmo makes both droplets in your DigitalOcean account in
 one step: you pick the region once, a name and a size for each, the web server, and MySQL or PostgreSQL. You see the price of each
@@ -56,8 +65,15 @@ MySQL 9.7 or 8.4, see how long each version gets fixes, and see the memory of th
 follows the installation, also after you closed it, and says why when it fails. After that it shows both programs with their
 version, memory, connections and the month of their last fixes. Sokmo says at once when MySQL does not fit: too little memory, a
 server with an Arm processor, or an agent that is too old. Its log is on the page **Logs** of the server, and **Updates** names
-its updates and has a button for a restart that it waits for. It needs sokmo-agent 0.15.0. New sites still get PostgreSQL. AI agents
+its updates and has a button for a restart that it waits for. It needs sokmo-agent 0.15.0. AI agents
 read the programs of a server from `list_servers` and the kind of a site's database from `list_sites` and `site_status`.
+
+A site can have its database in MySQL, on its own server or on a database server. Every site has a database and a login of its
+own there, and no other site can read it. A new password, the size and the largest tables, the queue, **Where it stops** and the
+removal of the site work as with PostgreSQL. On a database server Sokmo uses the private network when there is one. Otherwise the
+connection is encrypted and the app checks the server's certificate. When MySQL must restart for it and other apps have data
+there, Sokmo waits until a person restarts it. Backups, restores and logins for people are not there yet for such a site, and
+Sokmo says so. It needs sokmo-agent 0.15.0.
 
 The page of a site that is down shows **Where it stops**: visitors, the web server, the app and its database in a row, with a
 cross on the part or on the line between two parts that does not work. The frame of the server is around what lives on it. For
@@ -920,6 +936,13 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 - Small updates of MySQL install by themselves. The next main version never does. `updates status` counts them.
 - `log mysql` reads the log of MySQL. Passwords in a statement are taken out before a line leaves the server.
 - Sites can reach port 3306 only on a server where Sokmo installed MySQL, and never 33060. No new site can take one of them.
+- It makes the database of a site in MySQL too: `db create`, `db status`, `db queue`, `db remote` and the removal of a site take
+  the kind. A request without one is for PostgreSQL. A database or a login that Sokmo did not make for that site is never taken.
+- On a database server, MySQL listens on one more address for sites elsewhere, with a firewall rule for each app server, and with
+  TLS where the address is public. It starts also when the server lost one of these addresses. MySQL asks no name server who
+  connects.
+- `db remote` can open the port of PostgreSQL or MySQL for one app server to test the way, without a login, and closes it by itself
+  after 10 minutes if nobody does.
 - A new question tells where a site that is down stops: whether the web server and the app run, what the app answers on its own
   socket or port, whether the app's login gets into its database, and the newest error of its log with how often it came. It only
   reads and starts nothing. No password leaves the server, and it is never in a command line.

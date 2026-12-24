@@ -1,0 +1,98 @@
+import { expect, it } from 'vite-plus/test';
+
+import {
+    databaseCard,
+    databaseWarning,
+    extraMemory,
+    offeredDatabases,
+    suggestedDatabase,
+    usedBy,
+} from './databaseChoice';
+import type { AppDatabase, Project } from './findings';
+
+const app = (value: AppDatabase | null, certainty: 'found' | 'guessed' = 'found') =>
+    ({ database: { value, certainty, file: '.env.example' } }) as Project;
+
+it('suggests what the app uses, and PostgreSQL when that says nothing', () => {
+    const kind = (...of: Parameters<typeof app>) => suggestedDatabase(app(...of)).kind;
+    expect(kind('mysql')).toBe('mysql');
+    expect(kind('mysql', 'guessed')).toBe('mysql');
+    expect(kind('mariadb')).toBe('mysql');
+    expect(kind('postgresql')).toBe('postgresql');
+    expect(kind('sqlite')).toBe('sqlite');
+    // Every new Laravel app starts with it, so it is no choice of anybody.
+    expect(kind('sqlite', 'guessed')).toBe('postgresql');
+    expect(kind('sqlserver')).toBe('postgresql');
+    expect(suggestedDatabase(null).kind).toBe('postgresql');
+});
+
+it('offers a file only to an app that can open one', () => {
+    expect(offeredDatabases(app('mysql'), 'php')).toContain('sqlite');
+    expect(offeredDatabases(app('postgresql'), 'rust')).not.toContain('sqlite');
+    expect(offeredDatabases(app('sqlite'), 'go')).toContain('sqlite');
+    expect(offeredDatabases(null, null)).toEqual(['mysql', 'postgresql']);
+});
+
+it('warns in one sentence when the app is made for another one', () => {
+    expect(databaseWarning(app('mysql'), 'php', 'postgresql')).toBe(
+        'Your app is made for MySQL. Run its tests on PostgreSQL first.',
+    );
+    expect(databaseWarning(app('mysql', 'guessed'), 'php', 'postgresql')).toContain('is probably made for');
+    expect(databaseWarning(app('postgresql'), 'rust', 'mysql')).toContain('needs another database driver for MySQL');
+    for (const [project, kind] of [
+        [app('mysql'), 'mysql'],
+        [app('mysql'), null],
+        [app('sqlite', 'guessed'), 'postgresql'],
+        [app(null), 'mysql'],
+    ] as const)
+        expect(databaseWarning(project, 'php', kind)).toBeNull();
+});
+
+it('says how a program stands on the server', () => {
+    const program = (state: 'installing' | 'ready' | 'failed') => ({
+        kind: 'mysql' as const,
+        version: '9.7',
+        state,
+        until: null,
+        sites: [],
+        used_by: 0,
+    });
+    const host = (state?: 'installing' | 'ready' | 'failed', refusal: string | null = null) => ({
+        programs: state ? [program(state)] : [],
+        memory: null,
+        refusal,
+    });
+    expect(databaseCard('mysql', host('ready')).state).toBe('ready');
+    expect(databaseCard('mysql', host('installing')).state).toBe('installing');
+    // One that failed can be tried again, and nothing of it is there.
+    expect(databaseCard('mysql', host('failed'))).toEqual({ kind: 'mysql', state: 'new', refusal: undefined });
+    expect(databaseCard('mysql', host(undefined, 'No room.')).refusal).toBe('No room.');
+    // The reason is about MySQL only.
+    expect(databaseCard('postgresql', host(undefined, 'No room.')).refusal).toBeUndefined();
+    expect(databaseCard('postgresql', undefined).refusal).toContain('no database server');
+    expect(databaseCard('sqlite', undefined)).toEqual({ kind: 'sqlite', state: 'file' });
+});
+
+it('shows what a new program takes of the memory that is free', () => {
+    const memory = {
+        total: 4096,
+        kept: 600,
+        sites: true,
+        programs: [{ kind: 'postgresql' as const, now: 200, most: 1000 }],
+        offered: { kind: 'mysql' as const, now: 205, most: 717 },
+    };
+    const extra = extraMemory(memory)!;
+    expect(extra.text).toBe('0.2 to 0.7\u00a0GB');
+    expect(Math.round(extra.most)).toBe(29);
+    expect(extraMemory({ ...memory, offered: null })).toBeNull();
+    expect(extraMemory(null)).toBeNull();
+    // A server with less room than it takes is full, and not more than that.
+    expect(extraMemory({ ...memory, total: 1700 })!.most).toBe(100);
+});
+
+it('names a few of the sites in a program', () => {
+    expect(usedBy({ sites: ['api'], used_by: 1 })).toBe('api');
+    expect(usedBy({ sites: ['api', 'blog'], used_by: 2 })).toBe('api and blog');
+    expect(usedBy({ sites: ['api', 'blog', 'shop'], used_by: 3 })).toBe('api, blog and 1 other');
+    expect(usedBy({ sites: ['api', 'blog', 'shop'], used_by: 14 })).toBe('api, blog and 12 others');
+});

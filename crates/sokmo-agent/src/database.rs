@@ -5,6 +5,8 @@
 //! And while [`UNFINISHED`] exists its service does not start, whoever starts it: a first installation
 //! that was cut off can have a root account without a password.
 
+use std::net::IpAddr;
+
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use sokmo_engine::database::{DatabaseKind, DatabaseProgram};
@@ -15,8 +17,11 @@ use sokmo_engine::restore::Space;
 use crate::SYSTEMCTL;
 use crate::host::{self, Host, System};
 use crate::php::{self, Php};
-use crate::remote_db::query;
+use crate::remote_db::{self, query};
 use crate::system::{self, Tuning, change, install_files, mysql_config, role};
+
+pub mod listen;
+pub mod sites;
 
 pub const MYSQL_UNIT: &str = "mysql.service";
 
@@ -116,7 +121,7 @@ Unattended-Upgrade::Origins-Pattern {{ \"origin={},codename=${{distro_codename}}
     }
 
     /// The kernel ends any other program first when the memory is full, as with PostgreSQL's own unit.
-    fn drop_in_text(memory: u64) -> String {
+    fn drop_in_text(memory: u64, network: bool) -> String {
         // Measured on 2 GB with 40 busy clients: MySQL keeps 347 MB afterwards instead of 520, and is as
         // fast. With many processors the threads would wait for each other.
         let arenas = if memory < MEASURES_ITSELF {
@@ -124,16 +129,25 @@ Unattended-Upgrade::Origins-Pattern {{ \"origin={},codename=${{distro_codename}}
         } else {
             ""
         };
+        let (network, addresses) = if network {
+            (
+                "Wants=network-online.target\nAfter=network-online.target\n",
+                "# An address that the server has no more would stop it. Without that one, the other apps go on.
+ExecStartPre=-+/usr/sbin/sokmo-agent database listen\n",
+            )
+        } else {
+            ("", "")
+        };
         format!(
             "# Managed by the sokmo-agent package.
 [Unit]
 ConditionPathExists=!{UNFINISHED}
 # At the end of the server the sites stop first.
 Before=sokmo-sites.slice
-
+{network}
 [Service]
 OOMScoreAdjust=-900
-{arenas}"
+{arenas}{addresses}"
         )
     }
 }
@@ -172,6 +186,8 @@ pub fn execute(args: &[&str], data: &[u8]) -> Result<()> {
             let _locks = host::site_locks(&System)?;
             restart(&System, kind)
         }
+        // MySQL calls this before it starts, also while another command holds the locks.
+        ["listen"] => listen::refresh(&System),
         _ => bail!("Unknown operation"),
     }
 }
@@ -309,8 +325,9 @@ fn add(host: &impl Host, php: &Php<'_, impl Host>, program: &Program, wanted: &I
     for folder in [mysql_config::LISTEN_FOLDER, mysql_config::FOLDER, program.drop_in] {
         host.exec("/usr/bin/install", &["-d", "-m", "0755", folder])?;
     }
-    drop_in(host, program)?;
-    mysql_config::write(host, &settings(host)?)?;
+    let addresses = listen::addresses(host)?;
+    drop_in(host, program, &addresses)?;
+    mysql_config::write(host, &settings(host)?, &addresses)?;
     if begun {
         // An empty folder makes the package begin again.
         empty(host)?;
@@ -380,8 +397,11 @@ fn empty(host: &impl Host) -> Result<()> {
     Ok(())
 }
 
-fn drop_in(host: &impl Host, program: &Program) -> Result<()> {
-    let (path, text) = (program.drop_in_path(), Program::drop_in_text(Tuning::memory(host)?));
+fn drop_in(host: &impl Host, program: &Program, addresses: &[IpAddr]) -> Result<()> {
+    // Also while the server misses an address: it can be back at the next start.
+    let network = addresses.len() > 1 || !remote_db::addresses(host, program.kind)?.is_empty();
+    let text = Program::drop_in_text(Tuning::memory(host)?, network);
+    let path = program.drop_in_path();
     change(host, [(path.as_str(), Some(text.as_str()))], || {
         host.exec(SYSTEMCTL, &["daemon-reload"])?;
         Ok(())
@@ -419,9 +439,10 @@ pub fn configure(host: &impl Host) -> Result<()> {
     let files = program.source_files(&installed.version, php::codename(host)?);
     let files = files.iter().map(|(path, content)| (*path, Some(content.as_str())));
     install_files(host, files, |_| Ok(()))?;
-    drop_in(host, program)?;
+    let addresses = listen::addresses(host)?;
+    drop_in(host, program, &addresses)?;
     let settings = settings(host)?;
-    mysql_config::write(host, &settings)?;
+    mysql_config::write(host, &settings, &addresses)?;
     if matches!(unit_state(host, program)?.as_str(), "failed" | "activating") {
         // Broken files can be the reason, and they are right again. One that starts slowly is waited for.
         host.exec(SYSTEMCTL, &["start", program.unit])?;
@@ -436,7 +457,7 @@ pub fn configure(host: &impl Host) -> Result<()> {
             println!("{} restart pending", program.kind.name());
         }
     }
-    Ok(())
+    listen::configure(host, &addresses)
 }
 
 /// Whether settings wait for a restart. `None` without a program beside PostgreSQL.
@@ -492,22 +513,26 @@ pub fn look(host: &impl Host, sql: &str) -> Result<String> {
 }
 
 fn ask_for(host: &impl Host, sql: &str, seconds: &str) -> Result<String> {
-    host.run(
-        "/usr/bin/timeout",
-        &[
-            "--kill-after=2",
-            seconds,
-            "/usr/bin/mysql",
-            // Must come first. Without it, files of root could change what this does.
-            "--no-defaults",
-            "--protocol=socket",
-            "--user=root",
-            "--batch",
-            "--skip-column-names",
-        ],
-        sql.as_bytes(),
-        &[0],
-    )
+    ask_as(host, "root", sql, seconds, &[])
+}
+
+/// As an account that only root of the server can be.
+fn ask_as(host: &impl Host, user: &str, sql: &str, seconds: &str, options: &[&str]) -> Result<String> {
+    let user = format!("--user={user}");
+    let mut args = vec![
+        "--kill-after=2",
+        seconds,
+        "/usr/bin/mysql",
+        // Must come first. Without it, files of root could change what this does.
+        "--no-defaults",
+        "--protocol=socket",
+        &user,
+        "--batch",
+        "--skip-column-names",
+        "--default-character-set=utf8mb4",
+    ];
+    args.extend(options);
+    host.run("/usr/bin/timeout", &args, sql.as_bytes(), &[0])
 }
 
 /// The programs that Sokmo looks after. What one of them does not tell stays empty.
@@ -521,6 +546,13 @@ fn status(host: &impl Host) -> Vec<DatabaseProgram> {
         .into_iter()
         .chain(other.and_then(|installed| other_status(host, &installed, memory).ok()))
         .collect()
+}
+
+/// MySQL or MariaDB from Sokmo, as it is now.
+pub fn beside(host: &impl Host) -> Result<Option<DatabaseProgram>> {
+    ready(host)?
+        .map(|installed| other_status(host, &installed, Tuning::memory(host).unwrap_or(0)))
+        .transpose()
 }
 
 fn other_status(host: &impl Host, installed: &Installed, memory: u64) -> Result<DatabaseProgram> {

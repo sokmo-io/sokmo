@@ -46,24 +46,13 @@ it('shows what is free, or why it is not known', () => {
 });
 
 it('fills in the plan as a person chooses', () => {
-    const plan = {
-        repository: 'acme/shop',
-        branch: 'main',
-        known: true,
-        build: false,
-        domain: '',
-        database: {},
-        workers: 2,
-    };
+    const plan = { repository: 'acme/shop', build: false, site: 'shop', app: 'laravel', domain: '', database: null };
     const empty = render(<SitePlan {...plan} />);
-    expect(empty).toMatch(/shop.*main.*Build, waits for a workflow.*Server.*Database.*2 workers.*Web address/s);
-    const chosen = render(
-        <SitePlan {...plan} build server="web-1" domain="shop.example.com" database={{ on: 'db-1' }} workers={1} />,
-    );
-    expect(chosen).toMatch(/GitHub Actions.*web-1.*Database on db-1.*1 worker.*shop\.example\.com/s);
-    expect(render(<SitePlan {...plan} database={null} />)).not.toContain('Database');
-    // Nobody knows yet what the app is, so it promises nothing.
-    const unknown = render(<SitePlan {...plan} known={false} server="web-1" build />);
-    expect(unknown).toMatch(/Build.*web-1/s);
-    expect(unknown).not.toMatch(/GitHub Actions|Database|worker|Schedule/);
+    expect(empty).toMatch(/waits for a build workflow.*Server.*shop.*Web address/s);
+    const chosen = { ...plan, build: true, server: 'web-1', domain: 'shop.example.com' };
+    const here = render(<SitePlan {...chosen} database={{ kind: 'mysql', name: 'MySQL 9.7' }} />);
+    expect(here).toMatch(/builds on GitHub.*web-1.*shop.*MySQL 9\.7.*shop\.example\.com/s);
+    // A database on another server stands in a frame with the name of that one.
+    const there = render(<SitePlan {...chosen} database={{ kind: 'postgresql', name: 'PostgreSQL 18', on: 'db-1' }} />);
+    expect(there).toMatch(/web-1.*shop.*db-1.*PostgreSQL 18/s);
 });

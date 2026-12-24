@@ -10,7 +10,6 @@ use laravel::prelude::*;
 use laravel::time::{Dates, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sokmo_engine::database::DatabaseKind;
 use sokmo_mcp::ToolName;
 
 use crate::actions::backups::BackupPart;
@@ -642,8 +641,8 @@ pub struct SiteDetail {
     pub environment_restart: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub environment_error: Option<String>,
-    /// The program of its database, wherever that is.
-    pub database_kind: DatabaseKind,
+    /// The program of its database, wherever that is, or `sqlite` when it is a file.
+    pub database_kind: String,
     pub removing: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub removal_error: Option<String>,
@@ -746,7 +745,7 @@ impl From<&Site> for SiteDetail {
             runtime: site.runtime,
             binary_name: site.binary_name.clone(),
             php_version: site.php_version.clone(),
-            database_kind: site.database_program(),
+            database_kind: site.database_kind.clone(),
             port: (site.runtime != Runtime::Php).then_some(site.port),
             health_path: site.health_path.clone(),
             status: site.status,

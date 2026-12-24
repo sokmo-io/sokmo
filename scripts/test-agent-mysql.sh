@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # Proves on a real server what the unit tests cannot: that the agent installs MySQL without ever
-# opening it to the internet, refuses what it must not touch, survives a cut-off install, and keeps the
-# settings, updates and memory in order. It kills dpkg and MySQL in the middle of their work and removes
+# opening it to the internet, refuses what it must not touch, survives a cut-off install, keeps the
+# settings, updates and memory in order, and keeps the databases of sites apart. It kills dpkg and MySQL in the middle of their work and removes
 # MySQL with its data, so run it only on a server you can throw away. Needs root, Ubuntu 24.04 or 26.04
 # on x86 with at least 2 GB, without MySQL and without sites, and the sokmo-agent to test at
 # /usr/sbin/sokmo-agent.
 #
 #   test-agent-mysql.sh all <9.7|8.4>      every check, about 10 minutes; MySQL stays
 #   test-agent-mysql.sh after-reboot       run it once more after a restart of the server
+#   test-agent-mysql.sh sites              databases for sites, once MySQL is there: on a database server
+#                                          for sites elsewhere, on another one for its own
 #   test-agent-mysql.sh clean              remove what the checks made, and MySQL with its data
 set -Eeuo pipefail
 
@@ -23,6 +25,7 @@ files=("$key" "$source" /etc/apt/preferences.d/sokmo-mysql /etc/apt/apt.conf.d/5
     "$listen" "$settings" "$state" "$unfinished")
 work=/var/tmp/sokmo-mysqltest
 ports=$work/ports
+elsewhere=sokmo-mysqltest
 failures=0
 export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l LC_ALL=C.UTF-8
 
@@ -129,6 +132,7 @@ uncover() {
 }
 clean() {
     rm -f "$ports" /etc/apt/sources.list.d/mysqltest.list
+    ip netns delete "$elsewhere" 2>/dev/null || true
     if [[ -n ${stopped:-} ]]; then kill -CONT "$stopped" 2>/dev/null || true; fi
     uncover
     sleep 0.2
@@ -392,6 +396,188 @@ after_reboot() {
     result
 }
 
+owner() { echo "0193f2a1-${1//_/-}"; }
+accounts() { sql "SELECT IFNULL(GROUP_CONCAT(user, '@', host, IF(account_locked = 'Y', ' locked', '') ORDER BY user, host SEPARATOR ' '), '') FROM mysql.user WHERE user IN ('shop_1', 'shopx1')"; }
+nothing_left() {
+    is "$(sql "SELECT (SELECT COUNT(*) FROM mysql.user WHERE user IN ('shop_1', 'shopx1'))
+        + (SELECT COUNT(*) FROM mysql.db WHERE user IN ('shop_1', 'shopx1'))
+        + (SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name IN ('shop_1', 'shopx1'))")" 0
+}
+login() { # <address> <user> <password> <sql> [option…]
+    MYSQL_PWD=$3 timeout 10 mysql --no-defaults --protocol=tcp --host="$1" --user="$2" --connect-timeout=5 \
+        --get-server-public-key --batch --skip-column-names -e "$4" "${@:5}"
+}
+kept_apart() { # <command…>: how to sign in as <user> <password> <sql>
+    check "shop_1 writes and reads" is "$("$@" shop_1 "$first" "CREATE TABLE IF NOT EXISTS shop_1.orders (name VARCHAR(20) PRIMARY KEY); REPLACE shop_1.orders VALUES ('Zoë 🎁'); SELECT name FROM shop_1.orders")" 'Zoë 🎁'
+    "$@" shopx1 "$second" 'CREATE TABLE IF NOT EXISTS shopx1.secret (id INT PRIMARY KEY)' || true
+    check "it sees no other database" is "$("$@" shop_1 "$first" 'SHOW DATABASES' | sort | tr '\n' ' ')" 'information_schema performance_schema shop_1 '
+    check "nor shopx1, which its name would match" fails "$@" shop_1 "$first" 'SELECT * FROM shopx1.secret'
+    check "nor the accounts" fails "$@" shop_1 "$first" 'SELECT user FROM mysql.user'
+    check "and makes no account" fails "$@" shop_1 "$first" "CREATE USER 'x'@'localhost'"
+    check "a wrong password is refused" fails "$@" shop_1 "$second" 'SELECT 1'
+}
+no_secrets() {
+    check "no password in the journal" fails grep -qE "$first|$second" <(journalctl -b -o cat --no-pager)
+    check "nor in a file" fails grep -rqE "$first|$second" /var/lib/sokmo /etc/mysql /var/log/mysql
+}
+
+sites() {
+    local first second
+    runs || { echo "Install MySQL first: $0 all <9.7|8.4>" >&2; exit 1; }
+    nothing_left || { echo "MySQL has a shop_1 or shopx1 already." >&2; exit 1; }
+    exec </dev/null
+    trap clean EXIT
+    mkdir -p "$work"
+    # What the panel makes too: 32 letters and digits.
+    first=$(openssl rand -hex 16)
+    second=$(openssl rand -hex 16)
+    if [[ $(</var/lib/sokmo/role.json) == '"database"' ]]; then
+        sites_elsewhere
+    else
+        sites_here
+    fi
+    result
+}
+
+add_site() { # <id> <name>
+    printf '{"id":%s,"user":"%s","database":"%s","owner":"%s","slug":"%s","domain":"%s.internal","aliases":[],"www_redirect":true,"port":%s,"binary_name":"app","workers":1,"queues":[]}' \
+        "$1" "$2" "$2" "$(owner "$2")" "${2//_/-}" "${2//_/-}" $((8100 + $1)) | "$agent" site apply
+}
+create() { printf '{"password":"%s","kind":"mysql"}' "$2" | "$agent" db create "$1"; }
+
+sites_here() {
+    local to=(login 127.0.0.1) time cut=0
+    echo "== Sites on this server"
+    check "two sites" add_site 1 shop_1
+    check "and another" add_site 2 shopx1
+    check "a database for the first" create 1 "$first"
+    check "and for the other" create 2 "$second"
+    check "a second run changes nothing" create 1 "$first"
+    check "the accounts" is "$(accounts)" 'shop_1@127.0.0.1 shop_1@localhost shopx1@127.0.0.1 shopx1@localhost'
+    kept_apart "${to[@]}"
+    check "its Unix user cannot write without the password" fails runuser -u shop_1 -- mysql --no-defaults -e 'CREATE TABLE shop_1.x (id INT)'
+    check "nor be another site" fails runuser -u shop_1 -- mysql --no-defaults --user=shopx1 -e 'SELECT 1'
+    check "nor root" fails runuser -u shop_1 -- mysql --no-defaults --user=root -e 'SELECT 1'
+    check "a site has 31 connections" is "$(sql "SELECT max_user_connections FROM mysql.user WHERE user = 'shop_1' AND host = '127.0.0.1'")" 31
+    check "the panel can read its size" has "$("$agent" db status 1)" '"tables":1'
+    check "another password" create 1 "$second"
+    check "is the only one" fails "${to[@]}" shop_1 "$first" 'SELECT 1'
+    check "and works" "${to[@]}" shop_1 "$second" 'SELECT 1'
+    no_secrets
+
+    echo "== What is not of a site"
+    check "a site without a database" add_site 3 wiki
+    sql 'CREATE DATABASE wiki'
+    check "a database that Sokmo did not make is refused" fails create 3 "$first"
+    check "and has no new account" is "$(sql "SELECT COUNT(*) FROM mysql.user WHERE user = 'wiki'")" 0
+    sql "DROP DATABASE wiki; CREATE USER 'wiki'@'%' IDENTIFIED BY 'by-hand'"
+    check "and so is a login" fails create 3 "$first"
+    sql "DROP USER 'wiki'@'%'"
+
+    echo "== Cut off"
+    for time in 005 010 015 020 025 030 035 040 050 060 080 100; do
+        "$agent" db create 3 <<<"{\"password\":\"$first\",\"kind\":\"mysql\"}" >/dev/null 2>&1 &
+        sleep "0.$time"
+        pkill -KILL -f 'sokmo-agent db create 3' || true
+        pkill -KILL -x mysql || true
+        wait %% 2>/dev/null || true
+        [[ $(sql "SELECT COUNT(*) FROM mysql.user WHERE user = 'wiki' AND account_locked = 'N'") == 2 ]] || cut=$((cut + 1))
+        check "after 0.$time s a second run finishes" create 3 "$second"
+        check "and the app gets in" "${to[@]}" wiki "$second" 'CREATE TABLE wiki.x (id INT)'
+        sql "DROP DATABASE IF EXISTS wiki; DROP USER IF EXISTS 'wiki'@'127.0.0.1', 'wiki'@'localhost'"
+    done
+    echo "       $cut of 12 were cut before the end"
+
+    echo "== Removal"
+    check "one that keeps the data" "$agent" site remove 2
+    check "lets nobody in" fails "${to[@]}" shopx1 "$second" 'SELECT 1'
+    check "the data is there" is "$(sql "SHOW TABLES FROM shopx1")" secret
+    sql "DROP DATABASE shopx1; DROP USER 'shopx1'@'127.0.0.1', 'shopx1'@'localhost'"
+    check "one with the data" "$agent" site remove 1 --drop-database
+    check "and a site that has none" "$agent" site remove 3 --drop-database
+    check "nothing is left" nothing_left
+}
+
+remote() { "$agent" db remote; }
+grant() { # <name> <password> <from> <address> <public>
+    printf '{"operation":"grant","site":{"name":"%s","owner":"%s","kind":"mysql"},"password":"%s","source":"%s","address":"%s","public":%s}' \
+        "$1" "$(owner "$1")" "$2" "$3" "$4" "$5" | remote
+}
+revoke() { # <name> <drop>
+    printf '{"operation":"revoke","site":{"name":"%s","owner":"%s","kind":"mysql"},"drop_database":%s}' "$1" "$(owner "$1")" "$2" | remote
+}
+from() { ip netns exec "$elsewhere" "$@"; }
+bound() { ss -Hltn 'sport = :3306 or sport = :33060' | awk '{print $4}' | sort | tr '\n' ' '; }
+rules() { ufw status | grep -c 3306 || true; }
+
+sites_elsewhere() {
+    # The app server is a network of its own. The public addresses are for examples, so nobody has them.
+    local here=10.199.7.1 app=10.199.7.2 other=10.199.7.3 public=203.0.113.1 public_app=203.0.113.2 address pid ca=$work/ca.pem
+    export -f login
+    local there=(from bash -c 'login "$@"' login "$here")
+    ip netns add "$elsewhere"
+    ip link add sokmo-here type veth peer name sokmo-there netns "$elsewhere"
+    ip address add "$here/24" dev sokmo-here
+    ip address add "$public/24" dev sokmo-here
+    ip link set sokmo-here up
+    for address in "$app" "$other" "$public_app"; do from ip address add "$address/24" dev sokmo-there; done
+    from ip link set sokmo-there up
+
+    echo "== Over a private network"
+    check "an address that this server does not have" fails grant shop_1 "$first" "$app" 10.199.7.77 false
+    check "opens nothing" is "$(rules) $(bound)" '0 127.0.0.1:3306 '
+    check "a database for a site elsewhere" grant shop_1 "$first" "$app" "$here" false
+    check "one address more" is "$(bound)" "$here:3306 127.0.0.1:3306 "
+    pid=$(main_pid)
+    check "another site beside it" grant shopx1 "$second" "$app" "$here" false
+    check "without a restart" is "$(main_pid)" "$pid"
+    check "one rule for the server, not for each site" is "$(rules)" 1
+    check "the accounts" is "$(accounts)" "shop_1@$app shop_1@localhost shopx1@$app shopx1@localhost"
+    kept_apart "${there[@]}"
+    check "another address does not get in" fails "${there[@]}" shop_1 "$first" 'SELECT 1' --bind-address="$other"
+
+    echo "== Over the internet"
+    check "a new address waits for a person: an app has data here" fails grant shop_1 "$first" "$public_app" "$public" true
+    check "the way in stays as it was" "${there[@]}" shop_1 "$first" 'SELECT 1'
+    check "moving needs an end first" revoke shop_1 false
+    check "the account is locked" fails "${there[@]}" shop_1 "$first" 'SELECT 1'
+    check "it says that it waits" fails grant shop_1 "$first" "$public_app" "$public" true
+    check "MySQL ran on" is "$(main_pid)" "$pid"
+    check "and so does the version" has "$("$agent" version)" database_restart_pending=true
+    check "a person restarts it" "$agent" database restart mysql
+    grant shop_1 "$first" "$public_app" "$public" true >"$ca" || true
+    check "then the site gets the authority" openssl x509 -in "$ca" -noout
+    there[5]=$public
+    check "with it, the app gets in" "${there[@]}" shop_1 "$first" 'SELECT 1' --ssl-ca="$ca" --ssl-mode=VERIFY_IDENTITY
+    check "without TLS it does not" fails "${there[@]}" shop_1 "$first" 'SELECT 1' --ssl-mode=DISABLED
+    openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=other -keyout /dev/null -out "$work/other.pem" 2>/dev/null
+    check "another authority is refused" fails "${there[@]}" shop_1 "$first" 'SELECT 1' --ssl-ca="$work/other.pem" --ssl-mode=VERIFY_IDENTITY
+    check "the data came along" is "$("${there[@]}" shop_1 "$first" 'SELECT name FROM shop_1.orders')" 'Zoë 🎁'
+    no_secrets
+
+    echo "== A new agent, and a start without an address"
+    pid=$(main_pid)
+    check "configure" "$agent" configure
+    check "nothing restarts" is "$(main_pid)" "$pid"
+    ip address delete "$here/24" dev sokmo-here
+    check "MySQL starts without an address that is gone" systemctl restart mysql.service
+    check "and listens on the other" is "$(bound)" "127.0.0.1:3306 $public:3306 "
+    ip address add "$here/24" dev sokmo-here
+    check "at the next start" systemctl restart mysql.service
+    check "it listens there again" is "$(bound)" "$here:3306 127.0.0.1:3306 $public:3306 "
+
+    echo "== Removal"
+    check "one that keeps the data" revoke shopx1 false
+    check "leaves the rule of the other site" is "$(rules)" 1
+    check "the data is there" is "$(sql "SHOW TABLES FROM shopx1")" secret
+    check "one with the data" revoke shop_1 true
+    check "and the kept one" revoke shopx1 true
+    check "nothing is left" nothing_left
+    check "no rule" is "$(rules)" 0
+    systemctl restart mysql.service
+    check "it listens on this server only" is "$(bound)" '127.0.0.1:3306 '
+}
+
 result() {
     echo
     if ((failures)); then
@@ -407,6 +593,7 @@ all)
     all "$2"
     ;;
 after-reboot) after_reboot ;;
+sites) sites ;;
 clean)
     clean
     take_away

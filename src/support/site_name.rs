@@ -97,6 +97,7 @@ mod tests {
                 owner: "owner-1".into(),
                 user: Some("app".into()),
                 database: None,
+                database_kind: Default::default(),
                 share_with: None,
                 slug: name.into(),
                 domain: "different.example".into(),

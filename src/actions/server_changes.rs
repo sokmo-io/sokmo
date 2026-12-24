@@ -292,6 +292,8 @@ impl LostService {
             (None, "pitu") => "Pitu".to_owned(),
             (None, "redis-server") => "Redis".to_owned(),
             (None, "valkey-server") => "Valkey".to_owned(),
+            (None, "mysql") => "MySQL".to_owned(),
+            (None, "mariadb") => "MariaDB".to_owned(),
             (None, unit) => match unit
                 .strip_prefix("postgresql@")
                 .and_then(|cluster| cluster.strip_suffix("-main"))

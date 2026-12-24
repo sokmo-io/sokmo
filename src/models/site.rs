@@ -41,7 +41,8 @@ pub struct Site {
     #[default]
     pub database: String,
     pub database_server_id: Option<u64>,
-    /// The program that keeps its data, wherever the database is. See [`Site::database_program`].
+    /// The program that keeps its data, wherever the database is: see [`Site::database_program`]. `sqlite`
+    /// for a site whose database is a file, which has no program.
     #[default]
     pub database_kind: String,
     pub database_network: Option<String>,
@@ -296,10 +297,21 @@ impl Site {
         DatabaseKind::from_key(&self.database_kind).unwrap_or_default()
     }
 
+    /// Whether a database program keeps its data, here or on another server.
+    pub fn uses_program(&self) -> bool {
+        matches!(self.database.as_str(), "local" | "server")
+    }
+
+    /// The SQLite file of a site that has one. It stands beside the releases, so no deploy replaces it.
+    pub fn database_file(&self) -> Option<String> {
+        (self.database == "file").then(|| format!("{}/shared/database.sqlite", self.base_dir()))
+    }
+
     pub fn database_identity(&self) -> sokmo_engine::agent::DatabaseIdentity {
         sokmo_engine::agent::DatabaseIdentity {
             name: self.database_name(),
             owner: self.public_id.to_string(),
+            kind: self.database_program(),
         }
     }
 

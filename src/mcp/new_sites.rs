@@ -3,7 +3,11 @@
 
 use std::collections::HashSet;
 
-use sokmo_mcp::{AppPhp, BuildState, BuildWorkflow, Caller, FolderApp, Found, PanelError, RepositoryApp};
+use sokmo_engine::database::DatabaseKind;
+use sokmo_mcp::{
+    AppPhp, BuildState, BuildWorkflow, Caller, DatabaseChoice, DatabaseKindChoice, FolderApp, Found, PanelError,
+    RepositoryApp,
+};
 
 use super::{Result, id, internal, lookup_error, signed, team, team_server};
 use crate::actions::php_versions::cannot_host;
@@ -21,6 +25,15 @@ pub(super) const fn runtime(runtime: Runtime) -> sokmo_mcp::Runtime {
         Runtime::Rust => sokmo_mcp::Runtime::Rust,
         Runtime::Go => sokmo_mcp::Runtime::Go,
         Runtime::Php => sokmo_mcp::Runtime::Php,
+    }
+}
+
+/// The kind as `sites.database_kind` has it.
+pub(super) const fn kind_key(kind: DatabaseKindChoice) -> &'static str {
+    match kind {
+        DatabaseKindChoice::Postgresql => "postgresql",
+        DatabaseKindChoice::Mysql => "mysql",
+        DatabaseKindChoice::Sqlite => "sqlite",
     }
 }
 
@@ -175,8 +188,39 @@ impl App {
         }
     }
 
-    /// What a person has to do or to know. `php` is the version of the site.
-    fn notes(&self, php: Option<&str>) -> Vec<String> {
+    /// The database that the app is made for, when that is not the one of `kind`.
+    fn other_database(&self, kind: DatabaseKindChoice) -> Option<String> {
+        let database = &self.project()?.database;
+        let value = database.value?;
+        let same = matches!(
+            (value, kind),
+            (Database::Postgresql, DatabaseKindChoice::Postgresql)
+                | (Database::Mysql, DatabaseKindChoice::Mysql)
+                | (Database::Sqlite, DatabaseKindChoice::Sqlite)
+        );
+        let sure = database.certainty == Certainty::Found;
+        (!same).then(|| {
+            let how = if sure { "is built for" } else { "probably uses" };
+            format!("The app {how} {}.", database_name(value))
+        })
+    }
+
+    /// Which database, when the app is made for another one than a site gets by itself. SQLite in
+    /// `.env.example` is only what every new Laravel app starts with.
+    fn database_question(&self) -> Option<String> {
+        let database = &self.project()?.database;
+        let kinds = match database.value? {
+            Database::Mysql | Database::Mariadb => "mysql or postgresql",
+            Database::Sqlite if database.certainty == Certainty::Found => "sqlite or postgresql",
+            _ => return None,
+        };
+        let uses = self.other_database(DatabaseKindChoice::Postgresql)?;
+        Some(format!("Which database? {uses} Pass {kinds} as database_kind."))
+    }
+
+    /// What a person has to do or to know. `php` is the version of the site, and `kind` its database, or
+    /// nothing when it gets none.
+    fn notes(&self, php: Option<&str>, kind: Option<DatabaseKindChoice>) -> Vec<String> {
         let mut notes = Vec::new();
         if self.found.project.is_none() {
             notes.push(format!(
@@ -236,17 +280,10 @@ impl App {
                 missing.join(", ")
             ));
         }
-        if let Some(database) = project
-            .database
-            .value
-            .filter(|database| *database != Database::Postgresql)
+        if let Some(kind) = kind
+            && let Some(uses) = self.other_database(kind)
         {
-            let sure = project.database.certainty == Certainty::Found;
-            notes.push(format!(
-                "The app {} {}. Sokmo sets up PostgreSQL.",
-                if sure { "is built for" } else { "probably uses" },
-                database_name(database)
-            ));
+            notes.push(format!("{uses} Sokmo sets up {}.", kind_name(kind)));
         }
         let cannot: Vec<&str> = project
             .running
@@ -342,6 +379,14 @@ const fn database_name(database: Database) -> &'static str {
     }
 }
 
+const fn kind_name(kind: DatabaseKindChoice) -> &'static str {
+    match kind {
+        DatabaseKindChoice::Postgresql => "PostgreSQL",
+        DatabaseKindChoice::Mysql => "MySQL",
+        DatabaseKindChoice::Sqlite => "SQLite",
+    }
+}
+
 const fn feature_name(feature: Feature) -> &'static str {
     match feature {
         Feature::Queue => "Queue worker",
@@ -405,9 +450,17 @@ pub(super) async fn inspect(
         missing: app
             .refusal()
             .into_iter()
-            .chain(app.notes(php.as_ref().and_then(|php| php.suggested.as_deref())))
+            .chain(
+                app.notes(
+                    php.as_ref().and_then(|php| php.suggested.as_deref()),
+                    // The question says it already.
+                    app.database_question()
+                        .is_none()
+                        .then_some(DatabaseKindChoice::Postgresql),
+                ),
+            )
             .collect(),
-        questions: app.question().into_iter().collect(),
+        questions: app.question().into_iter().chain(app.database_question()).collect(),
         php,
         repository: app.repository,
         branch: app.branch,
@@ -473,6 +526,10 @@ pub(super) async fn fill_in(caller: &Caller, site: &sokmo_mcp::NewSite) -> Resul
         Some(server) => pick_database(caller, site, server, &mut questions).await?,
         None => None,
     };
+    let without = matches!(site.database, Some(DatabaseChoice::None));
+    if site.database_kind.is_none() && !without {
+        questions.extend(app.as_ref().and_then(App::database_question));
+    }
     if runtime.is_none() && questions.is_empty() {
         questions.push(format!(
             "What is the app in {}? Sokmo could not read it. Try again, or pass runtime, and binary_name for rust and go.",
@@ -513,11 +570,22 @@ pub(super) async fn fill_in(caller: &Caller, site: &sokmo_mcp::NewSite) -> Resul
             free_name(caller, &server, folder.unwrap_or(&site.repository)).await?
         }
     };
+    let kind = site.database_kind.unwrap_or(DatabaseKindChoice::Postgresql);
+    let mut to_do = app
+        .as_ref()
+        .map(|app| app.notes(php_version.as_deref(), (!without).then_some(kind)))
+        .unwrap_or_default();
+    if kind != DatabaseKindChoice::Postgresql && !without {
+        to_do.push(format!(
+            "Sokmo does not back up {} yet. Make copies of the data in another way.",
+            kind_name(kind)
+        ));
+    }
+    if kind == DatabaseKindChoice::Mysql {
+        to_do.extend(installs_first(caller, &server, database_server_id).await?);
+    }
     Ok(Whole {
-        to_do: app
-            .as_ref()
-            .map(|app| app.notes(php_version.as_deref()))
-            .unwrap_or_default(),
+        to_do,
         branch: match (&site.branch, &app) {
             (Some(branch), _) => branch.clone(),
             (None, Some(app)) => app.branch.clone(),
@@ -571,6 +639,22 @@ async fn pick_server(caller: &Caller, runtime: Option<Runtime>, questions: &mut 
     Ok(None)
 }
 
+/// What happens first when the server of the database has no MySQL yet.
+async fn installs_first(caller: &Caller, server: &Server, host: Option<i64>) -> Result<Option<String>> {
+    let host = match host {
+        Some(id) => Some(team_server(caller, id).await?),
+        None => None,
+    };
+    let keeper = host.as_ref().unwrap_or(server);
+    let there = keeper.keeps(DatabaseKind::Mysql).await.map_err(internal)?;
+    Ok((!there).then(|| {
+        format!(
+            "Sokmo installs MySQL on {} first. site_status has setup until the site is ready for a deploy.",
+            keeper.name
+        )
+    }))
+}
+
 /// An app server keeps its data on another server of its project.
 async fn pick_database(
     caller: &Caller,
@@ -578,7 +662,8 @@ async fn pick_database(
     server: &Server,
     questions: &mut Vec<String>,
 ) -> Result<Option<i64>> {
-    let wanted = matches!(site.database, None | Some(sokmo_mcp::DatabaseChoice::Server));
+    let file = site.database_kind == Some(DatabaseKindChoice::Sqlite);
+    let wanted = !file && matches!(site.database, None | Some(DatabaseChoice::Server));
     if site.database_server_id.is_some() || !wanted || server.role != ServerRole::App {
         return Ok(site.database_server_id);
     }

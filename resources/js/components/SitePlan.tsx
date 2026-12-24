@@ -1,150 +1,152 @@
 import type { ReactNode } from 'react';
 
-import { Database, GitBranch, GitHub, Globe, Rocket, Scheduler, Server, Worker } from '@/components/icons';
+import { GitHub, Globe, Server } from '@/components/icons';
 import { PartMark } from '@/components/icons/Chips';
-import { Context } from '@/layouts/FormLayout';
+import { Card, CardHeader } from '@/components/Card';
 import { cn } from '@/lib/cn';
-import { plural } from '@/lib/format';
-
-interface Step {
-    icon: ReactNode;
-    /** What stands here, for a reader and while it is empty. */
-    label: string;
-    value?: string;
-    below?: ReactNode;
-}
-
-function Chip({ icon, on, children }: { icon: ReactNode; on: boolean; children: ReactNode }) {
-    return (
-        <li
-            className={cn(
-                'inline-flex min-h-6 min-w-0 items-center gap-1.5 rounded-md border px-1.5 text-[11.5px] leading-4 transition-colors duration-200',
-                on ? 'border-line-strong text-fg' : 'border-line text-fg-muted',
-            )}
-        >
-            {icon}
-            <span className="min-w-0 [overflow-wrap:anywhere]">{children}</span>
-        </li>
-    );
-}
+import type { NewDatabase } from '@/lib/databaseChoice';
 
 /** What Sokmo will make, from the repository to the address. It fills in while a person chooses. */
 export function SitePlan({
     repository,
-    branch,
-    known,
     build,
     server,
+    site,
+    app,
     domain,
-    php,
     database,
-    workers,
+    className,
 }: {
     repository: string;
-    branch: string;
-    /** False until it is clear what the app is. Then it promises no build and no programs. */
-    known: boolean;
     /** Whether the branch has a build workflow. Null: not known yet. */
     build: boolean | null;
     server?: string;
+    site: string;
+    /** The logo of the app. */
+    app: string | null;
     domain: string;
-    /** The version of a Laravel PHP site. */
-    php?: string | null;
-    /** Null: the site gets no database. `on` names another server. */
-    database: { on?: string } | null;
-    workers: number;
+    /** Null: Sokmo makes none. `on` names another server. */
+    database: { kind: NewDatabase; name: string; on?: string } | null;
+    className?: string;
 }) {
-    const steps: Step[] = [
-        {
-            icon: <GitHub size={16} />,
-            label: 'Repository',
-            value: repository.split('/').at(-1),
-            below: branch && (
-                <span className="flex min-w-0 items-start gap-1 text-xs leading-4 text-fg-muted">
-                    <GitBranch size={12} aria-hidden="true" className="mt-0.5" />
-                    <span className="min-w-0 [overflow-wrap:anywhere]">{branch}</span>
-                </span>
-            ),
-        },
-        {
-            icon: <Rocket size={16} />,
-            label: known && build === false ? 'Build, waits for a workflow' : 'Build',
-            value: known && build ? 'GitHub Actions' : undefined,
-        },
-        {
-            icon: <Server size={16} />,
-            label: 'Server',
-            value: server,
-            below: known && (
-                <ul className="flex flex-wrap gap-1.5 pt-0.5">
-                    {php && (
-                        <Chip on={!!server} icon={<PartMark part="php" size={14} />}>
-                            PHP {php}
-                        </Chip>
-                    )}
-                    {database && (
-                        <Chip
-                            on={!!server}
-                            icon={
-                                server && !database.on ? (
-                                    <PartMark part="postgresql" size={14} />
-                                ) : (
-                                    <Database size={14} />
-                                )
-                            }
-                        >
-                            {database.on ? `Database on ${database.on}` : 'Database'}
-                        </Chip>
-                    )}
-                    <Chip on={!!server} icon={<Worker size={14} />}>
-                        {plural(workers, 'worker')}
-                    </Chip>
-                    <Chip on={!!server} icon={<Scheduler size={14} />}>
-                        Schedule
-                    </Chip>
-                </ul>
-            ),
-        },
-        { icon: <Globe size={16} />, label: 'Web address', value: domain || undefined },
-    ];
+    const mark = database && <PartMark part={database.kind} size={database.kind === 'mysql' ? 20 : 24} />;
+    const its = database && (
+        <Tile mark={mark} on>
+            {database.name}
+        </Tile>
+    );
+    const own = <Tile mark={app && <PartMark part={app} size={22} />}>{site || 'Your site'}</Tile>;
     return (
-        <Context icon="site" title="What Sokmo will make">
-            <ol>
-                {steps.map(({ icon, label, value, below }, index) => (
-                    <li key={index} className="relative grid grid-cols-[2rem_minmax(0,1fr)] gap-3 pb-3.5 last:pb-0">
-                        {index < steps.length - 1 && (
-                            <span
-                                aria-hidden="true"
-                                className={cn(
-                                    'absolute top-8 bottom-0 left-4 w-px transition-colors duration-200',
-                                    steps[index + 1].value ? 'bg-line-strong' : 'bg-line',
-                                )}
-                            />
-                        )}
-                        <span
-                            aria-hidden="true"
-                            className={cn(
-                                'grid size-8 place-items-center rounded-md border transition-colors duration-200',
-                                value ? 'border-line-strong bg-subtle text-fg' : 'border-line text-fg-muted',
+        <Card as="section" aria-label="What Sokmo will make" className={cn('flex flex-col', className)}>
+            <CardHeader icon="server" title="What Sokmo will make" />
+            <div className="flex flex-1 flex-col px-4 pt-0.5 pb-4">
+                <Node icon={<GitHub size={16} />} title={repository}>
+                    {build === false ? 'waits for a build workflow' : 'builds on GitHub'}
+                </Node>
+                <Rail />
+                {database?.on ? (
+                    <div className="grid grid-cols-[minmax(0,1fr)_1.25rem_minmax(0,1fr)] items-stretch">
+                        <Frame server={server}>{own}</Frame>
+                        <Wire className="-mx-2.5 self-center pt-8" />
+                        <Frame server={database.on}>{its}</Frame>
+                    </div>
+                ) : (
+                    <Frame server={server}>
+                        <div className="grid grid-cols-[minmax(0,1fr)_2.75rem_minmax(0,1fr)] items-center">
+                            {own}
+                            {its && (
+                                <>
+                                    <Wire />
+                                    {its}
+                                </>
                             )}
-                        >
-                            {icon}
-                        </span>
-                        <div className="grid min-w-0 content-start gap-1 pt-1.5">
-                            <p
-                                className={cn(
-                                    'leading-5 [overflow-wrap:anywhere]',
-                                    value ? 'font-medium text-fg' : 'text-fg-muted',
-                                )}
-                            >
-                                {value && <span className="sr-only">{label}: </span>}
-                                {value ?? label}
-                            </p>
-                            {below}
                         </div>
-                    </li>
-                ))}
-            </ol>
-        </Context>
+                    </Frame>
+                )}
+                <Rail />
+                <Node icon={<Globe size={16} />} title={domain || 'Web address'} waits={!domain}>
+                    with HTTPS
+                </Node>
+            </div>
+        </Card>
+    );
+}
+
+function Node({
+    icon,
+    title,
+    waits = false,
+    children,
+}: {
+    icon: ReactNode;
+    title: string;
+    waits?: boolean;
+    children: ReactNode;
+}) {
+    return (
+        <div className="flex items-center gap-3">
+            <span
+                aria-hidden="true"
+                className="grid size-9 shrink-0 place-items-center rounded-lg border border-line-strong bg-raised text-fg"
+            >
+                {icon}
+            </span>
+            <span className="min-w-0">
+                <span
+                    title={title}
+                    className={cn(
+                        'block truncate text-[13px] leading-5 font-medium',
+                        waits ? 'text-fg-muted' : 'text-fg',
+                    )}
+                >
+                    {title}
+                </span>
+                <span className="block text-[12px] leading-4 text-fg-muted">{children}</span>
+            </span>
+        </div>
+    );
+}
+
+const Rail = () => <span aria-hidden="true" className="ml-[17px] min-h-5 w-px flex-1 bg-line-strong" />;
+
+const Wire = ({ className }: { className?: string }) => (
+    <span aria-hidden="true" className={cn('relative z-1', className)}>
+        <i className="block h-0.5 bg-accent-fg" />
+    </span>
+);
+
+/** A server, with what Sokmo puts on it. */
+function Frame({ server, children }: { server?: string; children: ReactNode }) {
+    return (
+        <div className="min-w-0 rounded-[10px] border border-dashed border-line-strong bg-inset px-3 pt-2.5 pb-3.5">
+            <p className="mb-2.5 flex items-center gap-[7px] text-[12px] leading-5">
+                <Server size={14} aria-hidden="true" className="shrink-0 text-fg-muted" />
+                <span
+                    title={server}
+                    className={cn('min-w-0 truncate font-medium', server ? 'text-fg' : 'text-fg-muted')}
+                >
+                    {server ?? 'Server'}
+                </span>
+            </p>
+            {children}
+        </div>
+    );
+}
+
+function Tile({ mark, on = false, children }: { mark: ReactNode; on?: boolean; children: string }) {
+    return (
+        <span
+            className={cn(
+                'grid min-w-0 justify-items-center gap-[7px] rounded-[10px] border px-1.5 pt-3 pb-2.5 text-[12.5px] leading-4 font-medium text-fg',
+                on
+                    ? 'border-accent-fg bg-[linear-gradient(var(--color-accent-muted),var(--color-accent-muted)),var(--color-panel)]'
+                    : 'border-line-strong bg-raised',
+            )}
+        >
+            <span className="grid h-[30px] place-items-center">{mark}</span>
+            <span title={children} className="w-full truncate text-center">
+                {children}
+            </span>
+        </span>
     );
 }

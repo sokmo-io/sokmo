@@ -7,7 +7,8 @@ use laravel::time::{Dates, Timestamp, ToSpan};
 use serde::{Deserialize, Serialize};
 use sokmo_engine::WebServer;
 use sokmo_engine::agent::{self, SITE_LOOK_AGENT};
-use sokmo_engine::look::{LoginLook, PostgresLook, SiteLook, UnitLook, UnitState};
+use sokmo_engine::database::DatabaseKind;
+use sokmo_engine::look::{LoginLook, SiteLook, UnitLook, UnitState};
 
 use super::log_sources::has_agent;
 use crate::models::{HealthCheck, Server, ServerMetric, Site, SiteStatus};
@@ -169,6 +170,7 @@ impl WhereItStops {
             } else {
                 Database::None
             },
+            program: (!elsewhere).then(|| site.database_program()),
         };
         let parts = known.parts();
         let reason = known.reason(&parts);
@@ -292,6 +294,16 @@ struct Known<'a> {
     check: Option<(i32, Timestamp)>,
     look: Option<&'a SiteLook>,
     database: Database,
+    /// `None` when Sokmo did not make the database.
+    program: Option<DatabaseKind>,
+}
+
+/// PostgreSQL or MySQL on the server of the site.
+struct Program {
+    /// With its version, such as `MySQL 9.7`.
+    name: String,
+    runs: bool,
+    connections: Option<(u32, u32)>,
 }
 
 impl Known<'_> {
@@ -388,8 +400,27 @@ impl Known<'_> {
         self.look?.login
     }
 
-    fn postgres(&self) -> Option<PostgresLook> {
-        self.look?.postgres.filter(|_| self.database == Database::Here)
+    /// What the server said about the program that keeps this site's database, and about no other.
+    fn program(&self) -> Option<Program> {
+        let look = self.look.filter(|_| self.database == Database::Here)?;
+        let kind = self.program?;
+        if kind == DatabaseKind::Postgresql {
+            return look.postgres.map(|look| Program {
+                name: format!("{} {}", kind.name(), look.version),
+                runs: look.runs,
+                connections: look.connections,
+            });
+        }
+        let look = look.database.as_ref().filter(|look| look.kind == kind)?;
+        Some(Program {
+            name: format!("{} {}", kind.name(), look.version),
+            runs: look.runs,
+            connections: look.connections,
+        })
+    }
+
+    fn program_name(&self) -> &'static str {
+        self.program.map_or("The database", DatabaseKind::name)
     }
 
     fn database(&self) -> Option<Part> {
@@ -399,29 +430,24 @@ impl Known<'_> {
             login,
             Some(LoginLook::Ok | LoginLook::RefusedPassword | LoginLook::DoesNotExist)
         );
-        let mut part = match (self.database, self.postgres()) {
+        let mut part = match (self.database, self.program()) {
             (Database::None, _) => return None,
-            (
-                _,
-                Some(PostgresLook {
-                    version, runs: false, ..
-                }),
-            ) => part(kind, State::Bad, format!("PostgreSQL {version} does not run")),
+            (_, Some(Program { name, runs: false, .. })) => part(kind, State::Bad, format!("{name} does not run")),
             _ if login == Some(LoginLook::TooManyConnections) => part(kind, State::Bad, "Every connection is in use"),
             (
                 _,
-                Some(PostgresLook {
-                    version,
+                Some(Program {
+                    name,
                     connections: Some((used, most)),
                     ..
                 }),
             ) => part(
                 kind,
                 State::Ok,
-                format!("PostgreSQL {version} runs. {used} of {most} connections are used"),
+                format!("{name} runs. {used} of {most} connections are used"),
             ),
-            (_, Some(PostgresLook { version, .. })) => part(kind, State::Ok, format!("PostgreSQL {version} runs")),
-            _ if answers => part(kind, State::Ok, "PostgreSQL answers"),
+            (_, Some(Program { name, .. })) => part(kind, State::Ok, format!("{name} runs")),
+            _ if answers => part(kind, State::Ok, format!("{} answers", self.program_name())),
             _ => part(kind, State::Unknown, "Not known"),
         };
         let cut = match login {
@@ -467,7 +493,7 @@ impl Known<'_> {
         if !rest.is_empty()
             && let Some(text) = self.database_trouble()
         {
-            return because(PartKind::Database, text.into());
+            return because(PartKind::Database, text);
         }
         let look = self.look?;
         let text = match (look.app, look.answer?) {
@@ -482,17 +508,21 @@ impl Known<'_> {
         because(PartKind::App, text)
     }
 
-    fn database_trouble(&self) -> Option<&'static str> {
-        if self.postgres().is_some_and(|postgres| !postgres.runs) {
-            return Some("PostgreSQL does not run on its server.");
+    fn database_trouble(&self) -> Option<String> {
+        let name = self.program_name();
+        if self.program().is_some_and(|program| !program.runs) {
+            return Some(format!("{name} does not run on its server."));
         }
-        Some(match self.login()? {
+        let text = match self.login()? {
             LoginLook::RefusedPassword => "The database refuses the password of the app.",
-            LoginLook::DoesNotExist => "PostgreSQL does not know the database or the login of the app.",
+            LoginLook::DoesNotExist => {
+                return Some(format!("{name} does not know the database or the login of the app."));
+            }
             LoginLook::NotReachable => "The database does not answer the server of the app.",
             LoginLook::TooManyConnections => "The database has no free connection for the app.",
             LoginLook::Ok | LoginLook::Unknown => return None,
-        })
+        };
+        Some(text.into())
     }
 }
 

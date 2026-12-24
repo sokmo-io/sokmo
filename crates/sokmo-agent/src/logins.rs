@@ -3,12 +3,25 @@
 
 use anyhow::{Result, bail, ensure};
 use sokmo_engine::agent::{DatabaseIdentity, DatabaseLoginName, NewDatabaseLogin};
-use sokmo_engine::database::{add_login_sql, close_logins_sql, drop_logins_sql, login_rights_sql, release_logins_sql};
+use sokmo_engine::database::{
+    DatabaseKind, add_login_sql, close_logins_sql, drop_logins_sql, login_rights_sql, release_logins_sql,
+};
 
 use crate::host::Host;
 use crate::remote_db::{UNLOGGED, query};
 
+/// Before anything asks PostgreSQL about a site that is not there.
+pub fn supported(site: &DatabaseIdentity) -> Result<()> {
+    ensure!(
+        site.kind == DatabaseKind::Postgresql,
+        "Sokmo cannot make logins for people in {} yet.",
+        site.kind.name()
+    );
+    Ok(())
+}
+
 pub fn execute(host: &impl Host, site: &DatabaseIdentity, verb: &str, data: &[u8]) -> Result<()> {
+    supported(site)?;
     let invalid = |_| anyhow::anyhow!("Invalid database login request");
     match verb {
         "add" => add(host, site, &serde_json::from_slice(data).map_err(invalid)?),
@@ -30,7 +43,7 @@ pub fn add(host: &impl Host, site: &DatabaseIdentity, login: &NewDatabaseLogin) 
 /// Removes one login of the site, or all of them. Each database that knows a login must forget it
 /// first: the site's own, and the copies that a restore left.
 pub fn remove(host: &impl Host, site: &DatabaseIdentity, login: Option<&str>) -> Result<()> {
-    let DatabaseIdentity { name, owner } = site;
+    let DatabaseIdentity { name, owner, .. } = site;
     let close = close_logins_sql(name, owner, login).map_err(anyhow::Error::msg)?;
     let release = release_logins_sql(name, owner, login).map_err(anyhow::Error::msg)?;
     for database in query(host, "postgres", &close)?.lines().map(str::trim) {

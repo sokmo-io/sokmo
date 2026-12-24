@@ -4,7 +4,8 @@ use std::time::Duration;
 use laravel::str::Uuid;
 use sokmo_engine::{
     RemoteCommand, SiteTarget,
-    database::{DATABASE, QUEUE},
+    agent::{HELPER, site_database_report},
+    database::{DATABASE, DatabaseKind, QUEUE},
     deploy::as_user_prefix,
     shell::quote,
 };
@@ -19,7 +20,11 @@ pub enum Report {
 }
 
 impl Report {
-    pub fn command(&self, site: &SiteTarget, agent: bool) -> RemoteCommand {
+    pub fn command(&self, site: &SiteTarget, kind: DatabaseKind, agent: bool) -> RemoteCommand {
+        if kind != DatabaseKind::Postgresql {
+            // MySQL lets nobody but root in without a password.
+            return site_database_report(site.id, matches!(self, Self::Queue));
+        }
         let (key, query) = match self {
             Self::Database => ("site.database.status", DATABASE),
             Self::Queue => ("site.queue.status", QUEUE),
@@ -38,9 +43,9 @@ impl Report {
     }
 }
 
-/// The size of each of these sites' databases, as `name|bytes`, in one round trip. A database that does
-/// not answer is left out.
-pub fn sizes(sites: &[SiteTarget], agent: bool) -> RemoteCommand {
+/// The size of each of these sites' databases in PostgreSQL, as `name|bytes`, in one round trip. The agent
+/// knows those in MySQL itself. A database that does not answer is left out.
+pub fn sizes(sites: &[SiteTarget], agent: bool, mysql: bool) -> RemoteCommand {
     let ask = |site: &SiteTarget| {
         let body = format!(
             "cd / && exec /usr/bin/psql -XAtqw -v ON_ERROR_STOP=1 -h /var/run/postgresql -p 5432 -U {0} -d {0} \
@@ -49,9 +54,13 @@ pub fn sizes(sites: &[SiteTarget], agent: bool) -> RemoteCommand {
         );
         format!("({}) </dev/null || :\n", as_site_user(site, agent, &body))
     };
+    let mut script: String = sites.iter().map(ask).collect();
+    if mysql {
+        script.push_str(&format!("({HELPER} db sizes) </dev/null || :\n"));
+    }
     RemoteCommand {
         key: "site.database.sizes".into(),
-        script: sites.iter().map(ask).collect(),
+        script,
         display: "Read the sizes of the databases".into(),
         stdin: None,
         timeout: Duration::from_secs(30),
@@ -208,7 +217,7 @@ mod tests {
         let site = target();
         site.validate().unwrap();
         for report in [Report::Database, Report::Queue] {
-            let command = report.command(&site, true);
+            let command = report.command(&site, DatabaseKind::Postgresql, true);
             assert!(command.script.starts_with("exec sudo -n -u store /usr/bin/dash -c "));
             assert!(command.script.contains("-h /var/run/postgresql"));
             assert_eq!(command.script.matches("store_2").count(), 2);
@@ -216,9 +225,23 @@ mod tests {
             let sql = String::from_utf8(command.stdin.unwrap()).unwrap();
             assert!(sql.contains("READ ONLY"));
             assert!(!sql.contains("store"));
-            let root = report.command(&site, false);
+            let root = report.command(&site, DatabaseKind::Postgresql, false);
             assert!(root.script.starts_with("exec runuser -u store -- sh -c "));
             assert_eq!(root.stdin.unwrap(), sql.as_bytes());
+        }
+    }
+
+    #[test]
+    fn the_agent_answers_for_mysql_because_only_root_gets_in_without_a_password() {
+        let site = target();
+        site.validate().unwrap();
+        for (report, word) in [(Report::Database, "status"), (Report::Queue, "queue")] {
+            let command = report.command(&site, DatabaseKind::Mysql, true);
+            assert_eq!(
+                command.script,
+                format!("sudo -n /usr/sbin/sokmo-agent db {word} {}", site.id)
+            );
+            assert!(command.stdin.is_none());
         }
     }
 

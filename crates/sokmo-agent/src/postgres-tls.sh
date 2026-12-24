@@ -1,8 +1,10 @@
-# Invoked under the configure lock, inside root's private Sokmo directory.
+# Invoked under the configure lock, inside root's private Sokmo directory $1. $2 names the certificate:
+# one for each program, all from the same authority.
 set -eu
 umask 077
 cd "$1"
-shift
+server=$2
+shift 2
 trap 'rm -f pg-key.new pg-cert.new' EXIT
 
 key() {
@@ -32,21 +34,21 @@ matches() {
 }
 
 # Keep an existing key across renewal so replacing just the certificate is atomic.
-if [ -s pg-server.key ] && [ -s pg-server.pem ] &&
-    openssl x509 -in pg-server.pem -noout -checkend "$((90 * 86400))" >/dev/null &&
-    matches pg-server.pem "$@"; then
-    chmod 600 pg-server.key
+if [ -s "$server.key" ] && [ -s "$server.pem" ] &&
+    openssl x509 -in "$server.pem" -noout -checkend "$((90 * 86400))" >/dev/null &&
+    matches "$server.pem" "$@"; then
+    chmod 600 "$server.key"
     exit 0
 fi
 
-key pg-server.key
+key "$server.key"
 san=
 for ip do
     san="${san:+$san,}IP:$ip"
 done
-openssl req -config /dev/null -new -x509 -sha256 -days 730 -key pg-server.key -subj '/CN=Sokmo PostgreSQL' \
+openssl req -config /dev/null -new -x509 -sha256 -days 730 -key "$server.key" -subj '/CN=Sokmo database' \
     -CA pg-ca.pem -CAkey pg-ca.key -addext 'basicConstraints=critical,CA:FALSE' \
     -addext 'keyUsage=critical,digitalSignature' -addext 'extendedKeyUsage=serverAuth' \
     -addext "subjectAltName=$san" -out pg-cert.new
 matches pg-cert.new "$@"
-mv pg-cert.new pg-server.pem
+mv pg-cert.new "$server.pem"

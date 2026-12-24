@@ -4,6 +4,8 @@
  * detail the page can show when it is there.
  */
 
+import type { ServerMemory } from './pages';
+
 export type Id = number;
 
 /** A row's ID in URLs: a version 7 UUID, so URLs do not reveal or walk row IDs. */
@@ -376,7 +378,26 @@ export interface SiteRow {
     php_changed?: string[];
 }
 
+/** A database program of a server, with the sites that use it. */
+export interface HostProgram extends ServerProgram {
+    /** The day of its last fixes. */
+    until: string | null;
+    /** The first of them. */
+    sites: string[];
+    used_by: number;
+}
+
+/** What a server has for the database of a new site. */
+export interface DatabaseHost {
+    programs: HostProgram[];
+    /** Null before the first reading of the server. */
+    memory: ServerMemory | null;
+    /** Why it cannot get the program that Sokmo adds. */
+    refusal: string | null;
+}
+
 export interface ServerOption {
+    databases?: DatabaseHost;
     project_id?: PublicId;
     role?: 'app_database' | 'app';
     web_server?: WebServer;
@@ -617,7 +638,7 @@ export interface FreeSpace {
 
 export interface SiteDetail {
     /** The program of its database, wherever that is. */
-    database_kind?: DatabaseKind;
+    database_kind?: DatabaseKind | 'sqlite';
     project_id?: PublicId;
     release_id?: number | null;
     repeated_releases?: number[];

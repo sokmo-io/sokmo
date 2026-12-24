@@ -7,7 +7,6 @@
 //! closes it again unless a site uses it by then. The opening is saved before the server hears of it, so
 //! a panel that stops in between still closes it.
 
-use std::net::IpAddr;
 use std::time::Duration;
 
 use laravel::db::{self, Json};
@@ -24,6 +23,7 @@ use sokmo_engine::database::{DatabaseKind, postgres_offered, postgres_until};
 use sokmo_engine::php::iso;
 use sokmo_engine::php::room::database_fits;
 
+use super::databases::probe;
 use super::droplets::{Place, Wanted};
 use super::php_versions::today;
 use super::{connect, database_programs, droplets};
@@ -497,8 +497,8 @@ async fn same_network(app: &Server, database: &Server) -> laravel::Result<Option
 /// How an agent answers a request that it does not know.
 const UNKNOWN_REQUEST: &str = "Invalid database request";
 
-/// Opens or closes the port of a database program for one address. Agents up to 0.15 do not know it: they
-/// refuse it before they change anything.
+/// Opens or closes the port of a database program for one address. An agent before 0.15.0 does not know
+/// it, and refuses it before it changes anything.
 fn firewall(operation: &str, kind: DatabaseKind, way: Opening) -> laravel::Result<RemoteCommand> {
     Ok(RemoteCommand {
         key: format!("database.{operation}"),
@@ -513,19 +513,6 @@ fn firewall(operation: &str, kind: DatabaseKind, way: Opening) -> laravel::Resul
         }))?),
         timeout: Duration::from_secs(60),
     })
-}
-
-fn probe(kind: DatabaseKind, address: IpAddr) -> RemoteCommand {
-    RemoteCommand {
-        key: "database.probe".into(),
-        display: format!("Check that {} answers", kind.name()),
-        script: format!(
-            "exec /usr/bin/timeout 5 /usr/bin/python3 -c 'import socket; socket.create_connection((\"{address}\",{}), 3).close()'",
-            kind.port()
-        ),
-        stdin: None,
-        timeout: Duration::from_secs(12),
-    }
 }
 
 /// Whether a site on the app server keeps its data on the database server.

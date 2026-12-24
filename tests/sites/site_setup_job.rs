@@ -1133,3 +1133,245 @@ async fn an_old_agent_blocks_removal_before_even_a_remote_database_is_revoked(ap
     app.assert_model_missing(&site).await;
     Ok(())
 }
+
+/// A Laravel PHP site in MySQL, on two servers with the Sokmo agent.
+async fn mysql_site(team: &app::models::Team, agent: &str, elsewhere: bool) -> laravel::Result<(Site, Server, Server)> {
+    use app::models::{ProgramState, ServerDatabase, ServerRole};
+    let mut site = Site::factory().recycle(team).create().await?;
+    let mut web = Server::find_or_fail(site.server_id).await?;
+    let keys = app::services::ssh_keys::generate("sokmo@test")?;
+    update!(web {
+        ssh_user: "sokmo",
+        agent_private_key: &keys.private_key,
+        agent_version: Some(agent),
+        private_ip_address: Some(std::net::IpAddr::from([10, 9, 1, 4])),
+    })
+    .await?;
+    let db = Server::factory()
+        .recycle(team)
+        .create()
+        .role(ServerRole::Database)
+        .agent_version(Some(agent.to_owned()))
+        .ip_address(std::net::IpAddr::from([203, 0, 113, 4]))
+        .private_ip_address(Some(std::net::IpAddr::from([10, 9, 2, 5])))
+        .await?;
+    for server in [&web, &db] {
+        laravel::model::create!(ServerDatabase {
+            server_id: server.id,
+            kind: "mysql",
+            version: "9.7",
+            state: ProgramState::Ready,
+            actor: "Test",
+        })
+        .await?;
+    }
+    update!(site {
+        database: if elsewhere { "server" } else { "local" },
+        database_server_id: elsewhere.then_some(db.id),
+        database_kind: "mysql",
+    })
+    .await?;
+    Ok((site, web, db))
+}
+
+fn line<'a>(site: &'a Site, key: &str) -> Option<&'a str> {
+    let environment = site.environment.as_deref()?;
+    environment
+        .lines()
+        .find_map(|line| line.strip_prefix(&format!("{key}=")))
+}
+
+#[laravel::test]
+async fn a_site_in_mysql_gets_its_address_and_authority(app: Application) -> laravel::Result<()> {
+    let _queue = laravel::queue::fake();
+    let (_, team) = support::owner().await?;
+    for (elsewhere, fallback) in [(false, false), (true, false), (true, true)] {
+        let runner = support::FakeRemote::new().install(&app);
+        runner.on(
+            |cmd| cmd.key == "database.grant" && stdin(cmd).contains("\"public\":true"),
+            FakeResponse::ok().stdout(CA),
+        );
+        runner.on(
+            move |cmd| fallback && cmd.key == "database.probe" && cmd.script.contains("10.9.2.5"),
+            FakeResponse::exit(1),
+        );
+        let (site, ..) = mysql_site(&team, "0.15.0", elsewhere).await?;
+        Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+            .await
+            .assert_succeeded();
+        let site = Site::find_or_fail(site.id).await?;
+        assert_eq!(site.setup_status, SetupStatus::Ok, "{:?}", site.setup_error);
+
+        let name = site.database_name();
+        let url = line(&site, "DATABASE_URL").unwrap();
+        let password = url.split(':').nth(2).unwrap().split('@').next().unwrap();
+        assert_eq!(password.len(), 32);
+        let address = match (elsewhere, fallback) {
+            (false, _) => "127.0.0.1",
+            (true, false) => "10.9.2.5",
+            (true, true) => "203.0.113.4",
+        };
+        let base = format!("mysql://{name}:{password}@{address}:3306/{name}");
+        let file = format!("{}/shared/database-ca.pem", site.base_dir());
+        if fallback {
+            assert_eq!(url, format!("{base}?ssl-mode=verify_identity&ssl-ca={file}"));
+        } else {
+            assert_eq!(url, base);
+        }
+
+        let history = runner.history();
+        let sent: Vec<_> = history
+            .iter()
+            .filter(|cmd| matches!(cmd.key.as_str(), "site.database" | "database.grant" | "database.revoke"))
+            .collect();
+        assert!(!sent.is_empty());
+        for cmd in &sent {
+            assert!(stdin(cmd).contains("\"kind\":\"mysql\""), "{}", cmd.key);
+        }
+        assert!(
+            history
+                .iter()
+                .filter(|cmd| cmd.key == "database.probe")
+                .all(|cmd| cmd.script.contains(",3306)"))
+        );
+        assert_eq!(
+            history.iter().any(|cmd| cmd.script.contains("site database-ca")),
+            fallback
+        );
+        assert!(
+            !history.iter().any(|cmd| cmd.script.contains("psql")
+                || cmd.script.contains(password)
+                || cmd.display.contains(password))
+        );
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn go_gets_mysql_elsewhere_only_over_a_private_network(app: Application) -> laravel::Result<()> {
+    let _queue = laravel::queue::fake();
+    let (_, team) = support::owner().await?;
+    for private in [true, false] {
+        let runner = support::FakeRemote::new().install(&app);
+        let (mut site, mut web, _) = mysql_site(&team, "0.15.0", true).await?;
+        update!(site {
+            runtime: app::models::Runtime::Go
+        })
+        .await?;
+        if !private {
+            update!(web {
+                private_ip_address: None
+            })
+            .await?;
+        }
+        let job = app.job(SetUpSite { site: site.clone() });
+        let result = Box::pin(job.into_future()).await;
+        let site = Site::find_or_fail(site.id).await?;
+        if private {
+            result.assert_succeeded();
+            assert!(line(&site, "DATABASE_URL").unwrap().starts_with("mysql://"));
+        } else {
+            let error = site.setup_error.unwrap();
+            assert!(
+                error.starts_with("Laravel for Go reaches MySQL on another server only"),
+                "{error}"
+            );
+            assert!(!runner.history().iter().any(|cmd| cmd.key == "database.grant"));
+        }
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn php_gets_the_authority_of_mysql_in_a_line_of_its_own(app: Application) -> laravel::Result<()> {
+    use app::actions::environments;
+    support::FakeRemote::new().install(&app);
+    let (_, team) = support::owner().await?;
+    let (mut site, ..) = mysql_site(&team, "0.15.0", true).await?;
+    update!(site {
+        runtime: app::models::Runtime::Php
+    })
+    .await?;
+    let address = "mysql://shop:secret@203.0.113.4:3306/shop";
+    let public = format!("{address}?ssl-mode=verify_identity&ssl-ca=/home/shop/database-ca.pem");
+    environments::set_database_url(&mut site, &public).await?;
+    assert_eq!(line(&site, "MYSQL_ATTR_SSL_CA"), Some("/home/shop/database-ca.pem"));
+    assert_eq!(line(&site, "DB_URL"), Some("\"${DATABASE_URL}\""));
+    // A path is no secret, so people can read it on the page.
+    assert!(
+        site.environment_config_keys
+            .iter()
+            .any(|key| key == "MYSQL_ATTR_SSL_CA")
+    );
+
+    environments::set_database_url(&mut site, address).await?;
+    assert_eq!(line(&site, "MYSQL_ATTR_SSL_CA"), None);
+    assert!(
+        !site
+            .environment_config_keys
+            .iter()
+            .any(|key| key == "MYSQL_ATTR_SSL_CA")
+    );
+
+    // Without an address of ours, the line is the person's own.
+    update!(site {
+        environment: "MYSQL_ATTR_SSL_CA=/etc/own.pem\n"
+    })
+    .await?;
+    environments::set_database_url(&mut site, address).await?;
+    assert_eq!(line(&site, "MYSQL_ATTR_SSL_CA"), Some("/etc/own.pem"));
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_agent_that_knows_only_postgresql_is_never_asked_for_mysql(app: Application) -> laravel::Result<()> {
+    let (_, team) = support::owner().await?;
+    for elsewhere in [false, true] {
+        let runner = support::FakeRemote::new().install(&app);
+        runner.on_key(
+            "agent.version",
+            FakeResponse::ok().stdout("sokmo-agent 0.14.0 protocol 1 configured"),
+        );
+        let (site, ..) = mysql_site(&team, "0.14.0", elsewhere).await?;
+        Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+            .await
+            .assert_succeeded();
+        let site = Site::find_or_fail(site.id).await?;
+        assert_eq!(site.setup_status, SetupStatus::Failed);
+        let error = site.setup_error.unwrap_or_default();
+        assert!(
+            error.contains("needs sokmo-agent 0.15.0 or later for a site with MySQL"),
+            "{error}"
+        );
+        assert!(
+            !runner
+                .keys()
+                .iter()
+                .any(|key| matches!(key.as_str(), "site.database" | "database.grant" | "database.revoke"))
+        );
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn mysql_waits_for_a_person_to_restart_it(app: Application) -> laravel::Result<()> {
+    use app::models::ServerDatabase;
+    let runner = support::FakeRemote::new().install(&app);
+    runner.on_key(
+        "database.grant",
+        FakeResponse::exit(1)
+            .stderr("Restart MySQL on the database server to bind its private address, then try again."),
+    );
+    let (_, team) = support::owner().await?;
+    let (site, _, db) = mysql_site(&team, "0.15.0", true).await?;
+    Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+        .await
+        .assert_succeeded();
+    let site = Site::find_or_fail(site.id).await?;
+    let error = site.setup_error.unwrap_or_default();
+    assert!(error.contains(&format!("Restart MySQL on {}", db.name)), "{error}");
+    assert!(ServerDatabase::on(db.id).await?.unwrap().restart_pending);
+    assert!(!Server::find_or_fail(db.id).await?.postgres_restart_pending);
+    assert!(!runner.keys().contains(&"database.revoke".to_owned()));
+    Ok(())
+}

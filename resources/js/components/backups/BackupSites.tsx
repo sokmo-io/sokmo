@@ -429,8 +429,8 @@ export function SitesView({
                 )}
                 {withoutDatabase > 0 && (
                     <p className="border-t border-line px-4 py-2.5 text-[12px] text-fg-muted">
-                        {plural(withoutDatabase, 'more site')} without a database {withoutDatabase === 1 ? 'is' : 'are'}{' '}
-                        not in this list.
+                        {plural(withoutDatabase, 'more site')} {withoutDatabase === 1 ? 'is' : 'are'} not in this list:
+                        no database, or one in MySQL or SQLite, which Sokmo does not back up yet.
                     </p>
                 )}
                 <ChosenBar selection={selection} shown={shown.map((site) => site.id)}>

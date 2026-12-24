@@ -11,11 +11,12 @@ use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::php::{PhpState, PhpVersion};
 use sokmo_engine::www_counterpart;
 
+use crate::actions::database_programs::{self, Asked, Standing};
 use crate::actions::{database_people, php_versions, server_removal};
 use crate::jobs::{RemoveSite, SetUpSite};
 use crate::models::{
-    AuditLog, Daemon, DaemonKind, DaemonStatus, PHP_PROGRAM, Project, Runtime, Server, ServerStatus, SetupStatus, Site,
-    SitePolicy, StatusPage, Team, User,
+    AuditLog, Daemon, DaemonKind, DaemonStatus, PHP_PROGRAM, ProgramState, Project, Runtime, Server, ServerDatabase,
+    ServerStatus, SetupStatus, Site, SitePolicy, StatusPage, Team, User,
 };
 use crate::services::commands;
 use crate::services::remote::Connection;
@@ -154,10 +155,19 @@ pub struct NewSite {
     /// The project the site is for. Without one, the server's.
     #[fill(skip)]
     pub project_id: Option<Uuid>,
+    /// Where its data is: `local`, `server`, `file` or `none`.
     #[fill(skip)]
     pub database: Option<String>,
     #[fill(skip)]
     pub database_server_id: Option<Uuid>,
+    /// `postgresql`, `mysql` or `sqlite`. Without one, PostgreSQL.
+    #[fill(skip)]
+    #[validate(max_length(16))]
+    pub database_kind: Option<String>,
+    /// Only for a program that its server does not have yet, such as `9.7`.
+    #[fill(skip)]
+    #[validate(max_length(16))]
+    pub database_version: Option<String>,
     #[fill(skip)]
     pub user_name: Option<String>,
     #[fill(skip)]
@@ -287,6 +297,18 @@ pub async fn retry_setup(user: &User, site: Site) -> laravel::Result<()> {
     }
 
     let domain = site.domain.clone();
+    match database_programs::standing(&site).await? {
+        Standing::Ready => {}
+        Standing::Installing => {
+            let name = site.database_program().name();
+            invalid!(setup => format!("{name} is being installed. The setup starts by itself when it is there."));
+        }
+        Standing::Missing(_) => {
+            Box::pin(install_again(user, &site)).await?;
+            AuditLog::user(user, "site.setup", &domain, "queued", None).await?;
+            return Ok(());
+        }
+    }
     if (SetUpSite { site }).dispatch().await?.is_none() {
         invalid!(setup => "A setup of this site is queued already. If it does not start, try again in an hour.");
     }
@@ -295,7 +317,96 @@ pub async fn retry_setup(user: &User, site: Site) -> laravel::Result<()> {
     Ok(())
 }
 
-pub async fn create(team_id: u64, input: NewSite) -> laravel::Result<(Site, Server)> {
+/// Tries once more to give the server of the site's database its program. The setup follows by itself.
+async fn install_again(user: &User, site: &Site) -> laravel::Result<()> {
+    let queued = db::transaction(async |_| {
+        let server = Server::query()
+            .filter(Server::id.eq(site.database_server_id.unwrap_or(site.server_id)))
+            .lock_for_update()
+            .first_or_fail()
+            .await?;
+        let kind = site.database_program();
+        let last = ServerDatabase::on(server.id).await?.map(|added| added.version);
+        let offered = |version: &String| kind.offered(php_versions::today()).any(|one| one == version);
+        let version = last.filter(offered).unwrap_or_else(|| kind.suggested().to_owned());
+        let asked = Asked {
+            kind: "setup",
+            version: "setup",
+        };
+        database_programs::begin(user, &server, kind.key(), &version, &asked).await
+    })
+    .await?;
+    if let Some(id) = queued {
+        database_programs::dispatch(id).await;
+    }
+    Ok(())
+}
+
+/// Saves the site and queues its setup. When the server of its database lacks the program, that is
+/// installed first and the setup waits for it.
+pub async fn create(user: &User, team_id: u64, input: NewSite) -> laravel::Result<(Site, Server)> {
+    let (site, server, installation) = Box::pin(save(user, team_id, input)).await?;
+    if let Some(id) = installation {
+        database_programs::dispatch(id).await;
+    }
+    Ok((site, server))
+}
+
+/// The program of a new site, and where its data is.
+fn chosen_database(input: &NewSite, combined: bool) -> laravel::Result<(&str, DatabaseKind)> {
+    let sqlite = input.database_kind.as_deref() == Some("sqlite");
+    let place = match input.database.as_deref() {
+        Some(place) => place,
+        None if sqlite => "file",
+        None if combined => "local",
+        None => "server",
+    };
+    let kind = match (place, input.database_kind.as_deref()) {
+        ("file", None | Some("sqlite")) | (_, None) => DatabaseKind::Postgresql,
+        ("file", _) | (_, Some("sqlite")) => {
+            invalid!(database_kind => "Only SQLite is a file in the folder of the site.");
+        }
+        ("none", _) => invalid!(database_kind => "Leave this out for a site without a database."),
+        (_, Some(key)) => match DatabaseKind::from_key(key) {
+            Some(kind @ (DatabaseKind::Postgresql | DatabaseKind::Mysql)) => kind,
+            _ => invalid!(database_kind => "Choose PostgreSQL, MySQL or SQLite."),
+        },
+    };
+    if input.database_version.is_some() && matches!(place, "file" | "none") {
+        invalid!(database_version => "Only MySQL and PostgreSQL have a version to choose.");
+    }
+    Ok((place, kind))
+}
+
+/// Makes sure that the server has the program of a new site, or is getting it. Returns whether the setup
+/// has to wait, and the installation to queue.
+async fn give_program(
+    user: &User,
+    server: &Server,
+    kind: DatabaseKind,
+    version: Option<&str>,
+) -> laravel::Result<(bool, Option<u64>)> {
+    let programs = server.programs().await?;
+    let there = programs
+        .iter()
+        .find(|program| program.kind == kind && program.state != ProgramState::Failed);
+    let Some(there) = there else {
+        let version = version.unwrap_or(kind.suggested());
+        let asked = Asked {
+            kind: "database_kind",
+            version: "database_version",
+        };
+        let queued = database_programs::begin(user, server, kind.key(), version, &asked).await?;
+        return Ok((true, queued));
+    };
+    if version.is_some_and(|version| version != there.version) {
+        let (server, name, version) = (&server.name, kind.name(), &there.version);
+        invalid!(database_version => format!("{server} has {name} {version}, one for all its sites. Choose that one."));
+    }
+    Ok((there.state == ProgramState::Installing, None))
+}
+
+async fn save(user: &User, team_id: u64, input: NewSite) -> laravel::Result<(Site, Server, Option<u64>)> {
     db::transaction(async |_| {
         // Even reversed or invalid pairs must take the same locks in the same order.
         let ids = [input.server_id, input.database_server_id.unwrap_or(input.server_id)];
@@ -343,10 +454,8 @@ pub async fn create(team_id: u64, input: NewSite) -> laravel::Result<(Site, Serv
             (None, None) => invalid!(binary_name => "Enter the name of the program your build makes."),
         };
         let combined = server.role == crate::models::ServerRole::AppDatabase;
-        let database = input.database.as_deref().unwrap_or(if combined { "local" } else { "server" });
-        // The only program that Sokmo makes databases in so far.
-        let kind = DatabaseKind::Postgresql;
-        let database_server_id = match database {
+        let (database, kind) = chosen_database(&input, combined)?;
+        let host = match database {
             "server" => {
                 let Some(id) = input.database_server_id else {
                     invalid!(database_server_id => "Choose a ready database server.");
@@ -359,16 +468,19 @@ pub async fn create(team_id: u64, input: NewSite) -> laravel::Result<(Site, Serv
                 if host.project_id != server.project_id {
                     invalid!(database_server_id => "Choose a database server in the same project.");
                 }
-                if !host.keeps(kind).await? {
-                    invalid!(database_server_id => format!("{} has no {}.", host.name, kind.name()));
-                }
-                Some(host.id)
+                Some(host)
             }
             "local" if !combined => invalid!(database => format!("This server has no local {}.", kind.name())),
-            "local" | "none" if input.database_server_id.is_none() => None,
-            "local" | "none" => invalid!(database_server_id => "Only specify a host for a remote database."),
-            _ => invalid!(database => "Choose local, server or none."),
+            "local" | "file" | "none" if input.database_server_id.is_none() => None,
+            "local" | "file" | "none" => invalid!(database_server_id => "Only specify a host for a remote database."),
+            _ => invalid!(database => "Choose local, server, file or none."),
         };
+        let keeper = host.or((database == "local").then_some(&server));
+        let (waits, installation) = match keeper {
+            Some(keeper) => Box::pin(give_program(user, keeper, kind, input.database_version.as_deref())).await?,
+            None => (false, None),
+        };
+        let database_server_id = host.map(|host| host.id);
         Team::lock(team_id).await?;
         let project_id = match input.project_id {
             None => server.project_id,
@@ -439,7 +551,7 @@ pub async fn create(team_id: u64, input: NewSite) -> laravel::Result<(Site, Serv
             database_role: Some(database_role),
             database,
             database_server_id,
-            database_kind: kind.key(),
+            database_kind: if database == "file" { "sqlite" } else { kind.key() },
             team_id: team_id,
             server_id: server.id,
             project_id,
@@ -455,10 +567,13 @@ pub async fn create(team_id: u64, input: NewSite) -> laravel::Result<(Site, Serv
             create!(site.daemons() { kind, unit_name: kind.unit_name(&site.slug) }).await?;
         }
 
-        // Dispatched inside the transaction, it is pushed once the site is committed.
-        SetUpSite { site: site.clone() }.dispatch().await?;
+        // Dispatched inside the transaction, it is pushed once the site is committed. The end of an
+        // installation sends it for a site that waits for one.
+        if !waits {
+            SetUpSite { site: site.clone() }.dispatch().await?;
+        }
 
-        Ok((site, server))
+        Ok((site, server, installation))
     })
     .await
 }

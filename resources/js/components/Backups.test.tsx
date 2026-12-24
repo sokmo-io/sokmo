@@ -268,7 +268,7 @@ it('turns backups on for every site without a schedule, with a suggestion filled
     act(() => root.render(<BackupsIndex {...props} view="sites" sites={sites} without_database={2} />));
     expect(names()).toEqual(['Site 2', 'Site 3', 'Site 1']);
     expect(text()).toContain('2 sites have no schedule');
-    expect(text()).toContain('2 more sites without a database are not in this list.');
+    expect(text()).toContain('2 more sites are not in this list');
     expect(document.querySelector('input[type="search"]')).toBeNull();
     expect(button('Select')).toBeUndefined();
     act(() => button('Turn on for all 2')!.click());

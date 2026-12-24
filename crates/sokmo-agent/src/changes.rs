@@ -17,6 +17,7 @@ use sokmo_engine::SiteTarget;
 use sokmo_engine::updates::changes::{ProgramChange, SAME_CHANGE, ServerChange, ServerChanges, StoppedService};
 
 use crate::SYSTEMCTL;
+use crate::database::MYSQL_UNIT;
 use crate::host::{self, Host};
 use crate::php::{dpkg_is_busy, while_dpkg_works};
 use crate::registry::{self, Record};
@@ -388,8 +389,8 @@ impl<'a, H: Host> Changes<'a, H> {
             || php_change::busy(self.host, site).unwrap_or(true)
     }
 
-    /// The services that ran before and now fail. The web server and PostgreSQL count also when they
-    /// just stopped; others may end by themselves.
+    /// The services that ran before and now fail. The web server and the databases count also when
+    /// they just stopped; others may end by themselves.
     fn stopped_services(
         &self,
         before: &BTreeSet<String>,
@@ -401,7 +402,7 @@ impl<'a, H: Host> Changes<'a, H> {
         let web_server = self.web_server();
         let mut services = Vec::new();
         for unit in before {
-            let needed = *unit == web_server || unit.starts_with("postgresql@");
+            let needed = *unit == web_server || *unit == MYSQL_UNIT || unit.starts_with("postgresql@");
             if !failing.contains(unit) && (!needed || running.contains(unit)) {
                 continue;
             }

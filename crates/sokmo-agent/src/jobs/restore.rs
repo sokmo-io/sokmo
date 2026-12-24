@@ -489,7 +489,7 @@ GRANT ALL ON DATABASE "{name}" TO "{site}";
 
     /// Whether this is a copy that Sokmo made for this site.
     fn has(&self, copy: &str) -> Result<bool> {
-        let DatabaseIdentity { name, owner } = self.database;
+        let DatabaseIdentity { name, owner, .. } = self.database;
         let sql = format!(
             "SELECT count(*) FROM pg_database d JOIN pg_roles r ON r.oid = d.datdba \
              WHERE d.datname = '{copy}' AND r.rolname = '{name}' \
