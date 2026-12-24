@@ -47,7 +47,11 @@ if [ ! -x "/usr/bin/php$sokmo_version" ]; then
 fi
 # Someone's own value stays. One of Sokmo can come from another site or from before a change.
 case ${PHP_INI_SCAN_DIR-:/etc/sokmo-php.d/} in
-    :/etc/sokmo-php.d/*)
+    :/etc/sokmo-php.d/* | :/usr/lib/sokmo-php-jobs)
+        # A worker or the scheduler: what they start keeps their memory limit.
+        case ${PHP_INI_SCAN_DIR-} in
+            *:/usr/lib/sokmo-php-jobs) sokmo_ini=$sokmo_ini:/usr/lib/sokmo-php-jobs ;;
+        esac
         unset PHP_INI_SCAN_DIR
         if [ -n "$sokmo_ini" ]; then export PHP_INI_SCAN_DIR="$sokmo_ini"; fi
         ;;

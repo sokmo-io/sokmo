@@ -84,6 +84,8 @@ pub struct NewPhpSettings {
     pub fields: Option<u32>,
     #[validate(between(32, 4096))]
     pub max_memory: Option<u16>,
+    #[validate(between(128, 4096))]
+    pub job_memory: Option<u16>,
     pub block_commands: Option<bool>,
     /// By the names of PHP. The engine has the list of them, with their ranges.
     pub more: Option<BTreeMap<String, u32>>,
@@ -108,6 +110,7 @@ pub async fn choose(
         seconds: input.seconds,
         fields: input.fields,
         max_memory: input.max_memory,
+        job_memory: input.job_memory,
         block_commands: input.block_commands.unwrap_or_default(),
         more,
     };

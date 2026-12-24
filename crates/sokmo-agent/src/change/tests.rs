@@ -44,10 +44,10 @@ struct Server {
     /// The process is killed at this call. From then on nothing it does has an effect.
     kill_at: Cell<usize>,
     count: Cell<usize>,
-    /// The folders of links, and the one that the web pages and the workers read at their last start.
+    /// The folders of links, and what the web pages and the workers read at their last start.
     links: RefCell<BTreeMap<String, BTreeMap<String, String>>>,
     web_reads: RefCell<Option<String>>,
-    workers_read: RefCell<Option<String>>,
+    workers_read: RefCell<String>,
     /// Extensions with links that the program with this name does not load.
     broken: Cell<(&'static str, &'static str)>,
     /// PHP ends at its start with this one.
@@ -192,10 +192,13 @@ impl Server {
         }
         assert_eq!((self.web.get(), self.workers.get()), (Some(version), Some(version)));
         let folder = record.site.target().unwrap().php_ini_folder();
+        assert_eq!(*self.web_reads.borrow(), folder);
+        let memory = record.site.php_settings.job_memory;
         assert_eq!(
-            (&*self.web_reads.borrow(), &*self.workers_read.borrow()),
-            (&folder, &folder)
+            *self.workers_read.borrow(),
+            jobs::environment(folder.as_deref(), memory)
         );
+        assert!(memory.is_none() || self.file(jobs::FILE) == jobs::INI);
         let loads = !record
             .site
             .php_extensions
@@ -245,6 +248,7 @@ const CHOSEN: PhpSettings = PhpSettings {
     seconds: None,
     fields: None,
     max_memory: Some(512),
+    job_memory: None,
     block_commands: true,
     more: PhpMore::empty(),
 };
@@ -280,6 +284,18 @@ fn runs(unit: &str) -> Option<PhpVersion> {
     PhpVersion::ALL
         .into_iter()
         .find(|version| command.split(' ').next().unwrap().ends_with(version.as_str()))
+}
+
+/// The same version with another limit for background work.
+fn background(megabytes: Option<u16>) -> Wanted<'static> {
+    Wanted {
+        version: OLD,
+        settings: Some(PhpSettings {
+            job_memory: megabytes,
+            ..PhpSettings::default()
+        }),
+        ..wanted()
+    }
 }
 
 /// The folder of extensions that a unit names.
@@ -434,6 +450,10 @@ impl Host for Server {
         }
         Ok(match (program, args[0]) {
             ("/usr/bin/cat", _) => "MemTotal: 4000000 kB\n".into(),
+            ("/usr/bin/install", _) => {
+                assert_eq!(args, ["-d", "-m", "0755", jobs::FOLDER]);
+                String::new()
+            }
             ("/usr/bin/getent", "passwd") => "site_1:x:1234:1234::/home/site_1:/bin/bash".into(),
             ("/usr/bin/getent", "group") => "site_1:x:1234:".into(),
             ("/usr/bin/id", _) => "site_1 sokmo-sites".into(),
@@ -483,7 +503,13 @@ impl Host for Server {
                     let version = unit("app-1-worker@.service");
                     ensure!(self.workers_start.get() || version == OLD, "a worker did not start");
                     self.workers.set(Some(version));
-                    self.workers_read.replace(folder("app-1-worker@.service"));
+                    let loaded = self.loaded.borrow();
+                    let lines = loaded["/etc/systemd/system/app-1-worker@.service"].split_inclusive('\n');
+                    self.workers_read.replace(
+                        lines
+                            .filter(|line| line.contains("=PHP_INI_SCAN_DIR=") || line.contains("=SOKMO_JOB_MEMORY="))
+                            .collect(),
+                    );
                 }
                 String::new()
             }
@@ -630,6 +656,87 @@ fn settings_change_like_a_version_and_stay_with_the_next_one() {
     assert_eq!(server.run_to(&back).1, None);
     server.whole(NEW);
     assert!(!server.pool.borrow().contains("memory_limit") && server.front.borrow().contains("max_size 64MB"));
+}
+
+#[test]
+fn a_limit_for_background_work_moves_only_that() {
+    let server = Server::new();
+    // Also while the web pages have a problem: they do not get another value.
+    server.live.set([500, 500]);
+    let (told, problem) = server.run_to(&background(Some(256)));
+    assert_eq!(problem, None);
+    assert_eq!(
+        steps(&told),
+        [JobStep::Checking, JobStep::Changing, JobStep::RestartingWorkers]
+    );
+    server.whole(OLD);
+    assert_eq!(
+        server.called("restart app-1-web") + server.called("ask ") + server.called(SYSTEMD_RUN),
+        0
+    );
+    assert!(
+        server
+            .file("/etc/systemd/system/app-1-scheduler.service")
+            .contains("SOKMO_JOB_MEMORY=256M\n")
+    );
+    assert!(check(&server, &background(Some(256))).is_err());
+
+    // Another value for the web pages with it is tried like before.
+    server.live.set([200, 200]);
+    let both = Wanted {
+        settings: Some(PhpSettings {
+            job_memory: Some(512),
+            ..CHOSEN
+        }),
+        ..chosen()
+    };
+    let (told, problem) = server.run_to(&both);
+    assert_eq!(problem, None);
+    assert_eq!(steps(&told).len(), 4);
+    server.whole(OLD);
+
+    // It stays with another version, and the default takes it away.
+    assert_eq!(server.run().1, None);
+    server.whole(NEW);
+    assert_eq!(server.record().site.php_settings.job_memory, Some(512));
+    let none = Wanted {
+        settings: Some(PhpSettings::default()),
+        ..wanted()
+    };
+    assert_eq!(server.run_to(&none).1, None);
+    server.whole(NEW);
+    assert!(
+        !server
+            .file("/etc/systemd/system/app-1-worker@.service")
+            .contains("SOKMO_JOB_MEMORY")
+    );
+}
+
+#[test]
+fn a_limit_for_background_work_that_was_cut_off_is_repaired() {
+    let last = {
+        let server = Server::new();
+        server.run_to(&background(Some(256)));
+        server.count.get()
+    };
+    let mut ended = [0, 0];
+    for moment in 1..=last + 1 {
+        let server = Server::new();
+        server.kill_at.set(moment);
+        let _ = server.change().run(&background(Some(256)), &mut |_| Ok(()));
+        server.forget_calls();
+        server.revive();
+        repair_all(&server).unwrap();
+        server.whole(OLD);
+        assert_eq!(server.called("restart app-1-web"), 0, "{moment}");
+        ended[usize::from(server.record().site.php_settings.job_memory.is_some())] += 1;
+    }
+    assert!(ended[0] > 0 && ended[1] > 0, "{ended:?}");
+
+    let server = Server::new();
+    server.set(jobs::FILE, "memory_limit = 1M\n");
+    assert_eq!(server.run_to(&background(Some(256))).1, None);
+    assert_eq!(server.file(jobs::FILE), jobs::INI);
 }
 
 #[test]

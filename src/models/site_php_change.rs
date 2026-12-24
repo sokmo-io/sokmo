@@ -142,6 +142,14 @@ impl SitePhpChange {
         }
     }
 
+    /// Whether only background work gets another value.
+    pub fn only_jobs(&self) -> bool {
+        match (&self.from_settings, &self.to_settings) {
+            (Some(from), Some(to)) => from.0 != to.0 && from.0.for_pages() == to.0.for_pages(),
+            _ => false,
+        }
+    }
+
     /// Whether the version that it left is being removed.
     pub fn removing(&self) -> bool {
         self.leftover.is_some_and(|left| PhpLeftover::MOVING.contains(&left))

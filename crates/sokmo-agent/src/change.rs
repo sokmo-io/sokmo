@@ -16,6 +16,7 @@ use sokmo_engine::job::{JobProblem, JobStep, OldPhp};
 use sokmo_engine::laravel_php::{self, ReleaseTask};
 use sokmo_engine::php::PhpVersion;
 use sokmo_engine::php::extensions::PhpExtensions;
+use sokmo_engine::php::jobs;
 use sokmo_engine::php::settings::PhpSettings;
 use sokmo_engine::{SiteFiles, SiteTarget};
 
@@ -101,13 +102,27 @@ impl Marker {
         moves && self.done(record)
     }
 
-    /// Whether workers have to start again. The settings are only for web pages.
+    /// Whether only background work gets another value. No web page reads it, so there is nothing to try
+    /// and the web part goes on.
+    fn only_jobs(mut self, record: &Record) -> bool {
+        let Some(settings) = &mut self.settings else {
+            return false;
+        };
+        let moves = settings.job_memory != record.site.php_settings.job_memory;
+        settings.job_memory = record.site.php_settings.job_memory;
+        moves && self.done(record)
+    }
+
+    /// Whether workers have to start again. The other settings are only for web pages.
     fn moves_workers(&self, record: &Record) -> bool {
         record.site.php != Some(self.php)
             || self
                 .extensions
                 .is_some_and(|chosen| chosen.on != record.site.php_extensions)
             || self.held.is_some_and(|held| held != record.site.php_extensions_held)
+            || self
+                .settings
+                .is_some_and(|settings| settings.job_memory != record.site.php_settings.job_memory)
     }
 }
 
@@ -206,6 +221,17 @@ pub fn configure(host: &impl Host) -> Result<()> {
         host.exec(SYSTEMCTL, &["enable", REPAIR_NAME])?;
         Ok(())
     })
+}
+
+/// The file through which the units for background work give PHP their limit, when these have one.
+/// Without it they would run without a limit, and nobody would know.
+pub fn offer_job_memory(host: &impl Host, files: &SiteFiles) -> Result<()> {
+    if !files.worker.contents.contains(jobs::FOLDER) || host.config(jobs::FILE)?.as_deref() == Some(jobs::INI) {
+        return Ok(());
+    }
+    // Workers of every site read it, whatever the umask is.
+    host.exec("/usr/bin/install", &["-d", "-m", "0755", jobs::FOLDER])?;
+    host.install(jobs::FILE, Some(jobs::INI))
 }
 
 /// What can be refused at once. It changes nothing and waits for nothing.
@@ -490,7 +516,9 @@ fn undo(host: &impl Host, record: &Record, site: &SiteTarget) -> Result<()> {
         }
         host.exec(SYSTEMCTL, &["daemon-reload"])?;
         let verb = restart(release::live(host, site).is_ok_and(|folder| folder.is_none()));
-        restarted = systemctl(host, &[verb], &[site.web_unit()]);
+        if !marker.only_jobs(record) {
+            restarted = systemctl(host, &[verb], &[site.web_unit()]);
+        }
         if marker.moves_workers(record) {
             // They finish their jobs first, and nobody has to wait for that.
             restarted = restarted.and(systemctl(host, &["--no-block", verb], &site.worker_units()));
@@ -553,6 +581,7 @@ pub fn end_temporary(host: &impl Host, id: u64) -> Result<()> {
 
 /// The marker, then every unit that differs.
 fn write(host: &impl Host, id: u64, marker: Marker, files: &SiteFiles) -> Result<()> {
+    offer_job_memory(host, files)?;
     host.save(&registry::changing(id), &serde_json::to_vec(&marker)?)?;
     for file in registry::units(files) {
         if host.config(&file.path)?.as_ref() != Some(&file.contents) {
@@ -690,6 +719,7 @@ struct Begun {
     files: SiteFiles,
     /// The web unit as the trial runs it. It can read another folder of extensions.
     trial: String,
+    only_jobs: bool,
     _hold: Lock,
 }
 
@@ -715,7 +745,7 @@ impl<'a, H: Host> Change<'a, H> {
         tell(Told::Step(JobStep::Checking))?;
         let begun = self.begin(wanted).map_err(|error| or(error, JobProblem::SiteChanged))?;
         let Some(begun) = begun else { return Ok(()) };
-        let before = match self.ask(&begun, wanted, None, 1, Before::Well) {
+        let before = match self.ask_first(&begun, wanted) {
             Ok(_) => Before::Well,
             Err(status) if !wanted.again.is_empty() => Before::Badly(status),
             // Otherwise the new version gets the blame for what is already broken.
@@ -729,9 +759,11 @@ impl<'a, H: Host> Change<'a, H> {
             self.check_release(&begun, wanted.version, tell)
                 .map_err(|error| or(error, JobProblem::CheckFailed))?;
         }
-        tell(Told::Step(JobStep::Trying))?;
-        self.try_out(&begun, wanted, before, tell)
-            .map_err(|error| or(error, JobProblem::TrialFailed))?;
+        if !begun.only_jobs {
+            tell(Told::Step(JobStep::Trying))?;
+            self.try_out(&begun, wanted, before, tell)
+                .map_err(|error| or(error, JobProblem::TrialFailed))?;
+        }
         tell(Told::Step(JobStep::Changing))?;
         if let Err(error) = self.switch(&begun, wanted, before, tell) {
             // Without a marker nothing was written yet.
@@ -799,7 +831,9 @@ impl<'a, H: Host> Change<'a, H> {
         let held = next.site.php_extensions_held;
         let mut trial = files.web.contents.clone();
         // The live site reads this folder, so the trial gets one of its own.
+        let only_jobs = marker.only_jobs(&record);
         let linked = match target.php_ini_folder() {
+            _ if only_jobs => Ok(()),
             Some(live) if site.php_ini_folder().as_ref() == Some(&live) => {
                 let own = extensions::trial_folder(&site);
                 trial = trial.replace(&live, &own);
@@ -815,6 +849,7 @@ impl<'a, H: Host> Change<'a, H> {
             next,
             files,
             trial,
+            only_jobs,
             _hold: hold,
         }))
     }
@@ -919,8 +954,10 @@ impl<'a, H: Host> Change<'a, H> {
         }
         // systemd holds the socket meanwhile, so visitors wait.
         let verb = restart(begun.folder.is_none());
-        systemctl(self.host, &[verb], &[site.web_unit()])?;
-        self.healthy(begun, wanted, None, PASSES, before, tell, JobProblem::PhpUndone)?;
+        if !begun.only_jobs {
+            systemctl(self.host, &[verb], &[site.web_unit()])?;
+            self.healthy(begun, wanted, None, PASSES, before, tell, JobProblem::PhpUndone)?;
+        }
         if wanted.marker(&begun.record).moves_workers(&begun.record) {
             tell(Told::Step(JobStep::RestartingWorkers))?;
             systemctl(self.host, &[verb], &site.worker_units())?;
@@ -942,6 +979,9 @@ impl<'a, H: Host> Change<'a, H> {
         {
             let _locks = site_locks(self.host)?;
             undo(self.host, &begun.record, &begun.site)?;
+        }
+        if begun.only_jobs {
+            return Ok(());
         }
         // What the new version answered matters more than what the old one answers.
         let mut silent = |_| Ok(());
@@ -976,6 +1016,14 @@ impl<'a, H: Host> Change<'a, H> {
                 Err(problem.into())
             }
         }
+    }
+
+    /// Asks the live site before a change. One that web pages do not notice needs no answer.
+    fn ask_first(&self, begun: &Begun, wanted: &Wanted) -> Result<u16, Option<u16>> {
+        if begun.only_jobs {
+            return Ok(200);
+        }
+        self.ask(begun, wanted, None, 1, Before::Well)
     }
 
     /// Asks the live site, or the trial on `socket` with its owner, for the health page, until it is as

@@ -17,7 +17,8 @@ The agent embeds these templates and renders them locally on the server. For ser
 | `{{port}}` | `site-web.service`, `Caddyfile.site`, `nginx-site.conf`, `site-hold.service` | The port the app listens on, on `127.0.0.1` | an integer from 1024 to 65535, unique on the server |
 | `{{queue_args}}` | `site-worker.service` | Empty, or ` --queue=high,default`: the queues to work, in priority order | each name `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$` (no `,`, no `:`, no `%`), at most 10, no name twice |
 | `{{app}}` | worker and scheduler services | What runs the app's commands: `{{base_dir}}/current/{{binary}}`, or for PHP `/usr/bin/php8.5 {{base_dir}}/current/artisan` | built by the engine |
-| `{{php_extensions}}` | services | Empty, except for a PHP site with extensions of its own: the folder where PHP finds them | built by the engine |
+| `{{php_extensions}}` | `site-php-web.service` | Empty, except for a PHP site with extensions of its own: the folder where PHP finds them | built by the engine |
+| `{{php_jobs}}` | worker and scheduler services | The same, and for a PHP site with a memory limit for its background work also that limit | `crates/sokmo-engine/src/php/jobs.rs` |
 | `{{php_background}}`, `{{php_limits}}` | services | Empty, except for PHP: `KillMode=process` for the scheduler, and a system call filter without links | built by the engine |
 | `{{php}}` | `site-php-web.service` | The PHP version, such as `8.5` | one of the versions in `crates/sokmo-engine/src/php.rs` |
 | `{{processes}}` | `site-php-web.conf` | How many requests the site answers at once: 4 on 1 GB of memory, 8 on 2 GB, 16 from 4 GB. They always run, or start with a visitor when the server has many PHP sites (`php/room.rs` in the engine) | built by the agent |

@@ -93,9 +93,7 @@ impl PhpLimit {
         if hits.iter().all(|(_, hit)| hit.is_none()) {
             return Ok(None);
         }
-        let changed_at = php_settings::last_change(site.id)
-            .await?
-            .and_then(|change| change.finished_at);
+        let changed_at = php_settings::pages_changed_at(&php_settings::last_changes(site.id).await?);
         Ok(hits.into_iter().find_map(|(of, hit)| {
             hit.filter(|hit| changed_at.is_none_or(|changed| hit.last > changed))
                 .map(|hit| Self { of, hit })

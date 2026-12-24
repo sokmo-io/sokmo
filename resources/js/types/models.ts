@@ -427,6 +427,8 @@ export interface PhpSettings {
     fields?: number;
     /** What an app may give one request by itself. */
     max_memory?: number;
+    /** For each job of a worker and each scheduled command. Without it, they have no limit. */
+    job_memory?: number;
     /** Web pages cannot start programs on the server. */
     block_commands?: true;
     /** Values of `PhpValues.more`, by the names of PHP. */
@@ -488,7 +490,10 @@ export interface PhpValues {
         seconds: number;
         fields: number;
     };
-    limits: Record<'memory' | 'processes' | 'upload' | 'seconds' | 'fields' | 'max_memory', [number, number]>;
+    limits: Record<
+        'memory' | 'processes' | 'upload' | 'seconds' | 'fields' | 'max_memory' | 'job_memory',
+        [number, number]
+    >;
     /** The first PHP version with `max_memory`, when the site runs an older one. */
     max_memory_since?: string;
     /** The functions that `block_commands` takes away. */
@@ -502,7 +507,7 @@ export interface PhpValues {
     problem?: string;
     /** Missing until the server said it once. */
     used?: PhpUsed;
-    /** When the values changed last. */
+    /** When the values of the web pages changed last. */
     changed_at?: Timestamp;
     /** What the last change replaced. */
     before?: { settings: PhpSettings; actor: string; at: Timestamp | null };

@@ -66,6 +66,11 @@ pub fn changed(from: PhpSettings, to: PhpSettings) -> Vec<String> {
     }
     const AUTOMATIC: &str = "automatic";
     let most = |settings: PhpSettings| settings.max_memory.map_or("off".into(), |most| format!("{most} MB"));
+    let job = |settings: PhpSettings| {
+        settings
+            .job_memory
+            .map_or("no limit".into(), |most| format!("{most} MB"))
+    };
     let commands = |settings: PhpSettings| if settings.block_commands { "blocked" } else { "allowed" };
     let mut more = Vec::new();
     if from.max_memory != to.max_memory {
@@ -74,6 +79,9 @@ pub fn changed(from: PhpSettings, to: PhpSettings) -> Vec<String> {
             most(from),
             most(to)
         ));
+    }
+    if from.job_memory != to.job_memory {
+        more.push(format!("memory for one job from {} to {}", job(from), job(to)));
     }
     if from.block_commands != to.block_commands {
         more.push(format!(
@@ -118,6 +126,7 @@ pub fn chosen_names(chosen: PhpSettings) -> Vec<String> {
     [
         chosen.memory.map(|_| "memory"),
         chosen.max_memory.map(|_| "most memory"),
+        chosen.job_memory.map(|_| "job memory"),
         chosen.processes.map(|_| "processes"),
         chosen.start.map(|_| "start"),
         chosen.upload.map(|_| "upload"),
@@ -165,7 +174,7 @@ pub struct PhpValues {
     /// What the site really used. `None` until the server said it once.
     #[serde(skip_serializing_if = "Option::is_none")]
     used: Option<PhpUsed>,
-    /// When the values changed last. What happened before says nothing about them.
+    /// When the values of the web pages changed last. What happened before says nothing about them.
     #[serde(skip_serializing_if = "Option::is_none")]
     changed_at: Option<Timestamp>,
     /// What the last change replaced.
@@ -191,6 +200,7 @@ struct Limits {
     seconds: [u32; 2],
     fields: [u32; 2],
     max_memory: [u32; 2],
+    job_memory: [u32; 2],
 }
 
 /// In MiB.
@@ -219,11 +229,11 @@ impl PhpValues {
             return Ok(None);
         };
         let others = Site::query().filter(Site::server_id.eq(site.server_id) & Site::id.ne(site.id));
-        let (memory, neighbours, php_neighbours, last, used) = laravel::task::try_join!(
+        let (memory, neighbours, php_neighbours, changes, used) = laravel::task::try_join!(
             total_memory(&site.server),
             others.clone().count(),
             others.filter(Site::runtime.eq(Runtime::Php)).count(),
-            last_change(site.id),
+            last_changes(site.id),
             PhpUsed::load(site.id),
         )?;
         let pool = memory.map(|total| PhpRoom::new(total).pool(php_neighbours + 1));
@@ -245,6 +255,7 @@ impl PhpValues {
                 seconds: ends(values::SECONDS),
                 fields: ends(values::FIELDS),
                 max_memory: ends(values::MAX_MEMORY),
+                job_memory: ends(values::JOB_MEMORY),
             },
             max_memory_since: Some(values::MAX_MEMORY_SINCE).filter(|since| version < *since),
             commands: values::COMMANDS,
@@ -256,8 +267,8 @@ impl PhpValues {
             neighbours,
             problem: php_versions::cannot_choose(&site.server, site),
             used,
-            changed_at: last.as_ref().and_then(|change| change.finished_at),
-            before: last.and_then(|change| {
+            changed_at: pages_changed_at(&changes),
+            before: changes.into_iter().next().and_then(|change| {
                 let settings = change.from_settings?.0;
                 (settings != chosen).then_some(Before {
                     settings,
@@ -279,13 +290,20 @@ async fn total_memory(server: &Server) -> laravel::Result<Option<u64>> {
     Ok(bytes.flatten().and_then(|bytes| u64::try_from(bytes / MIB).ok()))
 }
 
-pub(super) async fn last_change(site_id: u64) -> laravel::Result<Option<SitePhpChange>> {
+/// The newest first.
+pub(super) async fn last_changes(site_id: u64) -> laravel::Result<Vec<SitePhpChange>> {
     SitePhpChange::query()
         .filter(SitePhpChange::site_id.eq(site_id) & SitePhpChange::state.eq(PhpChangeState::Done))
         .filter(SitePhpChange::to_settings.is_not_null())
         .order_by(SitePhpChange::id.desc())
-        .first()
+        .limit(20)
+        .get()
         .await
+}
+
+/// A limit for background work is no change for web pages.
+pub(super) fn pages_changed_at(changes: &[SitePhpChange]) -> Option<Timestamp> {
+    changes.iter().find(|change| !change.only_jobs())?.finished_at
 }
 
 #[cfg(test)]
@@ -316,6 +334,19 @@ mod tests {
             ["memory for one request from 256 MB to 128 MB"]
         );
         assert!(changed(some, some).is_empty());
+
+        let limit = |megabytes| PhpSettings {
+            job_memory: megabytes,
+            ..none
+        };
+        assert_eq!(
+            changed(none, limit(Some(256))),
+            ["memory for one job from no limit to 256 MB"]
+        );
+        assert_eq!(
+            changed(limit(Some(256)), none),
+            ["memory for one job from 256 MB to no limit"]
+        );
 
         let more = |text| serde_json::from_str::<PhpSettings>(text).unwrap();
         let some = more(
