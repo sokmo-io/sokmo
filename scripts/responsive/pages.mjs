@@ -9,6 +9,7 @@
  */
 import { readFileSync } from 'node:fs';
 
+import { connectStates } from './connectStates.mjs';
 import { deployPages } from './deployChanges.mjs';
 import { phpExtensions } from './phpExtensions.mjs';
 import { projectStates } from './projectStates.mjs';
@@ -1551,6 +1552,7 @@ export function pages({
                 },
             },
         },
+        ...connectStates(`/servers/${provisioning}`),
         { name: 'sites', path: '/sites' },
         { name: 'sites-project', path: `/sites?project=${longProject}` },
         { name: 'sites-kind', path: '/sites?kind=rust' },

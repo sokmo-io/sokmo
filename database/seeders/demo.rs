@@ -69,6 +69,7 @@ pub async fn demo() -> laravel::Result<()> {
         size_label: "4 GB · 2 vCPU · 80 GB",
         region: Some("sgp1"),
         status: ServerStatus::Provisioning,
+        maintenance_claimed: true,
         provision_step: 4,
         created_at: now.minus(6.minutes()),
     })

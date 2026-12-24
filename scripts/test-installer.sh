@@ -27,7 +27,7 @@ check_worker() {
     grep -Fxq "TimeoutStopSec=$3" "$file"
 }
 check_worker worker 'high --concurrency=2' 21900
-check_worker maintenance maintenance 21900
+check_worker maintenance 'maintenance --concurrency=4' 21900
 check_worker background 'default,background --concurrency=8' 6900
 
 # The updater: its files, and the units that systemd starts for the panel. Needs GNU mv, which macOS lacks.

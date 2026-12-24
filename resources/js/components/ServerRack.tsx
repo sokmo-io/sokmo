@@ -206,16 +206,22 @@ export function SetupBar({
     total,
     done,
     failed = false,
+    waits = false,
     className,
 }: {
     total: number;
     done: number;
     failed?: boolean;
+    waits?: boolean;
     className?: string;
 }) {
     const current = Math.min(done + 1, total);
     const label =
-        done >= total ? `All ${total} steps done` : `Step ${current} of ${total}${failed ? ' failed' : ', running'}`;
+        done >= total
+            ? `All ${total} steps done`
+            : waits
+              ? `${done} of ${total} steps done, waiting`
+              : `Step ${current} of ${total}${failed ? ' failed' : ', running'}`;
     return (
         <div role="img" aria-label={label} className={cn('flex items-center gap-1', className)}>
             {Array.from({ length: total }, (_, index) => (
@@ -225,7 +231,7 @@ export function SetupBar({
                         'h-[3px] flex-1 rounded-full',
                         index < done
                             ? 'bg-fg-muted'
-                            : index === done
+                            : index === done && !waits
                               ? failed
                                   ? 'bg-danger-fg'
                                   : 'ui-stripes h-1'

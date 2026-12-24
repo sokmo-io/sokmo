@@ -148,8 +148,12 @@ export const Worker = glyph(
 export const Scheduler = glyph(
     'Scheduler',
     <>
-        <rect x="1.5" y="3" width="13" height="11.5" rx="2" {...tint} />
-        <path d="M1.5 6.5h13M5 1.5v3M11 1.5v3M8 9v1.75l1.75 1" />
+        <path d="M1.5 5.5h13v-1a2 2 0 0 0-2-2h-9a2 2 0 0 0-2 2z" {...tint} />
+        <path d="M1.5 5.5v6a2 2 0 0 0 2 2h2.25M5 1v2.75M11 1v2.75" />
+        <circle cx="4.5" cy="8.25" r=".8" {...ink} />
+        <circle cx="4.5" cy="10.75" r=".8" {...ink} />
+        <circle cx="11.25" cy="11.25" r="3.25" {...tint} />
+        <path d="M11.25 9.75v1.6l1 .65" strokeWidth="1.25" />
     </>,
 );
 

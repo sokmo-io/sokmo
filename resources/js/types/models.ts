@@ -287,6 +287,8 @@ export interface ServerDetail extends Omit<ServerSummary, 'sites'> {
     console_access: boolean;
     /** Why the last provisioning run stopped. */
     provision_error?: string | null;
+    /** Its setup is in the queue, and no worker has taken it yet. */
+    setup_waits?: boolean;
     ssh_user: 'root' | 'sokmo';
     switching_agent: boolean;
     agent_error: string | null;

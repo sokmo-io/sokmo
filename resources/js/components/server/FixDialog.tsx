@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 
 import { ActionBar } from '@/components/ActionBar';
 import { Button } from '@/components/Button';
+import { CommandText } from '@/components/CommandBox';
 import { Dialog } from '@/components/Dialog';
 import { copyText } from '@/components/Ident';
 import { formatNumber, plural } from '@/lib/format';
@@ -66,8 +67,8 @@ export function FixDialog({
             title={title(server)}
             description="Sokmo can’t do this for you yet. Run this command in a terminal that has your SSH key:"
         >
-            <code className="rounded-md bg-code px-3 py-2 font-mono text-mono-sm break-all text-code-fg select-all">
-                {command}
+            <code className="rounded-md bg-code px-3 py-2 font-mono text-mono-sm [overflow-wrap:anywhere] text-code-fg select-all">
+                <CommandText value={command} />
             </code>
             <p className="max-w-[68ch] text-[12.5px] leading-relaxed text-pretty text-fg-muted [overflow-wrap:anywhere]">
                 {kind === 'restart' && sites.length > 0 ? (

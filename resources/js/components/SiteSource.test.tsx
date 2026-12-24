@@ -8,6 +8,9 @@ import { DnsAnswer, RepositoryRows, temporaryAddress, RecordsToAdd, type Answer 
 import type { Detection } from '@/lib/findings';
 import type { ServerOption } from '@/types/models';
 
+/** The text without the colours of a command. */
+const words = (html: string) => html.replace(/<[^>]+>/g, '');
+
 const state = vi.hoisted(() => ({
     url: '/sites/create',
     selected: false,
@@ -360,7 +363,7 @@ it('shows the shared SSH login and the site that owns an inherited grant', () =>
             }}
         />,
     );
-    expect(html).toContain('ssh store@203.0.113.8');
+    expect(words(html)).toContain('ssh store@203.0.113.8');
     expect(html).toContain('This key also gives access to shop.test.');
     expect(html).toContain('Granted on shop.test');
     expect(html).not.toContain('>Remove<');
@@ -454,16 +457,16 @@ it('shows the remote tunnel only for a developer with a site grant', () => {
     expect(hint).toContain('href="/servers/db"');
     expect(hint).toContain('db-1');
     expect(hint).toContain('SSH access in Settings');
-    expect(hint).not.toContain('ssh -N');
-    expect(hint).not.toContain('postgres://');
+    expect(words(hint)).not.toContain('ssh -N');
+    expect(words(hint)).not.toContain('postgres://');
     for (const network of ['private', 'public'] as const) {
         const address = network === 'private' ? '10.2.4.5' : '203.0.113.9';
         const tunnel = `ssh -N -L 5433:${address}:5432 -p 2200 shop@203.0.113.8`;
         const html = render(
             <DatabasePanel site={site} host={{ ...host, network }} access={{ ...access, database_tunnel: tunnel }} />,
         );
-        expect(html).toContain(tunnel);
-        expect(html).toContain('postgres://shop_2@127.0.0.1:5433/shop_2');
+        expect(words(html)).toContain(tunnel);
+        expect(words(html)).toContain('postgres://shop_2@127.0.0.1:5433/shop_2');
         expect(html).toContain('through the app server to the database server');
         expect(html).toContain(
             network === 'private' ? 'over the private network' : 'over an encrypted internet connection',

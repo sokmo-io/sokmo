@@ -279,6 +279,54 @@ async fn the_page_counts_the_time_of_the_running_step_only(app: Application) -> 
     Ok(())
 }
 
+#[laravel::test]
+async fn a_setup_that_waits_for_its_turn_is_not_called_running(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let mut server = Server::factory().provisioning(0).recycle(&team).create().await?;
+    let path = format!("/servers/{}", server.public_id);
+
+    app.get(path.clone())
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("server.setup_waits", true)
+        .equals("steps.0.status", "pending");
+
+    update!(server {
+        maintenance_claimed: true
+    })
+    .await?;
+    app.get(path.clone())
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .missing("server.setup_waits")
+        .equals("steps.0.status", "running");
+
+    create!(ProvisionStep {
+        server_id: server.id,
+        position: 1_i16,
+        key: "connect",
+        label: "Connect to the server",
+        command: "bash",
+        status: StepStatus::Failed,
+        output: "",
+        started_at: laravel::now(),
+    })
+    .await?;
+    update!(server {
+        maintenance_claimed: false
+    })
+    .await?;
+    app.get(path)
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("steps.0.status", "pending");
+
+    Ok(())
+}
+
 fn with_panel_ip(value: &'static str) -> laravel::foundation::ApplicationBuilder {
     app::testing::configure().with_env("SOKMO_PANEL_IP", value)
 }

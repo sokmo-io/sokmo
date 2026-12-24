@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 
 import { ActionBar } from '@/components/ActionBar';
 import { CopyButton } from '@/components/Actions';
+import { CommandText } from '@/components/CommandBox';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { ChoiceBadge } from '@/components/ChoiceBadge';
@@ -402,7 +403,7 @@ function Once({
                     </p>
                     <div className="flex items-center gap-3 rounded-lg border border-line bg-sunken py-1.5 pr-2 pl-3.5">
                         <code className="min-w-0 flex-1 text-[12px] leading-[18px] text-fg [overflow-wrap:anywhere]">
-                            {tunnel}
+                            <CommandText value={tunnel} />
                         </code>
                         <CopyButton size="sm" variant="invisible" aria-label="Copy tunnel command" value={tunnel} />
                     </div>
