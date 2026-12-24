@@ -2,7 +2,7 @@
 //! gets slower with the years. Here the index gives one row for each, and only those are loaded.
 //!
 //! Ask for the newest by time. With `ORDER BY id DESC LIMIT 1` PostgreSQL may walk back through the whole
-//! table by its primary key, looking for a parent that has no rows yet.
+//! table by its primary key, looking for a parent that has no rows yet or only old ones.
 
 use laravel::db;
 use laravel::prelude::*;

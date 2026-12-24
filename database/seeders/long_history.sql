@@ -1,8 +1,9 @@
 -- A year of work for every site, all of it older than what the pages show first. HISTORY stands
--- for the number of rows for each site.
+-- for the number of rows for each site. The oldest come first and the sites take turns, as on a real panel:
+-- where a row lies in its table decides which plan PostgreSQL takes.
 CREATE TEMP TABLE h ON COMMIT DROP AS
 SELECT s.id AS site_id, s.team_id, s.server_id, s.name, s.domain, g, (now() AT TIME ZONE 'utc') - interval '40 days' - g * (interval '320 days' / HISTORY) AS at
-FROM sites s, generate_series(1, HISTORY) g;
+FROM sites s, generate_series(1, HISTORY) g ORDER BY g DESC, s.id;
 
 INSERT INTO releases(site_id, sha, message, path, created_at, updated_at)
 SELECT site_id, md5(site_id || '-' || g), 'Change ' || g, '/home/' || site_id || '/releases/' || g, at, at FROM h;

@@ -7,6 +7,10 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+The page of a deploy reads only the last deploys of its site for the usual time of each step. On a panel with few sites
+PostgreSQL could read every deploy of the others too, when this site had none for a while. The same goes for every page
+while a site is not being checked.
+
 A new site refuses a health path with `..` in it, such as `/api/../up`, and says so at the field. Before, the site was saved
 and its setup failed. One site with a wrong value no longer keeps Sokmo from noticing that the scheduler of another site on
 the server stopped.
