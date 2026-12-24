@@ -14,7 +14,7 @@ use crate::models::{Server, ServerRole};
 pub struct ServerLists {
     /// Sites that run on it.
     pub sites: bool,
-    /// Databases that it keeps.
+    /// Databases that it keeps, or a database program beside the PostgreSQL of its setup.
     pub databases: bool,
     /// Databases to back up: those it keeps for others, or those of its own sites, wherever they are.
     pub backups: bool,
@@ -36,7 +36,8 @@ impl ServerLists {
         let server_id = server_id.map(i64::try_from).transpose()?;
         let keeps = ServerRole::Database;
         let rows: Vec<(Uuid, bool, bool, bool)> = db::query!(
-            "SELECT o.public_id, own.sites > 0, own.here > 0 OR hosted.sites > 0,
+            "SELECT o.public_id, own.sites > 0,
+                own.here > 0 OR hosted.sites > 0 OR EXISTS (SELECT FROM server_databases p WHERE p.server_id = o.id),
                 CASE WHEN o.role = {keeps} THEN hosted.databases > 0 ELSE own.databases > 0 END
              FROM servers o
              CROSS JOIN LATERAL (
@@ -72,6 +73,8 @@ impl ServerLists {
 pub struct ServerContents {
     /// Of its sites, or that it keeps for sites of other servers.
     databases: i64,
+    /// The programs that those are in, such as `postgresql`.
+    database_kinds: Vec<String>,
     /// The other servers: those that keep the databases of its sites, or those whose sites use its databases.
     others: Vec<OtherServer>,
     workers: i64,
@@ -108,6 +111,8 @@ struct LatestDeploy {
 #[derive(db::FromRow)]
 struct Counts {
     databases: i64,
+    #[db(json)]
+    database_kinds: Vec<String>,
     workers: i64,
     workers_failed: i64,
     worker_failed_site: Option<Uuid>,
@@ -129,6 +134,8 @@ impl ServerContents {
             )
             SELECT
                 (SELECT COUNT(*) FROM site_databases WHERE site_id IN (SELECT id FROM mine)) AS databases,
+                to_jsonb(ARRAY(SELECT DISTINCT s.database_kind FROM sites s JOIN site_databases d ON d.site_id = s.id
+                    WHERE s.id IN (SELECT id FROM mine) ORDER BY 1)) AS database_kinds,
                 (SELECT COALESCE(SUM(mine.workers), 0)::bigint FROM mine
                     WHERE EXISTS (SELECT 1 FROM daemons d WHERE d.site_id = mine.id AND d.kind = 'worker')) AS workers,
                 (SELECT COUNT(*) FROM daemons WHERE kind = 'worker' AND status = 'failed'
@@ -173,6 +180,7 @@ impl ServerContents {
         .next();
         Ok(Self {
             databases: counts.databases,
+            database_kinds: counts.database_kinds,
             others,
             workers: counts.workers,
             workers_failed: counts.workers_failed,

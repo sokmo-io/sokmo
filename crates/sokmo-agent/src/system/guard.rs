@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result};
+use sokmo_engine::database::DatabaseKind;
 
 use super::{CONFIGURED_STAMP, SYSTEMCTL, install_files};
 use crate::{host::Host, registry::Record};
@@ -75,12 +76,12 @@ fn members(table: &str) -> BTreeSet<&str> {
         .unwrap_or_default()
 }
 
-fn rules<'a>(records: impl IntoIterator<Item = &'a Record>) -> String {
+fn rules<'a>(records: impl IntoIterator<Item = &'a Record>, other: Option<DatabaseKind>) -> String {
     let mut ports = BTreeMap::<u32, BTreeSet<u16>>::new();
     for record in records {
         ports
             .entry(record.uid)
-            .or_insert_with(|| BTreeSet::from([53, 5432]))
+            .or_insert_with(|| [53, 5432].into_iter().chain(other.map(DatabaseKind::port)).collect())
             .insert(record.site.port);
     }
     let mut elements = String::new();
@@ -114,7 +115,7 @@ table inet sokmo_guard {{
 
 /// Site operations and configure hold the same lock. Keep removing UIDs until their processes are gone.
 pub fn guard<'a>(host: &impl Host, records: impl IntoIterator<Item = &'a Record>) -> Result<()> {
-    let result = apply(host, &rules(records));
+    let result = crate::database::other(host).and_then(|other| apply(host, &rules(records, other)));
     if result.is_err() {
         host.install(CONFIGURED_STAMP, None)?;
     }

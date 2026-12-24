@@ -1,7 +1,7 @@
 use super::Tuning;
 use crate::{host::Host, registry};
 use anyhow::{Context, Result, ensure};
-use sokmo_engine::database::POSTGRES_VERSIONS;
+use sokmo_engine::database::{DatabaseKind, POSTGRES_VERSIONS};
 
 pub(crate) fn version(host: &impl Host) -> Result<String> {
     let clusters = host.exec("/usr/bin/pg_lsclusters", &["--no-header"])?;
@@ -213,7 +213,7 @@ fn ask(host: &impl Host, sql: &str) -> Result<bool> {
 
 pub fn restart(host: &impl Host) -> Result<()> {
     let v = version(host)?;
-    let old = crate::updates::postgres_is_old(host).unwrap_or(false);
+    let old = crate::updates::database_is_old(host, DatabaseKind::Postgresql).unwrap_or(false);
     ensure!(old || pending(host)?, "No PostgreSQL restart pending");
     // PostgreSQL would not start again with a mistake in its files, so this is always read.
     let loaded = check(host, &v)?;

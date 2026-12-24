@@ -10,6 +10,8 @@ use sokmo_engine::WebServer;
 use sokmo_engine::agent::{ServerLog, USER};
 use sokmo_engine::database::POSTGRES_VERSIONS;
 
+use crate::database::MYSQL_UNIT;
+use crate::follow::Hide;
 use crate::host::Host;
 use crate::{Source, follow, journal, system};
 
@@ -48,6 +50,7 @@ pub fn execute(host: &impl Host, args: &[&str], data: &[u8]) -> Result<()> {
 }
 
 fn source(host: &impl Host, log: ServerLog) -> Result<Source> {
+    let mut hide: Option<Hide> = None;
     let (groups, unit) = match log {
         ServerLog::WebServer => match system::web_server(host)? {
             WebServer::Caddy => (units(&["caddy.service"]), Some("caddy.service")),
@@ -62,12 +65,46 @@ fn source(host: &impl Host, log: ServerLog) -> Result<Source> {
             let clusters = POSTGRES_VERSIONS.map(|version| format!("postgresql@{version}-main.service"));
             (units(&clusters), Some("postgresql.service"))
         }
+        ServerLog::Mysql => {
+            hide = Some(without_secrets);
+            (units(&[MYSQL_UNIT]), Some(MYSQL_UNIT))
+        }
     };
     Ok(Source {
         filters: groups.join(&"+".to_owned()),
         fields: "--output-fields=MESSAGE,_SYSTEMD_UNIT,SYSLOG_IDENTIFIER,PRIORITY",
         unit: unit.map(str::to_owned),
+        hide,
     })
+}
+
+/// MySQL writes its own errors without data, each behind the time. But when it crashes, it also writes
+/// the statement that it worked on, as somebody sent it, over any number of lines without a time.
+fn without_secrets(entry: &str) -> Option<String> {
+    let mut entry: serde_json::Value = serde_json::from_str(entry).ok()?;
+    // journalctl gives a message with strange bytes as a list of numbers.
+    let message = entry["MESSAGE"].as_str()?;
+    if entry["SYSLOG_IDENTIFIER"] == "mysqld" {
+        // `2026-12-24T03:38:39.123456Z`
+        let (date, time) = message.split_whitespace().next()?.split_once('T')?;
+        let digits = |text: &str, others: &[char]| text.chars().all(|c| c.is_ascii_digit() || others.contains(&c));
+        if date.len() != 10 || !digits(date, &['-']) || time.len() < 9 || !digits(time, &[':', '.', 'Z', '+', '-']) {
+            return None;
+        }
+    }
+    let small = message.to_ascii_lowercase();
+    // Only a text in quotes after one of the words can be the password.
+    let secret = ["identified", "password"]
+        .iter()
+        .filter_map(|word| {
+            let at = small.find(word)? + word.len();
+            Some(at + small[at..].find(['\'', '`', '"'])?)
+        })
+        .min();
+    if let Some(from) = secret {
+        entry["MESSAGE"] = format!("{}[hidden]", &message[..from]).into();
+    }
+    Some(entry.to_string())
 }
 
 /// What the units write, and what systemd says about them.
@@ -202,6 +239,47 @@ mod tests {
             "+ _AUDIT_LOGINUID=990 SYSLOG_IDENTIFIER=sudo PRIORITY=0 PRIORITY=1 PRIORITY=2 PRIORITY=3 PRIORITY=4 PRIORITY=5 \
              + _AUDIT_LOGINUID=990 SYSLOG_IDENTIFIER=sudo SYSLOG_FACILITY=4"
         ));
+    }
+
+    #[test]
+    fn the_log_of_mysql_never_shows_a_password() {
+        let server = Server::default();
+        assert_eq!(
+            filters(&server, ServerLog::Mysql),
+            "_SYSTEMD_UNIT=mysql.service + _PID=1 UNIT=mysql.service"
+        );
+        let hide = source(&server, ServerLog::Mysql).unwrap().hide.unwrap();
+        let entry = |message: &str| {
+            let message = serde_json::to_string(message).unwrap();
+            format!(r#"{{"MESSAGE":{message},"SYSLOG_IDENTIFIER":"mysqld","__CURSOR":"s=1"}}"#)
+        };
+        for (message, shown) in [
+            (
+                "2026-12-24T03:38:39.123456Z 0 [System] ready for connections. Version: '9.7.4'",
+                "2026-12-24T03:38:39.123456Z 0 [System] ready for connections. Version: '9.7.4'",
+            ),
+            (
+                "2026-12-24T03:38:39Z 0 [Note] identified by 'planted \"é\"'",
+                "2026-12-24T03:38:39Z 0 [Note] identified by [hidden]",
+            ),
+            (
+                "2026-12-24T03:38:39Z 0 [Note] SET PASSWORD = \"planted\"",
+                "2026-12-24T03:38:39Z 0 [Note] SET PASSWORD = [hidden]",
+            ),
+        ] {
+            assert_eq!(hide(&entry(message)).unwrap(), entry(shown));
+        }
+        for line in [
+            "Query (7f31): INSERT INTO users VALUES (1,",
+            "'planted')",
+            "",
+            "Status: planted",
+        ] {
+            assert_eq!(hide(&entry(line)), None, "{line}");
+        }
+        let started = entry("Started mysql.service.").replace("mysqld", "systemd");
+        assert_eq!(hide(&started), Some(started));
+        assert_eq!(hide(r#"{"__CURSOR":"s=1","MESSAGE":[112,108]}"#), None);
     }
 
     #[test]

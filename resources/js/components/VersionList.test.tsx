@@ -25,6 +25,14 @@ it('draws every version on one scale, up to the last day of the newest', () => {
     expect(html).not.toContain('Security fixes only');
 });
 
+it('names every second year when there are many, so none stand on each other', () => {
+    const html = list([
+        { value: '2', label: '2', until: '2034-04-30' },
+        { value: '1', label: '1', until: '2032-04-30' },
+    ]);
+    expect([...html.matchAll(/>(20\d\d)</g)].map(([, year]) => year)).toEqual(['2029', '2031', '2033']);
+});
+
 it('parts the bar where only security fixes are left, and gives a reason in place of a bar', () => {
     const html = list([
         { value: '3', label: '3', until: '2031-01-01', refused: 'Your app does not accept it' },

@@ -7,6 +7,7 @@ use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::str::Uuid;
 use laravel::validation::{Rule, Rules, invalid};
+use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::php::{PhpState, PhpVersion};
 use sokmo_engine::www_counterpart;
 
@@ -343,6 +344,8 @@ pub async fn create(team_id: u64, input: NewSite) -> laravel::Result<(Site, Serv
         };
         let combined = server.role == crate::models::ServerRole::AppDatabase;
         let database = input.database.as_deref().unwrap_or(if combined { "local" } else { "server" });
+        // The only program that Sokmo makes databases in so far.
+        let kind = DatabaseKind::Postgresql;
         let database_server_id = match database {
             "server" => {
                 let Some(id) = input.database_server_id else {
@@ -356,9 +359,12 @@ pub async fn create(team_id: u64, input: NewSite) -> laravel::Result<(Site, Serv
                 if host.project_id != server.project_id {
                     invalid!(database_server_id => "Choose a database server in the same project.");
                 }
+                if !host.keeps(kind).await? {
+                    invalid!(database_server_id => format!("{} has no {}.", host.name, kind.name()));
+                }
                 Some(host.id)
             }
-            "local" if !combined => invalid!(database => "This server has no local PostgreSQL."),
+            "local" if !combined => invalid!(database => format!("This server has no local {}.", kind.name())),
             "local" | "none" if input.database_server_id.is_none() => None,
             "local" | "none" => invalid!(database_server_id => "Only specify a host for a remote database."),
             _ => invalid!(database => "Choose local, server or none."),
@@ -433,6 +439,7 @@ pub async fn create(team_id: u64, input: NewSite) -> laravel::Result<(Site, Serv
             database_role: Some(database_role),
             database,
             database_server_id,
+            database_kind: kind.key(),
             team_id: team_id,
             server_id: server.id,
             project_id,

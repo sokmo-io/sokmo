@@ -26,8 +26,8 @@ use crate::actions::what_changed::WhatChanged;
 use crate::http::handlers::backups::{Coverage, Of, SiteCoverage};
 use crate::models::{
     AccessToken, ActorType, AuditLog, BackupEvery, Daemon, DaemonKind as Kind, Deployment, DeploymentStatus as Status,
-    DeploymentStep, HealthCheck, OAuthGrant, Project, Release, Runtime, Server, ServerMetric, ServerRole, ServerStatus,
-    Site, SiteStatus, StepStatus, Team, TeamRole, TokenScope, Trigger, User, WebServer,
+    DeploymentStep, HealthCheck, OAuthGrant, ProgramState, Project, Release, Runtime, Server, ServerMetric, ServerRole,
+    ServerStatus, Site, SiteStatus, StepStatus, Team, TeamRole, TokenScope, Trigger, User, WebServer,
 };
 use crate::services::remote::Remote;
 use crate::services::site_data::{JobId, QueueAction};
@@ -191,6 +191,7 @@ fn site_summary(site: &Site, projects: &HashMap<u64, String>) -> sokmo_mcp::Site
         branch: site.branch.clone(),
         runtime: new_sites::runtime(site.runtime),
         php_version: site.php_version.clone(),
+        database_kind: (site.database != "none").then(|| site.database_program().key().to_owned()),
         status: match site.status {
             SiteStatus::Up => sokmo_mcp::SiteState::Up,
             SiteStatus::Down => sokmo_mcp::SiteState::Down,
@@ -996,10 +997,26 @@ impl PanelApi for Panel {
                     .get()
                     .await
                     .map_err(internal)?;
+                let mut programs = Server::programs_of(&servers).await.map_err(internal)?;
 
                 Ok(servers
                     .into_iter()
                     .map(|server| sokmo_mcp::Server {
+                        databases: programs
+                            .remove(&server.id)
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|program| sokmo_mcp::ServerDatabase {
+                                kind: program.kind.key().to_owned(),
+                                version: program.version,
+                                state: match program.state {
+                                    ProgramState::Installing => "installing",
+                                    ProgramState::Ready => "ready",
+                                    ProgramState::Failed => "failed",
+                                }
+                                .to_owned(),
+                            })
+                            .collect(),
                         project: server.project.name.clone(),
                         id: signed(server.id),
                         name: server.name,

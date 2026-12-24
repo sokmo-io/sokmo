@@ -151,7 +151,7 @@ export interface ServerSummary {
 export type UpdatesNote = 'waiting' | 'old_files' | 'unknown';
 
 export interface UpdateSource {
-    kind: 'ubuntu' | 'php' | 'postgresql' | 'sokmo' | 'other';
+    kind: 'ubuntu' | 'php' | 'postgresql' | 'mysql' | 'sokmo' | 'other';
     /** Its host. */
     name: string;
     /** The last time it was read without an error. */
@@ -162,7 +162,7 @@ export interface UpdateSource {
 }
 
 export interface WaitingUpdate {
-    kind: 'php' | 'postgresql' | 'ubuntu_security' | 'kernel' | 'other' | 'unknown';
+    kind: 'php' | 'postgresql' | 'mysql' | 'ubuntu_security' | 'kernel' | 'other' | 'unknown';
     program?: string | null;
     release?: string | null;
     packages: number;
@@ -170,7 +170,7 @@ export interface WaitingUpdate {
 
 /** Something that started before an update and still uses the files from then. */
 export interface OldFiles {
-    kind: 'php_site' | 'site' | 'postgresql' | 'service' | 'server' | 'unknown';
+    kind: 'php_site' | 'site' | 'postgresql' | 'mysql' | 'service' | 'server' | 'unknown';
     /** The site's name, or the systemd unit. */
     name: string;
     site_id?: PublicId;
@@ -302,10 +302,22 @@ export interface ServerDetail extends Omit<ServerSummary, 'sites'> {
     /** The pinned SSH host key's `SHA256:…` fingerprint, once Sokmo has connected. */
     host_key_fingerprint?: string | null;
     host_key_trusted_at?: Timestamp | null;
-    /** The PostgreSQL major version it runs, such as 18. */
-    postgres_version?: number;
+    /** The database programs it has or is getting, PostgreSQL first. */
+    programs?: ServerProgram[];
     /** What serves its sites; null on a server without sites. */
     web_server?: WebServer | null;
+}
+
+export type DatabaseKind = 'postgresql' | 'mysql' | 'mariadb';
+
+/** A database program of a server. */
+export interface ServerProgram {
+    kind: DatabaseKind;
+    /** The one somebody chose, such as "18" or "9.7". */
+    version: string;
+    state: 'installing' | 'ready' | 'failed';
+    /** New settings wait for its restart. */
+    restart_pending?: boolean;
 }
 
 export interface ProvisionStep {
@@ -604,6 +616,8 @@ export interface FreeSpace {
 }
 
 export interface SiteDetail {
+    /** The program of its database, wherever that is. */
+    database_kind?: DatabaseKind;
     project_id?: PublicId;
     release_id?: number | null;
     repeated_releases?: number[];
@@ -934,8 +948,10 @@ export interface AuditMeta {
     /** Only the panel’s records went, because the server did not answer. */
     panel_only?: boolean;
     sites?: number;
-    /** The PHP version that was removed from a server. */
+    /** The PHP version that was removed from a server, or the version of `program`. */
     version?: string;
+    /** The database program that was installed on a server, such as `MySQL`. */
+    program?: string;
     /** A backup schedule. */
     every?: BackupEvery;
     keep_days?: number;

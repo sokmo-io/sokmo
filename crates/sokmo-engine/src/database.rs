@@ -1,4 +1,4 @@
-//! The PostgreSQL versions a server can have, and the ownership checks shared by root setup and the helper.
+//! The database programs and versions a server can have, and the ownership checks shared by root setup and the helper.
 
 use serde::{Deserialize, Serialize};
 
@@ -24,6 +24,125 @@ pub fn postgres_until(version: i16) -> Option<Day> {
 pub fn postgres_offered(today: Day) -> impl Iterator<Item = i16> {
     let gets_fixes = move |version: &i16| postgres_until(*version).is_some_and(|until| today <= until);
     POSTGRES_VERSIONS.into_iter().filter(gets_fixes)
+}
+
+/// A database program that can keep the data of sites. A server has PostgreSQL, one of the other two,
+/// or PostgreSQL beside one of them.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Hash, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DatabaseKind {
+    /// PostgreSQL, which every server for sites has.
+    #[default]
+    Postgresql,
+    /// MySQL, from its own packages.
+    Mysql,
+    /// MariaDB, from its own packages.
+    Mariadb,
+}
+
+impl DatabaseKind {
+    /// All of them, in the order of a list.
+    pub const ALL: [Self; 3] = [Self::Postgresql, Self::Mysql, Self::Mariadb];
+
+    /// Its word in the database, in JSON and in addresses.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Postgresql => "postgresql",
+            Self::Mysql => "mysql",
+            Self::Mariadb => "mariadb",
+        }
+    }
+
+    /// The kind with this [`DatabaseKind::key`].
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.key() == key)
+    }
+
+    /// Its name for a person.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Postgresql => "PostgreSQL",
+            Self::Mysql => "MySQL",
+            Self::Mariadb => "MariaDB",
+        }
+    }
+
+    /// The port it listens on.
+    pub fn port(self) -> u16 {
+        match self {
+            Self::Postgresql => 5432,
+            Self::Mysql | Self::Mariadb => 3306,
+        }
+    }
+
+    /// Laravel's name for the connection, for `DB_CONNECTION`.
+    pub fn connection(self) -> &'static str {
+        match self {
+            Self::Postgresql => "pgsql",
+            Self::Mysql => "mysql",
+            Self::Mariadb => "mariadb",
+        }
+    }
+
+    /// The versions a server may run, newest first. Of MySQL and MariaDB only those with long-term support.
+    pub fn versions(self) -> &'static [&'static str] {
+        match self {
+            Self::Postgresql => &["19", "18", "17", "16", "15"],
+            Self::Mysql => &["9.7", "8.4"],
+            Self::Mariadb => &["12.3", "11.8"],
+        }
+    }
+
+    /// The one that a server gets when nobody chooses.
+    pub fn suggested(self) -> &'static str {
+        match self {
+            Self::Postgresql => "18",
+            Self::Mysql => "9.7",
+            Self::Mariadb => "12.3",
+        }
+    }
+
+    /// The day of the last fixes of a version.
+    pub fn until(self, version: &str) -> Option<Day> {
+        match (self, version) {
+            (Self::Postgresql, _) => postgres_until(version.parse().ok()?),
+            (Self::Mysql, "9.7") => Some((2034, 4, 30)),
+            (Self::Mysql, "8.4") => Some((2032, 4, 30)),
+            (Self::Mariadb, "12.3") => Some((2029, 6, 12)),
+            (Self::Mariadb, "11.8") => Some((2028, 6, 4)),
+            _ => None,
+        }
+    }
+
+    /// The versions that still get fixes on `today`, newest first.
+    pub fn offered(self, today: Day) -> impl Iterator<Item = &'static str> {
+        let gets_fixes = move |version: &&str| self.until(version).is_some_and(|until| today <= until);
+        self.versions().iter().copied().filter(gets_fixes)
+    }
+
+    /// Whether both can run on one server. MySQL and MariaDB use the same folder, port and package names.
+    pub fn fits_beside(self, other: Self) -> bool {
+        self != other && (self == Self::Postgresql || other == Self::Postgresql)
+    }
+}
+
+/// A database program on a server, as its agent sees it now.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct DatabaseProgram {
+    /// Which one.
+    pub kind: DatabaseKind,
+    /// The whole version, such as `9.7.4`.
+    pub version: String,
+    /// Whether its service runs.
+    pub running: bool,
+    /// What its processes hold in memory.
+    pub memory_bytes: Option<u64>,
+    /// The most that Sokmo's settings let it take.
+    pub memory_limit_bytes: Option<u64>,
+    /// Connections that are open now.
+    pub connections: Option<u32>,
+    /// The most it takes.
+    pub max_connections: Option<u32>,
 }
 
 /// A friendly or legacy database name.
@@ -421,3 +540,31 @@ SELECT json_build_object('state', 'missing', 'queues', json_build_array(), 'fail
 \endif
 COMMIT;
 "#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_kind_offers_what_still_gets_fixes() {
+        for kind in DatabaseKind::ALL {
+            assert_eq!(DatabaseKind::from_key(kind.key()), Some(kind));
+            assert_eq!(serde_json::to_value(kind).unwrap(), kind.key());
+            assert!(kind.versions().iter().all(|version| kind.until(version).is_some()));
+            assert!(kind.offered((2026, 12, 24)).any(|version| version == kind.suggested()));
+        }
+        let numbers: Vec<_> = POSTGRES_VERSIONS.iter().map(ToString::to_string).collect();
+        assert_eq!(DatabaseKind::Postgresql.versions(), numbers);
+        let mariadb = |day| DatabaseKind::Mariadb.offered(day).collect::<Vec<_>>();
+        assert_eq!(mariadb((2028, 6, 4)), ["12.3", "11.8"]);
+        assert_eq!(mariadb((2028, 6, 5)), ["12.3"]);
+        assert_eq!(DatabaseKind::Mysql.until("8.0"), None);
+    }
+
+    #[test]
+    fn mysql_and_mariadb_never_share_a_server() {
+        use DatabaseKind::{Mariadb, Mysql, Postgresql};
+        assert!(Postgresql.fits_beside(Mysql) && Mariadb.fits_beside(Postgresql));
+        assert!(!Mysql.fits_beside(Mariadb) && !Mariadb.fits_beside(Mysql) && !Mysql.fits_beside(Mysql));
+    }
+}

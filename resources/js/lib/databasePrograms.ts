@@ -1,0 +1,58 @@
+import { partName } from '@/components/icons/Chips';
+import type { DatabaseKind, ServerProgram } from '@/types/models';
+import type { ProgramMemory, ServerMemory } from '@/types/pages';
+
+import { formatGigabytes as gigabytes } from './format';
+
+/** "PostgreSQL 18", "MySQL 9.7": what a server has. */
+export const programNames = (programs: ServerProgram[] = []): string[] =>
+    programs.filter(({ state }) => state === 'ready').map(({ kind, version }) => `${partName(kind)} ${version}`);
+
+/** Whether it has MySQL or MariaDB, or is getting it. A server has at most one of the two. */
+export const hasSecondProgram = (programs: ServerProgram[] = []): boolean =>
+    programs.some(({ kind, state }) => kind !== 'postgresql' && state !== 'failed');
+
+/** The databases of a server with the question open. */
+export const addProgramHref = (id: string, kind: DatabaseKind) => `/servers/${id}/databases?add=${kind}`;
+
+export interface MemoryLayer {
+    key: 'kept' | 'free' | DatabaseKind;
+    mb: number;
+    /** How much of it is used now. */
+    now?: number | null;
+    label: string;
+    note: string;
+}
+
+const nowAndMost = ({ now, most }: ProgramMemory): string =>
+    now === null ? `at most ${gigabytes(most)}` : `${gigabytes(now)} now, at most ${gigabytes(most)}`;
+
+/** Rounded as it is shown. */
+const shown = (mb: number) => Math.round((mb / 1024) * 10);
+
+/** What stands in the memory of a server from its bottom up, and what is left when all of it is busy. */
+export function memoryLayers(memory: ServerMemory): { layers: MemoryLayer[]; free: number } {
+    const programs = [...memory.programs, ...(memory.offered ? [memory.offered] : [])];
+    // Of the rounded numbers, so that the parts of the picture add up to the whole.
+    const taken = programs.reduce((sum, { most }) => sum + shown(most), shown(memory.kept));
+    const free = ((shown(memory.total) - taken) / 10) * 1024;
+    return {
+        free,
+        layers: [
+            {
+                key: 'kept',
+                mb: memory.kept,
+                label: memory.sites ? 'Ubuntu and sites' : 'Ubuntu',
+                note: `${gigabytes(memory.kept)}, always kept`,
+            },
+            ...programs.map((program) => ({
+                key: program.kind,
+                mb: program.most,
+                now: program.now,
+                label: partName(program.kind),
+                note: nowAndMost(program),
+            })),
+            ...(free > 0 ? [{ key: 'free' as const, mb: free, label: 'Free', note: gigabytes(free) }] : []),
+        ],
+    };
+}

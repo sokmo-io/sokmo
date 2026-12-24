@@ -447,6 +447,26 @@ fn only_code_from_replaced_files_under_usr_counts() {
 }
 
 #[test]
+fn an_installed_mysql_needs_its_source() -> Result<()> {
+    let fixture = Fixture::new();
+    let mysql = (SourceKind::Mysql, "repo.mysql.com");
+    assert!(!fixture.updates().expected()?.contains(&mysql));
+    // Removed, but its settings are still there.
+    fixture
+        .server
+        .installed
+        .set("config-files 9.7.4.1-1ubuntu24.04 mysql-community-server\n");
+    assert!(!fixture.updates().expected()?.contains(&mysql));
+    fixture
+        .server
+        .installed
+        .set("installed 9.7.4.1-1ubuntu24.04 mysql-community-server\n");
+    assert!(fixture.updates().expected()?.contains(&mysql));
+    assert_eq!(service_kind("mysql.service"), OldFilesKind::Mysql);
+    Ok(())
+}
+
+#[test]
 fn a_process_belongs_to_a_service_a_site_or_nothing() {
     for (group, expected) in [
         (

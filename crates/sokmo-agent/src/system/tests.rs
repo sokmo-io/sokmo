@@ -3,6 +3,8 @@ use std::{
     collections::HashMap,
 };
 
+use sokmo_engine::database::DatabaseKind;
+
 use super::*;
 
 #[test]
@@ -1392,6 +1394,31 @@ fn changing_a_site_port_revokes_the_old_loopback_exception() -> Result<()> {
             .contains("skuid 1236 tcp dport != { 53, 5432, 8111 } drop")
     );
     assert!(!host.live_rules.borrow().contains("8101"));
+    Ok(())
+}
+
+/// Its own test is in `database/tests.rs`. This is what its neighbours do once it is there.
+#[test]
+fn the_neighbours_of_mysql_make_room_for_it() -> Result<()> {
+    let (host, record) = upgrade();
+    guard(&host, [&record])?;
+    let ports = || host.config(guard::RULES).map(|rules| rules.unwrap());
+    assert!(ports()?.contains("tcp dport != { 53, 5432, 8101 } drop"));
+
+    host.save("/var/lib/sokmo/database.json", br#"{"kind":"mysql","version":"9.7"}"#)?;
+    host.save("/var/lib/sokmo/database-unfinished", b"")?;
+    guard(&host, [&record])?;
+    assert!(!ports()?.contains("3306"), "not before it is complete");
+
+    host.install("/var/lib/sokmo/database-unfinished", None)?;
+    guard(&host, [&record])?;
+    assert!(ports()?.contains("tcp dport != { 53, 3306, 5432, 8101 } drop"));
+    assert!(!ports()?.contains("33060"));
+
+    let alone = Tuning::new(3915, 80_000_000_000);
+    let beside = Tuning::new(3915, 80_000_000_000).beside(Some(DatabaseKind::Mysql));
+    assert!(alone.slice().contains("MemoryMax=2763M"), "{}", alone.slice());
+    assert!(beside.slice().contains("MemoryMax=2283M"), "{}", beside.slice());
     Ok(())
 }
 

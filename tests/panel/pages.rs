@@ -174,7 +174,10 @@ async fn a_provisioning_server_shows_its_steps(app: Application) -> laravel::Res
                 .has("connection")
                 .equals("reboot_window", false)
                 .equals("postgres_restart_pending", false)
-                .equals("postgres_version", 18)
+                .equals(
+                    "programs",
+                    json!([{ "kind": "postgresql", "version": "18", "state": "ready" }]),
+                )
                 .equals("web_server", "caddy")
                 .equals("provider", "digitalocean")
                 .equals("size_label", "4 GB · 2 vCPU · 80 GB")
@@ -256,6 +259,7 @@ async fn the_lists_of_a_server_have_the_fields_of_the_page(app: Application) -> 
         .first("databases", |database| {
             database
                 .has("name")
+                .equals("kind", "postgresql")
                 .has("site_id")
                 .equals("site_name", "admin")
                 .has("status")
@@ -366,6 +370,7 @@ async fn the_sites_pages_list_and_show_sites(app: Application) -> laravel::Resul
         .component("Sites/Show")
         .scope("site", |site| {
             site.equals("id", shop.public_id)
+                .equals("database_kind", "postgresql")
                 .has("project_id")
                 .equals("name", "shop")
                 .equals("slug", "shop")
@@ -776,6 +781,8 @@ async fn no_diary_entry_shows_its_internal_action_name(app: Application) -> lara
         "notification_channel.delete",
         "notification_channel.test",
         "notification_channel.update",
+        "server.database_install",
+        "server.database_restart",
         "server.delete",
         "server.host_key.pin",
         "server.host_key.reset",

@@ -4,6 +4,7 @@ use std::net::{IpAddr, Ipv4Addr};
 
 use serde::{Deserialize, Serialize};
 
+use crate::database::DatabaseKind;
 use crate::laravel_php::ReleaseTask;
 use crate::php::PhpVersion;
 use crate::php::extensions::PhpExtensions;
@@ -56,11 +57,19 @@ pub enum ServerLog {
     Agent,
     /// Every version that the server has.
     Postgresql,
+    /// MySQL, without lines that can hold a password. Agents before 0.15.0 do not know this name.
+    Mysql,
 }
 
 impl ServerLog {
     /// Every log.
-    pub const ALL: [Self; 4] = [Self::WebServer, Self::System, Self::Agent, Self::Postgresql];
+    pub const ALL: [Self; 5] = [
+        Self::WebServer,
+        Self::System,
+        Self::Agent,
+        Self::Postgresql,
+        Self::Mysql,
+    ];
 
     /// The log's name in a request to the agent.
     pub fn as_str(self) -> &'static str {
@@ -69,6 +78,7 @@ impl ServerLog {
             Self::System => "system",
             Self::Agent => "agent",
             Self::Postgresql => "postgresql",
+            Self::Mysql => "mysql",
         }
     }
 
@@ -191,13 +201,21 @@ impl SiteSpec {
         {
             return Err(ValidationError::Registration);
         }
-        validate_port(site.port)?;
+        always_taken(site.port)?;
         Ok(site)
     }
 }
 
-/// Ports used by Caddy, PostgreSQL and the panel are unavailable to sites.
+/// Ports used by Caddy, the database programs and the panel are unavailable to new sites.
 pub fn validate_port(port: u16) -> Result<(), ValidationError> {
+    if matches!(port, 3306 | 33060) {
+        return Err(ValidationError::ReservedPort(port));
+    }
+    always_taken(port)
+}
+
+/// A site from before Sokmo knew MySQL can have one of its ports, and goes on with it.
+fn always_taken(port: u16) -> Result<(), ValidationError> {
     if matches!(port, 2019 | 5432 | 8000) {
         return Err(ValidationError::ReservedPort(port));
     }
@@ -435,6 +453,18 @@ pub fn postgres_restart() -> RemoteCommand {
         key: "agent.postgres_restart".into(),
         script: format!("{HELPER} postgres restart"),
         display: "Restart PostgreSQL".into(),
+        stdin: None,
+        timeout: std::time::Duration::from_secs(180),
+    }
+}
+
+/// Restarts MySQL or MariaDB for settings or an update that wait, at a moment that somebody chose. Like
+/// `postgres_restart`, an agent refuses it when nothing waits.
+pub fn database_restart(kind: DatabaseKind) -> RemoteCommand {
+    RemoteCommand {
+        key: "agent.database_restart".into(),
+        script: format!("{HELPER} database restart {}", kind.key()),
+        display: format!("Restart {}", kind.name()),
         stdin: None,
         timeout: std::time::Duration::from_secs(180),
     }

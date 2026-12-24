@@ -1,0 +1,50 @@
+import { expect, it } from 'vite-plus/test';
+
+import type { ServerProgram } from '@/types/models';
+import type { ServerMemory } from '@/types/pages';
+
+import { hasSecondProgram, memoryLayers, programNames } from './databasePrograms';
+
+const postgres: ServerProgram = { kind: 'postgresql', version: '18', state: 'ready' };
+const mysql = (state: ServerProgram['state']): ServerProgram => ({ kind: 'mysql', version: '9.7', state });
+const plain = (text: string) => text.replaceAll('\u00a0', ' ');
+
+it('names only what can be used', () => {
+    expect(programNames([postgres, mysql('ready')])).toEqual(['PostgreSQL 18', 'MySQL 9.7']);
+    expect(programNames([postgres, mysql('installing')])).toEqual(['PostgreSQL 18']);
+    expect(programNames()).toEqual([]);
+    expect(hasSecondProgram([postgres])).toBe(false);
+    expect(hasSecondProgram([postgres, mysql('installing')])).toBe(true);
+    expect(hasSecondProgram([postgres, mysql('failed')])).toBe(false);
+});
+
+const memory: ServerMemory = {
+    total: 3891,
+    kept: 614,
+    sites: true,
+    programs: [{ kind: 'postgresql', now: 210, most: 900 }],
+    offered: { kind: 'mysql', now: 220, most: 992 },
+};
+
+it('stacks the memory from the bottom up, in numbers that add up', () => {
+    const { layers, free } = memoryLayers(memory);
+    expect(layers.map(({ key, note }) => [key, plain(note)])).toEqual([
+        ['kept', '0.6 GB, always kept'],
+        ['postgresql', '0.2 GB now, at most 0.9 GB'],
+        ['mysql', '0.2 GB now, at most 1 GB'],
+        ['free', '1.3 GB'],
+    ]);
+    // 3.8 is 0.6 and 0.9 and 1 and 1.3.
+    expect(free / 1024).toBeCloseTo(1.3);
+});
+
+it('has no free part when the programs may take more than there is', () => {
+    const { layers, free } = memoryLayers({ ...memory, total: 2048, sites: false });
+    expect(free).toBeLessThan(0);
+    expect(layers.map(({ label }) => label)).toEqual(['Ubuntu', 'PostgreSQL', 'MySQL']);
+});
+
+it('does not say what a program uses before the server was read', () => {
+    const { layers } = memoryLayers({ ...memory, programs: [{ kind: 'postgresql', now: null, most: 900 }] });
+    expect(plain(layers[1].note)).toBe('at most 0.9 GB');
+});

@@ -4,8 +4,9 @@
 //! The caller keeps the input open and sends nothing. The words in [`sokmo_engine::agent::follow`]
 //! say what happened, and every other line is one journal entry as JSON.
 
-use std::io::Write;
-use std::process::{Child, Command, Stdio};
+use std::io::{Read, Write};
+use std::os::fd::AsRawFd;
+use std::process::{Child, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
@@ -14,6 +15,9 @@ use sokmo_engine::agent::{follow as words, valid_journal_cursor};
 
 use crate::host::Host;
 use crate::{JOURNALCTL, Source};
+
+/// What the panel may see of a line, or `None` for nothing of it.
+pub type Hide = fn(&str) -> Option<String>;
 
 /// How often it looks whether `journalctl` ended by itself.
 const TICK: Duration = Duration::from_secs(1);
@@ -69,7 +73,7 @@ pub fn follow(host: &impl Host, out: &mut impl Write, source: &Source, lines: u3
     if start.trim().is_empty() && after.is_none() && source.is_missing(host)? {
         writeln!(out, "{}", words::NOT_FOUND)?;
     }
-    write!(out, "{start}")?;
+    write!(out, "{}", source.shown(start.clone()))?;
     writeln!(out, "{}", words::FOLLOWING)?;
     out.flush()?;
 
@@ -78,20 +82,36 @@ pub fn follow(host: &impl Host, out: &mut impl Write, source: &Source, lines: u3
         Some(last) => command(&["--follow", "--merge", "--after-cursor", last]),
         None => command(&["--follow", "--no-tail"]),
     };
-    host.follow(JOURNALCTL, &args, words::LONGEST)
+    host.follow(JOURNALCTL, &args, words::LONGEST, source.hide)
 }
 
-/// Runs a program whose output goes straight to the caller. It ends when the caller is gone, which
-/// closes the input or the output, or after `longest`.
-pub fn supervise(program: &str, args: &[String], longest: Duration) -> Result<()> {
-    let mut child = start(program, args)?;
+/// Runs a program whose output goes straight to the caller, or through `hide` line by line. It ends
+/// when the caller is gone, which closes the input or the output, or after `longest`.
+pub fn supervise(program: &str, args: &[String], longest: Duration, hide: Option<Hide>) -> Result<()> {
+    let mut child = start(program, args, hide.is_some())?;
+    let mut lines = child.stdout.take().zip(hide).map(|(pipe, hide)| Lines {
+        pipe,
+        hide,
+        unfinished: Vec::new(),
+    });
     let deadline = Instant::now() + longest;
     let ended = loop {
         if let Some(status) = child.try_wait()? {
             break Some(status);
         }
-        if Instant::now() >= deadline || caller_is_gone(TICK)? {
+        if Instant::now() >= deadline {
             break None;
+        }
+        match wait(TICK, lines.as_ref().map(|lines| lines.pipe.as_raw_fd()))? {
+            Event::Gone => break None,
+            Event::Output => {
+                if let Some(lines) = &mut lines
+                    && lines.pass_on(&mut std::io::stdout().lock()).is_err()
+                {
+                    break None;
+                }
+            }
+            Event::Nothing => {}
         }
     };
     let Some(status) = ended else {
@@ -103,9 +123,34 @@ pub fn supervise(program: &str, args: &[String], longest: Duration) -> Result<()
     Ok(())
 }
 
-fn start(program: &str, args: &[String]) -> Result<Child> {
+/// The output of a program that not everybody may see all of.
+struct Lines {
+    pipe: ChildStdout,
+    hide: Hide,
+    unfinished: Vec<u8>,
+}
+
+impl Lines {
+    fn pass_on(&mut self, out: &mut impl Write) -> std::io::Result<()> {
+        let mut buffer = [0; 16 * 1024];
+        let read = self.pipe.read(&mut buffer)?;
+        self.unfinished.extend(&buffer[..read]);
+        while let Some(end) = self.unfinished.iter().position(|byte| *byte == b'\n') {
+            let line: Vec<u8> = self.unfinished.drain(..=end).collect();
+            if let Some(line) = (self.hide)(String::from_utf8_lossy(&line).trim_end_matches('\n')) {
+                writeln!(out, "{line}")?;
+            }
+        }
+        out.flush()
+    }
+}
+
+fn start(program: &str, args: &[String], piped: bool) -> Result<Child> {
     let mut command = Command::new(program);
     command.args(args).stdin(Stdio::null());
+    if piped {
+        command.stdout(Stdio::piped());
+    }
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::process::CommandExt;
@@ -127,9 +172,19 @@ fn start(program: &str, args: &[String]) -> Result<Child> {
     command.spawn().with_context(|| format!("starting {program}"))
 }
 
-/// Waits up to `wait` for the end of the input or of the output's reader.
-fn caller_is_gone(wait: Duration) -> Result<bool> {
-    let mut ends = [(0, libc::POLLIN), (1, 0)].map(|(fd, events)| libc::pollfd { fd, events, revents: 0 });
+enum Event {
+    Nothing,
+    /// The program's output can be read.
+    Output,
+    /// The caller closed the input or the output.
+    Gone,
+}
+
+/// Waits up to `wait` for the end of the input or of the output's reader, or for something in `pipe`.
+fn wait(wait: Duration, pipe: Option<i32>) -> Result<Event> {
+    // poll() leaves out a negative one.
+    let ends = [(0, libc::POLLIN), (1, 0), (pipe.unwrap_or(-1), libc::POLLIN)];
+    let mut ends = ends.map(|(fd, events)| libc::pollfd { fd, events, revents: 0 });
     // SAFETY: `ends` lives longer than the call and its length is right.
     let ready = unsafe {
         libc::poll(
@@ -141,10 +196,20 @@ fn caller_is_gone(wait: Duration) -> Result<bool> {
     if ready < 0 {
         let error = std::io::Error::last_os_error();
         ensure!(error.kind() == std::io::ErrorKind::Interrupted, error);
-        return Ok(false);
+        return Ok(Event::Nothing);
     }
     // The caller sends nothing, so the first thing to read is the end.
-    Ok(ready > 0)
+    Ok(if ends[0].revents != 0 || ends[1].revents != 0 {
+        Event::Gone
+    } else if ends[2].revents & libc::POLLIN != 0 {
+        Event::Output
+    } else {
+        if ends[2].revents != 0 {
+            // The program closed its output and is about to end.
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Event::Nothing
+    })
 }
 
 #[cfg(test)]
@@ -204,7 +269,7 @@ mod tests {
                 .collect())
         }
 
-        fn follow(&self, _: &str, args: &[String], longest: Duration) -> Result<()> {
+        fn follow(&self, _: &str, args: &[String], longest: Duration, _: Option<Hide>) -> Result<()> {
             assert_eq!(longest, words::LONGEST);
             self.history.borrow_mut().push(args.join(" "));
             Ok(())
@@ -288,25 +353,43 @@ mod tests {
     #[ignore = "a helper of the tests below"]
     fn followed_program() {
         let longest = std::env::var("LONGEST").unwrap().parse().unwrap();
-        let script = "echo; echo pid $$; exec sleep 60".to_owned();
-        supervise("/bin/sh", &["-c".to_owned(), script], Duration::from_secs(longest)).unwrap();
+        let script = "echo; echo a secret; echo pid $$; exec sleep 60".to_owned();
+        let hide: Option<Hide> = std::env::var("HIDE").ok().map(|_| {
+            let hide: Hide = |line| (!line.contains("secret")).then(|| line.to_owned());
+            hide
+        });
+        supervise(
+            "/bin/sh",
+            &["-c".to_owned(), script],
+            Duration::from_secs(longest),
+            hide,
+        )
+        .unwrap();
+    }
+
+    fn agent(longest: u32) -> (Child, impl BufRead, String) {
+        agent_that(longest, false)
     }
 
     /// The agent, its open input and the process it follows.
-    fn agent(longest: u32) -> (Child, impl BufRead, String) {
+    fn agent_that(longest: u32, hides: bool) -> (Child, impl BufRead, String) {
         let mut agent = Command::new(std::env::current_exe().unwrap())
             .args(["--ignored", "--exact", "--nocapture", "follow::tests::followed_program"])
             .env("LONGEST", longest.to_string())
+            .envs(hides.then_some(("HIDE", "1")))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
         let mut output = BufReader::new(agent.stdout.take().unwrap());
         let mut line = String::new();
+        let mut secrets = 0;
         while !line.starts_with("pid ") {
             line.clear();
             assert!(output.read_line(&mut line).unwrap() > 0, "it says its process");
+            secrets += u32::from(line == "a secret\n");
         }
+        assert_eq!(secrets, u32::from(!hides));
         let pid = line[4..].trim().to_owned();
         assert!(is_running(&pid));
         (agent, output, pid)
@@ -330,6 +413,16 @@ mod tests {
         let (mut agent, _output, pid) = agent(60);
         std::thread::sleep(Duration::from_millis(1500));
         assert!(is_running(&pid), "an open input is not the end");
+        drop(agent.stdin.take());
+        ends("the input closed", &pid);
+        assert!(agent.wait().unwrap().success());
+    }
+
+    #[test]
+    fn what_is_hidden_never_leaves_the_server() {
+        let (mut agent, _output, pid) = agent_that(60, true);
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(is_running(&pid));
         drop(agent.stdin.take());
         ends("the input closed", &pid);
         assert!(agent.wait().unwrap().success());

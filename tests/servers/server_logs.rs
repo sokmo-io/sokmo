@@ -3,7 +3,10 @@
 
 use crate::support;
 
-use app::models::{Daemon, DaemonKind, DaemonStatus, Server, ServerRole, ServerStatus, Site, Team, TeamRole, User};
+use app::models::{
+    Daemon, DaemonKind, DaemonStatus, ProgramState, Server, ServerDatabase, ServerRole, ServerStatus, Site, Team,
+    TeamRole, User,
+};
 use app::notifications::Outage;
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
@@ -101,7 +104,23 @@ async fn a_request_can_only_choose_a_log_that_the_server_has(app: Application) -
         assert_eq!(logs["sites_live"], true);
         assert!(logs["agent_needed"].is_null() && logs["problem"].is_null());
     }
+    // Also when it failed or is on its way: then there is no log yet.
+    let mut mysql = create!(ServerDatabase {
+        server_id: both.id,
+        kind: "mysql",
+        version: "9.7",
+        actor: "Alex",
+    })
+    .await?;
+    app.get(read(&both, "mysql")).acting_as(&owner).await.assert_status(422);
+    update!(mysql {
+        state: ProgramState::Ready
+    })
+    .await?;
+    let sources = json!(["web-server", "postgresql", "mysql", "system", "agent"]);
+    assert_eq!(logs(&app, &owner, &both).await["sources"], sources);
     for (server, source) in [
+        (&apps, "mysql"),
         (&apps, "postgresql"),
         (&databases, "web-server"),
         (&both, "ssh.service"),

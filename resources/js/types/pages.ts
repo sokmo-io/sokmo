@@ -44,7 +44,9 @@ import type {
     ServerSummary,
     ServerInstalls,
     ServerUpdates,
+    DatabaseKind,
     OutputLine,
+    ServerProgram,
     SiteDetail,
     MissingExtension,
     NamedExtension,
@@ -350,7 +352,7 @@ export interface CreateDropletPageProps {
 
 export type ServerTab = 'overview' | 'sites' | 'databases' | 'backups' | 'access' | 'updates' | 'logs' | 'settings';
 
-export type ServerLogName = 'web-server' | 'postgresql' | 'system' | 'agent';
+export type ServerLogName = 'web-server' | 'postgresql' | 'mysql' | 'system' | 'agent';
 
 export interface ServerLogs {
     /** The logs of the server itself, the most useful one first. */
@@ -388,9 +390,64 @@ export type ServerBackups = Pick<
     | 'can_manage'
 >;
 
+/** What stands in the memory of a server, in MB. The rest is free. */
+export interface ServerMemory {
+    total: number;
+    /** Ubuntu, and the sites when the server has them. */
+    kept: number;
+    sites: boolean;
+    programs: ProgramMemory[];
+    /** What the offered program would add. */
+    offered: ProgramMemory | null;
+}
+
+export interface ProgramMemory {
+    kind: DatabaseKind;
+    /** Null when the server did not say. */
+    now: number | null;
+    /** With a full cache and many connections. */
+    most: number;
+}
+
+/** The databases tab: the programs of the server, and what can be added. */
+export interface ServerPrograms {
+    programs: Array<
+        ServerProgram & {
+            /** The exact version, such as "9.7.4". */
+            release: string | null;
+            running: boolean | null;
+            connections: number | null;
+            max_connections: number | null;
+            /** The day of its last fixes. */
+            until: string | null;
+        }
+    >;
+    /** Null before the first reading of the server. */
+    memory: ServerMemory | null;
+    offer: {
+        kind: DatabaseKind;
+        suggested: string;
+        versions: Array<{ version: string; until: string }>;
+        /** Why it cannot be added to this server. */
+        refusal: string | null;
+    } | null;
+    /** The last installation, unless it is over and worked. */
+    installation: {
+        kind: DatabaseKind;
+        version: string;
+        state: 'installing' | 'failed';
+        error: string | null;
+        log: OutputLine[];
+        started_at: Timestamp;
+        finished_at: Timestamp | null;
+    } | null;
+}
+
 /** What a server carries. */
 export interface ServerContents {
     databases: number;
+    /** The programs that those are in. */
+    database_kinds?: DatabaseKind[];
     /** Those that keep the databases of its sites, or those whose sites use its databases. */
     others: Array<{ id: PublicId; name: string }>;
     workers: number;
@@ -411,6 +468,7 @@ export interface ServerShowPageProps {
     database_sizes?: Record<string, number>;
     databases?: {
         name: string;
+        kind?: DatabaseKind;
         site_id: string;
         site_name: string;
         status: SiteStatus;
@@ -419,6 +477,8 @@ export interface ServerShowPageProps {
         app_server_id: PublicId;
         network?: string | null;
     }[];
+    /** On the databases tab. */
+    database_programs?: ServerPrograms;
     server: ServerDetail;
     /** Which part of the page is open. Missing until the server is set up and its host key is known: then all is one page. */
     tab?: ServerTab | null;

@@ -32,9 +32,9 @@ For CI and scripts that cannot open a browser, make an access token on the AI cl
 
 | Tool | Version | Access | What it does |
 |---|---|---|---|
-| `list_servers` | v0.1 | read | Servers with status, role (`app_database`, `app` or `database`), `ip_address` and, when they have one of the other family, `second_ip_address` |
-| `list_sites` | v0.1 | read | Sites with domain, project, server, `php_version` (Laravel PHP only), current release and `/up` status |
-| `site_status` | v0.1 | read | Current release, `php_version` (Laravel PHP only), last deploy, what built them (`built_with`, when known), unit states, `/up` result, `database_server` name and `database_network` (local, private or public), and `backups`: how they are doing, the schedule, the last good one and why they fail. While the site is down also `changed_before`: what Sokmo knows that changed in the 2 days before, with names of keys and never a value, and `stops_at`: where it stops when a fact shows it (`reason`), when the server was asked, and the newest error of the app's log with its count |
+| `list_servers` | v0.1 | read | Servers with status, role (`app_database`, `app` or `database`), `ip_address` and, when they have one of the other family, `second_ip_address`, and `databases`: the database programs on it with `kind` (`postgresql` or `mysql`), `version` and `state` (`ready`, `installing` or `failed`) |
+| `list_sites` | v0.1 | read | Sites with domain, project, server, `php_version` (Laravel PHP only), `database_kind` (when it has a database), current release and `/up` status |
+| `site_status` | v0.1 | read | Current release, `php_version` (Laravel PHP only), last deploy, what built them (`built_with`, when known), unit states, `/up` result, `database_kind`, `database_server` name and `database_network` (local, private or public), and `backups`: how they are doing, the schedule, the last good one and why they fail. While the site is down also `changed_before`: what Sokmo knows that changed in the 2 days before, with names of keys and never a value, and `stops_at`: where it stops when a fact shows it (`reason`), when the server was asked, and the newest error of the app's log with its count |
 | `deploy_log` | v0.1 | read | Steps and output of a deployment (latest by default), and what built its release |
 | `app_log` | v0.1 | read | Last N lines (max 500) of a unit's journal |
 | `deploy_site` | v0.1 | deploy | Deploy a recorded release by its full SHA; returns the deployment ID |

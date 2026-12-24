@@ -695,6 +695,8 @@ pub struct Server {
     pub second_ip_address: Option<String>,
     /// app_database, app or database. Both app roles accept sites.
     pub role: String,
+    /// The database programs it has or is getting. Empty on an `app` server without one.
+    pub databases: Vec<ServerDatabase>,
     /// Where it runs.
     pub provider: Provider,
     /// The size, such as `2 vCPU / 4 GB`, when known.
@@ -703,6 +705,17 @@ pub struct Server {
     pub status: ServerStatus,
     /// The provisioning step reached, 0 to 8.
     pub provision_step: u8,
+}
+
+/// A database program on a server.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct ServerDatabase {
+    /// `postgresql`, `mysql` or `mariadb`.
+    pub kind: String,
+    /// Such as `18` or `9.7`. All sites that use it on this server share it.
+    pub version: String,
+    /// `ready`, `installing` or `failed`. Only a `ready` one can be used.
+    pub state: String,
 }
 
 /// The list of servers.
@@ -764,6 +777,10 @@ pub struct Site {
     /// terminal all run it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub php_version: Option<String>,
+    /// The program that keeps its data: `postgresql`, `mysql` or `mariadb`. Absent for a site without a
+    /// database.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub database_kind: Option<String>,
     /// The site's state.
     pub status: SiteState,
     /// The SHA of the live release, or `null` before the first deploy.

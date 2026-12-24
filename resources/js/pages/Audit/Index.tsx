@@ -202,6 +202,7 @@ const verbs: Record<string, Verb> = {
     'site.php': verb('changed the PHP version of', 'change the PHP version of'),
     'site.php_extensions': verb('changed the PHP extensions of', 'change the PHP extensions of'),
     'site.php_settings': verb('changed the PHP settings of', 'change the PHP settings of'),
+    'server.database_install': verb('installed a database on', 'install a database on'),
     'server.php_remove': verb('removed a PHP version from', 'remove a PHP version from'),
     'server.create': verb('added the server', 'add the server'),
     'server.root_key.add': verb('added an SSH key to root on', 'add an SSH key to root on'),
@@ -246,6 +247,7 @@ const verbs: Record<string, Verb> = {
     'server.connect.use': verb('connected the server', 'connect the server'),
     'server.agent': verb('installed the agent on', 'install the agent on'),
     'agent.update': verb('updated the agent on', 'update the agent on'),
+    'server.database_restart': verb('restarted a database program on', 'restart a database program on'),
     'server.postgres_restart': verb('restarted PostgreSQL on', 'restart PostgreSQL on'),
     'ssh_key.create': verb('added the SSH key', 'add the SSH key'),
     'ssh_key.delete': verb('removed the SSH key', 'remove the SSH key'),
@@ -358,6 +360,11 @@ function sentence(entry: AuditEntry): string {
     }
     if (entry.action === 'site.php_settings' && entry.result === 'started') {
         return `asked for other PHP settings for ${target}.`;
+    }
+    if (entry.action === 'server.database_install' && entry.meta?.program) {
+        const what = `${entry.meta.program} ${entry.meta.version} on ${target}`;
+        if (entry.result === 'started') return `asked for ${what}.`;
+        return kind === 'failed' ? `couldn’t install ${what}.` : `installed ${what}.`;
     }
     if (entry.action === 'server.php_remove' && entry.meta?.version) {
         const what = `PHP ${entry.meta.version} from ${target}`;

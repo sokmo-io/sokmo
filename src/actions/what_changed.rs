@@ -54,10 +54,12 @@ const ON_THE_SITE: [&str; 21] = [
     "backup.finish",
 ];
 
-const ON_THE_SERVER: [&str; 7] = [
+const ON_THE_SERVER: [&str; 9] = [
     "agent.update",
     "server.agent",
     "server.address",
+    "server.database_install",
+    "server.database_restart",
     "server.php_remove",
     "server.postgres_restart",
     "server.provision",
@@ -427,9 +429,24 @@ fn other(entry: &AuditLog) -> Option<(ChangeKind, String, Option<String>)> {
         "server.provision" => (ChangeKind::Server, format!("{target} was set up")),
         "server.address" => (ChangeKind::Server, format!("The second address of {target} changed")),
         "server.postgres_restart" => (ChangeKind::Server, format!("PostgreSQL was restarted on {target}")),
+        "server.database_restart" => (
+            ChangeKind::Server,
+            format!(
+                "{} was restarted on {target}",
+                text(entry, "program").unwrap_or("A database program")
+            ),
+        ),
         "server.restart_services" => (
             ChangeKind::Server,
             format!("Services were restarted on {target} after updates"),
+        ),
+        "server.database_install" => (
+            ChangeKind::Server,
+            format!(
+                "{} {} was installed on {target}",
+                text(entry, "program").unwrap_or_default(),
+                text(entry, "version").unwrap_or_default()
+            ),
         ),
         "server.php_remove" => (
             ChangeKind::Server,
@@ -459,6 +476,10 @@ fn under_way(entry: &AuditLog, deployments: &HashMap<u64, Deployment>) -> Option
         "site.database_password" => (ChangeKind::Database, "A new database password was asked for".to_owned()),
         "site.setup" => (ChangeKind::Settings, "A set-up of the site began".to_owned()),
         "server.provision" => (ChangeKind::Server, format!("A set-up of {} began", entry.target)),
+        "server.database_install" => (
+            ChangeKind::Server,
+            format!("A database installation on {} began", entry.target),
+        ),
         _ => return None,
     };
     Some(Change {

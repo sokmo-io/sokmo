@@ -6,10 +6,11 @@ use crate::support;
 use crate::support::FakeRemote;
 use crate::support::backups::{World, sent_request};
 use crate::support::lost_answers::{app_that_loses_answers, ready};
-use app::actions::{php_versions, recovery};
+use app::actions::{database_programs, php_versions, recovery};
 use app::jobs::RunDeployment;
 use app::models::{
-    AuditLog, BackupStatus, Deployment, DeploymentStatus, PhpChangeState, PhpLeftover, SitePhpChange, Team,
+    AuditLog, BackupStatus, Deployment, DeploymentStatus, PhpChangeState, PhpLeftover, ServerDatabase, SitePhpChange,
+    Team,
 };
 use app::notifications::{
     self, Channel, ChannelKind, ChannelSecrets, DeliverNotification, Delivery, EventType, SiteMonitor,
@@ -120,6 +121,31 @@ async fn a_php_version_is_removed_once(app: Application) -> laravel::Result<()> 
     assert_eq!(times(&runner, "job.start"), 1);
     let change = SitePhpChange::find_or_fail(change.id).await?;
     assert_eq!(sent_request(&runner).id, change.removal_job_id.unwrap().to_string());
+    Ok(())
+}
+
+#[laravel::test(app = app_that_loses_answers)]
+async fn a_database_program_is_installed_once(app: Application) -> laravel::Result<()> {
+    let proxy = ready(&app).await;
+    let (_, team) = support::owner().await?;
+    let site = support::backups::site(&team).await?;
+    let added = create!(ServerDatabase {
+        server_id: site.server_id,
+        kind: "mysql",
+        version: "9.7",
+        actor: "Alex",
+    })
+    .await?;
+    let runner = support::backups::server("0.15.0");
+    let remote = support::backups::remote(&runner);
+
+    proxy.lose_answer_of("update \"server_databases\"", "\"job_id\"");
+    assert!(Box::pin(database_programs::advance(&remote, added.id)).await?);
+    proxy.assert_lost();
+
+    assert_eq!(times(&runner, "job.start"), 1);
+    let added = ServerDatabase::find_or_fail(added.id).await?;
+    assert_eq!(sent_request(&runner).id, added.job_id.unwrap().to_string());
     Ok(())
 }
 

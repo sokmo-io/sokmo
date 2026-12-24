@@ -10,6 +10,7 @@ mod delete_old_backups;
 mod deploy_workflow_run;
 mod fetch_favicon;
 mod follow_backup;
+mod install_database;
 mod move_restore;
 mod note_deploy_changes;
 mod note_failed_build;
@@ -38,6 +39,7 @@ pub use delete_old_backups::DeleteOldBackups;
 pub use deploy_workflow_run::DeployWorkflowRun;
 pub use fetch_favicon::FetchFavicon;
 pub use follow_backup::FollowBackup;
+pub use install_database::InstallDatabase;
 pub use move_restore::MoveRestore;
 pub use note_deploy_changes::NoteDeployChanges;
 pub use note_failed_build::NoteFailedBuild;
@@ -80,6 +82,7 @@ mod tests {
             ChangeDatabasePassword::options(),
             CreateDroplet::options(),
             DeployWorkflowRun::options(),
+            InstallDatabase::options(),
             PushEnvironment::options(),
             RemoveSite::options(),
             RevokeDatabaseAccess::options(),

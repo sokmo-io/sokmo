@@ -6,7 +6,7 @@ import { ExternalLink, GitHub, Server } from '@/components/icons';
 import { SiteMark } from '@/components/SiteMark';
 import { useLayoutEffect, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 
-import { ConfirmButton, RestartPostgresButton } from '@/components/Actions';
+import { ConfirmButton, RestartDatabaseButton } from '@/components/Actions';
 import { StatusPill } from '@/components/Badge';
 import { Reaction, Who } from '@/components/notifications/Outages';
 import { AnswerTimes, useAnswerRange } from '@/components/AnswerTimes';
@@ -1839,7 +1839,7 @@ function SetupBanner({
                         <FormAlert title="Couldn’t retry" messages={[actionError]} className="bg-panel" />
                         <div className="flex w-full flex-wrap justify-end gap-2">
                             {canManage && databaseHost?.restart_required ? (
-                                <RestartPostgresButton
+                                <RestartDatabaseButton
                                     serverName={databaseHost.name}
                                     retry
                                     busy={busy}

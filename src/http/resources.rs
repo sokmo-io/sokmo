@@ -10,6 +10,7 @@ use laravel::prelude::*;
 use laravel::time::{Dates, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sokmo_engine::database::DatabaseKind;
 use sokmo_mcp::ToolName;
 
 use crate::actions::backups::BackupPart;
@@ -641,6 +642,8 @@ pub struct SiteDetail {
     pub environment_restart: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub environment_error: Option<String>,
+    /// The program of its database, wherever that is.
+    pub database_kind: DatabaseKind,
     pub removing: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub removal_error: Option<String>,
@@ -743,6 +746,7 @@ impl From<&Site> for SiteDetail {
             runtime: site.runtime,
             binary_name: site.binary_name.clone(),
             php_version: site.php_version.clone(),
+            database_kind: site.database_program(),
             port: (site.runtime != Runtime::Php).then_some(site.port),
             health_path: site.health_path.clone(),
             status: site.status,
@@ -1483,9 +1487,12 @@ pub struct AuditDetail {
     /// How many sites went with a server.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sites: Option<u64>,
-    /// The PHP version that was removed from a server.
+    /// The PHP version that was removed from a server, or the version of `program`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
+    /// The database program that was installed on a server, such as `MySQL`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub program: Option<String>,
     /// How often a backup plan runs, and how many days it keeps backups.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub every: Option<String>,
@@ -1599,8 +1606,11 @@ impl AuditDetail {
                 .and_then(|meta| meta["sites"].as_u64())
                 .filter(|sites| *sites > 0),
             version: meta
-                .filter(|_| entry.action == "server.php_remove")
+                .filter(|_| matches!(entry.action.as_str(), "server.php_remove" | "server.database_install"))
                 .and_then(|meta| text(meta.get("version"))),
+            program: meta
+                .filter(|_| entry.action == "server.database_install")
+                .and_then(|meta| text(meta.get("program"))),
             every: meta
                 .filter(|_| entry.action == "backup.plan")
                 .and_then(|meta| text(meta.get("every"))),
@@ -1762,6 +1772,18 @@ fn describe(entry: &AuditLog) -> String {
         ("server.agent", "succeeded") => format!("switched {target} to the Sokmo agent."),
         ("server.agent", "failed") => format!("couldn’t switch {target} to the Sokmo agent."),
         ("server.agent", _) => format!("requested the Sokmo agent on {target}."),
+        ("server.database_install", result) => {
+            let said = |key: &str| entry.meta.as_ref().and_then(|meta| meta[key].as_str());
+            let what = match (said("program"), said("version")) {
+                (Some(program), Some(version)) => format!("{program} {version} on {target}"),
+                _ => format!("a database on {target}"),
+            };
+            match result {
+                "started" => format!("asked for {what}."),
+                "failed" => format!("couldn’t install {what}."),
+                _ => format!("installed {what}."),
+            }
+        }
         ("server.php_remove", result) => {
             let version = entry.meta.as_ref().and_then(|meta| meta["version"].as_str());
             let what = format!("PHP {} from {target}", version.unwrap_or("version"));
@@ -2024,6 +2046,8 @@ fn phrase(action: &str) -> Option<(&'static str, &'static str)> {
         "rollback_site" => ("asked for a rollback of", "roll back"),
         "run_command" => ("ran an app command on", "run an app command on"),
         "server_metrics" => ("checked the metrics for", "check the metrics for"),
+        "server.database_install" => ("installed a database on", "install a database on"),
+        "server.database_restart" => ("restarted a database program on", "restart a database program on"),
         "server.delete" => ("removed the server", "remove the server"),
         "server.host_key.pin" => ("verified the host key of", "verify the host key of"),
         "server.host_key.reset" => ("removed the host key of", "remove the host key of"),

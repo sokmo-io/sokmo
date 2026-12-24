@@ -128,6 +128,11 @@ export function formatMemory(bytes: Maybe<number>): string {
     return size(bytes, 1024);
 }
 
+/** Megabytes in the one unit of a picture, so its numbers can be compared: "0.2 GB". What runs is never 0. */
+export function formatGigabytes(mb: number): string {
+    return `${digits(mb > 0 ? Math.max(mb / 1024, 0.1) : 0, { maximumFractionDigits: 1 })}${NBSP}GB`;
+}
+
 function sizeOf([used, total]: [number, number], base: number): string {
     const index = unitIndex(total, base);
     const figure = (value: number) => {

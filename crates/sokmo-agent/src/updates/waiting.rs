@@ -12,6 +12,7 @@ use crate::php::APT_GET;
 /// In the version of every package from the PHP source, which has no label in apt's plan.
 pub const PHP_MARK: &str = "debsuryorg";
 const POSTGRESQL_LABEL: &str = "PostgreSQL for Debian/Ubuntu repository";
+const MYSQL_LABEL: &str = "MySQL";
 
 /// Asks apt what it would upgrade. It changes nothing, and needs no lock.
 pub fn count(host: &impl Host) -> Result<Vec<WaitingUpdate>> {
@@ -141,6 +142,8 @@ fn planned(text: &str) -> Option<Package> {
             kind = WaitingKind::UbuntuSecurity;
         } else if label == POSTGRESQL_LABEL {
             kind = WaitingKind::Postgresql;
+        } else if label == MYSQL_LABEL {
+            kind = WaitingKind::Mysql;
         } else if label.is_empty() && version.contains(PHP_MARK) {
             kind = WaitingKind::Php;
         }
@@ -219,6 +222,7 @@ fn source_kind(url: &str, suite: &str) -> WaitingKind {
     match host {
         super::PHP_HOST => WaitingKind::Php,
         super::POSTGRESQL_HOST => WaitingKind::Postgresql,
+        super::MYSQL_HOST => WaitingKind::Mysql,
         _ if archive.ends_with("-security") => WaitingKind::UbuntuSecurity,
         _ => WaitingKind::Other,
     }
@@ -254,7 +258,8 @@ fn is_kernel(name: &str) -> bool {
         .any(|other| name.starts_with(other))
 }
 
-/// `8.4` for `php8.4-fpm`, and `18` for `postgresql-18` and `postgresql-client-18`.
+/// `8.4` for `php8.4-fpm`, `18` for `postgresql-18` and `postgresql-client-18`, and `9.7` for every
+/// package of MySQL 9.7: only its release says the version.
 fn program(package: &Package) -> Option<&str> {
     let is_version = |text: &str| text.bytes().all(|b| b.is_ascii_digit() || b == b'.') && !text.is_empty();
     let found = match package.kind {
@@ -265,6 +270,10 @@ fn program(package: &Package) -> Option<&str> {
             .trim_start_matches("client-")
             .split('-')
             .next()?,
+        WaitingKind::Mysql => {
+            let end = package.release.match_indices('.').nth(1)?.0;
+            &package.release[..end]
+        }
         _ => return None,
     };
     is_version(found).then_some(found)

@@ -1,7 +1,10 @@
-import type { OldFiles, ServerDetail, ServerReading, ServerUpdates } from '@/types/models';
+import type { DatabaseKind, OldFiles, ServerDetail, ServerReading, ServerUpdates } from '@/types/models';
 
 interface Facts {
-    server: Pick<ServerDetail, 'unreachable_since' | 'reboot_window' | 'postgres_restart_pending' | 'ssh_user'>;
+    server: Pick<
+        ServerDetail,
+        'unreachable_since' | 'reboot_window' | 'postgres_restart_pending' | 'programs' | 'ssh_user'
+    >;
     updates?: ServerUpdates | null;
     reading?: ServerReading | null;
 }
@@ -11,8 +14,8 @@ export interface Restarts {
     server: boolean | null;
     /** The server does it itself at night. */
     byItself: boolean;
-    /** Why PostgreSQL needs one. */
-    postgres: 'settings' | 'files' | null;
+    /** The database programs that need one, and what for. */
+    databases: Array<{ kind: DatabaseKind; why: 'settings' | 'files' }>;
     phpSites: OldFiles[];
     /** Rust and Go: a deploy does it too. */
     sites: OldFiles[];
@@ -21,25 +24,27 @@ export interface Restarts {
     serviceCount: number;
 }
 
-const kinds = ['php_site', 'site', 'server', 'postgresql'];
+const kinds = ['php_site', 'site', 'server', 'postgresql', 'mysql'];
 
 /** What still uses files or settings from before a change, by who restarts it. */
 export function restartsNeeded({ server, updates, reading }: Facts): Restarts {
     const files = server.unreachable_since ? [] : (updates?.old_files ?? []);
     const of = (kind: OldFiles['kind']) => files.filter((row) => row.kind === kind);
     const known = !server.unreachable_since && typeof reading?.reboot_required === 'boolean';
+    const second = server.programs?.find((program) => program.kind !== 'postgresql' && program.state === 'ready');
+    const database = (kind: DatabaseKind, settings: boolean, old: OldFiles['kind']): Restarts['databases'] =>
+        settings ? [{ kind, why: 'settings' }] : of(old).length > 0 ? [{ kind, why: 'files' }] : [];
     // An older agent only counts them.
     const counted = !server.unreachable_since && (!updates || updates.reason === 'agent');
     return {
         server: known ? reading?.reboot_required === true : null,
         byItself: server.reboot_window === true,
-        postgres: server.unreachable_since
-            ? null
-            : server.postgres_restart_pending
-              ? 'settings'
-              : of('postgresql').length > 0
-                ? 'files'
-                : null,
+        databases: server.unreachable_since
+            ? []
+            : [
+                  ...database('postgresql', server.postgres_restart_pending, 'postgresql'),
+                  ...(second ? database(second.kind, second.restart_pending === true, 'mysql') : []),
+              ],
         phpSites: of('php_site'),
         sites: of('site'),
         // Also a kind that is new to this version.
@@ -49,7 +54,7 @@ export function restartsNeeded({ server, updates, reading }: Facts): Restarts {
 }
 
 export const partsNeedRestart = (restarts: Restarts) =>
-    restarts.postgres !== null ||
+    restarts.databases.length > 0 ||
     restarts.phpSites.length + restarts.sites.length + restarts.services.length + restarts.serviceCount > 0;
 
 /** Things a person must do about updates. What the server installs or restarts by itself is not one. */

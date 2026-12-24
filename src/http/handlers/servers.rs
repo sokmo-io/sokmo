@@ -30,10 +30,11 @@ use crate::http::resources::{
 };
 use crate::http::server_contents::{ServerContents, ServerLists};
 use crate::http::server_logs::ServerLogs;
+use crate::http::server_programs::ServerPrograms;
 use crate::models::{
     AuditLog, ConnectToken, Droplet, DropletProblem, DropletState, POSTGRES_DEFAULT, PROVISION_STEPS, PostgresChoice,
-    PostgresVersion, Project, Provider, Server, ServerPolicy, ServerRole, ServerStatus, Site, SshKey, StepStatus, Team,
-    User, WebServer,
+    PostgresVersion, Project, Provider, Server, ServerDatabase, ServerPolicy, ServerProgram, ServerRole, ServerStatus,
+    Site, SshKey, StepStatus, Team, User, WebServer,
 };
 use crate::services::digitalocean::SCOPES;
 use crate::services::ssh_keys;
@@ -168,7 +169,8 @@ struct ServerDetail {
     metrics_error: Option<String>,
     open_alerts: Vec<&'static str>,
     provision_step: i16,
-    postgres_version: i16,
+    /// The database programs it has or is getting, PostgreSQL first.
+    programs: Vec<ServerProgram>,
     /// The line to add to `root`'s `authorized_keys` before provisioning starts...
     #[serde(skip_serializing_if = "Option::is_none")]
     public_key: Option<String>,
@@ -458,10 +460,17 @@ pub struct ServerPage {
     tab: Option<ServerTab>,
 }
 
+/// `?add=mysql` opens the question for it, also on a server that has no database to list yet.
+#[laravel::query]
+pub struct ServerQuestion {
+    pub add: Option<String>,
+}
+
 pub async fn show(
     Authenticated(user): Authenticated<User>,
     mut server: Server,
     Params(page): Params<ServerPage>,
+    Query(question): Query<ServerQuestion>,
     config: Section<Sokmo>,
     request: Request,
 ) -> laravel::Result<Response> {
@@ -471,11 +480,15 @@ pub async fn show(
     }
     // Until the server is set up and its host key is known, there is one page with one thing to do.
     let settled = server.settled();
-    let lists = if settled {
+    let mut lists = if settled {
         ServerLists::of(&server).await?
     } else {
         ServerLists::default()
     };
+    let can_manage = user.can(ServerPolicy::provision, &server).await?;
+    if page.tab == Some(ServerTab::Databases) && settled && question.add.is_some() && can_manage {
+        lists.databases = true;
+    }
     let missing = match page.tab {
         Some(ServerTab::Sites) => !lists.sites,
         Some(ServerTab::Databases) => !lists.databases,
@@ -526,6 +539,13 @@ pub async fn show(
     };
     let latest = MetricsSnapshot::latest(id).await?;
     let reading = latest.as_ref().map(ServerReading::from);
+    let added = ServerDatabase::on(id).await?;
+    let programs = server.programs_with(added.as_ref());
+    let database_programs = if tab == Some(ServerTab::Databases) {
+        Some(Box::pin(ServerPrograms::of(&server, added, latest.as_ref(), can_manage)).await?)
+    } else {
+        None
+    };
     let snapshot = latest.filter(|_| tab == Some(ServerTab::Updates));
     let disk = if server.status == ServerStatus::Ready {
         DiskOutlook::for_server(id).await?
@@ -542,7 +562,6 @@ pub async fn show(
     } else {
         None
     };
-    let can_manage = user.can(ServerPolicy::provision, &server).await?;
 
     let token = if server.status != ServerStatus::Ready {
         ConnectToken::for_server(server.id).await?
@@ -633,6 +652,7 @@ pub async fn show(
             let name = site.database_name();
             databases.push(serde_json::json!({
                 "name": name, "site_id": site.public_id, "site_name": site.name,
+                "kind": site.database_program(),
                 "status": site.status,
                 "response_ms": site.latest_check.as_ref().and_then(|check| check.response_ms),
                 "app_server": site.server.name, "app_server_id": site.server.public_id,
@@ -654,7 +674,7 @@ pub async fn show(
         None
     };
     let logs = if tab == Some(ServerTab::Logs) {
-        Some(ServerLogs::of(&server).await?)
+        Some(ServerLogs::of(&server, &programs).await?)
     } else {
         None
     };
@@ -701,7 +721,7 @@ pub async fn show(
         "Servers/Show",
         props! {
             metric_limits => server.metric_alerts.limits(config.disk_alert_percent),
-            server => ServerDetail::new(server, required, provision_started, connection, root_key_choices, droplet),
+            server => ServerDetail::new(server, required, provision_started, connection, root_key_choices, droplet, programs),
             tab,
             if on(&[ServerTab::Settings]) {
                 steps,
@@ -724,6 +744,9 @@ pub async fn show(
                 contents => inertia::lazy(async move || ServerContents::of(&carrier).await),
             }
             databases,
+            if let Some(database_programs) = database_programs {
+                database_programs,
+            }
             if let Some(backups) = backups {
                 backups,
             }
@@ -806,6 +829,7 @@ impl ServerDetail {
         connection: Option<ConnectionState>,
         root_key_choices: Option<Vec<RootKeyRow>>,
         droplet: Option<DropletDetail>,
+        programs: Vec<ServerProgram>,
     ) -> Self {
         Self {
             droplet,
@@ -844,7 +868,7 @@ impl ServerDetail {
             size_label: server.size_label,
             status: server.status,
             provision_step: server.provision_step,
-            postgres_version: server.postgres_version,
+            programs,
             created_at: server.created_at,
         }
     }

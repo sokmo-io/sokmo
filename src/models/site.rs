@@ -8,6 +8,7 @@ use laravel::prelude::*;
 use laravel::str::Uuid;
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
+use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::php::PhpVersion;
 use sokmo_engine::php::extensions::PhpExtensions;
 use sokmo_engine::php::settings::PhpSettings;
@@ -40,6 +41,9 @@ pub struct Site {
     #[default]
     pub database: String,
     pub database_server_id: Option<u64>,
+    /// The program that keeps its data, wherever the database is. See [`Site::database_program`].
+    #[default]
+    pub database_kind: String,
     pub database_network: Option<String>,
     #[serde(skip)]
     pub database_revoking_at: Option<Timestamp>,
@@ -286,6 +290,10 @@ impl Site {
     pub fn chosen_extensions(&self) -> ChosenExtensions {
         let chosen = self.php_extensions.as_ref().map(|chosen| chosen.0);
         chosen.unwrap_or_default().now()
+    }
+
+    pub fn database_program(&self) -> DatabaseKind {
+        DatabaseKind::from_key(&self.database_kind).unwrap_or_default()
     }
 
     pub fn database_identity(&self) -> sokmo_engine::agent::DatabaseIdentity {

@@ -7,6 +7,7 @@ import { Icon } from '@/components/Icon';
 import { PlaceName } from '@/components/icons/Flag';
 import {
     BrandMark,
+    PartMark,
     partName,
     ProviderMark,
     providerName,
@@ -19,6 +20,7 @@ import { Time } from '@/components/Time';
 import { networkLabel } from '@/components/Topology';
 import { useRoomy } from '@/hooks/useWide';
 import { cn } from '@/lib/cn';
+import { programNames } from '@/lib/databasePrograms';
 import { placeOf } from '@/lib/places';
 import { formatBytes, formatDuration, formatNumber, formatServerSize, plural } from '@/lib/format';
 import { hasTab, tabHref } from '@/lib/serverParts';
@@ -120,6 +122,7 @@ function Contents({ page, contents }: { page: ServerShowPageProps; contents: Ser
     const counts = runtimes
         .map((runtime) => ({ runtime, count: sites.filter((site) => site.runtime === runtime).length }))
         .filter(({ count }) => count > 0);
+    const kinds = contents.database_kinds ?? ['postgresql'];
     const lastBackup = contents.last_backup_at && (
         <Time at={contents.last_backup_at} prefix={keeps ? '' : 'last one '} />
     );
@@ -172,7 +175,7 @@ function Contents({ page, contents }: { page: ServerShowPageProps; contents: Ser
                 )}
                 {!keeps && databases > 0 && (
                     <Fact
-                        mark={<BrandMark name="postgresql" />}
+                        mark={kinds.length === 1 ? <PartMark part={kinds[0]} /> : <Line name="database" />}
                         name="Databases"
                         more={
                             others.length > 0 ? (
@@ -180,7 +183,7 @@ function Contents({ page, contents }: { page: ServerShowPageProps; contents: Ser
                                     on <Others servers={others} databases />
                                 </>
                             ) : (
-                                server.postgres_version && `PostgreSQL ${server.postgres_version}`
+                                programNames(server.programs).join(' · ')
                             )
                         }
                     >
@@ -266,15 +269,16 @@ function Machine({ page, under }: { page: ServerShowPageProps; under: boolean })
             name: 'Web server',
             value: server.web_server && partName(server.web_server),
         },
-        {
-            mark: <BrandMark name="postgresql" />,
-            name: 'PostgreSQL',
-            // Said beside its databases, once it has some.
-            value:
-                server.role !== 'app' &&
-                !(page.contents?.databases && !page.contents.others.length) &&
-                server.postgres_version?.toString(),
-        },
+        // Said beside its databases, once it has some.
+        ...(contents?.databases && !contents.others.length
+            ? []
+            : (server.programs ?? [])
+                  .filter(({ state }) => state === 'ready')
+                  .map(({ kind, version }) => ({
+                      mark: <PartMark part={kind} />,
+                      name: partName(kind),
+                      value: version,
+                  }))),
         { mark: <Line name="agent" />, name: 'Sokmo agent', value: server.agent_version },
         { mark: <Line name="cpu" />, name: 'Specs', value: specs, more: room && `${room} disk` },
         {

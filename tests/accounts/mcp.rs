@@ -2,8 +2,8 @@ use crate::support;
 
 use app::models::{
     AccessToken, ActorType, AuditLog, BackupEvery, BackupPlan, DaemonKind, Deployment, DeploymentStatus,
-    DeploymentStep, Membership, Provider, Runtime, Server, ServerMetric, ServerRole, SetupStatus, Site, SiteDatabase,
-    SiteStatus, StepStatus, TeamRole, TokenScope, Trigger, WebServer,
+    DeploymentStep, Membership, ProgramState, Provider, Runtime, Server, ServerDatabase, ServerMetric, ServerRole,
+    SetupStatus, Site, SiteDatabase, SiteStatus, StepStatus, TeamRole, TokenScope, Trigger, WebServer,
 };
 use app::notifications::SiteMonitor;
 use laravel::model::{create, joined, update};
@@ -52,6 +52,7 @@ async fn a_read_token_lists_only_its_teams_sites(app: Application) -> laravel::R
     assert_eq!(sites.len(), 1, "{body}");
     assert_eq!(sites[0]["name"], mine.name);
     assert_eq!(sites[0]["domain"], mine.domain);
+    assert_eq!(sites[0]["database_kind"], "postgresql");
     let status = mcp(
         &app,
         Some(&token.plain_text),
@@ -62,6 +63,7 @@ async fn a_read_token_lists_only_its_teams_sites(app: Application) -> laravel::R
     let site = &status["result"]["structuredContent"]["site"];
     assert_eq!(site["name"], mine.name);
     assert_eq!(site["domain"], mine.domain);
+    assert_eq!(site["database_kind"], "postgresql");
 
     let token = AccessToken::find_or_fail(token.token.id).await?;
     assert!(token.last_used_at.is_some());
@@ -188,6 +190,35 @@ async fn site_status_says_what_changed_before_the_site_went_down(app: Applicatio
     assert_eq!(changed["since"], since.to_string());
     assert_eq!(changed["changes"][0]["what"], "DB_PASSWORD was changed");
     assert_eq!(changed["changes"][0]["by"], "Jo");
+    Ok(())
+}
+
+#[laravel::test]
+async fn list_servers_names_the_database_programs(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::member(TeamRole::Owner).await?;
+    let both = Server::factory().recycle(&team).create().name("a-both").await?;
+    Server::factory().recycle(&team).create().name("b-one").await?;
+    create!(ServerDatabase {
+        server_id: both.id,
+        kind: "mysql",
+        version: "9.7",
+        state: ProgramState::Installing,
+        actor: "Alex",
+    })
+    .await?;
+    let token = AccessToken::issue(&user, "claude-read", TokenScope::Read).await?;
+    let body = mcp(&app, Some(&token.plain_text), call("list_servers", json!({})))
+        .await
+        .json();
+    let servers = &body["result"]["structuredContent"]["servers"];
+    let version = both.postgres_version.to_string();
+    let postgres = json!({ "kind": "postgresql", "version": version, "state": "ready" });
+    assert_eq!(
+        servers[0]["databases"],
+        json!([postgres, { "kind": "mysql", "version": "9.7", "state": "installing" }]),
+        "{body}"
+    );
+    assert_eq!(servers[1]["databases"], json!([postgres]));
     Ok(())
 }
 

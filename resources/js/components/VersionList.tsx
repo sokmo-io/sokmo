@@ -27,7 +27,9 @@ function years(now: number, end: number) {
         const at = ((Date.UTC(year, 0) - now) / (end - now)) * 100;
         if (at > 12 && at < 97) marks.push({ year, at });
     }
-    return marks;
+    // Many years stand too close to read each: every second one is enough then.
+    if (marks.length <= 5) return marks;
+    return marks.filter(({ at }) => at > 20).filter((_, index) => index % 2 === 0);
 }
 
 const row =

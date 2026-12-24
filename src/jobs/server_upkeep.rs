@@ -1,7 +1,7 @@
 use laravel::container::Inject;
 use laravel::queue::{Queueable, job};
 
-use crate::actions::{agent_updates, php_extensions, php_usage, site_keys, updates};
+use crate::actions::{agent_updates, database_programs, php_extensions, php_usage, site_keys, updates};
 use crate::models::{Server, ServerStatus};
 use crate::services::remote::Remote;
 
@@ -41,6 +41,9 @@ impl ServerUpkeep {
         }
         if let Err(error) = Box::pin(php_extensions::refresh(&connection, &server)).await {
             tracing::warn!(server_id = server.id, %error, "could not read which PHP extensions there are");
+        }
+        if let Err(error) = Box::pin(database_programs::refresh(&connection, &server)).await {
+            tracing::warn!(server_id = server.id, %error, "could not read what the database programs use");
         }
         if let Err(error) = Box::pin(site_keys::reconcile(&connection, &mut server)).await {
             tracing::warn!(server_id = server.id, %error, "could not bring SSH keys in step");

@@ -3,6 +3,7 @@ import { Fragment, useState, type ReactNode } from 'react';
 
 import { ConfirmButton } from '@/components/Actions';
 import { Badge } from '@/components/Badge';
+import { partName } from '@/components/icons/Chips';
 import { StatusMark } from '@/components/StatusLed';
 import { Time } from '@/components/Time';
 import { formatList, plural, pluralWord } from '@/lib/format';
@@ -28,9 +29,12 @@ export function waitingName(update: WaitingUpdate): string {
                 ? `PHP ${update.release ?? update.program}`
                 : plural(update.packages, 'PHP package');
         case 'postgresql':
+        case 'mysql': {
+            const name = partName(update.kind);
             return update.release || update.program
-                ? `PostgreSQL ${update.release ?? update.program}`
-                : plural(update.packages, 'PostgreSQL package');
+                ? `${name} ${update.release ?? update.program}`
+                : plural(update.packages, `${name} package`);
+        }
         case 'ubuntu_security':
             return plural(update.packages, 'Ubuntu security package');
         case 'kernel':

@@ -18,7 +18,10 @@ use serde_json::{Value, json};
 use sokmo_engine::job::{JobAnswer, JobProblem, JobRequest, JobState, JobStatus, JobStep};
 use sokmo_engine::restore::{Copy, Download, RESTORE_AGENT, copy_name};
 
-use super::{agent_updates, backup_plans, backups, deployments, php_versions, restore_tests, site_data, storage};
+use super::{
+    agent_updates, backup_plans, backups, database_programs, deployments, php_versions, restore_tests, site_data,
+    storage,
+};
 use crate::jobs::MoveRestore;
 use crate::models::{
     ActorType, AuditLog, Backup, BackupKey, BackupRestore, BackupStatus, Deployment, DeploymentStatus, LineTone,
@@ -292,6 +295,9 @@ async fn refuse_when_busy(server: &Server, site: &Site, restore: &BackupRestore)
     }
     if php_versions::removing(server.id).await? {
         invalid!(restore => format!("{} is removing a PHP version. Try again when it is done.", server.name));
+    }
+    if database_programs::installing(server.id).await? {
+        invalid!(restore => format!("{} is installing a database. Try again when it is done.", server.name));
     }
     Ok(())
 }

@@ -355,6 +355,7 @@ fn main_programs(log: ServerLog) -> &'static [&'static str] {
     match log {
         ServerLog::WebServer => &["caddy", "nginx"],
         ServerLog::Postgresql => &["postgres"],
+        ServerLog::Mysql => &["mysqld"],
         ServerLog::System | ServerLog::Agent => &[],
     }
 }

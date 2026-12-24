@@ -9,8 +9,8 @@ use serde_json::{Value, json};
 use sokmo_mcp::memory::{InMemoryAudit, InMemoryPanel, InMemoryVerifier};
 use sokmo_mcp::{
     AuditOutcome, Caller, Daemon, DaemonKind, DeployLog, Deployment, DeploymentStatus, DeploymentStep, FailureKind,
-    HealthCheck, McpConfig, McpService, Member, MemberRole, Provider, Release, Runtime, Scope, Server, ServerStatus,
-    Site, SiteState, SiteStatus, StepStatus, Trigger,
+    HealthCheck, McpConfig, McpService, Member, MemberRole, Provider, Release, Runtime, Scope, Server, ServerDatabase,
+    ServerStatus, Site, SiteState, SiteStatus, StepStatus, Trigger,
 };
 use tower::ServiceExt;
 
@@ -52,6 +52,7 @@ fn site(id: i64, domain: &str, server_id: i64) -> Site {
         branch: "main".to_owned(),
         runtime: Runtime::Rust,
         php_version: None,
+        database_kind: Some("postgresql".to_owned()),
         status: SiteState::Up,
         current_release_sha: Some("b2c3d4e".to_owned()),
         last_check: Some(HealthCheck {
@@ -139,6 +140,11 @@ fn fixture() -> Fixture {
         ip_address: "203.0.113.10".to_owned(),
         second_ip_address: None,
         role: "app_database".to_owned(),
+        databases: vec![ServerDatabase {
+            kind: "postgresql".to_owned(),
+            version: "18".to_owned(),
+            state: "ready".to_owned(),
+        }],
         provider: Provider::Digitalocean,
         size_label: Some("2 vCPU / 4 GB".to_owned()),
         status: ServerStatus::Ready,

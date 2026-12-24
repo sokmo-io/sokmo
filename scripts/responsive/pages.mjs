@@ -102,6 +102,73 @@ const app = {
     unread: ['composer.lock', 'package.json'],
 };
 
+/** A server with PostgreSQL that has, gets or could get MySQL. */
+const postgres = {
+    kind: 'postgresql',
+    version: '18',
+    release: '18.1',
+    state: 'ready',
+    running: true,
+    connections: 27,
+    max_connections: 100,
+    until: '2030-11-14',
+};
+const mysql = {
+    kind: 'mysql',
+    version: '9.7',
+    release: '9.7.4',
+    state: 'ready',
+    running: true,
+    connections: 0,
+    max_connections: 60,
+    until: '2034-04-30',
+};
+const mysqlMemory = { kind: 'mysql', now: 224, most: 736 };
+const databaseMemory = (more) => ({
+    total: 3915,
+    kept: 640,
+    sites: true,
+    programs: [{ kind: 'postgresql', now: 212, most: 896 }],
+    offered: null,
+    ...more,
+});
+const mysqlOffer = {
+    kind: 'mysql',
+    suggested: '9.7',
+    versions: [
+        { version: '9.7', until: '2034-04-30' },
+        { version: '8.4', until: '2032-04-30' },
+    ],
+    refusal: null,
+};
+const both = databaseMemory({ programs: [{ kind: 'postgresql', now: 212, most: 640 }, mysqlMemory] });
+const mysqlJob = (state, more) => ({
+    kind: 'mysql',
+    version: '9.7',
+    state,
+    error: null,
+    started_at: before,
+    finished_at: null,
+    log: [
+        { at: before, tone: 'step', text: 'Alexandra Featherstone-Richardson asked for MySQL 9.7' },
+        { at: before, tone: 'step', text: 'Installing MySQL 9.7 from its own packages' },
+        {
+            at: before,
+            tone: 'output',
+            text: 'Get:1 https://packages.example.com/mysql/apt/ubuntu noble/mysql-9.7-lts amd64 mysql-server 9.7.4-1ubuntu24.04 [2,048 B]',
+        },
+        { at: before, tone: 'output', text: 'Setting up mysql-server (9.7.4-1ubuntu24.04) ...' },
+    ],
+    ...more,
+});
+/** The databases page of a server; `programs` as the server itself has them in its head. */
+const programsPage = (programs, more, server) => ({
+    server: { ...server, programs: programs.map(({ kind, version, state }) => ({ kind, version, state })) },
+    lists: { sites: true, databases: true, backups: true },
+    can_manage: true,
+    database_programs: { programs, memory: databaseMemory(), offer: null, installation: null, ...more },
+});
+
 const longDatabases = Array.from({ length: 9 }, (_, id) => ({
     name: `customer_support_and_warehouse_synchronisation_europe_${id}`,
     site_id: String(id),
@@ -1131,6 +1198,100 @@ export function pages({
             props: { server: { role: 'database' }, databases: longDatabases, database_sizes: longSizes },
         },
         { name: 'server-databases-few', path: `/servers/${server}/databases` },
+        {
+            name: 'server-mysql-offer',
+            path: `/servers/${longServer}/databases?q=customer`,
+            props: programsPage([postgres], {
+                offer: mysqlOffer,
+                memory: databaseMemory({ offered: mysqlMemory }),
+            }),
+            press: ['Add MySQL'],
+        },
+        {
+            name: 'server-mysql-tight',
+            path: `/servers/${longServer}/databases?q=customer`,
+            props: programsPage([postgres], {
+                offer: mysqlOffer,
+                memory: databaseMemory({
+                    total: 1963,
+                    kept: 1420,
+                    programs: [{ kind: 'postgresql', now: 212, most: 384 }],
+                    offered: { kind: 'mysql', now: 224, most: 352 },
+                }),
+            }),
+            press: ['Add MySQL'],
+        },
+        {
+            name: 'server-mysql-refused',
+            path: `/servers/${server}/databases`,
+            props: programsPage([postgres], {
+                offer: {
+                    ...mysqlOffer,
+                    refusal:
+                        'MySQL beside PostgreSQL needs a server with 2 GB of memory, and acme-logistics-eu-central-production-app-server-01 has less.',
+                },
+            }),
+        },
+        {
+            name: 'server-mysql-installing',
+            path: `/servers/${longServer}/databases?q=customer`,
+            props: programsPage(
+                [
+                    { ...postgres, release: '18.1' },
+                    {
+                        ...mysql,
+                        state: 'installing',
+                        release: null,
+                        running: null,
+                        connections: null,
+                        max_connections: null,
+                    },
+                ],
+                {
+                    memory: { ...both, programs: [both.programs[0], { ...mysqlMemory, now: null }] },
+                    installation: mysqlJob('installing'),
+                },
+            ),
+        },
+        {
+            name: 'server-mysql-failed',
+            path: `/servers/${server}/databases`,
+            props: programsPage([postgres, { ...mysql, state: 'failed' }], {
+                offer: mysqlOffer,
+                memory: databaseMemory({ offered: mysqlMemory }),
+                installation: mysqlJob('failed', {
+                    finished_at: new Date().toISOString(),
+                    error: `The server could not read the package source of MySQL. ${longText}`,
+                }),
+            }),
+        },
+        {
+            name: 'server-mysql-ready',
+            path: `/servers/${longServer}/databases`,
+            props: programsPage([postgres, mysql], { memory: both }),
+        },
+        {
+            name: 'server-mysql-ready-few',
+            path: `/servers/${server}/databases`,
+            props: programsPage([postgres, { ...mysql, connections: 57 }], { memory: both }),
+        },
+        {
+            name: 'server-mysql-alone',
+            path: `/servers/${server}/databases`,
+            props: {
+                ...programsPage(
+                    [{ ...mysql, running: false }],
+                    { memory: { ...both, programs: [mysqlMemory] } },
+                    { role: 'app' },
+                ),
+                databases: [],
+            },
+        },
+        {
+            name: 'server-mysql-overview',
+            path: `/servers/${longServer}`,
+            props: { server: { programs: [postgres, mysql] } },
+        },
         {
             name: 'server-database-only',
             path: `/servers/${longServer}`,

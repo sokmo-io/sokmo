@@ -1,6 +1,7 @@
 //! Jobs that a server finishes without the panel. See [`sokmo_engine::job`].
 
 use sokmo_engine::RemoteCommand;
+use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::job::{self, JOB_AGENT, JobAnswer, JobLimits, JobProblem, JobRequest, JobWork, Upload};
 use sokmo_engine::php::PhpVersion;
 use sokmo_engine::php::extensions::ExtensionChoice;
@@ -88,6 +89,19 @@ pub fn install_php(version: PhpVersion) -> JobRequest {
     JobRequest {
         id: laravel::str::uuid7().to_string(),
         work: JobWork::InstallPhp { version },
+        limits: JobLimits::PACKAGES,
+    }
+}
+
+/// The job that installs a database program beside the server's setup. It does nothing when the server has
+/// all of it.
+pub fn install_database(id: &str, program: DatabaseKind, version: &str) -> JobRequest {
+    JobRequest {
+        id: id.to_owned(),
+        work: JobWork::InstallDatabase {
+            program,
+            version: version.to_owned(),
+        },
         limits: JobLimits::PACKAGES,
     }
 }

@@ -28,6 +28,14 @@ come back**, tells about a service that no longer runs while the sites still ans
 was installed, from which version to which, and how the sites took it. The Diary, the list **What changed before it** of a site
 that is down and `server_metrics` for AI agents have the same facts. The server needs agent 0.15.0 for this.
 
+A server can have **MySQL** beside its PostgreSQL. Owners and admins add it on the **Databases** page of the server: you pick
+MySQL 9.7 or 8.4, see how long each version gets fixes, and see the memory of the server with it before you start. The page
+follows the installation, also after you closed it, and says why when it fails. After that it shows both programs with their
+version, memory, connections and the month of their last fixes. Sokmo says at once when MySQL does not fit: too little memory, a
+server with an Arm processor, or an agent that is too old. Its log is on the page **Logs** of the server, and **Updates** names
+its updates and has a button for a restart that it waits for. It needs sokmo-agent 0.15.0. New sites still get PostgreSQL. AI agents
+read the programs of a server from `list_servers` and the kind of a site's database from `list_sites` and `site_status`.
+
 The page of a site that is down shows **Where it stops**: visitors, the web server, the app and its database in a row, with a
 cross on the part or on the line between two parts that does not work. The frame of the server is around what lives on it. For
 this the panel asks the server when somebody opens the page: whether the web server and the app run, what the app answers there,
@@ -877,6 +885,18 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
   step after which something stopped is a record of its own. `updates status` gives the last 20 of these records.
 - `sokmo-changes.timer` does this 2 minutes after a start of the server, and every 15 minutes notes which sites answer. A
   site that was down, is being deployed or is being changed does not count.
+
+- A new job installs MySQL 9.7 or 8.4 from repo.mysql.com, beside PostgreSQL or without it. The panel does not offer it yet.
+  It listens on the server itself only, from its first start on. Only root of the server is its root, over the socket.
+- The job refuses before it changes anything: another MySQL or MariaDB, a processor without packages, too little memory or too
+  little disk. After a cut at any point the same job goes on, and until it is done MySQL cannot start.
+- The settings of MySQL follow the memory of the server. With PostgreSQL beside it, both and the PHP sites take less. A new
+  agent changes them without a restart. When one is needed, it says so and `database restart mysql` does it.
+- `database status` lists PostgreSQL and MySQL: version, whether it runs, memory and connections. One that is down or hangs
+  does not hide the other.
+- Small updates of MySQL install by themselves. The next main version never does. `updates status` counts them.
+- `log mysql` reads the log of MySQL. Passwords in a statement are taken out before a line leaves the server.
+- Sites can reach port 3306 only on a server where Sokmo installed MySQL, and never 33060. No new site can take one of them.
 - A new question tells where a site that is down stops: whether the web server and the app run, what the app answers on its own
   socket or port, whether the app's login gets into its database, and the newest error of its log with how often it came. It only
   reads and starts nothing. No password leaves the server, and it is never in a command line.

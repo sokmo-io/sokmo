@@ -129,6 +129,7 @@ pub fn validate(spec: &SiteSpec, records: &[Record], panel_port: Option<u16>) ->
     let names = site.hostnames();
     let old = records.iter().find(|record| record.site.id == spec.id);
     if old.is_none() {
+        sokmo_engine::agent::validate_port(site.port)?;
         if let Some(owner) = &spec.share_with {
             ensure!(
                 records.iter().any(|r| r.site.owner == *owner && r.user == site.user),
@@ -198,7 +199,7 @@ pub fn render(host: &impl Host, site: &SiteTarget) -> Result<SiteFiles> {
         Some(_) => {
             let others = host.records()?;
             let others = others.iter().filter(|r| r.site.php.is_some() && r.site.id != site.id);
-            Some(PhpRoom::new(Tuning::memory(host)?).pool(others.count() as u64 + 1))
+            Some(PhpRoom::beside(Tuning::memory(host)?, crate::database::other(host)?).pool(others.count() as u64 + 1))
         }
         None => None,
     };
