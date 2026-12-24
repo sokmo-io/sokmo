@@ -107,7 +107,7 @@ pub use status_page::{
     StatusPagePolicy, StatusPageSite,
 };
 pub use storage_connection::{StorageConnection, StorageConnectionPolicy, StorageKeys, StorageOption};
-pub use team::{Membership, Team, TeamFactory, TeamPolicy, TeamRole, team_access};
+pub use team::{Membership, Team, TeamFactory, TeamOption, TeamPolicy, TeamRole, shown_teams, team_access};
 pub use team_invitation::TeamInvitation;
 pub use user::{User, UserFactory};
 pub use visitor_answer::{VisitorAnswer, VisitorChoice, VisitorQuestion};

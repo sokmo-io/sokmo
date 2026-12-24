@@ -61,6 +61,8 @@ impl StorageKeys {
 /// A connection as the site page offers it.
 #[derive(Serialize)]
 pub struct StorageOption {
+    #[serde(skip)]
+    pub key: u64,
     pub id: Uuid,
     pub name: String,
     pub bucket: String,
@@ -78,6 +80,7 @@ impl StorageConnection {
         Ok(connections
             .into_iter()
             .map(|connection| StorageOption {
+                key: connection.id,
                 id: connection.public_id,
                 name: connection.name,
                 bucket: connection.bucket,
