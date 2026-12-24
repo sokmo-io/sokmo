@@ -24,7 +24,7 @@ const sources = [
 export function ServerSource({ current }: { current: (typeof sources)[number]['key'] }) {
     return (
         <nav aria-label="Ways to add a server" className="@container">
-            <ul className="grid grid-cols-1 gap-2 @md:grid-cols-2">
+            <ul className="grid grid-cols-1 gap-2 @md:grid-cols-2 @md:gap-3.5">
                 {sources.map((source) => (
                     <li key={source.key} className="grid">
                         <Link

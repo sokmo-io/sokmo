@@ -11,6 +11,9 @@ pub struct Provision {
     #[serde(default)]
     console_access: bool,
     address: Option<String>,
+    /// Stay on the page that asked, which shows the steps too.
+    #[serde(default)]
+    stay: bool,
 }
 
 pub async fn store(
@@ -86,5 +89,8 @@ pub async fn store(
 
     inertia::flash("started", format!("Setting up {name}. This page shows each step."))?;
 
+    if input.stay {
+        return Ok(Redirect::back());
+    }
     Ok(redirect!(servers::show, id))
 }

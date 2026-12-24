@@ -20,7 +20,7 @@ use laravel::time::{Span, Timestamp};
 use laravel::validation::invalid;
 use serde_json::json;
 
-use super::connect;
+use super::{connect, server_pairs};
 use crate::jobs::CreateDroplet;
 use crate::models::{
     ActorType, AuditLog, ConnectToken, DigitaloceanAccount, Droplet, DropletProblem, DropletState, Project, Provider,
@@ -78,60 +78,139 @@ pub async fn create(user: &User, input: NewDroplet) -> laravel::Result<Server> {
     if let Some(server) = server_of_attempt(user, input.attempt).await? {
         return Ok(server);
     }
-    if connect::origin().is_err() {
-        invalid!(panel => "Give this panel an HTTPS address first.");
-    }
-    let Some(account) = DigitaloceanAccount::for_team(user.current_team_id).await? else {
-        invalid!(region => "Connect a DigitalOcean account first.");
-    };
-    let catalog = match Box::pin(catalog(&account)).await? {
-        Ok(catalog) => catalog,
-        Err(error) => invalid!(region => could_not_load(&error)),
-    };
-    let Some(region) = catalog.regions.iter().find(|region| region.slug == input.region) else {
-        invalid!(region => "This region is not available right now. Pick another one.");
-    };
-    let Some(size) = catalog
-        .sizes
-        .iter()
-        .find(|size| size.slug == input.size && size.regions.contains(&region.slug))
-    else {
-        invalid!(size => "This size is not available in this region. Pick another one.");
-    };
-    if !catalog.images.iter().any(|image| image.slug == input.image) {
-        invalid!(image => "Pick an Ubuntu version from the list.");
-    }
-    let price = &size.price_monthly;
-    if *price != input.price_monthly {
-        invalid!(size => format!("The price changed to ${price} a month. Check it and press the button again."));
-    }
+    let place = Box::pin(Place::check(user, &input.region, &input.image)).await?;
+    let size = place.size("size", &input.size, &input.price_monthly)?;
 
-    db::transaction(async |_| Box::pin(save(user, &input, region, size)).await).await
+    db::transaction(async |_| Box::pin(save(user, &input, &place, size)).await).await
 }
 
-async fn save(user: &User, input: &NewDroplet, region: &RegionOption, size: &SizeOption) -> laravel::Result<Server> {
+/// Where a droplet can stand, as DigitalOcean offers it now.
+pub(super) struct Place {
+    pub account: DigitaloceanAccount,
+    pub region: RegionOption,
+    image: String,
+    sizes: Vec<SizeOption>,
+}
+
+impl Place {
+    pub async fn check(user: &User, region: &str, image: &str) -> laravel::Result<Self> {
+        if connect::origin().is_err() {
+            invalid!(panel => "Give this panel an HTTPS address first.");
+        }
+        let Some(account) = DigitaloceanAccount::for_team(user.current_team_id).await? else {
+            invalid!(region => "Connect a DigitalOcean account first.");
+        };
+        let catalog = match Box::pin(catalog(&account)).await? {
+            Ok(catalog) => catalog,
+            Err(error) => invalid!(region => could_not_load(&error)),
+        };
+        let Some(region) = catalog.regions.into_iter().find(|offered| offered.slug == region) else {
+            invalid!(region => "This region is not available right now. Pick another one.");
+        };
+        if !catalog.images.iter().any(|offered| offered.slug == image) {
+            invalid!(image => "Pick an Ubuntu version from the list.");
+        }
+        Ok(Self {
+            account,
+            region,
+            image: image.to_owned(),
+            sizes: catalog.sizes,
+        })
+    }
+
+    /// The size, at the price that the person saw. `field` is where a problem with it belongs.
+    pub fn size(&self, field: &str, slug: &str, price: &str) -> laravel::Result<&SizeOption> {
+        let Some(size) = self
+            .sizes
+            .iter()
+            .find(|size| size.slug == slug && size.regions.contains(&self.region.slug))
+        else {
+            invalid!(field.to_owned() => "This size is not available in this region. Pick another one.");
+        };
+        let now = &size.price_monthly;
+        if now != price {
+            invalid!(field.to_owned() => format!("The price changed to ${now} a month. Check it and press the button again."));
+        }
+        Ok(size)
+    }
+}
+
+/// One server of an order, checked.
+pub(super) struct Wanted<'a> {
+    pub attempt: Uuid,
+    pub name: String,
+    pub role: ServerRole,
+    pub web_server: WebServer,
+    pub postgres_version: i16,
+    pub size: &'a SizeOption,
+    /// The private network to ask for.
+    pub network: Option<String>,
+}
+
+async fn save(user: &User, input: &NewDroplet, place: &Place, size: &SizeOption) -> laravel::Result<Server> {
     // A second press waits here until the first one is saved.
     connect::lock_user(user).await?;
     if let Some(server) = server_of_attempt(user, input.attempt).await? {
         return Ok(server);
     }
-    if let Some(id) = input.replaces {
-        Box::pin(forget_failed(user, id)).await?;
+    let failed = match input.replaces {
+        Some(id) => Box::pin(failed(user, id)).await?,
+        None => None,
+    };
+    let other_half = match &failed {
+        Some((server, _)) => Box::pin(server_pairs::other_half(server, input.role, &place.region, size)).await?,
+        None => None,
+    };
+    let project = match (&other_half, &failed) {
+        (Some(_), Some((server, _))) => Project::find_or_fail(server.project_id).await?,
+        _ => Project::resolve(user.current_team_id, input.project_id).await?,
+    };
+    let network = other_half
+        .as_ref()
+        .and(failed.as_ref())
+        .and_then(|(_, droplet)| droplet.network_id.clone());
+    let wanted = Wanted {
+        attempt: input.attempt,
+        name: input.name.clone(),
+        role: input.role,
+        web_server: input.web_server,
+        postgres_version: input.postgres_version,
+        size,
+        network,
+    };
+    let server = Box::pin(record_order(user, &project, place, &wanted)).await?;
+    if let Some(pair) = other_half {
+        server_pairs::take_place(pair, &server).await?;
     }
-    let project = Project::resolve(user.current_team_id, input.project_id).await?;
+    if let Some((old, _)) = failed {
+        AuditLog::user(user, "server.delete", &old.name, "succeeded", None).await?;
+        old.delete().await?;
+    }
+    Ok(server)
+}
+
+/// Saves a server with its droplet, and queues the request for it. The caller has the transaction.
+pub(super) async fn record_order(
+    user: &User,
+    project: &Project,
+    place: &Place,
+    wanted: &Wanted<'_>,
+) -> laravel::Result<Server> {
+    let Wanted { role, size, .. } = *wanted;
+    let region = &place.region;
     let keys = ssh_keys::generate("sokmo@bootstrap")?;
     let server = create!(Server {
         team_id: user.current_team_id,
         project_id: project.id,
-        role: input.role,
-        web_server: input.web_server.on(input.role),
-        name: &input.name,
+        role,
+        web_server: wanted.web_server.on(role),
+        name: &wanted.name,
         provider: Provider::Digitalocean,
         ip_address: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
         // Also keeps it out of the unused drafts, which are reused and expire.
         size_label: size.label(),
         region: Some(&region.slug),
-        postgres_version: input.postgres_version,
+        postgres_version: wanted.postgres_version,
         ssh_private_key: keys.private_key,
         ssh_public_key: keys.public_key,
     })
@@ -140,12 +219,13 @@ async fn save(user: &User, input: &NewDroplet, region: &RegionOption, size: &Siz
         team_id: server.team_id,
         server_id: server.id,
         user_id: Some(user.id),
-        attempt: input.attempt,
+        attempt: wanted.attempt,
         region: &region.slug,
         region_name: &region.name,
         size: &size.slug,
-        image: &input.image,
+        image: &place.image,
         price_monthly: &size.price_monthly,
+        network_id: wanted.network.clone(),
     })
     .await?;
     AuditLog::user(
@@ -165,7 +245,7 @@ async fn save(user: &User, input: &NewDroplet, region: &RegionOption, size: &Siz
     Ok(server)
 }
 
-async fn server_of_attempt(user: &User, attempt: Uuid) -> laravel::Result<Option<Server>> {
+pub(super) async fn server_of_attempt(user: &User, attempt: Uuid) -> laravel::Result<Option<Server>> {
     let droplet = Droplet::query()
         .filter(Droplet::team_id.eq(user.current_team_id) & Droplet::attempt.eq(attempt))
         .first()
@@ -176,24 +256,21 @@ async fn server_of_attempt(user: &User, attempt: Uuid) -> laravel::Result<Option
     }
 }
 
-/// Only an entry that surely has no droplet goes: nothing anyone pays for may leave the panel here.
-async fn forget_failed(user: &User, server: Uuid) -> laravel::Result<()> {
+/// An entry that may go. Only one that surely has no droplet: nothing anyone pays for may leave the panel
+/// here.
+async fn failed(user: &User, server: Uuid) -> laravel::Result<Option<(Server, Droplet)>> {
     let Some(server) = Server::query()
         .filter(Server::public_id.eq(server) & Server::team_id.eq(user.current_team_id))
         .lock_for_update()
         .first()
         .await?
     else {
-        return Ok(());
+        return Ok(None);
     };
-    let droplet = Droplet::for_server(server.id).await?;
-    let empty = server.status == ServerStatus::Waiting
-        && droplet.is_some_and(|droplet| droplet.state == DropletState::Failed && !droplet.may_still_run());
-    if empty {
-        AuditLog::user(user, "server.delete", &server.name, "succeeded", None).await?;
-        server.delete().await?;
-    }
-    Ok(())
+    let droplet = Droplet::for_server(server.id).await?.filter(|droplet| {
+        server.status == ServerStatus::Waiting && droplet.state == DropletState::Failed && !droplet.may_still_run()
+    });
+    Ok(droplet.map(|droplet| (server, droplet)))
 }
 
 /// Tries a failed droplet again. The job looks for one from the last request first.
@@ -361,6 +438,7 @@ fn request<'a>(droplet: &'a Droplet, name: &'a str, tag: &'a str, user_data: &'a
         image: &droplet.image,
         tag,
         user_data,
+        network: droplet.network_id.as_deref(),
     }
 }
 
@@ -451,6 +529,8 @@ async fn found(droplet: &Droplet, remote: &RemoteDroplet) -> laravel::Result<Opt
             },
             maybe_created: false,
             droplet_id: Some(remote.id),
+            joined_network_id: remote.vpc_uuid.clone().or(droplet.joined_network_id.clone()),
+            made_at: droplet.made_at.or_else(|| Some(laravel::now().timestamp())),
             ip_address: address.map(IpAddr::V4),
             active_at: address.map(|_| laravel::now().timestamp()),
         })

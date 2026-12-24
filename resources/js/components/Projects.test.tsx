@@ -259,6 +259,7 @@ it('moves to a new project by its name', () => {
 });
 
 const project: ProjectShowPageProps = {
+    making: [],
     project: { id: '1', name: 'Shop' },
     counts: { ...props.counts, sites_up: 1 },
     servers: [

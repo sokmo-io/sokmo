@@ -27,6 +27,7 @@ mod server;
 mod server_change;
 mod server_database;
 mod server_metric;
+mod server_pair;
 mod server_php_report;
 mod server_update;
 mod site;
@@ -80,6 +81,7 @@ pub use server_change::{LostService, ServerChange, StoppedSite};
 pub use server_database::{ProgramState, ServerDatabase, ServerDatabaseReport, ServerProgram, second};
 pub(crate) use server_metric::MetricAlert;
 pub use server_metric::{METRICS_KEPT_DAYS, MetricAlerts, MetricLimits, ServerMetric};
+pub use server_pair::{Opening, PairNetwork, PairProblem, PairState, ServerPair, ServerPairPolicy};
 pub use server_php_report::{ExtensionReport, ServerPhpReport};
 pub use server_update::ServerUpdate;
 pub use site::{

@@ -149,6 +149,14 @@ struct Image {
     slug: Option<String>,
 }
 
+#[derive(Deserialize)]
+struct Vpc {
+    id: String,
+    region: String,
+    #[serde(default)]
+    default: bool,
+}
+
 /// A droplet as the API describes it, cut down to what Sokmo reads.
 #[derive(Debug, Clone, Deserialize)]
 pub struct RemoteDroplet {
@@ -161,6 +169,8 @@ pub struct RemoteDroplet {
     region: Option<RemoteRegion>,
     #[serde(default)]
     tags: Vec<String>,
+    /// The private network it is in.
+    pub vpc_uuid: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -200,6 +210,8 @@ pub struct Request<'a> {
     pub image: &'a str,
     pub tag: &'a str,
     pub user_data: &'a str,
+    /// The private network to join. Without one, DigitalOcean takes the region's own.
+    pub network: Option<&'a str>,
 }
 
 pub struct DigitalOcean<'a> {
@@ -317,8 +329,18 @@ impl<'a> DigitalOcean<'a> {
         Ok(catalog(regions, sizes, &images))
     }
 
+    /// The private network that new droplets of a region join. An account has none in a region where it
+    /// never had anything.
+    pub async fn default_network(&self, region: &str) -> Result<Option<String>, ApiError> {
+        let networks: Vec<Vpc> = self.all("/v2/vpcs", "vpcs", &[]).await?;
+        let own = networks
+            .into_iter()
+            .find(|network| network.default && network.region == region);
+        Ok(own.map(|network| network.id))
+    }
+
     pub async fn create(&self, request: &Request<'_>) -> Result<RemoteDroplet, ApiError> {
-        let body = json!({
+        let mut body = json!({
             "name": request.name,
             "region": request.region,
             "size": request.size,
@@ -326,6 +348,9 @@ impl<'a> DigitalOcean<'a> {
             "tags": [request.tag],
             "user_data": request.user_data,
         });
+        if let Some(network) = request.network {
+            body["vpc_uuid"] = network.into();
+        }
         let mut answer = self.send("/v2/droplets", &[], Some(&body)).await?;
         serde_json::from_value(answer["droplet"].take()).map_err(|_| ApiError::Unclear)
     }

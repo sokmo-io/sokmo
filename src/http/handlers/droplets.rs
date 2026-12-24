@@ -8,9 +8,10 @@ use laravel::time::Timestamp;
 use serde::Serialize;
 
 use crate::actions::droplets::{self, NewDroplet};
+use crate::actions::server_pairs;
 use crate::models::{
     DigitaloceanAccount, DigitaloceanAccountPolicy, Droplet, POSTGRES_DEFAULT, PostgresChoice, PostgresVersion, Server,
-    ServerPolicy, ServerRole, User, WebServer,
+    ServerPair, ServerPolicy, ServerRole, User, WebServer,
 };
 use crate::services::digitalocean::{ApiError, Catalog, SCOPES};
 
@@ -40,6 +41,8 @@ struct Again {
     postgres_version: i16,
     region: String,
     image: String,
+    /// It is one of two servers that belong together, so its job and its region stay.
+    paired: bool,
 }
 
 #[laravel::query]
@@ -59,7 +62,7 @@ pub async fn create(
         None => None,
     };
 
-    head::merge(Head::new().title("Create a droplet"));
+    head::merge(Head::new().title("Add a server"));
 
     Ok(inertia::render(
         "Servers/CreateDroplet",
@@ -73,6 +76,7 @@ pub async fn create(
             again,
             postgres_versions => PostgresChoice::offered(),
             postgres_default => POSTGRES_DEFAULT,
+            pair_databases => server_pairs::choices(),
             missing_address => crate::actions::connect::missing_address(),
             if let Some(account) = account {
                 offer => inertia::defer(async move || {
@@ -98,7 +102,9 @@ async fn again(user: &User, server: Uuid) -> laravel::Result<Option<Again>> {
     else {
         return Ok(None);
     };
+    let paired = ServerPair::of(server.id).await?.is_some();
     Ok(Droplet::for_server(server.id).await?.map(|droplet| Again {
+        paired,
         server_id: server.public_id,
         name: server.name,
         role: server.role,
@@ -162,6 +168,7 @@ pub mod retries {
         user.authorize(ServerPolicy::provision, &server).await?;
         Box::pin(droplets::retry(&user, &server)).await?;
 
-        Ok(redirect!(crate::http::handlers::servers::show, &server))
+        // The page of the server, or the page of the project while it shows two servers on their way.
+        Ok(Redirect::back())
     }
 }

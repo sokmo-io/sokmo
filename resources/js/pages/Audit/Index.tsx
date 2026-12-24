@@ -150,6 +150,7 @@ const verbs: Record<string, Verb> = {
     'panel.heartbeat.set': verb('set the sign of life to', 'set the sign of life to'),
     'panel.heartbeat.remove': verb('turned off the sign of life to', 'turn off the sign of life to'),
     'server.droplet.create': verb('created the droplet', 'create the droplet'),
+    'server.pair.connect': verb('connected an app server to', 'connect an app server to'),
     'digitalocean.connect': verb('connected', 'connect'),
     'digitalocean.replace': verb('replaced the token of', 'replace the token of'),
     'digitalocean.remove': verb('removed the token of', 'remove the token of'),

@@ -4,7 +4,7 @@ use laravel::db;
 use laravel::validation::invalid;
 use serde_json::json;
 
-use super::database_programs;
+use super::{database_programs, server_pairs};
 use crate::jobs::RevokeDatabaseAccess;
 use crate::models::{AuditLog, Droplet, ProvisionStep, Server, ServerStatus, Site, StepStatus, User};
 
@@ -49,6 +49,9 @@ pub async fn remove(user: &User, server: &Server, confirmation: Option<&str>) ->
         }
         if server.unreachable_since().is_none() && database_programs::installing(server.id).await? {
             invalid!(server => "Sokmo is installing a database on this server right now. Wait for that to finish, then remove it.");
+        }
+        if let Some(reason) = server_pairs::keeps(&server).await? {
+            invalid!(server => reason);
         }
         // Nothing is connected to a draft yet.
         if server.status != ServerStatus::Waiting {

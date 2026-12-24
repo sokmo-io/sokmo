@@ -84,6 +84,7 @@ import type {
     Timestamp,
     TokenScope,
 } from './models';
+import type { MakingPair, PairDatabase } from './making';
 import type { Project, TeamRole } from './shared';
 
 export interface TeamMember {
@@ -335,9 +336,13 @@ export interface CreateDropletPageProps {
         postgres_version: number;
         region: string;
         image: string;
+        /** It is one of two servers that belong together, so its job and its region stay. */
+        paired: boolean;
     } | null;
     postgres_versions: PostgresChoice[];
     postgres_default: number;
+    /** For a database server that is made with its app server; the suggested one first. */
+    pair_databases: PairDatabase[];
     /** Loads after the page; missing without an account. */
     offer?: {
         catalog: {
@@ -578,6 +583,8 @@ export interface ProjectSite {
 }
 
 export interface ProjectShowPageProps {
+    /** Two servers at a time, until they are connected and have a site. */
+    making: MakingPair[];
     project: Project;
     counts: FleetCountsProp;
     servers: ProjectServer[];

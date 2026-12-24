@@ -6,7 +6,8 @@ use laravel::time::ToSpan;
 
 use crate::actions::{
     backup_plans, backup_retention, backups, builds, connect, database_programs, droplets, favicons, health, metrics,
-    panel_updates, php_versions, recovery, restore_tests, restores, retention, server_changes, status_domains,
+    panel_updates, php_versions, recovery, restore_tests, restores, retention, server_changes, server_pairs,
+    status_domains,
 };
 use crate::jobs::CheckSites;
 use crate::notifications;
@@ -167,6 +168,12 @@ fn schedule(schedule: &mut Schedule) {
     schedule
         .call(droplets::follow_up)
         .name("servers.follow-droplets")
+        .every_minute()
+        .without_overlapping_for(5.minutes());
+
+    schedule
+        .call(server_pairs::follow_up)
+        .name("servers.follow-pairs")
         .every_minute()
         .without_overlapping_for(5.minutes());
 

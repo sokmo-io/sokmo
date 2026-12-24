@@ -135,12 +135,14 @@ it('offers optional provider logos, an optional name, and PostgreSQL 18 in one l
         <Create missing_address={null} postgres_default={18} postgres_versions={postgres} />,
     );
     expect(html.match(/name="provider"/g)).toHaveLength(12);
-    expect(html.match(/name="role"/g)).toHaveLength(3);
+    expect(html).not.toMatch(/name="role"/);
     expect(html.match(/checked=""/g)).toHaveLength(3);
-    expect(html).toMatch(/checked="" value="app_database"/);
+    expect(html).toMatch(/name="servers" checked="" value="one"/);
+    expect(html).toMatch(/href="\/servers\/create\/digitalocean\?servers=two".*?App and database on two servers/s);
     expect(html).toMatch(/name="web_server"[^>]*checked="" value="caddy"/);
-    expect(html).toMatch(/Database only.*?Web server.*?Caddy.*?Suggested.*?Nginx.*?after setup starts.*?Where/s);
-    expect(html).toMatch(/App \+ database.*?App only.*?Database only.*?Where is it hosted/s);
+    expect(html).toMatch(
+        /One server for everything.*?Web server.*?Caddy.*?Suggested.*?Nginx.*?after setup starts.*?Where/s,
+    );
     expect(html).toContain('Sokmo detects it if you skip');
     expect(html).toMatch(/DigitalOcean.*?Hetzner.*?Own server/s);
     expect(html).toMatch(/>Cancel<.*?>Get the install command<.*?<aside.*?Before you start/s);
@@ -154,13 +156,16 @@ it('changes the installation summary and PostgreSQL control with the selected ro
     const root = createRoot(container);
     try {
         act(() => root.render(<Create missing_address={null} postgres_default={18} postgres_versions={postgres} />));
-        const choose = (role: string) => {
-            const input = container.querySelector<HTMLInputElement>(`input[name="role"][value="${role}"]`)!;
+        const press = (name: string, value: string) => {
+            const input = container.querySelector<HTMLInputElement>(`input[name="${name}"][value="${value}"]`)!;
             act(() => input.click());
-            expect(container.querySelectorAll('input[name="role"]:checked')).toHaveLength(1);
+            expect(container.querySelectorAll(`input[name="${name}"]:checked`)).toHaveLength(1);
             expect(input.checked).toBe(true);
             return container.querySelector('aside')!.textContent;
         };
+        const choose = (role: string) => press('role', role);
+        press('servers', 'part');
+        expect(container.querySelectorAll('input[name="role"]')).toHaveLength(2);
         expect(choose('app')).toContain('Caddy with automatic HTTPS');
         act(() => container.querySelector<HTMLInputElement>('input[value="nginx"]')!.click());
         expect(container.querySelector('aside')!.textContent).toContain('Nginx with automatic HTTPS');
@@ -172,7 +177,7 @@ it('changes the installation summary and PostgreSQL control with the selected ro
         expect(container.querySelector('aside')!.textContent).not.toContain('Caddy');
         expect(container.textContent).toContain('PostgreSQL version');
         // The pick is still there when the server gets sites again.
-        expect(choose('app_database')).toMatch(/PostgreSQL 18.*Nginx/);
+        expect(press('servers', 'one')).toMatch(/PostgreSQL 18.*Nginx/);
     } finally {
         act(() => root.unmount());
         container.remove();

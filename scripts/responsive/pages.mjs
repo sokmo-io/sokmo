@@ -12,6 +12,7 @@ import { readFileSync } from 'node:fs';
 import { deployPages } from './deployChanges.mjs';
 import { phpExtensions } from './phpExtensions.mjs';
 import { projectStates } from './projectStates.mjs';
+import { pairPages } from './serverPairs.mjs';
 
 /** The build file that Sokmo offers, as the panel writes it. */
 const buildFile = (runtime, name) => ({
@@ -1192,6 +1193,7 @@ export function pages({
         { name: 'servers-project', path: `/servers?project=${longProject}` },
         { name: 'server-create', path: '/servers/create' },
         { name: 'server-create-postgres', path: '/servers/create', press: ['PostgreSQL 18'] },
+        ...pairPages(longProject),
         { name: 'server-long', path: `/servers/${longServer}` },
         { name: 'server-sites', path: `/servers/${longServer}/sites` },
         {
