@@ -1,12 +1,13 @@
 import type { ReactNode } from 'react';
 
-import { RestartPostgresButton } from '@/components/Actions';
+import { RestartDatabaseButton } from '@/components/Actions';
 import { OldNames, RestartOldFiles } from '@/components/ServerUpdates';
+import { partName } from '@/components/icons/Chips';
 import { StatusMark } from '@/components/StatusLed';
 import { Unknown } from '@/components/Unknown';
 import { formatDuration, formatNumber, plural, pluralWord } from '@/lib/format';
 import { partsNeedRestart, restartsNeeded } from '@/lib/serverRestarts';
-import type { MetricsSnapshot } from '@/types/models';
+import type { DatabaseKind, MetricsSnapshot } from '@/types/models';
 import type { ServerShowPageProps } from '@/types/pages';
 
 import { FixButton, type FixKind } from './FixDialog';
@@ -27,14 +28,14 @@ export function RestartRow({
     page,
     snapshot,
     onFix,
-    postgres,
+    database,
 }: {
     page: ServerShowPageProps;
     snapshot?: MetricsSnapshot | null;
     /** Missing when the viewer can't act on the server. */
     onFix?: (kind: FixKind) => void;
-    /** Restarts PostgreSQL. Missing when Sokmo or the viewer can't. */
-    postgres?: { busy: boolean; restart: () => void };
+    /** Restarts a database program. Missing when Sokmo or the viewer can't. */
+    database?: { busy: boolean; restart: (kind: DatabaseKind) => void };
 }) {
     const { server, sites, updates } = page;
     const restarts = restartsNeeded(page);
@@ -111,25 +112,25 @@ export function RestartRow({
                             </Line>
                         )
                     )}
-                    {restarts.postgres && (
+                    {restarts.databases.map(({ kind, why }) => (
                         <Line
+                            key={kind}
                             action={
-                                postgres && (
-                                    <RestartPostgresButton
+                                database && (
+                                    <RestartDatabaseButton
+                                        kind={kind}
                                         serverName={server.name}
-                                        busy={postgres.busy}
-                                        onConfirm={postgres.restart}
+                                        busy={database.busy}
+                                        onConfirm={() => database.restart(kind)}
                                     />
                                 )
                             }
                         >
-                            <span className="text-fg">PostgreSQL</span>,{' '}
-                            {restarts.postgres === 'settings'
-                                ? 'to use its new settings'
-                                : 'to use the files of its last update'}
+                            <span className="text-fg">{partName(kind)}</span>,{' '}
+                            {why === 'settings' ? 'to use its new settings' : 'to use the files of its last update'}
                             <span className={quiet}>Its sites lose their connections for a few seconds.</span>
                         </Line>
-                    )}
+                    ))}
                     {restarts.phpSites.length > 0 && (
                         <Line action={reload}>
                             PHP sites: <OldNames rows={restarts.phpSites} />,{' '}

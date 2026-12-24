@@ -52,7 +52,7 @@ export function Updates({
     /** The last change reports in its toast, so its error is not repeated here. */
     const [toasted, setToasted] = useState(false);
     const enrolled = !silent && server.ssh_user === 'sokmo' && !server.public_key && !server.switching_agent;
-    function apply(operation: 'enable_reboots' | 'restart_postgres') {
+    function apply(operation: 'enable_reboots' | 'restart_postgres' | 'restart_database') {
         setToasted(false);
         router.post(
             `/servers/${server.id}/maintenance`,
@@ -137,7 +137,15 @@ export function Updates({
                         page={page}
                         snapshot={m}
                         onFix={onFix}
-                        postgres={manage && enrolled ? { busy, restart: () => apply('restart_postgres') } : undefined}
+                        database={
+                            manage && enrolled
+                                ? {
+                                      busy,
+                                      restart: (kind) =>
+                                          apply(kind === 'postgresql' ? 'restart_postgres' : 'restart_database'),
+                                  }
+                                : undefined
+                        }
                     />
                     {m?.kernel_running && (
                         <InfoRow label="Kernel">

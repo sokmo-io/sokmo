@@ -177,8 +177,8 @@ pub trait Host {
     }
 
     /// Runs a program for as long as the panel reads what it prints. See [`follow::supervise`].
-    fn follow(&self, program: &str, args: &[String], longest: Duration) -> Result<()> {
-        follow::supervise(program, args, longest)
+    fn follow(&self, program: &str, args: &[String], longest: Duration, hide: Option<follow::Hide>) -> Result<()> {
+        follow::supervise(program, args, longest, hide)
     }
 
     /// Runs apt or dpkg without questions, and lets `hear` hear what it prints. Returns whether it

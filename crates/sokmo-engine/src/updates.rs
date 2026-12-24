@@ -63,6 +63,8 @@ pub enum SourceKind {
     Php,
     /// apt.postgresql.org.
     Postgresql,
+    /// repo.mysql.com.
+    Mysql,
     /// apt.sokmo.io.
     Sokmo,
     /// Any other source, also one with a word from a newer agent.
@@ -94,10 +96,10 @@ pub enum SourceProblem {
 pub struct WaitingUpdate {
     /// Where they come from.
     pub kind: WaitingKind,
-    /// The PHP or PostgreSQL version, such as `8.4` or `18`.
+    /// The version of PHP, PostgreSQL or MySQL, such as `8.4` or `18`.
     #[serde(default)]
     pub program: Option<String>,
-    /// The new release, such as `8.4.29`. Only for PHP and PostgreSQL.
+    /// The new release, such as `8.4.29`. Only for PHP, PostgreSQL and MySQL.
     #[serde(default)]
     pub release: Option<String>,
     /// How many packages.
@@ -112,6 +114,8 @@ pub enum WaitingKind {
     Php,
     /// The PostgreSQL source. Every minor release counts as a security update.
     Postgresql,
+    /// The MySQL source, which has only the version that the server has.
+    Mysql,
     /// Ubuntu's security archive.
     UbuntuSecurity,
     /// A kernel from Ubuntu's security archive. It works after a restart.
@@ -149,6 +153,8 @@ pub enum OldFilesKind {
     Site,
     /// PostgreSQL. Its restart cuts every connection, so a person decides.
     Postgresql,
+    /// MySQL, for the same reason.
+    Mysql,
     /// A service that can restart at any time.
     Service,
     /// Something that only a restart of the server renews.
@@ -235,7 +241,7 @@ pub fn status() -> RemoteCommand {
 }
 
 /// Reloads the PHP sites and restarts the services that use old files, then answers like
-/// [`status`]. Rust and Go sites and PostgreSQL stay as they are.
+/// [`status`]. Rust and Go sites and the database programs stay as they are.
 pub fn restart() -> RemoteCommand {
     RemoteCommand {
         key: "updates.restart".into(),

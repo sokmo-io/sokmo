@@ -10,7 +10,7 @@ import { NewPassword } from '@/components/database/NewPassword';
 import { DatabaseSpace } from '@/components/database/Space';
 import { Banner } from '@/components/FormAlert';
 import { FoldedCard } from '@/components/Phone';
-import { PartMark } from '@/components/icons/Chips';
+import { PartMark, partName } from '@/components/icons/Chips';
 import { SiteMark } from '@/components/SiteMark';
 import { Skeleton } from '@/components/Skeleton';
 import { StatusMark } from '@/components/StatusLed';
@@ -32,7 +32,7 @@ export function DatabasePanel({
     passwordChange,
     canManage = false,
 }: {
-    site: Pick<SiteDetail, 'id' | 'name' | 'runtime' | 'favicon_url' | 'server_name'>;
+    site: Pick<SiteDetail, 'id' | 'name' | 'runtime' | 'favicon_url' | 'server_name' | 'database_kind'>;
     database?: SiteDatabase | null;
     disk?: [number, number] | null;
     access?: SshAccess;
@@ -71,7 +71,10 @@ export function DatabasePanel({
                         </span>
                         {facts ? (
                             <span>
-                                <b className="font-medium text-fg">PostgreSQL {facts.version}</b> answers.
+                                <b className="font-medium text-fg">
+                                    {partName(site.database_kind ?? 'postgresql')} {facts.version}
+                                </b>{' '}
+                                answers.
                             </span>
                         ) : (
                             'Reading the database…'
@@ -138,7 +141,7 @@ function AppConnection({
     tunnel,
     foot,
 }: {
-    site: Pick<SiteDetail, 'id' | 'name' | 'runtime' | 'favicon_url' | 'server_name'>;
+    site: Pick<SiteDetail, 'id' | 'name' | 'runtime' | 'favicon_url' | 'server_name' | 'database_kind'>;
     host?: Host;
     name?: string;
     user?: string;
@@ -182,7 +185,7 @@ function AppConnection({
                     </div>
                     <End
                         label="Database"
-                        mark={<PartMark part="postgresql" size={22} />}
+                        mark={<PartMark part={site.database_kind ?? 'postgresql'} size={22} />}
                         name={name ?? unknown}
                         place={
                             host && (

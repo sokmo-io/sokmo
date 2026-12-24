@@ -1,4 +1,8 @@
 //! How many PHP sites a server has room for, and how each keeps its processes.
+//!
+//! The database programs come first, so their share of the memory stands here too.
+
+use crate::database::DatabaseKind;
 
 /// PostgreSQL's shared buffers on a server with this much memory. All sizes are in MiB.
 pub fn postgres_buffers(memory: u64) -> u64 {
@@ -8,6 +12,52 @@ pub fn postgres_buffers(memory: u64) -> u64 {
         _ => 25,
     };
     (memory * percent / 100 / 128 * 128).max(128)
+}
+
+/// The cache of each database program on a server with sites. Two programs together get a third more
+/// than one alone.
+pub fn database_cache(memory: u64, two: bool) -> u64 {
+    let alone = postgres_buffers(memory);
+    if two {
+        (alone * 2 / 3 / 128 * 128).max(128)
+    } else {
+        alone
+    }
+}
+
+/// From this much memory on, MySQL also measures itself. Below, that costs more than it is worth.
+pub const MEASURES_ITSELF: u64 = 7500;
+
+/// What a program holds beside its full cache after a busy time. Measured on 1, 2 and 4 GB. While 40
+/// clients sort and count at once, MySQL takes up to 360.
+pub fn database_beside_cache(kind: DatabaseKind, memory: u64) -> u64 {
+    match kind {
+        DatabaseKind::Postgresql | DatabaseKind::Mariadb => 128,
+        DatabaseKind::Mysql if memory >= MEASURES_ITSELF => 448,
+        DatabaseKind::Mysql => 224,
+    }
+}
+
+/// Whether `other` fits on a server with this much memory, also when it is busy, beside PostgreSQL if
+/// `postgres`, and beside what Ubuntu and the sites always keep.
+pub fn database_fits(memory: u64, other: DatabaseKind, postgres: bool, sites: bool) -> bool {
+    let cache = database_cache(memory, postgres);
+    let mut needed = if sites { 600 } else { 384 } + cache + database_beside_cache(other, memory);
+    if postgres {
+        needed += cache + database_beside_cache(DatabaseKind::Postgresql, memory);
+    }
+    needed <= memory
+}
+
+/// [`sites_memory`] on a server that has MySQL or MariaDB, with PostgreSQL or without it.
+pub fn sites_memory_beside(memory: u64, other: Option<DatabaseKind>) -> (u64, u64) {
+    let Some(other) = other else {
+        return sites_memory(memory);
+    };
+    // One alone never takes more than two together.
+    let databases = 2 * database_cache(memory, true) + database_beside_cache(other, memory);
+    let max = memory.saturating_sub(databases + 384).max(256);
+    (max * 9 / 10, max)
 }
 
 /// What all sites of a server may use together: from the first number on the kernel takes memory
@@ -62,13 +112,18 @@ impl PhpRoom {
     /// `memory` is what the server reports, in MiB. Measured on 4 GB with a real Laravel app: with 40
     /// sites whose processes always run, the server lived on swap.
     pub fn new(memory: u64) -> Self {
+        Self::beside(memory, None)
+    }
+
+    /// [`PhpRoom::new`] on a server that has MySQL or MariaDB.
+    pub fn beside(memory: u64, other: Option<DatabaseKind>) -> Self {
         // The kernel keeps a part of the memory, so a 4 GB server reports less.
         let processes = match (memory + 512) / 1024 {
             0..=1 => 4,
             2..=3 => 8,
             _ => 16,
         };
-        let (room, _) = sites_memory(memory);
+        let (room, _) = sites_memory_beside(memory, other);
         Self {
             processes,
             ready: room / 2 / (SITE + PROCESS * u64::from(processes)),
@@ -106,6 +161,27 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn a_second_database_program_takes_its_part_from_the_sites() {
+        let mysql = Some(DatabaseKind::Mysql);
+        for (memory, cache, sites, ready) in [(1963, 128, 1099, 5), (3915, 512, 2283, 7), (7937, 1280, 4545, 14)] {
+            assert_eq!(database_cache(memory, true), cache);
+            assert_eq!(sites_memory_beside(memory, mysql).1, sites);
+            assert_eq!(PhpRoom::beside(memory, mysql).ready, ready);
+            assert_eq!(sites_memory_beside(memory, None), sites_memory(memory));
+        }
+        assert!((512..70_000).all(|memory| database_cache(memory, false) <= 2 * database_cache(memory, true)));
+    }
+
+    #[test]
+    fn mysql_beside_postgresql_needs_two_gigabytes() {
+        let fits = |memory, postgres, sites| database_fits(memory, DatabaseKind::Mysql, postgres, sites);
+        assert!(!fits(957, true, true));
+        assert!(!fits(957, true, false));
+        assert!(fits(957, false, true));
+        assert!(fits(1963, true, true) && fits(3915, true, true) && fits(7937, true, true));
     }
 
     #[test]

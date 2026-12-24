@@ -12,6 +12,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
+use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::known::Known;
 use sokmo_engine::updates::{
     OldFiles, OldFilesKind, SourceKind, SourceProblem, UpdateSource, UpdatesStatus, WaitingUpdate,
@@ -180,10 +181,14 @@ pub fn configure(host: &impl Host) -> Result<()> {
     Ok(())
 }
 
-/// Whether PostgreSQL still runs files that an update replaced, so a restart has a purpose.
-pub fn postgres_is_old(host: &impl Host) -> Result<bool> {
+/// Whether a database program still runs files that an update replaced, so a restart has a purpose.
+pub fn database_is_old(host: &impl Host, kind: DatabaseKind) -> Result<bool> {
+    let wanted = match kind {
+        DatabaseKind::Postgresql => OldFilesKind::Postgresql,
+        DatabaseKind::Mysql | DatabaseKind::Mariadb => OldFilesKind::Mysql,
+    };
     let units = Updates::new(host).old_units()?;
-    Ok(units.keys().any(|unit| service_kind(unit) == OldFilesKind::Postgresql))
+    Ok(units.keys().any(|unit| service_kind(unit) == wanted))
 }
 
 fn records() -> Result<Vec<Record>> {
@@ -487,7 +492,14 @@ impl<'a, H: Host> Updates<'a, H> {
     fn expected(&self) -> Result<Vec<(SourceKind, &'static str)>> {
         let installed = self.host.run(
             "/usr/bin/dpkg-query",
-            &["-W", "-f", "${db:Status-Status} ${Version}\n", "php*", "postgresql*"],
+            &[
+                "-W",
+                "-f",
+                "${db:Status-Status} ${Version} ${Package}\n",
+                "php*",
+                "postgresql*",
+                "mysql-community-server",
+            ],
             &[],
             // 1: one of them was never installed.
             &[0, 1],
@@ -503,6 +515,9 @@ impl<'a, H: Host> Updates<'a, H> {
         }
         if has(".pgdg") {
             expected.push((SourceKind::Postgresql, POSTGRESQL_HOST));
+        }
+        if has("mysql-community-server") {
+            expected.push((SourceKind::Mysql, MYSQL_HOST));
         }
         Ok(expected)
     }
@@ -679,6 +694,7 @@ struct OldUnit {
 
 const PHP_HOST: &str = "packages.sury.org";
 const POSTGRESQL_HOST: &str = "apt.postgresql.org";
+const MYSQL_HOST: &str = "repo.mysql.com";
 
 pub fn now() -> Result<u64> {
     Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())
@@ -695,6 +711,8 @@ pub fn template(unit: &str) -> String {
 fn service_kind(unit: &str) -> OldFilesKind {
     if unit.starts_with("postgresql") {
         OldFilesKind::Postgresql
+    } else if unit.starts_with("mysql") {
+        OldFilesKind::Mysql
     } else if ONLY_WITH_THE_SERVER.iter().any(|start| unit.starts_with(start)) {
         OldFilesKind::Server
     } else {
@@ -807,6 +825,7 @@ fn target(output: &str) -> Result<Option<Target>> {
         let kind = match first.as_str() {
             PHP_HOST => SourceKind::Php,
             POSTGRESQL_HOST => SourceKind::Postgresql,
+            MYSQL_HOST => SourceKind::Mysql,
             "apt.sokmo.io" => SourceKind::Sokmo,
             _ => SourceKind::Other,
         };

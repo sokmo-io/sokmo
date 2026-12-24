@@ -18,6 +18,9 @@ const KERNEL: &str =
     "Inst linux-image-6.8.0-91-generic (6.8.0-91.92 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [amd64])";
 const TAIL: &str = "Inst libc6 [2.39-0ubuntu8.5] (2.39-0ubuntu8.6 Ubuntu:24.04/noble-security [amd64]) [libc-bin:amd64 on libc6:amd64] [libc-bin:amd64 ]";
 
+const MYSQL: &str =
+    "Inst mysql-community-server [9.7.3-1ubuntu24.04] (9.7.4.1-1ubuntu24.04 MySQL:repo.mysql.com [amd64])";
+
 fn output(lines: &[&str], summary: &str) -> String {
     let mut text =
         String::from("Reading package lists...\nBuilding dependency tree...\nReading state information...\n");
@@ -49,7 +52,8 @@ fn waits(kind: WaitingKind, program: Option<&str>, release: Option<&str>, packag
 
 #[test]
 fn each_origin_has_its_kind() {
-    use WaitingKind::{Kernel, Other, Php, Postgresql, UbuntuSecurity};
+    use WaitingKind::{Kernel, Mysql, Other, Php, Postgresql, UbuntuSecurity};
+    assert_eq!(kinds(&[MYSQL]), [Mysql]);
     assert_eq!(kinds(&[PHP_24, PCRE_24, COMMON_26, SHARED_26]), [Php; 4]);
     assert_eq!(kinds(&[UBUNTU_24, UBUNTU_26, TAIL]), [UbuntuSecurity; 3]);
     assert_eq!(kinds(&[ORDINARY_24, POSTGRESQL, KERNEL]), [Other, Postgresql, Kernel]);
@@ -181,12 +185,14 @@ fn packages_of_one_program_are_one_update() {
         "Inst php8.5-common [8.5.13-1+debsuryorg24.04.1+1] (8.5.14-1+debsuryorg24.04.1+1 noble [amd64])",
         POSTGRESQL,
         "Inst postgresql-client-18 [18.7-1.pgdg24.04+1] (18.8-1.pgdg24.04+1 PostgreSQL for Debian/Ubuntu repository:noble-pgdg [amd64])",
+        MYSQL,
+        "Inst mysql-common [9.7.3-1ubuntu24.04] (9.7.4.1-1ubuntu24.04 MySQL:repo.mysql.com [amd64])",
         UBUNTU_24,
         ORDINARY_24,
     ];
     let plan = plan(&output(
         &text,
-        "7 upgraded, 2 newly installed, 0 to remove and 0 not upgraded.",
+        "9 upgraded, 2 newly installed, 0 to remove and 0 not upgraded.",
     ))
     .unwrap();
     assert_eq!(
@@ -195,6 +201,7 @@ fn packages_of_one_program_are_one_update() {
             waits(WaitingKind::Php, Some("8.4"), Some("8.4.29"), 4),
             waits(WaitingKind::Php, Some("8.5"), Some("8.5.14"), 1),
             waits(WaitingKind::Postgresql, Some("18"), Some("18.8"), 2),
+            waits(WaitingKind::Mysql, Some("9.7"), Some("9.7.4.1"), 2),
             waits(WaitingKind::UbuntuSecurity, None, None, 1),
             waits(WaitingKind::Other, None, None, 1),
         ]

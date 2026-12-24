@@ -5,9 +5,10 @@ use laravel::str::Uuid;
 use laravel::time::Timestamp;
 use serde::Serialize;
 use sokmo_engine::agent::{SERVER_LOGS_AGENT, ServerLog};
+use sokmo_engine::database::DatabaseKind;
 
 use crate::actions::log_sources::{follows_sites, has_server_logs};
-use crate::models::Server;
+use crate::models::{ProgramState, Server, ServerProgram};
 
 #[derive(Serialize)]
 pub struct ServerLogs {
@@ -35,7 +36,7 @@ struct LogProblem {
 
 impl ServerLogs {
     /// The logs that this server has, the most useful one first.
-    pub fn kept_by(server: &Server) -> Vec<ServerLog> {
+    pub fn kept_by(server: &Server, programs: &[ServerProgram]) -> Vec<ServerLog> {
         let role = server.role.provisioning();
         let mut logs = Vec::new();
         if server.role.can_create_site() {
@@ -44,15 +45,24 @@ impl ServerLogs {
         if role.needs("postgresql") {
             logs.push(ServerLog::Postgresql);
         }
+        if programs
+            .iter()
+            .any(|program| program.kind == DatabaseKind::Mysql && program.state == ProgramState::Ready)
+        {
+            logs.push(ServerLog::Mysql);
+        }
         logs.extend([ServerLog::System, ServerLog::Agent]);
         logs
     }
 
-    pub async fn of(server: &Server) -> laravel::Result<Self> {
+    pub async fn of(server: &Server, programs: &[ServerProgram]) -> laravel::Result<Self> {
         let has_logs = has_server_logs(server);
         let (major, minor, patch) = SERVER_LOGS_AGENT;
         Ok(Self {
-            sources: Self::kept_by(server).into_iter().map(ServerLog::as_str).collect(),
+            sources: Self::kept_by(server, programs)
+                .into_iter()
+                .map(ServerLog::as_str)
+                .collect(),
             agent_needed: (!has_logs).then(|| format!("{major}.{minor}.{patch}")),
             sites_live: follows_sites(server),
             problem: LogProblem::newest(server, has_logs).await?,

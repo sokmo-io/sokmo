@@ -12,6 +12,7 @@ use laravel::time::Timestamp;
 use laravel::validation::invalid;
 use serde_json::json;
 use sokmo_engine::agent::{PHP_AGENT, parse_version};
+use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::job::{
     CHANGE_PHP_AGENT, JobAnswer, JobProblem, JobState, JobStatus, JobStep, OldPhp, PHP_SETTINGS_AGENT,
 };
@@ -21,7 +22,9 @@ use sokmo_engine::php::settings::PhpSettings;
 use sokmo_engine::php::{self, Day, PhpState, PhpStatus, PhpVersion};
 
 use super::php_extensions::{self, Ask};
-use super::{agent_updates, backups, deployments, php_leftovers, php_settings, restore_tests, restores, sites};
+use super::{
+    agent_updates, backups, database_programs, deployments, php_leftovers, php_settings, restore_tests, restores, sites,
+};
 use crate::jobs::ChangeSitePhp;
 use crate::models::{
     ActorType, AuditLog, ChosenExtensions, LineTone, PhpChangeState, PhpLeftover, PhpLine, Release, Runtime, Server,
@@ -92,15 +95,15 @@ pub fn cannot_host(server: &Server) -> Option<String> {
 }
 
 /// What to say before one more Laravel PHP site, when the memory of the server holds no more of them.
-/// `memory` comes from its newest reading.
-pub fn full(server: &Server, sites: &[Site], memory: Option<i64>) -> Option<String> {
+/// `memory` comes from its newest reading, and `other` is a database program beside PostgreSQL.
+pub fn full(server: &Server, sites: &[Site], memory: Option<i64>, other: Option<DatabaseKind>) -> Option<String> {
     const MIB: u64 = 1024 * 1024;
     let memory = u64::try_from(memory?).ok()? / MIB;
     let sites = sites
         .iter()
         .filter(|site| site.runtime == Runtime::Php && !site.removing())
         .count() as u64;
-    let room = PhpRoom::new(memory).sites;
+    let room = PhpRoom::beside(memory, other).sites;
     (sites >= room).then(|| {
         format!(
             "{} has {}, and its memory holds about {room}. One more can slow all of them down. Choose another server, or \
@@ -483,6 +486,8 @@ pub(super) async fn at_work(server: &Server, site: &Site) -> laravel::Result<Opt
         "is busy with a backup"
     } else if removing(server.id).await? {
         "is removing a PHP version"
+    } else if database_programs::installing(server.id).await? {
+        "is installing a database"
     } else {
         return Ok(None);
     };
@@ -988,7 +993,7 @@ pub(super) async fn ask(
         Ok(_) if !before(ARRIVAL_MINUTES) => News::NotYet,
         Ok(_) => News::NeverStarted(format!("{name} does not know this job. It never started there.")),
         Err(error) => {
-            tracing::warn!(%job, %error, "could not read a job for a PHP version");
+            tracing::warn!(%job, %error, "could not read a job");
             if before(GIVE_UP_MINUTES) {
                 News::Lost
             } else {

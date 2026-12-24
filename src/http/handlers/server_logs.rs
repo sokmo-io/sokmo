@@ -22,9 +22,10 @@ pub(super) async fn asked(user: &User, server: &Server, source: Option<&str>) ->
     if !server.settled() {
         return Err(laravel::abort(404));
     }
+    let programs = server.programs().await?;
     source
         .and_then(ServerLog::parse)
-        .filter(|log| ServerLogs::kept_by(server).contains(log))
+        .filter(|log| ServerLogs::kept_by(server, &programs).contains(log))
         .map(|log| LogSource::Server(server.id, log))
         .ok_or_else(|| laravel::abort(422))
 }

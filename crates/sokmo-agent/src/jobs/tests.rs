@@ -661,6 +661,7 @@ fn a_job_never_keeps_or_answers_a_url_a_key_or_data() {
             JobKind::MeasureDump
             | JobKind::BackUp
             | JobKind::InstallPhp
+            | JobKind::InstallDatabase
             | JobKind::RemovePhp
             | JobKind::ChangePhp
             | JobKind::RestoreDatabase

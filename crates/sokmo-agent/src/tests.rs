@@ -128,6 +128,11 @@ fn binds_identity_and_reserves_all_hostnames() {
     }];
     assert!(validate(&spec(2), &records, None).is_ok());
     assert!(validate(&SiteSpec { workers: 3, ..spec(1) }, &records, None).is_ok());
+    // No new site gets a port of MySQL, and one that has it goes on.
+    let on_mysql = |id, port| SiteSpec { port, ..spec(id) };
+    assert!(validate(&on_mysql(2, 3306), &records, None).is_err());
+    assert!(validate(&on_mysql(2, 33060), &records, None).is_err());
+    assert!(validate(&on_mysql(1, 3306), &records, None).is_ok());
     for invalid in [
         SiteSpec {
             database: Some("shop".into()),

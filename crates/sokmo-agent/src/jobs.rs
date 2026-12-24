@@ -26,6 +26,7 @@ use upload::{Parts, Sent};
 
 use crate::SYSTEMCTL;
 use crate::change::{self, Change, Chosen, Told, Wanted};
+use crate::database;
 use crate::host::{self, Host, System, private_dir};
 use crate::php::{self, Php, extensions};
 use crate::remote_db::query;
@@ -163,7 +164,9 @@ impl<H: Host> Jobs<'_, H> {
         ensure!(status.state == JobState::Running, "The job has ended");
         status.step = match request.work {
             JobWork::MeasureDump { .. } | JobWork::BackUp { .. } => JobStep::Dumping,
-            JobWork::InstallPhp { .. } | JobWork::ChangePhp { .. } => JobStep::Installing,
+            JobWork::InstallPhp { .. } | JobWork::InstallDatabase { .. } | JobWork::ChangePhp { .. } => {
+                JobStep::Installing
+            }
             JobWork::RemovePhp { .. } => JobStep::Removing,
             JobWork::RestoreDatabase { .. } => JobStep::ReadingBackup,
             JobWork::SwitchDatabase { .. } => JobStep::SwitchingDatabase,
@@ -178,6 +181,14 @@ impl<H: Host> Jobs<'_, H> {
             JobWork::MeasureDump { database } => self.dump(&mut status, database, None)?,
             JobWork::BackUp { database, upload } => self.dump(&mut status, database, Some(upload))?,
             JobWork::InstallPhp { version } => self.packages(&mut status, |php| php.install(*version))?,
+            JobWork::InstallDatabase { program, version } => {
+                let mut space = None;
+                let problem = self.packages(&mut status, |php| {
+                    database::install(self.host, php, *program, version, &mut space)
+                })?;
+                status.space = space;
+                problem
+            }
             JobWork::RemovePhp { version } => self.packages(&mut status, |php| php.remove(*version))?,
             work @ JobWork::ChangePhp { version, .. } => {
                 let wanted = wanted(work).context("Not a change")?;
@@ -376,6 +387,9 @@ impl<H: Host> Jobs<'_, H> {
     fn repair(&self, status: &JobStatus) {
         let begun = status.kind != JobKind::ChangePhp || status.step == JobStep::Installing;
         if status.kind.changes_packages() && begun {
+            if status.kind == JobKind::InstallDatabase && database::repair(self.host).is_err() {
+                return;
+            }
             let _ = Php::new(self.host, Duration::ZERO).repair();
         }
     }
@@ -446,6 +460,7 @@ impl<H: Host> Jobs<'_, H> {
             | JobWork::SwitchDatabase { database, .. }
             | JobWork::RemoveCopy { database, .. } => database,
             JobWork::InstallPhp { .. } | JobWork::RemovePhp { .. } => return php::supported(self.host),
+            JobWork::InstallDatabase { program, .. } => return database::supported(self.host, *program),
             work @ JobWork::ChangePhp { .. } => {
                 return change::check(self.host, &wanted(work).context("Not a change")?);
             }
@@ -628,6 +643,7 @@ fn unit_args(request: &JobRequest, dir: &Path) -> Vec<String> {
             "StandardOutput=null".into(),
             "StandardError=null".into(),
             // At shutdown the job ends first, so it is not reported as a PostgreSQL error.
+            // Not MySQL: systemd would let its start wait for the end of a stopped job, which waits for it.
             "After=postgresql.service".into(),
         ]
         .into_iter()

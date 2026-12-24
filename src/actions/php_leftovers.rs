@@ -146,7 +146,7 @@ pub async fn remove(user: &User, site: &Site) -> laravel::Result<()> {
 }
 
 /// The server runs one job at a time.
-async fn changing_on(server_id: u64) -> laravel::Result<bool> {
+pub(super) async fn changing_on(server_id: u64) -> laravel::Result<bool> {
     let server = i64::try_from(server_id)?;
     let (found,): (bool,) = db::query!(
         "SELECT EXISTS (

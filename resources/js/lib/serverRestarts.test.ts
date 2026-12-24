@@ -2,7 +2,7 @@ import { expect, it } from 'vite-plus/test';
 
 import type { OldFiles, ServerUpdates } from '@/types/models';
 
-import { updatesToDo } from './serverRestarts';
+import { restartsNeeded, updatesToDo } from './serverRestarts';
 
 const server = { reboot_window: false, postgres_restart_pending: false, ssh_user: 'sokmo' as const };
 const updates: ServerUpdates = {
@@ -37,4 +37,21 @@ it('asks nobody about a server that does not answer or an agent that comes by it
     expect(updatesToDo({ server, updates: { ...unknown, reason: 'no_answer' } })).toBe(0);
     expect(updatesToDo({ server, updates: { ...unknown, reason: 'agent' } })).toBe(0);
     expect(updatesToDo({ server: { ...server, ssh_user: 'root' }, updates: { ...unknown, reason: 'agent' } })).toBe(1);
+});
+
+it('names each database program that waits, with why', () => {
+    const mysql = { kind: 'mysql', version: '9.7', state: 'ready' } as const;
+    const waits = (programs: (typeof server & { programs?: unknown })['programs'], files: OldFiles[] = []) =>
+        restartsNeeded({
+            server: { ...server, programs: programs as never },
+            updates: { ...updates, old_files: files },
+        }).databases;
+    expect(waits([mysql])).toEqual([]);
+    expect(waits([{ ...mysql, restart_pending: true }], [old('mysql')])).toEqual([{ kind: 'mysql', why: 'settings' }]);
+    expect(waits([mysql], [old('postgresql'), old('mysql')])).toEqual([
+        { kind: 'postgresql', why: 'files' },
+        { kind: 'mysql', why: 'files' },
+    ]);
+    // It is not one of the services that the button for services restarts.
+    expect(restartsNeeded({ server, updates: { ...updates, old_files: [old('mysql')] } }).services).toEqual([]);
 });

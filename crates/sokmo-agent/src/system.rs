@@ -17,6 +17,7 @@ use sokmo_engine::database::ownership_sql;
 use sokmo_engine::provision::ProvisionRole;
 
 mod guard;
+pub(crate) mod mysql_config;
 pub(crate) mod postgres_config;
 mod tuning;
 pub use guard::guard;
@@ -297,7 +298,7 @@ $nrconf{restart} = 'a';
 $nrconf{override_rc}{qr(^[a-z0-9-]+-(web|worker@\d+|scheduler)\.service$)} = 0;
 $nrconf{override_rc}{qr(^sokmo-(worker|maintenance|background)\.service$)} = 0;
 $nrconf{override_rc}{qr(^sokmo-job-[0-9a-f-]+\.service$)} = 0;
-$nrconf{override_rc}{qr(^postgresql)} = 0;
+$nrconf{override_rc}{qr(^(postgresql|mysql|mariadb))} = 0;
 # Print kernel and microcode hints without waiting for a key press.
 $nrconf{kernelhints} = -1;
 $nrconf{ucodehints} = 0;
@@ -480,6 +481,11 @@ fn configure_server(host: &impl Host, role: ProvisionRole, sites: Result<(Vec<re
     if role == ProvisionRole::Database {
         report.step("PostgreSQL TLS", crate::remote_db::configure(host));
     }
+    match crate::database::other(host) {
+        Ok(None) => {}
+        Ok(Some(kind)) => report.step(kind.name(), crate::database::configure(host)),
+        Err(error) => report.step("database", Err(error)),
+    }
     let path = "/etc/needrestart/conf.d/50-sokmo.conf";
     report.step(
         "needrestart",
@@ -510,17 +516,7 @@ fn configure_server(host: &impl Host, role: ProvisionRole, sites: Result<(Vec<re
             Ok(web_server) => report.step(web_server.name(), tune_web_server(host, web_server)),
             Err(error) => report.step("web server", Err(error)),
         }
-        report.step(
-            "slice",
-            Tuning::memory(host).and_then(|ram| {
-                host.check_directory("/etc/systemd/system")?;
-                let slice = Tuning::new(ram, 0).slice();
-                change(host, [(SLICE, Some(slice.as_str()))], || {
-                    host.exec(SYSTEMCTL, &["daemon-reload"])?;
-                    Ok(())
-                })
-            }),
-        );
+        report.step("slice", limit_sites(host));
     }
     match sites {
         Ok((records, port)) => {
@@ -536,6 +532,35 @@ fn configure_server(host: &impl Host, role: ProvisionRole, sites: Result<(Vec<re
     if let Err(error) = report.save(host) {
         eprintln!("Cannot save tuning report: {error:#}");
     }
+}
+
+fn limit_sites(host: &impl Host) -> Result<()> {
+    host.check_directory("/etc/systemd/system")?;
+    let slice = Tuning::new(Tuning::memory(host)?, 0)
+        .beside(crate::database::other(host)?)
+        .slice();
+    change(host, [(SLICE, Some(slice.as_str()))], || {
+        host.exec(SYSTEMCTL, &["daemon-reload"])?;
+        Ok(())
+    })
+}
+
+/// After MySQL or MariaDB came: the sites may reach it, and PostgreSQL and the sites leave it its memory.
+/// PostgreSQL gives its part back at its next restart, which somebody chooses when there are sites.
+pub fn share_with_databases(host: &impl Host) -> Result<()> {
+    let records = host.records()?;
+    let role = role(host)?;
+    if role.has_sites() {
+        guard(host, &records)?;
+        limit_sites(host)?;
+    }
+    if role.needs("postgresql")
+        && let Err(error) = tune_postgres(host, records.is_empty(), role == ProvisionRole::Database)
+    {
+        // MySQL works. `configure` reports what is wrong with PostgreSQL.
+        eprintln!("PostgreSQL: {error:#}");
+    }
+    Ok(())
 }
 
 fn tune_postgres(host: &impl Host, empty: bool, shared: bool) -> Result<()> {

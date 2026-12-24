@@ -177,26 +177,7 @@ impl<'a, H: Host> Php<'a, H> {
             JobProblem::PhpInUse
         );
 
-        write_source(self.host, |_| {
-            // Reads every apt file, so a mistake or a clash with another source shows here.
-            self.host
-                .exec("/usr/bin/apt-cache", &["policy"])
-                .context(JobProblem::PackageSource)?;
-            let ours = format!("Dir::Etc::sourcelist={SOURCE_PATH}");
-            let read = self.apt_get(&[
-                "-o",
-                &ours,
-                "-o",
-                "Dir::Etc::sourceparts=-",
-                "-o",
-                "APT::Get::List-Cleanup=0",
-                "-o",
-                "APT::Update::Error-Mode=any",
-                "update",
-            ])?;
-            ensure!(read, JobProblem::PackageSource);
-            Ok(())
-        })?;
+        write_source(self.host, |_| self.read_source(SOURCE_PATH))?;
         // The other sources have what PHP depends on. A broken one of them must not stop this.
         self.apt_get(&["update"])?;
         self.repair()?;
@@ -205,15 +186,43 @@ impl<'a, H: Host> Php<'a, H> {
         ensure!(self.masked(version)?, "The package's own service is not masked");
 
         let packages = version.packages();
+        let packages: Vec<_> = packages.iter().map(String::as_str).chain(["acl"]).collect();
+        self.put_in(&packages)?;
+        ensure!(self.complete(version)?, JobProblem::PackagesFailed);
+        Ok(())
+    }
+
+    /// Reads one new source and nothing else.
+    pub fn read_source(&self, path: &str) -> Result<()> {
+        // Reads every apt file, so a mistake or a clash with another source shows here.
+        self.host
+            .exec("/usr/bin/apt-cache", &["policy"])
+            .context(JobProblem::PackageSource)?;
+        let ours = format!("Dir::Etc::sourcelist={path}");
+        let read = self.apt_get(&[
+            "-o",
+            &ours,
+            "-o",
+            "Dir::Etc::sourceparts=-",
+            "-o",
+            "APT::Get::List-Cleanup=0",
+            "-o",
+            "APT::Update::Error-Mode=any",
+            "update",
+        ])?;
+        ensure!(read, JobProblem::PackageSource);
+        Ok(())
+    }
+
+    /// Installs packages without taking away another one.
+    pub fn put_in(&self, packages: &[&str]) -> Result<()> {
         let mut args = vec!["install", "-y", "--no-remove", "--no-install-recommends"];
-        args.extend(packages.iter().map(String::as_str));
-        args.push("acl");
+        args.extend(packages);
         // A download can be stopped at any moment, so it does not belong in the part that cannot.
         let download: Vec<_> = args.iter().copied().chain(["--download-only"]).collect();
         ensure!(self.apt_get(&download)?, JobProblem::PackagesFailed);
         let _finish = FinishFirst::new();
         ensure!(self.apt_get(&args)?, JobProblem::PackagesFailed);
-        ensure!(self.complete(version)?, JobProblem::PackagesFailed);
         Ok(())
     }
 
@@ -534,7 +543,7 @@ impl<'a, H: Host> Php<'a, H> {
         Ok(processes)
     }
 
-    fn apt_get(&self, args: &[&str]) -> Result<bool> {
+    pub fn apt_get(&self, args: &[&str]) -> Result<bool> {
         Ok(self.apt_errors(args)?.0)
     }
 
@@ -635,7 +644,7 @@ pub fn go_on() -> Result<()> {
 }
 
 /// After a stop the job must not decide on a result: systemd knows why it ended.
-fn with_reason(error: anyhow::Error) -> anyhow::Error {
+pub fn with_reason(error: anyhow::Error) -> anyhow::Error {
     if STOPPED.load(Ordering::Relaxed) || error.is::<JobProblem>() {
         error
     } else {
@@ -672,12 +681,12 @@ fn removes_only(plan: &str, packages: &[Package]) -> bool {
     })
 }
 
-fn codename(host: &impl Host) -> Result<&'static str> {
+pub fn codename(host: &impl Host) -> Result<&'static str> {
     let release = host.config("/usr/lib/os-release")?.unwrap_or_default();
     ["noble", "resolute"]
         .into_iter()
         .find(|name| release.lines().any(|line| line == format!("VERSION_CODENAME={name}")))
-        .context("PHP needs Ubuntu 24.04 or 26.04")
+        .context("This needs Ubuntu 24.04 or 26.04")
 }
 
 /// In this order: without the pin, the source could replace other packages.
@@ -701,7 +710,7 @@ Signed-By: {KEY_PATH}
 
 /// Puts every file back if `check` fails.
 fn write_source(host: &impl Host, check: impl FnOnce(bool) -> Result<()>) -> Result<()> {
-    check_key(host).context(JobProblem::WrongKey)?;
+    check_key(host, KEY, FINGERPRINT).context(JobProblem::WrongKey)?;
     let files = source_files(codename(host)?);
     install_files(
         host,
@@ -710,7 +719,8 @@ fn write_source(host: &impl Host, check: impl FnOnce(bool) -> Result<()>) -> Res
     )
 }
 
-fn check_key(host: &impl Host) -> Result<()> {
+/// Whether a built-in key is one key, the expected one.
+pub fn check_key(host: &impl Host, key: &str, fingerprint: &str) -> Result<()> {
     let home = tempfile::tempdir()?;
     let home = home.path().to_str().context("Invalid temporary directory")?;
     let listing = host.run(
@@ -723,7 +733,7 @@ fn check_key(host: &impl Host) -> Result<()> {
             "--show-keys",
             "--with-colons",
         ],
-        KEY.as_bytes(),
+        key.as_bytes(),
         &[0],
     )?;
     let fields = |kind: &'static str| {
@@ -733,7 +743,7 @@ fn check_key(host: &impl Host) -> Result<()> {
             .filter(move |line| line.clone().next() == Some(kind))
     };
     ensure!(
-        fields("pub").count() == 1 && fields("fpr").next().and_then(|mut line| line.nth(9)) == Some(FINGERPRINT),
+        fields("pub").count() == 1 && fields("fpr").next().and_then(|mut line| line.nth(9)) == Some(fingerprint),
         "Wrong fingerprint"
     );
     Ok(())

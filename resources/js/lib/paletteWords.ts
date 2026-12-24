@@ -84,7 +84,7 @@ export const serverParts: Part[] = [
         key: 'databases',
         label: 'Databases on',
         icon: 'database',
-        keywords: 'postgres postgresql sql',
+        keywords: 'postgres postgresql mysql sql',
         at: '/databases',
         tab: 'databases',
     },
@@ -133,7 +133,11 @@ export const serverParts: Part[] = [
 const help: Array<{ words: string; text: string }> = [
     { words: 'billing invoice payment', text: 'Sokmo has no billing. Your server company sends the bill.' },
     { words: 'ftp sftp', text: 'Sokmo has no FTP. With an SSH key you can sign in to a site instead.' },
-    { words: 'mysql mariadb', text: 'Sokmo sets up PostgreSQL for your sites, not MySQL.' },
+    {
+        words: 'mysql',
+        text: 'A server can have MySQL beside PostgreSQL: “Add MySQL” in the menu of the server. New sites use PostgreSQL.',
+    },
+    { words: 'mariadb', text: 'Sokmo sets up PostgreSQL for your sites, not MariaDB.' },
     {
         words: 'redis valkey memcached',
         text: 'Sokmo does not set up Redis. Put the address of your own in the environment of the site.',

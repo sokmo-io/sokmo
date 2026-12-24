@@ -3,6 +3,7 @@ use laravel::model::{create, update};
 use laravel::queue::{Queueable, job};
 use laravel::{cache, db, prelude::*};
 use serde_json::json;
+use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::{SitePlan, SiteSetupOutcome, SiteTemplates, StepEvent, run_site_setup};
 
 use crate::actions::{environments, php_versions, restore_tests};
@@ -185,6 +186,13 @@ async fn set_up(remote: &dyn Remote, site: &mut Site) -> laravel::Result<()> {
     let existing_public = site.database_network.as_deref() == Some("public");
     if existing_public {
         progress(site, "database").await;
+        let kind = site.database_program();
+        if kind != DatabaseKind::Postgresql {
+            return Err(laravel::Error::msg(format!(
+                "Sokmo cannot make a database in {} yet.",
+                kind.name()
+            )));
+        }
         Box::pin(crate::actions::databases::refresh_public(
             remote,
             &mut server,

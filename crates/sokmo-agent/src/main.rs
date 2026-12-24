@@ -1,5 +1,6 @@
 mod change;
 mod changes;
+mod database;
 mod fastcgi;
 mod follow;
 mod host;
@@ -89,6 +90,9 @@ fn main() -> Result<()> {
             {
                 println!("postgres_restart_pending={pending}");
             }
+            if let Ok(Some(pending)) = database::pending(&System) {
+                println!("database_restart_pending={pending}");
+            }
             if let Ok(enabled) = system::reboot_enabled(&System) {
                 println!("reboot_window={enabled}");
             }
@@ -134,6 +138,7 @@ fn main() -> Result<()> {
         ["updates", rest @ ..] => return updates::execute(rest, &data),
         // No site has a part in these, so a deploy must not wait for them.
         ["log", rest @ ..] => return logs::execute(&System, rest, &data),
+        ["database", rest @ ..] => return database::execute(rest, &data),
         // A worker also ends while another command holds the locks.
         ["worker", rest @ ..] if data.is_empty() => return worker::execute(&System, rest),
         ["configure"] if data.is_empty() => return system::configure(),
@@ -1291,9 +1296,18 @@ struct Source {
     fields: &'static str,
     /// Without this unit there is nothing to log.
     unit: Option<String>,
+    /// For a program that can write a password into its log.
+    hide: Option<follow::Hide>,
 }
 
 impl Source {
+    fn shown(&self, entries: String) -> String {
+        match self.hide {
+            Some(hide) => entries.lines().filter_map(hide).map(|line| line + "\n").collect(),
+            None => entries,
+        }
+    }
+
     fn is_missing(&self, host: &impl Host) -> Result<bool> {
         let Some(unit) = &self.unit else {
             return Ok(false);
@@ -1325,6 +1339,7 @@ fn journal_source(site: &SiteTarget, uid: u32, kind: &str) -> Result<Source> {
         filters,
         fields: "--output-fields=MESSAGE,_SYSTEMD_UNIT",
         unit: Some(unit),
+        hide: None,
     })
 }
 
@@ -1344,7 +1359,7 @@ fn journal(host: &impl Host, source: &Source, lines: u32, options: &[&str]) -> R
     if options == ["json"] && output.trim().is_empty() && source.is_missing(host)? {
         println!("not-found");
     }
-    print!("{output}");
+    print!("{}", source.shown(output));
     Ok(())
 }
 

@@ -54,6 +54,7 @@ never in an alert. You choose [which alerts](notifications.md) a channel gets.
 | The Ubuntu mirrors in the server's own settings, and `security.ubuntu.com` | Questions for packages | During setup, and every day for security updates | The daily updates cannot be turned off in Sokmo |
 | `apt.sokmo.io` | A question for the newest agent | During setup, with the daily updates, and when the panel updates the agent | It cannot be turned off: an old agent gets no fixes |
 | `apt.postgresql.org`, `www.postgresql.org` | Questions for PostgreSQL and its key | The same | Only on servers with PostgreSQL |
+| `repo.mysql.com` | Questions for MySQL. Its key comes with the agent | The same | Only on servers with MySQL |
 | `dl.cloudsmith.io` | Questions for Caddy and its key | The same | Only on servers with Caddy |
 | `nginx.org` | Questions for Nginx and its key | The same | Only on servers with Nginx |
 | `packages.sury.org` | Questions for PHP | The same | Only on servers with PHP |

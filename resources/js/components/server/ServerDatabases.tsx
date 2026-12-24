@@ -4,11 +4,14 @@ import { useDeferredValue, useMemo } from 'react';
 import { Card, CardHeader } from '@/components/Card';
 import { Cell, columnsFrom, DataTable, Row, type Column } from '@/components/DataTable';
 import { ChevronRight } from '@/components/icons';
+import { PartMark, partName } from '@/components/icons/Chips';
 import { ListToolbar } from '@/components/ListToolbar';
+import { AddProgram, ServerPrograms } from '@/components/server/ServerPrograms';
 import { StatusMark } from '@/components/StatusLed';
 import { useTableSort } from '@/hooks/useTableSort';
 import { useUrlState } from '@/hooks/useUrlState';
 import { cn } from '@/lib/cn';
+import { hasSecondProgram, programNames } from '@/lib/databasePrograms';
 import { compareText, exactBytes, formatBytes, plural } from '@/lib/format';
 import { tabHref } from '@/lib/serverParts';
 import { searchRows } from '@/lib/siteSearch';
@@ -60,20 +63,22 @@ function useDatabases({ server, databases = [], database_sizes }: ServerShowPage
         [keeps, measured],
     );
     const words = !keeps
-        ? server.postgres_version && `PostgreSQL ${server.postgres_version}`
+        ? programNames(server.programs).join(' and ')
         : measured
           ? `${formatBytes(known.reduce((sum, size) => sum + size, 0))} in all`
           : sizes || !available
             ? 'Sizes unavailable'
             : 'Loading sizes…';
-    return { rows, columns, words, measured, largest: Math.max(...known, 1), keeps };
+    // Where there is one program, its mark on every row would say nothing.
+    const marked = hasSecondProgram(server.programs);
+    return { rows, columns, words, measured, largest: Math.max(...known, 1), keeps, marked };
 }
 
 type Databases = ReturnType<typeof useDatabases>;
 
 function DatabaseTable({
     label,
-    list: { columns, measured, largest, keeps },
+    list: { columns, measured, largest, keeps, marked },
     rows,
     sorting,
     onSort,
@@ -123,6 +128,12 @@ function DatabaseTable({
                             title={db.name}
                             className="truncate font-mono text-[12px] text-fg-2 max-sm:order-2 max-sm:flex-1 max-sm:basis-0 @max-[44rem]:pl-[19px] @max-[44rem]:text-fg-muted sm:@max-[44rem]:order-2 sm:@max-[44rem]:basis-full"
                         >
+                            {marked && db.kind && (
+                                <span title={partName(db.kind)} className="mr-2 inline-block align-[-3px]">
+                                    <PartMark part={db.kind} size={14} />
+                                    <span className="sr-only">{partName(db.kind)}: </span>
+                                </span>
+                            )}
                             {db.name}
                         </Cell>
                         {keeps && (
@@ -167,6 +178,8 @@ export function ServerDatabases({ page }: { page: ServerShowPageProps }) {
     const list = useDatabases(page);
     const { rows, columns, words } = list;
     const [query, setQuery] = useUrlState('q', '');
+    const [adding, setAdding] = useUrlState('add', '');
+    const offered = page.database_programs?.offer?.kind ?? '';
     const typed = useDeferredValue(query).trim();
     const [sorting, setSorting] = useTableSort('sokmo:server-databases-sort', columns);
     const many = rows.length >= SEARCH_FROM;
@@ -179,39 +192,43 @@ export function ServerDatabases({ page }: { page: ServerShowPageProps }) {
         [rows, columns, sorting, typed, many],
     );
     return (
-        <Card as="section" aria-labelledby="databases-title">
-            <h2 id="databases-title" className="sr-only">
-                Databases on {page.server.name}
-            </h2>
-            {many && (
-                <ListToolbar
-                    noun="databases"
-                    placeholder="Search by site or database"
-                    query={query}
-                    onQuery={setQuery}
-                />
-            )}
-            <p role="status" className="sr-only">
-                {typed && `${shown.length} of ${plural(rows.length, 'database')}.`}
-            </p>
-            {shown.length > 0 ? (
-                <DatabaseTable
-                    label="Databases"
-                    list={list}
-                    rows={shown}
-                    sorting={sorting}
-                    onSort={many ? setSorting : undefined}
-                />
-            ) : (
-                <p className="px-4 py-6 text-center text-ui text-fg-muted">
-                    {rows.length > 0 ? `No database matches “${typed}”.` : 'No databases yet.'}
+        <div className="flex flex-col gap-3.5">
+            <ServerPrograms page={page} onAdd={() => setAdding(offered)} />
+            <Card as="section" aria-labelledby="databases-title">
+                <h2 id="databases-title" className="sr-only">
+                    Databases on {page.server.name}
+                </h2>
+                {many && (
+                    <ListToolbar
+                        noun="databases"
+                        placeholder="Search by site or database"
+                        query={query}
+                        onQuery={setQuery}
+                    />
+                )}
+                <p role="status" className="sr-only">
+                    {typed && `${shown.length} of ${plural(rows.length, 'database')}.`}
                 </p>
-            )}
-            <p className="flex flex-wrap justify-between gap-x-4 gap-y-0.5 border-t border-line px-4 py-2.5 text-[12px] text-fg-muted">
-                <span>Each site gets its own database when you create it.</span>
-                <span className="nums">{[plural(rows.length, 'database'), words].filter(Boolean).join(' · ')}</span>
-            </p>
-        </Card>
+                {shown.length > 0 ? (
+                    <DatabaseTable
+                        label="Databases"
+                        list={list}
+                        rows={shown}
+                        sorting={sorting}
+                        onSort={many ? setSorting : undefined}
+                    />
+                ) : (
+                    <p className="px-4 py-6 text-center text-ui text-fg-muted">
+                        {rows.length > 0 ? `No database matches “${typed}”.` : 'No databases yet.'}
+                    </p>
+                )}
+                <p className="flex flex-wrap justify-between gap-x-4 gap-y-0.5 border-t border-line px-4 py-2.5 text-[12px] text-fg-muted">
+                    <span>Each site gets its own database when you create it.</span>
+                    <span className="nums">{[plural(rows.length, 'database'), words].filter(Boolean).join(' · ')}</span>
+                </p>
+            </Card>
+            <AddProgram page={page} open={adding !== ''} onOpen={(open) => setAdding(open ? offered : '')} />
+        </div>
     );
 }
 

@@ -1,9 +1,11 @@
 use crate::host::Host;
 use anyhow::{Context, Result, ensure};
-use sokmo_engine::php::room::{postgres_buffers, sites_memory};
+use sokmo_engine::database::DatabaseKind;
+use sokmo_engine::php::room::{database_cache, postgres_buffers, sites_memory_beside};
 
 pub struct Tuning {
     ram: u64,
+    other: Option<DatabaseKind>,
     pub buffers: u64,
     pub cache: u64,
     pub work: u64,
@@ -29,10 +31,17 @@ impl Tuning {
     pub fn detect(host: &impl Host) -> Result<Self> {
         let ram = Self::memory(host)?;
         let disk = host.exec("/usr/bin/df", &["-B1", "--output=size", "/var/lib/postgresql"])?;
-        Ok(Self::new(
-            ram,
-            disk.lines().last().context("Missing disk size")?.trim().parse()?,
-        ))
+        Ok(
+            Self::new(ram, disk.lines().last().context("Missing disk size")?.trim().parse()?)
+                .beside(crate::database::other(host)?),
+        )
+    }
+
+    /// PostgreSQL takes less when it shares the server with MySQL or MariaDB, and so do the sites.
+    pub(super) fn beside(mut self, other: Option<DatabaseKind>) -> Self {
+        self.other = other;
+        self.buffers = database_cache(self.ram, other.is_some());
+        self
     }
 
     pub(super) fn new(ram: u64, disk_bytes: u64) -> Self {
@@ -52,6 +61,7 @@ impl Tuning {
         };
         Self {
             ram,
+            other: None,
             buffers,
             cache: ram / 2,
             work: (ram.saturating_sub(buffers) / (4 * connections)).max(work_floor),
@@ -63,7 +73,7 @@ impl Tuning {
     }
 
     pub fn slice(&self) -> String {
-        let (high, max) = sites_memory(self.ram);
+        let (high, max) = sites_memory_beside(self.ram, self.other);
         format!("[Slice]\nMemoryHigh={high}M\nMemoryMax={max}M\n")
     }
 

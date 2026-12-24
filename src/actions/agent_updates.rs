@@ -10,7 +10,7 @@ use laravel::prelude::*;
 use serde_json::json;
 use sokmo_engine::agent;
 
-use crate::models::{ActorType, AuditLog, Runtime, Server, Site};
+use crate::models::{ActorType, AuditLog, Runtime, Server, ServerDatabase, Site};
 use crate::services::commands::capture;
 use crate::services::remote::Connection;
 use crate::support::writes::once;
@@ -31,6 +31,8 @@ struct Reported {
     tuning_errors: Option<usize>,
     reboot_window: Option<bool>,
     postgres_restart_pending: Option<bool>,
+    /// Of the program beside PostgreSQL.
+    database_restart_pending: Option<bool>,
 }
 
 async fn read(connection: &Connection) -> laravel::Result<Option<Reported>> {
@@ -48,6 +50,7 @@ async fn read(connection: &Connection) -> laravel::Result<Option<Reported>> {
             .find_map(|line| line.strip_prefix("tuning_errors=")?.parse().ok()),
         reboot_window: flag("reboot_window="),
         postgres_restart_pending: flag("postgres_restart_pending="),
+        database_restart_pending: flag("database_restart_pending="),
     }))
 }
 
@@ -238,6 +241,13 @@ async fn reconcile(
             postgres_restart_pending,
         })
         .await?;
+    }
+    if let Some(restart_pending) = helper.database_restart_pending {
+        ServerDatabase::query()
+            .filter(ServerDatabase::server_id.eq(server.id) & ServerDatabase::restart_pending.eq(!restart_pending))
+            .update()
+            .restart_pending(restart_pending)
+            .await?;
     }
     Ok(Some(helper.version))
 }

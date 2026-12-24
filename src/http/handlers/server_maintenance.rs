@@ -7,10 +7,13 @@ use laravel::validation::invalid;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sokmo_engine::agent;
+use sokmo_engine::updates::OldFilesKind;
 
 use crate::actions::updates;
 use crate::http::handlers::{servers, site_setups};
-use crate::models::{AuditLog, Server, ServerPolicy, ServerStatus, Site, SitePolicy, User};
+use crate::models::{
+    AuditLog, ProgramState, Server, ServerDatabase, ServerPolicy, ServerStatus, Site, SitePolicy, User,
+};
 use crate::services::{commands, remote::Remote};
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, Enum)]
@@ -19,7 +22,9 @@ pub enum Operation {
     EnableReboots,
     DisableReboots,
     RestartPostgres,
-    /// PHP sites and services that use old files. Never PostgreSQL, a Rust or a Go site.
+    /// MySQL or MariaDB. A server has at most one of them.
+    RestartDatabase,
+    /// PHP sites and services that use old files. Never a database program, a Rust or a Go site.
     RestartServices,
 }
 
@@ -43,14 +48,27 @@ pub async fn store(
     {
         invalid!(operation => "Switch this server to the Sokmo agent first.");
     }
+    let second = ServerDatabase::on(server.id)
+        .await?
+        .filter(|program| program.state == ProgramState::Ready);
     let (action, command) = match input.operation {
         Operation::EnableReboots => ("server.reboot_window", agent::reboot_window(true)),
         Operation::DisableReboots => ("server.reboot_window", agent::reboot_window(false)),
         Operation::RestartPostgres => {
-            if !server.postgres_restart_pending && !updates::postgres_is_old(&server).await? {
+            if !server.postgres_restart_pending && !updates::is_old(&server, OldFilesKind::Postgresql).await? {
                 invalid!(operation => "No PostgreSQL restart is pending.");
             }
             ("server.postgres_restart", agent::postgres_restart())
+        }
+        Operation::RestartDatabase => {
+            let Some(program) = &second else {
+                invalid!(operation => "This server has no other database program.");
+            };
+            let kind = program.program();
+            if !program.restart_pending && !updates::is_old(&server, OldFilesKind::Mysql).await? {
+                invalid!(operation => format!("No {} restart is pending.", kind.name()));
+            }
+            ("server.database_restart", agent::database_restart(kind))
         }
         Operation::RestartServices => {
             if !updates::supported(&server) {
@@ -80,7 +98,7 @@ pub async fn store(
             return Box::pin(updates::restart_services(&connection, &server)).await;
         }
         commands::require(&connection, &command).await?;
-        if matches!(input.operation, Operation::RestartPostgres)
+        if matches!(input.operation, Operation::RestartPostgres | Operation::RestartDatabase)
             && let Err(error) = Box::pin(updates::refresh(&connection, &server)).await
         {
             tracing::warn!(server_id = server.id, %error, "could not read which updates wait");
@@ -93,7 +111,12 @@ pub async fn store(
         action,
         &server.name,
         if result.is_ok() { "succeeded" } else { "failed" },
-        Some(json!({ "operation": input.operation, "server_id": server.id })),
+        Some(match (input.operation, &second) {
+            (Operation::RestartDatabase, Some(program)) => {
+                json!({ "operation": input.operation, "server_id": server.id, "program": program.program().name() })
+            }
+            _ => json!({ "operation": input.operation, "server_id": server.id }),
+        }),
     )
     .await?;
     let left = match result {
@@ -110,6 +133,12 @@ pub async fn store(
                 return site_setups::retry(&user, site).await;
             }
             "Restarted PostgreSQL."
+        }
+        Operation::RestartDatabase => {
+            if let Some(mut program) = second {
+                update!(program { restart_pending: false }).await?;
+            }
+            "Restarted it. Its sites connect again by themselves."
         }
         Operation::RestartServices if left == 0 => "Everything uses the new files now.",
         Operation::RestartServices => "Restarted what Sokmo can restart. The page names what is left.",

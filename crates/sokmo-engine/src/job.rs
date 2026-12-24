@@ -13,6 +13,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::agent::{DatabaseIdentity, HELPER};
+use crate::database::DatabaseKind;
 use crate::php::PhpVersion;
 use crate::php::extensions::ExtensionChoice;
 use crate::php::settings::PhpSettings;
@@ -81,6 +82,14 @@ pub enum JobWork {
     InstallPhp {
         /// The version to have afterwards.
         version: PhpVersion,
+    },
+    /// Install MySQL or MariaDB, or repair it. Does nothing when it is complete. Another version than the
+    /// one that is there is refused: that is a move of all data, not an installation.
+    InstallDatabase {
+        /// Not PostgreSQL, which comes with the server's setup.
+        program: DatabaseKind,
+        /// One of [`DatabaseKind::versions`].
+        version: String,
     },
     /// Remove a PHP version that nothing uses.
     RemovePhp {
@@ -185,6 +194,8 @@ pub enum JobKind {
     BackUp,
     /// See [`JobWork::InstallPhp`].
     InstallPhp,
+    /// See [`JobWork::InstallDatabase`].
+    InstallDatabase,
     /// See [`JobWork::RemovePhp`].
     RemovePhp,
     /// See [`JobWork::ChangePhp`].
@@ -203,7 +214,10 @@ pub enum JobKind {
 impl JobKind {
     /// Whether it can run apt. Such a job needs the whole system, and a stop waits until dpkg is done.
     pub fn changes_packages(self) -> bool {
-        matches!(self, Self::InstallPhp | Self::RemovePhp | Self::ChangePhp)
+        matches!(
+            self,
+            Self::InstallPhp | Self::InstallDatabase | Self::RemovePhp | Self::ChangePhp
+        )
     }
 }
 
@@ -214,6 +228,7 @@ impl JobWork {
             Self::MeasureDump { .. } => JobKind::MeasureDump,
             Self::BackUp { .. } => JobKind::BackUp,
             Self::InstallPhp { .. } => JobKind::InstallPhp,
+            Self::InstallDatabase { .. } => JobKind::InstallDatabase,
             Self::RemovePhp { .. } => JobKind::RemovePhp,
             Self::ChangePhp { .. } => JobKind::ChangePhp,
             Self::RestoreDatabase { .. } => JobKind::RestoreDatabase,
@@ -281,6 +296,9 @@ impl JobRequest {
             JobWork::MeasureDump { database } => identity(database),
             JobWork::BackUp { database, upload } => identity(database) && upload.valid(),
             JobWork::InstallPhp { .. } | JobWork::RemovePhp { .. } => true,
+            JobWork::InstallDatabase { program, version } => {
+                *program != DatabaseKind::Postgresql && program.versions().contains(&version.as_str())
+            }
             JobWork::ChangePhp {
                 site,
                 owner,
@@ -410,14 +428,24 @@ pub enum JobProblem {
     DumpFailed,
     /// Another session held a lock on a table for too long.
     TableLocked,
-    /// The built-in key of the PHP packages is not the expected one. Nothing was changed.
+    /// The built-in key of the packages is not the expected one. Nothing was changed.
     WrongKey,
-    /// apt cannot read the source of the PHP packages.
+    /// apt cannot read the source of the packages.
     PackageSource,
     /// Another program used apt for too long.
     PackagesBusy,
-    /// apt or dpkg ended with an error, or PHP does not start.
+    /// apt or dpkg ended with an error, or what they installed does not start.
     PackagesFailed,
+    /// The server has MySQL and was asked for MariaDB, or the other way round. Nothing was changed.
+    OtherDatabaseProgram,
+    /// The server has another version of the program already. Nothing was changed.
+    OtherDatabaseVersion,
+    /// A program of this kind is there that Sokmo did not install. Nothing was changed.
+    ForeignDatabase,
+    /// The program has no packages for this server's processor. Nothing was changed.
+    NoPackagesForProcessor,
+    /// The server has too little memory for one more database program. Nothing was changed.
+    ServerTooSmall,
     /// Something uses the PHP version, so it stays as it is.
     PhpInUse,
     /// `php` in the server's terminal is this version, and there is another one to choose instead.
@@ -498,15 +526,24 @@ impl JobProblem {
             Self::NotStarted => "The server could not start the job.",
             Self::DumpFailed => "pg_dump stopped with an error. Check that PostgreSQL is running.",
             Self::TableLocked => "A table stayed locked by another session, such as a migration.",
-            Self::WrongKey => "The signing key for the PHP packages is not the expected one. Nothing was changed.",
+            Self::WrongKey => "The signing key for the packages is not the expected one. Nothing was changed.",
             Self::PackageSource => {
-                "The server could not read packages.sury.org. Check its internet connection, and that no other \
-                 source for PHP is set up."
+                "The server could not read the source of the packages. Check its internet connection, and that no \
+                 other source for the same program is set up."
             }
             Self::PackagesBusy => "Another program is installing packages on the server. Try again when it is done.",
             Self::PackagesFailed => {
                 "apt stopped with an error. See /var/log/apt/term.log on the server, then try again."
             }
+            Self::OtherDatabaseProgram => {
+                "MySQL and MariaDB cannot run on one server. Use the one that is there, or another server."
+            }
+            Self::OtherDatabaseVersion => "The server has another version already, and all its sites share it.",
+            Self::ForeignDatabase => "The server has a database that Sokmo did not install. Nothing was changed.",
+            Self::NoPackagesForProcessor => {
+                "MySQL has no packages for this server's processor. MariaDB and PostgreSQL work here."
+            }
+            Self::ServerTooSmall => "The server has too little memory for one more database. Nothing was changed.",
             Self::PhpInUse => "A service or a running process on the server uses this PHP version.",
             Self::PhpInTerminal => {
                 "This PHP version is the one chosen for the terminal. Choose another one there first."
@@ -562,7 +599,7 @@ impl JobProblem {
                 "The backup needs PostgreSQL extensions that only a superuser may add. Add them to the site's \
                  database first, then try again."
             }
-            Self::DiskSpace => "The server does not have enough free disk space for a second copy of the database.",
+            Self::DiskSpace => "The server does not have enough free disk space for one more database.",
             Self::RestoreFailed => {
                 "PostgreSQL refused a part of the backup. Its log, in /var/log/postgresql on the server, says which."
             }
@@ -630,7 +667,7 @@ pub struct JobStatus {
     /// Set with [`JobProblem::DiskSpace`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub space: Option<Space>,
-    /// What apt says, for a person who watches a PHP job. Empty from agents before 0.15.0.
+    /// What apt says, for a person who watches a job with packages. Empty from agents before 0.15.0.
     #[serde(default, skip_serializing_if = "JobOutput::is_empty")]
     pub output: JobOutput,
 }

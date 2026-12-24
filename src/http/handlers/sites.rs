@@ -461,6 +461,7 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
         .get()
         .await?;
     Server::load_latest_metric(&mut team_servers).await?;
+    let programs = Server::programs_of(&team_servers).await?;
     for server in team_servers {
         if !server.role.can_create_site() {
             has_database_servers |= server.role == crate::models::ServerRole::Database;
@@ -493,7 +494,14 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
             read_at: reading.map(|metric| metric.captured_at),
             room: fresh.map(Room::of),
             php_problem: php_versions::cannot_host(&server),
-            php_full: php_versions::full(&server, sites, reading.and_then(|metric| metric.mem_total_bytes)),
+            php_full: php_versions::full(
+                &server,
+                sites,
+                reading.and_then(|metric| metric.mem_total_bytes),
+                programs
+                    .get(&server.id)
+                    .and_then(|programs| crate::models::second(programs)),
+            ),
             php_versions: sites
                 .iter()
                 .filter(|site| site.setup_status == SetupStatus::Ok)

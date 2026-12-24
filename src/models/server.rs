@@ -12,8 +12,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::actions::php_versions::today;
 use crate::models::{
-    ConnectToken, MetricAlerts, Project, Runtime, ServerMetric, Site, SiteSshKey, StepStatus, Team, TeamRole, User,
-    team_access,
+    ConnectToken, MetricAlerts, Project, Runtime, ServerDatabase, ServerMetric, Site, SiteSshKey, StepStatus, Team,
+    TeamRole, User, team_access,
 };
 use crate::services::dns::Addresses;
 
@@ -25,6 +25,7 @@ pub const PROVISION_STEPS: [(&str, &str); 8] = sokmo_engine::PROVISION_STEPS;
 /// and packaged by the PostgreSQL project (PGDG) for Ubuntu 24.04 and 26.04 LTS.
 pub use sokmo_engine::database::POSTGRES_VERSIONS;
 use sokmo_engine::database::{postgres_offered, postgres_until};
+use sokmo_engine::database_programs::DATABASE_PROGRAMS_AGENT;
 
 /// One of them, for a person who adds a server.
 #[derive(Serialize)]
@@ -268,6 +269,9 @@ impl Server {
         }
         if self.role != ServerRole::App && self.postgres_version < 17 {
             version = version.max(sokmo_engine::agent::OLDER_POSTGRES_AGENT);
+        }
+        if ServerDatabase::on(self.id).await?.is_some() {
+            version = version.max(DATABASE_PROGRAMS_AGENT);
         }
         let php = Site::server_id.eq(self.id) & Site::runtime.eq(Runtime::Php);
         if self.role.can_create_site() && Site::query().filter(php).exists().await? {

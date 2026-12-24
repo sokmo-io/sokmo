@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Button } from '@/components/Button';
 import { Dialog } from '@/components/Dialog';
 import { FormAlert } from '@/components/FormAlert';
-import { PartMark } from '@/components/icons/Chips';
+import { PartMark, partName } from '@/components/icons/Chips';
 import { Key, X, Check } from '@/components/icons';
 import { SiteMark } from '@/components/SiteMark';
 import { Spinner } from '@/components/Spinner';
@@ -15,7 +15,7 @@ import { cn } from '@/lib/cn';
 import type { SiteDetail } from '@/types/models';
 import type { PasswordChange } from '@/types/pages';
 
-type Site = Pick<SiteDetail, 'id' | 'name' | 'runtime' | 'favicon_url'>;
+type Site = Pick<SiteDetail, 'id' | 'name' | 'runtime' | 'favicon_url' | 'database_kind'>;
 
 /** Whether Sokmo is still at it. While an old password waits for its server, too. */
 export function passwordMoves(change?: PasswordChange | null) {
@@ -149,7 +149,9 @@ function Ask({ site, open, onClose }: { site: Site; open: boolean; onClose: () =
         >
             <Picture site={site} />
             <ol className="grid gap-2 text-[12.5px] leading-[18px] text-fg-2">
-                <Step number={1}>The old password stops. PostgreSQL takes only the new one.</Step>
+                <Step number={1}>
+                    The old password stops. {partName(site.database_kind ?? 'postgresql')} takes only the new one.
+                </Step>
                 <Step number={2}>The new one goes to the app, in its environment.</Step>
                 <Step number={3}>
                     The app restarts, with its workers and scheduler. A page may fail in that second.
@@ -194,7 +196,7 @@ function Picture({ site }: { site: Site }) {
     return (
         <div
             role="img"
-            aria-label={`${site.name} loses its old password and reaches PostgreSQL with a new one`}
+            aria-label={`${site.name} loses its old password and reaches ${partName(site.database_kind ?? 'postgresql')} with a new one`}
             className="grid grid-cols-[72px_minmax(0,1fr)_72px] items-center rounded-lg border border-line bg-sunken px-3 py-4 sm:grid-cols-[88px_minmax(0,1fr)_88px] sm:px-4"
         >
             <Place mark={<SiteMark site={site} size={24} />} name="App" />
@@ -202,7 +204,7 @@ function Picture({ site }: { site: Site }) {
                 <Way label="Old" />
                 <Way label="New" works />
             </div>
-            <Place mark={<PartMark part="postgresql" size={24} />} name="Database" />
+            <Place mark={<PartMark part={site.database_kind ?? 'postgresql'} size={24} />} name="Database" />
         </div>
     );
 }

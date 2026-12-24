@@ -9,6 +9,7 @@ pub mod connect;
 pub mod database_logins;
 pub mod database_passwords;
 pub mod database_people;
+pub mod database_programs;
 pub mod databases;
 pub mod deploy_changes;
 pub mod deployments;

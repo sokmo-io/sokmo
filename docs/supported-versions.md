@@ -27,6 +27,16 @@ to send.
 14 had its last release in November 2026 and is not offered. Sokmo stops offering each version by itself on the day after
 its last fixes, also on a panel that nobody updated. A server keeps the major version it was added with.
 
+## MySQL on your servers
+
+| MySQL | Fixes until | In Sokmo |
+|---|---|---|
+| 9.7 | April 2034 | From sokmo-agent 0.15.0 |
+| 8.4 | April 2032 | From sokmo-agent 0.15.0 |
+
+Both are the versions that MySQL supports for a long time. There are packages for x86 only, so not for ARM servers. Small
+updates install by themselves, and the main version stays.
+
 ## What is inside a release
 
 Each release has a list of its parts: every library in it, with version and licence. With it you, or a scanner, can see
@@ -52,7 +62,7 @@ jq -r '.components[] | [.name, .version, (.licenses[0] | .expression // .license
 
 - The list has the Rust crates that Cargo builds into the program or uses to build it, and for the panel also the npm
   packages of its pages, with the fonts, icons and flags. Tools that only check or bundle the pages are not in it.
-- It does not have the Rust standard library, nor what a server installs beside Sokmo, such as PostgreSQL, Caddy or PHP.
+- It does not have the Rust standard library, nor what a server installs beside Sokmo, such as PostgreSQL, MySQL, Caddy or PHP.
   Those come from their own package servers, with the updates of the system.
 - The licences are those that each package names itself.
 

@@ -4,6 +4,8 @@ import { useEffect, useRef, useState, type HTMLAttributes, type ReactNode } from
 import { cn } from '@/lib/cn';
 import { ariaKeys, withShortcut } from '@/lib/hotkeys';
 import { Check, Copy } from '@/components/icons';
+import { partName } from '@/components/icons/Chips';
+import type { DatabaseKind } from '@/types/models';
 
 import type { IconSource } from './Icon';
 
@@ -141,21 +143,24 @@ export function ConfirmButton({
     );
 }
 
-export function RestartPostgresButton({
+export function RestartDatabaseButton({
+    kind = 'postgresql',
     serverName,
     retry,
     busy,
     onConfirm,
 }: {
+    kind?: DatabaseKind;
     serverName: string;
     retry?: boolean;
     busy: boolean;
     onConfirm: () => void;
 }) {
-    const label = retry ? 'Restart PostgreSQL and retry' : 'Restart PostgreSQL';
+    const name = partName(kind);
+    const label = retry ? `Restart ${name} and retry` : `Restart ${name}`;
     return (
         <ConfirmButton
-            question={`Restart PostgreSQL on ${serverName}?`}
+            question={`Restart ${name} on ${serverName}?`}
             description={`All sites using this database server will lose their connections for a few seconds. This interrupts active transactions.${retry ? ' Sokmo will retry setup after the restart.' : ''}`}
             confirmLabel={label}
             busyLabel="Restarting…"

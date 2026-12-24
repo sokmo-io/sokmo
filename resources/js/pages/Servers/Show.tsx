@@ -30,6 +30,7 @@ import { ServerDatabases } from '@/components/server/ServerDatabases';
 import { ServerLogs } from '@/components/server/ServerLogs';
 import { openAll, ServerScope, useHasOthers } from '@/components/server/ServerScope';
 import { RemoveServer, RemoveServerButton } from '@/components/server/RemoveServer';
+import { askForProgram } from '@/components/server/ServerPrograms';
 import { ServerSites } from '@/components/server/ServerSites';
 import { Settings } from '@/components/server/Settings';
 import { Updates } from '@/components/server/Updates';
@@ -47,6 +48,7 @@ import { useServerSwitcher } from '@/hooks/useServerSwitcher';
 import { useWide } from '@/hooks/useWide';
 import { Context, FormLayout } from '@/layouts/FormLayout';
 import { cn } from '@/lib/cn';
+import { addProgramHref, hasSecondProgram, programNames } from '@/lib/databasePrograms';
 import { formatDuration, formatList, formatServerSize, plural } from '@/lib/format';
 import { isHostKeyMismatch } from '@/lib/hostKey';
 import { commandFor, handoff, type InstallCommand } from '@/lib/installCommand';
@@ -443,6 +445,17 @@ export default function ServersShow(page: ServerShowPageProps) {
                   },
               ]
             : []),
+        ...(available && canManage && !hasSecondProgram(server.programs)
+            ? [
+                  {
+                      label: 'Add MySQL…',
+                      icon: 'database' as const,
+                      detail: 'Beside what this server has',
+                      onSelect: () =>
+                          tab === 'databases' ? askForProgram() : router.visit(addProgramHref(server.id, 'mysql')),
+                  },
+              ]
+            : []),
         ...(available && canManage
             ? [
                   {
@@ -474,12 +487,7 @@ export default function ServersShow(page: ServerShowPageProps) {
     const meta = [
         server.ssh_port && server.ssh_port !== 22 ? `port ${server.ssh_port}` : null,
         // A server that is ready has the rest beside its charts.
-        ...(ready
-            ? []
-            : [
-                  formatServerSize(server.size_label),
-                  server.role !== 'app' && server.postgres_version ? `PostgreSQL ${server.postgres_version}` : null,
-              ]),
+        ...(ready ? [] : [formatServerSize(server.size_label), ...programNames(server.programs)]),
     ]
         .filter(Boolean)
         .join(' · ');
@@ -1062,7 +1070,7 @@ function ConnectionStatus({
                     Start setup to configure the firewall and install{' '}
                     {formatList(
                         [
-                            server.role !== 'app' && ['PostgreSQL', server.postgres_version].filter(Boolean).join(' '),
+                            ...programNames(server.programs),
                             server.web_server && partName(server.web_server),
                             'the Sokmo agent',
                         ].filter((name) => typeof name === 'string'),

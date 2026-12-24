@@ -345,11 +345,11 @@ pub async fn notes(servers: &[Server]) -> laravel::Result<HashMap<u64, UpdatesNo
         .collect())
 }
 
-/// Whether PostgreSQL runs files that an update replaced. Its restart then has a purpose.
-pub async fn postgres_is_old(server: &Server) -> laravel::Result<bool> {
+/// Whether a database program runs files that an update replaced. Its restart then has a purpose.
+pub async fn is_old(server: &Server, program: OldFilesKind) -> laravel::Result<bool> {
     Ok(ServerUpdates::for_server(server)
         .await?
         .old_files
         .iter()
-        .any(|old| old.kind == OldFilesKind::Postgresql))
+        .any(|old| old.kind == program))
 }

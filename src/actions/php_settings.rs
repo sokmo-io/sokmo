@@ -7,7 +7,7 @@ use laravel::time::Timestamp;
 use serde::Serialize;
 use sokmo_engine::php::PhpVersion;
 use sokmo_engine::php::more::{MORE, MoreSetting};
-use sokmo_engine::php::room::{PhpRoom, sites_memory};
+use sokmo_engine::php::room::{PhpRoom, sites_memory_beside};
 use sokmo_engine::php::settings::{self as values, PhpSettings, PhpStart};
 
 use super::php_usage::PhpUsed;
@@ -229,14 +229,15 @@ impl PhpValues {
             return Ok(None);
         };
         let others = Site::query().filter(Site::server_id.eq(site.server_id) & Site::id.ne(site.id));
-        let (memory, neighbours, php_neighbours, changes, used) = laravel::task::try_join!(
+        let (memory, other, neighbours, php_neighbours, changes, used) = laravel::task::try_join!(
             total_memory(&site.server),
+            site.server.second_program(),
             others.clone().count(),
             others.filter(Site::runtime.eq(Runtime::Php)).count(),
             last_changes(site.id),
             PhpUsed::load(site.id),
         )?;
-        let pool = memory.map(|total| PhpRoom::new(total).pool(php_neighbours + 1));
+        let pool = memory.map(|total| PhpRoom::beside(total, other).pool(php_neighbours + 1));
         let chosen = site.chosen_php();
         Ok(Some(Self {
             chosen,
@@ -262,7 +263,7 @@ impl PhpValues {
             more: &MORE,
             memory: memory.map(|total| Memory {
                 total,
-                kept: total.saturating_sub(sites_memory(total).1),
+                kept: total.saturating_sub(sites_memory_beside(total, other).1),
             }),
             neighbours,
             problem: php_versions::cannot_choose(&site.server, site),

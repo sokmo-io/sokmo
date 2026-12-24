@@ -40,6 +40,11 @@ function ownSources(webServer: string | null | undefined): Record<ServerLogName,
             icon: <PartMark part="postgresql" />,
             about: 'Errors, slow queries and restarts of PostgreSQL.',
         },
+        mysql: {
+            label: 'MySQL',
+            icon: <PartMark part="mysql" />,
+            about: 'Errors, warnings and restarts of MySQL.',
+        },
         system: {
             label: 'System',
             icon: <BrandMark name="ubuntu" />,

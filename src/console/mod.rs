@@ -5,8 +5,8 @@ use laravel::schedule::{self, Schedule};
 use laravel::time::ToSpan;
 
 use crate::actions::{
-    backup_plans, backup_retention, backups, builds, connect, droplets, favicons, health, metrics, panel_updates,
-    php_versions, recovery, restore_tests, restores, retention, server_changes, status_domains,
+    backup_plans, backup_retention, backups, builds, connect, database_programs, droplets, favicons, health, metrics,
+    panel_updates, php_versions, recovery, restore_tests, restores, retention, server_changes, status_domains,
 };
 use crate::jobs::CheckSites;
 use crate::notifications;
@@ -94,6 +94,12 @@ fn schedule(schedule: &mut Schedule) {
     schedule
         .call(move_php_changes_along)
         .name("sites.move-php-changes-along")
+        .every_minute()
+        .without_overlapping_for(5.minutes());
+
+    schedule
+        .call(move_installations_along)
+        .name("servers.move-installations-along")
         .every_minute()
         .without_overlapping_for(5.minutes());
 
@@ -209,6 +215,11 @@ pub async fn move_restores_along() -> laravel::Result<()> {
 /// Goes on with changes of a site's PHP version. See [`php_versions`].
 pub async fn move_php_changes_along() -> laravel::Result<()> {
     Box::pin(php_versions::move_along()).await
+}
+
+/// Goes on with database programs that a server is getting. See [`database_programs`].
+pub async fn move_installations_along() -> laravel::Result<()> {
+    Box::pin(database_programs::move_along()).await
 }
 
 /// Starts a panel update that waits, and records one that ended.

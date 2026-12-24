@@ -51,6 +51,7 @@
 
 pub mod agent;
 pub mod database;
+pub mod database_programs;
 pub mod deploy;
 pub mod diagnosis;
 pub mod error;
