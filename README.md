@@ -34,7 +34,7 @@
 
 - **Made for Laravel.** Laravel PHP, Laravel for Rust and Laravel for Go. Sokmo knows how each one builds, migrates, runs its queue workers and scheduler, and answers its `/up` health check.
 - **Your own servers, no Docker.** Any x86-64 server on Ubuntu 24.04 or 26.04 LTS: DigitalOcean, Hetzner, AWS or your own. Apps run under systemd behind Caddy or Nginx, with PostgreSQL on the same machine or on a separate database server.
-- **Deploys that check themselves.** Every release is checked on `/up` once it is live. If the check fails, Sokmo puts the last good release back and tells you why.
+- **Deploys that check themselves.** Every release is checked on `/up` once it is live. If the check fails because of the new release, Sokmo puts the last good release back and tells you why. If the server itself has the problem, such as a full disk, the new release stays, because the old one would fail too.
 - **Ready for coding agents.** A built-in [MCP](https://modelcontextprotocol.io) server lets Claude Code, Codex and other agents read logs, check queues, deploy and roll back. They connect with the URL and a browser sign-in, and every call is recorded.
 - **Secure by default.** Each site runs as its own Unix user. The panel's only root access is a small, signed agent. Owners and admins sign in with a passkey or a second factor.
 
@@ -59,7 +59,7 @@
 - Encrypted database backups to your own S3-compatible bucket, on a schedule or by hand. Restore one from the panel, and let Sokmo prove every week that the newest one can be restored. See [`docs/backups.md`](docs/backups.md).
 - Public status pages with uptime and incidents, on your own domain. See [`docs/status-pages.md`](docs/status-pages.md).
 - Projects that group sites and servers, and one search over all of them.
-- SSH access per site for team members, revoked from every server at once.
+- SSH access per site for team members. Remove a person once, and Sokmo takes their keys off every site. A server that does not answer gets the change when it is back.
 
 **Deploys**
 - Push to deploy: GitHub Actions builds the release, and Sokmo deploys it through a GitHub App after checking the artifact's digest.
@@ -82,7 +82,8 @@
 git push ─▶ GitHub Actions builds the release ─▶ Sokmo downloads and verifies it
          ─▶ migrate ─▶ switch to the new release ─▶ restart services ─▶ check /up
                                                            ├─ healthy: the release is live
-                                                           └─ failing: roll back to the last good release
+                                                           └─ failing: back to the last good release,
+                                                              unless the server is the cause or there is none
 ```
 
 The build workflows for Laravel PHP, Rust and Go apps are in [`ops/github-actions/`](ops/github-actions/). Every script and template Sokmo runs on a server is in [`ops/`](ops/README.md), readable and runnable by hand. [`docs/architecture.md`](docs/architecture.md) explains how the panel, the agent and the servers fit together.
@@ -100,12 +101,24 @@ cp .env.example .env          # set DATABASE_URL to your local PostgreSQL
 npm install
 cargo run -- key:generate
 cargo run -- migrate
-cargo run -- db:seed          # optional: a demo team with servers, sites and deploys
-cargo run -- db:seed fleet    # optional: a large team too, with 20 servers and 400 sites
+cargo run -- sokmo:install    # your account: name, email, team and password
 npm run dev                   # the server, three queue workers and Vite together
 ```
 
-Open <http://localhost:8000>. With the demo data, sign in as `asyraf@example.com` with the password `password`. Sokmo's own settings are the `SOKMO_*` keys in [`.env.example`](.env.example), each with a comment.
+Open <http://localhost:8000> and sign in. Sokmo first asks you for a passkey or an authenticator app, and then shows your empty panel.
+
+Or, in place of `sokmo:install`, a demo team:
+
+```shell
+cargo run -- db:seed          # servers, sites and deploys to look at
+cargo run -- db:seed fleet    # optional: a large team too, with 20 servers and 400 sites
+```
+
+With the demo data, sign in as `asyraf@example.com` with the password `password`.
+
+To connect a real server, the panel needs a public `https://` address in `APP_URL`. It also needs the scheduler for health checks and backups, and `npm run dev` does not start it. Run `cargo run -- schedule:work` in a second terminal. Leave it off with the demo data: those sites do not exist, so the checks could show them as down.
+
+Sokmo's own settings are the `SOKMO_*` keys in [`.env.example`](.env.example), each with a comment.
 
 ## Development
 

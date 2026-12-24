@@ -34,6 +34,8 @@ pub struct Deployment {
     pub claim_id: Option<Uuid>,
     pub started_at: Option<Timestamp>,
     pub finished_at: Option<Timestamp>,
+    /// When the Diary and the team's channels got how it ended.
+    pub told_at: Option<Timestamp>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 

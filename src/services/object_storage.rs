@@ -37,6 +37,8 @@ pub struct StorageError {
     message: String,
     /// The object or upload is not there, so removing it is done.
     pub missing: bool,
+    /// Storage answered, and does not let the key do this. Trying again changes nothing.
+    pub refused: bool,
     /// The field of the connection's form that most likely needs a change.
     pub field: Option<&'static str>,
 }
@@ -46,6 +48,7 @@ impl StorageError {
         Self {
             message: message.into(),
             missing: false,
+            refused: false,
             field: None,
         }
     }
@@ -121,6 +124,18 @@ impl Operation {
             Self::Delete | Self::Abort => "delete from",
         }
     }
+
+    /// What S3 calls the right to do it, as in `docs/backups.md`.
+    fn right(self) -> &'static str {
+        match self {
+            Self::Write | Self::Begin | Self::Complete => "PutObject",
+            Self::Read | Self::Size => "GetObject",
+            Self::Delete => "DeleteObject",
+            Self::ListParts => "ListMultipartUploadParts",
+            Self::ListUploads => "ListBucketMultipartUploads",
+            Self::Abort => "AbortMultipartUpload",
+        }
+    }
 }
 
 /// Settings for a signed query are the same as for a signed request, apart from the place.
@@ -135,7 +150,9 @@ pub struct Bucket<'a> {
     host: Option<PublicHost>,
 }
 
-/// Writes, reads and deletes one small object under `sokmo/` in the connection's folder.
+/// Writes, reads and deletes one small object under `sokmo/` in the connection's folder. Then opens an
+/// upload in parts there and throws it away, because a backup needs rights of its own for that. One of
+/// them finds an upload whose ID got lost.
 pub async fn test(place: Place<'_>, resolver: &Resolver, allow_private: bool) -> Result<(), StorageError> {
     let bucket = Bucket::open(place, resolver, allow_private).await?;
     let name = format!("connection-test-{}.txt", laravel::str::uuid());
@@ -152,12 +169,18 @@ pub async fn test(place: Place<'_>, resolver: &Resolver, allow_private: bool) ->
         )
         .about("endpoint"));
     }
-    match deleted {
-        Ok(_) => Ok(()),
-        Err(error) => {
-            Err(StorageError::new(format!("{error} The test file {key} is still there.")).about("access_key"))
-        }
-    }
+    let left = |error: StorageError, what: &str| {
+        StorageError::new(format!("{error} The test {what} {key} is still there.")).about("access_key")
+    };
+    deleted.map_err(|error| left(error, "file"))?;
+
+    let upload = bucket.begin(&key).await?;
+    let found = bucket.uploads_of(&key).await;
+    let listed = bucket.parts(&key, &upload).await;
+    let thrown_away = bucket.abort(&key, &upload).await;
+    found?;
+    listed?;
+    thrown_away.map_err(|error| left(error, "upload"))
 }
 
 impl<'a> Bucket<'a> {
@@ -470,7 +493,7 @@ impl<'a> Bucket<'a> {
                 "The bucket {bucket} is not in {region} at this endpoint. Check the region, and use the endpoint of that region."
             ),
             (401, _) => "The storage service did not accept the keys. Check the access key and secret key.".to_owned(),
-            (403, _) => format!("The key may not {verb} {bucket}. Give it permission to read, write and delete there."),
+            (403, _) => format!("The key may not {verb} {bucket}. Give it the right {}.", operation.right()),
             (_, Some("NoSuchUpload")) => {
                 format!("The unfinished upload is no longer in {bucket}. A clean-up rule of the bucket can remove it.")
             }
@@ -497,6 +520,7 @@ impl<'a> Bucket<'a> {
         StorageError {
             message,
             missing,
+            refused: matches!(status, 401 | 403) && code != Some("RequestTimeTooSkewed"),
             field,
         }
     }

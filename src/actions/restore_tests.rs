@@ -161,7 +161,7 @@ async fn newest(site: &Site) -> laravel::Result<Option<Backup>> {
         .filter(Backup::site_id.eq(site.id) & Backup::status.eq(BackupStatus::Succeeded))
         .filter(Backup::storage_connection_id.is_not_null())
         .filter(Backup::database_kind.eq(&site.database_kind))
-        .order_by(Backup::finished_at.desc())
+        .order_by(Backup::started_at.desc())
         .order_by(Backup::id.desc())
         .lock_for_update()
         .first()

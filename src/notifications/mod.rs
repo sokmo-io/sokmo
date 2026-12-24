@@ -41,8 +41,8 @@ pub(crate) use events::{
     services_stopped, sites_stopped,
 };
 pub use events::{
-    database_password_stuck, deploy_finished, deploy_start_failed, environment_failed, provision_finished, site_down,
-    site_recovered, site_removal_failed, test_message,
+    database_password_stuck, deploy_finished, deploy_start_failed, environment_failed, environment_failure,
+    provision_finished, site_down, site_recovered, site_removal_failed, test_message,
 };
 pub use heartbeat::{PanelHeartbeat, heartbeat_url, send_heartbeat};
 pub use held::release_held;

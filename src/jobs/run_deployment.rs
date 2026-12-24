@@ -1,9 +1,8 @@
 use laravel::config::Section;
 use laravel::container::Inject;
-use laravel::model::{create, update};
+use laravel::model::update;
 use laravel::prelude::*;
 use laravel::queue::{Queueable, job};
-use serde_json::json;
 use sokmo_engine::{
     Cause, DeployOutcome, DeployPlan, LiveRelease, PlannedStep, Release as EngineRelease, RollbackOutcome,
     RollbackPlan, run_deploy, run_rollback,
@@ -13,16 +12,13 @@ use crate::actions;
 use crate::actions::deployments::DEPLOY_STEPS;
 use crate::config::sokmo::Sokmo;
 use crate::jobs::{FetchFavicon, NoteDeployChanges, ReadRelease};
-use crate::models::{
-    ActorType, AuditLog, Deployment, DeploymentStatus, DeploymentStep, Release, Server, Site, SiteStatus, StepStatus,
-};
-use crate::notifications;
+use crate::models::{Deployment, DeploymentStatus, DeploymentStep, Release, Server, Site, SiteStatus, StepStatus};
 use crate::services::github::GitHub;
 use crate::services::public_http::Resolver;
 use crate::services::remote::{Connection, Remote};
 use crate::services::step_log::{self, StepSink};
 use crate::support::redact::Redactor;
-use crate::support::writes::{once, won};
+use crate::support::writes::won;
 
 /// Runs a queued deploy or rollback on the site's server with the `sokmo-engine` crate.
 ///
@@ -229,16 +225,14 @@ impl RunDeployment {
             super::CheckLiveRelease::queue_for(deployment.id).await;
         }
         ending.reason = ending.reason.map(|reason| sink.redactor.redact(&reason));
-        record(&deployment, &release, is_rollback, &ending).await?;
-        notifications::deploy_finished(
-            &deployment,
-            &site,
-            &release,
-            is_rollback,
-            ending.failed_step.as_deref(),
-            ending.reason.as_deref(),
-        )
-        .await;
+        let stopped = actions::deploy_news::Stopped {
+            step: ending.failed_step,
+            reason: ending.reason,
+        };
+        // The minute's check tries it again.
+        if let Err(error) = Box::pin(actions::deploy_news::tell(deployment.id, Some(stopped))).await {
+            tracing::error!(deployment_id = deployment.id, %error, "could not tell how the deploy ended");
+        }
 
         // Also after a failed one: a PHP version that the app does not accept can be the reason.
         if !is_rollback {
@@ -465,35 +459,6 @@ fn resting_status(site: &Site) -> SiteStatus {
         (SiteStatus::Deploying, None) => SiteStatus::Waiting,
         (status, _) => status,
     }
-}
-
-async fn record(deployment: &Deployment, release: &Release, is_rollback: bool, ending: &Ending) -> laravel::Result<()> {
-    let result = match ending.status {
-        DeploymentStatus::Succeeded => "succeeded",
-        DeploymentStatus::RolledBack => "rolled_back",
-        _ => "failed",
-    };
-
-    once(create!(AuditLog {
-        team_id: deployment.team_id,
-        actor_type: ActorType::Sokmo,
-        actor_name: "Sokmo",
-        action: if is_rollback { "rollback" } else { "deploy" },
-        target: &deployment.site.domain,
-        result,
-        meta: json!({
-            "sha": release.sha,
-            "deployment_id": deployment.id,
-            "step": ending.failed_step,
-            "reason": ending.reason,
-            "cause": deployment.cause,
-            "findings": deployment.findings,
-            "restored_healthy": deployment.restored_healthy,
-        }),
-    }))
-    .await?;
-
-    Ok(())
 }
 
 /// The deployment's step rows, updated as the engine reports.

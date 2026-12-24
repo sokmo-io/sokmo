@@ -121,7 +121,7 @@ impl SiteBackups {
             .filter(BackupPlan::site_id.eq(site.id))
             .first()
             .await?;
-        let last_good_at = good.as_ref().and_then(|backup| backup.finished_at);
+        let last_good_at = good.as_ref().and_then(|backup| backup.started_at);
         let mut storage = StorageConnection::options(site.team_id).await?;
         let used = recent
             .iter()
@@ -153,7 +153,8 @@ impl SiteBackups {
                 storage: connection.map(|connection| connection.id),
                 storage_name: connection.map(|connection| connection.name.clone()),
                 time_zone: plan.time_zone.clone(),
-                next_run_at: plan.next_run_at,
+                // One that is due may wait for the backup that is on its way.
+                next_run_at: plan.next_run_at.filter(|at| *at > laravel::now().timestamp()),
                 turned_on_by: plan.turned_on_by.clone(),
             }
         });

@@ -3,7 +3,7 @@ use laravel::prelude::*;
 use laravel::validation::invalid;
 
 use crate::actions::backups;
-use crate::models::{Backup, BackupPolicy, StopCause, User};
+use crate::models::{Backup, BackupPolicy, BackupStatus, User};
 use crate::services::{public_http::Resolver, remote::Remote};
 
 /// Stops a backup that waits or runs.
@@ -16,12 +16,21 @@ pub async fn destroy(
     user.authorize(BackupPolicy::stop, &backup).await?;
     if backup.status.active() {
         let reason = format!("{} stopped it.", user.name);
-        if let Err(error) = Box::pin(backups::stop(&*remote, &resolver, &backup, StopCause::Person, &reason)).await {
+        if let Err(error) = Box::pin(backups::call_off(&*remote, &resolver, &backup, &reason)).await {
             tracing::warn!(backup_id = backup.id, %error, "could not stop a backup");
             invalid!(backup => "Could not reach the server to stop the backup. Try again.");
         }
     }
-    inertia::flash("success", format!("Stopped the backup of {}.", backup.domain))?;
+    // It can end by itself in the same moment, or since the page was read.
+    let domain = &backup.domain;
+    match Backup::find_or_fail(backup.id).await?.status {
+        BackupStatus::Succeeded => {
+            let message = format!("The backup of {domain} was done before Sokmo could stop it.");
+            inertia::flash("error", message)?;
+        }
+        BackupStatus::Failed => inertia::flash("error", format!("The backup of {domain} had ended already."))?,
+        _ => inertia::flash("success", format!("Stopped the backup of {domain}."))?,
+    }
 
     Ok(Redirect::back())
 }

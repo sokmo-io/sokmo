@@ -195,7 +195,8 @@ pub struct Summary {
 
 impl Summary {
     pub fn of(sites: &[SiteCoverage], stored_bytes: impl Into<Option<i64>>) -> Self {
-        let day_ago = laravel::now().minus(1.day()).timestamp();
+        let now = laravel::now();
+        let day_ago = now.minus(1.day()).timestamp();
         Self {
             sites: sites.len(),
             fresh: sites
@@ -203,7 +204,11 @@ impl Summary {
                 .filter(|site| !site.other_database && site.last_good_at.is_some_and(|at| at > day_ago))
                 .count(),
             unplanned: sites.iter().filter(|site| site.state == Coverage::Unplanned).count(),
-            next_run_at: sites.iter().filter_map(|site| site.next_run_at).min(),
+            next_run_at: sites
+                .iter()
+                .filter_map(|site| site.next_run_at)
+                .filter(|at| *at > now.timestamp())
+                .min(),
             stored_bytes: stored_bytes.into(),
         }
     }

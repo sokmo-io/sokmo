@@ -26,7 +26,7 @@ use crate::jobs::ChangeDatabasePassword;
 use crate::models::{
     ActorType, AuditLog, PasswordChangeState, Runtime, Server, SetupStatus, Site, SitePasswordChange, User,
 };
-use crate::notifications;
+use crate::notifications::{self, notify};
 use crate::services::remote::{Connection, Remote};
 use crate::services::{commands, site_data};
 
@@ -161,14 +161,55 @@ async fn dispatch(change_id: u64) {
     }
 }
 
-/// Every minute: takes up what a worker left, and tries again to put an old password back.
+/// Every minute: takes up what a worker left, tries again to put an old password back, and tells what
+/// could not be told.
 pub async fn move_along() -> laravel::Result<()> {
+    let untold = SitePasswordChange::query()
+        .filter(SitePasswordChange::to_tell.eq(true))
+        .pluck(SitePasswordChange::id)
+        .await?;
+    for change_id in untold {
+        Box::pin(tell(change_id)).await;
+    }
     for change in SitePasswordChange::open().get().await? {
         if due(&change) {
             dispatch(change.id).await;
         }
     }
     Ok(())
+}
+
+/// The alert about a change that ended badly or is stuck. What the server did is saved by then, so
+/// trouble with the alert does not touch the app again.
+async fn tell(change_id: u64) {
+    let told = db::transaction(async |_| {
+        let change = SitePasswordChange::query().lock_for_update().find(change_id).await?;
+        let Some(mut change) = change.filter(|change| change.to_tell) else {
+            return Ok(());
+        };
+        let site = Site::find_or_fail(change.site_id).await?;
+        let reason = change.error.clone().unwrap_or_default();
+        let notice = if change.finished_at.is_some() {
+            notifications::environment_failure(&site, &reason)
+        } else {
+            let text = format!(
+                "{reason} Sokmo could not put the old password back yet, so the app may be without its \
+                 database. It tries again by itself."
+            );
+            notifications::database_password_stuck(&site, &text)
+        };
+        Box::pin(notify(notice)).await?;
+        update!(change {
+            to_tell: false,
+            told_at: laravel::now(),
+        })
+        .await?;
+        Ok(())
+    })
+    .await;
+    if let Err(error) = told {
+        tracing::error!(change_id, %error, "could not tell about a database password");
+    }
 }
 
 fn due(change: &SitePasswordChange) -> bool {
@@ -306,12 +347,14 @@ async fn settle(change: &mut SitePasswordChange, site: &mut Site, end: &End) -> 
         End::Done => (PasswordChangeState::Done, None),
         End::Kept { reason, .. } => (PasswordChangeState::Kept, Some(reason.clone())),
         End::Stuck(reason) => {
+            let untold = change.told_at.is_none();
             update!(change {
                 state: PasswordChangeState::Undoing,
                 error: Some(reason.clone()),
                 holds_site: false,
                 claim_id: None::<Uuid>,
                 seen_at: laravel::now(),
+                to_tell: untold,
             })
             .await?;
             return Ok(());
@@ -322,6 +365,7 @@ async fn settle(change: &mut SitePasswordChange, site: &mut Site, end: &End) -> 
         error: error.clone(),
         password: None::<Encrypted<String>>,
         holds_site: false,
+        to_tell: matches!(end, End::Kept { alarm: true, .. }),
         finished_at: laravel::now(),
     })
     .await?;
@@ -657,11 +701,12 @@ impl Run {
         }
     }
 
+    /// The end is saved first and by itself, so that the site is free. Then comes the alert.
     async fn finish(&self, end: End) -> laravel::Result<()> {
-        let first_time = db::transaction(async |_| {
+        db::transaction(async |_| {
             let mut site = Site::query().lock_for_update().find_or_fail(self.site.id).await?;
             let Some(mut change) = mine(self.change_id, self.claim_id).lock_for_update().first().await? else {
-                return Ok(None);
+                return Ok(());
             };
             if let (End::Done, Some(new)) = (&end, &self.new) {
                 let environment = with_password(&site, &self.old, new);
@@ -670,31 +715,10 @@ impl Run {
                 })
                 .await?;
             }
-            let first_time = change.told_at.is_none();
-            if first_time && matches!(end, End::Stuck(_)) {
-                update!(change {
-                    told_at: laravel::now()
-                })
-                .await?;
-            }
-            Box::pin(settle(&mut change, &mut site, &end)).await?;
-            Ok(Some((site, first_time)))
+            Box::pin(settle(&mut change, &mut site, &end)).await
         })
         .await?;
-        let Some((site, first_time)) = first_time else {
-            return Ok(());
-        };
-        match &end {
-            End::Stuck(reason) if first_time => {
-                let text = format!(
-                    "{reason} Sokmo could not put the old password back yet, so the app may be without its database. It \
-                     tries again by itself."
-                );
-                notifications::database_password_stuck(&site, &text).await;
-            }
-            End::Kept { reason, alarm: true } => notifications::environment_failed(&site, reason).await,
-            _ => {}
-        }
+        Box::pin(tell(self.change_id)).await;
         Ok(())
     }
 }

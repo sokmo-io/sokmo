@@ -38,6 +38,9 @@ const SIGNED_FOR: Duration = Duration::from_secs(24 * 60 * 60);
 /// The server keeps a job's result for 7 days, but the upload can only be finished while it is new.
 const GIVE_UP_HOURS: i64 = 24;
 
+/// Storage that says no to the key gets some more tries in this time. Then the backup is over.
+const REFUSED_MINUTES: i64 = 5;
+
 /// How long a server may say that it does not know a job that was just sent.
 const ARRIVAL_MINUTES: i64 = 3;
 
@@ -253,12 +256,13 @@ fn lost() -> Timestamp {
         .timestamp()
 }
 
-/// Whether a server works on a backup, or is about to.
+/// Whether a server works on a backup, or is about to. One that only waits for storage is not its
+/// business any more.
 pub(super) async fn busy(server_id: u64) -> laravel::Result<bool> {
     let taken = Backup::status.eq(BackupStatus::Queued) & Backup::claimed_at.ge(lost());
     Backup::query()
         .filter(Backup::server_id.eq(server_id))
-        .filter(Backup::status.eq(BackupStatus::Running) | taken)
+        .filter((Backup::status.eq(BackupStatus::Running) & Backup::job_ended_at.is_null()) | taken)
         .exists()
         .await
 }
@@ -528,7 +532,12 @@ pub async fn follow(remote: &dyn Remote, resolver: &Resolver, id: u64) -> larave
     let Some(mut backup) = backup else {
         return Ok(false);
     };
-    match Box::pin(check(remote, &mut backup)).await? {
+    let progress = if backup.job_ended_at.is_some() {
+        Progress::Done
+    } else {
+        Box::pin(check(remote, &mut backup)).await?
+    };
+    match progress {
         Progress::Running => Ok(true),
         Progress::Trouble(note) => {
             let started = backup.started_at.unwrap_or(backup.created_at);
@@ -549,10 +558,17 @@ pub async fn follow(remote: &dyn Remote, resolver: &Resolver, id: u64) -> larave
                 Ok(stored) => stored,
                 Err(error) => {
                     // The parts wait in storage, so the next check can still complete them.
+                    let now = laravel::now();
                     let started = backup.started_at.unwrap_or(backup.created_at);
-                    if started > laravel::now().minus(GIVE_UP_HOURS.hours()).timestamp() {
+                    let refused_since = error
+                        .refused
+                        .then(|| backup.refused_since.unwrap_or_else(|| now.timestamp()));
+                    let refused =
+                        refused_since.is_some_and(|at| at <= now.minus(REFUSED_MINUTES.minutes()).timestamp());
+                    if !refused && started > now.minus(GIVE_UP_HOURS.hours()).timestamp() {
                         update!(Backup::query().filter(Backup::id.eq(id) & Backup::status.eq(BackupStatus::Running)) {
-                            error: Some(error.to_string())
+                            error: Some(error.to_string()),
+                            refused_since,
                         })
                         .await?;
                         return Ok(true);
@@ -637,7 +653,14 @@ async fn check(remote: &dyn Remote, backup: &mut Backup) -> laravel::Result<Prog
         ),
     };
     let running = Backup::query().filter(Backup::id.eq(backup.id) & Backup::status.eq(BackupStatus::Running));
+    let now = laravel::now().timestamp();
+    // The server's clock may be wrong, and the panel may hear of the end much later.
+    let said = status
+        .finished_at
+        .and_then(|at| Timestamp::from_second(i64::try_from(at).ok()?).ok());
+    let ended = said.filter(|at| *at <= now && backup.started_at.is_some_and(|started| *at >= started));
     update!(running {
+        job_ended_at: matches!(progress, Progress::Done).then(|| ended.unwrap_or(now)),
         bytes: Some(i64::try_from(status.bytes)?),
         postgres_version: status.postgres.and_then(|version| i16::try_from(version).ok()),
         database_release: status.release.filter(|release| a_release(release)),
@@ -800,6 +823,7 @@ async fn run_again(ended: &Backup) -> laravel::Result<()> {
         attempt: ended.attempt + i16::from(second_try),
         deploy_stops: ended.deploy_stops + i16::from(after_deploy),
         start_after: second_try.then(|| laravel::now().plus(RETRY_MINUTES.minutes()).timestamp()),
+        worked_before: i32::try_from(ended.worked()).unwrap_or(i32::MAX),
     })
     .await?;
     Ok(())
@@ -880,14 +904,23 @@ async fn sweep(
     Ok(())
 }
 
-/// Stops one backup, on its server first. One that already ended well there is left to finish.
+/// Stops a backup because a person pressed the button, also when it only waits for storage.
+pub async fn call_off(remote: &dyn Remote, resolver: &Resolver, backup: &Backup, reason: &str) -> laravel::Result<()> {
+    if !Box::pin(stop(remote, resolver, backup, StopCause::Person, reason)).await? {
+        Box::pin(finish(resolver, backup.id, BackupStatus::Stopped, Some(reason))).await?;
+    }
+    Ok(())
+}
+
+/// Stops one backup, on its server first. One that already ended well there is left to finish, and
+/// the answer is `false`.
 pub async fn stop(
     remote: &dyn Remote,
     resolver: &Resolver,
     backup: &Backup,
     cause: StopCause,
     reason: &str,
-) -> laravel::Result<()> {
+) -> laravel::Result<bool> {
     let active = Backup::query().filter(Backup::id.eq(backup.id) & Backup::status.is_in(BackupStatus::ACTIVE));
     // A person's stop is final, so a deploy does not take it back.
     let active = match cause {
@@ -895,23 +928,28 @@ pub async fn stop(
         StopCause::Person => active,
     };
     update!(active { stopping: Some(cause) }).await?;
+    if backup.job_ended_at.is_some() {
+        return Ok(false);
+    }
     if let (Some(server_id), Some(job)) = (backup.server_id, backup.job_id) {
         let server = Server::find_or_fail(server_id).await?;
         let ssh = remote.connect(&server).await?;
         if let JobAnswer::Job(status) = jobs::stop(&ssh, &job.to_string()).await?
             && status.state == JobState::Succeeded
         {
-            return Ok(());
+            return Ok(false);
         }
     }
-    Box::pin(finish(resolver, backup.id, BackupStatus::Stopped, Some(reason))).await
+    Box::pin(finish(resolver, backup.id, BackupStatus::Stopped, Some(reason))).await?;
+    Ok(true)
 }
 
 /// Makes room for a deploy: `pg_dump` holds locks that a migration would wait for, and every later
 /// query would wait behind the migration. A backup that has not started yet just waits.
 pub async fn give_way(remote: &dyn Remote, resolver: &Resolver, site: &Site) -> laravel::Result<()> {
     let started = Backup::status.eq(BackupStatus::Running) | Backup::claimed_at.is_not_null();
-    stop_active(remote, resolver, site, started, StopCause::Deploy, STOPPED_BY_DEPLOY).await
+    let at_work = started & Backup::job_ended_at.is_null();
+    stop_active(remote, resolver, site, at_work, StopCause::Deploy, STOPPED_BY_DEPLOY).await
 }
 
 /// Stops the site's backup before its database is removed.
@@ -956,7 +994,7 @@ pub async fn move_along(resolver: &Resolver) -> laravel::Result<()> {
         .await?;
     let busy: Vec<_> = unfinished
         .iter()
-        .filter(|backup| backup.status == BackupStatus::Running)
+        .filter(|backup| backup.status == BackupStatus::Running && backup.job_ended_at.is_none())
         .filter_map(|backup| backup.server_id)
         .collect();
     for backup in unfinished {

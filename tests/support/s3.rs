@@ -25,6 +25,10 @@ pub enum Mode {
     Works,
     /// Answers `method` with this status and S3 error code, and repeats the access key in the message.
     Refuses(&'static str, u16, &'static str),
+    /// Works, but answers a list of an upload's parts with this status and S3 error code.
+    RefusesParts(u16, &'static str),
+    /// Works, but answers a list of the bucket's uploads with this status and S3 error code.
+    RefusesUploads(u16, &'static str),
     /// Sends `method` to another address.
     Redirects(&'static str),
     /// Never stops answering a read.
@@ -148,6 +152,12 @@ fn answer(mut stream: TcpStream, behaves: &Mutex<Mode>, contents: &Mutex<Content
         |code: &str| format!("<Error><Code>{code}</Code><Message>{ACCESS_KEY} is wrong</Message></Error>").into_bytes();
     let (status, location, body) = match mode {
         Mode::Refuses(refused, status, code) if refused == method => (status, None, error(code)),
+        Mode::RefusesParts(status, code) if method == "GET" && target.contains("uploadId=") => {
+            (status, None, error(code))
+        }
+        Mode::RefusesUploads(status, code) if method == "GET" && target.contains("uploads=") => {
+            (status, None, error(code))
+        }
         Mode::Redirects(target) => (307, Some(target), error("TemporaryRedirect")),
         Mode::Hangs => {
             std::thread::spawn(move || {

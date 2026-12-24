@@ -3,7 +3,8 @@
 use crate::support;
 
 use crate::support::backups::*;
-use crate::support::s3::local_storage;
+use crate::support::s3::{Mode, local_storage};
+use app::actions::backup_coverage::{Of, SiteCoverage};
 use app::actions::{backup_plans, backups};
 use app::jobs::StartBackup;
 use app::models::{
@@ -290,6 +291,182 @@ async fn a_persons_backup_counts_for_the_night_once_it_is_good(app: Application)
     Ok(())
 }
 
+/// A plan of every 6 hours whose first backup has begun, with the time of that run.
+async fn every_six_hours(app: Application) -> laravel::Result<(World, Backup, FakeRunner, Timestamp)> {
+    let world = planned(app).await?;
+    set(&world, &world.owner, &[world.site.public_id], "six_hours", 14)
+        .await
+        .assert_redirect();
+    let due = plan(&world.site).await?.next_run_at.unwrap();
+    let first = next_night(&world).await?;
+    let (runner, started) = world.start(&first).await?;
+    assert!(started);
+    Ok((world, Backup::find_or_fail(first.id).await?, runner, due))
+}
+
+#[laravel::test(app = local_storage)]
+async fn a_late_backup_is_as_old_as_its_data(app: Application) -> laravel::Result<()> {
+    let (world, first, runner, due) = every_six_hours(app).await?;
+    let file = work(&upload(&runner), b"a small dump");
+    let done = || job(&first, "succeeded", file.len(), "null");
+    world.s3.behave(Mode::RefusesParts(503, "SlowDown"));
+    assert!(world.follow(&first, done()).await?.1);
+
+    // The next run waits: the first one may still count for it.
+    let second = due.plus(6.hours());
+    world.app.travel_to(second.plus(1.minute()));
+    backups::move_along(&Resolver::default()).await?;
+    assert_eq!(
+        (count().await?, plan(&world.site).await?.next_run_at),
+        (1, Some(second))
+    );
+
+    world.app.travel_to(due.plus(9.hours()));
+    world.s3.behave(Mode::Works);
+    let (saved, _) = world.follow(&first, done()).await?;
+    assert_eq!(saved.status, BackupStatus::Succeeded);
+    // It holds the data of nine hours ago, so one new backup makes up for the run.
+    for _ in 0..2 {
+        backups::move_along(&Resolver::default()).await?;
+        assert_eq!(count().await?, 2);
+    }
+    let next = world.latest().await?;
+    assert_eq!(
+        (next.status, next.trigger),
+        (BackupStatus::Queued, BackupTrigger::Schedule)
+    );
+    assert_eq!(plan(&world.site).await?.next_run_at, Some(due.plus(12.hours())));
+
+    let coverage = SiteCoverage::load(Of::Site(world.site.id)).await?;
+    assert_eq!(coverage[0].last_good_at, saved.started_at);
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn a_backup_longer_than_its_schedule_gives_the_server_a_pause(app: Application) -> laravel::Result<()> {
+    let (world, first, runner, due) = every_six_hours(app).await?;
+    let file = work(&upload(&runner), b"a small dump");
+    world.app.travel_to(due.plus(6.hours()).plus(1.minute()));
+    backups::move_along(&Resolver::default()).await?;
+    assert_eq!(count().await?, 1);
+    // The server worked on it for seven hours.
+    world.app.travel_to(due.plus(7.hours()));
+    let (saved, _) = world
+        .follow(&first, job(&first, "succeeded", file.len(), "null"))
+        .await?;
+    assert_eq!(saved.status, BackupStatus::Succeeded);
+    backups::move_along(&Resolver::default()).await?;
+    assert_eq!(count().await?, 1);
+    assert_eq!(plan(&world.site).await?.next_run_at, Some(due.plus(12.hours())));
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn a_late_backup_does_not_take_the_run_after_it(app: Application) -> laravel::Result<()> {
+    let world = planned(app).await?;
+    set(&world, &world.owner, &[world.site.public_id], "six_hours", 14)
+        .await
+        .assert_redirect();
+    let due = plan(&world.site).await?.next_run_at.unwrap();
+    let first = next_night(&world).await?;
+    // The server is busy until half an hour before the second run, and storage until after the third.
+    world.app.travel_to(due.plus(5.hours()).plus(30.minutes()));
+    let (runner, _) = world.start(&first).await?;
+    let first = Backup::find_or_fail(first.id).await?;
+    let file = work(&upload(&runner), b"a small dump");
+    let done = || job(&first, "succeeded", file.len(), "null");
+    world.s3.behave(Mode::RefusesParts(503, "SlowDown"));
+    assert!(world.follow(&first, done()).await?.1);
+    for hours in [6, 12] {
+        world.app.travel_to(due.plus(hours.hours()).plus(1.minute()));
+        backups::move_along(&Resolver::default()).await?;
+        assert_eq!(count().await?, 1);
+    }
+    world.s3.behave(Mode::Works);
+    let (saved, _) = world.follow(&first, done()).await?;
+    assert_eq!(saved.status, BackupStatus::Succeeded);
+    // It counts for the second run. The third one begins now.
+    for _ in 0..2 {
+        backups::move_along(&Resolver::default()).await?;
+        assert_eq!(count().await?, 2);
+    }
+    assert_eq!(plan(&world.site).await?.next_run_at, Some(due.plus(18.hours())));
+    Ok(())
+}
+
+/// Whether the second run of the day begins, when the server worked this long on the two tries of the
+/// first one and storage took the backup only after the second run was due.
+async fn begins_after(app: Application, first_try: i64, second_try: i64) -> laravel::Result<bool> {
+    let (world, first, _, due) = every_six_hours(app).await?;
+    world.app.travel(first_try.minutes());
+    world
+        .follow(&first, job(&first, "failed", 1, "\"dump_failed\""))
+        .await?;
+    world.app.travel(11.minutes());
+    let second = world.latest().await?;
+    let (runner, started) = world.start(&second).await?;
+    assert!(started);
+    let second = Backup::find_or_fail(second.id).await?;
+    let file = work(&upload(&runner), b"a small dump");
+    let done = || job(&second, "succeeded", file.len(), "null");
+    world.app.travel(second_try.minutes());
+    world.s3.behave(Mode::RefusesParts(503, "SlowDown"));
+    assert!(world.follow(&second, done()).await?.1);
+    world.app.travel_to(due.plus(8.hours()));
+    world.s3.behave(Mode::Works);
+    let (saved, _) = world.follow(&second, done()).await?;
+    assert_eq!(saved.status, BackupStatus::Succeeded);
+    backups::move_along(&Resolver::default()).await?;
+    Ok(count().await? == 3)
+}
+
+#[laravel::test(app = local_storage)]
+async fn a_try_that_failed_at_once_is_no_work(app: Application) -> laravel::Result<()> {
+    assert!(begins_after(app, 0, 200).await?);
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn both_tries_count_as_work(app: Application) -> laravel::Result<()> {
+    assert!(!begins_after(app, 200, 170).await?);
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn a_run_that_a_person_stopped_does_not_begin_again(app: Application) -> laravel::Result<()> {
+    let (world, first, _, due) = every_six_hours(app).await?;
+    world.app.travel_to(due.plus(6.hours()).plus(1.minute()));
+    backups::move_along(&Resolver::default()).await?;
+    let remote = support::FakeRemote::new();
+    remote.runner.on_key("job.stop", job(&first, "stopped", 5, "null"));
+    remote.install(&world.app);
+    world
+        .app
+        .delete(format!("/backups/{}/run", first.public_id))
+        .acting_as(&world.owner)
+        .await
+        .assert_redirect();
+    backups::move_along(&Resolver::default()).await?;
+    assert_eq!(count().await?, 1);
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn a_persons_backup_that_began_long_before_the_night_does_not_count(app: Application) -> laravel::Result<()> {
+    let world = planned(app).await?;
+    let due = plan(&world.site).await?.next_run_at.unwrap();
+    world.app.travel_to(due.minus(3.hours()));
+    let (own, file) = world.sent().await?;
+    world.app.travel_to(due.plus(1.minute()));
+    world.follow(&own, job(&own, "succeeded", file.len(), "null")).await?;
+    backups::move_along(&Resolver::default()).await?;
+    assert_eq!(
+        (count().await?, world.latest().await?.trigger),
+        (2, BackupTrigger::Schedule)
+    );
+    Ok(())
+}
+
 #[laravel::test(app = local_storage)]
 async fn a_scheduled_backup_gets_one_second_try(app: Application) -> laravel::Result<()> {
     let world = planned(app).await?;
@@ -553,6 +730,36 @@ async fn no_good_backup_looks_only_at_the_last_good_one(app: Application) -> lar
     backup_plans::tell().await?;
     let works = format!("Backups of {} work again", world.site.name);
     assert_eq!(messages().await?, [missing, works]);
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn a_late_backup_does_not_put_off_the_alert(app: Application) -> laravel::Result<()> {
+    let world = planned(app).await?;
+    channel(&world, "pager", vec![EventType::BackupMissing]).await?;
+    let first = next_night(&world).await?;
+    let began = succeed(&world, &first).await?.started_at.unwrap();
+    world.app.travel_to(began.plus(30.hours()));
+    let (own, file) = world.sent().await?;
+    world.app.travel_to(began.plus(49.hours()));
+    backup_plans::tell().await?;
+    let missing = format!("No good backup of {}", world.site.name);
+    assert_eq!(messages().await?, std::slice::from_ref(&missing));
+
+    // It began before the alert, and is good only now. That is still good news.
+    world.app.travel_to(began.plus(50.hours()));
+    world.follow(&own, job(&own, "succeeded", file.len(), "null")).await?;
+    backup_plans::tell().await?;
+    let works = format!("Backups of {} work again", world.site.name);
+    assert_eq!(messages().await?, [missing.clone(), works.clone()]);
+
+    // Its data is two days old before the end of it is.
+    world.app.travel_to(began.plus(77.hours()));
+    backup_plans::tell().await?;
+    assert_eq!(messages().await?.len(), 2);
+    world.app.travel_to(began.plus(79.hours()));
+    backup_plans::tell().await?;
+    assert_eq!(messages().await?, [missing.clone(), works, missing]);
     Ok(())
 }
 

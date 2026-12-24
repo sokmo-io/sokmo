@@ -22,6 +22,9 @@ use crate::support::counted;
 /// No good backup for so long is worth a message, whatever the reason.
 pub const MISSING_AFTER_DAYS: i64 = 2;
 
+/// A good backup that began so shortly before a run counts for it. Its data is as old as its beginning.
+const COUNTS_MINUTES: i64 = 60;
+
 /// Sites of one team that fail within an hour share a message: twenty on one server would
 /// otherwise send twenty.
 const TOLD_EVERY_MINUTES: i64 = 60;
@@ -427,37 +430,63 @@ async fn start_one(site_id: u64) -> laravel::Result<()> {
         let (Some(site), Some(mut plan)) = (site, plan) else {
             return Ok(());
         };
-        let Some(due) = plan.next_run_at.filter(|at| *at <= now) else {
+        let Some(mut due) = plan.next_run_at.filter(|at| *at <= now) else {
             return Ok(());
         };
-        let active = Backup::query()
+        // One that is on its way may count for this run, but only once it is good.
+        if Backup::query()
             .filter(Backup::site_id.eq(site.id) & Backup::status.is_in(BackupStatus::ACTIVE))
-            .first()
-            .await?;
-        // Someone's own backup may count for this run, but only once it is good.
-        if active
-            .as_ref()
-            .is_some_and(|backup| backup.trigger == BackupTrigger::Manual)
+            .exists()
+            .await?
         {
             return Ok(());
         }
-        let done = active.is_some()
-            || Backup::query()
-                .filter(Backup::site_id.eq(site.id) & Backup::status.eq(BackupStatus::Succeeded))
-                .filter(Backup::finished_at.ge(due))
-                .exists()
-                .await?;
-        if !done && let Some(connection_id) = plan.storage_connection_id {
+        // Of several runs that waited, the last one says how new the data has to be.
+        let mut next_run_at = BackupPlan::next_run(plan.every, &plan.time_zone, site.public_id, due)?;
+        while let Some(at) = next_run_at.filter(|at| *at <= now) {
+            due = at;
+            next_run_at = BackupPlan::next_run(plan.every, &plan.time_zone, site.public_id, due)?;
+        }
+        if !Box::pin(settled(&site, due, next_run_at)).await?
+            && let Some(connection_id) = plan.storage_connection_id
+        {
             match backups::saved_key(site.team_id).await? {
                 Some(key) => backups::enqueue_scheduled(&site, connection_id, key).await?,
                 None => tracing::warn!(site_id, "no backup without a saved backup key"),
             }
         }
-        let next_run_at = BackupPlan::next_run(plan.every, &plan.time_zone, site.public_id, now)?;
         update!(plan { next_run_at }).await?;
         Ok(())
     })
     .await
+}
+
+/// Whether the run of `due` needs no backup of its own any more. The one after it is at `next`.
+async fn settled(site: &Site, due: Timestamp, next: Option<Timestamp>) -> laravel::Result<bool> {
+    if Backup::query()
+        .filter(Backup::site_id.eq(site.id) & Backup::status.eq(BackupStatus::Succeeded))
+        .filter(Backup::started_at.ge(due.minus(COUNTS_MINUTES.minutes())))
+        .exists()
+        .await?
+    {
+        return Ok(true);
+    }
+    // The backup of the schedule that was still on its way when this run was due.
+    let late = Backup::query()
+        .filter(Backup::site_id.eq(site.id) & Backup::trigger.eq(BackupTrigger::Schedule))
+        .filter(Backup::finished_at.ge(due))
+        .order_by(Backup::id.desc())
+        .first()
+        .await?;
+    let Some(late) = late else {
+        return Ok(false);
+    };
+    if late.status == BackupStatus::Stopped {
+        return Ok(true);
+    }
+    // A server that is at work for as long as there is time between two runs gets a rest until the
+    // next one.
+    Ok(next.is_some_and(|next| late.worked() >= due.diff_in_seconds(&next)))
 }
 
 /// Notes on the plan how a backup ended. Returns whether the schedule is done with it, so it must
@@ -526,13 +555,14 @@ async fn news(team: Option<i64>) -> laravel::Result<Vec<News>> {
     db::query!(
         "SELECT * FROM (
             SELECT plans.id AS plan_id, plans.team_id, sites.public_id AS site_id, sites.name, sites.domain,
-                good.finished_at AS last_good_at,
+                good.started_at AS last_good_at,
                 (SELECT error FROM backups WHERE site_id = plans.site_id AND status = 'failed' ORDER BY id DESC LIMIT 1)
                     AS reason,
                 plans.failing_since IS NOT NULL
                     AND (plans.failed_told_at IS NULL OR plans.failed_told_at < plans.failing_since) AS failed,
                 since.at <= {long_ago}
-                    AND (plans.missing_told_at IS NULL OR plans.missing_told_at < since.at) AS missing,
+                    AND (plans.missing_told_at IS NULL
+                        OR plans.missing_told_at < GREATEST(good.finished_at, plans.turned_on_at)) AS missing,
                 plans.failing_since IS NULL AND COALESCE(good.finished_at >= told.at, false)
                     AND (plans.recovered_told_at IS NULL OR plans.recovered_told_at < told.at) AS recovered,
                 plans.failed_told_at IS NOT NULL
@@ -540,10 +570,10 @@ async fn news(team: Option<i64>) -> laravel::Result<Vec<News>> {
             FROM backup_plans plans
             JOIN sites ON sites.id = plans.site_id AND sites.removing_at IS NULL
             LEFT JOIN LATERAL (
-                SELECT finished_at FROM backups WHERE site_id = plans.site_id AND status = 'succeeded'
-                ORDER BY finished_at DESC, id DESC LIMIT 1
+                SELECT started_at, finished_at FROM backups WHERE site_id = plans.site_id AND status = 'succeeded'
+                ORDER BY started_at DESC, id DESC LIMIT 1
             ) good ON true
-            CROSS JOIN LATERAL (SELECT GREATEST(good.finished_at, plans.turned_on_at) AS at) since
+            CROSS JOIN LATERAL (SELECT GREATEST(good.started_at, plans.turned_on_at) AS at) since
             CROSS JOIN LATERAL (SELECT GREATEST(plans.failed_told_at, plans.missing_told_at) AS at) told
             WHERE plans.every <> 'off' AND ({team}::bigint IS NULL OR plans.team_id = {team})
         ) plans

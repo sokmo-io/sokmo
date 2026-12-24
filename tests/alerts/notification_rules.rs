@@ -2,6 +2,7 @@
 
 use crate::support;
 
+use app::actions::recovery;
 use app::models::{Deployment, DeploymentStatus, Team, TeamRole};
 use app::notifications::{
     Channel, ChannelKind, ChannelSecrets, DeliverNotification, Delivery, DeliveryStatus, EventType, Message,
@@ -353,6 +354,54 @@ async fn pruning_keeps_a_message_that_waits_for_its_next_try(app: Application) -
     http.assert_sent_count(102);
     // It is finished now, and older than the last 100.
     assert_eq!(all(&pager).await?.len(), 100);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_message_whose_job_was_lost_ends_after_a_month(app: Application) -> laravel::Result<()> {
+    let (_, team) = support::owner().await?;
+    let http = slack();
+    let pager = channel(&team, EventType::SUBSCRIBABLE.to_vec()).await?;
+    for (status, attempts) in [
+        (DeliveryStatus::Pending, 0),
+        (DeliveryStatus::Pending, 1),
+        (DeliveryStatus::Retrying, 1),
+        (DeliveryStatus::Held, 0),
+    ] {
+        create!(Delivery {
+            team_id: team.id,
+            channel: &pager,
+            event: EventType::SiteDown,
+            title: "blog is down",
+            message: notice(&team, EventType::SiteDown, Severity::Danger, "blog is down").message,
+            status,
+            attempts,
+        })
+        .await?;
+    }
+
+    // The queue can stand still for long, and its job sends the message then.
+    app.travel(29.days());
+    recovery::recover_lost_runs().await?;
+    assert!(
+        all(&pager)
+            .await?
+            .iter()
+            .all(|sent| sent.status != DeliveryStatus::Failed)
+    );
+
+    app.travel(2.days());
+    recovery::recover_lost_runs().await?;
+    let states: Vec<_> = all(&pager).await?.iter().map(|sent| sent.status).collect();
+    assert_eq!(states[..3], [DeliveryStatus::Failed; 3]);
+    assert_eq!(states[3], DeliveryStatus::Held);
+    assert!(
+        all(&pager).await?[0]
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("lost"))
+    );
+    http.assert_sent_count(0);
     Ok(())
 }
 
