@@ -1,6 +1,6 @@
 import { Tip } from '@/components/Tip';
 import { ActionBar } from '@/components/ActionBar';
-import { PasteEnv } from '@/components/PasteEnv';
+import { ManagedUrlNote, PasteEnv } from '@/components/PasteEnv';
 import { AttachStorage } from '@/components/AttachStorage';
 import { usePermissions } from '@/hooks/usePermissions';
 import { HttpCancelledError } from '@inertiajs/core';
@@ -624,6 +624,7 @@ export function EnvironmentPanel({
                     initial={pasting ?? ''}
                     live={live}
                     healthPath={healthPath}
+                    remoteDatabase={remoteDatabase}
                     locked={locked}
                     onClose={() => setPasting(null)}
                 />
@@ -675,12 +676,7 @@ export function EnvironmentPanel({
                                     )}
                                 </Field>
                             )}
-                            {managedUrl && (
-                                <p className="text-ui text-attention-fg">
-                                    Replacing or removing this URL disconnects the managed database and revokes access
-                                    when the update runs. The database and role are retained.
-                                </p>
-                            )}
+                            {managedUrl && <ManagedUrlNote />}
                             <fieldset className="flex flex-col gap-1.5">
                                 <legend className="mb-1.5 text-[12.5px] font-medium text-fg">Type</legend>
                                 <div className="inline-flex self-start rounded-lg border border-line bg-subtle p-0.5">

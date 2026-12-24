@@ -36,6 +36,7 @@ fn release(id: i64, sha: &str) -> Release {
         sha: sha.to_owned(),
         message: format!("Release {id}"),
         built_with: (id == 2).then(|| "Go 1.27.1".to_owned()),
+        can_roll_back: None,
         created_at: "2026-12-18T10:00:00Z".to_owned(),
     }
 }

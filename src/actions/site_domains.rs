@@ -128,7 +128,7 @@ async fn lock(site: &Site) -> laravel::Result<(Server, Site)> {
 }
 
 /// Setup skips a site that something else works on, so a change saved now would never reach the server.
-async fn refuse_busy(server: &Server, site: &Site) -> laravel::Result<()> {
+pub(crate) async fn refuse_busy(server: &Server, site: &Site) -> laravel::Result<()> {
     if server.switching_agent {
         invalid!(domain => "Wait for the server to finish switching to the agent.");
     }

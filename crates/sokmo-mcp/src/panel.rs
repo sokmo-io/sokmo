@@ -499,7 +499,7 @@ pub trait PanelApi: Send + Sync + 'static {
         sha: &str,
     ) -> impl Future<Output = Result<DeploymentStarted, PanelError>> + Send;
 
-    /// Roll back to a kept release, the one before the current release when `release_id` is
+    /// Roll back to a kept release that worked, the last one before the current release when `release_id` is
     /// `None`.
     fn rollback_site(
         &self,
@@ -881,6 +881,10 @@ pub struct Release {
     /// What compiled it, such as `Go 1.27.1`. Absent when its build did not say.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub built_with: Option<String>,
+    /// Only in `releases_kept`: whether `rollback_site` can go to it. Not to the live one, and not to one
+    /// whose last deploy failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub can_roll_back: Option<bool>,
     /// When the release was created, RFC 3339.
     pub created_at: String,
 }
@@ -1047,7 +1051,8 @@ pub struct SiteStatus {
     pub backups: Option<Backups>,
     /// The site's units.
     pub daemons: Vec<Daemon>,
-    /// The releases kept on disk, newest first. Any of them can be passed to `rollback_site`.
+    /// The releases kept on disk, newest first. `rollback_site` takes those
+    /// with `can_roll_back`.
     pub releases_kept: Vec<Release>,
     /// Only while the site is down: what Sokmo knows that changed before.
     #[serde(skip_serializing_if = "Option::is_none")]

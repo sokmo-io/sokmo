@@ -7,7 +7,7 @@ pub mod s3;
 use std::sync::Arc;
 
 use app::actions::deployments::{self, Actor};
-use app::models::{Deployment, Release, Site, Team, TeamRole, Trigger, User};
+use app::models::{Deployment, DeploymentStatus, Release, Site, Team, TeamRole, Trigger, User};
 use app::services::github::GitHub;
 use laravel::model::update;
 use laravel::testing::MakesHttpRequests;
@@ -50,6 +50,19 @@ pub async fn site_with_releases(team: &Team, count: usize) -> laravel::Result<(S
     }
 
     Ok((site, releases))
+}
+
+/// A deploy of the release that has ended.
+pub async fn deployed(site: &Site, release: &Release, status: DeploymentStatus) -> laravel::Result<Deployment> {
+    laravel::model::create!(Deployment {
+        team_id: site.team_id,
+        site,
+        release,
+        trigger: Trigger::Push,
+        actor: "GitHub",
+        status,
+    })
+    .await
 }
 
 pub async fn queued_deploy(

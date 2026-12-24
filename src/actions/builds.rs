@@ -2,10 +2,10 @@
 //! jobs of all its sites are queued, because GitHub does not repeat a failed delivery by itself.
 
 use laravel::model::update;
-use laravel::time::{Dates, Timestamp, ToSpan};
+use laravel::time::{Dates, ToSpan};
 
 use crate::jobs::DeployWorkflowRun;
-use crate::models::{Deployment, GitHubDelivery, PendingBuild, Release, Site};
+use crate::models::{GitHubDelivery, PendingBuild, Site};
 
 /// The webhook request schedules its own delivery first; only one it left behind is finished here.
 const LEFT_BEHIND_AFTER_MINUTES: i64 = 1;
@@ -20,10 +20,7 @@ pub async fn schedule(delivery: &mut GitHubDelivery) -> laravel::Result<usize> {
 
     let mut queued = 0;
     for site in sites {
-        if site.repository.to_lowercase() != build.repository
-            || site.branch != build.branch
-            || newer_build_deployed(&site, &build, delivery.created_at).await?
-        {
+        if site.repository.to_lowercase() != build.repository || site.branch != build.branch {
             continue;
         }
         DeployWorkflowRun {
@@ -31,6 +28,7 @@ pub async fn schedule(delivery: &mut GitHubDelivery) -> laravel::Result<usize> {
             sha: build.sha.clone(),
             run_id: build.run_id,
             run_attempt: Some(build.run_attempt),
+            received_at: Some(delivery.created_at),
             installation_id: build.installation_id,
             message: build.message.clone(),
             branch: Some(build.branch.clone()),
@@ -61,16 +59,4 @@ pub async fn finish_pending() -> laravel::Result<()> {
         }
     }
     Ok(())
-}
-
-/// A build scheduled late must not replace a newer one the site got in the meantime.
-async fn newer_build_deployed(site: &Site, build: &PendingBuild, received_at: Timestamp) -> laravel::Result<bool> {
-    let newer = site
-        .releases()
-        .filter(Release::github_run_id.gt(build.run_id))
-        .select_column(Release::id);
-    site.deployments()
-        .filter(Deployment::created_at.ge(received_at) & Deployment::release_id.is_in(newer))
-        .exists()
-        .await
 }

@@ -2,8 +2,8 @@ use laravel::container::Inject;
 use laravel::queue::{Queueable, job};
 
 use crate::actions::{
-    agent_updates, database_programs, database_sizes, php_extensions, php_usage, security, server_visitors, site_keys,
-    updates,
+    agent_updates, database_programs, database_sizes, environments, php_extensions, php_usage, security,
+    server_visitors, site_keys, updates,
 };
 use crate::models::{Server, ServerStatus};
 use crate::services::remote::Remote;
@@ -53,6 +53,9 @@ impl ServerUpkeep {
         }
         if let Err(error) = Box::pin(database_sizes::refresh(&connection, &server)).await {
             tracing::warn!(server_id = server.id, %error, "could not read the sizes of the databases");
+        }
+        if let Err(error) = Box::pin(environments::take_app_keys(&connection, &server)).await {
+            tracing::warn!(server_id = server.id, %error, "could not look for app keys");
         }
         if let Err(error) = Box::pin(server_visitors::apply_waiting(&connection, &server)).await {
             tracing::warn!(server_id = server.id, %error, "could not set what visitors without a site get");

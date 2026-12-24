@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, useState } from 'react';
+import { act, useMemo, useRef, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
@@ -14,18 +14,25 @@ const mock = vi.hoisted(() => ({
     reload: vi.fn(),
     visit: vi.fn(),
     request: vi.fn(() => new Promise(() => {})),
-    start: vi.fn(),
-    stop: vi.fn(),
 }));
 vi.mock('@inertiajs/react', () => ({
     Link: 'a',
     router: mock,
     http: { getClient: () => mock },
     usePage: () => ({ url: location.pathname, props: {} }),
-    usePoll: () => mock,
+    usePoll: (interval: number, ask: () => object) =>
+        useMemo(() => {
+            let timer: ReturnType<typeof setInterval>;
+            return {
+                start: () => (timer = setInterval(() => mock.reload(ask()), interval)),
+                stop: () => clearInterval(timer),
+            };
+            // eslint-disable-next-line react-hooks/exhaustive-deps
+        }, []),
     useForm: (initial: Record<string, unknown>) => {
         const [data, setData] = useState(initial);
         const [errors, setErrors] = useState<Record<string, string>>({});
+        const sent = useRef((all: object) => all);
         return {
             data,
             errors,
@@ -35,8 +42,11 @@ vi.mock('@inertiajs/react', () => ({
             clearErrors: () => setErrors({}),
             reset: () => setData(initial),
             setDefaults: () => {},
+            transform: (change: (all: object) => object) => {
+                sent.current = change;
+            },
             put: (url: string, options: { onError: () => void }) =>
-                mock.put(url, data, (failed: Record<string, string>) => {
+                mock.put(url, sent.current(data), (failed: Record<string, string>) => {
                     setErrors(failed);
                     options.onError();
                 }),
@@ -124,10 +134,51 @@ it('opens a setting in a sheet, keeps it as a draft and saves it on the page', (
 
     press('Save 1 change');
     expect(mock.put.mock.calls[0]![0]).toBe('/sites/shop');
-    expect(mock.put.mock.calls[0]![1]).toMatchObject({ workers: 3, port: 8001, name: 'store' });
+    expect(mock.put.mock.calls[0]![1]).toEqual({ workers: 3 });
     act(() => void mock.put.mock.calls[0]![2]({ workers: 'The server has no room for 3.' }));
     expect(document.querySelector('[role=alert]')?.textContent).toContain('The server has no room for 3.');
     expect(button('Queue workers3')!.textContent).toContain('Needs a change');
+});
+
+it('saves only what the person changed, also when somebody else saved in the meantime', () => {
+    const type = (value: string) => {
+        const field = sheet()!.querySelector<HTMLInputElement>('input')!;
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, value);
+        act(() => void field.dispatchEvent(new Event('input', { bubbles: true })));
+    };
+    show();
+    press('Namestore');
+    type('shop');
+    press('Done', sheet()!);
+    show({ site: { ...site, workers: 4 } });
+    expect(button('Queue workers4')!.textContent).not.toContain('Not saved yet');
+    expect(button('Nameshop')!.textContent).toContain('Not saved yet');
+    press('Save 1 change');
+    expect(mock.put.mock.calls[0]![1]).toEqual({ name: 'shop' });
+
+    // The same field: the draft stays, and wins when it is saved.
+    show({ site: { ...site, name: 'market', workers: 4 } });
+    press('Save 1 change');
+    expect(mock.put.mock.calls[1]![1]).toEqual({ name: 'shop' });
+    press('Cancel');
+    expect(button('Namemarket')).toBeDefined();
+    expect(button('Save')).toBeUndefined();
+});
+
+it.each([
+    ['overview', ['pulse', 'site', 'deployments', 'latest_steps', 'releases_kept', 'rollback_target', 'daemons']],
+    ['deployments', ['site', 'deployments', 'releases_kept', 'rollback_target', 'fleet']],
+] as const)('asks every minute for deploys on the %s tab, all in one answer', (tab, parts) => {
+    vi.useFakeTimers();
+    try {
+        show({ tab, deployments: [{ id: 'd1', status: 'succeeded', release_id: 1 }] as never });
+        mock.reload.mockClear();
+        act(() => void vi.advanceTimersByTime(60_000));
+        expect(mock.reload).toHaveBeenCalledOnce();
+        expect(mock.reload.mock.calls[0]![0].only).toEqual(expect.arrayContaining([...parts]));
+    } finally {
+        vi.useRealTimers();
+    }
 });
 
 it('has everything about a domain in its sheet', () => {

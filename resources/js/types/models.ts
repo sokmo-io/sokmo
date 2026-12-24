@@ -710,6 +710,8 @@ export interface SiteDetail {
     setup_status?: SetupStatus;
     /** Why the last setup run failed. */
     setup_error?: string | null;
+    /** Saved changes wait for a deploy or other work on the site to end. */
+    setup_waiting?: boolean;
     /** Other domains that serve the same app. */
     aliases?: string[];
     /** Other domains that send visitors to `domain`. */

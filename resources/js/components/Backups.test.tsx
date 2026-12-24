@@ -87,6 +87,7 @@ const tab: SiteBackups = {
     last_good: null,
     backup_key: key,
     can_download_key: true,
+    app_key: 'saved',
     storage: buckets,
     can_start: true,
     can_manage: true,
@@ -264,7 +265,21 @@ it('does not offer a backup before there is a key and a bucket', () => {
     expect(button('Back up now')).toBeUndefined();
     expect(text()).toContain('Connect a bucket first');
     act(() => root.render(<BackupsPanel siteId="site-1" siteName="Shop" ready backups={null} />));
+    expect(text()).toContain('Reading the backups…');
+    expect(text()).not.toContain('No database');
+    act(() => root.render(<BackupsPanel siteId="site-1" siteName="Shop" hasDatabase={false} ready backups={null} />));
     expect(text()).toContain('No database');
+});
+
+it('asks for the backups again only when the browser brings an old page back', () => {
+    const reload = vi.spyOn(router, 'reload').mockImplementation(() => {});
+    act(() => root.render(<BackupsPanel siteId="site-1" siteName="Shop" ready backups={tab} />));
+    const arrive = (type: string) =>
+        document.dispatchEvent(new CustomEvent('inertia:navigate', { detail: { type, page: {} } }));
+    arrive('visit');
+    expect(reload).not.toHaveBeenCalled();
+    arrive('history');
+    expect(reload).toHaveBeenCalledExactlyOnceWith({ only: ['backups'] });
 });
 
 const site = (number: number, more: Partial<BackupSite> = {}): BackupSite => ({
@@ -679,4 +694,25 @@ it('changes the schedule of new sites on its own, and says what it needs and lea
     act(() => radio('off').click());
     submit();
     expect(sent(put, 1)![1]).toMatchObject({ every: 'off', sites: [], new_sites: false });
+});
+
+it('says where the app key is, and saves it with one press', () => {
+    const post = vi.spyOn(router, 'post').mockImplementation(() => {});
+    const show = (change: Partial<SiteBackups>) =>
+        act(() => root.render(<BackupsPanel siteId="site-1" siteName="Shop" ready backups={{ ...tab, ...change }} />));
+    show({ app_key: 'server' });
+    expect(text()).toContain('The app key is only on the server');
+    act(() => button('Save it in Sokmo')!.click());
+    expect(post.mock.calls[0][0]).toBe('/sites/site-1/app-key');
+
+    show({ app_key: 'server', can_start: false });
+    expect(text()).toContain('The app key is only on the server');
+    expect(button('Save it in Sokmo')).toBeUndefined();
+
+    show({ app_key: 'saved' });
+    expect(text()).not.toContain('only on the server');
+    expect(text()).toContain('App key');
+
+    show({ app_key: null });
+    expect(text()).not.toContain('App key');
 });

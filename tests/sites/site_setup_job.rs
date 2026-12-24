@@ -2,9 +2,11 @@ use crate::support;
 
 use crate::support::SignsIn as _;
 use app::jobs::{PushEnvironment, RemoveSite, SetUpSite};
-use app::models::{AuditLog, Server, ServerStatus, SetupStatus, Site, SiteDatabase};
-use laravel::model::update;
+use app::models::{AuditLog, DeploymentStatus, Server, ServerStatus, SetupStatus, Site, SiteDatabase};
+use laravel::model::{create, update};
+use laravel::queue::Job;
 use laravel::testing::prelude::*;
+use laravel::time::ToSpan;
 use sokmo_engine::{FakeResponse, RemoteCommand};
 
 const CA: &str = "-----BEGIN CERTIFICATE-----\nU29rbW8=\n-----END CERTIFICATE-----\n";
@@ -1373,5 +1375,211 @@ async fn mysql_waits_for_a_person_to_restart_it(app: Application) -> laravel::Re
     assert!(ServerDatabase::on(db.id).await?.unwrap().restart_pending);
     assert!(!Server::find_or_fail(db.id).await?.postgres_restart_pending);
     assert!(!runner.keys().contains(&"database.revoke".to_owned()));
+    Ok(())
+}
+
+/// A site with a change that is only in the panel yet, and a deploy that got into the queue first.
+async fn change_behind_a_deploy(app: &Application) -> laravel::Result<(Site, app::models::Deployment)> {
+    let (site, _, deployment, _) = support::queued_deploy(app).await?;
+    Ok((site, deployment))
+}
+
+#[laravel::test]
+async fn a_change_that_met_a_deploy_reaches_the_server_after_it(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    let (site, mut deployment) = change_behind_a_deploy(&app).await?;
+
+    app.job(SetUpSite { site: site.clone() })
+        .await
+        .assert_released_after(15.seconds());
+    assert!(runner.keys().is_empty());
+    let waiting = Site::find_or_fail(site.id).await?;
+    assert!(waiting.setup_waiting_at.is_some());
+    assert_eq!(waiting.setup_status, SetupStatus::Ok);
+    let owner = app::models::User::first_where(app::models::User::current_team_id.eq(site.team_id))
+        .await?
+        .or_abort(404)?;
+    app.get(format!("/sites/{}/settings", site.public_id))
+        .acting_as(&owner)
+        .await
+        .assert_inertia()
+        .equals("site.setup_waiting", true);
+
+    // Somebody saves another change meanwhile.
+    let mut changed = waiting;
+    update!(changed {
+        aliases: vec!["new.example.com".to_owned()]
+    })
+    .await?;
+    update!(deployment {
+        status: app::models::DeploymentStatus::Succeeded
+    })
+    .await?;
+    app.job(SetUpSite { site: site.clone() })
+        .attempt(2)
+        .await
+        .assert_succeeded();
+    let history = runner.history();
+    let file = history.iter().find(|c| c.key == "site.caddy").or_abort(500)?;
+    assert!(file.script.contains("new.example.com"));
+    let done = Site::find_or_fail(site.id).await?;
+    assert_eq!(
+        (done.setup_status, done.setup_waiting_at),
+        (SetupStatus::Ok, None),
+        "{:?}",
+        done.setup_error
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_setup_waits_for_an_environment_update_but_not_for_a_removal(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    let mut site = Site::factory().create().await?;
+    update!(site {
+        environment_pending_at: laravel::now()
+    })
+    .await?;
+    app.job(SetUpSite { site: site.clone() })
+        .await
+        .assert_released_after(15.seconds());
+
+    for removing in [true, false] {
+        update!(site {
+            setup_waiting_at: laravel::now(),
+            removing_at: removing.then(|| laravel::now().timestamp()),
+            setup_status: if removing {
+                SetupStatus::Ok
+            } else {
+                SetupStatus::Running
+            },
+        })
+        .await?;
+        app.job(SetUpSite { site: site.clone() }).await.assert_succeeded();
+        assert_eq!(Site::find_or_fail(site.id).await?.setup_waiting_at, None);
+    }
+    assert!(runner.keys().is_empty());
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_setup_that_never_got_its_turn_fails_with_a_reason(app: Application) -> laravel::Result<()> {
+    support::FakeRemote::new().install(&app);
+    let (site, _) = change_behind_a_deploy(&app).await?;
+    // One failure is the end, as before. Only waiting takes more tries.
+    assert_eq!(SetUpSite::options().max_errors, Some(1));
+
+    app.job(SetUpSite { site: site.clone() })
+        .await
+        .assert_released_after(15.seconds());
+    app.travel_to(laravel::now().plus(4.hours()));
+    app::actions::recovery::recover_lost_runs().await?;
+    let failed = Site::find_or_fail(site.id).await?;
+    assert_eq!(
+        (failed.setup_status, failed.setup_waiting_at),
+        (SetupStatus::Failed, None)
+    );
+
+    let (site, _) = change_behind_a_deploy(&app).await?;
+    app.job(SetUpSite { site: site.clone() })
+        .await
+        .assert_released_after(15.seconds());
+    let too_often = laravel::Error::msg("more than its 480 `tries` allow");
+    SetUpSite { site: site.clone() }.failed(&too_often).await?;
+    let failed = Site::find_or_fail(site.id).await?;
+    assert_eq!(failed.setup_status, SetupStatus::Failed);
+    assert!(failed.setup_error.unwrap().ends_with("Retry the setup."));
+    SetUpSite { site: site.clone() }.failed(&too_often).await?;
+    let told = AuditLog::query()
+        .filter(AuditLog::action.eq("site.setup") & AuditLog::target.eq(&site.domain))
+        .count()
+        .await?;
+    assert_eq!(told, 1);
+    Ok(())
+}
+
+fn saved_password(site: &Site) -> Option<String> {
+    let url = site
+        .environment
+        .as_deref()?
+        .lines()
+        .find_map(|line| line.strip_prefix("DATABASE_URL="))?;
+    Some(url.split(':').nth(2)?.split('@').next()?.to_owned())
+}
+
+async fn statement(sql: &'static str) -> laravel::Result<()> {
+    laravel::db::default_connection()?.query(sql).statement().await?;
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_database_whose_address_was_not_saved_gets_a_new_one(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    let site = Site::factory().create().setup_status(SetupStatus::Pending).await?;
+    statement(
+        "CREATE FUNCTION refuse_environment() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN RAISE EXCEPTION 'the panel lost its database'; END $$",
+    )
+    .await?;
+    statement(
+        "CREATE TRIGGER refuse_environment BEFORE UPDATE ON sites FOR EACH ROW
+         WHEN (OLD.environment IS DISTINCT FROM NEW.environment) EXECUTE FUNCTION refuse_environment()",
+    )
+    .await?;
+    Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+        .await
+        .assert_succeeded();
+    let failed = Site::find_or_fail(site.id).await?;
+    assert_eq!(failed.setup_status, SetupStatus::Failed);
+    assert!(!site.databases().exists().await?);
+
+    statement("DROP TRIGGER refuse_environment ON sites").await?;
+    Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+        .await
+        .assert_succeeded();
+    let site = Site::find_or_fail(site.id).await?;
+    assert_eq!(site.setup_status, SetupStatus::Ok, "{:?}", site.setup_error);
+    let made: Vec<_> = runner
+        .history()
+        .into_iter()
+        .filter(|command| command.key == "site.database")
+        .collect();
+    assert_eq!(made.len(), 2);
+    let password = saved_password(&site).or_abort(500)?;
+    assert!(stdin(&made[1]).contains(&password) && !stdin(&made[0]).contains(&password));
+    assert_eq!(site.databases().count().await?, 1);
+    Ok(())
+}
+
+/// Sites that an earlier version left with a database and no address.
+#[laravel::test]
+async fn a_setup_repairs_a_missing_address_only_before_the_first_deploy(app: Application) -> laravel::Result<()> {
+    let (_, team) = support::owner().await?;
+    for deployed in [false, true] {
+        let runner = support::FakeRemote::new().install(&app);
+        let (site, releases) = support::site_with_releases(&team, 1).await?;
+        let name = site.database_name();
+        create!(SiteDatabase {
+            site: &site,
+            name: &name,
+            username: &name
+        })
+        .await?;
+        let status = if deployed {
+            DeploymentStatus::Succeeded
+        } else {
+            DeploymentStatus::Failed
+        };
+        support::deployed(&site, &releases[0], status).await?;
+
+        Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+            .await
+            .assert_succeeded();
+        let site = Site::find_or_fail(site.id).await?;
+        assert_eq!(site.setup_status, SetupStatus::Ok, "{:?}", site.setup_error);
+        assert_eq!(runner.keys().contains(&"site.database".to_owned()), !deployed);
+        assert_eq!(saved_password(&site).is_some(), !deployed);
+        assert_eq!(site.databases().count().await?, 1);
+    }
     Ok(())
 }

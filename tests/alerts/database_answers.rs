@@ -247,6 +247,19 @@ async fn a_site_that_stays_down_gets_its_own_alert_afterwards(app: Application) 
 }
 
 #[laravel::test]
+async fn a_database_that_comes_and_goes_does_not_hide_a_site_that_is_down(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let shop = Shop::new(&app, "0.15.0").await?;
+    for minute in 0..12 {
+        shop.minute(&app, answer(minute % 2 == 1, HOUR, false), &AllButTheFirst)
+            .await?;
+    }
+    assert_eq!(shop.events().await?, [SiteDown]);
+    assert!(shop.sent().await?[0].message.title.contains("shop-1"));
+    Ok(())
+}
+
+#[laravel::test]
 async fn work_on_the_server_does_not_count(app: Application) -> laravel::Result<()> {
     let _queue = queue::fake();
     let up = FakeHealthChecker::always(200);

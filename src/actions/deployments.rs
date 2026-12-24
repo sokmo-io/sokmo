@@ -1,10 +1,12 @@
 use laravel::model::create;
-use laravel::{cache, db, time::ToSpan};
+use laravel::time::{Timestamp, ToSpan};
+use laravel::{cache, db};
 use serde_json::json;
 
 use crate::jobs::RunDeployment;
 use crate::models::{
-    ActorType, AuditLog, Deployment, DeploymentStatus, Release, Server, ServerStatus, SetupStatus, Site, Trigger, User,
+    ActorType, AuditLog, Deployment, DeploymentStatus, DeploymentStep, Release, Server, ServerStatus, SetupStatus,
+    Site, StepStatus, Trigger, User,
 };
 
 /// The 8 steps of a deploy as `(key, label)`, in the engine's order (`sokmo_engine::DeployPlan`)...
@@ -61,6 +63,11 @@ pub struct SiteBusy;
 #[error("{0}")]
 pub struct NotSetUp(&'static str);
 
+/// The site already serves a newer build of its branch, so this one would put old code back.
+#[derive(Debug, thiserror::Error)]
+#[error("A newer build is live already.")]
+pub struct NewerBuildLive;
+
 /// Why the site cannot have its first deploy yet. A live site keeps its releases while new settings
 /// are set up.
 pub fn check_set_up(site: &Site) -> Result<(), NotSetUp> {
@@ -81,6 +88,12 @@ pub fn check_set_up(site: &Site) -> Result<(), NotSetUp> {
 #[derive(Debug, thiserror::Error)]
 #[error("The release changed. Reload the site and review the target again.")]
 pub struct ReleaseChanged;
+
+/// A rollback runs no migrations and stays also when the health check fails, so it goes only to a
+/// release that worked.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct RollbackRefused(String);
 
 /// A release is eligible until tried, then only if its latest attempt succeeded here.
 pub async fn deploy_target(site: &Site) -> laravel::Result<Option<Release>> {
@@ -123,19 +136,13 @@ pub async fn last_tried(site: &Site) -> laravel::Result<Option<Release>> {
         .await
 }
 
-/// Only a kept, previously healthy release other than the live one is a rollback target, and never
-/// one that a rollback just left: rolling back twice must not bring the bad release back.
-pub async fn rollback_target(site: &Site) -> laravel::Result<Option<Release>> {
-    let Some(current) = site.current_release_id else {
-        return Ok(None);
-    };
-    let candidates: Vec<_> = super::releases::kept(site)
-        .await?
-        .into_iter()
-        .filter(|r| r.id != current)
-        .collect();
+/// The releases a rollback can go to, newest first: those on the server, other than the live one, whose
+/// last deploy here succeeded.
+pub async fn rollback_choices(site: &Site) -> laravel::Result<Vec<Release>> {
+    let mut candidates = super::releases::kept(site).await?;
+    candidates.retain(|release| Some(release.id) != site.current_release_id);
     if candidates.is_empty() {
-        return Ok(None);
+        return Ok(candidates);
     }
     let last_attempts = site
         .deployments()
@@ -147,10 +154,46 @@ pub async fn rollback_target(site: &Site) -> laravel::Result<Option<Release>> {
         .filter(Deployment::id.is_in(last_attempts) & Deployment::status.eq(DeploymentStatus::Succeeded))
         .pluck(Deployment::release_id)
         .await?;
+    candidates.retain(|release| healthy.contains(&release.id));
+    Ok(candidates)
+}
+
+/// The rollback on offer: the newest choice, but never one that a rollback just left. Rolling back twice
+/// must not bring the bad release back.
+pub async fn rollback_target(site: &Site) -> laravel::Result<Option<Release>> {
+    if site.current_release_id.is_none() {
+        return Ok(None);
+    }
+    let choices = rollback_choices(site).await?;
+    if choices.is_empty() {
+        return Ok(None);
+    }
     let left = left_by_rollback(site).await?;
-    Ok(candidates
-        .into_iter()
-        .find(|release| healthy.contains(&release.id) && !left.contains(&release.id)))
+    Ok(choices.into_iter().find(|release| !left.contains(&release.id)))
+}
+
+async fn why_no_rollback(site: &Site, release: &Release) -> laravel::Result<RollbackRefused> {
+    let last = site
+        .deployments()
+        .filter(Deployment::release_id.eq(release.id))
+        .order_by(Deployment::id.desc())
+        .first()
+        .await?;
+    let Some(last) = last else {
+        return Ok(RollbackRefused(
+            "This release was never deployed on this site. Deploy it instead.".to_owned(),
+        ));
+    };
+    let step = last
+        .steps()
+        .filter(DeploymentStep::status.eq(StepStatus::Failed))
+        .order_by(DeploymentStep::position)
+        .value(DeploymentStep::label)
+        .await?;
+    Ok(RollbackRefused(match step {
+        Some(step) => format!("The deploy of this release failed at: {step}. Deploy it again instead."),
+        None => "The last deploy of this release did not succeed. Deploy it again instead.".to_owned(),
+    }))
 }
 
 /// The releases a rollback replaced, until a deploy puts them live again.
@@ -178,6 +221,8 @@ async fn left_by_rollback(site: &Site) -> laravel::Result<Vec<u64>> {
 pub struct Build {
     pub run_id: u64,
     pub run_attempt: u64,
+    /// When GitHub's message about it arrived, if known.
+    pub received_at: Option<Timestamp>,
 }
 
 #[derive(Clone, Copy)]
@@ -236,6 +281,26 @@ pub async fn resume_build(site: &Site, build: Build) -> laravel::Result<Option<D
     }
 
     Ok(started)
+}
+
+/// Whether a newer build of the site's branch went live, so that this one came too late. A person who
+/// starts an old build again on GitHub wants it: then only what went live after that counts.
+async fn newer_build_deployed(site: &Site, build: Build) -> laravel::Result<bool> {
+    let newer = site
+        .releases()
+        .filter(Release::github_run_id.gt(build.run_id))
+        .filter(Release::branch.eq(site.branch.as_str()) | Release::branch.is_null())
+        .select_column(Release::id);
+    let mut deployed = site
+        .deployments()
+        .filter(Deployment::release_id.is_in(newer) & Deployment::status.eq(DeploymentStatus::Succeeded));
+    if build.run_attempt > 1 {
+        let Some(received_at) = build.received_at else {
+            return Ok(false);
+        };
+        deployed = deployed.filter(Deployment::created_at.ge(received_at));
+    }
+    deployed.exists().await
 }
 
 async fn replaced_release(site: &Site, release: &Release) -> laravel::Result<Option<Release>> {
@@ -357,6 +422,12 @@ async fn enqueue(
             return Err(SiteBusy.into());
         }
 
+        if let Operation::Deploy(Some(build)) = operation
+            && newer_build_deployed(&locked, build).await?
+        {
+            return Err(NewerBuildLive.into());
+        }
+
         check_set_up(&locked)?;
 
         if locked.current_release_id != site.current_release_id
@@ -374,6 +445,14 @@ async fn enqueue(
                     .is_none_or(|r| r.id != release.id || r.sha != release.sha))
         {
             return Err(ReleaseChanged.into());
+        }
+        if matches!(operation, Operation::Rollback)
+            && !rollback_choices(&locked)
+                .await?
+                .iter()
+                .any(|choice| choice.id == release.id)
+        {
+            return Err(why_no_rollback(&locked, release).await?.into());
         }
 
         let build = match operation {

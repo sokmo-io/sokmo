@@ -359,3 +359,32 @@ async fn save_and_restart_can_finish_while_the_polling_worker_is_stuck(app: Appl
     poll.await.assert_succeeded();
     Ok(())
 }
+
+#[laravel::test]
+async fn a_connection_that_breaks_while_saving_says_what_happened_to_the_file(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    for (answer, told) in [
+        (
+            FakeResponse::exit(4).stderr(sokmo_engine::ENV_NOT_REPLACED),
+            "The connection broke while saving. The old .env is still in place.",
+        ),
+        (
+            FakeResponse::exit(255).stderr("client_loop: send disconnect: Broken pipe"),
+            "The connection to the server broke while saving.",
+        ),
+        (
+            FakeResponse::exit(1).stderr(support::SECRET),
+            "Could not write shared/.env.",
+        ),
+    ] {
+        let runner = support::FakeRemote::new().install(&app);
+        runner.on_key("site.env", answer);
+        let (owner, site) = live().await?;
+        app.job(save(&app, &owner, &site, false).await?)
+            .await
+            .assert_succeeded();
+        let error = Site::find_or_fail(site.id).await?.environment_error.unwrap();
+        assert!(error.starts_with(told), "{error}");
+    }
+    Ok(())
+}

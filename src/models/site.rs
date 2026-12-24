@@ -109,6 +109,8 @@ pub struct Site {
     #[default]
     pub setup_status: SetupStatus,
     pub setup_started_at: Option<Timestamp>,
+    /// Since when saved changes wait for a deploy or other work on the site to end.
+    pub setup_waiting_at: Option<Timestamp>,
     pub setup_error: Option<String>,
     /// Other domains that serve the app. The health check stays on `domain`...
     #[default]

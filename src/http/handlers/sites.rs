@@ -20,6 +20,7 @@ use crate::actions::php_extensions::SiteExtensions;
 use crate::actions::php_settings::PhpValues;
 use crate::actions::php_usage::PhpLimit;
 use crate::actions::server_visitors::{self, Wish};
+use crate::actions::site_domains::refuse_busy;
 use crate::actions::site_look::WhereItStops;
 pub use crate::actions::sites::NewSite;
 use crate::actions::sites::{check_hostnames, check_name, check_port};
@@ -46,8 +47,8 @@ use crate::http::server_programs::{DatabaseHost, SetupDatabase};
 use crate::jobs::SetUpSite;
 use crate::models::{
     AuditLog, Daemon, DaemonKind, Deployment, DeploymentStatus, GitHubApp, HealthCheck, PULSE_LENGTH, Project, Release,
-    Runtime, Server, ServerMetric, ServerPair, ServerStatus, SetupStatus, Site, SiteDomainChange, SitePolicy,
-    SiteStatus, StorageConnection, Team, TeamRole, Trigger, User, VisitorAnswer, short_sha, shown_teams,
+    Runtime, Server, ServerMetric, ServerPair, ServerStatus, SetupStatus, Site, SitePolicy, SiteStatus,
+    StorageConnection, Team, TeamRole, Trigger, User, VisitorAnswer, short_sha, shown_teams,
 };
 
 const DEPLOYMENTS_SHOWN: u64 = 20;
@@ -1039,21 +1040,10 @@ pub async fn update(
                 www_redirect,
             )
             .await?;
-            if site.environment_pending_at.is_some() {
-                invalid!(domain => "Wait for the environment update to finish before reconfiguring this site.");
-            }
-            if server.switching_agent {
-                invalid!(domain => "Wait for the server to finish switching to the agent.");
-            }
-            if SiteDomainChange::latest(site.id)
-                .await?
-                .is_some_and(|change| change.unfinished())
-            {
-                invalid!(domain => "Wait for the change of the main domain to finish.");
-            }
             if php_versions::changing(site.id).await? {
                 invalid!(domain => "Wait for the change of the PHP version to finish.");
             }
+            refuse_busy(&server, &site).await?;
             if Site::query()
                 .filter(Site::server_id.eq(server.id) & Site::id.ne(site.id) & Site::port.eq(port))
                 .exists()

@@ -212,7 +212,7 @@ These follow `docs/deployment.md` in laravel-rust 0.5.0 and go.laravel.com 0.4.0
 1. Download the artifact into `releases/<sha>/`.
 2. Link `shared/.env` and `shared/storage/` into it.
 3. `./<bin> migrate --force`. Run it once, from one server.
-4. Point `current` at the new release (an atomic `ln -sfn` plus a rename).
+4. Point `current` at the new release (an atomic `ln -sfn` plus a rename). The five newest releases that went live stay. One that never did holds the file `.sokmo-not-live`, does not count, and only the newest of those stays.
 5. For Go, run `./<bin> queue:restart` once. Restart the web unit and all workers through the agent, or directly through systemctl on root servers.
 6. `./<bin> schedule:interrupt`. This matters only when the app has sub-minute tasks, and is harmless otherwise.
 7. Poll `https://<domain>/up` until it answers `200`, for up to 30 seconds.

@@ -3,6 +3,7 @@
 #[path = "../support/mod.rs"]
 mod support;
 
+mod app_key;
 mod app_readings;
 mod database_logins;
 mod database_passwords;

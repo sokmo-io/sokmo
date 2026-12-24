@@ -1,6 +1,6 @@
 use laravel::container::Inject;
 use laravel::model::{create, update};
-use laravel::queue::{Queueable, job};
+use laravel::queue::{Attempt, Queueable, job};
 use laravel::{cache, db, prelude::*};
 use serde_json::json;
 use sokmo_engine::database::DatabaseKind;
@@ -18,20 +18,20 @@ use crate::support::writes::once;
 
 /// Puts a new site on its server: the PHP version of a Laravel PHP site, a database and its user, the systemd units, the web server's file, the scheduler's timer, and the first `shared/.env`.
 ///
-/// It shares the site's lock with deploys: it does not start while a deploy is queued or running,
-/// and no deploy starts while it runs.
+/// It shares the site's lock with deploys: while a deploy is queued or running it waits and tries
+/// again, for two hours, and no deploy starts while it runs. A setup that fails is not repeated.
 #[derive(Queueable)]
 pub struct SetUpSite {
     pub site: Site,
 }
 
-#[job(name = "sites.set_up", queue = "high", tries = 1, timeout = SetUpSite::TIMEOUT_MINUTES.minutes(), unique_for = (SetUpSite::TIMEOUT_MINUTES + 10).minutes())]
+#[job(name = "sites.set_up", queue = "high", tries = 480, max_errors = 1, timeout = SetUpSite::TIMEOUT_MINUTES.minutes(), unique_for = (SetUpSite::TIMEOUT_MINUTES + 10).minutes())]
 impl SetUpSite {
     fn unique_id(&self) -> u64 {
         self.site.id
     }
 
-    async fn handle(self, remote: Inject<dyn Remote>) -> laravel::Result<()> {
+    async fn handle(self, remote: Inject<dyn Remote>, attempt: &Attempt) -> laravel::Result<()> {
         // A site on a server that is still provisioning waits: provisioning sets it up when it ends.
         let server = Server::find_or_fail(self.site.server_id).await?;
         if server.status != ServerStatus::Ready {
@@ -42,8 +42,13 @@ impl SetUpSite {
             return Ok(());
         }
 
-        let Some(mut site) = Box::pin(claim(self.site.server_id, self.site.id)).await? else {
-            return Ok(());
+        let mut site = match Box::pin(claim(self.site.server_id, self.site.id)).await? {
+            Claim::Taken(site) => *site,
+            Claim::Busy => {
+                attempt.release(15.seconds());
+                return Ok(());
+            }
+            Claim::Over => return Ok(()),
         };
 
         Box::pin(restore_tests::make_way_for(&*remote, &site)).await;
@@ -100,19 +105,59 @@ impl SetUpSite {
 
         Ok(())
     }
+
+    /// Only a setup that still waits ends here. One that started reports its own end.
+    pub async fn failed(self, _error: &laravel::Error) -> laravel::Result<()> {
+        db::transaction(async |_| {
+            let mut site = Site::query().lock_for_update().find_or_fail(self.site.id).await?;
+            if site.setup_waiting_at.is_none() {
+                return Ok(());
+            }
+            give_up_waiting(&mut site, STAYED_BUSY).await
+        })
+        .await
+    }
 }
 
-/// Marks the setup as running, unless a deploy of the site is queued or running.
-async fn claim(server_id: u64, site_id: u64) -> laravel::Result<Option<Site>> {
+const STAYED_BUSY: &str =
+    "Other work on this site did not end in time, so its last changes are not on the server yet. Retry the setup.";
+
+/// Ends a setup that waited for its turn and never got it.
+pub(crate) async fn give_up_waiting(site: &mut Site, reason: &str) -> laravel::Result<()> {
+    update!(site {
+        setup_status: SetupStatus::Failed,
+        setup_waiting_at: None::<laravel::time::Timestamp>,
+        setup_error: Some(reason),
+    })
+    .await?;
+    create!(AuditLog {
+        team_id: site.team_id,
+        actor_type: ActorType::Sokmo,
+        actor_name: "Sokmo",
+        action: "site.setup",
+        target: &site.domain,
+        result: "failed",
+        meta: json!({ "reason": reason }),
+    })
+    .await?;
+    Ok(())
+}
+
+enum Claim {
+    Taken(Box<Site>),
+    /// Something else works on the site, and its end does not start a setup.
+    Busy,
+    Over,
+}
+
+/// Marks the setup as running, unless something else works on the site.
+async fn claim(server_id: u64, site_id: u64) -> laravel::Result<Claim> {
     db::transaction(async |_| {
         let server = Server::query()
             .filter(Server::id.eq(server_id))
             .lock_for_update()
             .first_or_fail()
             .await?;
-        if server.switching_agent {
-            return Ok(None);
-        }
         let mut site = Site::query()
             .filter(Site::id.eq(site_id))
             .lock_for_update()
@@ -124,24 +169,42 @@ async fn claim(server_id: u64, site_id: u64) -> laravel::Result<Option<Site>> {
             .filter(Deployment::status.is_in([DeploymentStatus::Queued, DeploymentStatus::Running]))
             .exists()
             .await?;
-        if deploying
-            || site.environment_pending_at.is_some()
-            || site.removing()
-            || site.revoking_database()
+        // The end of an agent switch sends a first or failed setup again, but not a change of a site.
+        let switching = server.switching_agent;
+        if site.removing()
             || site.setup_status == SetupStatus::Running
+            || (switching && site.setup_status != SetupStatus::Ok)
+        {
+            update!(site {
+                setup_waiting_at: None::<laravel::time::Timestamp>
+            })
+            .await?;
+            return Ok(Claim::Over);
+        }
+        if deploying
+            || switching
+            || site.environment_pending_at.is_some()
+            || site.revoking_database()
             || php_versions::changing(site_id).await?
         {
-            return Ok(None);
+            if site.setup_waiting_at.is_none() {
+                update!(site {
+                    setup_waiting_at: laravel::now()
+                })
+                .await?;
+            }
+            return Ok(Claim::Busy);
         }
 
         update!(site {
+            setup_waiting_at: None::<laravel::time::Timestamp>,
             setup_status: SetupStatus::Running,
             setup_started_at: laravel::now(),
             setup_error: None::<String>,
         })
         .await?;
 
-        Ok(Some(site))
+        Ok(Claim::Taken(Box::new(site)))
     })
     .await
 }
@@ -239,7 +302,8 @@ async fn set_up(remote: &dyn Remote, site: &mut Site) -> laravel::Result<()> {
     if existing_public && connection.agent() {
         return Ok(());
     }
-    if !existing_public && site.uses_program() && !site.databases().exists().await? {
+    if !existing_public && site.uses_program() && (!site.databases().exists().await? || lost_database_url(site).await?)
+    {
         progress(site, "database").await;
         if site.database_server_id.is_some() {
             Box::pin(crate::actions::databases::create(
@@ -298,7 +362,22 @@ async fn agent_files(connection: &Connection, site: &mut Site) -> laravel::Resul
     environments::push(connection, site).await
 }
 
-/// The site's role and database, once. The password goes into `DATABASE_URL` and nowhere else.
+/// Whether the setup made the database and stopped before it saved the address. A site that went live
+/// without the key does so on purpose.
+async fn lost_database_url(site: &Site) -> laravel::Result<bool> {
+    if site.database_server_id.is_some() || site.environment_keys().iter().any(|key| key == "DATABASE_URL") {
+        return Ok(false);
+    }
+    let live = site
+        .deployments()
+        .filter(Deployment::status.eq(DeploymentStatus::Succeeded))
+        .exists()
+        .await?;
+    Ok(!live)
+}
+
+/// The site's role and database, once. The password goes into `DATABASE_URL` and nowhere else. A second
+/// run gives the role a new password.
 async fn create_database(connection: &Connection, server: &mut Server, site: &mut Site) -> laravel::Result<()> {
     let kind = site.database_program();
     if !connection.agent() && kind != DatabaseKind::Postgresql {
@@ -326,13 +405,18 @@ async fn create_database(connection: &Connection, server: &mut Server, site: &mu
         )));
     }
 
-    once(create!(SiteDatabase {
-        site: &*site,
-        name: &name,
-        username: &name,
-    }))
-    .await?;
-
     let url = crate::actions::databases::url(kind, &name, &password, std::net::Ipv4Addr::LOCALHOST.into());
-    environments::set_database_url(site, &url).await
+    Box::pin(db::transaction(async |_| {
+        Box::pin(environments::set_database_url(site, &url)).await?;
+        if !site.databases().exists().await? {
+            create!(SiteDatabase {
+                site: &*site,
+                name: &name,
+                username: &name,
+            })
+            .await?;
+        }
+        Ok(())
+    }))
+    .await
 }

@@ -814,6 +814,7 @@ async fn a_new_branch_counts_from_the_next_build(app: Application) -> laravel::R
         sha: old.sha.clone(),
         run_id: 555,
         run_attempt: Some(1),
+        received_at: None,
         installation_id: 77,
         message: "Build on main".to_owned(),
         branch: Some("main".to_owned()),

@@ -229,8 +229,8 @@ impl ToolName {
                 "Show one site in detail: the live release, the latest deployment and its \
                  status, the state of each systemd unit (web, worker, scheduler), scheduler last_run_at \
                  and stopped_at when known, the latest \
-                 /up check, how its database backups are doing, and the releases kept on disk that \
-                 rollback_site can switch to. \
+                 /up check, how its database backups are doing, and the releases kept on disk. \
+                 can_roll_back says which of them rollback_site can switch to. \
                  Read-only."
             }
             Self::DeployLog => {
@@ -252,9 +252,9 @@ impl ToolName {
                  scope."
             }
             Self::RollbackSite => {
-                "Switch the site back to a release kept on disk and restart its units. Without \
-                 release_id, rolls back to the release before the live one; site_status lists \
-                 the kept releases. Returns a deployment_id to follow with deploy_log. Needs a \
+                "Switch the site back to a release kept on disk and restart its units. Only a \
+                 release whose last deploy worked: one with can_roll_back in site_status. \
+                 Without release_id, the last one that worked. Returns a deployment_id to follow with deploy_log. Needs a \
                  token with the deploy scope."
             }
             Self::RestartDaemon => {
@@ -537,7 +537,7 @@ pub(crate) struct DeploySiteArguments {
 pub(crate) struct RollbackSiteArguments {
     /// The site's id, from `list_sites`.
     pub site_id: i64,
-    /// A kept release from `site_status`. Leave it out for the release before the live one.
+    /// A release with `can_roll_back` from `site_status`. Leave it out for the last one that worked.
     #[serde(default)]
     pub release_id: Option<i64>,
 }

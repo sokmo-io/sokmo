@@ -331,6 +331,7 @@ export default function SitesShow({
         Boolean(site.removing) ||
         deploying ||
         setupBusy ||
+        site.setup_waiting ||
         environmentPending ||
         movingDomain ||
         phpWorks(php) ||
@@ -422,7 +423,7 @@ export default function SitesShow({
 
     const openTab = (to: SiteTab, query = '') => router.visit(siteTabHref(site.id, to) + query, siteTabVisit(to));
     const answerView = useAnswerRange(answers_day);
-    // Between deploys only the health checks move, once a minute.
+    // Between deploys once a minute. A deploy can start and end between two of these, so they ask for deploys too.
     useLivePoll(
         !working && tab === 'overview',
         60_000,
@@ -440,7 +441,18 @@ export default function SitesShow({
             'fleet',
             'answers_day',
             ...(answerView.prop ? [answerView.prop] : []),
+            'deployments',
+            'latest_steps',
+            'releases_kept',
+            'rollback_target',
+            'daemons',
         ],
+        'pause',
+    );
+    useLivePoll(
+        !working && tab === 'deployments',
+        60_000,
+        ['site', 'deployments', 'releases_kept', 'rollback_target', 'fleet'],
         'pause',
     );
     // Its server answers in its own time, and also when somebody comes from another tab.
@@ -985,6 +997,7 @@ export default function SitesShow({
                         key={site.id}
                         siteId={site.id}
                         siteName={site.name}
+                        hasDatabase={database_choice !== 'none'}
                         ready={setupStatus === 'ok' || Boolean(site.release_id)}
                         backups={backups}
                     />
@@ -1028,6 +1041,20 @@ export default function SitesShow({
                             )
                         }
                     >
+                        {site.setup_waiting && (
+                            <Banner
+                                role="status"
+                                title={`Waiting for ${
+                                    environmentPending
+                                        ? 'the environment update'
+                                        : deploying
+                                          ? 'the deploy'
+                                          : 'other work on this site'
+                                } to finish`}
+                            >
+                                The saved domains and settings reach the server right after it.
+                            </Banner>
+                        )}
                         <SiteDomainsCard site={site} domains={domains} canManage={canManage} />
                         <SiteRunsCard site={site} canManage={canManage} />
                         <SiteSettingsCard
@@ -1499,6 +1526,24 @@ function ReleaseLineage({
 const hasErrorFor = (errors: Record<string, string | undefined>, field: string) =>
     Object.keys(errors).some((key) => errors[key] && (key === field || key.startsWith(`${field}.`)));
 
+type Settings = WorkerSettingsValue & { name: string; project_id?: PublicId; port: number | '' };
+
+const settingsOf = (site: SiteDetail): Settings => ({
+    name: site.name,
+    project_id: site.project_id,
+    port: site.port ?? '',
+    workers: site.workers ?? 1,
+    queues: site.queues ?? [],
+});
+
+/** The settings whose values are not the saved ones. */
+const changesIn = (data: Settings, saved: Settings) =>
+    Object.fromEntries(
+        Object.entries(data).filter(
+            ([key, value]) => JSON.stringify(value) !== JSON.stringify(saved[key as keyof Settings]),
+        ),
+    ) as Partial<Settings>;
+
 function SiteSettingsCard({
     onDirty,
     site,
@@ -1510,20 +1555,23 @@ function SiteSettingsCard({
     workerUnit?: string;
     canManage: boolean;
 }) {
-    type Settings = WorkerSettingsValue & { name: string; project_id?: PublicId; port: number | '' };
     const { projects = [] } = usePage().props;
-    const initial: Settings = {
-        name: site.name,
-        project_id: site.project_id,
-        port: site.port ?? '',
-        workers: site.workers ?? 1,
-        queues: site.queues ?? [],
-    };
-    const form = useForm<Settings>(initial);
+    const saved = settingsOf(site);
+    const form = useForm<Settings>(saved);
+    const changes = changesIn(form.data, saved);
+    const changedCount = Object.keys(changes).length;
+    const dirty = changedCount > 0;
+    // Somebody else can save too: fields that nobody touched here follow the page.
+    const [followed, setFollowed] = useState(saved);
     useLayoutEffect(() => {
-        onDirty(form.isDirty || form.processing);
+        if (Object.keys(changesIn(saved, followed)).length === 0) return;
+        setFollowed(saved);
+        form.setData({ ...saved, ...changesIn(form.data, followed) });
+    });
+    useLayoutEffect(() => {
+        onDirty(dirty || form.processing);
         return () => onDirty(false);
-    }, [form.isDirty, form.processing, onDirty]);
+    }, [dirty, form.processing, onDirty]);
     const formRef = useRef<HTMLFormElement>(null);
     const focusError = useFocusFirstError(formRef, form.errors);
     const errors = form.errors as Record<string, string | undefined>;
@@ -1543,20 +1591,20 @@ function SiteSettingsCard({
         form.setData({ ...form.data, ...next });
     }
 
-    const isChanged = (key: keyof Settings) => JSON.stringify(form.data[key]) !== JSON.stringify(initial[key]);
-    const changedCount = (Object.keys(initial) as Array<keyof Settings>).filter(isChanged).length;
     /** What the row of a setting says on a phone. */
     const row = (key: keyof Settings) => ({
         done: true,
         bad: hasErrorFor(errors, key),
-        note: hasErrorFor(errors, key) ? 'Needs a change' : isChanged(key) ? 'Not saved yet' : undefined,
+        note: hasErrorFor(errors, key) ? 'Needs a change' : key in changes ? 'Not saved yet' : undefined,
     });
 
     function submit(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
+        form.transform(() => changes);
         form.put(`/sites/${site.id}`, {
             preserveScroll: true,
-            onSuccess: () => form.setDefaults(),
+            // The server may write a value in another way, such as a name.
+            onSuccess: ({ props }) => form.setData(settingsOf((props as unknown as SiteShowPageProps).site)),
             onError: focusError,
         });
     }
@@ -1705,11 +1753,11 @@ function SiteSettingsCard({
                     )}
                 </fieldset>
                 {canManage ? (
-                    form.isDirty || form.processing ? (
+                    dirty || form.processing ? (
                         <ActionBar
                             sticky
                             cancel={() => {
-                                form.reset();
+                                form.setData(saved);
                                 form.clearErrors();
                             }}
                             busy={form.processing}

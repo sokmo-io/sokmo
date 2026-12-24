@@ -23,7 +23,7 @@ use sokmo_mcp::{
 use crate::actions;
 use crate::actions::backup_coverage::{Coverage, Of, SiteCoverage};
 use crate::actions::database_answers::SiteDatabaseStopped;
-use crate::actions::deployments::{Actor, NotSetUp, SiteBusy};
+use crate::actions::deployments::{Actor, NotSetUp, RollbackRefused, SiteBusy};
 use crate::actions::site_look::WhereItStops;
 use crate::actions::what_changed::WhatChanged;
 use crate::http::server_security::SecurityReport;
@@ -263,6 +263,7 @@ fn release(release: &Release) -> sokmo_mcp::Release {
         sha: release.sha.clone(),
         message: release.message.lines().next().unwrap_or_default().to_owned(),
         built_with: release.built_with.clone(),
+        can_roll_back: None,
         created_at: time(release.created_at),
     }
 }
@@ -319,6 +320,8 @@ fn queue_error(error: laravel::Error) -> PanelError {
         )
     } else if error.is::<NotSetUp>() {
         PanelError::Conflict(error.to_string())
+    } else if error.is::<RollbackRefused>() {
+        PanelError::InvalidInput(error.to_string())
     } else {
         internal(error)
     }
@@ -1199,6 +1202,7 @@ impl PanelApi for Panel {
                     .map_err(internal)?;
                 let daemons = site.daemons().order_by(Daemon::id).get().await.map_err(internal)?;
                 let kept = kept_releases(&site).await?;
+                let choices = actions::deployments::rollback_choices(&site).await.map_err(internal)?;
                 let coverage = SiteCoverage::load(Of::Site(site.id)).await.map_err(internal)?;
                 let changed = WhatChanged::load(&site).await.map_err(internal)?;
                 let stops = WhereItStops::load(&site).await.map_err(internal)?;
@@ -1241,7 +1245,13 @@ impl PanelApi for Panel {
                                 .unwrap_or_default(),
                         })
                         .collect(),
-                    releases_kept: kept.iter().map(release).collect(),
+                    releases_kept: kept
+                        .iter()
+                        .map(|kept| sokmo_mcp::Release {
+                            can_roll_back: Some(choices.iter().any(|choice| choice.id == kept.id)),
+                            ..release(kept)
+                        })
+                        .collect(),
                     stops_at: stops.map(|stops| sokmo_mcp::StopsAt {
                         reason: stops.reason.map(|reason| reason.text),
                         asked_at: stops.asked_at.map(time),

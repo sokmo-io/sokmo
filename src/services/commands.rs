@@ -19,6 +19,8 @@ pub struct Captured {
     pub succeeded: bool,
     pub lines: Vec<String>,
     pub exit: String,
+    /// ssh ended itself, not the command: it could not connect, or the connection broke.
+    pub disconnected: bool,
 }
 
 impl Captured {
@@ -63,6 +65,7 @@ async fn capture_output(runner: &dyn Runner, command: &RemoteCommand, data: bool
             .map(|line| line.text)
             .collect(),
         exit: exit.describe(),
+        disconnected: exit.code == Some(255),
     })
 }
 

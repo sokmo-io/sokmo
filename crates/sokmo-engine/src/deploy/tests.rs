@@ -796,6 +796,90 @@ async fn real_scripts_deploy_link_switch_and_keep_5_releases() {
 }
 
 #[tokio::test]
+async fn builds_that_never_went_live_do_not_push_out_good_releases() {
+    let lab = Lab::new("never-live");
+    let runner = lab.runner();
+    let health = FakeHealthChecker::always(200);
+    let deploy = async |n: usize, health: &FakeHealthChecker| {
+        let plan = lab.plan(Runtime::Rust, lab.artifact(&sha(n), Runtime::Rust, true), fast());
+        let outcome = run_deploy(&plan, &runner, health, &mut |_| {}).await;
+        // Distinct modification times keep the order unambiguous.
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        outcome
+    };
+    let not_live = |n: usize| lab.root.join("site/releases").join(sha(n)).join(".sokmo-not-live");
+    for n in 1..=2 {
+        assert!(matches!(deploy(n, &health).await, DeployOutcome::Succeeded { .. }));
+        assert!(!not_live(n).exists());
+    }
+
+    let fail = lab.root.join("fail-migrate");
+    std::fs::write(&fail, "").unwrap();
+    for n in 3..=8 {
+        assert!(matches!(
+            deploy(n, &health).await,
+            DeployOutcome::Failed { step: "migrate", .. }
+        ));
+        assert!(not_live(n).exists());
+        let kept = lab.releases();
+        assert!(kept.len() <= 4, "{kept:?}");
+        assert!(kept.contains(&sha(1)) && kept.contains(&sha(2)) && kept.contains(&sha(n)));
+    }
+
+    std::fs::remove_file(&fail).unwrap();
+    assert!(matches!(deploy(9, &health).await, DeployOutcome::Succeeded { .. }));
+    assert_eq!(lab.releases(), [1, 2, 8, 9].map(sha));
+
+    // Taken back after a failed health check: it counts as never live again.
+    let down = FakeHealthChecker::always(502);
+    assert!(matches!(deploy(10, &down).await, DeployOutcome::RolledBack { .. }));
+    assert_eq!(lab.current(), format!("releases/{}", sha(9)));
+    assert!(not_live(10).exists() && !not_live(9).exists());
+
+    // The five kept ones are counted without it, and only the newest of the others stays.
+    for n in 11..=13 {
+        assert!(matches!(deploy(n, &health).await, DeployOutcome::Succeeded { .. }));
+    }
+    assert_eq!(lab.releases(), [2, 9, 10, 11, 12, 13].map(sha));
+
+    // A second try needs no download, and makes a good release of it.
+    std::fs::remove_file(lab.root.join("artifacts").join(format!("{}.tar.gz", sha(10)))).unwrap();
+    let mut again = lab.artifact(&sha(10), Runtime::Rust, true);
+    again.artifact_url = None;
+    let plan = lab.plan(Runtime::Rust, again, fast());
+    assert!(matches!(
+        run_deploy(&plan, &runner, &health, &mut |_| {}).await,
+        DeployOutcome::Succeeded { .. }
+    ));
+    assert!(!not_live(10).exists());
+}
+
+/// A switch that was cut off can leave the mark on the live release.
+#[tokio::test]
+async fn the_live_release_and_the_one_before_it_stay_even_with_the_mark() {
+    let lab = Lab::new("marked-live");
+    let runner = lab.runner();
+    let health = FakeHealthChecker::always(200);
+    let deploy = async |n: usize| {
+        let plan = lab.plan(Runtime::Rust, lab.artifact(&sha(n), Runtime::Rust, true), fast());
+        let outcome = run_deploy(&plan, &runner, &health, &mut |_| {}).await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        outcome
+    };
+    let fail = lab.root.join("fail-migrate");
+    assert!(matches!(deploy(1).await, DeployOutcome::Succeeded { .. }));
+    std::fs::write(lab.root.join("site/current/.sokmo-not-live"), "").unwrap();
+    std::fs::write(&fail, "").unwrap();
+    for n in 2..=4 {
+        assert!(matches!(deploy(n).await, DeployOutcome::Failed { .. }));
+        assert!(lab.releases().contains(&sha(1)));
+    }
+    std::fs::remove_file(&fail).unwrap();
+    assert!(matches!(deploy(5).await, DeployOutcome::Succeeded { .. }));
+    assert_eq!(lab.releases(), [1, 4, 5].map(sha));
+}
+
+#[tokio::test]
 async fn real_scripts_keep_current_when_migrate_fails() {
     let lab = Lab::new("migrate");
     let runner = lab.runner();

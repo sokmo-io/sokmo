@@ -1035,6 +1035,9 @@ async fn rollback_only_accepts_a_kept_noncurrent_release_of_this_site(app: Appli
         kept_position: None::<i32>
     })
     .await?;
+    for release in [&oldest, &pruned] {
+        support::deployed(&site, release, DeploymentStatus::Succeeded).await?;
+    }
     let (_, sibling) = support::site_with_releases(&team, 1).await?;
     let (_, foreign) = support::site_with_releases(&other, 1).await?;
     let token = AccessToken::issue(&owner, "rollback-bot", TokenScope::Deploy).await?;
@@ -1065,7 +1068,7 @@ async fn rollback_only_accepts_a_kept_noncurrent_release_of_this_site(app: Appli
         );
     }
     queue.assert_nothing_pushed();
-    app.assert_database_empty("deployments").await;
+    app.assert_database_count("deployments", 2).await;
     let status = mcp(
         &app,
         Some(&token.plain_text),
@@ -1080,7 +1083,11 @@ async fn rollback_only_accepts_a_kept_noncurrent_release_of_this_site(app: Appli
     assert!(kept.iter().any(|row| row["id"] == oldest.id));
     assert!(!kept.iter().any(|row| row["id"] == pruned.id));
     let response = rollback(oldest.id).await;
-    let deployment = site.deployments().first_or_fail().await?;
+    let deployment = site
+        .deployments()
+        .order_by(Deployment::id.desc())
+        .first_or_fail()
+        .await?;
     response
         .assert_ok()
         .assert_json_path("result.isError", false)
@@ -1094,6 +1101,84 @@ async fn rollback_only_accepts_a_kept_noncurrent_release_of_this_site(app: Appli
         "actor_type":"agent","actor_name":"rollback-bot","result":"succeeded"}),
     )
     .await;
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_agent_cannot_roll_back_to_a_release_that_never_worked(app: Application) -> laravel::Result<()> {
+    use app::models::StepStatus;
+    let queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let (site, releases) = support::site_with_releases(&team, 4).await?;
+    let [good, failed, unused, live] = &releases[..] else {
+        panic!("four releases")
+    };
+    support::deployed(&site, live, DeploymentStatus::Succeeded).await?;
+    support::deployed(&site, good, DeploymentStatus::Succeeded).await?;
+    support::deployed(&site, failed, DeploymentStatus::Succeeded).await?;
+    let run = support::deployed(&site, failed, DeploymentStatus::Failed).await?;
+    for (position, (key, label, status)) in (1..).zip([
+        ("download", "Download the release", StepStatus::Ok),
+        ("migrate", "Run migrations", StepStatus::Failed),
+        ("switch", "Switch to the new release", StepStatus::Skipped),
+    ]) {
+        create!(DeploymentStep {
+            deployment_id: run.id,
+            position,
+            key,
+            label,
+            command: "",
+            status
+        })
+        .await?;
+    }
+    let token = AccessToken::issue(&owner, "rollback-bot", TokenScope::Deploy).await?;
+    let ask = async |tool, args| mcp(&app, Some(&token.plain_text), call(tool, args)).await.json()["result"].clone();
+
+    for (release, reason) in [
+        (
+            failed,
+            "The deploy of this release failed at: Run migrations. Deploy it again instead.",
+        ),
+        (
+            unused,
+            "This release was never deployed on this site. Deploy it instead.",
+        ),
+    ] {
+        let answer = ask("rollback_site", json!({"site_id": site.id, "release_id": release.id})).await;
+        assert_eq!(answer["isError"], true, "{answer}");
+        assert!(
+            answer["content"][0]["text"].as_str().unwrap().contains(reason),
+            "{answer}"
+        );
+    }
+    queue.assert_nothing_pushed();
+
+    let status = ask("site_status", json!({"site_id": site.id})).await;
+    let usable: Vec<_> = status["structuredContent"]["releases_kept"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| (row["id"].as_u64().unwrap(), row["can_roll_back"].as_bool()))
+        .collect();
+    assert_eq!(
+        usable,
+        [
+            (live.id, Some(false)),
+            (unused.id, Some(false)),
+            (failed.id, Some(false)),
+            (good.id, Some(true))
+        ]
+    );
+    assert!(
+        status["structuredContent"]["current_release"]
+            .get("can_roll_back")
+            .is_none()
+    );
+
+    let answer = ask("rollback_site", json!({"site_id": site.id, "release_id": good.id})).await;
+    assert_eq!(answer["isError"], false, "{answer}");
+    queue.assert_pushed_times::<app::jobs::RunDeployment>(1);
     Ok(())
 }
 

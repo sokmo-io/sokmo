@@ -4,8 +4,8 @@ use crate::support;
 
 use app::models::{Deployment, DeploymentStatus, Team, TeamRole};
 use app::notifications::{
-    Channel, ChannelKind, ChannelSecrets, Delivery, DeliveryStatus, EventType, Message, MinSeverity, Notice, Severity,
-    notify, observe, release_held, send_digests,
+    Channel, ChannelKind, ChannelSecrets, DeliverNotification, Delivery, DeliveryStatus, EventType, Message,
+    MinSeverity, Notice, Severity, notify, observe, release_held, send_digests,
 };
 use laravel::http::client::{self, HttpFake};
 use laravel::model::{create, update};
@@ -320,6 +320,53 @@ async fn pruning_keeps_messages_that_wait(app: Application) -> laravel::Result<(
     let sent = all(&pager).await?;
     assert_eq!(sent[0].status, DeliveryStatus::Held);
     assert!(sent.len() <= 102);
+    Ok(())
+}
+
+#[laravel::test]
+async fn pruning_keeps_a_message_that_waits_for_its_next_try(app: Application) -> laravel::Result<()> {
+    let (_, team) = support::owner().await?;
+    let http = slack();
+    let pager = channel(&team, EventType::SUBSCRIBABLE.to_vec()).await?;
+    let first = notice(&team, EventType::SiteDown, Severity::Danger, "blog is down").message;
+    let waiting = create!(Delivery {
+        team_id: team.id,
+        channel: &pager,
+        event: EventType::SiteDown,
+        title: "blog is down",
+        message: first,
+        status: DeliveryStatus::Retrying,
+        attempts: 1,
+    })
+    .await?;
+    for _ in 0..101 {
+        notify(notice(&team, EventType::SiteDown, Severity::Danger, "shop is down")).await?;
+    }
+    http.assert_sent_count(101);
+    let waiting = Delivery::find_or_fail(waiting.id).await?;
+    app.job(DeliverNotification {
+        delivery: waiting.clone(),
+    })
+    .attempt(2)
+    .await
+    .assert_succeeded();
+    http.assert_sent_count(102);
+    // It is finished now, and older than the last 100.
+    assert_eq!(all(&pager).await?.len(), 100);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_channel_that_always_fails_keeps_a_hundred_messages(_app: Application) -> laravel::Result<()> {
+    let (_, team) = support::owner().await?;
+    let _http = client::fake().with(HOOK, 404).with("*", 500);
+    let pager = channel(&team, EventType::SUBSCRIBABLE.to_vec()).await?;
+    for _ in 0..150 {
+        notify(notice(&team, EventType::SiteDown, Severity::Danger, "shop is down")).await?;
+    }
+    let kept = all(&pager).await?;
+    assert_eq!(kept.len(), 100);
+    assert!(kept.iter().all(|sent| sent.status == DeliveryStatus::Failed));
     Ok(())
 }
 
