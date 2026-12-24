@@ -5,6 +5,7 @@ import { formatDuration, formatLatency, formatTime, plural } from '@/lib/format'
 import { median, passed } from '@/lib/health';
 import type { HealthCheck, SiteAnswerTimes, SiteChange, WhatChanged } from '@/types/models';
 
+import { tabHref } from './serverParts';
 import { siteTabHref } from './siteParts';
 import type { IconName } from './status';
 
@@ -22,6 +23,7 @@ export const changeIcon: Record<SiteChange['kind'], IconName> = {
     restart: 'restart',
     backup: 'backup',
     server: 'server',
+    packages: 'release',
 };
 
 const tabs = {
@@ -41,6 +43,8 @@ export function changeHref(siteId: string, change: SiteChange): string | null {
             return change.deployment ? `/deployments/${change.deployment}` : null;
         case 'server':
             return change.server ? `/servers/${change.server}` : null;
+        case 'packages':
+            return change.server ? tabHref(change.server, 'updates') : null;
         default:
             return siteTabHref(siteId, tabs[change.kind]);
     }

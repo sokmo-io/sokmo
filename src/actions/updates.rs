@@ -16,6 +16,7 @@ use sokmo_engine::updates::{
     WaitingUpdate,
 };
 
+use crate::actions::server_changes;
 use crate::models::{Server, ServerUpdate, Site};
 use crate::services::commands::{Captured, capture_data};
 use crate::services::remote::Connection;
@@ -65,14 +66,16 @@ async fn keep(server: &Server, answer: &Captured) -> laravel::Result<()> {
         )));
     }
     let text = answer.lines.join("\n");
-    let report: serde_json::Value = match UpdatesStatus::parse(&text) {
-        Some(_) if text.len() <= REPORT_LIMIT => serde_json::from_str(text.trim())?,
+    let (status, report): (_, serde_json::Value) = match UpdatesStatus::parse(&text) {
+        Some(status) if text.len() <= REPORT_LIMIT => (status, serde_json::from_str(text.trim())?),
         _ => {
             return Err(laravel::Error::msg(
                 "The server’s answer about updates was not readable.",
             ));
         }
     };
+    // First, so that nobody reads "nothing changed" from an answer whose changes are not saved yet.
+    let kept = server_changes::keep(server, &status).await;
     let rows = row!([ServerUpdate {
         server_id: server.id,
         report: laravel::db::Json(report),
@@ -84,7 +87,7 @@ async fn keep(server: &Server, answer: &Captured) -> laravel::Result<()> {
         (ServerUpdate::report, ServerUpdate::answered_at),
     )
     .await?;
-    Ok(())
+    kept
 }
 
 /// Why nobody knows whether the server is up to date.

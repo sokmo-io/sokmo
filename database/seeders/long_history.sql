@@ -43,6 +43,12 @@ BEGIN
         FROM m, generate_series(1, 1728) g', names, names);
 END $$;
 
+-- Updates and restarts of the servers. The newest ones come from fleet.sql.
+INSERT INTO server_changes(server_id, record, happened_at, checked_at, checked_by_server, automatic, programs, sites, stopped, logged_at, created_at, updated_at)
+SELECT s.id, 1000 + g, at, at, 1, true, '[{"source":"openssl","from":"3.0.13-0ubuntu3.6","to":"3.0.13-0ubuntu3.7","packages":2}]', 12, '[]', at, at, at
+FROM servers s, generate_series(1, HISTORY * 4) g,
+  LATERAL (SELECT (now() AT TIME ZONE 'utc') - interval '40 days' - g * interval '6 hours' AS at) time;
+
 INSERT INTO github_deliveries(delivery_id, event, created_at, updated_at)
 SELECT gen_random_uuid()::text, 'push', now() - g * interval '1 minute', now() FROM generate_series(1, 40000) g;
 

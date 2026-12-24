@@ -16,6 +16,11 @@ write /etc/apt/apt.conf.d/55sokmo-updates
 /usr/bin/systemctl reenable sokmo-updates.timer
 /usr/bin/systemctl restart sokmo-updates.timer
 /usr/bin/systemctl --no-block start sokmo-updates.service
+write /etc/systemd/system/sokmo-changes.service
+write /etc/systemd/system/sokmo-changes.timer
+/usr/bin/systemctl daemon-reload
+/usr/bin/systemctl reenable sokmo-changes.timer
+/usr/bin/systemctl restart sokmo-changes.timer
 write /etc/systemd/system/sokmo-php-repair.service
 /usr/bin/systemctl daemon-reload
 /usr/bin/systemctl enable sokmo-php-repair.service
@@ -58,6 +63,11 @@ write /etc/apt/apt.conf.d/55sokmo-updates
 /usr/bin/systemctl reenable sokmo-updates.timer
 /usr/bin/systemctl restart sokmo-updates.timer
 /usr/bin/systemctl --no-block start sokmo-updates.service
+write /etc/systemd/system/sokmo-changes.service
+write /etc/systemd/system/sokmo-changes.timer
+/usr/bin/systemctl daemon-reload
+/usr/bin/systemctl reenable sokmo-changes.timer
+/usr/bin/systemctl restart sokmo-changes.timer
 write /var/lib/sokmo/tuning.json
 === a site on a port: set up
 write /var/lib/sokmo/sites/1.creating

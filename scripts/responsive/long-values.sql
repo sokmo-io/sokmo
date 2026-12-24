@@ -126,7 +126,7 @@ cross join lateral (select split_part(size_label, ' ', 1)::int * 1024 ^ 3 * 0.97
     case name when 'sg-prod-1' then 53687091200 else 515396075520 end as disk) size
 where servers.status = 'ready';
 
-update servers set ssh_user = 'sokmo', agent_version = '0.13.0', host_key = 'ssh-ed25519 AAAAexample',
+update servers set ssh_user = 'sokmo', agent_version = '0.15.0', host_key = 'ssh-ed25519 AAAAexample',
     host_key_fingerprint = 'SHA256:q1Zx7vR0c3mYt5Kp9LwEo2NfGh8JbUiSdAa4Xy6TzQs', host_key_trusted_at = now() at time zone 'utc' where id in (select id from long_server);
 insert into server_updates (server_id, report, answered_at, created_at, updated_at)
 select s.id, jsonb_build_object('now', clock.now,
@@ -145,6 +145,27 @@ select s.id, jsonb_build_object('now', clock.now,
         {"kind": "service", "unit": "redis-server.service"}]'::jsonb),
     now() at time zone 'utc', now() at time zone 'utc', now() at time zone 'utc'
 from long_server s, lateral (select extract(epoch from now())::bigint as now) clock;
+
+-- What the server installed: 34 entries, from one package to a night when all sites stopped.
+insert into server_changes (server_id, record, happened_at, checked_at, checked_by_server, restarted, automatic, programs,
+    more_programs, sites, stopped, more_stopped, services, told_sites, created_at, updated_at)
+select s.id, n, at, at, 1, n % 7 = 3, n % 5 <> 1,
+    case when n % 7 = 3 and n <> 3 then '[]' when n % 3 = 0 then
+        '[{"source": "nginx", "from": "1.30.1-1~noble", "to": "1.30.2-1~noble", "packages": 1},
+          {"source": "php8.4", "from": "8.4.28-1+deb", "to": "8.4.29-1+deb", "packages": 14},
+          {"source": "postgresql-18", "from": "18.7-1.pgdg24.04+1", "to": "18.8-1.pgdg24.04+1", "packages": 2},
+          {"source": "openssl", "from": "3.0.13-0ubuntu3.6", "to": "3.0.13-0ubuntu3.7", "packages": 2},
+          {"source": "acme-logistics-warehouse-label-printer-connection", "from": "2026.11.30+build.20261130120000", "to": "2026.12.21+build.20261221084500", "packages": 1},
+          {"source": "linux-meta", "from": "6.17.0-35.35", "to": "6.17.0-36.36", "packages": 3}]'
+      when n % 3 = 1 then '[{"source": "openssl", "from": "3.0.13-0ubuntu3.6", "to": "3.0.13-0ubuntu3.7", "packages": 2}]'
+      else '[{"source": "acme-logistics-warehouse-label-printer-connection", "from": "2026.11.30+build.20261130120000", "to": "2026.12.21+build.20261221084500", "packages": 1}]' end::jsonb,
+    case when n = 0 then 38 else 0 end, 36,
+    case n when 0 then (select jsonb_agg(jsonb_build_object('id', id, 'name', name)) from sites where server_id = s.id)
+      when 3 then (select jsonb_agg(jsonb_build_object('id', id, 'name', name)) from (select id, name from sites where server_id = s.id order by id limit 1) one)
+      else '[]' end, 0,
+    case n when 3 then '[{"unit": "acme-logistics-warehouse-label-printer-connection.service", "site": null}, {"unit": "redis-server.service", "site": null}]'
+      when 4 then '[{"unit": "redis-server.service", "site": null}]' else '[]' end::jsonb, '[]', at, at
+from long_server s, generate_series(0, 33) n, lateral (select now() at time zone 'utc' - n * interval '27 hours' - interval '3 hours' as at) time;
 
 insert into audit_logs (team_id, actor_type, actor_name, action, target, result, meta, created_at, updated_at)
 select team_id, 'user', 'Alexandra Featherstone-Richardson', 'environment.update',

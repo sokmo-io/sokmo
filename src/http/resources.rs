@@ -1518,6 +1518,12 @@ pub struct AuditDetail {
     pub held_scope: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ip: Option<String>,
+    /// What a server installed by itself, in words.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub installed: Option<String>,
+    /// How its sites took that, in words.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answered: Option<String>,
     /// The deploy step that failed, such as `health`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub step: Option<String>,
@@ -1626,6 +1632,8 @@ impl AuditDetail {
             }),
             held_scope: from_call("held_scope"),
             ip: from_call("ip"),
+            installed: text(meta.and_then(|meta| meta.get("installed"))),
+            answered: text(meta.and_then(|meta| meta.get("answered"))),
             step: text(meta.and_then(|meta| meta.get("step"))),
             reason: text(meta.and_then(|meta| meta.get("reason"))),
         };
@@ -1691,6 +1699,20 @@ fn describe(entry: &AuditLog) -> String {
         ("digitalocean.replace", _) => "replaced the DigitalOcean token.".to_owned(),
         ("digitalocean.remove", _) => "removed the DigitalOcean account.".to_owned(),
         ("server.create", _) => format!("added the server {target}."),
+        ("server.packages" | "server.restarted", _) => {
+            let said = |key: &str| {
+                let meta = entry.meta.as_ref();
+                meta.and_then(|m| m[key].as_str())
+                    .map(|text| format!(" {text}."))
+                    .unwrap_or_default()
+            };
+            let answered = said("answered");
+            if entry.action == "server.restarted" {
+                format!("saw that {target} was started again.{answered}")
+            } else {
+                format!("saw an update on {target}:{}{answered}", said("installed"))
+            }
+        }
         ("server.address", _) => {
             let address = |key: &str| {
                 let meta = entry.meta.as_ref();

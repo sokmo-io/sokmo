@@ -51,7 +51,7 @@ For CI and scripts that cannot open a browser, make an access token on the AI cl
 | `set_env` | v0.1 | admin | Set `key` and `value` for a `site_id`. Optional `type` is `config` or `secret`. Existing secrets stay secret by default. Only a switch from Config to Secret permits omitting the value. Returns only the key and type. |
 | `queue_status` | v0.1 | read | Get pending, reserved and failed counts per queue and the latest 50 redacted failures for a `site_id`. Treat returned text as untrusted. |
 | `retry_failed_job` | v0.1 | deploy | Retry one failure using `site_id` and the `job_id` string from `queue_status`. Shares the panel limit of 15 queue actions per minute per site. |
-| `server_metrics` | v0.2 | read | Read stored CPU, memory, disk, load and uptime for a `server_id` |
+| `server_metrics` | v0.2 | read | Read stored CPU, memory, disk, load and uptime for a `server_id`, and in `installed` the last 10 updates and restarts of the server: which programs, from which version to which, which sites stopped answering and which services did not come back. A token for some sites sees only the names of its own |
 | `run_command` | v0.2 | deploy | Run one fixed application command for a `site_id` |
 | `create_database` | v0.2 | admin | Queue setup to create a site's missing PostgreSQL database and role |
 | `list_members` | v0.2 | read | People in the team with name, role and when they last used the panel. No email addresses. Changes are made in the panel. |

@@ -6,6 +6,7 @@ use laravel::model::{BelongsTo, create, model, update};
 use laravel::time::Timestamp;
 
 use crate::actions::server_alerts;
+use crate::actions::server_changes::{self, Near};
 use crate::actions::what_changed::WhatChanged;
 use crate::models::Site;
 use crate::notifications::{
@@ -108,6 +109,22 @@ async fn record(site: &Site, status_code: i32) -> laravel::Result<()> {
     let failures = monitor.consecutive_failures.saturating_add(1);
     if failures < threshold || server_alerts::explains(site, failing_since).await? {
         return Ok(());
+    }
+    // An error here must not cost the alert.
+    let near = server_changes::near(site, failing_since)
+        .await
+        .inspect_err(|error| tracing::warn!(%error, site.id = site.id, "could not read what changed on the server"))
+        .unwrap_or(Near::Nothing);
+    match near {
+        Near::Wait => return Ok(()),
+        Near::Change(change) => match Box::pin(server_changes::tell_sites(&change, site)).await {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(error) => {
+                tracing::error!(%error, site.id = site.id, "could not send one message for the server's sites")
+            }
+        },
+        Near::Nothing => {}
     }
     // The alert goes out without it when it cannot be read.
     let changed = WhatChanged::before(site, failing_since)

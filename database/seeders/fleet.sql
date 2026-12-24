@@ -163,6 +163,17 @@ SELECT s.id, jsonb_build_object('now', clock.now, 'sources',
   n, n, n
 FROM plan p JOIN my_servers s ON s.name = p.name, t0, LATERAL (SELECT extract(epoch FROM now())::bigint AS now) clock;
 
+-- What each server installed in the last weeks. One of them lost sites on the way.
+INSERT INTO server_changes(server_id, record, happened_at, checked_at, checked_by_server, automatic, programs, sites, stopped, logged_at, created_at, updated_at)
+SELECT s.id, g, at, at + interval '1 minute', 1, true, CASE g % 3
+    WHEN 0 THEN '[{"source":"nginx","from":"1.30.1-1~noble","to":"1.30.2-1~noble","packages":2}]'
+    WHEN 1 THEN '[{"source":"openssl","from":"3.0.13-0ubuntu3.6","to":"3.0.13-0ubuntu3.7","packages":2},{"source":"curl","from":"8.5.0-2ubuntu10.6","to":"8.5.0-2ubuntu10.7","packages":3}]'
+    ELSE '[{"source":"php8.4","from":"8.4.28-1+deb","to":"8.4.29-1+deb","packages":14}]' END::jsonb,
+  hosted.sites, CASE WHEN p.pos = 4 AND g = 1 THEN hosted.stopped ELSE '[]' END, at, at, at
+FROM plan p JOIN my_servers s ON s.name = p.name, t0, generate_series(0, 1 + p.pos % 6) g,
+  LATERAL (SELECT n - (g * 4 + 1 || ' days')::interval AS at) time,
+  LATERAL (SELECT count(*)::int AS sites, coalesce(jsonb_agg(jsonb_build_object('id', id, 'name', name)) FILTER (WHERE runtime = 'php'), '[]') AS stopped FROM my_sites WHERE server_id = s.id) hosted;
+
 INSERT INTO daemons(site_id, kind, unit_name, status, created_at, updated_at, last_run_at, last_run_failed, checked_at)
 SELECT s.id, k, s.slug || CASE k WHEN 'web' THEN '-web.service' WHEN 'worker' THEN '-worker@.service' ELSE '-scheduler.timer' END, CASE WHEN s.status = 'down' AND k = 'web' THEN 'failed' WHEN s.status = 'waiting' THEN 'inactive' ELSE 'active' END, n, n,
   CASE WHEN k = 'scheduler' AND s.status <> 'waiting' THEN n - interval '40 seconds' END, CASE WHEN k = 'scheduler' THEN false END, n FROM my_sites s, t0, unnest(ARRAY['web','worker','scheduler']) k;

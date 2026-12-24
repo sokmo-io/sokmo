@@ -13,6 +13,7 @@ use laravel::validation::invalid;
 use serde::{Deserialize, Serialize};
 
 use crate::actions::droplets::STALLED_MINUTES;
+use crate::actions::server_changes::ServerInstalls;
 use crate::actions::updates::ServerUpdates;
 use crate::actions::{connect, server_removal};
 use crate::config::sokmo::Sokmo;
@@ -536,6 +537,11 @@ pub async fn show(
     } else {
         None
     };
+    let installs = if tab == Some(ServerTab::Updates) {
+        Some(Box::pin(ServerInstalls::for_server(&server)).await?)
+    } else {
+        None
+    };
     let can_manage = user.can(ServerPolicy::provision, &server).await?;
 
     let token = if server.status != ServerStatus::Ready {
@@ -743,6 +749,9 @@ pub async fn show(
             }
             if let Some(updates) = &updates {
                 updates,
+            }
+            if let Some(installs) = &installs {
+                installs,
             }
             if let Some(reading) = &reading {
                 reading,

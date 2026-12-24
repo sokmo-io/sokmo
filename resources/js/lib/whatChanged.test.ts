@@ -19,7 +19,7 @@ const change = (minutes: number, more: Partial<SiteChange> = {}): SiteChange => 
     server: null,
     ...more,
 });
-const changed = (...changes: SiteChange[]): WhatChanged => ({ since, hours: 48, changes, more: 0 });
+const changed = (...changes: SiteChange[]): WhatChanged => ({ since, hours: 48, changes, more: 0, sees_updates: true });
 
 const pulse: HealthCheck[] = Array.from({ length: 60 }, (_, i) => ({
     status_code: i < 54 ? 200 : 500,
@@ -58,6 +58,7 @@ describe('a change before a site went down', () => {
 
     it('leads to its own page, and nowhere when there is none', () => {
         expect(changeHref('shop', change(1))).toBe('/sites/shop/environment');
+        expect(changeHref('shop', change(1, { kind: 'packages', server: 'web' }))).toBe('/servers/web/updates');
         expect(changeHref('shop', change(1, { kind: 'deploy', deployment: 'run' }))).toBe('/deployments/run');
         expect(changeHref('shop', change(1, { kind: 'deploy' }))).toBeNull();
         expect(changeHref('shop', change(1, { kind: 'server', server: 'web-1' }))).toBe('/servers/web-1');

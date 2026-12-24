@@ -10,6 +10,7 @@ mod notifications_events;
 mod notifications_settings;
 mod outage_escalation;
 mod server_alerts;
+mod server_changes;
 mod status_page_domains;
 mod status_page_looks;
 mod status_pages;

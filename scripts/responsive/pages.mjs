@@ -751,7 +751,32 @@ const change = (kind, ago, what, note, by, more = {}) => ({
     server: null,
     ...more,
 });
+const oneInstall = {
+    more: 0,
+    list: [
+        {
+            id: 1,
+            at: minutesAgo(190),
+            restarted: false,
+            automatic: true,
+            programs: [{ name: 'Nginx', from: '1.30.1', to: '1.30.2', packages: 1 }],
+            more_programs: 0,
+            sites: 12,
+            stopped: [],
+            more_stopped: 0,
+            services: [],
+        },
+    ],
+};
 const downChanges = [
+    change(
+        'packages',
+        4,
+        'Nginx was updated from 1.30.1 to 1.30.2, with 3 other programs',
+        'acme-logistics-europe-web-1 installed it by itself.',
+        null,
+        { server: 'a' },
+    ),
     change(
         'environment',
         7,
@@ -820,7 +845,7 @@ const siteDown = (minutes, changes, more = 0, where_it_stops = null) => ({
         response_ms: 30 + ((i * 7) % 20),
         checked_at: minutesAgo(59 - i),
     })),
-    what_changed: { since: minutesAgo(minutes), hours: 48, more, changes },
+    what_changed: { since: minutesAgo(minutes), hours: 48, more, changes, sees_updates: more === 0 },
 });
 
 /** A test passed this week, a week ago or, when none ran for long, five weeks ago. */
@@ -1179,7 +1204,13 @@ export function pages({
         {
             name: 'server-updates-silent',
             path: `/servers/${longServer}/updates`,
-            props: { server: { unreachable_since: before } },
+            props: { server: { unreachable_since: before }, installs: { list: [], more: 0 } },
+        },
+        { name: 'server-updates-one', path: `/servers/${longServer}/updates`, props: { installs: oneInstall } },
+        {
+            name: 'server-updates-older-agent',
+            path: `/servers/${longServer}/updates`,
+            props: { installs: { agent_needed: '0.15.0', list: [], more: 0 } },
         },
         {
             name: 'server-disk',
@@ -1501,7 +1532,7 @@ export function pages({
             path: `/sites/${longSite}`,
             props: siteDown(
                 400,
-                downChanges.slice(1),
+                downChanges.slice(2),
                 12,
                 stops(refusedLogin, {
                     database_server: { id: 'b', name: 'acme-logistics-europe-production-database-server-01' },

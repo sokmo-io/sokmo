@@ -4,14 +4,16 @@ use crate::support;
 
 use app::actions::what_changed::{ChangeKind, WhatChanged};
 use app::models::{
-    ActorType, AuditLog, Deployment, DeploymentStatus, HealthCheck, Release, Server, ServerMetric, Site, SiteStatus,
-    Team, User,
+    ActorType, AuditLog, Deployment, DeploymentStatus, HealthCheck, Release, Server, ServerChange, ServerMetric, Site,
+    SiteStatus, Team, User,
 };
 use app::notifications::SiteMonitor;
+use laravel::db::Json;
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
 use laravel::time::{Dates, Timestamp, ToSpan};
 use serde_json::{Value, json};
+use sokmo_engine::updates::changes::ProgramChange;
 
 struct Shop {
     owner: User,
@@ -307,6 +309,76 @@ async fn a_server_that_started_again_is_a_change(app: Application) -> laravel::R
     );
     assert_eq!(changed.changes[0].by, None);
     assert_eq!(changed.changes[0].at, shop.since);
+    Ok(())
+}
+
+#[laravel::test]
+async fn packages_that_the_server_installed_are_a_change(app: Application) -> laravel::Result<()> {
+    app.freeze_second();
+    let mut shop = Shop::down().await?;
+    assert!(!shop.changed().await?.sees_updates);
+    update!(shop.server {
+        ssh_user: "sokmo",
+        agent_version: Some("0.15.0"),
+    })
+    .await?;
+    let program = |source: &str, from: &str, to: &str| ProgramChange {
+        source: source.into(),
+        from: from.into(),
+        to: to.into(),
+        packages: 1,
+    };
+    let nginx = program("nginx", "1.30.1-1", "1.30.2-1");
+    for (record, minutes, automatic, programs) in [
+        (1, 1, true, vec![nginx.clone(), program("bash", "5.2", "5.3")]),
+        (2, 60, false, vec![nginx.clone()]),
+        // Sokmo updated its agent, which has its own line, and this was too long ago.
+        (3, 30, false, vec![program("sokmo-agent", "0.15.0", "0.15.1")]),
+        (4, 49 * 60, true, vec![nginx]),
+    ] {
+        create!(ServerChange {
+            server_id: shop.server.id,
+            record,
+            happened_at: shop.before(minutes),
+            checked_at: shop.before(minutes),
+            checked_by_server: 1u64,
+            restarted: false,
+            automatic,
+            programs: Json(programs),
+            more_programs: 0,
+            sites: 1,
+            stopped: Json(Vec::new()),
+            more_stopped: 0,
+            services: Json(Vec::new()),
+            told_sites: Json(Vec::new()),
+        })
+        .await?;
+    }
+
+    let changed = shop.changed().await?;
+    assert!(changed.sees_updates);
+    let name = &shop.server.name;
+    let said: Vec<_> = changed
+        .changes
+        .iter()
+        .map(|change| (change.kind, change.what.as_str(), change.note.clone().unwrap()))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            (
+                ChangeKind::Packages,
+                "Nginx was updated from 1.30.1 to 1.30.2, with one other program",
+                format!("{name} installed it by itself.")
+            ),
+            (
+                ChangeKind::Packages,
+                "Nginx was updated from 1.30.1 to 1.30.2",
+                format!("On {name}.")
+            ),
+        ]
+    );
+    assert_eq!(changed.changes[0].server, Some(shop.server.public_id));
     Ok(())
 }
 

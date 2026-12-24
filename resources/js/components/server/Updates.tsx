@@ -20,6 +20,7 @@ import type { ServerShowPageProps } from '@/types/pages';
 
 import { InfoRow } from './bits';
 import { FixButton, siteNames, type FixKind } from './FixDialog';
+import { Installed } from './Installed';
 import { RestartRow } from './RestartRow';
 
 /** What waits, what a restart is needed for, and what restarts by itself. */
@@ -37,7 +38,12 @@ export function Updates({
     // All on one page, the overview has said it.
     const errors = page.snapshot?.errors ?? [];
     const { security_updates_pending: security, updates_pending: updates } = m ?? {};
-    useLivePoll(page.tab === 'updates' && !server.switching_agent, 60_000, ['snapshot', 'updates'], 'pause');
+    useLivePoll(
+        page.tab === 'updates' && !server.switching_agent,
+        60_000,
+        ['snapshot', 'updates', 'installs'],
+        'pause',
+    );
     const stale = m ? isStale(m.captured_at) : false;
     // A source that cannot be read says its own date below.
     const looked = (!stale && waiting?.state !== 'unknown' && waiting?.looked_at) || m?.captured_at;
@@ -152,6 +158,8 @@ export function Updates({
                     </ul>
                 </Banner>
             )}
+
+            {page.installs && <Installed server={server} installs={page.installs} />}
 
             <FormAlert title="Couldn’t apply the change" messages={[toasted ? null : errorBag?.operation]} />
             <Card>

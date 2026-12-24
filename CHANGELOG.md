@@ -21,6 +21,13 @@ The logs read the level that an app gives its own line. A `CRITICAL` or `EMERGEN
 before, it looked like any other line. An `INFO` line that only mentions an error is not one, and neither is a request to a page
 with "error" in its address, unless the answer is 500 or more.
 
+After a server installed updates by itself, or was started again, its agent asks every site whether it still answers. When
+sites stop at that moment, the team gets one message instead of one for each site: "3 sites stopped answering at 06:12, right
+after Nginx was updated from 1.30.1 to 1.30.2." When every site answers, there is no message. A new event, **Service did not
+come back**, tells about a service that no longer runs while the sites still answer. The page **Updates** of a server lists what
+was installed, from which version to which, and how the sites took it. The Diary, the list **What changed before it** of a site
+that is down and `server_metrics` for AI agents have the same facts. The server needs agent 0.15.0 for this.
+
 The page of a site that is down shows **Where it stops**: visitors, the web server, the app and its database in a row, with a
 cross on the part or on the line between two parts that does not work. The frame of the server is around what lives on it. For
 this the panel asks the server when somebody opens the page: whether the web server and the app run, what the app answers there,
@@ -864,6 +871,12 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 
 ### 0.15.0 — not published yet
 
+- After packages changed or the server started again, it asks each site once on its own socket or port, and notes which ones
+  answered before and no longer do, which packages came from which version to which, and which services did not come back.
+  When the web server does not run, no site counts as answering. Updates that come in many steps are one record, but the
+  step after which something stopped is a record of its own. `updates status` gives the last 20 of these records.
+- `sokmo-changes.timer` does this 2 minutes after a start of the server, and every 15 minutes notes which sites answer. A
+  site that was down, is being deployed or is being changed does not count.
 - A new question tells where a site that is down stops: whether the web server and the app run, what the app answers on its own
   socket or port, whether the app's login gets into its database, and the newest error of its log with how often it came. It only
   reads and starts nothing. No password leaves the server, and it is never in a command line.

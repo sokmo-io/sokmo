@@ -220,6 +220,37 @@ pub struct ServerMetrics {
     pub latest: Option<MetricsSnapshot>,
     /// Oldest first, up to 49 points.
     pub history: Vec<MetricPoint>,
+    /// What the server installed and when it was started again, newest first, up to 10.
+    pub installed: Vec<ServerInstall>,
+}
+
+/// Packages that a server got, or its restart, and whether its sites still answered afterwards. The
+/// sites stopped after it, which does not prove that it was the cause.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct ServerInstall {
+    /// When it happened, in RFC 3339 format.
+    pub at: String,
+    /// The server was started again.
+    pub restarted: bool,
+    /// The daily updates of the server did it, not a person.
+    pub automatic: bool,
+    pub programs: Vec<InstalledProgram>,
+    /// Programs that are not in the list.
+    pub more_programs: i32,
+    /// How many sites answered before it. `null` for a token that may see only some of them.
+    pub sites: Option<i32>,
+    /// Names of sites that answered before it and not after it. Only sites that the token may see.
+    pub stopped_sites: Vec<String>,
+    /// Services that did not come back.
+    pub stopped_services: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct InstalledProgram {
+    pub name: String,
+    pub from: String,
+    pub to: String,
+    pub packages: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -874,7 +905,7 @@ pub struct StopsAt {
 
 /// What changed on a site and its server in the hours before its health check began to fail. It says
 /// what came before, not that it was the cause. Sokmo does not see what somebody changes on the
-/// server by hand, or the updates that the server installs by itself.
+/// server by hand. Updates that the server installs by itself are in the list from sokmo-agent 0.15.0.
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct ChangedBefore {
     /// When the health check began to fail, in RFC 3339 format.

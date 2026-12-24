@@ -192,6 +192,40 @@ export interface ServerUpdates {
     agent_needed: string;
 }
 
+export interface InstalledProgram {
+    name: string;
+    from: string;
+    to: string;
+    packages: number;
+}
+
+/** What a server installed at one time, or its restart. */
+export interface ServerInstall {
+    id: number;
+    at: Timestamp;
+    restarted: boolean;
+    /** The daily updates of the server did it. */
+    automatic: boolean;
+    /** With what sites need most first. */
+    programs: InstalledProgram[];
+    more_programs: number;
+    /** How many sites answered before it. */
+    sites: number;
+    /** The ones that did not answer after it. Without an ID, the site is gone. */
+    stopped: Array<{ name: string; id?: PublicId }>;
+    more_stopped: number;
+    /** Services that did not come back. */
+    services: string[];
+}
+
+export interface ServerInstalls {
+    /** The first agent that notes them, when this server has an older one. */
+    agent_needed?: string;
+    list: ServerInstall[];
+    /** Older ones that are not in the list. */
+    more: number;
+}
+
 export interface FoundRootKey {
     comment: string;
     kind: string;
@@ -918,6 +952,9 @@ export interface AuditMeta {
     ip?: string | null;
     step?: string | null;
     reason?: string | null;
+    /** What a server installed, and how its sites took it. */
+    installed?: string | null;
+    answered?: string | null;
 }
 
 export interface AuditEntry extends TargetRef {
@@ -1390,7 +1427,8 @@ export interface SiteChange {
         | 'database'
         | 'restart'
         | 'backup'
-        | 'server';
+        | 'server'
+        | 'packages';
     what: string;
     note: string | null;
     by: string | null;
@@ -1411,6 +1449,8 @@ export interface WhatChanged {
     changes: SiteChange[];
     /** Older ones that are not in the list. */
     more: number;
+    /** Its servers note what they install by themselves. */
+    sees_updates: boolean;
 }
 
 export type StopKind = 'visitors' | 'web_server' | 'app' | 'database';

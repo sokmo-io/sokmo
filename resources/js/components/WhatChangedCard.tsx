@@ -19,8 +19,7 @@ import {
 } from '@/lib/whatChanged';
 import type { HealthCheck, SiteAnswerTimes, SiteChange, WhatChanged } from '@/types/models';
 
-const BLIND =
-    'It does not see what somebody changes on the server itself, or updates that the server installs at night.';
+const BLIND = 'It does not see what somebody changes on the server itself';
 
 /** The checks as bars, and a mark where each change was. */
 function Strip({ strip, nearest }: { strip: ChangeStrip; nearest: SiteChange | null }) {
@@ -179,6 +178,7 @@ export function WhatChangedCard({
                     </>
                 )}
                 {BLIND}
+                {changed.sees_updates ? '.' : ', or updates that the server installs at night.'}
             </p>
         </Card>
     );

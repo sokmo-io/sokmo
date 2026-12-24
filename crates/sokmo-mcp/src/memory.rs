@@ -189,6 +189,7 @@ impl PanelApi for InMemoryPanel {
             status: crate::MeasurementStatus::Missing,
             latest: None,
             history: vec![],
+            installed: vec![],
         })
     }
 
