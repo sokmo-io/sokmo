@@ -997,9 +997,6 @@ fn the_oldest_packages_go_first_and_a_repository_goes_whole() {
         let time = SystemTime::now() - Duration::from_secs(age);
         let times = fs::FileTimes::new().set_accessed(time).set_modified(time);
         File::open(&path).unwrap().set_times(times).unwrap();
-        if let Some(repository) = path.parent().filter(|parent| parent.parent().unwrap().ends_with("vcs")) {
-            File::open(repository).unwrap().set_times(times).unwrap();
-        }
     };
     write("files/acme/new.zip", 400, 10);
     write("files/acme/old.zip", 400, 1000);

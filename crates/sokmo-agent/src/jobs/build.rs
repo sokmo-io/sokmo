@@ -263,11 +263,10 @@ fn keep_newest(folder: &Path, most: u64) -> Result<()> {
                 open.push(entry.path());
                 continue;
             }
-            let used = about.accessed()?.max(about.modified()?);
-            let size = if about.is_dir() {
-                size_of(&entry.path())?
+            let (size, used) = if about.is_dir() {
+                size_and_use(&entry.path())?
             } else {
-                about.len()
+                (about.len(), last_use(&about)?)
             };
             kept.push((used, size, entry.path(), about.is_dir()));
         }
@@ -287,21 +286,28 @@ fn keep_newest(folder: &Path, most: u64) -> Result<()> {
     Ok(())
 }
 
-fn size_of(folder: &Path) -> Result<u64> {
-    let mut size = 0;
+fn last_use(about: &fs::Metadata) -> Result<SystemTime> {
+    Ok(about.accessed()?.max(about.modified()?))
+}
+
+/// Only its files say when a folder was used: to list it, as this does, counts as a look at the folder itself.
+fn size_and_use(folder: &Path) -> Result<(u64, SystemTime)> {
+    let (mut size, mut used) = (0, SystemTime::UNIX_EPOCH);
     for entry in there(fs::read_dir(folder))?.into_iter().flatten() {
         let entry = entry?;
         // The entry itself, not what a link leads to.
         let Some(about) = there(entry.metadata())? else {
             continue;
         };
-        size += if about.is_dir() {
-            size_of(&entry.path())?
+        let (more, when) = if about.is_dir() {
+            size_and_use(&entry.path())?
         } else {
-            about.len()
+            (about.len(), last_use(&about)?)
         };
+        size += more;
+        used = used.max(when);
     }
-    Ok(size)
+    Ok((size, used))
 }
 
 /// Whether the kernel ended a part of the build. `true` in it: because the build reached its own limit, and
