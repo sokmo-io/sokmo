@@ -7,6 +7,10 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+A new site on PHP that does not say which database it uses gets **MySQL** as the suggestion, because most Laravel apps on
+PHP use it. Rust and Go apps still get PostgreSQL. When the files of the app name a database, that one is suggested as
+before, and you can always choose another one.
+
 The form for an app server and a database server has room for the name beside "Suggested" on a small laptop. The form for
 one server says that MySQL can be added later.
 

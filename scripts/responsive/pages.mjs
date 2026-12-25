@@ -544,6 +544,11 @@ const databaseChoices = [
     }),
     withDatabase('unread', { servers: longServer(databaseHost([postgres], null)) }),
     withDatabase('sqlite', { servers: longServer(databaseHost([postgres], roomForMysql)), press: ['SQLite'] }),
+    withDatabase(
+        'fresh',
+        { repo: 'acme/shop', servers: [shopServer] },
+        { ...mysqlApp, database: guessed('sqlite', '.env.example') },
+    ),
     withDatabase('remote', { servers: [appOnly], database_servers: keepers.slice(0, 1) }),
     withDatabase('remote-many', { servers: [appOnly], database_servers: keepers }),
     withDatabase('remote-none', { servers: [appOnly], database_servers: [] }),

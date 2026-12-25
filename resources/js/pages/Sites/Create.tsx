@@ -400,7 +400,7 @@ export default function SitesCreate({
     const health_path = form.data.health_path ?? healthPath(project);
     const phpRefused =
         php?.suggested && php.choices.some((choice) => choice.version === php_version && !choice.allowed);
-    const wish = suggestedDatabase(project);
+    const wish = suggestedDatabase(project, runtime);
     const own = server?.role !== 'app';
     const places: DatabasePlace[] = own
         ? ['local', ...(database_servers.length ? ['server' as const] : []), 'none']
