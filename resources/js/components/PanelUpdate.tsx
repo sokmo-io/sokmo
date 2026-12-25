@@ -210,7 +210,6 @@ export function NewReleaseCard({
     const { panel_version } = usePage().props;
     const { release, updater_installed } = updates;
     const { post, processing, errors } = useForm({ version: release.version });
-    const host = typeof window === 'undefined' ? 'panel.example.com' : window.location.hostname;
     return (
         <Card as="section" tone="accent" aria-labelledby="panel-release-title">
             <CardHeader
@@ -237,13 +236,9 @@ export function NewReleaseCard({
                     <div className="flex flex-col gap-2">
                         <p className="text-[12.5px] leading-relaxed text-fg-muted">
                             This server can’t update from here yet. Run this on it once, as a user with sudo. After that
-                            you update from this page. If you gave an email for certificates, add{' '}
-                            <code className="font-mono text-[11.5px]">--email</code> again.
+                            you update from this page.
                         </p>
-                        <CommandBox
-                            value={`curl -fsSL "${release.installer_url}" | sudo bash -s -- --version ${release.version} --domain ${host}`}
-                            label="Copy command"
-                        />
+                        <CommandBox value="curl -fsSL https://sokmo.io/install.sh | sudo bash" label="Copy command" />
                     </div>
                 )}
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-2">

@@ -141,8 +141,6 @@ pub mod about {
         notes: Option<String>,
         published_at: Option<Timestamp>,
         url: String,
-        /// For a server without the updater.
-        installer_url: String,
     }
 
     pub async fn show(
@@ -156,7 +154,6 @@ pub mod about {
             Some(Updates {
                 release: known.newer()?.map(|version| NewRelease {
                     url: format!("https://github.com/{REPOSITORY}/releases/tag/{version}"),
-                    installer_url: format!("https://raw.githubusercontent.com/{REPOSITORY}/{version}/ops/install.sh"),
                     version: version.to_string(),
                     notes: known.notes,
                     published_at: known.published_at,

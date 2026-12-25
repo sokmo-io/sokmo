@@ -80,6 +80,8 @@ and Ubuntu has a few of its own, such as for the time.
 
 ## Installing and updating the panel
 
-`ops/install.sh` comes from `raw.githubusercontent.com`. It asks `api.github.com` for the newest version and downloads it
-from `github.com`. The panel's server then uses the same package servers and Let's Encrypt as the servers above. An
-update starts only when somebody presses **Update now**.
+`sokmo.io/install.sh` is a short script on the website. It asks `api.github.com` for the newest version and gets
+`ops/install.sh` of that version from `raw.githubusercontent.com`, which downloads the release from `github.com`. Before the
+installation and at its end, the installer asks the server's own DNS for the domain of the panel. It does not ask another
+service for the server's address. The panel's server then uses the same package servers and Let's Encrypt as the servers
+above. An update starts only when somebody presses **Update now**.
