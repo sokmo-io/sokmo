@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use sokmo_github::webhook::WorkflowRun;
 
 use crate::actions::deployments::{FoundBuild, check_set_up};
+use crate::actions::server_builds::builds_here;
 use crate::jobs::{DeployWorkflowRun, LookForBuilds};
 use crate::models::{GitHubApp, Site};
 use crate::services::github::{Builds, GitHub, Repository, RunBuild};
@@ -75,7 +76,7 @@ pub async fn look(github: &GitHub, app: &GitHubApp) -> laravel::Result<()> {
     let sites = Site::query().filter(Site::team_id.eq(app.team_id)).get().await?;
     let sites: Vec<_> = sites
         .into_iter()
-        .filter(|site| !site.removing() && check_set_up(site).is_ok())
+        .filter(|site| !site.removing() && !builds_here(site) && check_set_up(site).is_ok())
         .collect();
     if sites.is_empty() {
         return Ok(());
@@ -225,6 +226,7 @@ impl Candidate {
                 sha: run.head_sha.to_lowercase(),
                 run_id: run.id,
                 run_attempt: Some(run.run_attempt.unwrap_or(1)),
+                started_at: run.run_started_at.as_deref().and_then(|at| at.parse().ok()),
                 received_at: Some(finished.unwrap_or(self.build.made_at)),
                 installation_id,
                 message: run.head_commit.as_ref().map(|c| c.message.clone()).unwrap_or_default(),

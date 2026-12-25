@@ -118,6 +118,11 @@ describe('the banner of a site', () => {
         expect(story({ latest: { ...failed, status: 'running' }, failedBuild: build })).toBeNull();
     });
 
+    it('says nothing about a build that somebody stopped', () => {
+        expect(story({ latest: failed })).not.toBeNull();
+        expect(story({ latest: { ...failed, release_id: undefined, build_stopped: true } })).toBeNull();
+    });
+
     it('offers a rollback when the failed deploy is live and there is a way back', () => {
         const live = { ...down, release_id: 2, release_sha: 'e19c3f4' };
         const told = story({ site: live, latest: failed, rollbackSha: 'b7e21d0ffffffff' });

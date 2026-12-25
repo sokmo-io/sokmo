@@ -1,0 +1,137 @@
+// @vitest-environment happy-dom
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
+
+import { DeployDialog, previewDeploy } from '@/components/deploy/DeployDialog';
+import DeploymentShow from '@/pages/Deployments/Show';
+import type { DeploymentDetail, SiteDetail } from '@/types/models';
+
+const panelJson = vi.hoisted(() => vi.fn());
+const post = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/panelHttp', () => ({ panelJson, responseStatus: () => 502 }));
+vi.mock('@inertiajs/react', () => ({
+    Link: 'a',
+    router: { on: () => () => {}, post },
+    usePage: () => ({
+        url: '/deployments/run',
+        flash: {},
+        props: { team: { id: 'acme' }, teams: [{ id: 'acme', name: 'Acme', role: 'owner' }] },
+    }),
+    usePoll: () => ({ start: vi.fn(), stop: vi.fn() }),
+    useForm: (data: object) => ({ data, errors: {} }),
+}));
+
+const at = '2026-12-25T10:00:00Z';
+const site = {
+    id: 'shop',
+    name: 'shop',
+    slug: 'shop',
+    domain: 'shop.example.com',
+    runtime: 'php',
+    server_name: 'fra-app-1',
+    health_path: '/up',
+    status: 'up',
+    release_id: 1,
+    release_sha: '4c1f9aa',
+} as SiteDetail;
+const deployment = {
+    id: 'run',
+    release_id: 2,
+    sha: 'b7e21d0',
+    full_sha: 'b7e21d0'.padEnd(40, '0'),
+    message: 'Show the price with tax',
+    trigger: 'push',
+    actor: 'Ada',
+    status: 'failed',
+    cause: null,
+    findings: [],
+    restored_healthy: null,
+    previous_release_id: 1,
+    previous_sha: '4c1f9aa',
+    created_at: at,
+    started_at: at,
+} as unknown as DeploymentDetail;
+
+let root: Root;
+beforeEach(() => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    root = createRoot(document.body.appendChild(document.createElement('div')));
+});
+afterEach(() => {
+    act(() => root.unmount());
+    document.body.replaceChildren();
+    vi.unstubAllGlobals();
+});
+const show = (build_stopped: boolean) =>
+    act(() =>
+        root.render(
+            <DeploymentShow
+                deployment={{ ...deployment, build_stopped }}
+                site={site}
+                steps={[
+                    { position: 1, key: 'build_code', label: 'Get the code', status: 'skipped', duration_ms: null },
+                ]}
+                log={[]}
+                can_deploy
+            />,
+        ),
+    );
+const text = () => document.body.textContent!.replaceAll('\u00a0', ' ');
+
+it('calls a stopped build stopped, and explains no failure', () => {
+    show(false);
+    expect(text()).toMatch(/failed/i);
+    expect(document.querySelector('.text-danger-fg')).not.toBeNull();
+
+    show(true);
+    expect(text()).toContain('Stopped');
+    expect(text()).not.toMatch(/failed/i);
+    expect(document.querySelector('.text-danger-fg')).toBeNull();
+    expect([...document.querySelectorAll('button')].some((one) => one.textContent === 'Deploy again')).toBe(true);
+});
+
+it('opens the log at a step of the build, which comes before the first one', () => {
+    window.location.hash = '#step--2';
+    act(() =>
+        root.render(
+            <DeploymentShow
+                deployment={deployment}
+                site={site}
+                steps={[-2, 1].map((position) => ({
+                    position,
+                    key: `step${position}`,
+                    label: 'Step',
+                    status: 'ok',
+                    duration_ms: 1,
+                }))}
+                log={['step1', 'step1', 'step-2'].map((step_key) => ({ msg: 'Line', step_key }) as never)}
+                can_deploy
+            />,
+        ),
+    );
+    expect(window.location.hash).toBe('#L3');
+    window.location.hash = '';
+});
+
+it('says when the live commit is built again', async () => {
+    panelJson.mockResolvedValue({
+        name: 'shop',
+        branch: 'main',
+        server: 'fra-app-1',
+        sha: '4c1f9aa'.padEnd(40, '0'),
+        live_sha: '4c1f9aa'.padEnd(40, '0'),
+        message: 'Live',
+        redeploy: false,
+        rebuild: true,
+        builds_on: 'server',
+    });
+    act(() => root.render(<DeployDialog />));
+    await act(async () => previewDeploy('shop'));
+    expect(text()).toContain('This builds the live commit again, into a new release.');
+    expect(text()).not.toContain('redeploys the live release');
+    const buttons = [...document.querySelectorAll('button')];
+    act(() => buttons.find((button) => button.textContent?.startsWith('Deploy'))!.click());
+    // The panel refuses it when the site is built somewhere else by now.
+    expect(post.mock.calls[0][1]).toMatchObject({ builds_on: 'server' });
+});

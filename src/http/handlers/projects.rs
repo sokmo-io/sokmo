@@ -68,6 +68,8 @@ struct ProjectDeploy {
     sha: String,
     message: String,
     status: DeploymentStatus,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    build_stopped: bool,
     created_at: Timestamp,
 }
 
@@ -142,6 +144,7 @@ async fn project_deploys(project: &Project) -> laravel::Result<Vec<ProjectDeploy
             sha: deployment.release.short_sha().to_owned(),
             message: deployment.release.message.lines().next().unwrap_or_default().to_owned(),
             status: deployment.status,
+            build_stopped: deployment.build_stopped,
             created_at: deployment.created_at,
         })
         .collect())

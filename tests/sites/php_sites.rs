@@ -1149,6 +1149,17 @@ async fn the_reason_why_a_version_stays_is_shown_and_another_try_is_allowed(app:
     assert!(!again && change.leftover == Some(PhpLeftover::Kept));
     assert!(change.removal_error.as_ref().unwrap().contains("busy with another job"));
 
+    // The connection broke, and the job can still be on its way to the server.
+    remove(&app, &owner, &site).await.assert_redirect();
+    let runner = support::backups::server("0.14.0");
+    runner.on_key("job.start", FakeResponse::exit(255).stderr("Connection timed out"));
+    runner.on_key("job.status", support::backups::unknown());
+    let (change, again) = step(&change, &runner).await?;
+    assert!(again && change.leftover == Some(PhpLeftover::Removing));
+    app.travel(4.minutes());
+    let (change, again) = step(&change, &runner).await?;
+    assert!(!again && change.leftover == Some(PhpLeftover::Kept));
+
     // One that gives no answer at all.
     remove(&app, &owner, &site).await.assert_redirect();
     let runner = support::backups::server("0.14.0");
@@ -2821,6 +2832,18 @@ async fn a_start_without_any_answer_counts_as_silence(app: Application) -> larav
     // One look to be sure, and then the worker is free.
     assert_eq!((asked("job.start"), asked("job.status")), (1, 2));
     assert_eq!(newest().await?.state, PhpChangeState::Running);
+
+    // Nor is it an end when the server does not know the job yet, which can still be on its way.
+    let other = live(&team, "0.15.0").await?;
+    ask(&app, &owner, &other, "8.5").await.assert_redirect();
+    let runner = support::backups::server("0.15.0");
+    runner.on_key("job.start", FakeResponse::exit(255).stderr("Connection timed out"));
+    runner.on_key("job.status", support::backups::unknown());
+    let (change, again) = step(&newest().await?, &runner).await?;
+    assert!(again && change.state == PhpChangeState::Running);
+    app.travel(4.minutes());
+    let (change, again) = step(&change, &runner).await?;
+    assert!(!again && change.state == PhpChangeState::Failed);
     Ok(())
 }
 

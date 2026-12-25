@@ -98,6 +98,7 @@ mod tests {
                         | ToolName::ApplyServerTuning
                         | ToolName::SetArrival
                         | ToolName::SetProtection
+                        | ToolName::SetBuild
                 ),
                 "{tool}"
             );

@@ -108,6 +108,8 @@ struct LatestDeploy {
     site: String,
     status: String,
     at: Timestamp,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    build_stopped: bool,
 }
 
 #[derive(db::FromRow)]
@@ -169,7 +171,8 @@ impl ServerContents {
         .select_as()
         .await?;
         let latest_deploy = db::query!(
-            "SELECT d.public_id AS id, s.name AS site, d.status, COALESCE(d.finished_at, d.started_at, d.created_at) AS at
+            "SELECT d.public_id AS id, s.name AS site, d.status, d.build_stopped,
+                COALESCE(d.finished_at, d.started_at, d.created_at) AS at
             FROM sites s CROSS JOIN LATERAL (
                 SELECT * FROM deployments WHERE site_id = s.id ORDER BY created_at DESC, id DESC LIMIT 1
             ) AS d

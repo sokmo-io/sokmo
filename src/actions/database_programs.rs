@@ -947,7 +947,8 @@ async fn send(remote: &dyn Remote, added: &mut ServerDatabase, mut server: Serve
         Err(error) => {
             tracing::warn!(server_database_id = id, %error, "the server did not confirm an installation");
             match jobs::status(&connection, &job).await {
-                Ok(JobAnswer::Unknown) => Err(error.to_string()),
+                Ok(JobAnswer::Unknown) if jobs::said_no(&error) => Err(error.to_string()),
+                // Also when it does not know the job yet: it writes that down only after its preparations.
                 Ok(_) => Ok(Next::Ask),
                 Err(_) => Ok(Next::Silent),
             }

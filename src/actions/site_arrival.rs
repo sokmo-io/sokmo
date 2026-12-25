@@ -116,7 +116,8 @@ pub enum Saved {
 }
 
 pub async fn save(user: &User, site: &Site, arrival: Arrival) -> laravel::Result<(Site, Saved)> {
-    db::transaction(async |_| {
+    // Boxed: the row of a site is large, and a debug build would overflow a worker's stack.
+    Box::pin(db::transaction(async |_| {
         let (server, mut site) = site_domains::lock(site).await?;
         if site.removing() {
             invalid!(how => "This site is being removed.");
@@ -153,7 +154,7 @@ pub async fn save(user: &User, site: &Site, arrival: Arrival) -> laravel::Result
         let started = site.setup_status != SetupStatus::Pending;
         site_domains::apply_soon(&mut site).await?;
         Ok((site, if started { Saved::Started } else { Saved::Later }))
-    })
+    }))
     .await
 }
 

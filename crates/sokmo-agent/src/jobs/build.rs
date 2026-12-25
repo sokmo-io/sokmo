@@ -424,7 +424,13 @@ fn used_memory(host: &impl Host) -> u64 {
 
 impl<H: Host> Build<'_, H> {
     pub fn run(&self, status: &mut JobStatus, work: &BuildWork) -> Result<Option<JobProblem>> {
-        let secrets = work.sign_in.as_deref().map(secrets).unwrap_or_default();
+        let mut secrets = work.sign_in.as_deref().map(secrets).unwrap_or_default();
+        // The shell repeats a line that it cannot read.
+        let own = work.install.iter().flat_map(|command| command.lines());
+        secrets.extend(own.map(|line| line.trim().to_owned()).filter(|line| line.len() >= 6));
+        // A line can begin like another one, and what is left of the longer one would stay readable.
+        secrets.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+        secrets.dedup();
         let log = Log::new(&log_path(self.root, self.id), secrets)?;
         let mut running = Running {
             build: self,
@@ -659,9 +665,12 @@ impl<H: Host> Running<'_, '_, H> {
 
         self.begin(JobStep::PreparingApp)?;
         let own = work.install.as_deref().unwrap_or(INSTALL);
-        for line in own.lines().filter(|line| !line.trim().is_empty()) {
-            self.log.borrow_mut().say(&format!("$ {line}"));
-        }
+        // More people read the log than may read the command, and it can hold a password.
+        let line = match work.install {
+            Some(_) => "Running your install command".to_owned(),
+            None => format!("$ {INSTALL}"),
+        };
+        self.log.borrow_mut().say(&line);
         let mut prepare = tools(&["/bin/bash", "-e", "-o", "pipefail", "-c", COMMAND], vec![app()]);
         // Only the packages themselves, and nobody can change them for the next build. The rest that Composer
         // keeps can hold an address of a private repository.

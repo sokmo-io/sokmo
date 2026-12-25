@@ -120,6 +120,8 @@ export interface Detection {
     go_command: string | null;
     workflow: boolean | null;
     workflow_file?: string | null;
+    /** Whether a push to the branch starts it. Nothing when Sokmo cannot tell. */
+    builds_branch?: boolean | null;
     /** The PHP version the workflow builds with. */
     workflow_php?: string | null;
     program?: Answer<string>;
@@ -129,6 +131,8 @@ export interface Detection {
     apps?: FolderApps | null;
     /** Without a workflow: the one to add. Several when Sokmo could not read what the app is. */
     build_files?: BuildFile[];
+    /** Whether its own server can build this app, and why not. */
+    server_build?: { possible: boolean; reason: string | null };
 }
 
 export interface Finding {
@@ -212,7 +216,8 @@ function language(project: Project, kind: AppKind): Finding {
 const KEYS = 4;
 
 /** What Sokmo says about the app, one line for each thing, in the order a person asks. */
-export function findings(detection: Detection): Finding[] {
+/** `onServer`: its own server builds the site, so a workflow does not matter. */
+export function findings(detection: Detection, onServer = false): Finding[] {
     const project = detection.project;
     const kind = project?.kind.value;
     if (!project || !kind) return [];
@@ -238,7 +243,9 @@ export function findings(detection: Detection): Finding[] {
     }
     // The version of PHP is a choice, with a field of its own.
     if (kind !== 'laravel_php') lines.push(language(project, kind));
-    if (detection.workflow !== null) {
+    if (onServer) {
+        lines.push({ id: 'build', label: 'Build', value: 'On its server', certainty: 'found' });
+    } else if (detection.workflow !== null) {
         lines.push({
             id: 'build',
             label: 'Build',
@@ -375,7 +382,7 @@ export function anyPhp({ suggested, choices }: PhpDefaults): PhpFindings {
     };
 }
 
-/** What a PHP app needs that the server or the build does not give it yet. */
+/** What a PHP app needs that the server or the build does not give it yet. `detection`: only when GitHub builds it. */
 export function phpNeeds(php: PhpFindings, chosen: string | null, detection?: Detection): string[] {
     const { addable_extensions: add, missing_extensions: missing } = php;
     const built = detection?.workflow ? detection.workflow_php : null;

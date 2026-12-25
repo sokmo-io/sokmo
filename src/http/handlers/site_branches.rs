@@ -5,7 +5,8 @@ use laravel::prelude::*;
 use laravel::validation::invalid;
 use serde_json::{Value, json};
 
-use crate::models::{AuditLog, Site, SitePolicy, User};
+use crate::actions::server_builds;
+use crate::models::{AuditLog, NextPush, Site, SitePolicy, User};
 use crate::services::build_file::{Build, build_file};
 use crate::services::github::GitHub;
 
@@ -40,6 +41,8 @@ pub async fn show(
             json!({
                 "workflow": found.workflow, "file": found.workflow_file, "builds_branch": found.builds_branch,
                 "build_file": build_file.flatten(),
+                // Known only when Sokmo read the app, for the file to add.
+                "server_build": found.project.is_some().then_some(&found.server_build),
             })
         }
     }))
@@ -58,15 +61,18 @@ pub async fn update(
     site: Site,
     Valid(input): Valid<NewBranch>,
 ) -> laravel::Result<Redirect> {
-    let site = db::transaction(async |_| {
+    let (site, ended) = db::transaction(async |_| {
         let mut site = Site::query().lock_for_update().find_or_fail(site.id).await?;
         if site.removing() {
             invalid!(branch => "This site is being removed.");
         }
         let old = site.branch.clone();
+        let mut ended = None;
         if old != input.branch {
             update!(site {
                 branch: input.branch.as_str(),
+                // A push to the old branch that still waits for the server.
+                next_push: None::<db::Json<NextPush>>,
                 builds_since: laravel::now(),
             })
             .await?;
@@ -80,10 +86,14 @@ pub async fn update(
                 Some(meta),
             )
             .await?;
+            ended = Box::pin(server_builds::drop_waiting(site.id)).await?;
         }
-        Ok(site)
+        Ok((site, ended))
     })
     .await?;
+    if let Some(ended) = &ended {
+        Box::pin(server_builds::tell(ended)).await;
+    }
     inertia::flash("success", format!("{} deploys from {} now.", site.name, site.branch))?;
     Ok(redirect!(super::sites::show, &site, "settings"))
 }

@@ -105,7 +105,7 @@ export function FirstDeploy({ site, keys, canManage, canDeploy, onEnvironment, o
                     }
                 >
                     {ready
-                        ? `Ships the latest build of ${site.branch ?? 'your branch'}. A push there deploys by itself too.`
+                        ? `${site.builds_on === 'server' ? 'Builds the newest commit' : 'Ships the latest build'} of ${site.branch ?? 'your branch'}. A push there deploys by itself too.`
                         : 'Possible once the setup is done.'}
                 </Step>
             </ol>

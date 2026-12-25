@@ -30,6 +30,8 @@ const noteTone: Record<TouchedRelease['tone'], string> = {
 /** All steps in one line, for a phone. */
 export function stepsInOneLine(steps: DeploymentStep[]): { state: StepState; text: string } {
     const failed = steps.find((step) => step.status === 'failed');
+    // Nothing stops after it: the release is live.
+    if (failed?.key === 'after_live') return { state: 'failed', text: 'The command after going live failed' };
     if (failed) return { state: 'failed', text: `Stopped at ${stepName(failed)}` };
     const running = steps.find((step) => step.status === 'running');
     if (running) return { state: 'running', text: `Now at ${stepName(running)}` };

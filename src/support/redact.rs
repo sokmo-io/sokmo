@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
 
 use crate::actions::environments::unquote;
-use crate::models::Site;
+use crate::models::{Deployment, Site};
 
 const REDACTED: &str = "[redacted]";
 
@@ -60,25 +60,18 @@ impl Redactor {
     /// A redactor for what the site's `.env` has now, what it had, and what it gets next: the app may
     /// still use an old value, and its log keeps the lines from before.
     pub fn for_site(site: &Site) -> Self {
-        let text = |saved: &Option<laravel::crypt::Encrypted<String>>| saved.as_deref().cloned().unwrap_or_default();
-        let config = &site.environment_config_keys;
-        let environment = text(&site.environment);
-        let mut found = Found::default();
-        found.read(&environment, config);
-        found.read(&text(&site.environment_before), config);
-        found.read(&format!("DATABASE_URL={}", text(&site.pending_database_url)), config);
+        Found::of(site).into_redactor()
+    }
 
-        // An old line can name a key that is still there.
-        let mut old = Found {
-            known: std::mem::take(&mut found.known),
-            ..Found::default()
-        };
-        old.read(&text(&site.environment_retired), &[]);
-        // What people can read in the panel now needs no hiding.
-        let shown: HashSet<String> = readable(&environment, config).collect();
-        old.secrets.retain(|secret| !shown.contains(secret));
-        found.secrets.extend(old.secrets);
-        found.passwords.extend(old.passwords);
+    /// The same for the log of a deploy, which can repeat the site's own commands. Only who may change those
+    /// reads them.
+    pub fn for_deploy(site: &Site, deployment: &Deployment) -> Self {
+        let mut found = Found::of(site);
+        if let Some(own) = &deployment.build_commands {
+            let own = [&own.install, &own.before_live, &own.after_live];
+            let lines = own.into_iter().flatten().flat_map(|command| command.lines());
+            found.secrets.extend(lines.map(|line| line.trim().to_owned()));
+        }
         found.into_redactor()
     }
 
@@ -136,6 +129,32 @@ struct Found {
 }
 
 impl Found {
+    fn of(site: &Site) -> Self {
+        let text = |saved: &Option<laravel::crypt::Encrypted<String>>| saved.as_deref().cloned().unwrap_or_default();
+        let config = &site.environment_config_keys;
+        let environment = text(&site.environment);
+        let mut found = Found::default();
+        found.read(&environment, config);
+        found.read(&text(&site.environment_before), config);
+        found.read(&format!("DATABASE_URL={}", text(&site.pending_database_url)), config);
+
+        // An old line can name a key that is still there.
+        let mut old = Found {
+            known: std::mem::take(&mut found.known),
+            ..Found::default()
+        };
+        old.read(&text(&site.environment_retired), &[]);
+        // What people can read in the panel now needs no hiding.
+        let shown: HashSet<String> = readable(&environment, config).collect();
+        old.secrets.retain(|secret| !shown.contains(secret));
+        found.secrets.extend(old.secrets);
+        found.passwords.extend(old.passwords);
+        if let Some(sign_in) = site.composer_auth.as_deref() {
+            found.secrets.extend(sokmo_engine::build::secrets(sign_in));
+        }
+        found
+    }
+
     fn read(&mut self, environment: &str, config: &[String]) {
         for line in environment.lines() {
             let line = line.trim();

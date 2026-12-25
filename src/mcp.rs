@@ -24,7 +24,8 @@ use sokmo_mcp::{
 use crate::actions;
 use crate::actions::backup_coverage::{Coverage, Of, SiteCoverage};
 use crate::actions::database_answers::SiteDatabaseStopped;
-use crate::actions::deployments::{Actor, NotSetUp, RollbackRefused, SiteBusy};
+use crate::actions::deployments::{Actor, NotSetUp, ReleaseChanged, RollbackRefused, SiteBusy};
+use crate::actions::server_builds::{self, Help};
 use crate::actions::site_look::WhereItStops;
 use crate::actions::what_changed::WhatChanged;
 use crate::http::resources::show_unchecked;
@@ -40,6 +41,7 @@ use crate::support::redact::Redactor;
 use crate::support::writes::once;
 
 mod arrival;
+mod builds;
 mod new_sites;
 mod protection;
 mod tuning;
@@ -292,6 +294,7 @@ fn deployment(deployment: &Deployment, release: Option<&Release>) -> sokmo_mcp::
         actor: deployment.actor.clone(),
         status: status(deployment.status),
         cause: deployment.cause.clone(),
+        build_stopped: deployment.build_stopped,
         findings: deployment
             .findings
             .iter()
@@ -322,13 +325,36 @@ fn started(deployment: &Deployment) -> DeploymentStarted {
     }
 }
 
+/// Builds the newest commit of the branch on the server of the site.
+async fn build_commit(site: &Site, sha: &str, actor: Actor<'_>) -> Result<laravel::Result<Deployment>> {
+    let github = laravel::resolve::<crate::services::github::GitHub>()
+        .await
+        .map_err(internal)?;
+    let head = github
+        .branch_head(site)
+        .await
+        .map_err(|error| PanelError::Conflict(format!("Could not read the branch. {error}")))?
+        .ok_or_else(|| PanelError::NotFound(format!("{} has no branch {}.", site.repository, site.branch)))?;
+    if head.sha != sha {
+        return Err(PanelError::InvalidInput(format!(
+            "The newest commit of {} is {}. A server builds only that one.",
+            site.branch, head.sha
+        )));
+    }
+    Ok(server_builds::deploy(site, head, Trigger::Mcp, actor).await)
+}
+
 /// Maps the errors of queueing a deploy: a busy site is a conflict the agent can wait out.
 fn queue_error(error: laravel::Error) -> PanelError {
     if error.is::<SiteBusy>() {
         PanelError::Conflict(
             "Wait for the active deploy, setup, command or switch of its database to finish. Follow deploys with deploy_log.".to_owned(),
         )
-    } else if error.is::<NotSetUp>() {
+    } else if error.is::<NotSetUp>()
+        || error.is::<ReleaseChanged>()
+        || error.is::<server_builds::NewerCommit>()
+        || error.is::<server_builds::SiteChanged>()
+    {
         PanelError::Conflict(error.to_string())
     } else if error.is::<RollbackRefused>() {
         PanelError::InvalidInput(error.to_string())
@@ -934,6 +960,27 @@ impl PanelApi for Panel {
             .await
     }
 
+    async fn get_build(&self, caller: &Caller, site_id: i64) -> Result<sokmo_mcp::Build> {
+        self.context
+            .clone()
+            .scope(async move {
+                let mut site = authorized_site(&self.call, caller, site_id, false).await?;
+                site.load(Site::server).await.map_err(internal)?;
+                Box::pin(builds::of(&site)).await
+            })
+            .await
+    }
+
+    async fn set_build(&self, caller: &Caller, input: sokmo_mcp::SetBuild) -> Result<sokmo_mcp::Build> {
+        self.context
+            .clone()
+            .scope(async move {
+                let (user, site) = managed_site(&self.call, caller, input.site_id).await?;
+                Box::pin(builds::set(&user, &site, input)).await
+            })
+            .await
+    }
+
     async fn list_repositories(&self, caller: &Caller, search: &str) -> Result<sokmo_mcp::RepositoryList> {
         self.context
             .clone()
@@ -1067,6 +1114,7 @@ impl PanelApi for Panel {
                     return Err(PanelError::Conflict("Choose a ready server.".into()));
                 }
                 let input = NewSite {
+                    builds_on: Some(whole.builds_on),
                     project_id,
                     database: site.database.map(|choice| match choice {
                         sokmo_mcp::DatabaseChoice::Local => "local".into(),
@@ -1129,6 +1177,7 @@ impl PanelApi for Panel {
                     name: site.name,
                     branch: site.branch,
                     health_path: site.health_path,
+                    builds_on: builds::told(site.builds_on),
                     to_do: whole.to_do,
                 })
             })
@@ -1419,14 +1468,14 @@ impl PanelApi for Panel {
                     .get()
                     .await
                     .map_err(internal)?;
-                let redactor = Redactor::for_site(&site);
+                let redactor = Redactor::for_deploy(&site, &found);
 
                 Ok(DeployLog {
                     deployment: deployment(&found, Some(&found.release)),
                     steps: steps
                         .into_iter()
                         .map(|step| sokmo_mcp::DeploymentStep {
-                            position: u16::try_from(step.position).unwrap_or_default(),
+                            position: step.position,
                             key: step.key,
                             label: step.label,
                             status: match step.status {
@@ -1477,23 +1526,34 @@ impl PanelApi for Panel {
             .clone()
             .scope(async move {
                 let site = authorized_site(&self.call, &caller, site_id, true).await?;
-                let release = site
+                let mut releases = site
                     .releases()
                     .filter(Release::sha.eq(&sha))
                     .order_by(Release::id.desc())
-                    .first()
+                    .get()
                     .await
-                    .map_err(internal)?
-                    .ok_or_else(|| {
-                        PanelError::InvalidInput(format!("No build of {sha} is known. Check site_status."))
-                    })?;
+                    .map_err(internal)?;
+                // The server makes a release for each build, also for one that failed.
+                let there = releases.iter().position(|release| !release.is_gone()).unwrap_or(0);
+                let actor = Actor::Agent(&caller.token_name);
+                let begun = if releases.is_empty() {
+                    if !server_builds::builds_here(&site) {
+                        return Err(PanelError::InvalidInput(format!(
+                            "No build of {sha} is known. Check site_status."
+                        )));
+                    }
+                    Box::pin(build_commit(&site, &sha, actor)).await?
+                } else {
+                    let release = releases.swap_remove(there);
+                    if release.is_gone() {
+                        let again = server_builds::again(&site, &release, Trigger::Mcp, actor, Help::Nothing);
+                        Box::pin(again).await
+                    } else {
+                        actions::deployments::deploy(&site, &release, Trigger::Mcp, actor).await
+                    }
+                };
 
-                let deployment =
-                    actions::deployments::deploy(&site, &release, Trigger::Mcp, Actor::Agent(&caller.token_name))
-                        .await
-                        .map_err(queue_error)?;
-
-                Ok(started(&deployment))
+                Ok(started(&begun.map_err(queue_error)?))
             })
             .await
     }

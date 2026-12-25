@@ -146,6 +146,14 @@ pub struct Repository {
     /// Whether the repository is private.
     #[serde(default)]
     pub private: bool,
+    /// When the last push came, in seconds since 1970. Only a `push` event has a number here; the others have
+    /// a text, which is left out.
+    #[serde(default, deserialize_with = "seconds")]
+    pub pushed_at: Option<i64>,
+}
+
+fn seconds<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<i64>, D::Error> {
+    Ok(serde_json::Value::deserialize(deserializer)?.as_i64())
 }
 
 /// A commit in a push.
@@ -301,6 +309,9 @@ pub struct WorkflowRun {
     /// The attempt number (re-runs increase it).
     #[serde(default)]
     pub run_attempt: Option<u64>,
+    /// When this attempt began (ISO 8601).
+    #[serde(default)]
+    pub run_started_at: Option<String>,
     /// When the run last changed (ISO 8601): for a finished run, when it finished.
     #[serde(default)]
     pub updated_at: Option<String>,

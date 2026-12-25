@@ -22,6 +22,7 @@ import { InfoRow } from './bits';
 import { FixButton, siteNames, type FixKind } from './FixDialog';
 import { Installed } from './Installed';
 import { RestartRow } from './RestartRow';
+import { ServerComposer } from './ServerComposer';
 
 /** What waits, what a restart is needed for, and what restarts by itself. */
 export function Updates({
@@ -41,7 +42,7 @@ export function Updates({
     useLivePoll(
         page.tab === 'updates' && !server.switching_agent,
         60_000,
-        ['snapshot', 'updates', 'installs'],
+        ['snapshot', 'updates', 'installs', 'composer'],
         'pause',
     );
     const stale = m ? isStale(m.captured_at) : false;
@@ -165,6 +166,10 @@ export function Updates({
                         ))}
                     </ul>
                 </Banner>
+            )}
+
+            {page.composer && (
+                <ServerComposer server={server} composer={page.composer} canManage={manage} silent={silent} />
             )}
 
             {page.installs && <Installed server={server} installs={page.installs} />}

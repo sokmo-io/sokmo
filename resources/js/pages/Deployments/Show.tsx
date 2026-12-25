@@ -5,6 +5,10 @@ import { router } from '@inertiajs/react';
 import { Fragment, useEffect, useRef, useState } from 'react';
 
 import { StatusPill } from '@/components/Badge';
+import { Banner } from '@/components/Banner';
+import { BuildStory } from '@/components/build/BuildStory';
+import { BuildTrack } from '@/components/build/BuildTrack';
+import { visitToast } from '@/components/Toast';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { Roll } from '@/components/charts';
@@ -19,11 +23,12 @@ import {
     StepsCard,
 } from '@/components/deploy/WentLive';
 import { goToLines, LOG_LINES_EVENT, lineNumber, LogViewer, parseLineHash } from '@/components/deploy/LogViewer';
-import { ExternalLink } from '@/components/icons';
+import { ExternalLink, Stop } from '@/components/icons';
 import { PageHeader } from '@/components/PageHeader';
 import { SiteStoryBanner } from '@/components/SiteStoryBanner';
 import { Time } from '@/components/Time';
 import { useLivePoll } from '@/hooks/useLivePoll';
+import { buildEnded, neverLive } from '@/lib/buildTrack';
 import { cn } from '@/lib/cn';
 import { useNow } from '@/hooks/useNow';
 import { useRoomy } from '@/hooks/useWide';
@@ -169,6 +174,14 @@ function releasesFor(deployment: DeploymentDetail, site: SiteDetail): TouchedRel
                     : { sha, state: 'shipped', note: 'since replaced', tone: 'muted' },
             ];
         case 'failed':
+            if (deployment.build_stopped) {
+                return [
+                    { sha, state: 'stopped', note: 'stopped', tone: 'muted' },
+                    ...(previous && restored
+                        ? [{ sha: previous, state: 'live' as const, note: 'current', tone: 'ok' as const }]
+                        : []),
+                ];
+            }
             if (serving) {
                 return [{ sha, state: 'live', note: 'current', tone: 'warn' }];
             }
@@ -222,14 +235,20 @@ export default function DeploymentsShow({
     rollback_sha,
     env_keys = [],
     changes = null,
+    build = null,
+    warnings = [],
     can_deploy,
 }: DeploymentShowPageProps) {
     const canDeploy = can_deploy === true;
     const roomy = useRoomy();
     const { manage } = usePermissions();
-    const broken = deployment.status === 'failed' || deployment.status === 'rolled_back';
+    // A build that somebody stopped has nothing to explain or to repair.
+    const broken = !deployment.build_stopped && (deployment.status === 'failed' || deployment.status === 'rolled_back');
     const live = deployment.status === 'queued' || deployment.status === 'running';
-    const look = deploymentLook(deployment);
+    const look =
+        live && build?.state === 'waiting'
+            ? { label: 'Waiting', tone: 'neutral' as const }
+            : deploymentLook(deployment);
     const ordered = [...steps].sort((a, b) => a.position - b.position);
     const now = useNow(1000, live);
     const started = parse(deployment.started_at) ?? parse(deployment.created_at);
@@ -307,13 +326,15 @@ export default function DeploymentsShow({
         'rollback_sha',
         'env_keys',
         'changes',
+        'build',
+        'warnings',
         'fleet',
     ]);
     // The list of commits comes a few seconds after the end.
     useLivePoll(changes?.source === 'pending', 3000, ['changes']);
 
     useEffect(() => {
-        const step = /^#step-(\d+)$/.exec(window.location.hash);
+        const step = /^#step-(-?\d+)$/.exec(window.location.hash);
         if (step) showStep(Number(step[1]));
     }, [log]);
 
@@ -384,6 +405,47 @@ export default function DeploymentsShow({
                 )}
             </div>
         </Card>
+    );
+
+    // Its own server builds it, and visitors got nothing of it yet.
+    const onTrack = build !== null && !site.release_unknown && (live || neverLive(deployment, ordered)) ? build : null;
+    const noRelease = buildEnded(build);
+    const [stopping, setStopping] = useState(false);
+    function stop() {
+        const toast = visitToast({ loading: 'Stopping the build', failed: 'The build did not stop.' });
+        setStopping(true);
+        router.delete(`/deployments/${deployment.id}/build`, {
+            ...toast,
+            preserveScroll: true,
+            onFinish: () => {
+                setStopping(false);
+                toast.onFinish();
+            },
+        });
+    }
+
+    const afterLive = warnings.length > 0 && (
+        <Banner
+            tone="warn"
+            icon="alert"
+            title={warnings[0]}
+            actions={
+                <Button
+                    size="sm"
+                    variant="default"
+                    icon="logs"
+                    onClick={() => {
+                        if (logOpen) return showLog();
+                        wantsLog.current = true;
+                        setLogOpen(true);
+                    }}
+                >
+                    See the log
+                </Button>
+            }
+        >
+            {warnings.length > 1 && <span className="text-fg-2">{warnings.slice(1).join(' ')}</span>}
+        </Banner>
     );
 
     const crumbs = [
@@ -517,6 +579,7 @@ export default function DeploymentsShow({
                         </>
                     }
                 />
+                {afterLive}
                 <LiveBanner changes={changes} down={down} unknown={Boolean(site.release_unknown)} />
                 <ReleasePath deployment={deployment} changes={changes} />
                 <div
@@ -557,7 +620,8 @@ export default function DeploymentsShow({
                                 </>
                             )}
                         </StatusPill>
-                        {live && (
+                        {/* On the track of a build, "Live" is a station that is not reached yet. */}
+                        {live && !build && (
                             <span className="ui-live" title="This page updates every 2 seconds">
                                 <i />
                                 LIVE
@@ -593,8 +657,14 @@ export default function DeploymentsShow({
                         >
                             View site
                         </Button>
+                        {canDeploy && live && build?.can_stop && (
+                            <Button variant="default" icon={Stop} loading={stopping} onClick={stop}>
+                                Stop
+                            </Button>
+                        )}
                         {canDeploy &&
                             !live &&
+                            !noRelease &&
                             (broken ? (
                                 <Menu
                                     size="md"
@@ -617,7 +687,24 @@ export default function DeploymentsShow({
                 }
             />
 
-            {story && (
+            {afterLive}
+            {story && onTrack && (
+                <BuildStory
+                    build={onTrack}
+                    deployment={deployment}
+                    site={site}
+                    steps={ordered}
+                    story={story}
+                    migrated={cause?.migrated}
+                    line={line}
+                    newest={newest}
+                    canDeploy={canDeploy}
+                    canManage={manage}
+                    onRedeploy={redeploy}
+                    onLogLine={(at) => goToLines({ from: at, to: at })}
+                />
+            )}
+            {story && !onTrack && !deployment.build_stopped && (
                 <SiteStoryBanner
                     story={story}
                     siteId={site.id}
@@ -627,16 +714,29 @@ export default function DeploymentsShow({
                 />
             )}
 
-            <DeploySteps
-                steps={ordered}
-                releases={releasesFor(deployment, site).map((release) =>
-                    release.state === 'live' && site.status === 'down'
-                        ? { ...release, state: 'failed', note: 'live, but down', tone: 'bad' }
-                        : release,
-                )}
-                onSelect={showStep}
-                hasLog={(position) => slices.has(position)}
-            />
+            {onTrack ? (
+                <BuildTrack
+                    build={onTrack}
+                    deployment={deployment}
+                    site={site}
+                    steps={ordered}
+                    live={live}
+                    newest={newest}
+                    onSelect={showStep}
+                    hasLog={(position) => slices.has(position)}
+                />
+            ) : (
+                <DeploySteps
+                    steps={ordered}
+                    releases={releasesFor(deployment, site).map((release) =>
+                        release.state === 'live' && site.status === 'down'
+                            ? { ...release, state: 'failed', note: 'live, but down', tone: 'bad' }
+                            : release,
+                    )}
+                    onSelect={showStep}
+                    hasLog={(position) => slices.has(position)}
+                />
+            )}
 
             {logCard}
 

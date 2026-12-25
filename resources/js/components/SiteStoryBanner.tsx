@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 
 import { Banner } from '@/components/Banner';
-import { Button, type ButtonVariant } from '@/components/Button';
+import { Button, type ButtonSize, type ButtonVariant } from '@/components/Button';
 import { Icon } from '@/components/Icon';
 import { cn } from '@/lib/cn';
 import { siteTabHref } from '@/lib/siteParts';
@@ -86,24 +86,26 @@ function look(step: StoryStep, siteId: string, actions: StoryActions): StepLook 
     }
 }
 
-function StepButton({
+export function StepButton({
     step,
     variant,
+    size = 'sm',
     siteId,
     actions,
 }: {
     step: StoryStep;
     variant: ButtonVariant;
+    size?: ButtonSize;
     siteId: string;
     actions: StoryActions;
 }) {
     const { label, icon, href, onClick, external } = look(step, siteId, actions);
     return href ? (
-        <Button size="sm" variant={variant} icon={icon} href={href} external={external} newTab={external}>
+        <Button size={size} variant={variant} icon={icon} href={href} external={external} newTab={external}>
             {label}
         </Button>
     ) : (
-        <Button size="sm" variant={variant} icon={icon} onClick={onClick}>
+        <Button size={size} variant={variant} icon={icon} onClick={onClick}>
             {label}
         </Button>
     );

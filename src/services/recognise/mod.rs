@@ -381,7 +381,10 @@ pub fn recognise(files: &Files, today: Day) -> Project {
         .map(|(json, manager)| Assets {
             locked: LOCKS.iter().any(|(file, of)| *of == manager && files.has(file)),
             named: json["packageManager"].is_string() && project.package_manager.file.as_deref() == Some(PACKAGE),
-            builds: json["scripts"]["build"].is_string(),
+            // An empty one builds nothing. The agent has the same rule.
+            builds: json["scripts"]["build"]
+                .as_str()
+                .is_some_and(|script| !script.trim().is_empty()),
         });
     if project.database.value.is_none() {
         project.database = likely_database(files);

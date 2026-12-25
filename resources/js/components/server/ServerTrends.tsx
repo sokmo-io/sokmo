@@ -7,7 +7,7 @@ import { cn } from '@/lib/cn';
 import { formatLatency } from '@/lib/format';
 import { FEW_SITES } from '@/lib/serverParts';
 import { siteCellState } from '@/lib/siteState';
-import { deploymentStatus, lookFor } from '@/lib/status';
+import { deploymentLook } from '@/lib/status';
 import type { SiteUnit } from '@/types/models';
 import type { ServerShowPageProps } from '@/types/pages';
 
@@ -66,7 +66,7 @@ export function ServerTrends({ page }: { page: ServerShowPageProps }) {
                             <StateLabel
                                 size="sm"
                                 className="ml-auto gap-1.5 text-[12px]"
-                                look={lookFor(deploymentStatus, deploy.status)}
+                                look={deploymentLook(deploy)}
                             />
                             <Time at={deploy.at} className="shrink-0" />
                         </>

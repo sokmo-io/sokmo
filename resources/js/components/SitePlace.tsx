@@ -19,13 +19,15 @@ export function SitePlace({
     tab: SiteTab | null;
     back: ComponentProps<typeof PlaceMenu>['back'] | null;
 }) {
-    const open = tab ?? 'deployments';
+    const below = tab === 'build';
+    const open = below ? 'settings' : (tab ?? 'deployments');
     const switcher = useSiteSwitcher(site, open);
-    const above = tab
-        ? { href: '/sites', label: 'Sites' }
-        : { href: siteTabHref(site.id, open), label: siteTabLabel(open) };
+    const above =
+        tab && !below
+            ? { href: '/sites', label: 'Sites' }
+            : { href: siteTabHref(site.id, open), label: siteTabLabel(open) };
     // The name stands right below: Back says which part of the site it goes to.
-    const from = back && siteTabAt(site.id, back.href);
+    const from = back && !below && siteTabAt(site.id, back.href);
     return (
         <PlaceMenu
             kind="This site"
@@ -39,11 +41,11 @@ export function SitePlace({
                     <OnServer id={site.server_id} name={site.server_name} provider={site.server_provider} />
                 )
             }
-            back={back && from ? { ...back, label: siteTabLabel(from) } : (back ?? above)}
+            back={back && from ? { ...back, label: siteTabLabel(from) } : (!below && back) || above}
             switcher={switcher}
             items={siteParts(site).map(({ tab: part, ...item }) => ({
                 ...item,
-                current: part === open && (tab ? 'page' : 'within'),
+                current: part === open && (tab && !below ? 'page' : 'within'),
                 apart: part === (site.runtime === 'php' ? 'php' : site.protection ? 'protection' : 'settings'),
                 visit: tab ? siteTabVisit(part) : undefined,
             }))}

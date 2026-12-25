@@ -4,6 +4,7 @@
 mod support;
 
 mod build_files;
+mod build_settings;
 mod build_workflows;
 mod deploy_changes;
 mod deploy_once;
@@ -14,5 +15,8 @@ mod github;
 mod missed_builds;
 mod recovery;
 mod run_deployment_job;
+mod server_build_claims;
+mod server_build_order;
+mod server_builds;
 mod site_deployments;
 mod try_release;

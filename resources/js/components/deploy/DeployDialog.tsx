@@ -8,6 +8,7 @@ import { Banner, FormAlert } from '@/components/FormAlert';
 import { Skeleton } from '@/components/Skeleton';
 import { Time } from '@/components/Time';
 import { stepName } from '@/lib/status';
+import type { BuildsOn } from '@/types/models';
 import { panelConnected, panelUnavailable } from '@/lib/panelConnection';
 
 interface Plan {
@@ -22,12 +23,15 @@ interface Plan {
     /** Where that deploy stopped. */
     failed_step: { key: string; label: string } | null;
     redeploy: boolean;
+    /** Its server builds the live commit again. */
+    rebuild?: boolean;
     live_sha: string | null;
     release_id: number | null;
     live_id: number | null;
     artifact_id: number | null;
     repeated: boolean;
     release_unknown: boolean;
+    builds_on?: BuildsOn;
 }
 
 const eventName = 'sokmo:preview-deploy';
@@ -99,6 +103,7 @@ export function DeployDialog() {
                 // Then an old commit is fine, also one that the branch has no more.
                 chosen: Boolean(target.sha || target.releaseId),
                 branch: plan.branch,
+                builds_on: plan.builds_on,
             },
             {
                 onSuccess: close,
@@ -154,12 +159,16 @@ export function DeployDialog() {
                     <p className="text-fg-muted">
                         {plan.redeploy
                             ? 'This redeploys the live release.'
-                            : plan.live_sha
-                              ? 'This replaces the live release.'
-                              : plan.release_unknown
-                                ? 'The live release is unknown. Check the server before deploying.'
-                                : 'This is the first deploy.'}{' '}
-                        Sokmo switches releases before checking health.
+                            : plan.rebuild
+                              ? 'This builds the live commit again, into a new release.'
+                              : plan.live_sha
+                                ? 'This replaces the live release.'
+                                : plan.release_unknown
+                                  ? 'The live release is unknown. Check the server before deploying.'
+                                  : 'This is the first deploy.'}{' '}
+                        {plan.builds_on === 'server'
+                            ? `${plan.server} builds it first.${plan.live_sha ? ' Visitors stay on the live release until then.' : ''}`
+                            : 'Sokmo switches releases before checking health.'}
                     </p>
                 </div>
             ) : (

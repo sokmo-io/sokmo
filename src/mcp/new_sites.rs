@@ -11,10 +11,11 @@ use sokmo_mcp::{
 
 use super::{Result, id, internal, lookup_error, signed, team, team_server};
 use crate::actions::php_versions::cannot_host;
+use crate::actions::server_builds::cannot_build;
 use crate::actions::sites::usual_database;
-use crate::models::{Runtime, Server, ServerRole, ServerStatus, Site};
+use crate::models::{BuildsOn, Runtime, Server, ServerRole, ServerStatus, Site};
 use crate::services::build_file::{self, program_of};
-use crate::services::github::{Detection, GitHub};
+use crate::services::github::{Detection, GitHub, ONLY_THE_TOP};
 use crate::services::recognise::{Answer, Apps, Certainty, Database, Feature, Kind, Project, Reason, plain_name};
 use crate::support::site_name;
 
@@ -282,8 +283,8 @@ impl App {
     }
 
     /// What a person has to do or to know. `php` is the version of the site, and `kind` its database, or
-    /// nothing when it gets none.
-    fn notes(&self, php: Option<&str>, kind: Option<DatabaseKindChoice>) -> Vec<String> {
+    /// nothing when it gets none. `on` is who builds it, once that is chosen.
+    fn notes(&self, php: Option<&str>, kind: Option<DatabaseKindChoice>, on: Option<BuildsOn>) -> Vec<String> {
         let mut notes = Vec::new();
         if self.found.project.is_none() {
             notes.push(format!(
@@ -299,10 +300,20 @@ impl App {
         }
         let Some(project) = self.project() else { return notes };
         match self.found.workflow {
+            Some(false) if on == Some(BuildsOn::Server) => notes.push(format!(
+                "Nothing is deployed yet. Push to {}, or call deploy_site with its newest commit, and the server builds \
+                 it. A build runs the app's own code and that of its packages on the server, so only build code you trust.",
+                self.branch
+            )),
             Some(false) if self.folder.is_none() => notes.push(format!(
                 "The repository has no build workflow, so nothing is deployed yet. inspect_repository has the file to add \
-                 as {}.",
-                build_file::PATH
+                 as {}.{}",
+                build_file::PATH,
+                if on.is_none() && self.found.server_build.possible {
+                    " Or let the server of the site build it, with builds_on."
+                } else {
+                    ""
+                }
             )),
             None => notes.push("GitHub did not say whether there is a build workflow.".into()),
             _ => {}
@@ -511,6 +522,7 @@ pub(super) async fn inspect(
             .unwrap_or_default(),
         folders: folders.collect(),
         build: app.build(),
+        server_cannot_build: app.found.server_build.reason.map(str::to_owned),
         missing: app
             .refusal()
             .into_iter()
@@ -521,6 +533,7 @@ pub(super) async fn inspect(
                     app.database_question()
                         .is_none()
                         .then_some(DatabaseKindChoice::Postgresql),
+                    None,
                 ),
             )
             .collect(),
@@ -541,6 +554,7 @@ pub(super) struct Whole {
     pub php_version: Option<String>,
     pub binary_name: Option<String>,
     pub health_path: Option<String>,
+    pub builds_on: BuildsOn,
     pub database_server_id: Option<i64>,
     /// What the answer speaks of, so the site gets nothing else. Nothing when it has no database.
     pub database_kind: Option<DatabaseKindChoice>,
@@ -561,7 +575,9 @@ pub(super) async fn fill_in(caller: &Caller, site: &sokmo_mcp::NewSite) -> Resul
     let without = matches!(site.database, Some(DatabaseChoice::None));
     // Only its files say whether this Laravel has a driver for it.
     let mariadb = !without && site.database_kind == Some(DatabaseKindChoice::Mariadb);
-    let useful = php && (site.php_version.is_none() || site.health_path.is_none() || mariadb);
+    // And whether its server can build it.
+    let on_github = site.builds_on == Some(sokmo_mcp::BuildsOn::Github);
+    let useful = php && (site.php_version.is_none() || site.health_path.is_none() || !on_github || mariadb);
     let app = if needed || useful {
         match read(caller, &site.repository, site.branch.as_deref(), site.folder.as_deref()).await {
             Ok(app) => Some(app),
@@ -576,6 +592,13 @@ pub(super) async fn fill_in(caller: &Caller, site: &sokmo_mcp::NewSite) -> Resul
         return Err(PanelError::InvalidInput(refusal));
     }
 
+    if site.builds_on == Some(sokmo_mcp::BuildsOn::Server) {
+        let folder = app.as_ref().map_or(&site.folder, |app| &app.folder);
+        let refusal = app.as_ref().and_then(|app| app.found.server_refusal());
+        if let Some(reason) = refusal.or(folder.as_ref().map(|_| ONLY_THE_TOP)) {
+            return Err(PanelError::InvalidInput(reason.to_owned()));
+        }
+    }
     if let Some(reason) = app.as_ref().and_then(|app| app.too_old_for(site.database_kind?)) {
         return Err(PanelError::InvalidInput(reason));
     }
@@ -651,9 +674,22 @@ pub(super) async fn fill_in(caller: &Caller, site: &sokmo_mcp::NewSite) -> Resul
         let given = site.database_kind.or_else(named);
         given.unwrap_or_else(|| choice_of(usual_database(runtime)))
     });
+    let builds_on = match (site.builds_on, &app) {
+        (Some(chosen), _) => super::builds::builds_on(chosen),
+        // As the form suggests it.
+        (None, Some(app))
+            if runtime == Runtime::Php
+                && app.found.workflow == Some(false)
+                && app.found.server_build.possible
+                && cannot_build(&server).is_none() =>
+        {
+            BuildsOn::Server
+        }
+        _ => BuildsOn::Github,
+    };
     let mut to_do = app
         .as_ref()
-        .map(|app| app.notes(php_version.as_deref(), database_kind))
+        .map(|app| app.notes(php_version.as_deref(), database_kind, Some(builds_on)))
         .unwrap_or_default();
     let unread = app.as_ref().is_none_or(|app| app.project().is_none());
     if unread && mariadb && runtime == Runtime::Php {
@@ -684,6 +720,7 @@ pub(super) async fn fill_in(caller: &Caller, site: &sokmo_mcp::NewSite) -> Resul
         runtime,
         php_version,
         binary_name,
+        builds_on,
         database_server_id,
         // One that is given beside "none" is refused like in the form.
         database_kind: database_kind.or(site.database_kind),

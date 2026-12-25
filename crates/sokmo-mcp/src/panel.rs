@@ -472,6 +472,10 @@ pub trait PanelApi: Send + Sync + 'static {
         caller: &Caller,
         input: SetProtection,
     ) -> impl Future<Output = Result<Protection, PanelError>> + Send;
+    /// Where a site is built, and how its last build went.
+    fn get_build(&self, caller: &Caller, site_id: i64) -> impl Future<Output = Result<Build, PanelError>> + Send;
+    /// Change where a site is built.
+    fn set_build(&self, caller: &Caller, input: SetBuild) -> impl Future<Output = Result<Build, PanelError>> + Send;
     /// Queue a site's setup.
     fn create_site(
         &self,
@@ -1105,6 +1109,74 @@ pub struct Protection {
     pub needs_a_look: bool,
 }
 
+/// Where the releases of a site are made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BuildsOn {
+    /// GitHub Actions, with a workflow file in the repository.
+    Github,
+    /// The site's own server. Only for Laravel PHP, and it needs no workflow file.
+    Server,
+}
+
+/// Change where a site is built. What is left out stays as it is.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetBuild {
+    /// Site from list_sites.
+    pub site_id: i64,
+    /// `github` or `server`. A build on the server runs the app's own code and that of its packages there, so ask
+    /// the person first.
+    pub builds_on: Option<BuildsOn>,
+    /// The most memory that a build may use, in MiB, from 400 to 4096 and never more than the server has.
+    pub memory_mib: Option<u32>,
+}
+
+/// Where a site is built. The next build uses it.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct Build {
+    /// The setting.
+    pub builds_on: BuildsOn,
+    /// Why its server cannot build it now, to tell the person.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub server_needs: Option<String>,
+    /// The most memory that a build on the server may use.
+    pub memory_mib: u32,
+    /// Somebody chose that number. Otherwise it is Sokmo's suggestion.
+    pub memory_chosen: bool,
+    /// Which commands somebody wrote: `install`, `before_live` or `after_live`. They are read and changed only in
+    /// the panel.
+    pub own_commands: Vec<String>,
+    /// Whether the site has a sign-in for private packages. It is never shown.
+    pub has_sign_in: bool,
+    /// A push that waits for its build.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_sha: Option<String>,
+    /// The last build on the server. Absent before the first one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last: Option<LastBuild>,
+}
+
+/// One build on the server of the site.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct LastBuild {
+    /// Its deploy, for deploy_log.
+    pub deployment_id: i64,
+    /// The commit.
+    pub sha: String,
+    /// `waiting`, `running`, `built` (the deploy goes on with it), `failed` or `stopped` by a person.
+    pub state: String,
+    /// A server runs one build at a time, and another one comes first.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub waits_for_another_build: bool,
+    /// Why it failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+    /// The most memory it used at once.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peak_mib: Option<i32>,
+}
+
 /// A database program on a server.
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct ServerDatabase {
@@ -1230,6 +1302,9 @@ pub struct Deployment {
     pub status: DeploymentStatus,
     /// The likely cause, server or app, when known.
     pub cause: Option<String>,
+    /// A person stopped its build. Then `failed` is no fault.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub build_stopped: bool,
     /// Safe diagnostic summaries.
     pub findings: Vec<String>,
     /// Whether a restored release passed its health check.
@@ -1385,8 +1460,8 @@ pub struct SiteChange {
 /// One step of a deployment.
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct DeploymentStep {
-    /// The step's order, from 1.
-    pub position: u16,
+    /// The step's order, from 1. The steps of a build on the site's server come before it, up to 0.
+    pub position: i16,
     /// A stable key, such as `migrate`.
     pub key: String,
     /// The label shown in the panel.
@@ -1503,6 +1578,8 @@ pub struct RepositoryApp {
     pub folders: Vec<FolderApp>,
     /// The GitHub Actions workflow that builds the app.
     pub build: BuildWorkflow,
+    /// Why a server cannot build it, so that it needs the workflow. Null when it can.
+    pub server_cannot_build: Option<String>,
     /// What stops the site or its first deploy, or needs a look.
     pub missing: Vec<String>,
     /// What a person has to choose before create_site. Ask them, do not guess.
@@ -1680,6 +1757,9 @@ pub struct NewSite {
     /// Executable in release.tar.gz. For rust and go, and left out for php.
     /// Defaults to what the build workflow or the repository says.
     pub binary_name: Option<String>,
+    /// `server` builds a Laravel PHP app on its own server and needs no workflow file, `github` with GitHub Actions.
+    /// Defaults to `server` when the repository has no build workflow and the server can build it.
+    pub builds_on: Option<BuildsOn>,
     /// Local port for rust and go. Defaults to automatic.
     pub port: Option<i32>,
     /// Health endpoint. Defaults to /up, or / for Laravel PHP before version 11.
@@ -1716,6 +1796,8 @@ pub struct SiteCreated {
     pub binary_name: Option<String>,
     /// The page that Sokmo checks.
     pub health_path: String,
+    /// Who makes its releases.
+    pub builds_on: BuildsOn,
     /// What is still to do before the first deploy. Tell the person.
     pub to_do: Vec<String>,
 }

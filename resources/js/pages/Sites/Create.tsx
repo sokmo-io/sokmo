@@ -32,6 +32,7 @@ import { SitePlan } from '@/components/SitePlan';
 import { DatabaseChoice, type DatabasePlace } from '@/components/database/DatabaseChoice';
 import { MemoryCard } from '@/components/database/Memory';
 import { WorkflowHelp } from '@/components/WorkflowHelp';
+import { NewSiteBuild } from '@/components/build/NewSiteBuild';
 import {
     anyPhp,
     atAGlance,
@@ -59,6 +60,7 @@ import {
     suggestedDatabase,
     type NewDatabase,
 } from '@/lib/databaseChoice';
+import { buildRefusal, suggestedPlace } from '@/lib/build';
 import { memoryWith, programNames } from '@/lib/databasePrograms';
 import { roomiest } from '@/lib/serverRoom';
 import { checkUserName, DatabaseUser, suggestUser, SiteUser } from '@/components/SiteUser';
@@ -81,7 +83,7 @@ import {
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { useQueryParam } from '@/hooks/useQueryParam';
 import { checkDomain, checkPath, checkPort, checkRequired, compact, domainFrom, type Errors } from '@/lib/validate';
-import type { PublicId, Runtime, ServerOption } from '@/types/models';
+import type { BuildsOn, PublicId, Runtime, ServerOption } from '@/types/models';
 import type { SiteCreatePageProps } from '@/types/pages';
 import { named, Picker } from '@/components/Picker';
 
@@ -112,6 +114,8 @@ interface SiteForm extends SiteSettingsValue {
     port: number | '';
     /** Empty: the one Sokmo suggests for the app. */
     health_path: string | null;
+    /** Empty: the place that Sokmo suggests. Only for PHP. */
+    builds_on: BuildsOn | null;
 }
 
 type SiteField = Exclude<keyof SiteForm, keyof SiteSettingsValue>;
@@ -336,6 +340,7 @@ export default function SitesCreate({
         php_version: null,
         port: '',
         health_path: null,
+        builds_on: null,
         aliases: [],
         www_redirect: false,
         workers: 1,
@@ -402,6 +407,12 @@ export default function SitesCreate({
     const health_path = form.data.health_path ?? healthPath(project);
     const phpRefused =
         php?.suggested && php.choices.some((choice) => choice.version === php_version && !choice.allowed);
+    const refusal = buildRefusal(source.data, server);
+    const suggestedBuild = suggestedPlace(source.data, server);
+    /** Only a PHP site has the choice. */
+    const chosenBuild = php && source.data?.server_build ? (form.data.builds_on ?? suggestedBuild) : null;
+    const builds_on = refusal && chosenBuild ? 'github' : chosenBuild;
+    const onServer = builds_on === 'server';
     const wish = suggestedDatabase(project, runtime);
     const own = server?.role !== 'app';
     const places: DatabasePlace[] = own
@@ -450,7 +461,7 @@ export default function SitesCreate({
         user_name: form.data.share_with === null ? form.data.user_name : null,
         database_user: hasUser ? form.data.database_user : null,
     };
-    const found = source.data ? findings(source.data) : [];
+    const found = source.data ? findings(source.data, onServer) : [];
     const ownRuntime = runtimeTouched && runtime !== read;
     // A wrong name fails the first deploy, except where Sokmo's own workflow gives a Go program its name.
     const unsureProgram =
@@ -531,6 +542,7 @@ export default function SitesCreate({
             binary_name: '',
             php_version: null,
             health_path: null,
+            builds_on: null,
         }));
     }
     /** Another folder is another app, so nothing that was said about the last one stays. */
@@ -540,7 +552,14 @@ export default function SitesCreate({
         setRuntimeTouched(false);
         setBinaryTouched(false);
         form.clearErrors('runtime', 'binary_name', 'php_version', 'health_path');
-        form.setData((data) => ({ ...data, runtime: null, binary_name: '', php_version: null, health_path: null }));
+        form.setData((data) => ({
+            ...data,
+            runtime: null,
+            binary_name: '',
+            php_version: null,
+            health_path: null,
+            builds_on: null,
+        }));
     }
     const foundTitle = useRef<HTMLHeadingElement>(null);
     useEffect(() => {
@@ -626,6 +645,7 @@ export default function SitesCreate({
             project_id: showProject && project_id ? project_id : undefined,
             ...(port === '' || php ? {} : { port }),
             php_version: php_version ?? undefined,
+            builds_on: builds_on ?? undefined,
         }));
         form.post('/sites', { onError: showErrors });
     }
@@ -930,7 +950,7 @@ export default function SitesCreate({
                                                 branch.
                                             </Need>
                                         )}
-                                        {folder && (
+                                        {folder && !onServer && (
                                             <Need>
                                                 Sokmo deploys what{' '}
                                                 {source.data?.workflow_file?.split('/').at(-1) ?? 'your workflow'}{' '}
@@ -962,16 +982,16 @@ export default function SitesCreate({
                                         )}
                                         {cannotRun(project) && <Need>{cannotRun(project)}</Need>}
                                         {php &&
-                                            phpNeeds(php, php_version, source.data).map((need) => (
-                                                <Need key={need}>{need}</Need>
-                                            ))}
+                                            phpNeeds(php, php_version, onServer ? undefined : source.data).map(
+                                                (need) => <Need key={need}>{need}</Need>,
+                                            )}
                                         {project.unread.length > 0 && (
                                             <Need action={<TryAgain onClick={source.retry} />}>
                                                 {listed(project.unread)} could not be read, so something may be missing
                                                 here.
                                             </Need>
                                         )}
-                                        {source.data?.workflow === null && (
+                                        {source.data?.workflow === null && !onServer && (
                                             <Need action={<TryAgain onClick={source.retry} />}>
                                                 Couldn’t check the build workflow.
                                             </Need>
@@ -1406,6 +1426,21 @@ export default function SitesCreate({
                             </div>
                         </Card>
                     )}
+                    {!stopped && builds_on && (
+                        <NewSiteBuild
+                            className="max-xl:order-2"
+                            value={builds_on}
+                            onChange={(place) => set('builds_on', place)}
+                            suggested={suggestedBuild}
+                            refusal={refusal}
+                            hasFile={source.data?.workflow === true}
+                            buildsBranch={source.data?.builds_branch}
+                            branch={branch}
+                            server={server?.name}
+                            composer={server?.composer}
+                            error={form.errors.builds_on}
+                        />
+                    )}
                     {!stopped && server && (
                         <div className="max-xl:order-3">
                             <DatabaseChoice
@@ -1523,7 +1558,7 @@ export default function SitesCreate({
                         </Context>
                     ) : (
                         <>
-                            {source.data?.workflow === false && runtime && !folder && (
+                            {source.data?.workflow === false && !onServer && runtime && !folder && (
                                 <div className="text-ui text-fg-muted max-xl:order-3 max-xl:col-span-full xl:order-last">
                                     <WorkflowHelp
                                         repository={repository}
@@ -1543,6 +1578,7 @@ export default function SitesCreate({
                                 className={memoryOf && !stopped ? 'max-xl:order-4 max-sm:hidden' : 'max-xl:hidden'}
                                 repository={repository}
                                 build={runtime ? (source.data?.workflow ?? null) : null}
+                                here={onServer}
                                 server={server?.name}
                                 site={name}
                                 app={runtime && app}

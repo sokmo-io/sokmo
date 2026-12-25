@@ -2,7 +2,7 @@ import { expect, it } from 'vite-plus/test';
 
 import type { SiteDetail } from '@/types/models';
 
-import { siteLook, siteParts, siteTabAt, siteTabVisit } from './siteParts';
+import { siteLook, siteParts, siteTabAt, siteTabLabel, siteTabVisit } from './siteParts';
 
 const site = { id: 'shop', name: 'shop', status: 'up' } as SiteDetail;
 const marks = (more: Partial<SiteDetail>) =>
@@ -15,6 +15,13 @@ it('gives every part an address and finds the part of an address', () => {
     expect(siteTabAt('shop', '/sites/shop/nope')).toBeNull();
     expect(siteTabAt('shop', '/sites/blog/logs')).toBeNull();
     expect(siteTabAt('shop', '/deployments/one')).toBeNull();
+});
+
+it('knows the page of the build, which stands in the settings and not in the menu', () => {
+    expect(siteTabAt('shop', '/sites/shop/build')).toBe('build');
+    expect(siteTabLabel('build')).toBe('Build');
+    expect(siteTabVisit('build').only).toContain('build');
+    expect(siteParts({ ...site, runtime: 'php' }).map((part) => part.tab)).not.toContain('build');
 });
 
 it('has a page for PHP only for a site that runs it', () => {

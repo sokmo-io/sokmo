@@ -193,6 +193,16 @@ const TOOLS: [Tool; sokmo_mcp::ToolName::ALL.len()] = [
         scope: TokenScope::Admin,
         description: "Turn the protection of a site off, to Watch or on, and change its limits",
     },
+    Tool {
+        name: "get_build",
+        scope: TokenScope::Read,
+        description: "Where a site is built, and how its last build on the server went",
+    },
+    Tool {
+        name: "set_build",
+        scope: TokenScope::Admin,
+        description: "Build a site with GitHub Actions or on its own server",
+    },
 ];
 
 #[derive(Serialize)]

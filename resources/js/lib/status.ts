@@ -203,7 +203,9 @@ export const backupCoverage: Record<BackupCoverage, StatusLook> = {
 export function deploymentLook(deployment: {
     status: DeploymentStatus;
     restored_healthy?: boolean | null;
+    build_stopped?: boolean;
 }): StatusLook {
+    if (deployment.build_stopped) return { label: 'Stopped', tone: 'neutral', icon: 'pause' };
     if (deployment.restored_healthy === false) {
         return { label: 'Rolled back · still down', tone: 'bad', icon: 'badge-failed' };
     }
@@ -285,14 +287,20 @@ export function tidyNote(note: string): string {
 }
 
 const stepNames: Record<string, string> = {
+    build_code: 'Code',
+    build_packages: 'Packages',
+    build_prepare: 'Prepare',
+    build_pack: 'Pack',
     download: 'Download',
     link_shared: 'Link',
     migrate: 'Migrate',
+    before_live: 'Before live',
     try_release: 'Trial',
     switch: 'Switch',
     restart: 'Restart',
     schedule_interrupt: 'Scheduler',
     health_check: 'Health check',
+    after_live: 'After live',
     rollback: 'Rollback',
 };
 

@@ -7,8 +7,8 @@ use sokmo_engine::trial::TRY_RELEASE_AGENT;
 
 use crate::jobs::RunDeployment;
 use crate::models::{
-    ActorType, AuditLog, Deployment, DeploymentStatus, DeploymentStep, Release, Runtime, Server, ServerStatus,
-    SetupStatus, Site, StepStatus, Trigger, User,
+    ActorType, AuditLog, BuildCommands, Deployment, DeploymentStatus, DeploymentStep, Release, Runtime, Server,
+    ServerStatus, SetupStatus, Site, StepStatus, Trigger, User,
 };
 
 /// The steps of a deploy as `(key, label)`, in the engine's order (`sokmo_engine::DeployPlan`). A site that
@@ -28,6 +28,10 @@ pub const DEPLOY_STEPS: [(&str, &str); 8] = [
 pub const TRY_NEW: (&str, &str) = ("try_release", "Try the new release");
 pub const TRY_CHOSEN: (&str, &str) = ("try_release", "Try the chosen release");
 
+/// The commands that somebody wrote for the site, see [`own_commands`]...
+pub const BEFORE_LIVE: (&str, &str) = ("before_live", "Run your command before going live");
+pub const AFTER_LIVE: (&str, &str) = ("after_live", "Run your command after going live");
+
 /// The steps of a rollback to a kept release (`sokmo_engine::RollbackPlan`). A site that [`tries_first`]
 /// has [`TRY_CHOSEN`] before the switch...
 pub const ROLLBACK_STEPS: [(&str, &str); 4] = [
@@ -44,6 +48,47 @@ pub const ROLLBACK_IF_FAILED: &str = "rollback";
 /// run a second PHP for that.
 pub fn tries_first(server: &Server, site: &Site) -> bool {
     site.runtime == Runtime::Php && super::log_sources::has_agent(server, TRY_RELEASE_AGENT)
+}
+
+/// The steps of a deploy of this site, in the engine's order.
+fn deploy_steps(server: &Server, site: &Site) -> Vec<(&'static str, &'static str)> {
+    let mut steps = with_trial(DEPLOY_STEPS.to_vec(), TRY_NEW, server, site);
+    let mut insert = |before: &str, step| {
+        let at = steps.iter().position(|(key, _)| *key == before).unwrap_or(steps.len());
+        steps.insert(at, step);
+    };
+    let (before_live, after_live) = own_commands(site.runtime, site.build_commands.as_deref());
+    if before_live.is_some() {
+        insert(
+            if tries_first(server, site) { TRY_NEW.0 } else { "switch" },
+            BEFORE_LIVE,
+        );
+    }
+    if after_live.is_some() {
+        insert(ROLLBACK_IF_FAILED, AFTER_LIVE);
+    }
+    steps
+}
+
+fn with_trial(
+    mut steps: Vec<(&'static str, &'static str)>,
+    trial: (&'static str, &'static str),
+    server: &Server,
+    site: &Site,
+) -> Vec<(&'static str, &'static str)> {
+    if tries_first(server, site) {
+        let switch = steps.iter().position(|(key, _)| *key == "switch").unwrap_or_default();
+        steps.insert(switch, trial);
+    }
+    steps
+}
+
+/// The commands that somebody wrote for before and after a release goes live.
+pub fn own_commands(runtime: Runtime, own: Option<&BuildCommands>) -> (Option<String>, Option<String>) {
+    match own {
+        Some(own) if runtime == Runtime::Php => (own.before_live.clone(), own.after_live.clone()),
+        _ => (None, None),
+    }
 }
 
 /// Who asked for a deploy or rollback. It names the deployment's actor...
@@ -86,8 +131,26 @@ pub struct NotSetUp(&'static str);
 #[error("A newer build is live already.")]
 pub struct NewerBuildLive;
 
-/// Somebody chose another branch while GitHub answered about this build. Or the panel found the build by asking, and
-/// meanwhile somebody deployed it, went back, or chose a branch.
+/// The site changed after the caller had read it, so a build of GitHub is not for it any more.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct NotForThisSite(pub &'static str);
+
+impl NotForThisSite {
+    pub const SERVER_BUILDS: &str = "The server of the site builds it now.";
+    pub const OTHER_BRANCH: &str = "The site deploys another branch now.";
+}
+
+/// The server of the site built what went live, and nobody knows whether this run began before that.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "This may be older than what the server built last, because its start time is missing. Press Deploy now to deploy \
+     it."
+)]
+pub struct AgeUnknown;
+
+/// Somebody chose another branch while a person looked at this build. Or the panel found the build by asking, and
+/// meanwhile somebody deployed it or went back.
 #[derive(Debug, thiserror::Error)]
 #[error("Somebody chose another release or branch after this build.")]
 pub struct NoLongerWanted;
@@ -139,6 +202,7 @@ pub async fn deploy_target_without(site: &Site, gone: &[u64]) -> laravel::Result
     let of_branch = || {
         site.releases()
             .filter(Release::branch.eq(site.branch.as_str()) | Release::branch.is_null())
+            .filter(on_offer())
     };
     let went_live = site
         .deployments()
@@ -150,7 +214,20 @@ pub async fn deploy_target_without(site: &Site, gone: &[u64]) -> laravel::Result
         .first()
         .await?
         .and_then(|release| release.github_run_id);
-    let mut eligible = of_branch().filter(Release::id.is_not_in(unavailable) & Release::id.is_not_in(gone.to_vec()));
+    let tried = site.deployments().select_column(Deployment::release_id);
+    let mut eligible = of_branch()
+        .filter(Release::id.is_not_in(unavailable) & Release::id.is_not_in(gone.to_vec()))
+        .filter(Release::outdated.eq(false) | Release::id.is_in(tried));
+    // A build of the server has no run to compare, so what GitHub built before it is old code.
+    if let Some(live) = site.current_release_id
+        && site
+            .releases()
+            .filter(Release::id.eq(live) & Release::built_here.eq(true))
+            .exists()
+            .await?
+    {
+        eligible = eligible.filter(Release::id.ge(live));
+    }
     if let Some(newest_live) = newest_live {
         let tried = site.deployments().select_column(Deployment::release_id);
         eligible = eligible.filter(
@@ -173,12 +250,18 @@ pub async fn deploy_target_without(site: &Site, gone: &[u64]) -> laravel::Result
     newest.first().await
 }
 
+/// GitHub has no copy of what a server built, so it is there only while the server keeps it.
+fn on_offer() -> db::Condition {
+    Release::built_here.eq(false) | Release::kept_position.is_not_null()
+}
+
 /// The newest build of the site's branch that was deployed, whatever became of it.
 pub async fn last_tried(site: &Site) -> laravel::Result<Option<Release>> {
     let tried = site.deployments().select_column(Deployment::release_id);
     site.releases()
         .filter(Release::id.is_in(tried))
         .filter(Release::branch.eq(site.branch.as_str()) | Release::branch.is_null())
+        .filter(on_offer())
         .order_by(Release::created_at.desc())
         .order_by(Release::id.desc())
         .first()
@@ -297,6 +380,8 @@ async fn left_by_rollback(site: &Site) -> laravel::Result<Vec<u64>> {
 pub struct Build {
     pub run_id: u64,
     pub run_attempt: u64,
+    /// When this attempt began, if GitHub said it.
+    pub started_at: Option<Timestamp>,
     /// When GitHub's message about it arrived, if known.
     pub received_at: Option<Timestamp>,
     /// The panel found it by asking, without a message. See [`super::missed_builds`].
@@ -386,7 +471,7 @@ pub async fn resume_build(site: &Site, build: Build) -> laravel::Result<Option<D
     Ok(started)
 }
 
-/// Whether a newer build of the site's branch went live, so that this one came too late. A person who
+/// Whether a newer build of the site's branch went live or is on its way, so that this one came too late. A person who
 /// starts an old build again on GitHub wants it: then only what went live after that counts, also when its
 /// deploy had begun before.
 async fn newer_build_deployed(site: &Site, build: Build) -> laravel::Result<bool> {
@@ -402,16 +487,75 @@ async fn newer_build_deployed(site: &Site, build: Build) -> laravel::Result<bool
         .filter(Release::github_run_id.gt(build.run_id))
         .filter(Release::branch.eq(site.branch.as_str()) | Release::branch.is_null())
         .select_column(Release::id);
-    let mut deployed = site
-        .deployments()
-        .filter(Deployment::release_id.is_in(newer) & Deployment::status.eq(DeploymentStatus::Succeeded));
+    let mut went_live = Deployment::status.eq(DeploymentStatus::Succeeded);
     if build.run_attempt > 1 {
         let Some(received_at) = build.received_at else {
             return Ok(false);
         };
-        deployed = deployed.filter(Deployment::finished_at.ge(received_at));
+        went_live &= Deployment::finished_at.ge(received_at);
     }
-    deployed.exists().await
+    site.deployments()
+        .filter(Deployment::release_id.is_in(newer))
+        .filter(went_live | is_active())
+        .exists()
+        .await
+}
+
+/// Whether what the site's server built after this run began went live, or is on its way. A release of the server has
+/// no run to compare with. When nobody knows when the run began, such as one that a panel from before queued, every
+/// release of the server counts: a person can still deploy the run.
+async fn server_built_since(site: &Site, build: Build) -> laravel::Result<bool> {
+    let mut newer = site
+        .releases()
+        .filter(Release::built_here.eq(true) & Release::branch.eq(site.branch.as_str()));
+    if let Some(started_at) = build.started_at {
+        newer = newer.filter(Release::created_at.ge(started_at));
+    }
+    site.deployments()
+        .filter(Deployment::release_id.is_in(newer.select_column(Release::id)))
+        .filter(Deployment::status.eq(DeploymentStatus::Succeeded) | is_active())
+        .exists()
+        .await
+}
+
+/// Whether Deploy now may not offer this build: newer code is live, or on its way. One whose age nobody knows may be
+/// offered, and its reason says so.
+pub async fn is_old_code(site: &Site, build: Build) -> laravel::Result<bool> {
+    Ok(newer_build_deployed(site, build).await?
+        || (build.started_at.is_some() && server_built_since(site, build).await?))
+}
+
+/// The release of a GitHub build. Its row and the answer whether it is old code are saved together, so nobody is
+/// offered one before that is decided. Each try of its job decides again, until a deploy of it begins. Fails with
+/// [`NotForThisSite`] when somebody chose another branch since `site` was read.
+pub async fn release_of(
+    site: &Site,
+    sha: &str,
+    message: &str,
+    installation_id: u64,
+    build: Build,
+    artifact: &sokmo_github::Artifact,
+) -> laravel::Result<Release> {
+    db::transaction(async |_| {
+        let locked = Site::query().lock_for_update().find_or_fail(site.id).await?;
+        if locked.branch != site.branch {
+            return Err(NotForThisSite(NotForThisSite::OTHER_BRANCH).into());
+        }
+        let mut release = Release::for_artifact(site, sha, message, installation_id, build.run_id, artifact).await?;
+        let outdated = is_old_code(&locked, build).await?;
+        if release.outdated != outdated && !was_tried(&locked, &release).await? {
+            update!(release { outdated }).await?;
+        }
+        Ok(release)
+    })
+    .await
+}
+
+async fn was_tried(site: &Site, release: &Release) -> laravel::Result<bool> {
+    site.deployments()
+        .filter(Deployment::release_id.eq(release.id))
+        .exists()
+        .await
 }
 
 /// Whether a run that a person started again was built after this one, and went live.
@@ -449,7 +593,7 @@ pub async fn rollback(site: &Site, release: &Release, actor: Actor<'_>) -> larav
     start(site, release, previous.as_ref(), trigger, actor, Operation::Rollback).await
 }
 
-async fn record_queued(
+pub(super) async fn record_queued(
     site: &Site,
     release: &Release,
     deployment: &Deployment,
@@ -495,10 +639,40 @@ pub(crate) fn restart_lock(site: &Site) -> laravel::Result<cache::Lock> {
 }
 
 pub(crate) async fn active(site: &Site) -> laravel::Result<bool> {
-    site.deployments()
-        .filter(Deployment::status.is_in([DeploymentStatus::Queued, DeploymentStatus::Running]))
-        .exists()
-        .await
+    site.deployments().filter(is_active()).exists().await
+}
+
+pub(super) fn is_active() -> db::Condition {
+    Deployment::status.is_in([DeploymentStatus::Queued, DeploymentStatus::Running])
+}
+
+/// Whether something else than a deploy holds the site. Its setup shares the lock: it writes the units and
+/// `.env` a deploy relies on.
+pub(super) fn site_taken(server: &Server, site: &Site) -> bool {
+    server.status != ServerStatus::Ready
+        || server.switching_agent
+        || site.environment_pending_at.is_some()
+        || site.removing()
+        || site.setup_status == SetupStatus::Running
+}
+
+/// The rows for the steps of a deploy, from 1 on.
+pub(super) async fn add_steps(server: &Server, site: &Site, deployment: &Deployment) -> laravel::Result<()> {
+    save_steps(deployment, deploy_steps(server, site)).await
+}
+
+/// The commands are filled in when the job builds the engine's plan.
+async fn save_steps(deployment: &Deployment, steps: Vec<(&str, &str)>) -> laravel::Result<()> {
+    for (position, (key, label)) in (1..).zip(steps) {
+        create!(deployment.steps() {
+            position,
+            key,
+            label,
+            command: "",
+        })
+        .await?;
+    }
+    Ok(())
 }
 
 async fn start(
@@ -525,7 +699,8 @@ async fn enqueue(
     actor: Actor<'_>,
     operation: Operation,
 ) -> laravel::Result<Deployment> {
-    db::transaction(async |_| {
+    // Boxed, as in `start`.
+    let work = Box::pin(async {
         let server = Server::query()
             .filter(Server::id.eq(site.server_id))
             .lock_for_update()
@@ -544,36 +719,44 @@ async fn enqueue(
             return Ok(started);
         }
 
-        // Site setup shares the lock: it writes the units and `.env` a deploy relies on.
-        let busy = server.status != ServerStatus::Ready
-            || server.switching_agent
-            || locked.environment_pending_at.is_some()
-            || locked.removing()
-            || locked.setup_status == SetupStatus::Running
-            || super::php_versions::site_busy(&locked).await?;
+        if matches!(operation, Operation::Deploy(Some(_))) {
+            if super::server_builds::builds_here(&locked) {
+                return Err(NotForThisSite(NotForThisSite::SERVER_BUILDS).into());
+            }
+            if locked.branch != site.branch {
+                return Err(NotForThisSite(NotForThisSite::OTHER_BRANCH).into());
+            }
+        }
 
-        if busy {
+        if site_taken(&server, &locked) || super::php_versions::site_busy(&locked).await? {
             return Err(SiteBusy::Work.into());
         }
 
-        if let Operation::Deploy(Some(build)) = operation
-            && newer_build_deployed(&locked, build).await?
-        {
-            return Err(NewerBuildLive.into());
+        if let Operation::Deploy(Some(build)) = operation {
+            if newer_build_deployed(&locked, build).await? {
+                return Err(NewerBuildLive.into());
+            }
+            if server_built_since(&locked, build).await? {
+                return Err(match build.started_at {
+                    Some(_) => NewerBuildLive.into(),
+                    None => AgeUnknown.into(),
+                });
+            }
         }
-        // The build was compared with the branch from before.
-        if matches!(operation, Operation::Deploy(Some(_)) | Operation::Suggested) && locked.branch != site.branch {
-            return Err(NoLongerWanted.into());
+        // The build was compared with the branch from before, and its job can have found out since that it is old.
+        if matches!(operation, Operation::Suggested) {
+            if locked.branch != site.branch {
+                return Err(NoLongerWanted.into());
+            }
+            if Release::find_or_fail(release.id).await?.outdated && !was_tried(&locked, release).await? {
+                return Err(NewerBuildLive.into());
+            }
         }
         // Nobody chose this build, so what a person did since it was found goes first.
         if let Operation::Deploy(Some(Build { found: Some(found), .. })) = operation
             && (found.made_at <= locked.builds_since
                 || started_again_since(&locked, found).await?
-                || locked
-                    .deployments()
-                    .filter(Deployment::release_id.eq(release.id))
-                    .exists()
-                    .await?)
+                || was_tried(&locked, release).await?)
         {
             return Err(NoLongerWanted.into());
         }
@@ -584,7 +767,13 @@ async fn enqueue(
 
         check_set_up(&locked)?;
 
-        if locked.current_release_id != site.current_release_id
+        // Its server removed it meanwhile, and only a new build brings it back.
+        let gone = release.built_here && !matches!(operation, Operation::Rollback) && {
+            let now = Release::find_or_fail(release.id).await?;
+            now.is_gone()
+        };
+        if gone
+            || locked.current_release_id != site.current_release_id
             || (matches!(operation, Operation::Rollback)
                 && (locked.current_release_id == Some(release.id)
                     || !locked
@@ -629,28 +818,22 @@ async fn enqueue(
             trigger,
             github_run_id: build.map(|build| build.run_id),
             github_run_attempt: build.map(|build| build.run_attempt),
+            build_commands: match operation {
+                Operation::Deploy(_) | Operation::Suggested => locked.build_commands.as_deref().cloned(),
+                Operation::Rollback => None,
+            },
             actor: actor.name(),
         })
         .await?;
 
-        let (action, mut steps, trial) = match operation {
-            Operation::Deploy(_) | Operation::Suggested => ("deploy", DEPLOY_STEPS.to_vec(), TRY_NEW),
-            Operation::Rollback => ("rollback", ROLLBACK_STEPS.to_vec(), TRY_CHOSEN),
+        let (action, steps) = match operation {
+            Operation::Deploy(_) | Operation::Suggested => ("deploy", deploy_steps(&server, &locked)),
+            Operation::Rollback => (
+                "rollback",
+                with_trial(ROLLBACK_STEPS.to_vec(), TRY_CHOSEN, &server, &locked),
+            ),
         };
-        if tries_first(&server, &locked) {
-            let switch = steps.iter().position(|(key, _)| *key == "switch").unwrap_or_default();
-            steps.insert(switch, trial);
-        }
-        // The commands are filled in when the job builds the engine's plan...
-        for (position, (key, label)) in (1..).zip(steps) {
-            create!(deployment.steps() {
-                position,
-                key,
-                label,
-                command: "",
-            })
-            .await?;
-        }
+        save_steps(&deployment, steps).await?;
         record_queued(
             site,
             release,
@@ -668,6 +851,6 @@ async fn enqueue(
         .await?;
 
         Ok(deployment)
-    })
-    .await
+    });
+    db::transaction(async move |_| work.await).await
 }

@@ -3,16 +3,17 @@
 use std::time::Duration;
 
 use laravel::time::{Dates, Timestamp, ToSpan};
-use sokmo_engine::RemoteCommand;
+use sokmo_engine::build::{self, BuildWork, LogPart};
 use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::job::{self, JOB_AGENT, JobAnswer, JobLimits, JobProblem, JobRequest, JobWork, Upload};
 use sokmo_engine::php::PhpVersion;
 use sokmo_engine::php::extensions::ExtensionChoice;
 use sokmo_engine::php::settings::PhpSettings;
 use sokmo_engine::restore::Download;
+use sokmo_engine::{RemoteCommand, ValidationError};
 
 use super::{commands, remote::Connection};
-use crate::models::Site;
+use crate::models::{BuildCommands, Site};
 
 /// Someone watches, so [`watch`] looks often, up to the minute's check, which starts it again.
 const LOOKS: usize = 28;
@@ -31,15 +32,17 @@ pub enum Next {
     Ask,
     /// The server did not answer.
     Silent,
+    /// Other work goes first. That starts it when it ends, and the minute's check does too.
+    Later,
     Over,
 }
 
-/// Looks until the job is over. Two silent answers in a row end it too: every one costs seconds, in which
-/// the worker could do something for another server.
+/// Looks until the job is over, or has to wait for other work. Two silent answers in a row end it too: every one
+/// costs seconds, in which the worker could do something for another server.
 pub async fn watch<F: Future<Output = laravel::Result<Next>>>(mut look: impl FnMut() -> F) -> laravel::Result<()> {
     let mut last = look().await?;
     for _ in 1..LOOKS {
-        if last == Next::Over {
+        if matches!(last, Next::Over | Next::Later) {
             break;
         }
         tokio::time::sleep(PAUSE).await;
@@ -179,6 +182,44 @@ pub fn change_php(
     }
 }
 
+/// The job that builds a release of the site from the code at this address, which ends after a few minutes.
+/// `used_mib` is what the last build needed.
+pub fn build(
+    id: &str,
+    site: &Site,
+    commands: Option<&BuildCommands>,
+    code: &str,
+    memory_mib: u32,
+    used_mib: Option<u32>,
+) -> JobRequest {
+    JobRequest {
+        id: id.to_owned(),
+        work: JobWork::Build(BuildWork {
+            site: site.id,
+            owner: site.public_id.to_string(),
+            code: code.to_owned(),
+            sign_in: site.composer_auth.as_deref().cloned(),
+            install: commands.and_then(|commands| commands.install.clone()),
+            used_mib,
+        }),
+        limits: JobLimits {
+            memory_mib,
+            ..JobLimits::BUILD
+        },
+    }
+}
+
+/// The job that gives the server a version of Composer for its builds, or the newest one.
+pub fn set_composer(id: &str, version: Option<&str>) -> JobRequest {
+    JobRequest {
+        id: id.to_owned(),
+        work: JobWork::SetComposer {
+            version: version.map(str::to_owned),
+        },
+        limits: JobLimits::COMPOSER,
+    }
+}
+
 /// The server answered, but not about this job. It can still know another one.
 #[derive(Debug, thiserror::Error)]
 #[error("{message}")]
@@ -194,6 +235,12 @@ pub async fn stopped(connection: &Connection, id: &str) -> laravel::Result<bool>
     Ok(answer.succeeded && matches!(answer.last_line().trim(), "inactive" | "failed"))
 }
 
+/// Whether a job is surely not on the server after this error of [`start`]. After a lost connection it may still
+/// be on its way there, and the server says that it does not know it.
+pub fn said_no(error: &laravel::Error) -> bool {
+    error.is::<UnreadableJob>() || error.is::<JobProblem>() || error.is::<ValidationError>()
+}
+
 pub async fn start(connection: &Connection, request: &JobRequest) -> laravel::Result<JobAnswer> {
     send(connection, job::start(request)?).await
 }
@@ -206,11 +253,42 @@ pub async fn stop(connection: &Connection, id: &str) -> laravel::Result<JobAnswe
     send(connection, job::stop(id)?).await
 }
 
+/// Builds and changes of Composer have commands of their own on the server.
+pub async fn build_status(connection: &Connection, id: &str) -> laravel::Result<JobAnswer> {
+    send(connection, build::status(id)?).await
+}
+
+/// What a build printed, from a position on.
+pub async fn build_log(connection: &Connection, id: &str, from: u64) -> laravel::Result<LogPart> {
+    let command = build::log(id, from)?;
+    let result = commands::capture_data(&*connection.runner, &command).await?;
+    let part = result
+        .succeeded
+        .then(|| LogPart::parse(&result.lines.join("\n")))
+        .flatten();
+    part.ok_or_else(|| laravel::Error::msg(format!("{} gave no output Sokmo can read.", command.display)))
+}
+
+/// Removes the packed release of a build that no deploy takes.
+pub async fn discard_build(connection: &Connection, id: &str) -> laravel::Result<()> {
+    commands::require(connection, &build::discard(id)?).await?;
+    Ok(())
+}
+
+/// Like [`stop_sent`], for a build.
+pub async fn stop_build_sent(connection: &Connection, id: &str, sent: Timestamp) -> laravel::Result<JobAnswer> {
+    stop_with(connection, build::stop(id)?, sent).await
+}
+
 /// Stops a job that was sent at this time. A server that does not know a new one can still get it, so
 /// that is no answer yet. It is an error when it stays so.
 pub async fn stop_sent(connection: &Connection, id: &str, sent: Timestamp) -> laravel::Result<JobAnswer> {
+    stop_with(connection, job::stop(id)?, sent).await
+}
+
+async fn stop_with(connection: &Connection, command: RemoteCommand, sent: Timestamp) -> laravel::Result<JobAnswer> {
     for asked in 1..=STOPS {
-        let answer = stop(connection, id).await?;
+        let answer = send(connection, command.clone()).await?;
         let arriving = sent > laravel::now().minus(ARRIVAL_MINUTES.minutes()).timestamp();
         if !matches!(answer, JobAnswer::Unknown) || !arriving {
             return Ok(answer);

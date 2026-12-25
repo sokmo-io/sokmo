@@ -120,6 +120,13 @@ describe('the steps by length', () => {
         expect([lengths.short.length, lengths.usual]).toEqual([0, 1950]);
     });
 
+    it('names a step that failed, however short it was', () => {
+        const failed = { ...step(4, 10), status: 'failed' as const };
+        const lengths = stepLengths([step(1, 2100), step(2, 60), step(3, 40), failed]);
+        expect(lengths.long).toContain(failed);
+        expect(lengths.short).toHaveLength(2);
+    });
+
     it('marks only a step that is clearly slower than usual', () => {
         expect(slowerThanUsual(step(1, 9000, 4000))).toBe(true);
         expect(slowerThanUsual(step(1, 40_000, 36_000))).toBe(false);

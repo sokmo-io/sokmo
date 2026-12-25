@@ -368,7 +368,22 @@ async fn a_failed_installation_says_why_and_can_be_tried_again(app: Application)
     assert_eq!(failed.state, ProgramState::Failed);
     assert!(failed.job_id.is_none());
 
-    // It went away while the job was sent, so nobody knows yet.
+    // It went away while the job was sent, and the job can still be on its way there.
+    app.travel(1.hour());
+    add(&app, &owner, &server, "9.7").await.assert_redirect();
+    let runner = support::backups::server("0.15.0");
+    runner.on_key("job.start", FakeResponse::exit(255).stderr("Connection timed out"));
+    runner.on_key("job.status", support::backups::unknown());
+    runner.on_key("database.status", FakeResponse::ok().stdout("[]"));
+    let remote = support::backups::remote(&runner);
+    let id = the_one().await?.id;
+    assert_eq!(Box::pin(database_programs::advance(&remote, id)).await?, Next::Ask);
+    assert_eq!(the_one().await?.state, ProgramState::Installing);
+    app.travel(4.minutes());
+    assert_eq!(Box::pin(database_programs::advance(&remote, id)).await?, Next::Over);
+    assert_eq!(the_one().await?.state, ProgramState::Failed);
+
+    // This time nobody knows yet.
     app.travel(1.hour());
     add(&app, &owner, &server, "9.7").await.assert_redirect();
     let runner = support::backups::server("0.15.0");
@@ -439,7 +454,7 @@ async fn a_failed_installation_says_why_and_can_be_tried_again(app: Application)
         (third.state, third.job_id, third.error),
         (ProgramState::Installing, None, None)
     );
-    queue.assert_pushed_times::<InstallDatabase>(5);
+    queue.assert_pushed_times::<InstallDatabase>(6);
     Ok(())
 }
 

@@ -316,6 +316,55 @@ async fn download_url_comes_from_the_redirect() {
     );
 }
 
+#[tokio::test]
+async fn the_code_of_a_commit_comes_from_a_signed_address() {
+    let client = client();
+    let signed = "https://codeload.github.com/acme/shop/legacy.tar.gz/a3f9?token=secret";
+    client.http().redirect(302, signed);
+    client
+        .http()
+        .redirect(302, "http://codeload.github.com/acme/shop?token=secret");
+    client.http().respond(404, r#"{"message":"Not Found"}"#);
+    let repo = RepoName::parse("acme/shop").unwrap();
+    let token = Secret::new("ghs_token");
+
+    let url = client.archive_url(&token, &repo, "a3f9").await.unwrap();
+    let plain = client.archive_url(&token, &repo, "a3f9").await.unwrap_err();
+    let gone = client.archive_url(&token, &repo, "a3f9").await.unwrap_err();
+
+    assert_eq!(url.expose(), signed);
+    assert!(!format!("{url:?} {plain}").contains("token="));
+    assert!(matches!(plain, Error::InvalidLocation));
+    assert!(matches!(gone, Error::Api { status: 404, .. }));
+    assert_eq!(
+        client.http().requests()[0].url,
+        "https://api.github.com/repos/acme/shop/tarball/a3f9"
+    );
+}
+
+#[tokio::test]
+async fn a_branch_names_its_newest_commit() {
+    let client = client();
+    client.http().respond(
+        200,
+        r#"{"name":"next/one","commit":{"sha":"a3f9","commit":{"message":"One\n\nTwo"}}}"#,
+    );
+    client.http().respond(404, r#"{"message":"Branch not found"}"#);
+    client.http().respond(500, "");
+    let repo = RepoName::parse("acme/shop").unwrap();
+    let token = Secret::new("ghs_token");
+
+    let head = client.branch_head(&token, &repo, "next/one").await.unwrap().unwrap();
+    assert_eq!((head.sha.as_str(), head.message.as_str()), ("a3f9", "One\n\nTwo"));
+    assert_eq!(client.branch_head(&token, &repo, "gone").await.unwrap(), None);
+    // An answer that says nothing about the branch is not "no such branch".
+    assert!(client.branch_head(&token, &repo, "main").await.is_err());
+    assert_eq!(
+        client.http().requests()[0].url,
+        "https://api.github.com/repos/acme/shop/branches/next%2Fone"
+    );
+}
+
 #[test]
 fn repository_names_are_validated() {
     let repo = RepoName::parse("acme/shop.rs").unwrap();

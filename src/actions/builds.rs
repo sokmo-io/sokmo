@@ -20,7 +20,9 @@ pub async fn schedule(delivery: &mut GitHubDelivery) -> laravel::Result<usize> {
 
     let mut queued = 0;
     for site in sites {
-        if site.repository.to_lowercase() != build.repository || site.branch != build.branch {
+        let elsewhere = site.repository.to_lowercase() != build.repository || site.branch != build.branch;
+        // The server of this site builds the same push itself.
+        if elsewhere || super::server_builds::builds_here(&site) {
             continue;
         }
         DeployWorkflowRun {
@@ -28,6 +30,7 @@ pub async fn schedule(delivery: &mut GitHubDelivery) -> laravel::Result<usize> {
             sha: build.sha.clone(),
             run_id: build.run_id,
             run_attempt: Some(build.run_attempt),
+            started_at: build.started_at,
             received_at: Some(delivery.created_at),
             installation_id: build.installation_id,
             message: build.message.clone(),

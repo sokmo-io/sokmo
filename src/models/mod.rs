@@ -41,6 +41,7 @@ mod server_tuning;
 mod server_update;
 mod site;
 mod site_app_reading;
+mod site_build;
 mod site_database;
 mod site_database_login;
 mod site_domain_change;
@@ -106,6 +107,9 @@ pub use site::{
     ChosenExtensions, PHP_PROGRAM, Runtime, SetupStatus, Site, SiteFactory, SitePolicy, SiteStatus, environment_key,
 };
 pub use site_app_reading::{AppFacts, AskedExtension, AskedExtensions, AskedPhp, RefusedPhp, SiteAppReading};
+pub use site_build::{
+    BuildCommands, BuildState, BuildTrouble, BuildsOn, NextPush, ServerComposer, SiteBuild, TroubleCode,
+};
 pub use site_database::SiteDatabase;
 pub use site_database_login::{LoginAccess, SiteDatabaseLogin};
 pub use site_domain_change::{DomainChangeState, DomainRole, SiteDomainChange};

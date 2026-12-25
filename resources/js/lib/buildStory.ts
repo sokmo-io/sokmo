@@ -1,0 +1,140 @@
+import { formatMib } from '@/lib/build';
+import { formatList, shortSha } from '@/lib/format';
+import type { BuildOffer, DeploymentBuild, SiteDetail } from '@/types/models';
+
+/** Why there is no release, in one sentence. */
+export function buildReason({ state, stopped_by, problem }: DeploymentBuild): string {
+    if (state === 'stopped') return stopped_by ? `Stopped by ${stopped_by}.` : 'Somebody stopped this build.';
+    return problem?.text ?? 'The build failed. The log says why.';
+}
+
+/** The body of `POST /deployments/{id}/build`, for what one press can put right. */
+export function buildAgainWith(offer: BuildOffer | null): { memory_mib?: number; extension?: string } | null {
+    switch (offer?.kind) {
+        case 'memory':
+            return { memory_mib: offer.memory_mib };
+        case 'extension':
+            return { extension: offer.id };
+        case 'again':
+            return {};
+        default:
+            return null;
+    }
+}
+
+export interface Repair {
+    title: string;
+    text: string;
+    /** The one button. */
+    does:
+        | { kind: 'build'; label: string; loading: string; body: { memory_mib?: number; extension?: string } }
+        | { kind: 'settings'; label: string; tab: 'build' | 'php' }
+        | { kind: 'log' }
+        | null;
+    /** Beside it: the build runs again without a change. */
+    again?: boolean;
+}
+
+/** What to do about a build that made no release. */
+export function buildRepair({
+    build,
+    sha,
+    site,
+    canDeploy,
+    canManage,
+}: {
+    build: DeploymentBuild;
+    sha: string;
+    site: Pick<SiteDetail, 'server_name' | 'builds_on'>;
+    canDeploy: boolean;
+    canManage: boolean;
+}): Repair {
+    if (site.builds_on === 'github') {
+        return {
+            title: 'GitHub Actions builds this site now',
+            text: 'A push starts a build there when the branch has a workflow file.',
+            does: { kind: 'log' },
+        };
+    }
+    const { offer, problem, state } = build;
+    const server = site.server_name ?? 'the server';
+    const short = shortSha(sha);
+    const body = buildAgainWith(offer);
+    const asks = 'An owner or admin of the team can do this.';
+    if (offer?.kind === 'memory') {
+        const size = formatMib(offer.memory_mib);
+        return {
+            title: `Give builds of this site ${size}`,
+            text: !canManage
+                ? asks
+                : offer.from_disk_mib
+                  ? 'The extra part comes from the disk, so your sites keep their memory. Such a build takes a little longer.'
+                  : 'It is the most that a build of this site may use, and only while it runs.',
+            does: canManage
+                ? { kind: 'build', label: `Allow ${size} and build again`, loading: 'Starting', body: body! }
+                : null,
+        };
+    }
+    if (offer?.kind === 'extension') {
+        return {
+            title: `Add the PHP extension ${offer.name}`,
+            text: canManage
+                ? `Sokmo installs it on ${server} and turns it on for this site. Then it builds ${short} again.`
+                : asks,
+            does: canManage
+                ? { kind: 'build', label: `Add ${offer.name} and build again`, loading: 'Starting', body: body! }
+                : null,
+        };
+    }
+    if (offer?.kind === 'token') {
+        return {
+            title: 'Give this site the sign-in',
+            text: canManage ? 'It is saved with the build settings of this site. Then build again.' : asks,
+            does: canManage ? { kind: 'settings', label: 'Add the sign-in', tab: 'build' } : null,
+            again: canDeploy,
+        };
+    }
+    if (offer?.kind === 'github') {
+        return {
+            title: 'Build it with GitHub Actions',
+            text: canManage
+                ? `GitHub builds after each push, and ${server} only gets the result. Your repository needs a build file for it.`
+                : asks,
+            does: canManage ? { kind: 'settings', label: 'Open the build settings', tab: 'build' } : null,
+        };
+    }
+    if (problem?.code === 'php') {
+        return {
+            title: 'Choose a PHP version that fits',
+            text: canManage
+                ? 'Change it for this site, then build again. Or allow this version in the code and push.'
+                : 'An owner or admin of the team can change it. Or allow this version in the code and push.',
+            does: canManage ? { kind: 'settings', label: 'Open PHP', tab: 'php' } : { kind: 'log' },
+            again: canDeploy,
+        };
+    }
+    if (problem?.code === 'command') {
+        return {
+            title: 'Look at the error, then push again',
+            text: 'The next push starts a new build by itself.',
+            does: { kind: 'log' },
+            again: canDeploy,
+        };
+    }
+    if (offer?.kind === 'again' || state === 'stopped') {
+        return {
+            title: `Build ${short} again`,
+            text: 'Sokmo takes the same commit and starts from the beginning.',
+            does: canDeploy ? { kind: 'build', label: 'Build again', loading: 'Starting', body: {} } : null,
+        };
+    }
+    const missing = problem?.missing ?? [];
+    return {
+        title: 'Put it right in the code, then push',
+        text:
+            missing.length > 0
+                ? `Sokmo does not offer ${formatList(missing)}.`
+                : 'The next push starts a new build by itself.',
+        does: { kind: 'log' },
+    };
+}

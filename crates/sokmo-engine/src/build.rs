@@ -227,6 +227,11 @@ pub fn log(id: &str, from: u64) -> Result<RemoteCommand, ValidationError> {
     about(id, "log", &format!(" {from}"), 30)
 }
 
+/// Removes the packed release of a build that no deploy takes. Removing it twice is no mistake.
+pub fn discard(id: &str) -> Result<RemoteCommand, ValidationError> {
+    about(id, "drop", "", 30)
+}
+
 fn about(id: &str, verb: &str, more: &str, seconds: u64) -> Result<RemoteCommand, ValidationError> {
     job_id_time(id).ok_or(ValidationError::Job)?;
     Ok(RemoteCommand {

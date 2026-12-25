@@ -49,7 +49,7 @@ async fn a_deploy_lost_by_a_dead_worker_is_failed_and_unblocks_the_site(_app: Ap
     let _queue = queue::fake();
     let (_, team) = support::owner().await?;
     let (site, releases) = support::site_with_releases(&team, 1).await?;
-    let lost = running_deploy(&site, 60).await?;
+    let lost = running_deploy(&site, recovery::DEPLOY_LOST_AFTER_MINUTES + 1).await?;
 
     // While it is marked running, no other deploy can start.
     let blocked = actions::deployments::deploy(&site, &releases[0], Trigger::Push, Actor::GitHub).await;
@@ -354,7 +354,7 @@ async fn recovery_does_not_report_the_old_release_up_after_a_completed_switch(ap
         }
         update!(step { status: StepStatus::Ok }).await?;
     }
-    app.travel(60.minutes());
+    app.travel((recovery::DEPLOY_LOST_AFTER_MINUTES + 1).minutes());
     assert_eq!(recovery::recover_lost_runs().await?.deployments, 1);
     assert_eq!(Deployment::find_or_fail(run.id).await?.status, DeploymentStatus::Failed);
     let saved = Site::find_or_fail(site.id).await?;
@@ -473,7 +473,7 @@ async fn interrupt(site: &mut Site, mut run: Deployment, at: &str) -> laravel::R
     .await?;
     update!(run {
         status: DeploymentStatus::Running,
-        started_at: laravel::now().minus(60.minutes()),
+        started_at: laravel::now().minus((recovery::DEPLOY_LOST_AFTER_MINUTES + 1).minutes()),
     })
     .await?;
     for mut step in run.steps().order_by(DeploymentStep::position).get().await? {
@@ -687,7 +687,7 @@ async fn malformed_and_foreign_targets_cannot_become_current(app: Application) -
     let (_, foreign) = support::site_with_releases(&team, 1).await?;
     for prefix in ["../releases/", "releases/"] {
         let (site, releases) = support::site_with_releases(&team, 1).await?;
-        let run = running_deploy(&site, 60).await?;
+        let run = running_deploy(&site, recovery::DEPLOY_LOST_AFTER_MINUTES + 1).await?;
         let sha = if prefix == "releases/" {
             &foreign[0].sha
         } else {
@@ -709,7 +709,7 @@ async fn a_late_ssh_answer_cannot_change_a_newer_deploy(app: Application) -> lar
     let _queue = queue::fake();
     let (_, team) = support::owner().await?;
     let (site, releases) = support::site_with_releases(&team, 2).await?;
-    let run = running_deploy(&site, 60).await?;
+    let run = running_deploy(&site, recovery::DEPLOY_LOST_AFTER_MINUTES + 1).await?;
     let mut remote = support::FakeRemote::new();
     let pause = remote.pause("site.current");
     let runner = remote.install(&app);
@@ -1028,7 +1028,7 @@ async fn recovery_distinguishes_legacy_and_rebuilt_folders_for_the_same_commit(
         let legacy = &releases[0];
         let first = support::rebuild(&site, legacy, 41).await?;
         let second = support::rebuild(&site, legacy, 42).await?;
-        let run = running_deploy(&site, 60).await?;
+        let run = running_deploy(&site, recovery::DEPLOY_LOST_AFTER_MINUTES + 1).await?;
         let runner = support::FakeRemote::new().install(&app);
         runner.on_key(
             "site.current",
@@ -1134,12 +1134,12 @@ async fn a_lost_deploy_is_ended_only_together_with_its_message(_app: Application
     let (_, team) = support::owner().await?;
     let (site, _) = support::site_with_releases(&team, 1).await?;
     hears_about_deploys(&team, "Alerts").await?;
-    let lost = running_deploy(&site, 60).await?;
+    let lost = running_deploy(&site, recovery::DEPLOY_LOST_AFTER_MINUTES + 1).await?;
 
     // Another team waits for the same pass.
     let (_, others) = support::owner().await?;
     let (theirs, _) = support::site_with_releases(&others, 1).await?;
-    let their_deploy = running_deploy(&theirs, 60).await?;
+    let their_deploy = running_deploy(&theirs, recovery::DEPLOY_LOST_AFTER_MINUTES + 1).await?;
     let (mut setting_up, _) = support::site_with_releases(&others, 0).await?;
     update!(setting_up {
         setup_status: SetupStatus::Running,

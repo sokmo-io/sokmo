@@ -48,10 +48,12 @@ it('shows what is free, or why it is not known', () => {
 it('fills in the plan as a person chooses', () => {
     const plan = { repository: 'acme/shop', build: false, site: 'shop', app: 'laravel', domain: '', database: null };
     const empty = render(<SitePlan {...plan} />);
-    expect(empty).toMatch(/waits for a build workflow.*Server.*shop.*Web address/s);
+    expect(empty).toMatch(/builds it, once the file is there.*Server.*shop.*Web address/s);
     const chosen = { ...plan, build: true, server: 'web-1', domain: 'shop.example.com' };
     const here = render(<SitePlan {...chosen} database={{ kind: 'mysql', name: 'MySQL 9.7' }} />);
-    expect(here).toMatch(/builds on GitHub.*web-1.*shop.*MySQL 9\.7.*shop\.example\.com/s);
+    expect(here).toMatch(/builds it after a push.*web-1.*shop.*MySQL 9\.7.*shop\.example\.com/s);
+    const own = render(<SitePlan {...chosen} here />);
+    expect(own).toMatch(/sends its code after a push.*web-1.*Builds here.*shop/s);
     // A database on another server stands in a frame with the name of that one.
     const there = render(<SitePlan {...chosen} database={{ kind: 'postgresql', name: 'PostgreSQL 18', on: 'db-1' }} />);
     expect(there).toMatch(/web-1.*shop.*db-1.*PostgreSQL 18/s);

@@ -31,7 +31,8 @@ pub use crate::actions::sites::NewSite;
 use crate::actions::sites::{check_hostnames, check_name, check_port};
 use crate::actions::what_changed::WhatChanged;
 use crate::actions::{
-    app_readings, failed_builds, php_versions, projects, restores, site_data, site_protection, sites, status_pages,
+    app_readings, failed_builds, php_versions, projects, restores, server_builds, server_composers, site_data,
+    site_protection, sites, status_pages,
 };
 use crate::http::answers::{AnswerTimes, Range};
 use crate::http::changes::Changes;
@@ -42,6 +43,7 @@ use crate::http::handlers::deployments::step_timeline;
 use crate::http::handlers::projects::ProjectFilter;
 use crate::http::handlers::server_visitors::SiteOption;
 use crate::http::handlers::site_backups::SiteBackups;
+use crate::http::handlers::site_builds::{BuildComposer, SiteBuildSettings};
 use crate::http::handlers::site_database_passwords::PasswordChange;
 use crate::http::handlers::site_database_people::DatabaseLogins;
 use crate::http::handlers::site_domains::SiteDomains;
@@ -55,7 +57,7 @@ use crate::http::site_protection::SiteProtection;
 use crate::jobs::SetUpSite;
 use crate::models::{
     AuditLog, Daemon, DaemonKind, Deployment, DeploymentStatus, DeploymentStep, GitHubApp, HealthCheck, KeptDatabase,
-    PULSE_LENGTH, Project, Runtime, Server, ServerMetric, ServerPair, ServerStatus, SetupStatus, Site,
+    PULSE_LENGTH, Project, Runtime, Server, ServerComposer, ServerMetric, ServerPair, ServerStatus, SetupStatus, Site,
     SiteDatabaseLogin, SitePolicy, SiteStatus, StorageConnection, Team, TeamRole, Trigger, User, VisitorAnswer,
     short_sha, shown_teams,
 };
@@ -211,6 +213,10 @@ struct ServerOption {
     php_full: Option<String>,
     /// The PHP versions that its sites run already.
     php_versions: BTreeSet<String>,
+    /// Why it cannot build an app now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    build_problem: Option<String>,
+    composer: Option<BuildComposer>,
 }
 
 #[derive(Serialize)]
@@ -253,6 +259,8 @@ struct DeploymentRow {
     cause: Option<String>,
     findings: Option<laravel::db::Json<Vec<sokmo_engine::Finding>>>,
     restored_healthy: Option<bool>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    build_stopped: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     duration_ms: Option<i64>,
     /// When visitors got the release. Only on a deploy that succeeded.
@@ -311,7 +319,7 @@ async fn row_details(sites: &[i64]) -> laravel::Result<HashMap<i64, RowDetails>>
                 WHERE deployments.site_id = sites.id AND deployments.status IN ('queued', 'running')
             ) AS deploying,
             COALESCE((
-                SELECT status IN ('failed', 'rolled_back') FROM deployments
+                SELECT status IN ('failed', 'rolled_back') AND NOT build_stopped FROM deployments
                 WHERE site_id = sites.id ORDER BY created_at DESC, id DESC LIMIT 1
             ), false) AS deploy_failed,
             EXISTS (
@@ -533,6 +541,11 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
         .get()
         .await?;
     let mut taken = names_in_use(&team_servers, kept).await?;
+    let composers = ServerComposer::query()
+        .filter(ServerComposer::server_id.is_in(public_ids.keys().copied().collect::<Vec<_>>()))
+        .get()
+        .await?;
+    let newest_composer = server_composers::newest().await;
     for server in team_servers {
         let databases = databases.remove(&server.id).unwrap_or_default();
         let taken_names = taken.remove(&server.id).unwrap_or_default();
@@ -589,7 +602,13 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
         let reading = server.latest_metric.as_ref();
         let fresh =
             reading.filter(|metric| !unreachable && metric.captured_at.diff_in_seconds(&now) <= METRICS_FRESH_SECONDS);
+        let build_problem = server_builds::cannot_build(&server);
+        let composer = composers.iter().find(|composer| composer.server_id == server.id);
         servers.push(ServerOption {
+            composer: build_problem
+                .is_none()
+                .then(|| BuildComposer::of(composer, newest_composer.as_deref())),
+            build_problem,
             databases,
             guest_refusals: guest_refusals(&server),
             sites: sites.len(),
@@ -723,6 +742,8 @@ pub enum SiteTab {
     Php,
     Protection,
     Settings,
+    /// A page of the settings. Only a Laravel PHP site has it.
+    Build,
 }
 
 #[derive(Deserialize)]
@@ -780,7 +801,7 @@ pub async fn show(
     }
 
     let tab = address.tab.unwrap_or(SiteTab::Overview);
-    if matches!(tab, SiteTab::Php) && site.runtime != Runtime::Php {
+    if matches!(tab, SiteTab::Php | SiteTab::Build) && site.runtime != Runtime::Php {
         return Err(laravel::abort(404));
     }
     if matches!(tab, SiteTab::Protection) {
@@ -798,6 +819,7 @@ pub async fn show(
         SiteTab::Php => format!("PHP of {}", site.name),
         SiteTab::Protection => format!("Protection of {}", site.name),
         SiteTab::Settings => format!("Settings of {}", site.name),
+        SiteTab::Build => format!("Build of {}", site.name),
     }));
 
     let site_id = site.id;
@@ -915,6 +937,13 @@ pub async fn show(
                     return Ok(None);
                 }
                 SiteExtensions::load(page.with_server().await?).await
+            })),
+            build => inertia::lazy(page.callback(async move |page| {
+                if !matches!(tab, SiteTab::Build) {
+                    return Ok(None);
+                }
+                let site = page.with_server().await?;
+                SiteBuildSettings::load(site, &site.server, page.can_manage().await?).await
             })),
             ssh_access => inertia::lazy(page.callback(async |page| {
                 let (site, can_manage) = laravel::task::try_join!(page.with_server(), page.can_manage())?;
@@ -1274,6 +1303,7 @@ impl From<&Deployment> for DeploymentRow {
             cause: deployment.cause.clone(),
             findings: deployment.findings.clone(),
             restored_healthy: deployment.restored_healthy,
+            build_stopped: deployment.build_stopped,
             live_at: None,
             created_at: deployment.created_at,
         }

@@ -828,10 +828,11 @@ async fn send(remote: &dyn Remote, change: &SitePhpChange, site: &Site, mut serv
                 Ok(JobAnswer::Unknown) if matches!(error.downcast_ref(), Some(JobProblem::SiteBusy)) => {
                     wait_for_deploy(change, &server).await.map(|()| Next::Ask)
                 }
-                Ok(JobAnswer::Unknown) => {
+                Ok(JobAnswer::Unknown) if jobs::said_no(&error) => {
                     let ended = refused(&connection, change, site, error.to_string()).await;
                     ended.map(|()| Next::Ask)
                 }
+                // Also when it does not know the job yet: it writes that down only after its preparations.
                 Ok(_) => Ok(Next::Ask),
                 Err(_) => Ok(Next::Silent),
             }
@@ -1015,10 +1016,37 @@ pub(super) async fn ask(
     sent: Timestamp,
     silent: Option<Timestamp>,
 ) -> (Option<Connection>, News) {
+    ask_with(remote, server, job, sent, silent, false).await
+}
+
+/// The same about a build or a change of Composer.
+pub(super) async fn ask_build(
+    remote: &dyn Remote,
+    server: &Server,
+    job: Uuid,
+    sent: Timestamp,
+    silent: Option<Timestamp>,
+) -> (Option<Connection>, News) {
+    ask_with(remote, server, job, sent, silent, true).await
+}
+
+async fn ask_with(
+    remote: &dyn Remote,
+    server: &Server,
+    job: Uuid,
+    sent: Timestamp,
+    silent: Option<Timestamp>,
+    build: bool,
+) -> (Option<Connection>, News) {
     let ago = |minutes: i64| laravel::now().minus(minutes.minutes()).timestamp();
     let (connection, answer) = match remote.connect_for_poll(server).await {
         Ok(connection) => {
-            let answer = jobs::status(&connection, &job.to_string()).await;
+            let id = job.to_string();
+            let answer = if build {
+                jobs::build_status(&connection, &id).await
+            } else {
+                jobs::status(&connection, &id).await
+            };
             (Some(connection), answer)
         }
         Err(error) => (None, Err(error)),

@@ -21,6 +21,20 @@ failed, such as a file that is in the way, reaches the page of the site also whe
 the server no longer counts as the end of an installation, and a new site no longer waits for one that ended at that
 moment ([#784](https://github.com/sokmo-io/sokmo/issues/784)).
 
+A Laravel PHP app can be **built on its own server**. You push, the server gets the code of that commit, installs the
+packages and puts it live, without a workflow file in the repository. New sites without such a file get this suggested. Each
+site has the choice in **Settings → Build**, and GitHub Actions goes on for every site you have. An app with a build script
+in `package.json` needs Node.js, so it stays with GitHub Actions for now, and the page says why. Your sites come first: a
+build has limits for memory, disk and time, one runs at a time, and when something gets short the build ends and no site
+does. The page of the deploy shows each step while it runs. When a build fails, it says why in one sentence and has a button
+for what helps, such as more memory or a missing PHP extension. You can stop a build, and the live release is not touched. A
+build runs the app's own code and that of its packages on this server, so only build code you trust. It cannot read your
+sites, their `.env` or their databases. See [Builds on your own server](docs/builds.md). It needs sokmo-agent 0.17.0.
+
+On the same page you can write commands that run before and after a release goes live, also for a PHP site that GitHub
+Actions builds. When the first one fails, the old release stays. The **Updates** page of a server shows its Composer, with
+the newest version and the way back. Agents use `get_build` and `set_build`, and `deploy_site` builds the newest commit.
+
 **Watching a backup or a restore** keeps no worker of the panel busy any more. Sokmo looks at it for a moment, does other
 work, and looks again after two to four seconds. So eight backups at once no longer hold up the checks of your sites.
 Icons of sites are looked up over the day, and not all at midnight
@@ -78,6 +92,10 @@ connection ends while a site changes its database, Sokmo no longer puts the old 
 the new database already. Each person can restart 20 times a minute, in the panel and through agents together. In the
 panel, test messages, deploys, SSH keys of a site, and the forms that ask GitHub or the name servers have a limit too.
 Normal use does not reach them.
+
+When the connection breaks at the moment Sokmo starts a change of PHP, the installation of a database program or the removal
+of a PHP version, the server can still begin with it. The panel no longer says at once that it failed. It asks the server for
+three minutes.
 
 **Invitations** have a new page. It shows who invites you, to which team, and what you may do there. Someone new types a
 name and a password, then the six-digit code that Sokmo sends to the invited address. The code works for 10 minutes and
@@ -1772,6 +1790,8 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
   disk that has room but cannot take more files has an answer of its own.
 - The sign-in for private packages is there only while Composer downloads, without scripts and plugins. It is in no
   argument, unit, status or log. The log has no address of the code either.
+- A site's own build command is not in the log, because it can hold a password and more people read the log. It says
+  "Running your install command" there. A line of the command that the shell repeats is hidden too.
 - Code with a path or a link that leads out, with a submodule or files in Git LFS, or that needs Node.js, is refused before
   anything is built.
 - After a build, also one that failed, was stopped or was cut off by a restart, its folder is gone. Up to 500 MB of packages

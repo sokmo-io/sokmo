@@ -40,6 +40,44 @@ pub struct Detection {
     /// Without a `workflow`: the file to add, one for each language the app can be in. There are
     /// several only when Sokmo could not read what the app is.
     pub build_files: Vec<BuildFile>,
+    /// Whether the server of the site can build it.
+    pub server_build: ServerBuild,
+}
+
+#[derive(Default, Serialize)]
+pub struct ServerBuild {
+    pub possible: bool,
+    /// Why not.
+    pub reason: Option<&'static str>,
+}
+
+pub const ONLY_THE_TOP: &str = "For now, a server can only build an app at the top of its repository.";
+
+impl ServerBuild {
+    fn of(source: &Branch<'_>, detected: &Detection) -> Self {
+        let laravel = detected.runtime == Some(Runtime::Php);
+        let reason = match &detected.project {
+            None => "Sokmo could not read the repository.",
+            _ if !laravel => "Only a Laravel PHP app can be built on its server.",
+            _ if !source.folder.is_empty() => ONLY_THE_TOP,
+            Some(project) if project.unread.iter().any(|file| file == "package.json") => {
+                "Sokmo could not read package.json, so it does not know whether the app needs Node.js."
+            }
+            Some(project) if project.builds_a_frontend() => {
+                "This app has a build script in package.json, and a server cannot run Node.js for it yet."
+            }
+            Some(_) => {
+                return Self {
+                    possible: true,
+                    reason: None,
+                };
+            }
+        };
+        Self {
+            possible: false,
+            reason: Some(reason),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -65,6 +103,14 @@ impl Branch<'_> {
 }
 
 impl Detection {
+    /// Why a server cannot build the app. `None` also when a file that decides it could not be read: then the build
+    /// says it.
+    pub fn server_refusal(&self) -> Option<&'static str> {
+        let unread = &self.project.as_ref()?.unread;
+        let decides = |file: &String| file == COMPOSER || file == "package.json";
+        self.server_build.reason.filter(|_| !unread.iter().any(decides))
+    }
+
     fn with(mut self, workflow: Option<Option<Workflow>>) -> Self {
         self.workflow = workflow.as_ref().map(Option::is_some);
         // The build workflow names the file it uploads, so its BINARY_NAME wins over a guess
@@ -297,7 +343,8 @@ impl GitHub {
             detected
         };
         let (detected, workflow) = tokio::join!(read, self.workflow_in_time(&token, &repo, branch));
-        let detected = detected.with(workflow);
+        let mut detected = detected.with(workflow);
+        detected.server_build = ServerBuild::of(&source, &detected);
         // Sokmo cannot build from a folder yet.
         Ok(if source.folder.is_empty() {
             detected.with_build_files(name, branch)
@@ -337,19 +384,33 @@ impl GitHub {
         let workflow = self.workflow_in_time(&token, &repo, branch).await;
         let mut found = Detection::default();
         if matches!(workflow, Some(None)) {
-            let source = Branch {
-                github: self,
-                token: &token,
-                repo: &repo,
-                branch,
-                folder: Vec::new(),
-            };
-            found = recognise::read(&source)
-                .await
-                .map(|files| detect(&files))
-                .unwrap_or_default();
+            found = self.top(&token, &repo, branch).await;
         }
         Ok(found.with(workflow))
+    }
+
+    /// The app at the top of a branch.
+    async fn top(&self, token: &Secret, repo: &RepoName, branch: &str) -> Detection {
+        let source = Branch {
+            github: self,
+            token,
+            repo,
+            branch,
+            folder: Vec::new(),
+        };
+        let read = recognise::read(&source).await;
+        let mut found = read.map(|files| detect(&files)).unwrap_or_default();
+        found.server_build = ServerBuild::of(&source, &found);
+        found
+    }
+
+    /// Why the app of a site cannot be built on a server, as far as GitHub answers in time.
+    pub async fn server_refusal(&self, site: &Site) -> Option<&'static str> {
+        let read = async {
+            let (repo, token) = self.source(site.team_id, &site.repository).await.ok()?;
+            self.top(&token, &repo, &site.branch).await.server_refusal()
+        };
+        tokio::time::timeout(recognise::TIME * 2, read).await.ok()?
     }
 
     /// Which PHP versions the code of one commit accepts. `None` without a `composer.json` to read.

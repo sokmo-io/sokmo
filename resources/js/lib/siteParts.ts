@@ -70,6 +70,13 @@ const parts: Record<SiteTab, { label: string; icon: IconName; about: string; fin
         finds: 'https certificate alias health check port branch user keys remove',
         asks: ['domains', 'ssh_access'],
     },
+    // A page of the settings, so it has an address and no place in the menu.
+    build: {
+        label: 'Build',
+        icon: 'deploy',
+        about: 'Where it is built, commands and memory',
+        asks: ['build'],
+    },
 };
 
 const order = Object.keys(parts) as SiteTab[];
@@ -124,6 +131,7 @@ export function siteParts(site: SiteDetail): PlacePart<SiteTab>[] {
         protection: Number(protection),
     };
     return order
+        .filter((tab) => tab !== 'build')
         .filter((tab) => tab !== 'php' || site.runtime === 'php')
         .filter((tab) => tab !== 'protection' || Boolean(site.protection))
         .map((tab) => {

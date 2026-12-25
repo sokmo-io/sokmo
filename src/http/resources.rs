@@ -23,10 +23,10 @@ use crate::http::handlers::{
 };
 use crate::http::server_marks::ServerMarks;
 use crate::models::{
-    ActorType, AuditLog, Backup, BackupEvery, BackupRestore, BackupStatus, BackupTrigger, ConnectToken, Deployment,
-    DeploymentStatus, Droplet, DropletState, GitHubApp, HealthCheck, METRICS_KEPT_DAYS, Project, ProtectionMode,
-    Provider, RestoreLine, RestoreStatus, Runtime, Server, ServerMetric, ServerRole, ServerStatus, SetupStatus, Site,
-    SiteStatus, TeamRole, VisitorAnswer, VisitorQuestion, short_sha,
+    ActorType, AuditLog, Backup, BackupEvery, BackupRestore, BackupStatus, BackupTrigger, BuildsOn, ConnectToken,
+    Deployment, DeploymentStatus, Droplet, DropletState, GitHubApp, HealthCheck, METRICS_KEPT_DAYS, Project,
+    ProtectionMode, Provider, RestoreLine, RestoreStatus, Runtime, Server, ServerMetric, ServerRole, ServerStatus,
+    SetupStatus, Site, SiteStatus, TeamRole, VisitorAnswer, VisitorQuestion, short_sha,
 };
 use crate::support::counted;
 
@@ -742,6 +742,31 @@ pub struct SiteDetail {
     pub to_look_at: SiteToLookAt,
     /// The questions that it answers for visitors without a site.
     pub default_for: Vec<VisitorQuestion>,
+    pub builds_on: BuildsOn,
+}
+
+/// What somebody changed about the builds of a site or a server, for the Diary.
+fn build_words(entry: &AuditLog) -> String {
+    let target = &entry.target;
+    let meta = entry.meta.as_ref();
+    let to = meta.and_then(|meta| meta["to"].as_str());
+    if entry.action == "server.composer" {
+        return match to {
+            Some(version) => format!("asked for Composer {version} on {target}."),
+            None => format!("asked for the newest Composer on {target}."),
+        };
+    }
+    let changed = meta.and_then(|meta| meta["changed"].as_array()).into_iter().flatten();
+    let changed: Vec<_> = changed.filter_map(Value::as_str).collect();
+    let also = match changed.as_slice() {
+        [] => String::new(),
+        changed => format!(", and changed {}", changed.join(", ")),
+    };
+    match to {
+        Some("server") => format!("chose to build {target} on its server{also}."),
+        Some(_) => format!("chose to build {target} with GitHub Actions{also}."),
+        None => format!("changed how {target} is built: {}.", changed.join(", ")),
+    }
 }
 
 /// What somebody did with the protection of a site, for the Diary.
@@ -784,7 +809,7 @@ impl SiteToLookAt {
         let protection = site.protection_needs.is_some();
         let found = db::query!(
             "SELECT COALESCE((
-                    SELECT status IN ('failed', 'rolled_back') FROM deployments
+                    SELECT status IN ('failed', 'rolled_back') AND NOT build_stopped FROM deployments
                     WHERE site_id = {id} ORDER BY created_at DESC, id DESC LIMIT 1
                 ), false) AS deploy,
                 COALESCE(plan.every <> 'off' AND plan.failing_since IS NOT NULL, false) AS backup,
@@ -888,6 +913,7 @@ impl From<&Site> for SiteDetail {
             protection: site_protection::shown_mode(site, &site.server),
             to_look_at: SiteToLookAt::default(),
             default_for: Vec::new(),
+            builds_on: site.builds_on,
         }
     }
 }
@@ -1079,12 +1105,7 @@ fn status_now(site: &Site) -> SiteStatus {
 }
 
 fn deploy_failed(site: &Site) -> bool {
-    site.latest_deployment.as_ref().is_some_and(|deployment| {
-        matches!(
-            deployment.status,
-            DeploymentStatus::Failed | DeploymentStatus::RolledBack
-        )
-    })
+    site.latest_deployment.as_ref().is_some_and(Deployment::went_wrong)
 }
 
 impl From<&Site> for SiteCard {
@@ -1135,6 +1156,7 @@ fn note(site: &Site) -> String {
 
     match deployment.status {
         DeploymentStatus::Queued | DeploymentStatus::Running => format!("Deploying {sha}"),
+        _ if deployment.build_stopped => format!("The build of {sha} was stopped"),
         _ if deployment.restored_healthy == Some(false) => {
             "Rolled back, but the previous release is failing too".into()
         }
@@ -1715,11 +1737,15 @@ impl AuditDetail {
             "site.arrival"
                 | "set_arrival"
                 | "site.database_way"
+                | "site.build"
+                | "server.composer"
                 | "site.protection"
                 | "site.protection.allow"
                 | "site.protection.undo"
                 | "get_protection"
                 | "set_protection"
+                | "get_build"
+                | "set_build"
         )
         .then(|| describe(entry, may_manage));
         let extended = |key: &str| {
@@ -2005,6 +2031,7 @@ fn describe(entry: &AuditLog, may_manage: bool) -> String {
             )
         }
         ("site.protection", _) => protection_words(entry),
+        ("site.build" | "server.composer", _) => build_words(entry),
         ("site.protection.allow" | "site.protection.undo", _) => {
             let values = entry.meta.as_ref().and_then(|meta| meta["values"].as_array());
             let values: Vec<&str> = values.into_iter().flatten().filter_map(Value::as_str).collect();
@@ -2294,6 +2321,8 @@ fn phrase(action: &str) -> Option<(&'static str, &'static str)> {
             "change what visitors without a site get on",
         ),
         "set_arrival" => ("changed how visitors arrive at", "change how visitors arrive at"),
+        "get_build" => ("checked the build settings of", "check the build settings of"),
+        "set_build" => ("changed the build settings of", "change the build settings of"),
         "get_protection" => ("checked the protection of", "check the protection of"),
         "set_protection" => ("changed the protection of", "change the protection of"),
         "server.risk_accept" => ("accepted a security risk on", "accept a security risk on"),

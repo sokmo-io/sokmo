@@ -270,7 +270,8 @@ async fn send(remote: &dyn Remote, change: &SitePhpChange, site: &Site, server: 
         Err(error) => {
             tracing::warn!(change_id = id, %error, "the server did not confirm the removal of a PHP version");
             match jobs::status(&connection, &job).await {
-                Ok(JobAnswer::Unknown) => Err(error.to_string()),
+                Ok(JobAnswer::Unknown) if jobs::said_no(&error) => Err(error.to_string()),
+                // Also when it does not know the job yet: it writes that down only after its preparations.
                 Ok(_) => Ok(Next::Ask),
                 Err(_) => Ok(Next::Silent),
             }

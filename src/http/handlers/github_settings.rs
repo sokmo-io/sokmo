@@ -306,5 +306,5 @@ fn manifest() -> laravel::Result<AppManifest> {
         url("/settings/github/callback"),
     )
     .setup_url(url("/settings/github/installed"), true)
-    .description("Deploys this team's Laravel for Rust and Go apps when their GitHub Actions build succeeds."))
+    .description("Deploys this team's Laravel apps to its own servers."))
 }

@@ -145,6 +145,12 @@ it('opens Database, gates the tunnel by personal access and refreshes statistics
     expect(document.body.textContent).toContain('postgres://shop_2@127.0.0.1:5433/shop_2');
 });
 
+it('opens the page of the build, where saving its settings leads to', () => {
+    open('build');
+    expect(document.body.textContent).toContain('Build');
+    expect(document.querySelector('[href="/sites/shop/settings"]')).not.toBeNull();
+});
+
 it('polls only on Queue and handles both empty states and per-instance unit states', () => {
     open('queue');
     expect(mock.start).toHaveBeenCalled();

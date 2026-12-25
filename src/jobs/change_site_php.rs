@@ -1,7 +1,8 @@
 use laravel::container::Inject;
 use laravel::queue::{Queueable, job};
 
-use crate::actions::php_versions;
+use crate::actions::{php_versions, server_builds};
+use crate::models::{Site, SitePhpChange};
 use crate::services::{jobs, remote::Remote};
 
 /// Moves a site to another PHP version, or removes the version that a failed try left: sends the job to
@@ -29,6 +30,13 @@ impl ChangeSitePhp {
     }
 
     async fn handle(self, remote: Inject<dyn Remote>) -> laravel::Result<()> {
-        jobs::watch(|| Box::pin(php_versions::advance(&*remote, self.change_id))).await
+        jobs::watch(|| Box::pin(php_versions::advance(&*remote, self.change_id))).await?;
+        // A build can wait for it, such as one that asked for the extension.
+        if let Some(change) = SitePhpChange::find(self.change_id).await?
+            && let Some(site) = Site::find(change.site_id).await?
+        {
+            server_builds::next_on(site.server_id).await;
+        }
+        Ok(())
     }
 }

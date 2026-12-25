@@ -9,6 +9,9 @@ years as on the first day, so every kind of data has a limit, or a reason not to
 | Diary: who did what, and when | 1 year |
 | Deploys, with the output of their steps | 1 year, and always the last 50 of each site and those of releases that are still on the server |
 | Releases (which commit, when) | 1 year after their last deploy is gone. The live one and those on the server always stay |
+| Builds on a server: memory, how they ended, who stopped one | As long as their deploy |
+| Commands of a site and its sign-in for private packages, encrypted | Until somebody removes them. They go with the site |
+| The commands that a deploy began with, encrypted | As long as the deploy, also after somebody removed them from the site: its log hides their lines |
 | Backups | For the days you choose (7, 14, 30 or 90), and always the last 3 good ones. Copies you made yourself stay until you delete them |
 | Failed and stopped backups | 1 year. They have no file |
 | Restores, with their output | No limit. A person starts each one, so there are few |

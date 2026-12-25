@@ -3,12 +3,13 @@ use laravel::db;
 use laravel::model::{create, update};
 use laravel::prelude::*;
 use serde_json::{Value, json};
-use sokmo_github::webhook::{Conclusion, DELIVERY_HEADER, EVENT_HEADER, SIGNATURE_HEADER, WorkflowRunEvent};
+use sokmo_github::webhook::{Conclusion, DELIVERY_HEADER, EVENT_HEADER, PushEvent, SIGNATURE_HEADER, WorkflowRunEvent};
 use sokmo_github::{InstallationAction, WebhookEvent, parse_event, verify_signature};
 
 use crate::actions::builds;
 use crate::actions::failed_builds::{self, FailedRun};
-use crate::models::{BuildFailure, GitHubApp, GitHubDelivery, PendingBuild};
+use crate::actions::server_builds::{self, Push};
+use crate::models::{BuildFailure, GitHubApp, GitHubDelivery, NextPush, PendingBuild};
 
 type Answer = laravel::Result<(StatusCode, Json<Value>)>;
 
@@ -21,7 +22,8 @@ fn answer(status: StatusCode, body: Value) -> Answer {
 /// Every delivery must carry a valid `X-Hub-Signature-256` for one of the registered apps; each
 /// `X-GitHub-Delivery` id is handled once. A successful `workflow_run` on a site's repository and
 /// branch queues that site's deploy. If that fails, the recorded build is scheduled later. A run
-/// that failed there is noted on the site, for the person who waits for the deploy.
+/// that failed there is noted on the site, for the person who waits for the deploy. A push builds the sites
+/// that their own server builds.
 pub async fn store(request: Request) -> Answer {
     let body = request.content().cloned().unwrap_or_default();
     let signature = request.header(SIGNATURE_HEADER);
@@ -81,6 +83,7 @@ pub async fn store(request: Request) -> Answer {
                 sha: run.head_sha.to_lowercase(),
                 run_id: run.id,
                 run_attempt: run.run_attempt.unwrap_or(1),
+                started_at: run.run_started_at.as_deref().and_then(|at| at.parse().ok()),
                 message: run.head_commit.as_ref().map(|c| c.message.clone()).unwrap_or_default(),
             };
             let recorded = match record(delivery, "workflow_run", Some(build)).await {
@@ -124,10 +127,58 @@ pub async fn store(request: Request) -> Answer {
                 }
             }
         }
-        WebhookEvent::Ping(_) | WebhookEvent::Push(_) | WebhookEvent::Other(_) => {
-            answer(StatusCode::OK, json!({ "status": "ignored" }))
+        WebhookEvent::Push(event) => {
+            let Some(push) = pushed(app.team_id, &event) else {
+                return answer(StatusCode::OK, json!({ "status": "ignored" }));
+            };
+            let taken = db::transaction(async |_| {
+                let sites = server_builds::take_push(&push).await?;
+                if !sites.is_empty() {
+                    record(delivery, "push", None).await?;
+                }
+                Ok(sites)
+            })
+            .await;
+            let sites = match taken {
+                Err(error) if db::is_unique_violation(&error) => {
+                    return answer(StatusCode::OK, json!({ "status": "duplicate" }));
+                }
+                taken => taken?,
+            };
+            if sites.is_empty() {
+                return answer(StatusCode::OK, json!({ "status": "ignored" }));
+            }
+            // What cannot begin now begins in a later minute.
+            for site_id in &sites {
+                server_builds::go_on(*site_id).await;
+            }
+            answer(
+                StatusCode::ACCEPTED,
+                json!({ "status": "queued", "sites": sites.len() }),
+            )
         }
+        WebhookEvent::Ping(_) | WebhookEvent::Other(_) => answer(StatusCode::OK, json!({ "status": "ignored" })),
     }
+}
+
+/// The push, if it left a commit on a branch.
+fn pushed(team_id: u64, event: &PushEvent) -> Option<Push> {
+    let head = event.head_commit.as_ref().filter(|_| !event.deleted)?;
+    Some(Push {
+        team_id,
+        repository_id: event.repository.id,
+        repository: event.repository.full_name.to_lowercase(),
+        branch: event.branch()?.to_owned(),
+        commit: NextPush {
+            sha: event.after.to_lowercase(),
+            message: head.message.clone(),
+            unsure_since: None,
+        },
+        pushed_at: event
+            .repository
+            .pushed_at
+            .unwrap_or_else(|| laravel::now().timestamp().as_second()),
+    })
 }
 
 /// The run, if it may have been a site's build and did not succeed.

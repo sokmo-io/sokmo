@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 
-import { GitHub, Globe, Server } from '@/components/icons';
+import { GitHub, Globe, Rocket, Server } from '@/components/icons';
 import { PartMark } from '@/components/icons/Chips';
 import { Card, CardHeader } from '@/components/Card';
 import { cn } from '@/lib/cn';
@@ -10,6 +10,7 @@ import type { NewDatabase } from '@/lib/databaseChoice';
 export function SitePlan({
     repository,
     build,
+    here = false,
     server,
     site,
     app,
@@ -20,6 +21,8 @@ export function SitePlan({
     repository: string;
     /** Whether the branch has a build workflow. Null: not known yet. */
     build: boolean | null;
+    /** Its own server builds it. */
+    here?: boolean;
     server?: string;
     site: string;
     /** The logo of the app. */
@@ -41,17 +44,25 @@ export function SitePlan({
             <CardHeader icon="server" title="What Sokmo will make" />
             <div className="flex flex-1 flex-col px-4 pt-0.5 pb-4">
                 <Node icon={<GitHub size={16} />} title={repository}>
-                    {build === false ? 'waits for a build workflow' : 'builds on GitHub'}
+                    {here
+                        ? 'sends its code after a push'
+                        : build === false
+                          ? 'builds it, once the file is there'
+                          : 'builds it after a push'}
                 </Node>
                 <Rail />
                 {database?.on ? (
                     <div className="grid grid-cols-[minmax(0,1fr)_1.25rem_minmax(0,1fr)] items-stretch">
-                        <Frame server={server}>{own}</Frame>
+                        <Frame server={server}>
+                            {here && <BuildsHere alone />}
+                            {own}
+                        </Frame>
                         <Wire className="-mx-2.5 self-center pt-8" />
                         <Frame server={database.on}>{its}</Frame>
                     </div>
                 ) : (
                     <Frame server={server}>
+                        {here && <BuildsHere />}
                         <div className="grid grid-cols-[minmax(0,1fr)_2.75rem_minmax(0,1fr)] items-center">
                             {own}
                             {its && (
@@ -114,6 +125,25 @@ const Wire = ({ className }: { className?: string }) => (
         <i className="block h-0.5 bg-accent-fg" />
     </span>
 );
+
+/** The build, over the site that gets it. `alone`: the site has the whole width. */
+function BuildsHere({ alone = false }: { alone?: boolean }) {
+    return (
+        <>
+            <span className="flex h-10 items-center gap-2 rounded-[10px] border border-info-line bg-info-muted px-3 text-[12.5px] text-fg">
+                <Rocket size={16} aria-hidden="true" className="shrink-0 text-info-fg" />
+                <span className="flex-1 truncate font-medium">Builds here</span>
+            </span>
+            <i
+                aria-hidden="true"
+                className={cn(
+                    'block h-3.5 w-0.5 -translate-x-1/2 bg-accent-fg',
+                    alone ? 'ml-[50%]' : 'ml-[calc((100%-2.75rem)/4)]',
+                )}
+            />
+        </>
+    );
+}
 
 /** A server, with what Sokmo puts on it. */
 function Frame({ server, children }: { server?: string; children: ReactNode }) {

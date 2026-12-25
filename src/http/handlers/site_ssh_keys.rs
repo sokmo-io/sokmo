@@ -34,7 +34,8 @@ pub async fn store(
     let Some(key) = SshKey::query().filter(SshKey::public_id.eq(public_id)).first().await? else {
         invalid!(ssh_key => "Choose one of the team's keys.");
     };
-    let (grant, mut site) = Box::pin(db::transaction(async |_| {
+    // Boxed: with the transaction around it, this overflows a worker's stack in debug builds.
+    let work = Box::pin(async {
         let mut site = Site::query()
             .filter(Site::id.eq(site.id))
             .lock_for_update()
@@ -62,16 +63,16 @@ pub async fn store(
         .await?;
         site_keys::changed(&mut site).await?;
         Ok((grant, site))
-    }))
-    .await?;
+    });
+    let (grant, mut site) = Box::pin(db::transaction(async move |_| work.await)).await?;
     if let Err(error) = site_keys::sync(&*remote, &site).await {
         // Take the grant back. The server may have the key already (a command that timed out
         // after writing), so the list without it is sent too, now or by the next reconcile.
-        db::transaction(async |_| {
+        Box::pin(db::transaction(async |_| {
             site = Site::query().lock_for_update().find_or_fail(site.id).await?;
             SiteSshKey::query().filter(SiteSshKey::id.eq(grant.id)).delete().await?;
             site_keys::changed(&mut site).await
-        })
+        }))
         .await?;
         let _ = site_keys::sync_again(&*remote, &site).await;
         AuditLog::for_team(

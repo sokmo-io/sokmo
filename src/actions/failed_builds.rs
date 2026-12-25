@@ -35,7 +35,7 @@ pub async fn check(team_id: u64, run: &FailedRun) -> laravel::Result<usize> {
         .await?;
     let mut queued = 0;
     for site in sites {
-        if site.repository.to_lowercase() != run.repository {
+        if site.repository.to_lowercase() != run.repository || super::server_builds::builds_here(&site) {
             continue;
         }
         NoteFailedBuild { site, run: run.clone() }.dispatch().await?;
@@ -126,6 +126,7 @@ pub async fn open(team_id: u64, project_id: Option<u64>, site_id: Option<u64>) -
          WHERE sites.team_id = {team_id}
            AND ({project}::bigint IS NULL OR sites.project_id = {project})
            AND ({site}::bigint IS NULL OR sites.id = {site})
+           AND sites.builds_on = 'github'
            AND failed.branch = sites.branch AND failed.repository = lower(sites.repository)
            AND NOT EXISTS (
                SELECT 1 FROM releases

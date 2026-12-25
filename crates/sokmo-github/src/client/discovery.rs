@@ -127,6 +127,15 @@ fn objects_query(count: usize) -> String {
     )
 }
 
+/// The newest commit of a branch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Head {
+    /// The commit.
+    pub sha: String,
+    /// Its whole message.
+    pub message: String,
+}
+
 impl<C: HttpClient> GitHubClient<C> {
     /// Reads several files and folders of a branch or commit in one request, in the order of `paths`.
     /// `None` for a path that is not there.
@@ -259,6 +268,37 @@ impl<C: HttpClient> GitHubClient<C> {
             }
             page += 1;
         }
+    }
+
+    /// The newest commit of a branch (`GET /repos/{owner}/{repo}/branches/{branch}`). `None` when there is no
+    /// such branch.
+    pub async fn branch_head(&self, token: &Secret, repo: &RepoName, branch: &str) -> Result<Option<Head>, Error> {
+        #[derive(Deserialize)]
+        struct Branch {
+            commit: Tip,
+        }
+        #[derive(Deserialize)]
+        struct Tip {
+            sha: String,
+            commit: Details,
+        }
+        #[derive(Deserialize)]
+        struct Details {
+            message: String,
+        }
+        let url = self.url(&["repos", repo.owner(), repo.name(), "branches", branch], &[])?;
+        let response = self
+            .http
+            .send(self.request(Method::Get, url, Some(token.clone())))
+            .await?;
+        if response.status == 404 {
+            return Ok(None);
+        }
+        let branch: Branch = decode(&expect_status(response, 200)?)?;
+        Ok(Some(Head {
+            sha: branch.commit.sha,
+            message: branch.commit.commit.message,
+        }))
     }
 
     async fn contents(

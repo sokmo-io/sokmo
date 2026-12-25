@@ -25,7 +25,7 @@ use super::status_report::array;
 use super::{
     agent_updates, backup_plans,
     backup_seals::{self, File},
-    database_programs, php_versions, restore_tests, restores, site_data, storage,
+    database_programs, php_versions, restore_tests, restores, server_builds, site_data, storage,
 };
 use crate::jobs::{FollowBackup, StartBackup};
 use crate::models::{
@@ -183,7 +183,8 @@ pub(super) async fn lock_sites(ids: &[u64]) -> laravel::Result<Vec<Site>> {
 
 /// Puts a backup in line. It starts as soon as no deploy and no other backup is in its way.
 pub async fn request(user: &User, site: &Site, connection: Uuid) -> laravel::Result<Backup> {
-    let backup = db::transaction(async |_| {
+    // Boxed: with the request around it, the future would be too large for the stack of a worker.
+    let backup = Box::pin(db::transaction(async |_| {
         let site = lock_sites(&[site.id]).await?.pop().or_abort(404)?;
         // Locked, so it cannot be removed or pointed elsewhere while it gets a backup.
         let connection = StorageConnection::query()
@@ -243,7 +244,7 @@ pub async fn request(user: &User, site: &Site, connection: Uuid) -> laravel::Res
         )
         .await?;
         Ok(backup)
-    })
+    }))
     .await?;
     // The minute's check sends it too, so a queue that is down only delays it.
     if let Err(error) = (StartBackup { backup_id: backup.id }).dispatch().await {
@@ -429,7 +430,9 @@ async fn claim(id: u64) -> laravel::Result<Claim> {
             || server.switching_agent
             || site.removing()
             || site.setup_status == SetupStatus::Running
-            || php_versions::site_busy(&site).await?
+            // A build does not touch the database, and the deploy after it makes a backup give way.
+            || !server_builds::only_building(&site).await?
+            || php_versions::changing(site.id).await?
             || php_versions::removing(server.id).await?
             || database_programs::installing(server.id).await?
             || waits_for_quiet(&backup).await?

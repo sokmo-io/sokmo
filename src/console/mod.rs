@@ -7,7 +7,7 @@ use laravel::time::ToSpan;
 use crate::actions::{
     backup_plans, backup_retention, backup_seals, backups, builds, cloudflare, connect, database_programs, droplets,
     favicons, health, metrics, missed_builds, panel_updates, php_versions, recovery, restore_tests, restores,
-    retention, server_changes, server_pairs, status_domains,
+    retention, server_builds, server_changes, server_composers, server_pairs, status_domains,
 };
 use crate::jobs::{AskDatabases, CheckSites};
 use crate::notifications;
@@ -108,6 +108,12 @@ fn schedule(schedule: &mut Schedule) {
     schedule
         .call(move_php_changes_along)
         .name("sites.move-php-changes-along")
+        .every_minute()
+        .without_overlapping_for(5.minutes());
+
+    schedule
+        .call(move_builds_along)
+        .name("sites.move-builds-along")
         .every_minute()
         .without_overlapping_for(5.minutes());
 
@@ -258,6 +264,12 @@ pub async fn move_restores_along() -> laravel::Result<()> {
 /// Goes on with changes of a site's PHP version. See [`php_versions`].
 pub async fn move_php_changes_along() -> laravel::Result<()> {
     Box::pin(php_versions::move_along()).await
+}
+
+/// Goes on with builds on the servers of the sites, and with changes of their Composer. See [`server_builds`].
+pub async fn move_builds_along() -> laravel::Result<()> {
+    Box::pin(server_builds::move_along()).await?;
+    Box::pin(server_composers::move_along()).await
 }
 
 /// Goes on with database programs that a server is getting. See [`database_programs`].

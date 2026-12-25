@@ -483,6 +483,124 @@ export interface ServerOption {
     php_full?: string;
     /** The PHP versions its sites run already. */
     php_versions?: string[];
+    /** Why it cannot build an app now. */
+    build_problem?: string | null;
+    composer?: BuildComposer | null;
+}
+
+/** Where the releases of a site are made. */
+export type BuildsOn = 'server' | 'github';
+
+export interface BuildComposer {
+    version: string | null;
+    /** The server does not have it yet, and gets it before the first build. */
+    installs_first: boolean;
+}
+
+export type BuildState = 'waiting' | 'running' | 'built' | 'failed' | 'stopped';
+
+export type BuildProblemCode =
+    | 'memory'
+    | 'server_memory'
+    | 'disk'
+    | 'time'
+    | 'extension'
+    | 'token'
+    | 'lock'
+    | 'php'
+    | 'node'
+    | 'app'
+    | 'code_parts'
+    | 'command'
+    | 'code'
+    | 'network'
+    | 'interrupted'
+    | 'user'
+    | 'server';
+
+/** What can make the same commit build. */
+export type BuildOffer =
+    /** `from_disk_mib`: the part that the server takes from its swap. */
+    | { kind: 'memory'; memory_mib: number; from_disk_mib: number | null }
+    | { kind: 'extension'; id: string; name: string }
+    | { kind: 'token' }
+    | { kind: 'github' }
+    | { kind: 'again' };
+
+/** The build of one deploy on its own server. */
+export interface DeploymentBuild {
+    state: BuildState;
+    /** The site that builds there now. Without an ID when the reader may not see it. */
+    waits_for: { site_id: PublicId | null; name: string } | null;
+    can_stop: boolean;
+    stopped_by: string | null;
+    memory_mib: number;
+    peak_mib: number | null;
+    problem: {
+        code: BuildProblemCode;
+        /** A whole sentence from the panel. */
+        text: string;
+        /** The extensions that the site does not have. */
+        missing: string[];
+        needed_mib: number | null;
+        free_mib: number | null;
+    } | null;
+    offer: BuildOffer | null;
+}
+
+export type BuildCommandKey = 'install' | 'before_live' | 'after_live';
+
+export interface BuildCommand {
+    value: string | null;
+    suggestion: string | null;
+    custom: boolean;
+}
+
+export interface LastBuild {
+    deployment_id: PublicId;
+    sha: string;
+    state: BuildState;
+    at: Timestamp;
+    total_ms: number | null;
+    peak_mib: number | null;
+    steps: Partial<Record<'build_code' | 'build_packages' | 'build_prepare' | 'build_pack', number | null>>;
+}
+
+/** Where a site is built and how. */
+export interface SiteBuild {
+    builds_on: BuildsOn;
+    /** Why its server cannot build it. */
+    refusal: string | null;
+    commands: Record<BuildCommandKey, BuildCommand>;
+    /** A sign-in for private packages is there. The panel never sends it. */
+    has_composer_auth: boolean;
+    memory: {
+        limit_mib: number;
+        suggested_mib: number;
+        custom: boolean;
+        peak_mib: number | null;
+        free_mib: number | null;
+    };
+    /** A pushed commit that no deploy has taken. */
+    /** A push that came during a build. It builds by itself when that one has ended. */
+    waiting_push: { sha: string; message: string } | null;
+    /** The new release answers before visitors get it. */
+    tries_first: boolean;
+    composer: BuildComposer | null;
+    /** The newest first. */
+    last: LastBuild[];
+}
+
+/** The Composer that builds on a server use. */
+export interface ServerComposer {
+    version: string;
+    /** The one to go back to. */
+    before: string | null;
+    newest: string | null;
+    /** Who builds with it. */
+    sites: string[];
+    changing: 'newest' | 'before' | null;
+    error: string | null;
 }
 
 /** One line of what the server does. */
@@ -705,6 +823,8 @@ export interface FreeSpace {
 }
 
 export interface SiteDetail {
+    /** Where it is built. Missing for GitHub Actions. */
+    builds_on?: BuildsOn;
     /** For whom it answers besides its own visitors: people at the IP address, or at a domain without a site. */
     default_for?: ('address' | 'domain')[];
     /** The program of its database, wherever that is. */
@@ -1035,6 +1155,8 @@ export interface DeploymentRow {
     cause: 'server' | 'app' | null;
     findings: { message: string; action: string }[] | null;
     restored_healthy: boolean | null;
+    /** Somebody stopped its build, so nothing went wrong. */
+    build_stopped?: boolean;
     duration_ms?: number | null;
     /** When visitors got the release. Only on a deploy that succeeded. */
     live_at?: Timestamp;
@@ -1051,6 +1173,7 @@ export interface ListedDeployment {
     actor: string;
     status: DeploymentStatus;
     restored_healthy: boolean | null;
+    build_stopped?: boolean;
     /** The site serves this deploy's release now. */
     serving: boolean;
     started_at: Timestamp | null;
@@ -1179,6 +1302,8 @@ export interface DeploymentCause {
     detail?: string | null;
     /** The PHP extensions that the release needed and the site did not have. `on`: it has them by now. */
     extensions?: { id: string | null; name: string; on: boolean }[];
+    /** The command before going live failed after migrations of this release ran. */
+    migrated?: boolean;
 }
 
 export interface Daemon {

@@ -708,14 +708,24 @@ async fn every_site_with_a_failed_deploy_is_counted(app: Application) -> laravel
         })
         .await?;
     }
+    // Somebody stopped this one, so nothing needs anybody.
+    let (mut quiet, releases) = support::site_with_releases(&team, 1).await?;
+    update!(quiet { name: "a-stopped-one" }).await?;
+    let mut stopped = support::deployed(&quiet, &releases[0], DeploymentStatus::Failed).await?;
+    update!(stopped {
+        build_stopped: true,
+        finished_at: Some(at("2026-12-24T12:00:00Z"))
+    })
+    .await?;
     send_digests().await?;
     let html = html(&app, &mail).await;
+    assert!(!html.contains("a-stopped-one"));
     has(
         &html,
         &[
             "53 sites need you",
             "And 47 more.",
-            "None of your 53 sites had an outage.",
+            "None of your 54 sites had an outage.",
         ],
     );
     // The text for programs that show no HTML says the same.

@@ -17,9 +17,9 @@ use sokmo_engine::{Arrival, SiteTarget, ValidationError, Workers};
 
 use crate::actions::site_arrival::BehindOf;
 use crate::models::{
-    Daemon, Deployment, FaviconVersion, HealthCheck, LiveCode, Project, ProtectionAlert, ProtectionMode,
-    ProtectionNeed, ProtectionSettings, RefusesSince, Release, Server, SiteDatabase, SiteFavicon, Team, TeamRole, User,
-    team_access,
+    BuildCommands, BuildsOn, Daemon, Deployment, FaviconVersion, HealthCheck, LiveCode, NextPush, Project,
+    ProtectionAlert, ProtectionMode, ProtectionNeed, ProtectionSettings, RefusesSince, Release, Server, SiteDatabase,
+    SiteFavicon, Team, TeamRole, User, team_access,
 };
 
 /// What stands in for a program's name where the app has none to build.
@@ -85,6 +85,26 @@ pub struct Site {
     pub php_settings: Option<Json<PhpSettings>>,
     /// The PHP extensions that somebody added. See [`Site::chosen_extensions`].
     pub php_extensions: Option<Json<ChosenExtensions>>,
+    /// A change counts from the next build on.
+    #[default]
+    pub builds_on: BuildsOn,
+    #[serde(skip)]
+    pub build_commands: Option<Encrypted<BuildCommands>>,
+    /// How much memory a build on the server may use. Nothing means Sokmo's suggestion.
+    #[serde(skip)]
+    pub build_memory_mib: Option<i32>,
+    /// What Composer signs in with for private packages.
+    #[serde(skip)]
+    pub composer_auth: Option<Encrypted<String>>,
+    /// See [`crate::actions::server_builds`].
+    #[serde(skip)]
+    pub next_push: Option<Json<NextPush>>,
+    /// When GitHub got the newest push that Sokmo took, in seconds since 1970. Messages can overtake each other.
+    #[serde(skip)]
+    pub pushed_at: Option<i64>,
+    /// When Sokmo last read from GitHub itself what the branch has. A push from before may be older than that.
+    #[serde(skip)]
+    pub head_read_at: Option<Timestamp>,
     pub port: i32,
     pub current_release_id: Option<u64>,
     #[default]

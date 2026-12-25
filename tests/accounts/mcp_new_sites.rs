@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use app::jobs::{InstallDatabase, SetUpSite};
 use app::models::{
-    AccessToken, AuditLog, Membership, Runtime, Server, ServerMetric, ServerRole, ServerStatus, Site, Team, TeamRole,
-    TokenScope, User,
+    AccessToken, AuditLog, BuildsOn, Membership, Runtime, Server, ServerMetric, ServerRole, ServerStatus, Site, Team,
+    TeamRole, TokenScope, User,
 };
 use app::services::github::GitHub;
 use app::services::ssh_keys;
@@ -20,6 +20,7 @@ use sokmo_github::FakeHttpClient;
 const TOKEN: &str = r#"{"token":"ghs_test","expires_at":"2026-12-19T12:00:00Z"}"#;
 const LARAVEL: &str =
     r#"{"require":{"php":"^8.3 <8.5","laravel/framework":"^13.0","laravel/horizon":"^5.0","ext-swoole":"*"}}"#;
+const LARAVEL_13: &str = r#"{"require":{"php":"^8.3","laravel/framework":"^13.0"}}"#;
 
 struct Agent {
     app: Application,
@@ -387,6 +388,101 @@ async fn what_a_person_has_to_choose_comes_back_as_a_question(app: Application) 
 
     assert_eq!(Site::query().count().await?, 0);
     queue.assert_nothing_pushed();
+    Ok(())
+}
+
+/// The same place as the form suggests, when an agent says nothing about it.
+#[laravel::test]
+async fn a_new_site_builds_on_its_server_when_that_can_work(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (user, team) = support::owner().await?;
+    let mut server = server(&team, "web-1").await?;
+    let agent = Agent::new(app, &user, &team, TokenScope::Admin).await?;
+    for (name, version, chosen, expected) in [
+        ("one", "0.17.0", None, BuildsOn::Server),
+        ("two", "0.17.0", Some("github"), BuildsOn::Github),
+        ("three", "0.16.0", None, BuildsOn::Github),
+    ] {
+        update!(server {
+            agent_version: Some(version)
+        })
+        .await?;
+        agent.holds(
+            "composer.json",
+            r#"{"require":{"php":"^8.3","laravel/framework":"^13.0"}}"#,
+        );
+        let mut site = json!({
+            "repository": "acme/shop", "domain": format!("{name}.example.com"), "name": name,
+            "database_kind": "postgresql",
+        });
+        if let Some(chosen) = chosen {
+            site["builds_on"] = json!(chosen);
+        }
+        agent.answer("create_site", site).await;
+        let made = Site::first_where(Site::name.eq(name)).await?.or_abort(404)?;
+        assert_eq!(made.builds_on, expected, "{name}");
+    }
+    Ok(())
+}
+
+/// Also when the agent leaves out nothing else.
+#[laravel::test]
+async fn an_agent_that_names_no_place_hears_where_the_app_can_be_built(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (user, team) = support::owner().await?;
+    let mut server = server(&team, "web-1").await?;
+    update!(server {
+        agent_version: Some("0.17.0")
+    })
+    .await?;
+    let agent = Agent::new(app, &user, &team, TokenScope::Admin).await?;
+    let whole = |name: &str| {
+        json!({
+            "repository": "acme/shop", "domain": format!("{name}.example.com"), "name": name, "branch": "main",
+            "runtime": "php", "php_version": "8.5", "health_path": "/up", "database_kind": "postgresql",
+        })
+    };
+    agent.holds("composer.json", LARAVEL_13);
+    agent.answer("create_site", whole("one")).await;
+    let made = Site::first_where(Site::name.eq("one")).await?.or_abort(404)?;
+    assert_eq!(made.builds_on, BuildsOn::Server);
+
+    // The server would build the app at the top, which is another one.
+    let mut inner = whole("two");
+    inner["folder"] = json!("shop");
+    inner["builds_on"] = json!("server");
+    let refused = agent.refusal("create_site", inner).await;
+    assert!(refused.contains("only build an app at the top"), "{refused}");
+    let chosen = json!({
+        "repository": "acme/shop", "domain": "three.example.com", "name": "three", "builds_on": "server",
+        "database_kind": "postgresql",
+    });
+    agent.holds_folders(&[("shop", "composer.json", LARAVEL_13)]);
+    agent
+        .http
+        .respond(201, TOKEN)
+        .respond(200, r#"[{"type":"file","name":"composer.json","size":90}]"#)
+        .respond(200, LARAVEL_13)
+        .respond(200, r#"[{"type":"file","name":"sokmo.yml"}]"#)
+        .respond(200, include_str!("../../ops/github-actions/deploy-php.yml"));
+    let refused = agent.refusal("create_site", chosen).await;
+    assert!(refused.contains("only build an app at the top"), "{refused}");
+    // It needs Node.js, also when the agent leaves out nothing.
+    let files = json!([
+        {"type":"file","name":"composer.json","size":90}, {"type":"file","name":"package.json","size":90}
+    ]);
+    agent
+        .http
+        .respond(201, TOKEN)
+        .respond(200, files.to_string())
+        .respond(200, LARAVEL_13)
+        .respond(200, r#"{"scripts":{"build":"vite build"}}"#)
+        .respond(404, "");
+    let mut node = whole("three");
+    node["builds_on"] = json!("server");
+    let refused = agent.refusal("create_site", node).await;
+    assert!(refused.contains("Node.js"), "{refused}");
+    assert_eq!(Site::query().count().await?, 1);
     Ok(())
 }
 
