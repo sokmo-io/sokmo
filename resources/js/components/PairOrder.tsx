@@ -712,11 +712,11 @@ export function Tiles<T extends string>({
     return (
         <fieldset className="grid gap-2">
             <legend className="mb-1.5 text-[12.5px] leading-[18px] font-medium text-fg">{legend}</legend>
-            <div className="grid grid-cols-1 gap-2 @min-[24.5rem]:grid-cols-2">
+            <div className="grid grid-cols-1 gap-2 @min-[27rem]:grid-cols-2">
                 {options.map((option) => (
                     <label
                         key={option.value}
-                        className="ui-lift flex h-[52px] cursor-pointer items-center gap-[7px] rounded-lg border border-line bg-subtle px-2.5 text-[13px] text-fg-2 hover:border-line-strong has-checked:border-accent-line has-checked:bg-accent-muted has-checked:text-fg has-focus-visible:outline-2 has-focus-visible:outline-accent-fg @min-[24.5rem]:h-12 @min-[29rem]:gap-2.5 @min-[29rem]:px-3"
+                        className="ui-lift flex h-[52px] cursor-pointer items-center gap-[7px] rounded-lg border border-line bg-subtle px-2.5 text-[13px] text-fg-2 hover:border-line-strong has-checked:border-accent-line has-checked:bg-accent-muted has-checked:text-fg has-focus-visible:outline-2 has-focus-visible:outline-accent-fg @min-[27rem]:h-12 @min-[29rem]:gap-2.5 @min-[29rem]:px-3"
                     >
                         <span aria-hidden="true" className="grid w-9 shrink-0 place-items-center">
                             {option.mark}
