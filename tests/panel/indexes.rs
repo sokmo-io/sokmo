@@ -51,3 +51,53 @@ async fn the_last_good_backup_is_found_by_its_beginning(_app: Application) -> la
     );
     Ok(())
 }
+
+fn for_an_upgrade() -> Application {
+    app::testing::configure()
+        .with_env("SOKMO_DB_STATEMENT_SECONDS", "2400")
+        .create()
+}
+
+fn with_one_second() -> Application {
+    app::testing::configure()
+        .with_env("SOKMO_DB_STATEMENT_SECONDS", "1")
+        .create()
+}
+
+/// Builds an index that takes 1.5 seconds, as a large table does.
+async fn slow_index() -> laravel::Result<()> {
+    for sql in [
+        "CREATE FUNCTION slow_key(id int) RETURNS int IMMUTABLE LANGUAGE plpgsql AS
+         $$ BEGIN PERFORM pg_sleep(0.5); RETURN id; END $$",
+        "CREATE TABLE large_history AS SELECT generate_series(1, 3) AS id",
+        "CREATE INDEX large_history_key ON large_history (slow_key(id))",
+    ] {
+        db::default_connection()?.query(sql).statement().await?;
+    }
+    Ok(())
+}
+
+async fn limit() -> laravel::Result<Option<String>> {
+    db::query!("SELECT current_setting('statement_timeout') || ' ' || current_setting('lock_timeout')")
+        .scalar::<String>()
+        .await
+}
+
+#[laravel::test]
+async fn a_page_may_ask_for_half_a_minute(_app: Application) -> laravel::Result<()> {
+    assert_eq!(limit().await?.as_deref(), Some("30s 5s"));
+    Ok(())
+}
+
+#[laravel::test(app = for_an_upgrade)]
+async fn an_upgrade_has_time_for_a_large_index(_app: Application) -> laravel::Result<()> {
+    assert_eq!(limit().await?.as_deref(), Some("40min 5s"));
+    slow_index().await
+}
+
+#[laravel::test(app = with_one_second)]
+async fn an_index_that_takes_longer_than_the_limit_is_stopped(_app: Application) -> laravel::Result<()> {
+    let stopped = slow_index().await.expect_err("the limit must stop it");
+    assert!(stopped.to_string().contains("statement timeout"), "{stopped}");
+    Ok(())
+}

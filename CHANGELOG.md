@@ -7,6 +7,9 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+An upgrade of a panel with a long history no longer stops at a large index. The panel ends every question to its database
+after 30 seconds, and the upgrade had the same limit. It has 40 minutes now. Pages keep their 30 seconds.
+
 Each server has a new page, **Tuning**. It shows how the memory is shared, which values are right already, and what can be
 better. The first such value is the way to the database: sites from before still reach PostgreSQL on their own server over
 the network address. **Use the plan** gives them the direct way that new sites have. Sokmo changes one site after the
