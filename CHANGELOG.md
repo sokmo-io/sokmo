@@ -7,6 +7,16 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+**A PHP site that goes back to an older release** has as much time for the caching of its settings as the agent gives it,
+five minutes instead of two. On a very slow server, Sokmo could give up while the server still worked.
+
+**The regular check of a server** asks for the old releases of up to 50 sites with one command, and once an hour. Before, it
+opened one connection for each site every five minutes. After a deploy, the list is still read at once.
+
+**A failed update of the agent** waits an hour before the next try, also when a change of SSH keys waits on that server.
+A new change of SSH keys may try again after two minutes.
+Before, such a change started the update again every five minutes.
+
 **A long output** says where lines are missing. A step of a deploy or a setup keeps the end of what it printed, and now a
 sentence stands at the place where Sokmo left out lines, or the rest of one very long line.
 

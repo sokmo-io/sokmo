@@ -36,6 +36,9 @@ pub struct RunDeployment {
 }
 
 impl RunDeployment {
+    /// A deploy of a PHP site in which every step needs its whole limit, and the way back too, would take 77
+    /// minutes. This stays shorter: after a crash of the panel, nothing else goes live on the site for so long,
+    /// and a deploy that ends here asks the server which release is live.
     pub const TIMEOUT_MINUTES: i64 = 53;
 }
 
@@ -159,11 +162,13 @@ impl RunDeployment {
         {
             tracing::warn!(site_id = site.id, %error, "could not read unit states after the deploy");
         }
-        if result.is_ok()
-            && let Ok(connection) = &connection
-            && let Err(error) = Box::pin(actions::releases::refresh(connection, &site)).await
-        {
+        let listed = match &connection {
+            Ok(connection) if result.is_ok() => Box::pin(actions::releases::refresh(connection, &site)).await,
+            _ => Err(laravel::Error::msg("The deploy did not come that far.")),
+        };
+        if let Err(error) = listed {
             tracing::warn!(site_id = site.id, %error, "could not read kept releases");
+            actions::releases::read_soon(site.id).await;
         }
         // The first deploy makes the key on the server, and a restored database cannot be read without it.
         if matches!(&result, Ok((ending, _)) if ending.status == DeploymentStatus::Succeeded)

@@ -303,7 +303,7 @@ async fn repaired_lists(sites: &[Site]) -> laravel::Result<Vec<Vec<String>>> {
         current_helper(&runner);
         let mut server = Server::find_or_fail(site.server_id).await?;
         let connection = remote.connect(&server).await?;
-        app::actions::site_keys::reconcile(&connection, &mut server).await?;
+        app::actions::site_keys::reconcile(&connection, &mut server, Some((0, 7, 1))).await?;
         let asked = runner.keys().contains(&"site.keys".to_owned());
         lists.push(if asked {
             sent_keys(&runner)
@@ -605,7 +605,7 @@ async fn a_revoke_the_server_missed_is_applied_by_the_next_reconcile(app: Applic
     current_helper(&runner);
     let mut server = Server::find_or_fail(site.server_id).await?;
     let connection = remote.connect(&server).await?;
-    app::actions::site_keys::reconcile(&connection, &mut server).await?;
+    app::actions::site_keys::reconcile(&connection, &mut server, Some((0, 7, 1))).await?;
     assert_eq!(sent_keys(&runner), Vec::<String>::new());
     assert_eq!(sent_version(&runner), 2);
     let caught_up = Site::find_or_fail(site.id).await?;

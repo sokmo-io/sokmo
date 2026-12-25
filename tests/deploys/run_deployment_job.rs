@@ -184,6 +184,29 @@ async fn a_failed_health_check_rolls_the_site_back(app: Application) -> laravel:
 
 /// The deploy starts the app with the `.env` that a save brought to the server. One that never came there is
 /// not in use after a deploy either.
+/// The regular check asks for the releases of a site once an hour.
+#[laravel::test]
+async fn a_deploy_without_its_own_list_of_releases_does_not_wait_for_the_hour(app: Application) -> laravel::Result<()> {
+    for (whole, waits) in [(true, true), (false, false)] {
+        let runner = support::FakeRemote::new().install(&app);
+        let (site, _, deployment, _) = queued_deploy(&app).await?;
+        if whole {
+            runner.on_key("site.releases", FakeResponse::ok().stdout("end"));
+        } else {
+            runner.on_key("site.releases", FakeResponse::exit(255));
+        }
+        let hour = format!("site:{}:releases-read", site.id);
+        laravel::cache::put(&hour, true, 55.minutes()).await?;
+        let _queue = queue::fake()
+            .only::<FetchFavicon>()
+            .only::<NoteDeployChanges>()
+            .only::<ReadRelease>();
+        app.job(RunDeployment { deployment }).await.assert_succeeded();
+        assert_eq!(laravel::cache::has(&hour).await?, waits);
+    }
+    Ok(())
+}
+
 #[laravel::test]
 async fn a_deploy_puts_a_saved_environment_in_use(app: Application) -> laravel::Result<()> {
     for (error, before) in [(None, None), (Some("Could not connect."), Some("OLD_KEY=old\n"))] {

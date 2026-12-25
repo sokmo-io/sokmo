@@ -405,23 +405,27 @@ async fn an_upgrade_keeps_old_paths_and_a_poll_corrects_the_initial_list(_app: A
 
     let server = app::models::Server::find_or_fail(site.server_id).await?;
     let remote = support::FakeRemote::new();
-    remote
-        .runner
-        .on_key("site.releases", FakeResponse::ok().stdout(rows[0].folder()));
+    remote.runner.on_key(
+        "site.releases",
+        FakeResponse::ok()
+            .stdout(format!("site {}", site.id))
+            .stdout(rows[0].folder()),
+    );
     let connection = remote.connect(&server).await?;
-    assert!(Box::pin(releases::poll(&connection, &site)).await.is_err());
+    Box::pin(releases::poll(&connection, std::slice::from_ref(&site))).await?;
     assert_eq!(releases::kept(&site).await?.len(), 5);
 
     let remote = support::FakeRemote::new();
     remote.runner.on_key(
         "site.releases",
         FakeResponse::ok()
+            .stdout(format!("site {}", site.id))
             .stdout(rows[0].folder())
             .stdout(rows[2].folder())
             .stdout("end"),
     );
     let connection = remote.connect(&server).await?;
-    Box::pin(releases::poll(&connection, &site)).await?;
+    Box::pin(releases::poll(&connection, std::slice::from_ref(&site))).await?;
     let kept = releases::kept(&site).await?;
     assert_eq!(kept.iter().map(|r| r.id).collect::<Vec<_>>(), [rows[0].id, rows[2].id]);
     assert!(rollback_target(&site).await?.is_none());

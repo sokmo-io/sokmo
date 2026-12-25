@@ -1,8 +1,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use laravel::db;
 use laravel::model::update;
+use laravel::time::ToSpan;
+use laravel::{cache, db};
 
 use crate::models::{DaemonKind, Deployment, DeploymentStatus, Release, Server, Site};
 use crate::services::{
@@ -124,17 +125,17 @@ async fn kept_by(site_id: u64) -> laravel::Result<Vec<Release>> {
 
 async fn read(connection: &Connection, site: &Site) -> laravel::Result<Vec<String>> {
     let command = sokmo_engine::deploy::list_releases(&connection.target, site.target()?)?;
-    let mut report = commands::capture_data(&*connection.runner, &command).await?;
-    if !report.succeeded
-        || report.lines.pop().as_deref() != Some("end")
-        || report
-            .lines
-            .iter()
-            .any(|name| sokmo_engine::target::parse_release_folder(name).is_err())
-    {
-        return Err(laravel::Error::msg("Incomplete release list."));
-    }
-    Ok(report.lines)
+    let report = commands::capture_data(&*connection.runner, &command).await?;
+    whole(&report.lines)
+        .filter(|_| report.succeeded)
+        .ok_or_else(|| laravel::Error::msg("Incomplete release list."))
+}
+
+/// The names in a list that is there to its end.
+fn whole(lines: &[String]) -> Option<Vec<String>> {
+    let (end, names) = lines.split_last()?;
+    let valid = |name: &String| sokmo_engine::target::parse_release_folder(name).is_ok();
+    (end == "end" && names.iter().all(valid)).then(|| names.to_vec())
 }
 
 async fn save(site: &Site, names: &[String]) -> laravel::Result<()> {
@@ -170,28 +171,99 @@ async fn latest(site: &Site) -> laravel::Result<Option<u64>> {
         .await
 }
 
-/// A poll can overlap a whole deployment. Discard its snapshot if a newer run started.
-pub async fn poll(connection: &Connection, site: &Site) -> laravel::Result<()> {
-    if site.removing() || !site.releases().exists().await? {
-        return Ok(());
-    }
-    let before = latest(site).await?;
-    if super::deployments::active(site).await? {
-        return Ok(());
-    }
-    let names = read(connection, site).await?;
-    db::transaction(async |_| {
-        if let Some(locked) = Site::query().lock_for_update().find(site.id).await?
-            && locked.server_id == site.server_id
-            && locked.base_dir() == site.base_dir()
-            && latest(&locked).await? == before
-            && !super::deployments::active(&locked).await?
-        {
-            save(&locked, &names).await?;
+/// One command for all of them. It can overlap a whole deployment, so the list of a site with a newer run
+/// is thrown away, and that site is asked again in the next check. One that does not answer has its hour too:
+/// it would take the time of the others.
+pub async fn poll(connection: &Connection, sites: &[Site]) -> laravel::Result<()> {
+    let mut asked = Vec::new();
+    let mut targets = Vec::new();
+    for site in sites {
+        if site.removing() || !site.releases().exists().await? {
+            continue;
         }
+        let before = latest(site).await?;
+        if super::deployments::active(site).await? {
+            continue;
+        }
+        match site.target() {
+            Ok(target) => {
+                asked.push((site, before));
+                targets.push(target);
+            }
+            Err(error) => tracing::warn!(site_id = site.id, %error, "could not ask for the kept releases"),
+        }
+    }
+    if asked.is_empty() {
+        return Ok(());
+    }
+    let command = sokmo_engine::deploy::list_releases_of(&connection.target, targets)?;
+    let report = commands::capture_data(&*connection.runner, &command).await?;
+    for (site, before) in asked {
+        let begin = format!("site {}", site.id);
+        let Some(at) = report.lines.iter().position(|line| *line == begin) else {
+            continue;
+        };
+        let rest = &report.lines[at + 1..];
+        let next = rest.iter().position(|line| line.starts_with("site "));
+        let names = whole(&rest[..next.unwrap_or(rest.len())]);
+        if names.is_none() {
+            tracing::warn!(site_id = site.id, "the list of kept releases is not whole");
+        }
+        let saved = db::transaction(async |_| {
+            if let Some(locked) = Site::query().lock_for_update().find(site.id).await?
+                && locked.server_id == site.server_id
+                && locked.base_dir() == site.base_dir()
+                && latest(&locked).await? == before
+                && !super::deployments::active(&locked).await?
+            {
+                if let Some(names) = &names {
+                    save(&locked, names).await?;
+                }
+                // Still under the lock: a deploy that begins after it can ask for the next check.
+                note_read(site.id).await;
+            }
+            Ok(())
+        })
+        .await;
+        if let Err(error) = saved {
+            tracing::warn!(site_id = site.id, %error, "could not save the kept releases");
+        }
+    }
+    if !report.succeeded {
+        return Err(laravel::Error::msg(format!("The list ended early ({}).", report.exit)));
+    }
+    Ok(())
+}
+
+fn read_key(site_id: u64) -> String {
+    format!("site:{site_id}:releases-read")
+}
+
+/// In a transaction of its own: the cache may be in the same database, and an error there must not undo the rest.
+async fn note_read(site_id: u64) {
+    let noted = db::transaction(async |_| {
+        cache::put(&read_key(site_id), true, 55.minutes()).await?;
         Ok(())
     })
-    .await
+    .await;
+    if let Err(error) = noted {
+        tracing::warn!(site_id, %error, "could not note when the kept releases were read");
+    }
+}
+
+/// Without the cache, all of them.
+pub(super) async fn not_read_lately(sites: Vec<Site>) -> Vec<Site> {
+    let read = cache::many::<bool>(sites.iter().map(|site| read_key(site.id))).await;
+    let read = read.unwrap_or_default();
+    let mut read = read.into_iter().map(|read| read.is_some());
+    sites.into_iter().filter(|_| !read.next().unwrap_or(false)).collect()
+}
+
+/// The next regular check asks for this site again, and does not wait for the hour.
+pub async fn read_soon(site_id: u64) {
+    if let Err(error) = cache::forget(&read_key(site_id)).await {
+        tracing::warn!(site_id, %error, "could not ask for the kept releases soon");
+    }
 }
 
 /// The releases on the server whose commit is there more than once, for a page.

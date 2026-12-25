@@ -753,7 +753,7 @@ async fn servers_with_nginx_need_agent_0_15(app: Application) -> laravel::Result
     for (version, error) in [
         (
             "0.14.0",
-            Some("Servers with Nginx need a configured sokmo-agent 0.15.0 or later. Check the server page and retry."),
+            Some("Servers with Nginx need sokmo-agent 0.15.0 or later. Check the server page and retry."),
         ),
         ("0.15.0", None),
     ] {

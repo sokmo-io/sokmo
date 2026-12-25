@@ -22,7 +22,8 @@ impl SyncSiteKeys {
         if site.ssh_keys_synced_version >= site.ssh_keys_version {
             return Ok(());
         }
-        Box::pin(site_keys::sync(&*remote, &site)).await?;
+        // One change can start this job for many sites of a server.
+        Box::pin(site_keys::sync_again(&*remote, &site)).await?;
         Ok(())
     }
 }

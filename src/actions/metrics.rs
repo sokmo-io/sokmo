@@ -19,6 +19,9 @@ use crate::services::remote::{Connection, Remote};
 /// How long one run asks the sites of a server for their releases. The job may take twice as long.
 const RELEASES_TIME: Duration = Duration::from_secs(120);
 
+/// How many sites one command asks for.
+const RELEASES_OF_SITES: usize = 50;
+
 /// Deletes snapshots older than [`METRICS_KEPT_DAYS`] and queues a collection for each ready
 /// server.
 pub async fn collect_all() -> laravel::Result<()> {
@@ -144,19 +147,23 @@ pub async fn collect(server: &Server, remote: &dyn Remote, config: &Sokmo) -> la
     Ok(metric)
 }
 
-/// Asks one site after another, last and for a limited time. The next run goes on after the site that
-/// this one reached, also when the job was stopped there.
-async fn read_releases(connection: &Connection, server: &Server, mut sites: Vec<Site>) {
+/// Each site once an hour, last and for a limited time: a deploy reads its own list, so this only finds what
+/// somebody removed by hand. The next run goes on after the sites that this one reached, also when the job
+/// was stopped there.
+async fn read_releases(connection: &Connection, server: &Server, sites: Vec<Site>) {
     let until = Instant::now() + RELEASES_TIME;
     let key = format!("server:{}:releases-of-site", server.id);
+    let mut sites = actions::releases::not_read_lately(sites).await;
     begin_after_last(&key, &mut sites).await;
-    for site in &sites {
+    for sites in sites.chunks(RELEASES_OF_SITES) {
         if Instant::now() >= until {
             break;
         }
-        reached(&key, site).await;
-        if let Err(error) = Box::pin(actions::releases::poll(connection, site)).await {
-            tracing::warn!(site_id = site.id, %error, "could not read kept releases");
+        if let Some(last) = sites.last() {
+            reached(&key, last).await;
+        }
+        if let Err(error) = Box::pin(actions::releases::poll(connection, sites)).await {
+            tracing::warn!(server_id = server.id, %error, "could not read kept releases");
         }
     }
 }
