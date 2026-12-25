@@ -436,6 +436,18 @@ pub trait PanelApi: Send + Sync + 'static {
         server_id: i64,
         domain: &str,
     ) -> impl Future<Output = Result<DnsStatus, PanelError>> + Send;
+    /// How the sites of a server reach their own PostgreSQL.
+    fn server_tuning(
+        &self,
+        caller: &Caller,
+        server_id: i64,
+    ) -> impl Future<Output = Result<ServerTuning, PanelError>> + Send;
+    /// Change that, or go back.
+    fn apply_server_tuning(
+        &self,
+        caller: &Caller,
+        input: ApplyTuning,
+    ) -> impl Future<Output = Result<ServerTuning, PanelError>> + Send;
     /// Change what visitors of a server without a site get.
     fn set_visitors(
         &self,
@@ -868,6 +880,63 @@ pub struct SetVisitors {
     pub title: Option<String>,
     /// Only for `page`: a text of at most 400 characters. A logo that is there stays with an own page.
     pub text: Option<String>,
+}
+
+/// Which way the sites of a server get to their own PostgreSQL.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TuningChoice {
+    /// Directly, over its socket.
+    Use,
+    /// Over the network of the machine, as before.
+    Back,
+}
+
+/// Change how sites reach their own PostgreSQL.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ApplyTuning {
+    /// Server from list_servers.
+    pub server_id: i64,
+    /// The way.
+    pub choice: TuningChoice,
+}
+
+/// How the sites of a server reach their own PostgreSQL. Sites are given by name.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct ServerTuning {
+    pub server_id: i64,
+    /// They come over the network, and `use` changes them.
+    pub can_change: Vec<String>,
+    /// They come over the socket.
+    pub direct: Vec<String>,
+    /// `use` changed these before, and `back` changes them again.
+    pub can_go_back: Vec<String>,
+    /// They keep their address, and why.
+    pub stay: Vec<TunedSite>,
+    /// Why nothing can change on this server now.
+    pub refused: Option<String>,
+    pub last_run: Option<TuningRun>,
+}
+
+/// The last change, which can still run.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct TuningRun {
+    pub direction: TuningChoice,
+    /// running, done or stopped.
+    pub state: String,
+    /// Why it stopped, or why it waits.
+    pub error: Option<String>,
+    pub sites: Vec<TunedSite>,
+}
+
+/// One site.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct TunedSite {
+    pub site: String,
+    /// stays, waiting, checking, going_back, done, kept (its address from before is back), left_out or untouched.
+    pub state: String,
+    pub reason: Option<String>,
 }
 
 /// The way of visitors to a site.

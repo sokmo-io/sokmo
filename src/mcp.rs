@@ -42,6 +42,7 @@ use crate::support::writes::once;
 mod arrival;
 mod new_sites;
 mod protection;
+mod tuning;
 mod visitors;
 
 type Result<T> = std::result::Result<T, PanelError>;
@@ -664,6 +665,31 @@ impl PanelApi for Panel {
                 };
                 let report = Box::pin(SecurityReport::of(&server, detail)).await.map_err(internal)?;
                 Ok(report.for_agent(server_id))
+            })
+            .await
+    }
+
+    async fn server_tuning(&self, caller: &Caller, server_id: i64) -> Result<sokmo_mcp::ServerTuning> {
+        self.context
+            .clone()
+            .scope(async {
+                let server = reachable_server(caller, server_id).await?;
+                Box::pin(tuning::of(caller, &server)).await
+            })
+            .await
+    }
+
+    async fn apply_server_tuning(
+        &self,
+        caller: &Caller,
+        input: sokmo_mcp::ApplyTuning,
+    ) -> Result<sokmo_mcp::ServerTuning> {
+        self.context
+            .clone()
+            .scope(async move {
+                let user = admin_user(&self.call, caller).await?;
+                let server = team_server(caller, input.server_id).await?;
+                Box::pin(tuning::apply(&user, &server, caller, input.choice)).await
             })
             .await
     }
@@ -1599,7 +1625,7 @@ impl AuditSink for Audit {
                             .or(entry.target.clone()),
                         Err(_) => entry.target.clone(),
                     },
-                    None if matches!(entry.tool.as_str(), "server_metrics" | "server_security" | "set_visitors") && entry.outcome == AuditOutcome::Succeeded => {
+                    None if matches!(entry.tool.as_str(), "server_metrics" | "server_security" | "server_tuning" | "apply_server_tuning" | "set_visitors") && entry.outcome == AuditOutcome::Succeeded => {
                         match entry.target.as_deref().and_then(|value| value.strip_prefix("server:")?.parse::<u64>().ok()) {
                             Some(server_id) => Server::query()
                                 .filter(Server::id.eq(server_id) & Server::team_id.eq(team_id))

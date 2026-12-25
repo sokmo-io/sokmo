@@ -21,7 +21,7 @@ use crate::models::{
     ActorType, AuditLog, Deployment, DeploymentStatus, ProvisionStep, Server, ServerStatus, SetupStatus, Site,
     SiteStatus, StepStatus,
 };
-use crate::models::{DomainChangeState, SiteDomainChange, SitePasswordChange};
+use crate::models::{DomainChangeState, ServerTuningSite, SiteDomainChange, SitePasswordChange};
 
 /// A deploy job stops after 40 minutes (`RunDeployment`); a run still marked running 5 minutes
 /// after that is lost.
@@ -60,6 +60,7 @@ pub async fn recover_lost_runs() -> laravel::Result<Recovered> {
     Box::pin(crate::notifications::retry_unqueued()).await?;
     Box::pin(interrupted_revocations()).await?;
     Box::pin(super::database_passwords::move_along()).await?;
+    Box::pin(super::tuning::move_along()).await?;
     Box::pin(crate::jobs::CheckLiveRelease::retry_unknown()).await?;
     Box::pin(super::deploy_news::tell_late()).await?;
     Box::pin(send_waiting_changes()).await?;
@@ -311,11 +312,13 @@ async fn lost_setups() -> laravel::Result<usize> {
 async fn lost_environments() -> laravel::Result<usize> {
     let cutoff = laravel::now().minus(ENVIRONMENT_LOST_AFTER_MINUTES.minutes());
     db::transaction(async |_| {
-        // A new database password holds the same lock, and ends by itself.
-        let held = SitePasswordChange::open()
+        // A new database password and a tuning hold the same lock, and end by themselves.
+        let mut held = SitePasswordChange::open()
             .filter(SitePasswordChange::holds_site.eq(true))
             .pluck(SitePasswordChange::site_id)
             .await?;
+        let tuned = super::tuning::held().pluck(ServerTuningSite::site_id).await?;
+        held.extend(tuned.into_iter().flatten());
         let mut lost = Site::query()
             .filter(Site::environment_pending_at.lt(cutoff) & Site::id.is_not_in(held))
             .lock_for_update()

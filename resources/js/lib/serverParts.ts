@@ -27,6 +27,7 @@ const names: Record<ServerTab, [label: string, icon: IconName, about: string, fi
         'firewall ports passwords checks hardening',
     ],
     updates: ['Updates', 'refresh', 'Ubuntu, PHP and restarts', 'security packages reboot versions install'],
+    tuning: ['Tuning', 'gauge', 'How it fits its sites', 'speed performance memory socket database faster'],
     logs: ['Logs', 'logs', 'Web server, system, agent and sites', 'errors journal caddy nginx postgresql mysql live'],
     settings: ['Settings', 'settings', 'Name, warnings and remove', 'limits address rename delete about'],
 };

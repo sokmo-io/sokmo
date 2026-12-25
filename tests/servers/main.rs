@@ -27,4 +27,5 @@ mod server_updates;
 mod server_visitors;
 mod setup_restart;
 mod ssh_access;
+mod tuning;
 mod web_server_choice;

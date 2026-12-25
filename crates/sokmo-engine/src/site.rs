@@ -23,6 +23,8 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use sha2::{Digest, Sha256};
+
 use crate::deploy::as_user_prefix;
 use crate::error::{PlanError, ValidationError};
 use crate::laravel_php;
@@ -608,6 +610,69 @@ where
 /// key signs every visitor out and makes encrypted data unreadable. To change the key, save a new
 /// `APP_KEY` value.
 pub fn env_write_command(server: &ServerTarget, site: &SiteTarget, contents: &str) -> Result<RemoteCommand, PlanError> {
+    env_command(server, site, contents, "")
+}
+
+/// The same, but only over one of `known`. When somebody changed the file on the server, nothing is written and
+/// the command says [`ENV_NOT_KNOWN`]. An `APP_KEY` that only one side has makes no difference, nor does one
+/// pair of quotes around it.
+pub fn env_replace_command(
+    server: &ServerTarget,
+    site: &SiteTarget,
+    contents: &str,
+    known: &[&str],
+) -> Result<RemoteCommand, PlanError> {
+    env_command(server, site, contents, &known_or_stop(known))
+}
+
+/// Compares hashes, so that no value stands in the command. Each file has a random password or key in it.
+fn known_or_stop(known: &[&str]) -> String {
+    let hash = |text: &str| -> String { Sha256::digest(text).iter().map(|byte| format!("{byte:02x}")).collect() };
+    // Patterns of `case`: the hash of the lines, and the one of the key.
+    let known: Vec<String> = known
+        .iter()
+        .map(|contents| {
+            let (keys, lines): (Vec<&str>, Vec<&str>) = contents
+                .split_terminator('\n')
+                .partition(|line| line.starts_with("APP_KEY="));
+            let lines = hash(&lines.iter().map(|line| format!("{line}\n")).collect::<String>());
+            let key = keys.last().map_or("", |line| &line["APP_KEY=".len()..]);
+            let quoted = |quote| key.strip_prefix(quote)?.strip_suffix(quote);
+            let key = quoted('"').or_else(|| quoted('\'')).unwrap_or(key);
+            // As in the script: a key has a letter or a number.
+            if key.bytes().any(|byte| byte.is_ascii_alphanumeric()) {
+                format!("{lines}:none|{lines}:{}", hash(key))
+            } else {
+                format!("{lines}:*")
+            }
+        })
+        .collect();
+    format!(
+        r#"sum() {{ sha256sum | cut -d ' ' -f 1; }}
+there=missing
+if [ -f "$env" ]; then
+  key=$(LC_ALL=C grep -a '^APP_KEY=' "$env" | tail -n 1 | cut -d = -f 2-)
+  case "$key" in \"*\") key=${{key#?}}; key=${{key%?}} ;; \'*\') key=${{key#?}}; key=${{key%?}} ;; esac
+  case "$key" in *[[:alnum:]]*) key=$(printf '%s' "$key" | sum) ;; *) key=none ;; esac
+  there=$(LC_ALL=C grep -av '^APP_KEY=' "$env" | sum):$key
+fi
+case "$there" in
+  {known}) ;;
+  *) rm -f "$new"; echo {said} >&2; exit 6 ;;
+esac
+"#,
+        known = known.join("|"),
+        said = quote(ENV_NOT_KNOWN),
+    )
+}
+
+/// `guard` runs with the lock, when the new file has arrived.
+fn env_command(
+    server: &ServerTarget,
+    site: &SiteTarget,
+    contents: &str,
+    guard: &str,
+) -> Result<RemoteCommand, PlanError> {
     server.validate()?;
     site.validate()?;
     let body = format!(
@@ -618,7 +683,7 @@ env="$base/shared/.env"
 new="$base/shared/.env.sokmo-new"
 mkdir -p "$base/shared"
 {LOCK_ENV}(umask 077; cat > "$new")
-{whole}chmod 600 "$new"
+{whole}{guard}chmod 600 "$new"
 if [ -L "$env" ] || {{ [ -e "$env" ] && [ ! -f "$env" ]; }}; then exit 3; fi
 if ! grep -Eq '^APP_KEY=.*[[:alnum:]]' "$new" && [ -f "$env" ]; then
   saved=$(grep -E '^APP_KEY=.*[[:alnum:]]' "$env" || [ $? -eq 1 ])
@@ -672,6 +737,9 @@ flock -w 50 9 || { echo 'Another change of shared/.env is still going. Try again
 
 /// What the server says when only a part of a new `.env` arrived.
 pub const ENV_NOT_REPLACED: &str = "The connection broke while saving. The old .env is still in place.";
+
+/// What the server says when its `.env` is not one that the panel knows.
+pub const ENV_NOT_KNOWN: &str = "The .env on the server is another one. Nothing was changed.";
 
 /// Shell lines that stop when `file`, just read from standard input, does not have all its bytes. A
 /// connection that breaks looks like the end of the input.
@@ -1383,6 +1451,86 @@ mod tests {
         }
         assert!(run(save(), new.len()).await.0);
         assert!(std::fs::read_to_string(&env).unwrap().starts_with(new));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn an_env_that_somebody_changed_on_the_server_is_not_replaced() {
+        let dir = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("sokmo-engine-env-known-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let site = SiteTarget {
+            user: "site_1".into(),
+            base_dir: dir.join("app-example-com").display().to_string(),
+            ..site()
+        };
+        let shared = dir.join("app-example-com/shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        let env = shared.join(".env");
+        let path = switch_user_stub(&dir);
+        write_stub(
+            &dir.join("stub-bin/sha256sum"),
+            "[ -x /usr/bin/sha256sum ] && exec /usr/bin/sha256sum\nexec /usr/bin/shasum -a 256",
+        );
+        const KEY: &str = "APP_KEY=base64:c2VydmVyLWtleQ==\n";
+        let old = "DATABASE_URL=postgres://app:secret@127.0.0.1/app\nNAME=\"A shop\"\n\n# end";
+        let new = "DATABASE_URL=postgres://app:secret@127.0.0.1/app?host=/run\n";
+        let with_key = format!("{old}\n{KEY}");
+        let spaced = format!("APP_KEY=\"a bcd\"\n{old}");
+        for (on_server, known, replaces) in [
+            (old.to_owned(), vec![old], true),
+            (format!("{old}\n"), vec![old], true),
+            // Either side can have the only key, wherever it stands and however it is quoted.
+            (format!("{KEY}{old}"), vec![old], true),
+            (old.to_owned(), vec![with_key.as_str()], true),
+            (format!("{KEY}{old}"), vec![with_key.as_str()], true),
+            (
+                format!("APP_KEY=\"base64:c2VydmVyLWtleQ==\"\n{old}"),
+                vec![with_key.as_str()],
+                true,
+            ),
+            (new.to_owned(), vec![old, new], true),
+            // Two keys with the same letters, and one that only looks like a pair of quotes.
+            (format!("APP_KEY=\"ab cd\"\n{old}"), vec![spaced.as_str()], false),
+            (format!("APP_KEY=\"a bcd\"\n{old}"), vec![spaced.as_str()], true),
+            (format!("APP_KEY='a bcd'\n{old}"), vec![spaced.as_str()], true),
+            (format!("APP_KEY=\"a bcd\n{old}"), vec![spaced.as_str()], false),
+            (format!("APP_KEY=\"\"\n{old}"), vec![spaced.as_str()], true),
+            (
+                format!("APP_KEY=base64:b3RoZXI=\n{old}"),
+                vec![with_key.as_str()],
+                false,
+            ),
+            (old.replace("127.0.0.1", "db.example.com"), vec![old, new], false),
+            (format!("{old}\nMAIL_HOST=own"), vec![old], false),
+            (format!("{old}\n\n"), vec![old], false),
+            (String::new(), vec![old], false),
+        ] {
+            std::fs::write(&env, &on_server).unwrap();
+            let command = env_replace_command(&server("ubuntu"), &site, new, &known).unwrap();
+            assert!(!command.script.contains("secret") && !command.script.contains("c2Vydm"));
+            let mut running = LocalRunner::new().with_path(&path).run(&command).await.unwrap();
+            let mut said = Vec::new();
+            while let Some(line) = running.next_line().await {
+                said.push(line.text);
+            }
+            let ended = running.wait().await.unwrap();
+            assert_eq!(ended.success(), replaces, "{on_server:?} {said:?}");
+            let now = std::fs::read_to_string(&env).unwrap();
+            if replaces {
+                assert!(now.starts_with(new), "{now}");
+            } else {
+                assert_eq!((now, said), (on_server, vec![ENV_NOT_KNOWN.to_owned()]));
+            }
+            assert!(!shared.join(".env.sokmo-new").exists());
+        }
+        std::fs::remove_file(&env).unwrap();
+        let command = env_replace_command(&server("ubuntu"), &site, new, &[old]).unwrap();
+        let mut running = LocalRunner::new().with_path(&path).run(&command).await.unwrap();
+        while running.next_line().await.is_some() {}
+        assert!(!running.wait().await.unwrap().success() && !env.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

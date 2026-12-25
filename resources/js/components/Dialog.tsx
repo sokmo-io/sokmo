@@ -88,7 +88,7 @@ export function Dialog({
                     <span className="h-1 w-9 rounded-full bg-line-strong" />
                 </div>
                 <div className="flex items-start gap-3">
-                    <div className="flex min-w-0 flex-col gap-1">
+                    <div className="flex min-w-0 flex-1 flex-col gap-1">
                         <h2
                             ref={heading}
                             id={titleId}

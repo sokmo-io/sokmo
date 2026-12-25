@@ -149,6 +149,16 @@ const TOOLS: [Tool; sokmo_mcp::ToolName::ALL.len()] = [
         description: "What to look at for the safety of a server. Details only for owners and admins",
     },
     Tool {
+        name: "server_tuning",
+        scope: TokenScope::Read,
+        description: "How the sites of a server reach their own PostgreSQL, and which could do it directly",
+    },
+    Tool {
+        name: "apply_server_tuning",
+        scope: TokenScope::Admin,
+        description: "Let these sites reach PostgreSQL directly, one after the other, or go back",
+    },
+    Tool {
         name: "run_command",
         scope: TokenScope::Deploy,
         description: "Run migrate:status (Rust) or queue:restart (Rust and Go) in the current release",

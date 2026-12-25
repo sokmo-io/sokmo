@@ -239,6 +239,23 @@ impl PanelApi for InMemoryPanel {
         Err(PanelError::Conflict("No environment in memory".into()))
     }
 
+    async fn server_tuning(&self, caller: &Caller, server_id: i64) -> Result<crate::ServerTuning, PanelError> {
+        lock(&self.state).server(caller, server_id)?;
+        Ok(crate::ServerTuning {
+            server_id,
+            can_change: Vec::new(),
+            direct: Vec::new(),
+            can_go_back: Vec::new(),
+            stay: Vec::new(),
+            refused: None,
+            last_run: None,
+        })
+    }
+
+    async fn apply_server_tuning(&self, _: &Caller, _: crate::ApplyTuning) -> Result<crate::ServerTuning, PanelError> {
+        Err(PanelError::Conflict("No database in memory".into()))
+    }
+
     async fn set_visitors(&self, _: &Caller, _: crate::SetVisitors) -> Result<crate::Visitors, PanelError> {
         Err(PanelError::Conflict("No web server in memory".into()))
     }

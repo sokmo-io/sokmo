@@ -40,6 +40,7 @@ export type IconName =
     | 'filter'
     | 'firewall'
     | 'folder'
+    | 'gauge'
     | 'git-branch'
     | 'github'
     | 'grid'

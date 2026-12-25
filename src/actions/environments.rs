@@ -11,7 +11,7 @@ use laravel::time::ToSpan;
 use laravel::validation::invalid;
 use serde::Serialize;
 use serde_json::json;
-use sokmo_engine::{ENV_NOT_REPLACED, env_write_command};
+use sokmo_engine::{ENV_NOT_KNOWN, ENV_NOT_REPLACED, RemoteCommand, env_replace_command, env_write_command};
 use sokmo_mcp::{EnvKey, EnvType};
 
 use super::database_logins::OwnDatabase;
@@ -333,6 +333,9 @@ async fn save_checked(
         }
         if busy(&latest).await? {
             invalid!(key => "Wait for deployment, setup or removal to finish.");
+        }
+        if let Some(reason) = Box::pin(super::tuning::address_waits(latest.id)).await? {
+            invalid!(key => reason);
         }
         if let Some(storage) = storage {
             Box::pin(super::storage::check_for_site(storage)).await?;
@@ -779,6 +782,9 @@ pub async fn add_baseline(site: &mut Site) -> laravel::Result<String> {
 /// both. The app's loader only knows the lines above, so it comes after `DATABASE_URL`.
 const PHP_DATABASE_URL: &str = r#""${DATABASE_URL}""#;
 
+/// The whole line, as [`set_address`] writes it.
+pub(super) const PHP_ADDRESS_LINE: &str = r#"DB_URL="${DATABASE_URL}""#;
+
 /// `config/database.php` of Laravel gives it to PHP as the authority that a server must have.
 const MYSQL_AUTHORITY: &str = "MYSQL_ATTR_SSL_CA";
 
@@ -931,7 +937,7 @@ const TAKE_KEYS_MINUTES: i64 = 5;
 /// The connection broke, or ssh gave up on the server.
 #[derive(Debug, thiserror::Error)]
 #[error("The server did not answer. The environment was left unchanged.")]
-struct NoAnswer;
+pub(crate) struct NoAnswer;
 
 pub(crate) async fn take_app_key(connection: &Connection, site: &mut Site) -> laravel::Result<()> {
     if !app_key_saved(site) {
@@ -980,10 +986,34 @@ pub(crate) async fn take_app_key(connection: &Connection, site: &mut Site) -> la
 #[error("{0}")]
 pub(crate) struct EnvCutOff(&'static str);
 
+/// Somebody changed the `.env` on the server, and it is still as it was.
+#[derive(Debug, thiserror::Error)]
+#[error("{ENV_NOT_KNOWN}")]
+pub(crate) struct EnvNotKnown;
+
 /// Writes `environment` as it is, so [`take_app_key`] comes first.
 pub(crate) async fn write(connection: &Connection, site: &Site, environment: &str) -> laravel::Result<()> {
     let command = env_write_command(&connection.target, &site.target()?, environment)?;
-    let written = commands::capture(&*connection.runner, &command).await?;
+    send(connection, &command).await
+}
+
+/// The same, but only over one of `known`: anything else fails with [`EnvNotKnown`].
+pub(crate) async fn replace(
+    connection: &Connection,
+    site: &Site,
+    environment: &str,
+    known: &[&str],
+) -> laravel::Result<()> {
+    let command = env_replace_command(&connection.target, &site.target()?, environment, known)?;
+    send(connection, &command).await
+}
+
+async fn send(connection: &Connection, command: &RemoteCommand) -> laravel::Result<()> {
+    let written = commands::capture(&*connection.runner, command).await?;
+    let says = |words: &str| !written.succeeded && written.lines.iter().any(|line| line == words);
+    if says(ENV_NOT_KNOWN) {
+        return Err(EnvNotKnown.into());
+    }
     if written.disconnected {
         return Err(EnvCutOff(
             "The connection to the server broke while saving. Its .env is whole: the old one, or the new one already. \
@@ -991,7 +1021,7 @@ pub(crate) async fn write(connection: &Connection, site: &Site, environment: &st
         )
         .into());
     }
-    if !written.succeeded && written.lines.iter().any(|line| line == ENV_NOT_REPLACED) {
+    if says(ENV_NOT_REPLACED) {
         return Err(EnvCutOff(ENV_NOT_REPLACED).into());
     }
     if !written.succeeded {

@@ -281,6 +281,7 @@ async fn tools_list_returns_the_tools_with_schemas() {
         names,
         [
             "app_log",
+            "apply_server_tuning",
             "create_connect_command",
             "create_database",
             "create_site",
@@ -303,6 +304,7 @@ async fn tools_list_returns_the_tools_with_schemas() {
             "run_command",
             "server_metrics",
             "server_security",
+            "server_tuning",
             "set_arrival",
             "set_env",
             "set_protection",
@@ -314,6 +316,8 @@ async fn tools_list_returns_the_tools_with_schemas() {
     for (name, read_only) in [
         ("server_metrics", true),
         ("server_security", true),
+        ("server_tuning", true),
+        ("apply_server_tuning", false),
         ("run_command", false),
         ("create_database", false),
     ] {

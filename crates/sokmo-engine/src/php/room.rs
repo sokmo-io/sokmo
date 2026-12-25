@@ -14,6 +14,15 @@ pub fn postgres_buffers(memory: u64) -> u64 {
     (memory * percent / 100 / 128 * 128).max(128)
 }
 
+/// How many connections PostgreSQL takes on a server with this much memory.
+pub fn postgres_connections(memory: u64) -> u64 {
+    match (memory + 512) / 1024 {
+        0..=3 => 100,
+        4..=7 => 150,
+        _ => 200,
+    }
+}
+
 /// The cache of each database program on a server with sites. Two programs together get a third more
 /// than one alone.
 pub fn database_cache(memory: u64, two: bool) -> u64 {
@@ -164,6 +173,13 @@ mod tests {
                     ready: false
                 }
             );
+        }
+    }
+
+    #[test]
+    fn the_connections_follow_the_memory() {
+        for (memory, connections) in [(957, 100), (1963, 100), (3915, 150), (7937, 200), (15990, 200)] {
+            assert_eq!(postgres_connections(memory), connections, "{memory}");
         }
     }
 

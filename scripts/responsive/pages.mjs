@@ -16,6 +16,7 @@ import { phpExtensions } from './phpExtensions.mjs';
 import { projectStates } from './projectStates.mjs';
 import { ownPairPages } from './ownPairStates.mjs';
 import { allSecurityPages, securityPages } from './securityPages.mjs';
+import { tuningPages } from './tuningPages.mjs';
 import { protectionPages } from './protectionStates.mjs';
 import { pairPages } from './serverPairs.mjs';
 import { visitorPages } from './visitors.mjs';
@@ -1777,6 +1778,8 @@ export function pages({
         { name: 'server-security', path: `/servers/${longServer}/security` },
         ...securityPages(longServer),
         ...allSecurityPages,
+        { name: 'server-tuning', path: `/servers/${longServer}/tuning` },
+        ...tuningPages(longServer),
         { name: 'server-updates', path: `/servers/${longServer}/updates` },
         {
             name: 'server-logs',
@@ -2763,7 +2766,7 @@ export function fleetPages({ server, project, site }) {
         { name: 'servers', path: '/servers' },
         { name: 'servers-security', path: '/servers/security' },
         { name: 'server', path: `/servers/${server}` },
-        ...['sites', 'databases', 'backups', 'access', 'security', 'updates', 'settings'].map((tab) => ({
+        ...['sites', 'databases', 'backups', 'access', 'security', 'updates', 'tuning', 'settings'].map((tab) => ({
             name: `server-${tab}`,
             path: `/servers/${server}/${tab}`,
         })),

@@ -9,8 +9,9 @@ use std::sync::{Arc, Mutex};
 use app::actions::health;
 use app::jobs::{ChangeMainDomain, DeployWorkflowRun, SetUpSite};
 use app::models::{
-    AuditLog, Deployment, DeploymentStatus, DomainChangeState, DomainRole, Release, Server, SetupStatus, Site,
-    SiteDomainChange, SiteStatus, StatusPage, Team, TeamRole, User,
+    AuditLog, Deployment, DeploymentStatus, DomainChangeState, DomainRole, Release, Server, ServerTuning,
+    ServerTuningSite, SetupStatus, Site, SiteDomainChange, SiteStatus, StatusPage, Team, TeamRole, TunedState,
+    TuningDirection, User,
 };
 use app::services::dns::Resolver;
 use app::services::github::GitHub;
@@ -558,6 +559,33 @@ async fn https_that_does_not_answer_and_an_app_that_refuses_are_told_apart(app: 
             .await
             .assert_json_path("0.state", state);
     }
+    Ok(())
+}
+
+/// The new `APP_URL` restarts the app, and its database may have an address that did not work.
+#[laravel::test]
+async fn app_url_waits_until_the_old_database_address_is_back(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let mut shop = shop(&app, up()).await?;
+    shop.with_names(&[NEW], &[]).await?;
+    let run = create!(ServerTuning {
+        server_id: shop.server.id,
+        direction: TuningDirection::Use,
+        actor: "Dana",
+    })
+    .await?;
+    create!(ServerTuningSite {
+        tuning_id: run.id,
+        site_id: Some(shop.site.id),
+        name: &shop.site.name,
+        state: TunedState::Undoing,
+    })
+    .await?;
+    shop.make_main(&app, NEW, "serve", true)
+        .await
+        .assert_invalid(&["domain"]);
+    // Without it, no line of the environment changes.
+    shop.make_main(&app, NEW, "serve", false).await.assert_redirect();
     Ok(())
 }
 

@@ -1165,6 +1165,8 @@ export interface McpTool {
 
 /** What a denied or failed agent call recorded. */
 export interface AuditMeta {
+    /** The whole sentence after the name, written by the server. */
+    words?: string;
     /** Whether somebody looked at a database login or copied it. */
     how?: 'shown' | 'copied';
     /** Who or what a database login is for, and what it may do. */
@@ -1181,6 +1183,8 @@ export interface AuditMeta {
     /** A site’s main domain, branch, health path, PHP version or PHP extensions before and after a change. */
     from?: string;
     to?: string;
+    /** Whether the sites of a server got the plan of its tuning, or their old addresses. */
+    direction?: 'use' | 'back';
     /** PHP extensions that a site already had: tried again, with more time, or ended by themselves. */
     again?: string;
     longer?: string;

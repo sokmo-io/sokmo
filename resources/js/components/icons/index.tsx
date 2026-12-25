@@ -318,6 +318,14 @@ export const Memory = glyph(
         <path d="M5 6v2M8 6v2m3-2v2M3.5 11v2m3-2v2m3-2v2m3-2v2" />
     </>,
 );
+export const Gauge = glyph(
+    'Gauge',
+    <>
+        <path d="M2.6 12.5a6.25 6.25 0 1 1 10.8 0z" {...tint} />
+        <path d="m8 9.5 2.5-3.25" />
+        <circle cx="8" cy="9.5" r="1" {...ink} />
+    </>,
+);
 export const Disk = glyph(
     'Disk',
     <>

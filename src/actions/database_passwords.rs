@@ -23,7 +23,7 @@ use sokmo_engine::{DeployOptions, HealthChecker, SiteTarget};
 use sokmo_mcp::AppCommand;
 
 use super::php_versions::{agent_refusal, at_work, away};
-use super::{agent_updates, database_logins, databases, environments, sites};
+use super::{agent_updates, database_logins, databases, environments, sites, tuning};
 use crate::jobs::ChangeDatabasePassword;
 use crate::models::{
     ActorType, AuditLog, PasswordChangeState, Runtime, Server, SetupStatus, Site, SitePasswordChange, User,
@@ -92,6 +92,9 @@ async fn refusal(site: &Site, server: &Server, host: Option<&Server>) -> laravel
     }
     if site.environment_pending_at.is_some() || site.revoking_database() {
         return Ok(Some("Wait until the current change of the environment is done.".into()));
+    }
+    if let Some(reason) = Box::pin(tuning::address_waits(site.id)).await? {
+        return Ok(Some(reason.into()));
     }
     if site.environment_error.is_some() || !site.environment_changes.0.is_empty() {
         return Ok(Some(

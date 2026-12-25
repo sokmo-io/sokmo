@@ -12,7 +12,8 @@ use app::actions::{kept_databases, restores};
 use app::jobs::{MoveRestore, RemoveSite};
 use app::models::{
     AuditLog, Backup, BackupKey, BackupRestore, BackupStatus, Deployment, DeploymentStatus, LineTone, Release,
-    RestoreStatus, Server, Site, StepStatus, TeamRole, Trigger, User,
+    RestoreStatus, Server, ServerTuning, ServerTuningSite, Site, StepStatus, TeamRole, Trigger, TunedState,
+    TuningDirection, User,
 };
 use app::services::public_http::Resolver;
 use laravel::model::{create, update};
@@ -884,6 +885,27 @@ async fn a_switch_waits_for_nothing(app: Application) -> laravel::Result<()> {
     assert!(restore.status == RestoreStatus::Ready && restore.error.is_some());
     update!(site {
         environment_pending_at: None
+    })
+    .await?;
+    // Nor while its app may have an address that did not work.
+    let run = create!(ServerTuning {
+        server_id: site.server_id,
+        direction: TuningDirection::Use,
+        actor: "Mei Tan",
+    })
+    .await?;
+    let mut row = create!(ServerTuningSite {
+        tuning_id: run.id,
+        site_id: Some(site.id),
+        name: &site.name,
+        state: TunedState::Undoing,
+    })
+    .await?;
+    Box::pin(it.switch(&ready, &it.world.site.name)).await.assert_redirect();
+    let (restore, _) = Box::pin(it.advance(&server(AGENT))).await?;
+    assert!(restore.status == RestoreStatus::Ready && restore.error.is_some());
+    update!(row {
+        finished_at: laravel::now()
     })
     .await?;
     Box::pin(it.switch(&ready, &it.world.site.name)).await.assert_redirect();

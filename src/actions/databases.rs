@@ -80,14 +80,27 @@ pub async fn sign_in(
     host: &str,
     password: &str,
 ) -> LoginLook {
+    ask_sign_in(connection, site, host, password)
+        .await
+        .unwrap_or(LoginLook::Unknown)
+}
+
+/// The same, with `None` when the server did not answer at all.
+pub(super) async fn ask_sign_in(
+    connection: &Connection,
+    site: &sokmo_engine::SiteTarget,
+    host: &str,
+    password: &str,
+) -> Option<LoginLook> {
     let command = site_data::sign_in(site, connection.agent(), host, password);
-    let Ok(said) = commands::capture_data(&*connection.runner, &command).await else {
-        return LoginLook::Unknown;
-    };
-    match LoginLook::from_psql(&said.lines.join("\n")) {
+    let said = commands::capture_data(&*connection.runner, &command).await.ok()?;
+    if said.disconnected {
+        return None;
+    }
+    Some(match LoginLook::from_psql(&said.lines.join("\n")) {
         LoginLook::Ok if !said.succeeded => LoginLook::Unknown,
         look => look,
-    }
+    })
 }
 
 /// Why this has to wait, for a site whose database is not in PostgreSQL. `what` is what Sokmo cannot

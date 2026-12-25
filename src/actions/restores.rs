@@ -714,6 +714,7 @@ async fn claim(id: u64) -> laravel::Result<Claim> {
             || site.setup_status == SetupStatus::Running
             || php_versions::changing(site.id).await?
             || (switches && (site.environment_pending_at.is_some() || deployments::active(&site).await?))
+            || (switches && super::tuning::address_waits(site.id).await?.is_some())
             || backups::busy(server.id).await?
             || busy(server.id, Some(id)).await?
             || (restore.purpose.is_test() && restore_tests::in_the_way(server.id, &restore).await?);

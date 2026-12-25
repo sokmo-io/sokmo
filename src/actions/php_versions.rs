@@ -476,14 +476,22 @@ pub(super) fn away(server: &Server) -> Option<String> {
 
 /// What has to end first, on the site or on its server.
 pub(super) async fn at_work(server: &Server, site: &Site) -> laravel::Result<Option<String>> {
-    let moves = SiteDomainChange::latest(site.id)
-        .await?
-        .is_some_and(|change| change.unfinished());
-    if moves || sites::busy(std::slice::from_ref(site)).await? {
+    if site_at_work(site).await? {
         return Ok(Some(
             "A deploy or another change of this site is running. Try again when it is done.".into(),
         ));
     }
+    server_at_work(server).await
+}
+
+pub(super) async fn site_at_work(site: &Site) -> laravel::Result<bool> {
+    let moves = SiteDomainChange::latest(site.id)
+        .await?
+        .is_some_and(|change| change.unfinished());
+    Ok(moves || sites::busy(std::slice::from_ref(site)).await?)
+}
+
+pub(super) async fn server_at_work(server: &Server) -> laravel::Result<Option<String>> {
     let what = if backups::busy(server.id).await? || restores::busy_for_a_person(server.id, None).await? {
         "is busy with a backup"
     } else if removing(server.id).await? {

@@ -1644,6 +1644,9 @@ pub struct AuditDetail {
     pub step: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// The whole sentence after the name, where the overview and the Diary say the same.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub words: Option<String>,
 }
 
 impl AuditDetail {
@@ -1672,6 +1675,7 @@ impl AuditDetail {
             )
         });
         let person = meta.filter(|_| entry.action.starts_with("site.database_login."));
+        let words = matches!(entry.action.as_str(), "site.database_way").then(|| describe(entry));
         let extended = |key: &str| {
             let meta = meta.filter(|_| entry.action == "site.php_extensions")?;
             text(meta.get(key))
@@ -1756,6 +1760,7 @@ impl AuditDetail {
             answered: text(meta.and_then(|meta| meta.get("answered"))),
             step: text(meta.and_then(|meta| meta.get("step"))),
             reason: text(meta.and_then(|meta| meta.get("reason"))),
+            words,
         };
 
         (detail != Self::default()).then_some(detail)
@@ -2033,6 +2038,30 @@ fn describe(entry: &AuditLog) -> String {
             "failed" => format!("couldn’t give the database of {target} a new password. The old one stays."),
             _ => format!("gave the database of {target} a new password."),
         },
+        ("server.tuning", result) => {
+            let meta = entry.meta.as_ref();
+            let back = meta.is_some_and(|meta| meta["direction"] == "back");
+            match (result, back) {
+                ("started", false) => format!("asked to let the sites of {target} reach PostgreSQL directly."),
+                ("started", true) => format!("asked for the old way to PostgreSQL on {target}."),
+                ("succeeded", false) => format!("let the sites of {target} reach PostgreSQL directly."),
+                ("succeeded", true) => format!("brought the old way to PostgreSQL back on {target}."),
+                (_, false) => format!("stopped before all sites of {target} reached PostgreSQL directly."),
+                (_, true) => format!("stopped before all sites of {target} had the old way to PostgreSQL."),
+            }
+        }
+        ("site.database_way", result) => {
+            let network = entry.meta.as_ref().is_some_and(|meta| meta["to"] == "network");
+            let way = if network { "over the network" } else { "directly" };
+            let back = entry.meta.as_ref().is_some_and(|meta| meta["back"] == true);
+            let before = if back { "back" } else { "not in use again" };
+            match result {
+                "failed" => {
+                    format!("tried to let {target} reach its database {way}. Its address from before is {before}.")
+                }
+                _ => format!("let {target} reach its database {way}."),
+            }
+        }
         ("environment.show", _) => {
             let key = entry.meta.as_ref().and_then(|meta| meta["key"].as_str());
             format!("made {} readable on {target}.", key.unwrap_or("a setting"))
@@ -2212,6 +2241,8 @@ fn phrase(action: &str) -> Option<(&'static str, &'static str)> {
             "take back an accepted security risk on",
         ),
         "server_security" => ("checked the security of", "check the security of"),
+        "server_tuning" => ("checked the tuning of", "check the tuning of"),
+        "apply_server_tuning" => ("changed the tuning of", "change the tuning of"),
         "set_env" => ("changed the environment of", "change the environment of"),
         "site.queue.flush" => ("deleted all failed jobs on", "delete all failed jobs on"),
         "site.queue.forget" => ("deleted a failed job on", "delete a failed job on"),

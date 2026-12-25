@@ -348,6 +348,44 @@ pub fn use_database_password(
     cached: bool,
 ) -> laravel::Result<RemoteCommand> {
     let id = site.id;
+    let restart = restart_or_say(site, cached);
+    let set = match password {
+        Some(_) => format!("{HELPER} db create {id}\necho {PASSWORD_SET} || :\n"),
+        None => String::new(),
+    };
+    Ok(RemoteCommand {
+        key: "site.database.password".into(),
+        // It goes on when the panel is gone and nobody reads what it prints.
+        script: format!("set -eu\ntrap '' PIPE\n{set}{restart}"),
+        display: format!("set the database password of site {id} and restart it"),
+        stdin: match password {
+            Some(password) => Some(database_request(kind, password)?),
+            None => None,
+        },
+        timeout: restart_timeout(cached),
+    })
+}
+
+/// Brings the `.env` that was just written into use. The web pages of a PHP site only reload, and other
+/// sites restart. It says [`APP_RESTARTED`] when everything of the app has the new one.
+pub fn use_environment(site: &SiteTarget) -> RemoteCommand {
+    RemoteCommand {
+        key: "site.environment.use".into(),
+        script: format!("set -eu\ntrap '' PIPE\n{}", restart_or_say(site, false)),
+        display: "Cache the configuration and restart the app".into(),
+        stdin: None,
+        timeout: restart_timeout(false),
+    }
+}
+
+fn restart_timeout(cached: bool) -> Duration {
+    let caching = if cached { 0 } else { 120 };
+    sokmo_engine::UNIT_RESTART_TIMEOUT + Duration::from_secs(60 + caching)
+}
+
+/// `cached` when a Laravel PHP site has the new `.env` in its cache already.
+fn restart_or_say(site: &SiteTarget, cached: bool) -> String {
+    let id = site.id;
     let mut steps = Vec::new();
     if site.php.is_some() {
         if !cached {
@@ -361,27 +399,7 @@ pub fn use_database_password(
     }
     let steps: Vec<_> = steps.iter().map(|step| format!("{step} </dev/null")).collect();
     let steps = steps.join(" && ");
-    let set = match password {
-        Some(_) => format!("{HELPER} db create {id}\necho {PASSWORD_SET} || :\n"),
-        None => String::new(),
-    };
-    let mut timeout = sokmo_engine::UNIT_RESTART_TIMEOUT + Duration::from_secs(60);
-    if !cached {
-        timeout += Duration::from_secs(120);
-    }
-    Ok(RemoteCommand {
-        key: "site.database.password".into(),
-        // It goes on when the panel is gone and nobody reads what it prints.
-        script: format!(
-            "set -eu\ntrap '' PIPE\n{set}if {steps}; then echo {APP_RESTARTED}; else echo {APP_NOT_RESTARTED}; fi\n"
-        ),
-        display: format!("set the database password of site {id} and restart it"),
-        stdin: match password {
-            Some(password) => Some(database_request(kind, password)?),
-            None => None,
-        },
-        timeout,
-    })
+    format!("if {steps}; then echo {APP_RESTARTED}; else echo {APP_NOT_RESTARTED}; fi\n")
 }
 
 /// The state of the web unit and every worker instance, one `systemctl is-active` line each, then
