@@ -29,7 +29,7 @@ pub mod webhook;
 
 pub use client::{
     API_BASE, API_VERSION, AccessibleRepository, Artifact, ArtifactRun, BranchRuns, ContentEntry, GitHubClient,
-    GitObject, InstallationToken, MOST_TEXT, RepoName, RunDetails, TokenRequest, TreeEntry,
+    GitObject, Head, InstallationToken, MOST_TEXT, RepoName, RunDetails, TokenRequest, TreeEntry,
 };
 pub use error::{Error, SignatureError};
 pub use http::{

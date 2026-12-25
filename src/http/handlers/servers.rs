@@ -26,6 +26,7 @@ use crate::http::daily;
 use crate::http::disk::DiskOutlook;
 use crate::http::handlers::backups::ServerBackups;
 use crate::http::handlers::projects::ProjectFilter;
+use crate::http::handlers::server_composers::ComposerOfServer;
 use crate::http::handlers::server_visitors::ServerVisitors;
 use crate::http::handlers::sites::site_rows;
 use crate::http::outages::OutageRow;
@@ -934,6 +935,12 @@ pub async fn show(
             if let Some(installs) = &installs {
                 installs,
             }
+            composer => inertia::lazy(async move || {
+                if tab != Some(ServerTab::Updates) {
+                    return Ok(None);
+                }
+                ComposerOfServer::load(id).await
+            }),
             if let Some(reading) = &reading {
                 reading,
             }

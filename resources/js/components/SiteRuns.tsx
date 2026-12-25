@@ -26,6 +26,8 @@ export interface BranchBuild {
     builds_branch: boolean | null;
     /** Without a workflow: the one to add, written for the app on that branch. */
     build_file?: string | null;
+    /** Whether a server can build the app. Nothing when Sokmo did not read it. */
+    server_build?: { possible: boolean; reason: string | null } | null;
 }
 
 /** Which branch a site deploys and where Sokmo looks whether it is healthy. */
@@ -68,6 +70,9 @@ export function SiteRunsCard({ site, canManage }: { site: SiteDetail; canManage:
                             href={siteTabHref(site.id, 'php')}
                         />
                     )}
+                    {site.runtime === 'php' && (
+                        <OpenRow name="Build" value={buildPlace(site)} href={siteTabHref(site.id, 'build')} />
+                    )}
                     {site.server_name && <PlainRow name="Server" value={site.server_name} mono />}
                 </div>
             )}
@@ -95,6 +100,13 @@ export function SiteRunsCard({ site, canManage }: { site: SiteDetail; canManage:
                             </Button>
                         </Row>
                     )}
+                    {site.runtime === 'php' && (
+                        <Row label="Build" words={buildPlace(site)} help="With its commands and memory.">
+                            <Button size="sm" variant="default" href={siteTabHref(site.id, 'build')}>
+                                Open<span className="sr-only"> Build</span>
+                            </Button>
+                        </Row>
+                    )}
                 </dl>
             )}
             {open === 'branch' && <ChangeBranch site={site} close={close} />}
@@ -103,12 +115,28 @@ export function SiteRunsCard({ site, canManage }: { site: SiteDetail; canManage:
     );
 }
 
-function Row({ label, value, help, children }: { label: string; value?: string; help?: string; children?: ReactNode }) {
+const buildPlace = (site: SiteDetail) => (site.builds_on === 'server' ? 'On its server' : 'GitHub Actions');
+
+function Row({
+    label,
+    value,
+    words,
+    help,
+    children,
+}: {
+    label: string;
+    /** A machine's word, such as a branch. */
+    value?: string;
+    words?: string;
+    help?: string;
+    children?: ReactNode;
+}) {
     return (
         <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-2 px-4 py-3">
             <div className="flex min-w-0 flex-[1_1_200px] flex-col gap-0.5">
                 <dt className="text-[12px] text-fg-muted">{label}</dt>
-                <dd className="font-mono text-[12.5px] text-fg [overflow-wrap:anywhere]">{value}</dd>
+                {value && <dd className="font-mono text-[12.5px] text-fg [overflow-wrap:anywhere]">{value}</dd>}
+                {words && <dd className="text-[13px] text-fg">{words}</dd>}
                 {help && <dd className="text-[11.5px] leading-normal text-fg-muted">{help}</dd>}
             </div>
             {children}
@@ -116,7 +144,8 @@ function Row({ label, value, help, children }: { label: string; value?: string; 
     );
 }
 
-function useBranchAnswer<T>(url: string | null) {
+/** What a page of the panel says about the branches of a repository. */
+export function useBranchAnswer<T>(url: string | null) {
     const [answer, setAnswer] = useState<{ url: string; data?: T; failed?: boolean }>();
     useEffect(() => {
         if (!url) return;
@@ -139,7 +168,9 @@ function ChangeBranch({ site, close }: { site: SiteDetail; close: () => void }) 
     // A typed name is not looked up letter by letter.
     const listed = data?.branches.includes(chosen) ?? false;
     const build = useBranchAnswer<BranchBuild>(
-        changed && listed ? `/sites/${site.id}/branch?${new URLSearchParams({ branch: chosen })}` : null,
+        changed && listed && site.builds_on !== 'server'
+            ? `/sites/${site.id}/branch?${new URLSearchParams({ branch: chosen })}`
+            : null,
     );
     const branches = data && (listed || !chosen ? data.branches : [chosen, ...data.branches]);
 
@@ -223,6 +254,12 @@ function ChangeBranch({ site, close }: { site: SiteDetail; close: () => void }) 
 /** What the next push to a branch does, and what to change in the repository when it does nothing. */
 export function BuildOfBranch({ site, branch, build }: { site: SiteDetail; branch: string; build?: BranchBuild }) {
     const file = build?.file ?? 'the build workflow';
+    if (site.builds_on === 'server')
+        return (
+            <p className="[overflow-wrap:anywhere]">
+                The next push to <Name>{branch}</Name> is built on {site.server_name ?? 'the server'} and deployed.
+            </p>
+        );
     if (build?.builds_branch)
         return (
             <p className="[overflow-wrap:anywhere]">

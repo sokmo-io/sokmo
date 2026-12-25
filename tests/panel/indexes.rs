@@ -36,6 +36,19 @@ async fn each_foreign_key_leads_a_full_index(_app: Application) -> laravel::Resu
     Ok(())
 }
 
+/// A migration may add a check without reading the table. A later one has to do that.
+#[laravel::test]
+async fn each_check_was_made_for_the_rows_from_before(_app: Application) -> laravel::Result<()> {
+    let unchecked = db::query!(
+        "SELECT conrelid::regclass::text || '.' || conname FROM pg_constraint
+         WHERE NOT convalidated AND connamespace = current_schema()::regnamespace"
+    )
+    .scalar::<String>()
+    .await?;
+    assert_eq!(unchecked, None);
+    Ok(())
+}
+
 #[laravel::test]
 async fn the_last_good_backup_is_found_by_its_beginning(_app: Application) -> laravel::Result<()> {
     let built = db::query!(
@@ -48,6 +61,32 @@ async fn the_last_good_backup_is_found_by_its_beginning(_app: Application) -> la
     assert_eq!(
         built.as_deref(),
         Some("backups_newest_good_per_site deployments_untold")
+    );
+    Ok(())
+}
+
+#[path = "../../database/migrations/2026_12_26_000581_index_pushes_that_wait.rs"]
+mod index_pushes_that_wait;
+
+#[laravel::test]
+async fn the_index_of_pushes_is_built_beside_the_work_of_the_panel(_app: Application) -> laravel::Result<()> {
+    let valid = db::query!("SELECT indisvalid FROM pg_index WHERE indexrelid = to_regclass('sites_next_push')")
+        .scalar::<bool>()
+        .await?;
+    assert_eq!(valid, Some(true));
+    // The one that changes the tables holds them, so it may not read them for an index too.
+    let holds = include_str!("../../database/migrations/2026_12_24_000548_let_sites_build_on_their_server.rs");
+    assert!(!holds.contains(" ON sites "));
+    // PostgreSQL refuses only the way that holds nobody up inside a transaction.
+    let built = db::transaction(async |tx| {
+        tx.query("DROP INDEX sites_next_push").statement().await?;
+        index_pushes_that_wait::migrate(&db::default_connection()?).await
+    })
+    .await;
+    let refused = built.expect_err("the build holds the table");
+    assert!(
+        format!("{refused:?}").contains("CREATE INDEX CONCURRENTLY cannot run inside a transaction block"),
+        "{refused:?}"
     );
     Ok(())
 }

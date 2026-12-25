@@ -463,6 +463,14 @@ export const Pause = glyph(
         <rect x="10" y="2.5" width="3" height="11" rx="1" {...tint} />
     </>,
 );
+/** A box as it is packed. */
+export const Package = glyph(
+    'Package',
+    <>
+        <path d="M8 1.75 14 5v6l-6 3.25L2 11V5Z" {...tint} />
+        <path d="m2 5 6 3.25L14 5M8 8.25v6" />
+    </>,
+);
 export const Stop = glyph('Stop', <rect x="3" y="3" width="10" height="10" rx="1.5" {...tint} />);
 /** The logo of PHP. It is 20 wide in a box of 16, or its letters are too small to read. */
 export const Php = glyph(

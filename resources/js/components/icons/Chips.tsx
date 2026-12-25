@@ -1,6 +1,7 @@
 import {
     SiBun,
     SiCloudflare,
+    SiComposer,
     SiInertia,
     SiLaravel,
     SiLivewire,
@@ -69,6 +70,7 @@ const software: Record<string, Brand> = {
     svelte: { name: 'Svelte', mark: SiSvelte },
     inertia: { name: 'Inertia', mark: SiInertia },
     livewire: { name: 'Livewire', mark: SiLivewire },
+    composer: { name: 'Composer', mark: SiComposer },
     npm: { name: 'npm', mark: SiNpm },
     pnpm: { name: 'pnpm', mark: SiPnpm },
     yarn: { name: 'Yarn', mark: SiYarn },
@@ -109,6 +111,7 @@ const partTints: Record<string, string> = {
     vue: 'text-[#2a8a5c] dark:text-[#4fc08d]',
     svelte: 'text-[#d93a00] dark:text-[#ff5a26]',
     livewire: 'text-[#4e56a6] dark:text-[#9299ea]',
+    composer: 'text-[#7c5a34] dark:text-[#b9946d]',
     npm: 'text-[#cb3837] dark:text-[#f0605f]',
     pnpm: 'text-[#b05c00] dark:text-[#f69220]',
     yarn: 'text-[#2477a0] dark:text-[#4fb3e0]',

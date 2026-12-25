@@ -36,10 +36,9 @@ pub struct RunDeployment {
 }
 
 impl RunDeployment {
-    /// A deploy of a PHP site in which every step needs its whole limit, and the way back too, would take 77
-    /// minutes. This stays shorter: after a crash of the panel, nothing else goes live on the site for so long,
-    /// and a deploy that ends here asks the server which release is live.
-    pub const TIMEOUT_MINUTES: i64 = 53;
+    /// Each step may use all of its own time. With both commands of the site that is 94 minutes, and more when it
+    /// goes back after that. A deploy that ends here asks the server which release is live.
+    pub const TIMEOUT_MINUTES: i64 = 95;
 }
 
 #[job(name = "deployments.run", queue = "high", tries = 1, timeout = RunDeployment::TIMEOUT_MINUTES.minutes())]
@@ -54,11 +53,14 @@ impl RunDeployment {
     ) -> laravel::Result<()> {
         // Claim the deployment so a duplicate dispatch does nothing...
         let claim = laravel::str::uuid7();
+        let now = laravel::now().timestamp();
         let claimed = update!(Deployment::query()
             .filter(Deployment::id.eq(self.deployment.id) & Deployment::status.eq(DeploymentStatus::Queued)) {
             status: DeploymentStatus::Running,
             claim_id: Some(claim),
-            started_at: laravel::now(),
+            claimed_at: Some(now),
+            // It began with the build when the server made the release.
+            started_at: self.deployment.started_at.unwrap_or(now),
         })
         .await?;
 
@@ -86,15 +88,23 @@ impl RunDeployment {
         })
         .await?;
 
-        let steps = deployment.steps().order_by(DeploymentStep::position).get().await?;
+        // The steps of a build come before the first one, and are done.
+        let steps = deployment
+            .steps()
+            .filter(DeploymentStep::position.gt(0))
+            .order_by(DeploymentStep::position)
+            .get()
+            .await?;
         let is_rollback = !steps.iter().any(|step| step.key == DEPLOY_STEPS[0].0);
         let mut sink = DeploymentSteps {
             deployment_id: deployment.id,
             release_id: release.id,
             steps,
-            redactor: Redactor::for_site(&site),
+            redactor: Redactor::for_deploy(&site, &deployment),
         };
 
+        let own = deployment.build_commands.as_deref();
+        let own = actions::deployments::own_commands(site.runtime, own);
         // Without migrations it does no harm to the two databases.
         let connection = if Box::pin(actions::restores::wait_for_switch(&site)).await? || is_rollback {
             remote.connect(&server).await
@@ -120,11 +130,15 @@ impl RunDeployment {
                         other => other.map(|_| ()),
                     };
                 }
+                if ready.is_ok() && !is_rollback && own != (None, None) {
+                    ready = Box::pin(actions::agent_updates::ready_for_commands(connection, &mut server)).await;
+                }
                 ready.map(|()| connection)
             }
         };
-        let mut options = Box::pin(options(&config, &server, &site, &*dns)).await;
+        let mut options = Box::pin(options(&config, &server, &site, own, &*dns)).await;
         options.never_worked = actions::releases::never_worked(&site).await?;
+        options.built_here = actions::server_builds::packed(deployment.id).await?;
         let result = match ready {
             Err(error) => Err(error),
             Ok(connection) if is_rollback => {
@@ -276,6 +290,9 @@ impl RunDeployment {
             tracing::error!(deployment_id = deployment.id, %error, "could not tell how the deploy ended");
         }
 
+        // A push that came meanwhile has its turn.
+        actions::server_builds::go_on(site.id).await;
+
         // Also after a failed one: a PHP version that the app does not accept can be the reason.
         if !is_rollback {
             let reading = ReadRelease {
@@ -378,8 +395,10 @@ async fn deploy(
     } else {
         false
     };
-    let artifact_url = if cached {
+    let artifact_url = if cached || options.built_here.is_some() {
         None
+    } else if release.built_here {
+        return Err("This build is no longer on the server. Deploy again to build it once more.".to_owned());
     } else {
         let url = github
             .artifact_url(site, release)
@@ -512,7 +531,13 @@ async fn rollback(
 }
 
 /// Lets the engine ask the app itself, so that another server cannot answer for it. An older agent cannot.
-async fn options(config: &Sokmo, server: &Server, site: &Site, dns: &dyn dns::Resolver) -> DeployOptions {
+async fn options(
+    config: &Sokmo,
+    server: &Server,
+    site: &Site,
+    (before_live, after_live): (Option<String>, Option<String>),
+    dns: &dyn dns::Resolver,
+) -> DeployOptions {
     let ask_app = actions::log_sources::has_agent(server, SITE_ANSWER_AGENT);
     let domain_elsewhere = ask_app
         && dns::status(dns, &site.domain, &server.public_addresses())
@@ -523,6 +548,8 @@ async fn options(config: &Sokmo, server: &Server, site: &Site, dns: &dyn dns::Re
         try_release: actions::deployments::tries_first(server, site),
         domain_elsewhere,
         postgres_here: site.database == "local" && site.database_program() == DatabaseKind::Postgresql,
+        before_live,
+        after_live,
         ..config.deploy_options()
     }
 }

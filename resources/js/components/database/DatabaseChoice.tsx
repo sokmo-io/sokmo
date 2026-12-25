@@ -227,7 +227,7 @@ function Choice({
                 </span>
             </span>
             <span className="flex min-w-0 flex-1 flex-col justify-center px-3 py-2.5 @min-[44rem]:justify-start @min-[44rem]:px-3.5 @min-[44rem]:pt-3 @min-[44rem]:pb-3.5">
-                <span className="flex items-center justify-between gap-2">
+                <span className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
                     <span className={cn('text-[15px] leading-5 font-semibold', refusal ? 'text-fg-2' : 'text-fg')}>
                         {newDatabaseNames[kind]}
                     </span>

@@ -374,7 +374,8 @@ fn the_sign_in_reaches_only_the_download_of_packages_and_never_the_log() {
     );
     let status = machine.build(|work| {
         work.sign_in = Some(SIGN_IN.into());
-        work.install = Some("composer install\nphp artisan app:warm --key=planted-key".into());
+        // A line can begin like another one.
+        work.install = Some("composer install\nphp artisan\nphp artisan app:warm --key=planted-key".into());
     });
     assert_eq!(status.problem, None);
     let inputs = machine.inputs.borrow();
@@ -391,6 +392,12 @@ fn the_sign_in_reaches_only_the_download_of_packages_and_never_the_log() {
         "{log}"
     );
     assert!(log.contains("[hidden]"), "{log}");
+    // Here the command prints itself, as a shell does with a line that it cannot read.
+    assert!(log.contains("Running your install command"), "{log}");
+    assert!(
+        !log.contains("planted-key") && !log.contains("composer install"),
+        "{log}"
+    );
     for call in machine.calls.borrow().iter() {
         assert!(!call.contains("planted"), "{call}");
     }

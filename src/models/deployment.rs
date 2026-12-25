@@ -1,4 +1,5 @@
 use laravel::auth::{Access, policy};
+use laravel::crypt::Encrypted;
 use laravel::db::Builder;
 use laravel::model::{BelongsTo, Faker, HasMany, IntoCreate, create, factory, model};
 use laravel::prelude::*;
@@ -6,7 +7,7 @@ use laravel::str::Uuid;
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::models::{Release, Site, Team, TeamRole, User, team_access};
+use crate::models::{BuildCommands, Release, Site, Team, TeamRole, User, team_access};
 
 #[model(route_key = "public_id")]
 pub struct Deployment {
@@ -30,8 +31,17 @@ pub struct Deployment {
     pub cause: Option<String>,
     pub findings: Option<laravel::db::Json<Vec<sokmo_engine::Finding>>>,
     pub restored_healthy: Option<bool>,
+    /// A person stopped its build. Its status is `failed`, and nothing went wrong.
+    #[default]
+    pub build_stopped: bool,
+    /// Those of the site when it was queued. A change after that is for the next one. They stay, because the log
+    /// hides their lines.
+    #[serde(skip)]
+    pub build_commands: Option<Encrypted<BuildCommands>>,
     /// The run that took it from the queue.
     pub claim_id: Option<Uuid>,
+    pub claimed_at: Option<Timestamp>,
+    /// With the build on its server, if it had one.
     pub started_at: Option<Timestamp>,
     pub finished_at: Option<Timestamp>,
     /// When the Diary and the team's channels got how it ended.
@@ -70,6 +80,11 @@ pub enum DeploymentStatus {
 }
 
 impl Deployment {
+    /// It did not go live, and somebody has to look at why.
+    pub fn went_wrong(&self) -> bool {
+        matches!(self.status, DeploymentStatus::Failed | DeploymentStatus::RolledBack) && !self.build_stopped
+    }
+
     /// The team's deploys, or those of the sites in one project.
     pub fn in_project(team_id: u64, project_id: Option<u64>) -> Builder<Self> {
         let deployments = Self::query().filter(Self::team_id.eq(team_id));
@@ -129,6 +144,10 @@ pub struct DeploymentPolicy;
 impl DeploymentPolicy {
     pub async fn view(user: &User, deployment: &Deployment) -> laravel::Result<Access> {
         team_access(user, deployment.team_id, TeamRole::can_view).await
+    }
+
+    pub async fn deploy(user: &User, deployment: &Deployment) -> laravel::Result<Access> {
+        team_access(user, deployment.team_id, TeamRole::can_deploy).await
     }
 }
 

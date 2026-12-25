@@ -583,7 +583,11 @@ export function StepsCard({
                             title={`${stepName(step)}, ${formatDuration(step.duration_ms)}`}
                             className={cn(
                                 'min-w-[5px] rounded-[4px]',
-                                long.includes(step) ? 'bg-cell-ok' : 'bg-cell-quiet',
+                                step.status === 'failed'
+                                    ? 'bg-cell-bad'
+                                    : long.includes(step)
+                                      ? 'bg-cell-ok'
+                                      : 'bg-cell-quiet',
                             )}
                             style={{ flex: Math.max(step.duration_ms ?? 0, 1) }}
                         />
@@ -619,6 +623,7 @@ export function StepsCard({
                                     <span className="min-w-0 truncate py-1" title={step.label}>
                                         {stepName(step)}
                                     </span>
+                                    {step.status === 'failed' && <span className="text-danger-fg">failed</span>}
                                     {slowerThanUsual(step) && (
                                         <span className="nums ml-auto text-meta text-attention-fg">
                                             usually {formatDuration(step.typical_duration_ms)}

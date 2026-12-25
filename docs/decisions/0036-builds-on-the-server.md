@@ -45,9 +45,38 @@ The build is a job of the agent with an ID, so the panel can ask again and never
 
 A reason is named only when it is certain: a number of the kernel, an exit code of Composer, or words that Composer has for exactly this. Everything else says which step failed, and the log has the rest.
 
+## What the panel does
+
+- **A push makes one deploy.** The site keeps the newest commit that no deploy has taken. When nothing works on the site, that commit becomes a deploy and a build in one transaction. A build that still waits for a push takes a newer commit in place of its own. One that runs goes on, and so does one that a person asked for. The newest push comes after it, also when it puts the branch back to the live commit.
+- **A push that waits belongs to the branch and the place of now.** The transaction that gives the site another branch also ends the push that waits, without an alert. A push that was sent already ends the same way when the server is busy and sends it back. When GitHub Actions builds the site from now on, a waiting push ends only if a newer one came already. Whether a push is known already is asked only of builds of the branch of now that Sokmo did not stop.
+- **When only GitHub knows which commit is newer,** nothing is built from that push before it answers. A message of GitHub that was held up has an older time of push, and does not bring old code back. But that time has only seconds, so two pushes can have the same one. And **Deploy now** takes the commit from the branch itself, so a push from before it can still arrive. GitHub Actions can also have built the live release, before the server began. So the panel keeps when it last read the branch and when the server began to build the site, and allows five minutes for clocks that differ. Such a push waits outside the line, so it holds up no other site. After two hours without an answer its deploy fails and says so.
+- **One build on a server** is an index of the database, not only a question before. The others wait in the order of their pushes. They hold no worker meanwhile: the end of one build starts the next, and the minute's check does when that was lost. A change of Composer waits for a build, and a build for a change of Composer: both lock the row of the server before they begin.
+- **The ID of the job is saved before it is sent.** When the server does not answer, the panel asks for that ID for two hours and never sends a second build. A server that does not know the ID after a lost answer can still be preparing, so it has three minutes. Only a clear no ends the build at once.
+- **A build is a part of its deploy.** Its steps have the numbers up to 0, so the steps of today keep theirs, and the job that runs a deploy did not change for sites of GitHub Actions.
+- **Somebody who stops a build** did it on purpose, so nobody gets an alert. The panel first saves who asked, because a worker can see the end before that request goes on, and then ends the job on the server. If the server does not answer, the build goes on and the page says so. The removal of a site does the same. When the release was packed a moment before, the server removes it. A build that had failed before the stop reached it stays failed, with its reason.
+- **Commands can hold a password.** Only who may change them reads them, agents see only their names, and the Diary says only which one changed. More people read the log, so it says "Running your install command". The panel hides the lines of the commands in the log too, because a shell repeats a line that it cannot read. What a command prints itself stays. The database has the commands encrypted. A deploy keeps those it began with as long as it is there, because its log is read as long.
+- **What a person confirmed is what happens.** The review of **Deploy now** says whether the server builds the commit or a build is there already. When that is different at the moment of the deploy, nothing begins and the person reviews it again.
+- **Old code is no suggestion.** A build of GitHub Actions that came after newer code was live or on its way stays in the list, but **Deploy now** does not offer it by itself. That is decided in the transaction that saves the release, and looked at again under the lock when a person confirms. Who picks the release under **Deployments** gets it.
+- **The end of a log** is read again two times when the server does not answer. After that the build ends without it, and says that it is missing.
+
+### Who may take, replace or end a build
+
+One table for all of it. The state, the ID of the job and who asked for the deploy decide, and nothing else.
+
+| The build | A newer push | A worker may send it | Who may end it |
+| --- | --- | --- | --- |
+| Waits, from a push | takes its place | when it is the first in line, nothing else runs there, no push of the site waits | a person, the worker that could not send exactly this release, or the change of the branch or the place itself, as long as it has no job |
+| Waits, asked for by a person | waits behind it | the same, and a push that waits does not hold it up | the same |
+| Runs | waits behind it | nobody | only with the ID of its job |
+| Has ended | begins a new one | nobody | nobody |
+
+A worker that comes too late changes nothing: it finds a job where it expected none, or another release than the one it prepared.
+
 ## Commands of the site
 
 `before_live` runs in the new release after its migrations, and `after_live` when it is live. Both run as the user of the site with the sandbox of its scheduler. When the first fails, the old release stays, and the text says that the migrations ran. When the second fails, the new release stays, because visitors already use it.
+
+A deploy keeps the commands that the site had when it was queued, so a change never lands in the middle of one. Both commands come after the migrations, so with one of them the deploy does not begin on an agent that cannot run it.
 
 ## Composer
 

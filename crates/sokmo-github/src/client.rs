@@ -1,7 +1,7 @@
 //! GitHub REST calls: manifest code exchange, installation tokens and Actions artifacts.
 
 mod discovery;
-pub use discovery::{AccessibleRepository, ContentEntry, GitObject, MOST_TEXT, TreeEntry};
+pub use discovery::{AccessibleRepository, ContentEntry, GitObject, Head, MOST_TEXT, TreeEntry};
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -599,18 +599,26 @@ impl<C: HttpClient> GitHubClient<C> {
             .send(self.request(Method::Get, url, Some(token.clone())))
             .await?;
         match response.status {
-            301 | 302 | 303 | 307 | 308 => {
-                let location = response.location.ok_or(Error::MissingLocation)?;
-                let is_https = Url::parse(&location).is_ok_and(|url| url.scheme() == "https" && url.has_host());
-                if is_https {
-                    Ok(Secret::from(location))
-                } else {
-                    Err(Error::InvalidLocation)
-                }
-            }
             410 => Err(Error::ArtifactExpired(id)),
-            _ => Err(api_error(&response)),
+            _ => signed_url(response),
         }
+    }
+
+    /// Resolves the address of a commit's files as a `.tar.gz` (`GET /repos/{owner}/{repo}/tarball/{ref}`).
+    ///
+    /// GitHub answers `302` with a URL that needs no `Authorization` header. That of a private repository is
+    /// signed and expires after five minutes. Ask right before the download, and do not log or store the URL.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`GitHubClient::artifact_download_url`], but for the expired artifact.
+    pub async fn archive_url(&self, token: &Secret, repo: &RepoName, sha: &str) -> Result<Secret, Error> {
+        let url = self.url(&["repos", repo.owner(), repo.name(), "tarball", sha], &[])?;
+        let response = self
+            .http
+            .send(self.request(Method::Get, url, Some(token.clone())))
+            .await?;
+        signed_url(response)
     }
 
     fn url(&self, segments: &[&str], query: &[(&str, &str)]) -> Result<String, Error> {
@@ -658,6 +666,20 @@ fn pick_artifact(artifacts: Vec<Artifact>, name: &str) -> Result<Artifact, Error
         .filter(|artifact| !artifact.expired)
         .max_by_key(|artifact| artifact.id)
         .ok_or_else(|| Error::ArtifactExpired(name.to_owned()))
+}
+
+/// The address that a redirect leads to. It is a secret: its signature is the only key it needs.
+fn signed_url(response: HttpResponse) -> Result<Secret, Error> {
+    if !matches!(response.status, 301 | 302 | 303 | 307 | 308) {
+        return Err(api_error(&response));
+    }
+    let location = response.location.ok_or(Error::MissingLocation)?;
+    let is_https = Url::parse(&location).is_ok_and(|url| url.scheme() == "https" && url.has_host());
+    if is_https {
+        Ok(Secret::from(location))
+    } else {
+        Err(Error::InvalidLocation)
+    }
 }
 
 fn expect_status(response: HttpResponse, expected: u16) -> Result<HttpResponse, Error> {

@@ -7,7 +7,7 @@ import { Card, CardHeader } from '@/components/Card';
 import { Time } from '@/components/Time';
 import { cn } from '@/lib/cn';
 import { plural } from '@/lib/format';
-import { deploymentStatus, lookFor } from '@/lib/status';
+import { deploymentLook } from '@/lib/status';
 import type { Project } from '@/types/shared';
 import type { ProjectShowPageProps } from '@/types/pages';
 
@@ -78,7 +78,7 @@ export function LatestDeploys({
                     className="flex min-h-0 flex-1 flex-col overflow-hidden @min-[980px]/page:flex-wrap @max-[980px]/page:[&>li:nth-child(n+6)]:hidden"
                 >
                     {deployments.map((deployment) => {
-                        const look = lookFor(deploymentStatus, deployment.status);
+                        const look = deploymentLook(deployment);
                         return (
                             <li
                                 key={deployment.id}

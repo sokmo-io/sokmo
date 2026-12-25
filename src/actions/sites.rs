@@ -13,14 +13,15 @@ use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::php::{PhpState, PhpVersion};
 use sokmo_engine::{RemoteCommand, Runner, RunnerError, www_counterpart};
 
+use crate::actions::build_settings;
 use crate::actions::database_programs::{self, Asked, Standing};
 use crate::actions::server_removal::LoginElsewhere;
 use crate::actions::server_visitors::{self, Wish};
-use crate::actions::{kept_databases, metrics, open_logins, php_versions, restores, server_removal};
+use crate::actions::{kept_databases, metrics, open_logins, php_versions, restores, server_builds, server_removal};
 use crate::jobs::{RemoveSite, SetUpSite};
 use crate::models::{
-    AuditLog, Daemon, DaemonKind, DaemonStatus, PHP_PROGRAM, ProgramState, Project, Runtime, Server, ServerDatabase,
-    ServerStatus, SetupStatus, Site, SitePolicy, StatusPage, Team, User, VisitorAnswer,
+    AuditLog, BuildsOn, Daemon, DaemonKind, DaemonStatus, PHP_PROGRAM, ProgramState, Project, Runtime, Server,
+    ServerDatabase, ServerStatus, SetupStatus, Site, SitePolicy, StatusPage, Team, User, VisitorAnswer,
 };
 use crate::services::commands::{self, Captured};
 use crate::services::dns::Resolver;
@@ -403,6 +404,9 @@ pub struct NewSite {
     /// Such as `8.5`, and only for Laravel PHP.
     #[fill(skip)]
     pub php_version: Option<String>,
+    /// `server` or `github`. Without one, GitHub Actions.
+    #[fill(skip)]
+    pub builds_on: Option<BuildsOn>,
     /// The local port the app listens on. Without one, the server's next free port is taken...
     #[fill(skip)]
     #[validate(between(1024, 65535))]
@@ -705,6 +709,12 @@ async fn save(user: &User, team_id: u64, input: NewSite) -> laravel::Result<(Sit
             (_, Some(_)) => invalid!(php_version => "Only a Laravel PHP site has a PHP version."),
             _ => None,
         };
+        let builds_on = input.builds_on.unwrap_or_default();
+        if builds_on == BuildsOn::Server
+            && let Some(reason) = build_settings::refusal(&server, input.runtime)
+        {
+            invalid!(builds_on => reason);
+        }
         let binary_name = match (php, input.binary_name.as_deref()) {
             // PHP-FPM listens on a socket. The site keeps a port, for Octane later.
             (Some(_), _) if input.port.is_some() => invalid!(port => "A Laravel PHP site has no port."),
@@ -838,6 +848,7 @@ async fn save(user: &User, team_id: u64, input: NewSite) -> laravel::Result<(Sit
             port,
             binary_name,
             php_version: php.map(PhpVersion::as_str),
+            builds_on,
             health_path: input.health_path.as_deref().unwrap_or("/up"),
             ..&input
         })
@@ -982,17 +993,9 @@ fn first_free_port(existing: &[Site]) -> Option<i32> {
 
 /// Whether a job is working on any of these sites.
 pub(crate) async fn busy(sites: &[Site]) -> laravel::Result<bool> {
-    use crate::models::{Deployment, DeploymentStatus, SetupStatus};
-    if sites.iter().any(|site| {
-        site.removing()
-            || site.revoking_database()
-            || site.environment_pending_at.is_some()
-            || site.setup_status == SetupStatus::Running
-    }) {
-        return Ok(true);
-    }
-    for site in sites.iter().filter(|site| site.runtime == Runtime::Php) {
-        if php_versions::changing(site.id).await? {
+    use crate::models::{Deployment, DeploymentStatus};
+    for site in sites {
+        if site_held(site).await? {
             return Ok(true);
         }
     }
@@ -1001,6 +1004,15 @@ pub(crate) async fn busy(sites: &[Site]) -> laravel::Result<bool> {
         .filter(Deployment::status.is_in([DeploymentStatus::Queued, DeploymentStatus::Running]))
         .exists()
         .await
+}
+
+/// Whether something else than a deploy works on the site.
+async fn site_held(site: &Site) -> laravel::Result<bool> {
+    let held = site.removing()
+        || site.revoking_database()
+        || site.environment_pending_at.is_some()
+        || site.setup_status == crate::models::SetupStatus::Running;
+    Ok(held || (site.runtime == Runtime::Php && php_versions::changing(site.id).await?))
 }
 
 pub enum Removal {
@@ -1081,7 +1093,9 @@ pub async fn remove(
         if site.removing() {
             invalid!(confirmation => "This site is already being removed.");
         }
-        if app.switching_agent || busy(std::slice::from_ref(&site)).await? {
+        // The job ends a build that runs. The rest has to end first.
+        let holds = site_held(&site).await? || !server_builds::only_building(&site).await?;
+        if app.switching_agent || holds {
             invalid!(confirmation => "Wait for setup and deployments to finish.");
         }
         let gone = app.unreachable_since().is_some();

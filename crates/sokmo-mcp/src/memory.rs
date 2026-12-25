@@ -81,6 +81,7 @@ impl State {
             actor: caller.token_name.clone(),
             status: DeploymentStatus::Queued,
             cause: None,
+            build_stopped: false,
             findings: Vec::new(),
             restored_healthy: None,
             started_at: None,
@@ -270,6 +271,14 @@ impl PanelApi for InMemoryPanel {
 
     async fn set_protection(&self, _: &Caller, _: crate::SetProtection) -> Result<crate::Protection, PanelError> {
         Err(PanelError::Conflict("No web server in memory".into()))
+    }
+
+    async fn get_build(&self, _: &Caller, _: i64) -> Result<crate::Build, PanelError> {
+        Err(PanelError::Conflict("No builds in memory".into()))
+    }
+
+    async fn set_build(&self, _: &Caller, _: crate::SetBuild) -> Result<crate::Build, PanelError> {
+        Err(PanelError::Conflict("No builds in memory".into()))
     }
 
     async fn list_repositories(&self, _: &Caller, _: &str) -> Result<crate::RepositoryList, PanelError> {

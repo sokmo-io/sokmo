@@ -7,7 +7,8 @@ use serde_json::json;
 use sokmo_engine::{RemoteCommand, agent};
 
 use crate::actions::{
-    agent_updates, backups, databases, kept_databases, open_logins, restores, server_visitors, site_alerts,
+    agent_updates, backups, databases, kept_databases, open_logins, restores, server_builds, server_visitors,
+    site_alerts,
 };
 use crate::models::{ActorType, AuditLog, Server, Site};
 use crate::notifications;
@@ -211,6 +212,9 @@ async fn remove(remote: &dyn Remote, site: &Site) -> Result<bool, &'static str> 
     if !matches!(version, Ok(Some(v)) if v >= agent::REMOVE_SITE_AGENT) || app.agent_update_error.is_some() {
         return Err("Removal requires a configured sokmo-agent 0.9.0 or later. Check the server page and retry.");
     }
+    Box::pin(server_builds::clear_for_removal(&connection, site))
+        .await
+        .map_err(|_| "Could not stop the build of this site. Check the server and retry.")?;
     // What took its place has to be there before it goes.
     Box::pin(server_visitors::apply_waiting(&connection, &app))
         .await

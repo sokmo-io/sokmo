@@ -10,6 +10,7 @@
 import { readFileSync } from 'node:fs';
 
 import { arrivalPages } from './arrivalStates.mjs';
+import { buildCreatePages, buildDeployPages, buildServerPages, buildSettingsPages } from './buildStates.mjs';
 import { connectStates } from './connectStates.mjs';
 import { deployPages } from './deployChanges.mjs';
 import { phpExtensions } from './phpExtensions.mjs';
@@ -1928,6 +1929,7 @@ export function pages({
         ...tuningPages(longServer),
         ...mariadbStates(longServer, liveLogOf),
         { name: 'server-updates', path: `/servers/${longServer}/updates` },
+        ...buildServerPages(longServer),
         {
             name: 'server-logs',
             path: `/servers/${longServer}/logs?source=system`,
@@ -2051,6 +2053,7 @@ export function pages({
         { name: 'site-create', path: '/sites/create' },
         ...repositories,
         ...databaseChoices,
+        ...buildCreatePages(chosen, plainPhp, shopServer),
         ...siteDatabases(longSite),
         ...tabs.map((tab) => ({
             name: `site-${tab}`,
@@ -2059,6 +2062,7 @@ export function pages({
         })),
         ...arrivalPages(longSite),
         ...protectionPages(longSite),
+        ...buildSettingsPages(longSite),
         ...databasePages.map(({ name, ...page }) => ({ name, path: `/sites/${longSite}/database`, ...page })),
         { name: 'shop-overview', path: `/sites/${shop}` },
         {
@@ -2515,6 +2519,7 @@ export function pages({
         { name: 'deployment-long', path: `/deployments/${longDeploy}` },
         { name: 'deployment-rolled-back', path: `/deployments/${deploy}` },
         ...deployPages(liveDeploy, shop),
+        ...buildDeployPages(liveDeploy),
         { name: 'backups-none', path: '/backups' },
         {
             name: 'backups',

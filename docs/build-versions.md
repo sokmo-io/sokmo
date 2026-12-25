@@ -1,6 +1,6 @@
 # Rust, Go and PHP versions
 
-Your app is compiled in GitHub Actions, so its repository decides the version. There is no setting for it in the panel, and two sites on one server can use different versions. **Create a site** shows the version it found in the repository, and the file that says it.
+Rust and Go apps are compiled in GitHub Actions, so their repository decides the version. There is no setting for it in the panel, and two sites on one server can use different versions. **Create a site** shows the version it found in the repository, and the file that says it.
 
 Sokmo shows the version of each release:
 
@@ -44,7 +44,11 @@ go get toolchain@go1.27.4
 
 ## PHP
 
-A PHP site has one version, which you choose when you create it. The build needs the same one, because Composer chooses packages for the PHP it runs on. In Sokmo's workflow it is one line:
+A PHP site has one version, which you choose when you create it. The build needs the same one, because Composer chooses packages for the PHP it runs on.
+
+**[Built on its own server](builds.md):** the build always uses the PHP version of the site. There is nothing to keep in step.
+
+**Built in GitHub Actions:** in Sokmo's workflow it is one line:
 
 ```yaml
 PHP_VERSION: '8.5'

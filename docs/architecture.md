@@ -22,6 +22,9 @@
             └─▶ webhook to Sokmo ─▶ deploy job
 ```
 
+A Laravel PHP site without Node.js can be built on its own server instead. The push then starts a job of the agent there, and
+the deploy takes the release that it packed: [decision 0036](decisions/0036-builds-on-the-server.md).
+
 ## Server access
 
 The server row selects a single SSH identity. Existing rows default to `root`. Provisioning ends with agent enrollment, also available as an audited owner/admin action on ready servers. Both connections use the same pinned host key. The panel stages an encrypted Ed25519 key per server, checks the agent version over the new connection, registers each site, retires its old bootstrap key and saves `ssh_user = sokmo`. A failed switch keeps root selected and reports the error. Enrollment and upgrades enforce key-only SSH, restrict forwarding, set login and keepalive timeouts and limit how many open sign-ins one address can have. The agent checks that root public key authentication remains enabled, sets root login to keys only unless an administrator already set `PermitRootLogin no`, and leaves `MaxAuthTries` to the administrator.
@@ -264,7 +267,7 @@ When the GitHub App may not read that number any more, `sites.repository_lost_at
 
 These follow `docs/deployment.md` in laravel-rust 0.5.0 and go.laravel.com 0.4.0.
 
-1. Download the artifact into `releases/<sha>/`.
+1. Download the artifact into `releases/<sha>/`, or take the release that the server built.
 2. Link `shared/.env` and `shared/storage/` into it.
 3. `./<bin> migrate --force`. Run it once, from one server. A migration can go on after its connection broke or its 15 minutes were over, so it keeps a lock on the folder `releases/` until it ends. Until then the next deploy of the site stops at this step and says that another command is still running.
 4. Point `current` at the new release (an atomic `ln -sfn` plus a rename). Just before it, the release gets hard links to the files in `public/build/assets` of the other kept releases that were live, for pages that are still open. Only files with a hash in their name count. `.sokmo-older-files` lists them, and they are not handed on to the next release, so files of a release that is gone stay for a few deploys at most. When this fails, the deploy goes on. A release that never went live holds the file `.sokmo-not-live`, and only the newest of those stays. The five newest that did stay too: older ones go after the health check, so a release that is taken back pushes out no good one.
@@ -288,7 +291,7 @@ The web server stops gracefully on `SIGTERM`. `SERVER_SHUTDOWN_TIMEOUT` defaults
 
 ## Panel internals
 
-- **Long operations** are queued jobs. Setting up a server and deploying a site are made of steps, and each step is an SSH command. When the panel stops in the middle, the run does not go on by itself. 58 minutes after its start a deploy is marked as failed, and a person starts it again. A server setup is marked as failed after about three hours, and then offers **Retry**.
+- **Long operations** are queued jobs. Setting up a server and deploying a site are made of steps, and each step is an SSH command. When the panel stops in the middle, the run does not go on by itself. 100 minutes after its start a deploy is marked as failed, and a person starts it again. A server setup is marked as failed after about three hours, and then offers **Retry**.
 - **Live output:** the job reads output as it arrives and saves it in the log of the step. The page asks for it every 2 seconds while the deploy runs.
 - **Logs of sites and servers:** see [Live logs](#live-logs).
 - **Secrets:** SSH keys and `.env` contents are encrypted with the panel's `APP_KEY`.

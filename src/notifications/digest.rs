@@ -77,6 +77,7 @@ async fn digest(channel: &Channel, now: &ZonedDateTime) -> laravel::Result<Messa
         .filter(Outage::ended_at.is_null() | Outage::ended_at.gt(since))
         .with((Outage::site, Outage::server))
         .order_by(Outage::started_at)
+        .order_by(Outage::id)
         .get()
         .await?;
     let (down, over): (Vec<&Outage>, Vec<&Outage>) = outages.iter().partition(|outage| outage.ended_at.is_none());
@@ -88,7 +89,7 @@ async fn digest(channel: &Channel, now: &ZonedDateTime) -> laravel::Result<Messa
     let team_id = i64::try_from(channel.team_id)?;
     let deploys = db::query!(
         "SELECT COUNT(*) FILTER (WHERE status = 'succeeded') AS done,
-            COUNT(*) FILTER (WHERE status IN ('failed', 'rolled_back')) AS failed
+            COUNT(*) FILTER (WHERE status IN ('failed', 'rolled_back') AND NOT build_stopped) AS failed
          FROM deployments WHERE team_id = {team_id} AND finished_at > {since} AND finished_at <= {now}"
     )
     .select_one_as::<Deploys>()
@@ -118,6 +119,7 @@ async fn digest(channel: &Channel, now: &ZonedDateTime) -> laravel::Result<Messa
             ),
         )
         .order_by(SiteIncident::started_at)
+        .order_by(SiteIncident::id)
         .get()
         .await?;
     let failing = failing(&incidents, &down, now).await?;
@@ -343,7 +345,7 @@ async fn day(channel: &Channel, seen: Seen<'_>, since: Timestamp, now: Timestamp
         let failed = db::query!(
             "SELECT sites.id, sites.name, COUNT(*) FROM deployments JOIN sites ON sites.id = deployments.site_id
              WHERE deployments.team_id = {team_id} AND deployments.finished_at > {since} AND deployments.finished_at <= {now}
-                AND deployments.status IN ('failed', 'rolled_back')
+                AND deployments.status IN ('failed', 'rolled_back') AND NOT deployments.build_stopped
              GROUP BY sites.id, sites.name ORDER BY sites.name"
         )
         .select_as::<(i64, String, i64)>()

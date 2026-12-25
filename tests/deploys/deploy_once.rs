@@ -5,21 +5,23 @@ use crate::support;
 use std::sync::Arc;
 
 use app::actions::builds;
-use app::actions::deployments::{Actor, Build, SiteBusy, deploy, deploy_build, deploy_target};
+use app::actions::deployments::{Actor, Build, SiteBusy, deploy, deploy_build, deploy_target, release_of};
 use app::jobs::{DeployWorkflowRun, RunDeployment};
 use app::models::{
-    AuditLog, Deployment, DeploymentStatus, GitHubApp, GitHubDelivery, PendingBuild, Release, Site, Trigger,
+    AuditLog, BuildsOn, Deployment, DeploymentStatus, GitHubApp, GitHubDelivery, PendingBuild, Release, Runtime, Site,
+    Trigger,
 };
 use app::services::github::GitHub;
 use laravel::model::{create, update};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
-use laravel::time::ToSpan;
+use laravel::time::{Dates, Timestamp, ToSpan};
 use laravel::{db, queue};
 use sokmo_github::FakeHttpClient;
 use sokmo_github::webhook::sign;
 
 const SHA: &str = "4f2a9c1e0b7d3a5f6e8c9b0a1d2e3f4a5b6c7d8e";
+const RUN_STARTED: &str = "2026-12-19T09:00:00Z";
 
 fn app_with_queue_table() -> Application {
     app::testing::configure()
@@ -42,6 +44,7 @@ fn build_body(site: &Site, run_attempt: u64) -> String {
             "html_url": "https://github.com/x/y/actions/runs/1",
             "run_number": 42,
             "run_attempt": run_attempt,
+            "run_started_at": RUN_STARTED,
         },
         "repository": { "id": 1296269, "name": "y", "full_name": site.repository },
         "installation": { "id": 77 },
@@ -85,6 +88,7 @@ fn deploy_run(site: &Site, run_attempt: Option<u64>) -> DeployWorkflowRun {
         sha: SHA.to_owned(),
         run_id: 555,
         run_attempt,
+        started_at: None,
         received_at: None,
         installation_id: 77,
         message: "Build on main".to_owned(),
@@ -210,6 +214,7 @@ async fn one_build_started_twice_at_once_is_one_deployment(app: Application) -> 
     let build = Build {
         run_id: 555,
         run_attempt: 1,
+        started_at: None,
         received_at: None,
         found: None,
     };
@@ -347,6 +352,7 @@ async fn a_late_build_does_not_replace_a_newer_one(app: Application) -> laravel:
             sha: SHA.to_owned(),
             run_id: 555,
             run_attempt: 1,
+            started_at: None,
             message: String::new(),
         }),
     })
@@ -366,6 +372,334 @@ async fn a_late_build_does_not_replace_a_newer_one(app: Application) -> laravel:
     app.assert_database_count("deployments", 1).await;
     app.assert_database_has("audit_logs", json!({ "action": "deploy", "result": "skipped" }))
         .await;
+    Ok(())
+}
+
+/// Somebody went back to GitHub Actions while an older run was still on its way.
+#[laravel::test]
+async fn a_run_from_before_the_last_build_of_the_server_stays_out(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (_, team) = support::owner().await?;
+    support::github_app(&team).await?;
+    build_on_github(&app);
+    let started: Timestamp = RUN_STARTED.parse()?;
+    for (minutes, status, said, deployed) in [
+        (5, DeploymentStatus::Succeeded, Some(started), false),
+        // It never went live.
+        (5, DeploymentStatus::Failed, Some(started), true),
+        // The run began after it.
+        (-5, DeploymentStatus::Succeeded, Some(started), true),
+        // A panel from before queued it, and nobody can say when the run began.
+        (-5, DeploymentStatus::Succeeded, None, false),
+        (-5, DeploymentStatus::Failed, None, true),
+    ] {
+        let (site, mut releases) = support::site_with_releases(&team, 1).await?;
+        let release = &mut releases[0];
+        update!(release {
+            built_here: true,
+            branch: Some("main"),
+            created_at: started.plus(minutes.minutes()),
+        })
+        .await?;
+        support::deployed(&site, release, status).await?;
+        let job = DeployWorkflowRun {
+            started_at: said,
+            ..deploy_run(&site, Some(1))
+        };
+        app.job(job).await.assert_succeeded();
+        let builds = site
+            .deployments()
+            .filter(Deployment::github_run_id.eq(555u64))
+            .count()
+            .await?;
+        assert_eq!(builds, u64::from(deployed), "{minutes} {status:?} {said:?}");
+        if deployed {
+            continue;
+        }
+        let skipped = AuditLog::query()
+            .filter(AuditLog::result.eq("skipped"))
+            .order_by(AuditLog::id.desc())
+            .first_or_fail()
+            .await?;
+        let reason = match said {
+            Some(_) => "A newer build is live already.",
+            None => {
+                "This may be older than what the server built last, because its start time is missing. Press Deploy \
+                 now to deploy it."
+            }
+        };
+        assert_eq!(skipped.meta.as_ref().unwrap()["reason"], reason);
+        // Deploy now offers it only when nobody can say that it is older. A person can still choose it.
+        let site = Site::find_or_fail(site.id).await?;
+        let offered = async || -> laravel::Result<bool> {
+            Ok(deploy_target(&site).await?.and_then(|target| target.github_run_id) == Some(555))
+        };
+        assert_eq!(offered().await?, said.is_none());
+        if said.is_some() {
+            let older = site
+                .releases()
+                .filter(Release::github_run_id.eq(555u64))
+                .first_or_fail()
+                .await?;
+            let chosen = deploy(&site, &older, Trigger::Manual, Actor::GitHub).await?;
+            assert_eq!(chosen.release_id, older.id);
+            finish_deployments().await?;
+            assert!(offered().await?);
+        }
+    }
+    app.assert_database_has("audit_logs", json!({ "action": "deploy", "result": "skipped" }))
+        .await;
+
+    // GitHub's message says when the run began.
+    let site = Site::factory().recycle(&team).create().await?;
+    deliver(&app, "workflow_run", "d-1", &build_body(&site, 1))
+        .await
+        .assert_status(202);
+    queue.assert_pushed_where::<DeployWorkflowRun>(|job| job.site.id == site.id && job.started_at == Some(started));
+    Ok(())
+}
+
+/// Deploy now looks while the job of an old run still waits for its turn.
+#[laravel::test]
+async fn an_old_run_is_offered_at_no_moment(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (user, team) = support::owner().await?;
+    support::github_app(&team).await?;
+    let http = build_on_github(&app);
+    http.always("/compare/", 200, r#"{"status":"ahead"}"#);
+    let started: Timestamp = RUN_STARTED.parse()?;
+    let job = |site: &Site| DeployWorkflowRun {
+        started_at: Some(started),
+        ..deploy_run(site, Some(1))
+    };
+    let offered = async |site: &Site| -> laravel::Result<bool> {
+        let site = Site::find_or_fail(site.id).await?;
+        Ok(deploy_target(&site).await?.and_then(|target| target.github_run_id) == Some(555))
+    };
+    let of_the_server = async || -> laravel::Result<(Site, Release)> {
+        let (site, mut releases) = support::site_with_releases(&team, 1).await?;
+        let mut release = releases.remove(0);
+        update!(release {
+            built_here: true,
+            branch: Some("main"),
+            created_at: started.plus(5.minutes()),
+        })
+        .await?;
+        Ok((site, release))
+    };
+
+    // Something else holds the site up.
+    let (mut site, live) = of_the_server().await?;
+    support::deployed(&site, &live, DeploymentStatus::Succeeded).await?;
+    update!(site {
+        environment_pending_at: laravel::now()
+    })
+    .await?;
+    app.job(job(&site)).await.assert_released_after(30.seconds());
+    assert!(!offered(&site).await?);
+    let old = site.releases().filter(Release::github_run_id.eq(555u64));
+    let old = old.first_or_fail().await?;
+
+    // Somebody still has a window that offers it.
+    update!(site {
+        environment_pending_at: None::<Timestamp>
+    })
+    .await?;
+    let confirm = async |chosen: bool| {
+        app.post(format!("/sites/{}/deploy", site.public_id))
+            .acting_as(&user)
+            .json(json!({
+                "sha": SHA, "live_sha": live.sha, "live_id": live.id, "release_id": old.id, "branch": site.branch,
+                "chosen": chosen,
+            }))
+            .await
+    };
+    let refused = confirm(false).await.json();
+    assert_eq!(
+        refused["errors"]["deploy"],
+        json!(["A newer build is live already."]),
+        "{refused}"
+    );
+    assert_eq!(site.deployments().count().await?, 1);
+    // Who picks it under Deployments wants it.
+    confirm(true).await.assert_redirect();
+    assert_eq!(site.deployments().count().await?, 2);
+
+    // The newer code is still on its way. When it fails, the run has its turn.
+    let (mut site, mut newer) = of_the_server().await?;
+    let mut before = Release::factory().for_(Release::site, &site).create().await?;
+    update!(before { branch: Some("next") }).await?;
+    update!(site {
+        current_release_id: Some(before.id)
+    })
+    .await?;
+    let mut deployment = support::deployed(&site, &newer, DeploymentStatus::Queued).await?;
+    app.job(job(&site)).await.assert_released_after(30.seconds());
+    assert!(!offered(&site).await?);
+    update!(newer {
+        kept_position: None::<i32>
+    })
+    .await?;
+    update!(deployment {
+        status: DeploymentStatus::Failed
+    })
+    .await?;
+    update!(site {
+        environment_pending_at: laravel::now()
+    })
+    .await?;
+    app.job(job(&site)).attempt(2).await.assert_released_after(30.seconds());
+    assert!(offered(&site).await?);
+    Ok(())
+}
+
+/// The message about the run never came, so only GitHub's list has it.
+#[laravel::test]
+async fn a_run_that_only_github_knows_is_not_offered_when_it_is_old(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (user, team) = support::owner().await?;
+    support::github_app(&team).await?;
+    let started: Timestamp = RUN_STARTED.parse()?;
+    let run = support::workflow_run_json(555, SHA, "main", "push", "success", 4242);
+    let mut run: serde_json::Value = serde_json::from_str(&run)?;
+    run["run_started_at"] = json!(RUN_STARTED);
+    let http = Arc::new(FakeHttpClient::new());
+    support::github_branch(&http, "main", SHA);
+    support::github_runs(&http, &[run], &[(555, 9001, RUN_STARTED.to_owned())]);
+    app.swap(GitHub::fake(Arc::clone(&http)));
+    for (minutes, is_old) in [(5, true), (-5, false)] {
+        let (site, mut releases) = support::site_with_releases(&team, 1).await?;
+        // The server did not say that it keeps the live one.
+        let live = &mut releases[0];
+        update!(live {
+            built_here: true,
+            branch: Some("main"),
+            kept_position: None::<i32>,
+            created_at: started.plus(minutes.minutes()),
+        })
+        .await?;
+        support::deployed(&site, live, DeploymentStatus::Succeeded).await?;
+        let url = format!("/sites/{}/deploy", site.public_id);
+        let plan = app.get(&url).acting_as(&user).await.json();
+        assert_eq!(plan["artifact_id"] == 9001, !is_old, "{plan}");
+        let error = plan["error"].as_str().unwrap_or_default();
+        assert_eq!(error.contains("older than what is live"), is_old, "{plan}");
+        // It was offered a moment before the live one came.
+        let confirmed = app
+            .post(&url)
+            .acting_as(&user)
+            .json(json!({
+                "sha": SHA, "live_sha": live.sha, "live_id": live.id, "artifact_id": 9001, "branch": "main",
+            }))
+            .await;
+        if is_old {
+            let refused = confirmed.json();
+            assert_eq!(refused["errors"]["deploy"], json!(["A newer build is live already."]));
+        } else {
+            confirmed.assert_redirect();
+        }
+        assert_eq!(site.deployments().count().await?, if is_old { 1 } else { 2 });
+    }
+    Ok(())
+}
+
+/// A person started the old run again, and its message never came. What went live after it ended is newer.
+#[laravel::test]
+async fn a_run_started_again_is_not_offered_after_a_newer_one(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (user, team) = support::owner().await?;
+    support::github_app(&team).await?;
+    let ended: Timestamp = RUN_STARTED.parse()?;
+    for (updated_at, minutes, offered) in [
+        (Some(RUN_STARTED), 5, false),
+        // GitHub did not say when it ended, so the time of its artifact counts.
+        (None, 5, false),
+        (Some(RUN_STARTED), -5, true),
+    ] {
+        let run = support::workflow_run_json(555, SHA, "main", "push", "success", 4242);
+        let mut run: serde_json::Value = serde_json::from_str(&run)?;
+        run["run_attempt"] = json!(2);
+        run["updated_at"] = json!(updated_at);
+        let http = Arc::new(FakeHttpClient::new());
+        support::github_branch(&http, "main", SHA);
+        support::github_runs(&http, &[run], &[(555, 9001, RUN_STARTED.to_owned())]);
+        app.swap(GitHub::fake(http));
+        let (site, mut releases) = support::site_with_releases(&team, 1).await?;
+        support::built_by_run(&mut releases[0], 556).await?;
+        let mut live = support::deployed(&site, &releases[0], DeploymentStatus::Succeeded).await?;
+        update!(live {
+            finished_at: Some(ended.plus(minutes.minutes()))
+        })
+        .await?;
+        support::deployed(&site, &releases[0], DeploymentStatus::Failed).await?;
+        let url = format!("/sites/{}/deploy", site.public_id);
+        let plan = app.get(url).acting_as(&user).await.json();
+        assert_eq!(plan["artifact_id"] == 9001, offered, "{updated_at:?} {minutes}: {plan}");
+    }
+    Ok(())
+}
+
+/// The newer run goes live at this moment.
+#[laravel::test]
+async fn a_run_is_not_offered_while_a_newer_one_goes_live(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, team) = support::owner().await?;
+    support::github_app(&team).await?;
+    let http = build_on_github(&app);
+    http.always("/compare/", 200, r#"{"status":"ahead"}"#);
+    let (site, mut releases) = support::site_with_releases(&team, 1).await?;
+    support::built_by_run(&mut releases[0], 556).await?;
+    support::deployed(&site, &releases[0], DeploymentStatus::Running).await?;
+    app.job(deploy_run(&site, Some(1)))
+        .await
+        .assert_released_after(30.seconds());
+    let old = site.releases().filter(Release::github_run_id.eq(555u64));
+    assert!(old.first_or_fail().await?.outdated);
+    Ok(())
+}
+
+/// The owner changed the site while the job asked GitHub about the build.
+#[laravel::test]
+async fn a_run_for_a_site_that_changed_meanwhile_stays_out(_app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (_, team) = support::owner().await?;
+    for (what, reason) in [
+        ("place", "The server of the site builds it now."),
+        ("branch", "The site deploys another branch now."),
+    ] {
+        let (seen, releases) = support::site_with_releases(&team, 1).await?;
+        let mut site = seen.clone();
+        match what {
+            "place" => {
+                update!(site {
+                    builds_on: BuildsOn::Server,
+                    runtime: Runtime::Php,
+                })
+                .await?
+            }
+            _ => update!(site { branch: "production" }).await?,
+        }
+        let build = Build {
+            run_id: 555,
+            run_attempt: 1,
+            started_at: None,
+            received_at: None,
+            found: None,
+        };
+        let begun = deploy_build(&seen, &releases[0], build).await;
+        assert_eq!(begun.map(|_| ()).unwrap_err().to_string(), reason, "{what}");
+        assert_eq!(seen.deployments().count().await?, 0, "{what}");
+        if what == "branch" {
+            // Its age was asked of the other branch, so nothing of it is saved.
+            let artifact = serde_json::from_value(json!({
+                "id": 9001, "name": "sokmo", "size_in_bytes": 1, "expired": false, "archive_download_url": "",
+            }))?;
+            let saved = release_of(&seen, SHA, "A change", 77, build, &artifact).await;
+            assert_eq!(saved.map(|_| ()).unwrap_err().to_string(), reason);
+            assert_eq!(seen.releases().count().await?, 1);
+        }
+    }
+    queue.assert_not_pushed::<RunDeployment>();
     Ok(())
 }
 
@@ -417,6 +751,9 @@ async fn a_build_started_again_does_not_replace_a_newer_one_that_went_live_while
         ..deploy_run(&site, Some(2))
     };
     app.job(again()).await.assert_released_after(30.seconds());
+    // Nobody is asked to deploy it meanwhile.
+    let old = site.releases().filter(Release::github_run_id.eq(555u64));
+    assert!(old.first_or_fail().await?.outdated);
     app.travel_to(laravel::now().plus(4.minutes()));
     finish_deployments().await?;
 

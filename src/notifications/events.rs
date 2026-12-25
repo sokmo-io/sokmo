@@ -9,7 +9,8 @@ use sokmo_engine::ProvisionOutcome;
 use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::protection::Check;
 
-use crate::actions::deployments::{DEPLOY_STEPS, ROLLBACK_STEPS, TRY_NEW};
+use crate::actions::deployments::{AFTER_LIVE, BEFORE_LIVE, DEPLOY_STEPS, ROLLBACK_STEPS, TRY_NEW};
+use crate::actions::server_builds::BUILD_STEPS;
 use crate::actions::server_changes;
 use crate::actions::site_protection::thousands;
 use crate::actions::what_changed::WhatChanged;
@@ -181,7 +182,7 @@ pub async fn deploy_finished(
     let health = &site.health_path;
     let step = failed_step.map(step_label).unwrap_or_else(|| "a step".to_owned());
     let reason = reason
-        .map(|reason| truncate(Redactor::for_site(site).redact(reason).trim(), 300))
+        .map(|reason| truncate(Redactor::for_deploy(site, deployment).redact(reason).trim(), 300))
         .unwrap_or_else(|| "no reason was given".to_owned());
     let site_up = site.status == SiteStatus::Up;
     // A switch can work although its answer never came.
@@ -1039,7 +1040,8 @@ fn step_label(key: &str) -> String {
         .iter()
         .chain(DEPLOY_STEPS.iter())
         .chain(ROLLBACK_STEPS.iter())
-        .chain([&TRY_NEW])
+        .chain(BUILD_STEPS.iter())
+        .chain([&TRY_NEW, &BEFORE_LIVE, &AFTER_LIVE])
         .find(|(step, _)| *step == key)
         .map(|(_, label)| (*label).to_owned())
         .unwrap_or_else(|| key.replace(['_', '-'], " "))

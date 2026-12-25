@@ -73,7 +73,7 @@ export function siteState(site: SiteDetail, down = siteDown(site)): string {
 const SERVER_TROUBLE = 'The site is up, but its server needs a look.';
 
 /** Whether the release before still serves, so that what failed is news and no alarm. */
-const isFine = (site: SiteDetail) =>
+export const isFine = (site: SiteDetail) =>
     Boolean(site.release_sha) && !site.release_unknown && !siteDown(site) && !behind(site);
 
 const deployNews = ({ sha, status }: Pick<DeploymentRow, 'sha' | 'status'>): SiteStory['news'] =>
@@ -178,7 +178,11 @@ export function siteStory({
 }): SiteStory | null {
     const down = siteDown(site) || (toldDown && !site.release_unknown);
     const running = latest?.status === 'running' || latest?.status === 'queued';
-    const broken = latest?.status === 'failed' || latest?.status === 'rolled_back' ? latest : undefined;
+    // A build that somebody stopped broke nothing.
+    const broken =
+        !latest?.build_stopped && (latest?.status === 'failed' || latest?.status === 'rolled_back')
+            ? latest
+            : undefined;
     const again = broken?.release_id != null && broken.release_id === site.release_id;
     const log: StoryStep | null = latest
         ? { kind: 'deploy-log', deployment: latest.id, ...(running && { running }) }

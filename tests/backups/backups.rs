@@ -10,8 +10,8 @@ use crate::support::s3::{ACCESS_KEY, Mode, SECRET_KEY, local_storage, send};
 use app::actions::{backup_retention, backups};
 use app::jobs::{FollowBackup, StartBackup};
 use app::models::{
-    AuditLog, Backup, BackupKey, BackupStatus, BackupTrigger, Deployment, DeploymentStatus, Release, Server, Site,
-    StopCause, Team, TeamRole, Trigger, User,
+    AuditLog, Backup, BackupKey, BackupStatus, BackupTrigger, BuildState, Deployment, DeploymentStatus, PhpChangeState,
+    Release, Server, Site, SiteBuild, SitePhpChange, StopCause, Team, TeamRole, Trigger, User,
 };
 use app::services::object_storage::Bucket;
 use app::services::public_http::Resolver;
@@ -175,6 +175,53 @@ async fn there_is_no_backup_without_a_saved_key(app: Application) -> laravel::Re
         )
         .await;
     }
+    Ok(())
+}
+
+/// A build has its own place on the server, and the database hears nothing of it.
+#[laravel::test(app = local_storage)]
+async fn a_backup_does_not_wait_for_a_build(app: Application) -> laravel::Result<()> {
+    let world = World::ready(app).await?;
+    let backup = world.request().await?;
+    let release = Release::factory().for_(Release::site, &world.site).create().await?;
+    let deployment = create!(Deployment {
+        team_id: world.team.id,
+        site: &world.site,
+        release: &release,
+        trigger: Trigger::Push,
+        actor: "GitHub",
+        status: DeploymentStatus::Queued,
+    })
+    .await?;
+    let mut build = create!(SiteBuild {
+        deployment_id: deployment.id,
+        site_id: world.site.id,
+        server_id: world.site.server_id,
+        memory_mib: 600,
+        state: BuildState::Built,
+    })
+    .await?;
+    // Its deploy has begun.
+    let (runner, started) = world.start(&backup).await?;
+    assert!(!started && runner.history().is_empty());
+
+    update!(build {
+        state: BuildState::Waiting
+    })
+    .await?;
+    let mut change = create!(SitePhpChange {
+        site_id: world.site.id,
+        actor: "Ada",
+        from_version: "8.5",
+        to_version: "8.4",
+    })
+    .await?;
+    assert!(!world.start(&backup).await?.1, "PHP changes");
+    update!(change {
+        state: PhpChangeState::Done
+    })
+    .await?;
+    assert!(world.start(&backup).await?.1);
     Ok(())
 }
 
@@ -612,8 +659,6 @@ async fn until(id: u64, says: impl Fn(&Backup) -> bool) -> laravel::Result<Backu
 
 #[laravel::test(app = local_storage)]
 async fn storage_that_does_not_answer_keeps_few_workers(app: Application) -> laravel::Result<()> {
-    // Linux counts nanoseconds and the database keeps microseconds.
-    app.freeze_second();
     let world = World::ready(app).await?;
     let mut waiting = Vec::new();
     for _ in 0..3 {
@@ -631,12 +676,14 @@ async fn storage_that_does_not_answer_keeps_few_workers(app: Application) -> lar
     let (remote, resolver) = (remote(&nobody), Resolver::default());
     let follow = |backup: &Backup| backups::follow(&remote, &resolver, backup.id);
     world.s3.behave(Mode::Holds("POST"));
-    let before = laravel::now().timestamp();
+    // The database keeps microseconds, and the clock of Linux has nanoseconds.
+    world.app.freeze_second();
+    let now = laravel::now().timestamp();
     let last = async {
         for backup in &waiting[..2] {
             // The next try is known before this one ends, so one that is cut off waits too.
             let backup = until(backup.id, |backup| backup.store_after.is_some()).await?;
-            assert!(backup.store_after >= Some(before.plus(1.minute())));
+            assert!(backup.store_after >= Some(now.plus(1.minute())));
         }
         // A third one of the same team does not ask at all.
         let asked = world.s3.seen().len();

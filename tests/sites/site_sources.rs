@@ -250,6 +250,52 @@ fn file(text: &str) -> serde_json::Value {
     json!({"__typename":"Blob","text":text,"isTruncated":false})
 }
 
+/// A server has no Node.js for a build, and it says so before somebody chooses it.
+#[laravel::test]
+async fn a_repository_says_whether_its_server_can_build_it(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    support::github_app(&team).await?;
+    let http = Arc::new(FakeHttpClient::new());
+    app.swap(GitHub::fake(http.clone()));
+    connected(&http);
+    let composer = r#"{"require":{"php":"^8.4","laravel/framework":"^13.0"}}"#;
+    let source = async |more: &str| -> serde_json::Value {
+        app.get(format!("{SOURCE}{more}")).acting_as(&user).await.json()["server_build"].clone()
+    };
+    http.respond(201, TOKEN)
+        .respond(200, names(&[("file", "composer.json")]))
+        .respond(200, composer)
+        .respond(404, "");
+    assert_eq!(source("").await, json!({ "possible": true, "reason": null }));
+
+    for (package, possible) in [
+        (r#"{"scripts":{"build":"vite build"}}"#, false),
+        // Only for the editor: nothing has to be built.
+        (r#"{"devDependencies":{"prettier":"^3.0"}}"#, true),
+    ] {
+        http.respond(201, TOKEN)
+            .respond(200, names(&[("file", "composer.json"), ("file", "package.json")]))
+            .respond(200, composer)
+            .respond(200, package)
+            .respond(404, "");
+        let said = source("").await;
+        assert_eq!(said["possible"], possible, "{package}: {said}");
+        let reason = said["reason"].as_str().unwrap_or_default();
+        assert_eq!(reason.contains("Node.js"), !possible, "{said}");
+    }
+
+    http.respond(201, TOKEN)
+        .respond(200, names(&[("file", "composer.json")]))
+        .respond(200, composer)
+        .respond(404, "");
+    let said = source("&folder=apps%2Fshop").await;
+    assert!(said["reason"].as_str().unwrap_or_default().contains("top"), "{said}");
+
+    http.respond(201, TOKEN).respond(500, "").respond(500, "");
+    assert_eq!(source("").await["possible"], false);
+    Ok(())
+}
+
 #[laravel::test]
 async fn an_app_that_sokmo_cannot_run_is_named(app: Application) -> laravel::Result<()> {
     let (user, team) = support::owner().await?;

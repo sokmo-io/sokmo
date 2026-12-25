@@ -2,10 +2,14 @@
 
 use std::sync::Arc;
 
+use app::actions::build_settings::{self, Changes};
 use app::actions::deployments::{self, Actor, FoundBuild};
 use app::actions::missed_builds;
 use app::jobs::{DeployWorkflowRun, LookForBuilds, RunDeployment};
-use app::models::{AuditLog, Deployment, DeploymentStatus, GitHubApp, Release, SetupStatus, Site, Team, User};
+use app::models::{
+    AuditLog, BuildsOn, Deployment, DeploymentStatus, GitHubApp, PHP_PROGRAM, Release, Runtime, SetupStatus, Site,
+    Team, User,
+};
 use app::services::github::GitHub;
 use laravel::model::update;
 use laravel::queue;
@@ -151,6 +155,7 @@ async fn a_build_without_a_message_goes_live_once(app: Application) -> laravel::
             sha: SHA.into(),
             run_id: 555,
             run_attempt: Some(1),
+            started_at: None,
             received_at: job.received_at,
             installation_id: 77,
             message: job.message.clone(),
@@ -307,6 +312,7 @@ impl World {
             sha: SHA.into(),
             run_id: 555,
             run_attempt: Some(1),
+            started_at: None,
             received_at: Some(laravel::now().minus(15.minutes()).timestamp()),
             installation_id: 77,
             message: "Show the price with tax".into(),
@@ -385,6 +391,7 @@ async fn a_found_build_is_never_another_attempt(app: Application) -> laravel::Re
         sha: SHA.into(),
         run_id: 555,
         run_attempt: Some(1),
+        started_at: None,
         received_at: None,
         installation_id: 77,
         message: String::new(),
@@ -584,6 +591,7 @@ async fn a_run_that_was_started_again_after_the_list_waits_for_its_end(app: Appl
         sha: SHA.into(),
         run_id: 555,
         run_attempt: Some(1),
+        started_at: None,
         received_at: None,
         installation_id: 77,
         message: String::new(),
@@ -623,13 +631,14 @@ async fn a_build_of_the_branch_from_before_does_not_start(app: Application) -> l
     let build = deployments::Build {
         run_id: 555,
         run_attempt: 1,
+        started_at: None,
         received_at: None,
         found: None,
     };
     let refused = deployments::deploy_build(&world.site, &release, build)
         .await
         .unwrap_err();
-    assert!(refused.is::<deployments::NoLongerWanted>(), "{refused}");
+    assert!(refused.is::<deployments::NotForThisSite>(), "{refused}");
     queue.assert_nothing_pushed();
     Ok(())
 }
@@ -835,6 +844,7 @@ async fn a_late_message_does_not_deploy_the_next_attempt_again(app: Application)
         sha: SHA.into(),
         run_id: 555,
         run_attempt: Some(1),
+        started_at: None,
         received_at: Some(laravel::now().timestamp()),
         installation_id: 77,
         message: String::new(),
@@ -867,6 +877,39 @@ async fn nobody_asks_for_a_site_that_cannot_deploy(app: Application) -> laravel:
     world.look(&app).await;
     assert_eq!(world.asked(), 0);
     queue.assert_nothing_pushed();
+    Ok(())
+}
+
+/// The workflow file can still be in the repository, and GitHub Actions then builds each push too.
+#[laravel::test]
+async fn a_site_that_its_server_builds_gets_no_build_from_github(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let mut world = world(&app).await?;
+    let mut site = world.site.clone();
+    update!(site {
+        runtime: Runtime::Php,
+        php_version: "8.5",
+        binary_name: PHP_PROGRAM,
+        builds_on: BuildsOn::Server
+    })
+    .await?;
+    world.look(&app).await;
+    assert_eq!(world.asked(), 0);
+
+    build_settings::save(
+        &world.owner,
+        &site,
+        Changes {
+            builds_on: Some(BuildsOn::Github),
+            ..Default::default()
+        },
+    )
+    .await?;
+    world.site = Site::find_or_fail(site.id).await?;
+    // Made while the server still built.
+    world.has(&[run(555, SHA, "push", 5)], &[(9001, 555, 5)]);
+    world.look(&app).await;
+    queue.assert_not_pushed::<DeployWorkflowRun>();
     Ok(())
 }
 

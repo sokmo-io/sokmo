@@ -75,6 +75,8 @@ pub struct PendingBuild {
     pub sha: String,
     pub run_id: u64,
     pub run_attempt: u64,
+    #[serde(default)]
+    pub started_at: Option<Timestamp>,
     pub message: String,
 }
 

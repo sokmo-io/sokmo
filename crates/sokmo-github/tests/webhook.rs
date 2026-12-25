@@ -93,6 +93,23 @@ fn parses_a_push() {
     assert_eq!(head.author.username.as_deref(), Some("acme-dev"));
 }
 
+/// A `push` has the time as a number, and every other event has it as a text.
+#[test]
+fn the_time_of_a_push_is_read_in_both_forms() {
+    let mut json: serde_json::Value = serde_json::from_slice(PUSH).unwrap();
+    for (sent, read) in [
+        (serde_json::json!(1_766_656_800), Some(1_766_656_800)),
+        ("2026-12-25T10:00:00Z".into(), None),
+        (serde_json::Value::Null, None),
+    ] {
+        json["repository"]["pushed_at"] = sent;
+        let WebhookEvent::Push(push) = parse_event("push", &serde_json::to_vec(&json).unwrap()).unwrap() else {
+            panic!("expected a push event");
+        };
+        assert_eq!(push.repository.pushed_at, read);
+    }
+}
+
 #[test]
 fn a_tag_push_has_no_branch_and_a_deleted_branch_has_no_head_commit() {
     let mut json: serde_json::Value = serde_json::from_slice(PUSH).unwrap();

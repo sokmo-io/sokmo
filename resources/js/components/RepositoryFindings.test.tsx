@@ -288,3 +288,48 @@ it('says plainly that a folder cannot be deployed without a workflow of its own'
     press('Use my own workflow');
     expect(box.textContent).toContain('Create site');
 });
+
+const onItsServer = (more: Partial<Detection> = {}): Detection => ({
+    ...laravel('13.4.0', php('8.5')),
+    workflow: false,
+    server_build: { possible: true, reason: null },
+    ...more,
+});
+
+it('builds a new Laravel site on its server, without a build file', () => {
+    mock.detection = onItsServer();
+    draw();
+    expect(box.textContent).toContain('Where it is built');
+    expect(radio('server').checked).toBe(true);
+    expect(box.textContent).toContain('After each push');
+    // Nobody measured a build of this app yet.
+    expect(box.textContent).not.toMatch(/\d s\b/);
+    expect(box.textContent).not.toContain('Add the build file');
+    expect(box.textContent).toContain('so only build code you trust.');
+    act(() => radio('github').click());
+    expect(box.textContent).not.toContain('so only build code you trust.');
+    expect(box.textContent).toContain('Sokmo wrote the build file for this app.');
+    expect(box.textContent).not.toContain('After each push');
+});
+
+it('says why an app cannot be built on its server, and builds it with GitHub', () => {
+    mock.detection = onItsServer({ server_build: { possible: false, reason: 'It needs Node.js.' } });
+    draw();
+    expect(radio('server').disabled).toBe(true);
+    expect(radio('github').checked).toBe(true);
+    expect(box.textContent).toContain('Not possible yet.');
+    expect(box.textContent).toContain('It needs Node.js.');
+});
+
+it('keeps a repository with a build file on GitHub, and leaves the other place open', () => {
+    mock.detection = onItsServer({ workflow: true });
+    draw();
+    expect(radio('github').checked).toBe(true);
+    expect(radio('server').disabled).toBe(false);
+    expect(box.textContent).toContain('Your repository has the build file.');
+});
+
+it('asks nothing about the place for an app that has only one', () => {
+    draw();
+    expect(box.textContent).not.toContain('Where it is built');
+});

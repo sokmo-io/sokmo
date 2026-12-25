@@ -13,6 +13,7 @@ use laravel::prelude::*;
 use serde_json::json;
 use sokmo_engine::agent;
 use sokmo_engine::arrival::ARRIVAL_AGENT;
+use sokmo_engine::build::BUILD_AGENT;
 use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::protection::PROTECTION_AGENT;
 
@@ -177,6 +178,19 @@ pub async fn ready_to_migrate_live(connection: &Connection, server: &mut Server)
         "This build is live already, and the settings changed since. Its migrations would still use the old ones: \
          that needs sokmo-agent {} or later. Update the agent on the server page, or deploy a new build.",
         label(minimum)
+    ))
+}
+
+/// The commands of a site run after its migrations, so an agent that cannot run them must not begin.
+pub async fn ready_for_commands(connection: &Connection, server: &mut Server) -> Result<(), String> {
+    let version = Box::pin(keep_current_now(connection, server, BUILD_AGENT)).await;
+    if matches!(version, Ok(Some(version)) if version >= BUILD_AGENT) {
+        return Ok(());
+    }
+    Err(format!(
+        "The commands of this site before and after going live need sokmo-agent {} or later. Update the agent on the \
+         server page, or remove the commands in the build settings of the site.",
+        label(BUILD_AGENT)
     ))
 }
 

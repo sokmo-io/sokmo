@@ -1,7 +1,8 @@
 use crate::support;
 
+use app::models::Release;
 use app::models::{
-    AccessToken, ActorType, AuditLog, BackupEvery, BackupPlan, DaemonKind, Deployment, DeploymentStatus,
+    AccessToken, ActorType, AuditLog, BackupEvery, BackupPlan, BuildCommands, DaemonKind, Deployment, DeploymentStatus,
     DeploymentStep, Membership, ProgramState, Provider, Runtime, Server, ServerDatabase, ServerMetric, ServerRole,
     SetupStatus, Site, SiteDatabase, SiteStatus, StepStatus, TeamRole, TokenScope, Trigger, WebServer,
 };
@@ -384,6 +385,52 @@ async fn a_deploy_token_deploys_a_build_by_its_exact_sha(app: Application) -> la
     Ok(())
 }
 
+/// A commit has a release for each build of it, also for those that failed.
+#[laravel::test]
+async fn a_deploy_token_gets_the_release_that_the_server_still_has(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (user, team) = support::owner().await?;
+    let (site, mut releases) = support::site_with_releases(&team, 2).await?;
+    let token = AccessToken::issue(&user, "assistant", TokenScope::Deploy).await?;
+    let sha = releases[0].sha.clone();
+    let [kept, failed] = &mut releases[..] else { panic!() };
+    update!(kept {
+        built_here: true,
+        build_id: Some(900_001),
+        kept_position: Some(1),
+    })
+    .await?;
+    update!(failed {
+        built_here: true,
+        build_id: Some(900_002),
+        kept_position: None::<i32>,
+        sha: sha.as_str(),
+    })
+    .await?;
+    let deploy = async || {
+        let asked = call("deploy_site", json!({ "site_id": site.id, "sha": sha }));
+        mcp(&app, Some(&token.plain_text), asked).await.json()
+    };
+    let body = deploy().await;
+    assert_eq!(body["result"]["isError"], false, "{body}");
+    let mut deployment = Deployment::query().first_or_fail().await?;
+    assert_eq!(deployment.release_id, releases[0].id);
+
+    // When it has none of them any more, it builds the commit again.
+    update!(deployment {
+        status: DeploymentStatus::Failed
+    })
+    .await?;
+    update!(Release::query().filter(Release::site_id.eq(site.id)) {
+        kept_position: None::<i32>
+    })
+    .await?;
+    let body = deploy().await;
+    assert_eq!(body["result"]["isError"], false, "{body}");
+    assert_eq!(app::models::SiteBuild::query().count().await?, 1);
+    Ok(())
+}
+
 #[laravel::test]
 async fn the_deploy_log_hides_the_sites_secrets(app: Application) -> laravel::Result<()> {
     let (user, team) = support::owner().await?;
@@ -438,6 +485,33 @@ async fn the_deploy_log_hides_the_sites_secrets(app: Application) -> laravel::Re
         "{body}"
     );
     support::assert_no_secrets(&body);
+
+    // The steps of a build on the server come before the first one of the deploy, and their output can repeat the
+    // site's own command.
+    update!(Deployment::query().filter(Deployment::id.eq(deployment.id)) {
+        build_commands: BuildCommands {
+            install: Some("composer install --key=private-word-9".to_owned()),
+            ..Default::default()
+        }
+    })
+    .await?;
+    for position in -3..=0i16 {
+        create!(DeploymentStep {
+            deployment_id: deployment.id,
+            position,
+            key: format!("build_{}", position + 3),
+            label: "Build",
+            command: "",
+            output: "sh: composer install --key=private-word-9: failed",
+        })
+        .await?;
+    }
+    let call_log = call("deploy_log", json!({ "site_id": site.id }));
+    let body = mcp(&app, Some(&token.plain_text), call_log).await.json();
+    let steps = body["result"]["structuredContent"]["steps"].as_array().unwrap();
+    let positions: Vec<_> = steps.iter().map(|step| step["position"].as_i64()).collect();
+    assert_eq!(positions, (-3..=1).map(Some).collect::<Vec<_>>());
+    assert!(!body.to_string().contains("private-word-9"), "{body}");
     for (tool, args) in [
         ("list_sites", json!({})),
         ("site_status", json!({"site_id":site.id})),

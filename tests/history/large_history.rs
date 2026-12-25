@@ -12,8 +12,8 @@ use std::time::Instant;
 
 use app::actions::backup_coverage::{Of, SiteCoverage};
 use app::models::{
-    AccessToken, Backup, BackupStatus, Deployment, DeploymentStatus, DeploymentStep, Project, Release, Server, Site,
-    StatusPage, StepStatus, TokenScope, User,
+    AccessToken, Backup, BackupStatus, Deployment, DeploymentStatus, DeploymentStep, Project, Release, Runtime, Server,
+    ServerComposer, Site, StatusPage, StepStatus, TokenScope, User,
 };
 use app::{console, notifications, seeders};
 use laravel::db;
@@ -23,7 +23,7 @@ use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 
 /// Tables that grow with every deploy, backup and message.
-const HISTORY: [&str; 10] = [
+const HISTORY: [&str; 11] = [
     "audit_logs",
     "backup_restores",
     "backups",
@@ -33,6 +33,7 @@ const HISTORY: [&str; 10] = [
     "notification_deliveries",
     "releases",
     "server_changes",
+    "site_builds",
     "site_protection_days",
 ];
 /// A few rows for each of the 400 sites.
@@ -233,6 +234,31 @@ async fn protected_for_long(server: &mut Server) -> laravel::Result<()> {
     Ok(())
 }
 
+/// Every PHP site builds on its server, and each of its deploys was built there.
+async fn built_for_long(server: &Server) -> laravel::Result<()> {
+    db::query!("UPDATE sites SET builds_on = 'server' WHERE runtime = 'php'")
+        .update()
+        .await?;
+    db::query!(
+        "INSERT INTO site_builds (deployment_id, site_id, server_id, state, memory_mib, peak_mib, job_id, log_next,
+             sent_at, finished_at, created_at, updated_at)
+         SELECT deployments.id, sites.id, sites.server_id, 'built', 600, 88, gen_random_uuid(), 9000,
+             deployments.created_at, deployments.finished_at, deployments.created_at, deployments.created_at
+         FROM deployments JOIN sites ON sites.id = site_id
+         WHERE sites.runtime = 'php' AND deployments.status IN ('succeeded', 'failed')
+         ORDER BY deployments.id"
+    )
+    .insert()
+    .await?;
+    create!(ServerComposer {
+        server_id: server.id,
+        version: "2.9.4"
+    })
+    .await?;
+    db::query!("ANALYZE site_builds").statement().await?;
+    Ok(())
+}
+
 #[laravel::test]
 async fn a_large_old_account_reads_only_what_it_shows(app: Application) -> laravel::Result<()> {
     let _queue = queue::fake();
@@ -246,8 +272,9 @@ async fn a_large_old_account_reads_only_what_it_shows(app: Application) -> larav
         .first_or_fail()
         .await?;
     protected_for_long(&mut server).await?;
+    built_for_long(&server).await?;
     let site = Site::query()
-        .filter(Site::server_id.eq(server.id))
+        .filter(Site::server_id.eq(server.id) & Site::runtime.eq(Runtime::Php))
         .order_by(Site::id)
         .first_or_fail()
         .await?;
@@ -334,6 +361,7 @@ async fn a_large_old_account_reads_only_what_it_shows(app: Application) -> larav
         "/settings",
         "/deploy",
         "/domains",
+        "/build",
     ] {
         pages.push(format!("/sites/{}{tab}", site.public_id));
     }
@@ -410,6 +438,9 @@ async fn a_large_old_account_reads_only_what_it_shows(app: Application) -> larav
         .await?;
     watch
         .check("finish builds", None, app::actions::builds::finish_pending())
+        .await?;
+    watch
+        .check("move builds along", None, console::move_builds_along())
         .await?;
     watch
         .check("tell about backups", None, app::actions::backup_plans::tell())

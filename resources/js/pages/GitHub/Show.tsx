@@ -81,7 +81,7 @@ export default function GitHubShow({ app, manifest, register_url, webhook_url, c
             <PageHeader
                 title="GitHub"
                 crumbs={[{ label: 'Connections', href: '/connections' }, { label: 'GitHub' }]}
-                description="Sokmo deploys when a push to a site's branch finishes its GitHub Actions build. For that it needs its own GitHub App on your account or organization."
+                description="Sokmo deploys a push to a site's branch once it is built, by GitHub Actions or by the site's own server. For that it needs its own GitHub App on your account or organization."
             />
             <FormLayout
                 aside={

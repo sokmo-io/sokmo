@@ -1,4 +1,6 @@
 mod ask_databases;
+mod build_site;
+mod change_composer;
 mod change_database_password;
 mod change_main_domain;
 mod change_site_php;
@@ -34,6 +36,8 @@ mod sync_site_keys;
 mod tune_server;
 
 pub use ask_databases::AskDatabases;
+pub use build_site::BuildSite;
+pub use change_composer::ChangeComposer;
 pub use change_database_password::ChangeDatabasePassword;
 pub use change_main_domain::ChangeMainDomain;
 pub use change_site_php::ChangeSitePhp;
@@ -103,6 +107,8 @@ mod tests {
     #[test]
     fn site_actions_server_maintenance_and_polling_have_dedicated_queues() {
         for job in [
+            BuildSite::options(),
+            ChangeComposer::options(),
             ChangeDatabasePassword::options(),
             ConnectServerPair::options(),
             CreateDroplet::options(),

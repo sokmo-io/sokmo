@@ -94,6 +94,7 @@ import { WhatTheAppSays } from '@/components/WhatTheAppSays';
 import { WhereItStopsCard } from '@/components/WhereItStopsCard';
 import { announce } from '@/lib/announce';
 import { asksToSetUp } from '@/lib/arrival';
+import { BuildPanel, BuildSummary } from '@/components/build/BuildPanel';
 import { protectionLook } from '@/lib/protection';
 import { cn } from '@/lib/cn';
 import type {
@@ -231,7 +232,7 @@ function ShortSteps({ steps, deploymentId }: { steps: DeploymentStep[]; deployme
 
 /** Errors the deploy and rollback actions can come back with. */
 /** The pages about something else than the release. Beside backups, "Roll back" would even read as one of data. */
-const ownWork = new Set<SiteTab>(['backups', 'database', 'php', 'protection', 'settings']);
+const ownWork = new Set<SiteTab>(['backups', 'database', 'php', 'protection', 'settings', 'build']);
 /** On a phone the bar with Deploy would cover these pages, so there it is in their menu. */
 const deployInMenu = new Set<SiteTab>(['environment', 'logs', 'queue']);
 
@@ -257,6 +258,9 @@ const restartWords: Record<RestartTarget, { question: string; what: string; effe
         effect: 'Requests that arrive in the second it takes may fail, and a job that is running now goes back on the queue. The scheduler starts fresh every minute by itself.',
     },
 };
+const buildMoves = (build: SiteShowPageProps['build']) =>
+    build?.last[0]?.state === 'running' || build?.last[0]?.state === 'waiting';
+
 const isRestartTarget = (value: string): value is RestartTarget => Object.hasOwn(restartWords, value);
 
 /** Inline code in running text. */
@@ -299,6 +303,7 @@ export default function SitesShow({
     domains,
     arrival,
     protection,
+    build,
     env_keys = [],
     env_plain,
     storage_connections = [],
@@ -465,6 +470,8 @@ export default function SitesShow({
     const actionMessages = actionErrorKeys.map((key) => actionErrors[key] ?? pageErrors?.[key]);
 
     const openTab = (to: SiteTab, query = '') => router.visit(siteTabHref(site.id, to) + query, siteTabVisit(to));
+    // The last build on its page says how it goes.
+    useLivePoll(tab === 'build' && (working || buildMoves(build)), 3000, ['build']);
     const answerView = useAnswerRange(answers_day);
     // Between deploys once a minute. A deploy can start and end between two of these, so they ask for deploys too.
     useLivePoll(
@@ -699,196 +706,217 @@ export default function SitesShow({
 
     return (
         <>
-            <PageHeader
-                crumbs={[
-                    { label: 'Sites', href: '/sites' },
-                    {
-                        label: site.name,
-                        switcher,
-                    },
-                ]}
-                title={site.name}
-                part={tab === 'php' && php ? `PHP ${php.version}` : siteTabLabel(tab)}
-                address={<SiteAddress site={site} className="text-[13px]" />}
-                pages={
-                    <PartPicker
-                        name={site.name}
-                        tab={tab}
-                        parts={siteParts(site)}
-                        state={
-                            tab === 'protection' && protection
-                                ? [protectionLook(protection, Date.now())]
-                                : [
-                                      { tone: siteLook.tone, label: stateLabel },
-                                      ...(environmentPending
-                                          ? [{ tone: 'info' as const, label: 'Environment pending' }]
-                                          : []),
-                                  ]
-                        }
-                        visit={siteTabVisit}
-                    />
-                }
-                menu={
-                    !wide &&
-                    canDeploy &&
-                    !beforeFirst &&
-                    deployInMenu.has(tab) && (
-                        <Menu
-                            size="md"
-                            label={`More actions for ${site.name}`}
-                            items={[
-                                {
-                                    label: deploying ? 'Deploying' : 'Deploy now',
-                                    icon: 'rocket',
-                                    disabled: noDeploy || deploying,
-                                    onSelect: () => previewDeploy(site.id),
-                                },
-                                {
-                                    label: 'Roll back',
-                                    icon: 'rollback',
-                                    detail: rollback_target ? undefined : 'No previous healthy release is available.',
-                                    disabled: noRollback,
-                                    onSelect: () => setRollback(rollback_target),
-                                },
-                            ]}
+            {tab === 'build' ? (
+                <PageHeader
+                    within
+                    // Not a plain text: on a phone nothing else names the page.
+                    title={<>Build</>}
+                    crumbs={[{ label: 'Settings', href: siteTabHref(site.id, 'settings') }, { label: 'Build' }]}
+                    backLink={{ href: siteTabHref(site.id, 'settings'), label: 'Settings' }}
+                    description={<BuildSummary site={site} build={build} />}
+                />
+            ) : (
+                <PageHeader
+                    crumbs={[
+                        { label: 'Sites', href: '/sites' },
+                        {
+                            label: site.name,
+                            switcher,
+                        },
+                    ]}
+                    title={site.name}
+                    part={tab === 'php' && php ? `PHP ${php.version}` : siteTabLabel(tab)}
+                    address={<SiteAddress site={site} className="text-[13px]" />}
+                    pages={
+                        <PartPicker
+                            name={site.name}
+                            tab={tab}
+                            parts={siteParts(site)}
+                            state={
+                                tab === 'protection' && protection
+                                    ? [protectionLook(protection, Date.now())]
+                                    : [
+                                          { tone: siteLook.tone, label: stateLabel },
+                                          ...(environmentPending
+                                              ? [{ tone: 'info' as const, label: 'Environment pending' }]
+                                              : []),
+                                      ]
+                            }
+                            visit={siteTabVisit}
                         />
-                    )
-                }
-                description={
-                    tab === 'overview' && (
-                        <div className="flex min-w-0 flex-col gap-1 pointer-coarse:gap-2">
-                            <span
-                                id="site-facts"
-                                className={cn(
-                                    'flex flex-wrap items-center gap-x-5 gap-y-1 font-mono text-[11.5px] text-fg-muted lg:flex-nowrap pointer-coarse:[&>span]:min-w-0 pointer-coarse:[&>span]:inline-flex pointer-coarse:[&>span]:min-h-9 pointer-coarse:[&>span]:items-center',
-                                    !facts && 'max-sm:flex-nowrap max-sm:[&_[data-more]]:hidden',
-                                )}
-                            >
-                                <SiteAddress
-                                    site={site}
+                    }
+                    menu={
+                        !wide &&
+                        canDeploy &&
+                        !beforeFirst &&
+                        deployInMenu.has(tab) && (
+                            <Menu
+                                size="md"
+                                label={`More actions for ${site.name}`}
+                                items={[
+                                    {
+                                        label: deploying ? 'Deploying' : 'Deploy now',
+                                        icon: 'rocket',
+                                        disabled: noDeploy || deploying,
+                                        onSelect: () => previewDeploy(site.id),
+                                    },
+                                    {
+                                        label: 'Roll back',
+                                        icon: 'rollback',
+                                        detail: rollback_target
+                                            ? undefined
+                                            : 'No previous healthy release is available.',
+                                        disabled: noRollback,
+                                        onSelect: () => setRollback(rollback_target),
+                                    },
+                                ]}
+                            />
+                        )
+                    }
+                    description={
+                        tab === 'overview' && (
+                            <div className="flex min-w-0 flex-col gap-1 pointer-coarse:gap-2">
+                                <span
+                                    id="site-facts"
                                     className={cn(
-                                        'font-sans text-[12.5px] lg:hidden',
-                                        !facts && 'max-sm:[&>span]:truncate',
+                                        'flex flex-wrap items-center gap-x-5 gap-y-1 font-mono text-[11.5px] text-fg-muted lg:flex-nowrap pointer-coarse:[&>span]:min-w-0 pointer-coarse:[&>span]:inline-flex pointer-coarse:[&>span]:min-h-9 pointer-coarse:[&>span]:items-center',
+                                        !facts && 'max-sm:flex-nowrap max-sm:[&_[data-more]]:hidden',
                                     )}
-                                />
-                                <span className="inline-flex shrink-0 items-center gap-1.5">
-                                    <PartMark part="laravel" size={15} />
-                                    <span className={cn(!facts && 'max-sm:sr-only')}>Laravel</span>
-                                    <RuntimeChip
-                                        runtime={site.runtime}
-                                        runs={site.php_version}
-                                        builtWith={site.built_with}
-                                        className={cn('ml-1 text-[11.5px]', !facts && 'max-sm:hidden!')}
-                                    />
-                                    {!facts && (
-                                        <span className="inline-flex sm:hidden">
-                                            <RuntimeMark runtime={site.runtime} size={17} />
-                                        </span>
-                                    )}
-                                </span>
-                                {site.repository && (
-                                    <span
-                                        data-more=""
-                                        title={site.repository + (site.branch ? `@${site.branch}` : '')}
-                                        className="inline-flex min-w-0 items-center gap-1.5"
-                                    >
-                                        <GitHub size={13} className="shrink-0 text-fg-subtle" />
-                                        <span className="min-w-0 [overflow-wrap:anywhere] lg:truncate">
-                                            {site.repository}
-                                            {site.branch ? `@${site.branch}` : ''}
-                                        </span>
-                                    </span>
-                                )}
-                                {site.server_name && (
-                                    <span
-                                        data-more=""
-                                        className="inline-flex max-w-full min-w-0 items-center gap-1.5 max-lg:flex-wrap"
-                                    >
-                                        <Server size={13} className="shrink-0 text-fg-subtle" aria-hidden="true" />
-                                        {site.server_id ? (
-                                            <Link
-                                                href={`/servers/${site.server_id}`}
-                                                title={site.server_name}
-                                                className="tap-compact inline-flex min-w-0 items-center text-fg-2 pointer-coarse:-my-1.5 pointer-coarse:py-1.5 hover:text-accent-fg hover:underline"
-                                            >
-                                                <span className="min-w-0 lg:truncate">{site.server_name}</span>
-                                            </Link>
-                                        ) : (
-                                            <span className="text-fg-2">{site.server_name}</span>
+                                >
+                                    <SiteAddress
+                                        site={site}
+                                        className={cn(
+                                            'font-sans text-[12.5px] lg:hidden',
+                                            !facts && 'max-sm:[&>span]:truncate',
                                         )}
-                                        {site.server_ip && (
-                                            <span data-more="" className="contents">
-                                                <Ident
-                                                    kind="ip"
-                                                    value={site.server_ip}
-                                                    ssh
-                                                    className="text-fg-muted lg:shrink-0 lg:max-xl:hidden"
-                                                />
+                                    />
+                                    <span className="inline-flex shrink-0 items-center gap-1.5">
+                                        <PartMark part="laravel" size={15} />
+                                        <span className={cn(!facts && 'max-sm:sr-only')}>Laravel</span>
+                                        <RuntimeChip
+                                            runtime={site.runtime}
+                                            runs={site.php_version}
+                                            builtWith={site.built_with}
+                                            className={cn('ml-1 text-[11.5px]', !facts && 'max-sm:hidden!')}
+                                        />
+                                        {!facts && (
+                                            <span className="inline-flex sm:hidden">
+                                                <RuntimeMark runtime={site.runtime} size={17} />
                                             </span>
                                         )}
                                     </span>
-                                )}
-                                {Boolean(site.default_for?.length) && (
-                                    <span data-more="" className="inline-flex shrink-0 font-sans">
-                                        <DefaultMark />
-                                    </span>
-                                )}
-                                <DetailsToggle open={facts} controls="site-facts" onToggle={() => setFacts(!facts)} />
-                            </span>
-                        </div>
-                    )
-                }
-                // On a phone these stay at the bottom of the screen, except where they stand in the way of something else.
-                actionsClassName={
-                    dirty || ownWork.has(tab) || deployInMenu.has(tab)
-                        ? 'max-lg:hidden'
-                        : canDeploy && !beforeFirst
-                          ? 'site-actions'
-                          : undefined
-                }
-                actions={
-                    <>
-                        {canDeploy && !beforeFirst && (
-                            <>
-                                <span
-                                    className="grid max-sm:flex-1"
-                                    tabIndex={rollback_target ? undefined : 0}
-                                    title={!rollback_target ? 'No previous healthy release is available.' : undefined}
-                                >
-                                    <Button
-                                        variant="default"
-                                        icon="rollback"
-                                        disabled={noRollback}
-                                        aria-keyshortcuts={ariaKeys('r')}
-                                        title={
-                                            rollback_target
-                                                ? withShortcut('Roll back', 'r')
-                                                : 'No previous healthy release is available.'
-                                        }
-                                        onClick={() => setRollback(rollback_target)}
-                                    >
-                                        Roll back
-                                    </Button>
+                                    {site.repository && (
+                                        <span
+                                            data-more=""
+                                            title={site.repository + (site.branch ? `@${site.branch}` : '')}
+                                            className="inline-flex min-w-0 items-center gap-1.5"
+                                        >
+                                            <GitHub size={13} className="shrink-0 text-fg-subtle" />
+                                            <span className="min-w-0 [overflow-wrap:anywhere] lg:truncate">
+                                                {site.repository}
+                                                {site.branch ? `@${site.branch}` : ''}
+                                            </span>
+                                        </span>
+                                    )}
+                                    {site.server_name && (
+                                        <span
+                                            data-more=""
+                                            className="inline-flex max-w-full min-w-0 items-center gap-1.5 max-lg:flex-wrap"
+                                        >
+                                            <Server size={13} className="shrink-0 text-fg-subtle" aria-hidden="true" />
+                                            {site.server_id ? (
+                                                <Link
+                                                    href={`/servers/${site.server_id}`}
+                                                    title={site.server_name}
+                                                    className="tap-compact inline-flex min-w-0 items-center text-fg-2 pointer-coarse:-my-1.5 pointer-coarse:py-1.5 hover:text-accent-fg hover:underline"
+                                                >
+                                                    <span className="min-w-0 lg:truncate">{site.server_name}</span>
+                                                </Link>
+                                            ) : (
+                                                <span className="text-fg-2">{site.server_name}</span>
+                                            )}
+                                            {site.server_ip && (
+                                                <span data-more="" className="contents">
+                                                    <Ident
+                                                        kind="ip"
+                                                        value={site.server_ip}
+                                                        ssh
+                                                        className="text-fg-muted lg:shrink-0 lg:max-xl:hidden"
+                                                    />
+                                                </span>
+                                            )}
+                                        </span>
+                                    )}
+                                    {Boolean(site.default_for?.length) && (
+                                        <span data-more="" className="inline-flex shrink-0 font-sans">
+                                            <DefaultMark />
+                                        </span>
+                                    )}
+                                    <DetailsToggle
+                                        open={facts}
+                                        controls="site-facts"
+                                        onToggle={() => setFacts(!facts)}
+                                    />
                                 </span>
-                                <Button
-                                    // One primary button a page: the banner's step comes first.
-                                    variant={(story?.step && tab === 'overview') || cardLeads ? 'default' : 'primary'}
-                                    icon="rocket"
-                                    title={withShortcut('Deploy now', 'd')}
-                                    aria-keyshortcuts={ariaKeys('d')}
-                                    onClick={() => previewDeploy(site.id)}
-                                    loading={deploying}
-                                    loadingText="Deploying"
-                                    disabled={noDeploy}
-                                    className="max-sm:order-last"
-                                >
-                                    Deploy now
-                                </Button>
-                            </>
-                        )}
-                    </>
-                }
-            />
+                            </div>
+                        )
+                    }
+                    // On a phone these stay at the bottom of the screen, except where they stand in the way of something else.
+                    actionsClassName={
+                        dirty || ownWork.has(tab) || deployInMenu.has(tab)
+                            ? 'max-lg:hidden'
+                            : canDeploy && !beforeFirst
+                              ? 'site-actions'
+                              : undefined
+                    }
+                    actions={
+                        <>
+                            {canDeploy && !beforeFirst && (
+                                <>
+                                    <span
+                                        className="grid max-sm:flex-1"
+                                        tabIndex={rollback_target ? undefined : 0}
+                                        title={
+                                            !rollback_target ? 'No previous healthy release is available.' : undefined
+                                        }
+                                    >
+                                        <Button
+                                            variant="default"
+                                            icon="rollback"
+                                            disabled={noRollback}
+                                            aria-keyshortcuts={ariaKeys('r')}
+                                            title={
+                                                rollback_target
+                                                    ? withShortcut('Roll back', 'r')
+                                                    : 'No previous healthy release is available.'
+                                            }
+                                            onClick={() => setRollback(rollback_target)}
+                                        >
+                                            Roll back
+                                        </Button>
+                                    </span>
+                                    <Button
+                                        // One primary button a page: the banner's step comes first.
+                                        variant={
+                                            (story?.step && tab === 'overview') || cardLeads ? 'default' : 'primary'
+                                        }
+                                        icon="rocket"
+                                        title={withShortcut('Deploy now', 'd')}
+                                        aria-keyshortcuts={ariaKeys('d')}
+                                        onClick={() => previewDeploy(site.id)}
+                                        loading={deploying}
+                                        loadingText="Deploying"
+                                        disabled={noDeploy}
+                                        className="max-sm:order-last"
+                                    >
+                                        Deploy now
+                                    </Button>
+                                </>
+                            )}
+                        </>
+                    }
+                />
+            )}
 
             {story && (
                 <SiteStoryBanner
@@ -1101,6 +1129,15 @@ export default function SitesShow({
                     )
                 ) : tab === 'protection' ? (
                     <ProtectionPanel key={site.id} site={site} protection={protection} canManage={canManage} />
+                ) : tab === 'build' ? (
+                    <BuildPanel
+                        key={site.id}
+                        site={site}
+                        build={build}
+                        canManage={canManage}
+                        canDeploy={canDeploy}
+                        onDirty={setDirty}
+                    />
                 ) : tab === 'settings' ? (
                     <FormLayout
                         // On a phone each of these stands in its own row.

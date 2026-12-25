@@ -8,7 +8,7 @@ Each decision gets one short entry: what was decided, when, and why. To change a
 | 0002 | 2026-12-19 | Apps run under **systemd + Caddy**, with no Docker | Laravel Rust and Go apps are single binaries. The official deployment guides use a process manager plus cron. Running without Docker keeps servers simple, and it is the difference from Coolify. |
 | 0003 | 2026-12-19 | SSH through the system `ssh` binary (Laravel Processes), not the `russh` crate | It needs less code, follows the usual OpenSSH config, and is easy to fake in tests. `russh` stays an option. |
 | 0004 | 2026-12-19 | MCP through the `rmcp` crate inside the panel | Laravel for Rust has no MCP package. `rmcp` is the official Rust SDK. |
-| 0005 | 2026-12-19 | **Build in CI**, never on the server | The servers need no Rust or Go toolchain, and deploys stay fast and predictable. |
+| 0005 | 2026-12-19 | **Build in CI**, never on the server (0036 changes it for Laravel PHP apps without Node.js) | The servers need no Rust or Go toolchain, and deploys stay fast and predictable. |
 | 0006 | 2026-12-19 | v0.1 covers Rust and Go only. PHP comes in v0.2 | It is for the owner's own use first. Codex suggested leading with PHP for adoption (PRD Q5). |
 | 0007 | 2026-12-19 | Name **Sokmo** (Kelantanese for "always"), domain `sokmo.io` | The owner rejected Kiln, Gantry and the coined names. `.io` matches the niche (Coolify, Ploi, RunCloud). |
 | 0008 | 2026-12-19 | Panel runs on its **own small droplet** | App servers keep working when the panel is down, as with Forge. |

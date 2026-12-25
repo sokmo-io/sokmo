@@ -197,3 +197,14 @@ it('says what a retry and more time do, and what is still wrong afterwards', () 
     act(() => root.render(<PhpNews php={{ ...php, note: '/up still answers 500.' }} site={site} canManage />));
     expect(document.body.textContent).toBe('/up still answers 500.');
 });
+
+it('says how to build for the new version, in the place that builds the site', () => {
+    const shown = (builds_on: SiteDetail['builds_on']) => {
+        const here = { ...site, builds_on } as SiteDetail;
+        act(() => root.render(<PhpNews site={here} php={{ ...php, built_for: '8.3' }} canManage />));
+        return document.body.textContent;
+    };
+    expect(shown('github')).toContain("PHP_VERSION: '8.4'");
+    expect(shown('server')).toContain('The next build on the server uses PHP 8.4.');
+    expect(shown('server')).not.toContain('workflow');
+});

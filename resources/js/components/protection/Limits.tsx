@@ -13,6 +13,7 @@ export function LimitStepper({
     disabled,
     large = false,
     first = false,
+    say = formatNumber,
     onChange,
 }: {
     /** What it sets, such as "Sign-in tries in a minute". */
@@ -26,6 +27,8 @@ export function LimitStepper({
     large?: boolean;
     /** In a dialog: "+" has the focus at first. A tip would open with it and cover the buttons, so there is none. */
     first?: boolean;
+    /** The value with its unit. */
+    say?: (value: number) => string;
     onChange: (value: number) => void;
 }) {
     const button = cn(
@@ -70,10 +73,10 @@ export function LimitStepper({
                 aria-live="polite"
                 className={cn(
                     'num grid flex-1 place-items-center border-x border-line px-2 font-medium',
-                    large ? 'text-[20px]' : 'min-w-[46px] text-[13px]',
+                    large ? 'text-[20px]' : 'min-w-[46px] text-[13px] whitespace-nowrap',
                 )}
             >
-                {formatNumber(value)}
+                {say(value)}
             </output>
             {side(true)}
         </div>

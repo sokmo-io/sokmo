@@ -11,8 +11,10 @@ use serde::{Deserialize, Serialize};
 use sokmo_engine::laravel_php;
 use sokmo_engine::php::extensions::Extension;
 
-use crate::actions::{deployments::rollback_target, failed_builds};
+use crate::actions::deployments::{AFTER_LIVE, BEFORE_LIVE, rollback_target};
+use crate::actions::failed_builds;
 use crate::http::deploy_changes::DeployChanges;
+use crate::http::handlers::deployment_builds::DeploymentBuild;
 use crate::http::resources::{ProjectRef, SiteDetail};
 use crate::models::{
     Deployment, DeploymentPolicy, DeploymentStatus, DeploymentStep, Project, Runtime, Site, SitePolicy, StepStatus,
@@ -28,6 +30,7 @@ struct DeploymentDetail {
     cause: Option<String>,
     findings: Option<laravel::db::Json<Vec<sokmo_engine::Finding>>>,
     restored_healthy: Option<bool>,
+    build_stopped: bool,
     trigger: Trigger,
     actor: String,
     sha: String,
@@ -119,6 +122,8 @@ struct ListedDeployment {
     actor: String,
     status: DeploymentStatus,
     restored_healthy: Option<bool>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    build_stopped: bool,
     /// The site serves this deploy's release now.
     serving: bool,
     started_at: Option<Timestamp>,
@@ -146,6 +151,9 @@ struct Cause {
     /// The PHP extensions that the release needed and the site did not have.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     extensions: Vec<LackedExtension>,
+    /// The command before going live failed, and the database has the migrations of this release already.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    migrated: bool,
 }
 
 #[derive(Serialize)]
@@ -247,9 +255,10 @@ pub async fn index(Authenticated(user): Authenticated<User>, Query(filters): Que
 
     let finished = match filters.result {
         None => Some(deployments.filter(Deployment::status.is_not_in(ACTIVE))),
+        // A build that somebody stopped is not a failure.
         Some(result) => result
             .finished_status()
-            .map(|status| deployments.filter(Deployment::status.eq(status))),
+            .map(|status| deployments.filter(Deployment::status.eq(status) & Deployment::build_stopped.eq(false))),
     };
     let (mut newer_page, mut older_page) = (None, None);
     let finished = match finished {
@@ -360,6 +369,8 @@ pub async fn show(Authenticated(user): Authenticated<User>, mut deployment: Depl
     let steps = redacted_steps(&deployment, &deployment.site).await?;
     let log = log(&deployment, &steps);
     let cause = cause(&deployment, &steps);
+    let warnings = warnings(&deployment, &steps);
+    let build = Box::pin(DeploymentBuild::load(&user, &deployment, &deployment.site)).await?;
     let deploy_site = deployment.site.clone();
     // What can help now depends on the site, and only its newest deploy still says something about it.
     let newest = Deployment::query()
@@ -398,6 +409,8 @@ pub async fn show(Authenticated(user): Authenticated<User>, mut deployment: Depl
             rollback_sha,
             env_keys,
             changes,
+            build,
+            warnings,
             can_deploy => inertia::lazy(async move || user.can(SitePolicy::deploy, &*deploy_site).await),
             if let Some(cause) = cause {
                 cause,
@@ -435,7 +448,9 @@ fn log(deployment: &Deployment, steps: &[DeploymentStep]) -> Vec<LogLine> {
             });
         };
 
-        if step.status == StepStatus::Skipped {
+        // The step at which somebody stopped the build has a log like any other.
+        let stopped = deployment.build_stopped && step.started_at.is_some();
+        if step.status == StepStatus::Skipped && !stopped {
             push(start, format!("{}: skipped", step.label), LogKind::Warn);
             // A trial that the server could not run began, and says why it was left out.
             if (step.key == "rollback" && deployment.cause.as_deref() == Some("server")) || step.started_at.is_some() {
@@ -465,6 +480,7 @@ fn log(deployment: &Deployment, steps: &[DeploymentStep]) -> Vec<LogLine> {
                 LogKind::Ok,
             ),
             StepStatus::Failed => push(end, format!("{} failed", step.label), LogKind::Err),
+            StepStatus::Skipped => push(end, format!("{} stopped", step.label), LogKind::Warn),
             _ => {}
         }
     }
@@ -488,7 +504,7 @@ fn step_clock(
 // Older deployments may include values that were previously considered harmless.
 async fn redacted_steps(deployment: &Deployment, site: &Site) -> laravel::Result<Vec<DeploymentStep>> {
     let mut steps = deployment.steps().order_by(DeploymentStep::position).get().await?;
-    let redactor = crate::support::redact::Redactor::for_site(site);
+    let redactor = crate::support::redact::Redactor::for_deploy(site, deployment);
     for step in &mut steps {
         step.output = redactor.redact(&step.output);
     }
@@ -599,12 +615,23 @@ fn median(values: &mut [i64]) -> i64 {
     }
 }
 
+/// What went wrong after visitors got the release.
+fn warnings(deployment: &Deployment, steps: &[DeploymentStep]) -> Vec<&'static str> {
+    let failed = |step: &DeploymentStep| step.key == AFTER_LIVE.0 && step.status == StepStatus::Failed;
+    if deployment.status == DeploymentStatus::Succeeded && steps.iter().any(failed) {
+        vec!["The command after going live failed. The release went live. The log says why."]
+    } else {
+        Vec::new()
+    }
+}
+
 /// The failed step, and the last thing it printed...
 fn cause(deployment: &Deployment, steps: &[DeploymentStep]) -> Option<Cause> {
     if !matches!(
         deployment.status,
         DeploymentStatus::Failed | DeploymentStatus::RolledBack
-    ) {
+    ) || deployment.build_stopped
+    {
         return None;
     }
 
@@ -625,7 +652,10 @@ fn cause(deployment: &Deployment, steps: &[DeploymentStep]) -> Option<Cause> {
         .map(lacked)
         .collect();
 
+    // Laravel says `Nothing to migrate.` when there was none.
+    let ran = |step: &DeploymentStep| step.key == "migrate" && step.output.contains("Running migrations.");
     Some(Cause {
+        migrated: step.key == BEFORE_LIVE.0 && steps.iter().any(ran),
         summary: format!("{} failed", step.label),
         detail: detail.map(str::to_owned),
         extensions,
@@ -651,6 +681,7 @@ impl ListedDeployment {
             actor: deployment.actor.clone(),
             status: deployment.status,
             restored_healthy: deployment.restored_healthy,
+            build_stopped: deployment.build_stopped,
             serving,
             started_at: deployment.started_at,
             duration_ms: deployment.duration_ms(),
@@ -679,6 +710,7 @@ impl From<Deployment> for DeploymentDetail {
             cause: deployment.cause,
             findings: deployment.findings,
             restored_healthy: deployment.restored_healthy,
+            build_stopped: deployment.build_stopped,
             trigger: deployment.trigger,
             actor: deployment.actor,
             started_at: deployment.started_at,

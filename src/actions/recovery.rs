@@ -21,9 +21,9 @@ use crate::models::{
     ActorType, AuditLog, Deployment, DeploymentStatus, ProvisionStep, Server, ServerStatus, SetupStatus, Site,
     SiteStatus, StepStatus,
 };
-use crate::models::{DomainChangeState, ServerTuningSite, SiteDomainChange, SitePasswordChange};
+use crate::models::{BuildState, DomainChangeState, ServerTuningSite, SiteBuild, SiteDomainChange, SitePasswordChange};
 
-/// A deploy job stops after 53 minutes (`RunDeployment`); a run still marked running 5 minutes
+/// A deploy job stops after 95 minutes (`RunDeployment`); a run still marked running 5 minutes
 /// after that is lost.
 pub const DEPLOY_LOST_AFTER_MINUTES: i64 = crate::jobs::RunDeployment::TIMEOUT_MINUTES + 5;
 
@@ -65,6 +65,7 @@ pub async fn recover_lost_runs() -> laravel::Result<Recovered> {
     Box::pin(super::deploy_news::tell_late()).await?;
     Box::pin(send_waiting_changes()).await?;
     let (provisions, agent_switches) = Box::pin(lost_server_operations()).await?;
+    Box::pin(send_ready()).await?;
     let recovered = Recovered {
         deployments: Box::pin(lost_deployments()).await?,
         setups: Box::pin(lost_setups()).await?,
@@ -123,13 +124,44 @@ async fn missing_messages(mut missing: HashSet<Message>) -> laravel::Result<Hash
     Ok(missing)
 }
 
+/// A build saves its end, and then the queue gets its deploy. A worker that dies between the two leaves a release
+/// that nobody puts live.
+async fn send_ready() -> laravel::Result<()> {
+    let built = SiteBuild::query()
+        .filter(SiteBuild::state.eq(BuildState::Built))
+        .filter(SiteBuild::finished_at.lt(laravel::now().minus(1.minutes())))
+        .select_column(SiteBuild::deployment_id);
+    let ready = Deployment::query()
+        .filter(Deployment::status.eq(DeploymentStatus::Queued) & Deployment::id.is_in(built))
+        .get()
+        .await?;
+    let messages = ready.iter().map(|run| (RunDeployment::NAME, run.id, None)).collect();
+    let missing = missing_messages(messages).await?;
+    for deployment in ready {
+        if missing.contains(&(RunDeployment::NAME, deployment.id, None)) {
+            RunDeployment { deployment }.dispatch().await?;
+        }
+    }
+    Ok(())
+}
+
 async fn lost_deployments() -> laravel::Result<usize> {
     let cutoff = laravel::now().minus(DEPLOY_LOST_AFTER_MINUTES.minutes());
+    let cutoff_at = cutoff.timestamp();
     let lost = Deployment::query()
         .filter(
-            (Deployment::status.eq(DeploymentStatus::Running) & Deployment::started_at.lt(&cutoff))
+            (Deployment::status.eq(DeploymentStatus::Running)
+                & (Deployment::claimed_at.lt(&cutoff)
+                    | (Deployment::claimed_at.is_null() & Deployment::started_at.lt(&cutoff))))
                 | (Deployment::status.eq(DeploymentStatus::Queued) & Deployment::created_at.lt(&cutoff)),
         )
+        // A build on the server has its own clock, and the deploy after it begins with a new one.
+        .filter(db::raw!(
+            "NOT EXISTS (
+                SELECT FROM site_builds WHERE site_builds.deployment_id = deployments.id
+                  AND (state IN ('waiting', 'running') OR finished_at >= {cutoff_at})
+            )"
+        ))
         .with(Deployment::release)
         .get()
         .await?;

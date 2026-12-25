@@ -15,7 +15,7 @@ const commits = [
 
 const side = (minutes, ms, failed = 0) => ({ minutes, checks: minutes, failed, ms });
 
-const full = {
+export const full = {
     source: 'listed',
     commits,
     total: commits.length,

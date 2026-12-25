@@ -14,6 +14,7 @@ import type {
     Daemon,
     DatabaseCopy,
     DeployChanges,
+    DeploymentBuild,
     DeploymentCause,
     DeploymentDetail,
     DeploymentRow,
@@ -47,6 +48,7 @@ import type {
     ServerOption,
     ServerMarks,
     ServerSummary,
+    ServerComposer,
     ServerInstalls,
     ServerUpdates,
     DatabaseKind,
@@ -61,6 +63,7 @@ import type {
     ProtectionAlert,
     ProtectionListed,
     SitePhp,
+    SiteBuild,
     SiteProtection,
     SiteDomains,
     SiteRow,
@@ -537,7 +540,7 @@ export interface ServerContents {
     worker_failed_site?: PublicId;
     backed_up: number;
     last_backup_at?: Timestamp;
-    latest_deploy?: { id: PublicId; site: string; status: DeploymentStatus; at: Timestamp };
+    latest_deploy?: { id: PublicId; site: string; status: DeploymentStatus; at: Timestamp; build_stopped?: boolean };
     /** In US dollars, when Sokmo made the server. */
     price_monthly?: string;
 }
@@ -601,6 +604,8 @@ export interface ServerShowPageProps {
     tuning?: TuningReport;
     /** What it installed, on the updates tab. */
     installs?: ServerInstalls;
+    /** On the updates tab. Null before the first build on this server. */
+    composer?: ServerComposer | null;
     metric_limits?: { cpu: number; memory: number; disk: number };
     /** What visitors without a site get, on the settings tab. Null for a server without sites. */
     visitors?: ServerVisitors | null;
@@ -740,6 +745,7 @@ export interface ProjectShowPageProps {
         sha: string;
         message: string;
         status: DeploymentStatus;
+        build_stopped?: boolean;
         created_at: Timestamp;
     }>;
     status_page: { id: PublicId; name: string; published: boolean; address: string } | null;
@@ -846,7 +852,9 @@ export type SiteTab =
     | 'queue'
     | 'php'
     | 'protection'
-    | 'settings';
+    | 'settings'
+    /** A page of the settings. */
+    | 'build';
 
 /** What the app asks for and the site does not give it, read after a deploy. */
 export interface AppNews {
@@ -967,6 +975,8 @@ export interface SiteShowPageProps {
     arrival?: SiteArrival;
     /** The Protection tab, loaded when it opens. Null when it is off and the server's agent is too old. */
     protection?: SiteProtection | null;
+    /** The page Build of the settings, loaded when it opens. Null for a site without PHP. */
+    build?: SiteBuild | null;
     /** The .env keys, for the Environment tab. */
     env_keys?: EnvKey[];
     env_plain?: PlainSettings;
@@ -1193,6 +1203,10 @@ export interface DeploymentShowPageProps {
     env_keys?: string[];
     /** Only for a deploy that went live. */
     changes?: DeployChanges | null;
+    /** Null when GitHub Actions built it. */
+    build?: DeploymentBuild | null;
+    /** What went wrong after the release went live. */
+    warnings?: string[];
     /** Deploy, roll back and restart are allowed; when false they are hidden. */
     can_deploy: boolean;
 }

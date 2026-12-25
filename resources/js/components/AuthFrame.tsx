@@ -9,7 +9,7 @@ const FEATURES: Array<{ icon: IconSource; title: string; text: string }> = [
     {
         icon: 'github',
         title: 'Push to deploy',
-        text: 'A green GitHub Actions build ships itself. No build on the server.',
+        text: 'GitHub Actions or your own server builds each push. Then it goes live by itself.',
     },
     {
         icon: 'rollback',

@@ -1,0 +1,164 @@
+use laravel::db::{Builder, Json};
+use laravel::model::{BelongsTo, model};
+use laravel::prelude::*;
+use laravel::str::Uuid;
+use laravel::time::Timestamp;
+use serde::{Deserialize, Serialize};
+
+use crate::models::{Deployment, Site};
+
+/// Where the releases of a site are made.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum BuildsOn {
+    #[default]
+    Github,
+    /// Its own server. Only for Laravel PHP.
+    Server,
+}
+
+/// What somebody wrote in the place of Sokmo's own commands. Nothing means the suggestion.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, laravel::db::Json)]
+#[serde(default)]
+pub struct BuildCommands {
+    /// After the download of the packages. See [`sokmo_engine::build::INSTALL`].
+    pub install: Option<String>,
+    /// At the site, after the migrations. There is no suggestion for it.
+    pub before_live: Option<String>,
+    pub after_live: Option<String>,
+}
+
+impl BuildCommands {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// A push, or a person's wish, that no build has begun with yet.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NextPush {
+    pub sha: String,
+    pub message: String,
+    /// Since when only GitHub can say whether it is the newest one. Until then nothing is built from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsure_since: Option<Timestamp>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum BuildState {
+    /// For its turn: a server runs one build at a time.
+    Waiting,
+    Running,
+    /// The release waits on the server, and the deploy goes on.
+    Built,
+    Failed,
+    /// A person stopped it.
+    Stopped,
+}
+
+impl BuildState {
+    pub const OPEN: [Self; 2] = [Self::Waiting, Self::Running];
+}
+
+/// Why a build ended without a release.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BuildTrouble {
+    pub code: TroubleCode,
+    /// One sentence for a person, and for the messages about the deploy.
+    pub text: String,
+    #[serde(default)]
+    pub missing: Vec<String>,
+    #[serde(default)]
+    pub needed_mib: Option<u32>,
+    #[serde(default)]
+    pub free_mib: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TroubleCode {
+    Memory,
+    ServerMemory,
+    Disk,
+    Time,
+    Extension,
+    Php,
+    Token,
+    Lock,
+    Node,
+    App,
+    CodeParts,
+    Command,
+    Code,
+    Network,
+    Interrupted,
+    /// The server has a user with the name of Sokmo's build user, and Sokmo did not make it.
+    User,
+    /// The server's agent cannot build, or it did not take the job.
+    Server,
+}
+
+/// One build of a site on its own server. It belongs to the deploy that takes its release.
+#[model]
+pub struct SiteBuild {
+    pub id: u64,
+    pub deployment_id: u64,
+    pub site_id: u64,
+    pub server_id: u64,
+    #[default]
+    pub state: BuildState,
+    pub memory_mib: i32,
+    /// The most it used at once.
+    pub peak_mib: Option<i32>,
+    pub problem: Option<Json<BuildTrouble>>,
+    /// Who stopped it, or asked the server to. `None` beside [`BuildState::Stopped`] when that person is gone.
+    pub stopped_by: Option<String>,
+    pub job_id: Option<Uuid>,
+    pub sent_at: Option<Timestamp>,
+    /// Since when the server does not answer.
+    pub silent_since: Option<Timestamp>,
+    /// How far its output was read.
+    #[default]
+    pub log_next: i64,
+    pub finished_at: Option<Timestamp>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+
+    #[belongs_to]
+    pub deployment: BelongsTo<Deployment>,
+    #[belongs_to]
+    pub site: BelongsTo<Site>,
+}
+
+impl SiteBuild {
+    pub fn open() -> Builder<Self> {
+        Self::query().filter(Self::state.is_in(BuildState::OPEN))
+    }
+
+    pub async fn of(deployment_id: u64) -> laravel::Result<Option<Self>> {
+        Self::first_where(Self::deployment_id.eq(deployment_id)).await
+    }
+
+    pub fn is_open(&self) -> bool {
+        BuildState::OPEN.contains(&self.state)
+    }
+}
+
+/// The Composer that builds on a server, as its agent said it last.
+#[model]
+pub struct ServerComposer {
+    pub id: u64,
+    pub server_id: u64,
+    pub version: String,
+    pub before: Option<String>,
+    /// `newest` or `before` while it changes.
+    pub changing: Option<String>,
+    pub asked_at: Option<Timestamp>,
+    pub job_id: Option<Uuid>,
+    pub sent_at: Option<Timestamp>,
+    pub silent_since: Option<Timestamp>,
+    pub error: Option<String>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}

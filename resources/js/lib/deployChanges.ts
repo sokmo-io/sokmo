@@ -174,7 +174,7 @@ const SHARE = 0.08;
 export interface StepLengths {
     /** The steps that ran, in their order. */
     ran: DeploymentStep[];
-    /** The long ones, the longest first. */
+    /** The long ones, the longest first, and one that failed. */
     long: DeploymentStep[];
     short: DeploymentStep[];
     shortMs: number;
@@ -187,7 +187,7 @@ export function stepLengths(steps: DeploymentStep[]): StepLengths {
     const ms = (step: DeploymentStep) => step.duration_ms ?? 0;
     const whole = ran.reduce((sum, step) => sum + ms(step), 0);
     const sorted = [...ran].sort((a, b) => ms(b) - ms(a));
-    let long = sorted.filter((step, index) => index < NAMED && ms(step) >= whole * SHARE);
+    let long = sorted.filter((step, index) => step.status === 'failed' || (index < NAMED && ms(step) >= whole * SHARE));
     // One short step is as easy to name as to count.
     if (sorted.length - long.length === 1) long = sorted;
     const short = sorted.filter((step) => !long.includes(step));

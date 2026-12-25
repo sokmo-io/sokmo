@@ -3,9 +3,10 @@
 //! The container holds one [`GitHub`] over `reqwest`. Tests swap in [`GitHub::fake`], which answers
 //! from the crate's `FakeHttpClient`, so the code below runs unchanged in tests.
 
+mod code;
 pub mod compare;
 mod discovery;
-pub use discovery::{Catalog, Detection};
+pub use discovery::{Catalog, Detection, ONLY_THE_TOP};
 mod repositories;
 pub use repositories::{Repository, RepositoryLost};
 
@@ -57,6 +58,10 @@ pub struct LatestBuild {
     pub message: String,
     pub sha: String,
     pub run_id: u64,
+    pub run_attempt: u64,
+    /// When this attempt began, if GitHub said it.
+    pub started_at: Option<Timestamp>,
+    pub finished_at: Option<Timestamp>,
     pub installation_id: u64,
     pub artifact: sokmo_github::Artifact,
 }
@@ -279,10 +284,14 @@ impl GitHub {
             {
                 continue;
             }
+            let time = |at: &Option<String>| at.as_deref().and_then(|at| at.parse().ok());
             return Ok(Some(LatestBuild {
+                started_at: time(&run.run_started_at),
+                finished_at: time(&run.updated_at).or_else(|| time(&artifact.created_at)),
                 message: run.head_commit.map(|commit| commit.message).unwrap_or_default(),
                 sha,
                 run_id: run.id,
+                run_attempt: attempt,
                 installation_id,
                 artifact: *artifact,
             }));

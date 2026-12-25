@@ -10,6 +10,14 @@ pub struct Release {
     pub sha: String,
     /// The artifact that names the folder. Older folders are named by commit alone.
     pub build_id: Option<u64>,
+    /// Built on the site's own server. GitHub has no artifact of it, and `build_id` is that of the
+    /// [`SiteBuild`](crate::models::SiteBuild).
+    #[default]
+    pub built_here: bool,
+    /// Newer code was live or on its way when GitHub had it ready, so only a person chooses it.
+    #[default]
+    #[serde(skip)]
+    pub outdated: bool,
     pub kept_position: Option<i32>,
     pub message: String,
     /// The branch it was built from, when known.
@@ -32,6 +40,11 @@ pub struct Release {
 }
 
 impl Release {
+    /// GitHub has no copy of what a server built, so without its folder only a new build brings it back.
+    pub fn is_gone(&self) -> bool {
+        self.built_here && self.kept_position.is_none()
+    }
+
     pub fn folder(&self) -> String {
         sokmo_engine::target::release_folder(&self.sha, self.build_id)
     }

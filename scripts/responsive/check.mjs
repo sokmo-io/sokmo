@@ -2,7 +2,7 @@
  * Opens every page of a local demo panel at phone, tablet, desktop and zoomed sizes and reports
  * layout problems. It fails when a page scrolls sideways or a box runs past the edge.
  *
- *   node scripts/responsive/check.mjs http://localhost:8020 [--page sites] [--view 320] [--json out.json] [--shots folder] [--fleet]
+ *   node scripts/responsive/check.mjs http://localhost:8020 [--page sites] [--view 320] [--json out.json] [--shots folder] [--theme light] [--fleet]
  *
  * It needs agent-browser on the PATH and a throwaway panel with the demo data (see docs/responsive.md).
  * It opens menus and dialogs and never confirms one.
@@ -23,6 +23,7 @@ const { values: options, positionals } = parseArgs({
         json: { type: 'string' },
         shots: { type: 'string' },
         browsers: { type: 'string', default: '2' },
+        theme: { type: 'string' },
         fleet: { type: 'boolean', default: false },
     },
 });
@@ -172,6 +173,10 @@ async function browser(session) {
     await Promise.all(['Page.enable', 'Runtime.enable', 'Network.enable'].map((method) => send(method)));
     await send('Emulation.setScrollbarsHidden', { hidden: true });
     await send('Emulation.setFocusEmulationEnabled', { enabled: true });
+    if (options.theme)
+        await send('Page.addScriptToEvaluateOnNewDocument', {
+            source: `try { localStorage.setItem('sokmo:theme', ${JSON.stringify(options.theme)}) } catch {}`,
+        });
     await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
 
     const evaluate = async (expression) => {

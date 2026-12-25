@@ -6,8 +6,8 @@ use laravel::time::{Timestamp, ToSpan};
 use serde_json::json;
 
 use crate::actions;
-use crate::actions::deployments::{Build, FoundBuild};
-use crate::models::{ActorType, AuditLog, GitHubApp, GitHubDelivery, Release, Site, short_sha};
+use crate::actions::deployments::{Build, FoundBuild, NotForThisSite};
+use crate::models::{ActorType, AuditLog, GitHubApp, GitHubDelivery, Site, short_sha};
 use crate::notifications;
 use crate::services::github::{GitHub, GitHubError, RepositoryLost, RunBuild};
 
@@ -26,6 +26,9 @@ pub struct DeployWorkflowRun {
     /// `None` in a job queued before this field existed.
     #[serde(default)]
     pub run_attempt: Option<u64>,
+    /// When this attempt began, if GitHub said it.
+    #[serde(default)]
+    pub started_at: Option<Timestamp>,
     /// When GitHub's message arrived. `None` in a job queued before this field existed.
     #[serde(default)]
     pub received_at: Option<Timestamp>,
@@ -48,7 +51,11 @@ impl DeployWorkflowRun {
             return Ok(());
         }
         if self.branch.as_ref().is_some_and(|branch| *branch != site.branch) {
-            self.record_once(build, "skipped", "The site deploys another branch now.")
+            self.record_once(build, "skipped", NotForThisSite::OTHER_BRANCH).await?;
+            return Ok(());
+        }
+        if actions::server_builds::builds_here(site) {
+            self.record_once(build, "skipped", NotForThisSite::SERVER_BUILDS)
                 .await?;
             return Ok(());
         }
@@ -103,17 +110,12 @@ impl DeployWorkflowRun {
             return actions::missed_builds::forget(site, build.run_id, build.run_attempt).await;
         }
 
-        let release = Release::for_artifact(
-            site,
-            &self.sha,
-            &self.message,
-            self.installation_id,
-            self.run_id,
-            &artifact,
-        )
-        .await?;
-
-        match actions::deployments::deploy_build(site, &release, build).await {
+        let (message, installation) = (&self.message, self.installation_id);
+        let begun = async {
+            let release = actions::deployments::release_of(site, &self.sha, message, installation, build, &artifact);
+            actions::deployments::deploy_build(site, &Box::pin(release).await?, build).await
+        };
+        match Box::pin(begun).await {
             Ok(_) => Ok(()),
             Err(error) if error.is::<actions::deployments::SiteBusy>() => {
                 self.record_once(build, "waiting", "The site is busy.").await?;
@@ -128,6 +130,8 @@ impl DeployWorkflowRun {
             }
             Err(error)
                 if error.is::<actions::deployments::NewerBuildLive>()
+                    || error.is::<actions::deployments::AgeUnknown>()
+                    || error.is::<NotForThisSite>()
                     || error.is::<actions::deployments::NoLongerWanted>() =>
             {
                 self.record_once(build, "skipped", &error.to_string()).await?;
@@ -179,6 +183,7 @@ impl DeployWorkflowRun {
         Ok(Build {
             run_id: self.run_id,
             run_attempt,
+            started_at: self.started_at,
             received_at: self.received_at,
             found: self.found,
         })

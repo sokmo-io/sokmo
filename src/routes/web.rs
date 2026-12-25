@@ -6,16 +6,16 @@ use laravel::time::ToSpan;
 
 use crate::http::handlers::{
     access_tokens, agents, audit_logs, backup_downloads, backup_keys, backup_plans, backup_runs, backups,
-    confirmations, connected_services, connections, deployments, digitalocean_accounts, droplets, first_runs,
-    found_programs, github_settings, invitations, oauth, overview, owner_setup, panel_releases, panel_updates,
-    passkey_sessions, passkeys, project_hints, projects, remembered_devices, search, server_agents, server_databases,
-    server_host_keys, server_log_streams, server_logs, server_maintenance, server_metric_limits, server_pairs,
-    server_projects, server_provisions, server_root_keys, server_security, server_tunings, server_visitors, servers,
-    sessions, settings, site_app_keys, site_backups, site_database_logins, site_database_passwords,
-    site_database_people, site_deployments, site_environments, site_favicons, site_log_streams, site_logs,
-    site_projects, site_queue, site_restarts, site_rollbacks, site_setups, site_sources, site_ssh_keys, site_storage,
-    sites, ssh_keys, storage_connection_tests, storage_connections, team_invitations, team_members, team_switches,
-    teams, two_factor, two_factor_challenges,
+    confirmations, connected_services, connections, deployment_builds, deployments, digitalocean_accounts, droplets,
+    first_runs, found_programs, github_settings, invitations, oauth, overview, owner_setup, panel_releases,
+    panel_updates, passkey_sessions, passkeys, project_hints, projects, remembered_devices, search, server_agents,
+    server_composers, server_databases, server_host_keys, server_log_streams, server_logs, server_maintenance,
+    server_metric_limits, server_pairs, server_projects, server_provisions, server_root_keys, server_security,
+    server_tunings, server_visitors, servers, sessions, settings, site_app_keys, site_backups, site_builds,
+    site_database_logins, site_database_passwords, site_database_people, site_deployments, site_environments,
+    site_favicons, site_log_streams, site_logs, site_projects, site_queue, site_restarts, site_rollbacks, site_setups,
+    site_sources, site_ssh_keys, site_storage, sites, ssh_keys, storage_connection_tests, storage_connections,
+    team_invitations, team_members, team_switches, teams, two_factor, two_factor_challenges,
 };
 use crate::http::handlers::{
     incident_notes, incidents, status_page_domain_checks, status_page_publications, status_pages,
@@ -240,6 +240,9 @@ pub fn routes(route: &mut Router) {
             .post("/servers/{server}/maintenance", server_maintenance::store)
             .middleware(Throttle::per_minute(20).bucket("server-maintenance"));
         route
+            .put("/servers/{server}/composer", server_composers::update)
+            .middleware(Throttle::per_minute(10).bucket("server-composers"));
+        route
             .post("/servers/{server}/databases", server_databases::store)
             .middleware(Throttle::per_minute(10).bucket("server-databases"));
         route
@@ -340,6 +343,9 @@ pub fn routes(route: &mut Router) {
             )
             .middleware(Throttle::per_minute(10).bucket("site-database-people"));
         route
+            .put("/sites/{site}/build", site_builds::update)
+            .middleware(Throttle::per_minute(20).bucket("site-builds"));
+        route
             .get("/sites/{site}/branch", site_branches::show)
             .middleware(Throttle::per_minute(60).bucket("repository-branches"));
         route.put("/sites/{site}/branch", site_branches::update);
@@ -397,6 +403,12 @@ pub fn routes(route: &mut Router) {
 
         route.get("/deployments", deployments::index);
         route.get("/deployments/{deployment}", deployments::show);
+        route
+            .middleware(Throttle::per_minute(20).bucket("deployment-builds"))
+            .group(|route| {
+                route.post("/deployments/{deployment}/build", deployment_builds::store);
+                route.delete("/deployments/{deployment}/build", deployment_builds::destroy);
+            });
 
         route.middleware((oauth::no_store, oauth::no_framing)).group(|route| {
             // A person opens this page once for each app they connect.

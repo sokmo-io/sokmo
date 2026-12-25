@@ -4,7 +4,7 @@ import type { DeploymentStatus } from '@/types/models';
 
 import { Icon } from './Icon';
 
-export type ReleaseState = 'live' | 'shipped' | 'moving' | 'failed' | 'rolled-back' | 'queued';
+export type ReleaseState = 'live' | 'shipped' | 'moving' | 'failed' | 'stopped' | 'rolled-back' | 'queued';
 
 export function releaseState(status: DeploymentStatus, live: boolean): ReleaseState {
     switch (status) {
@@ -26,12 +26,12 @@ export function releaseState(status: DeploymentStatus, live: boolean): ReleaseSt
  * `note` goes on a line of its own, because the column fits one word.
  */
 export function releaseLook(
-    deployment: { status: DeploymentStatus; restored_healthy?: boolean | null },
+    deployment: { status: DeploymentStatus; restored_healthy?: boolean | null; build_stopped?: boolean },
     live: boolean,
     /** Its site is down, so the release is live but serves nobody. */
     down = false,
 ): { state: ReleaseState; word: string; note?: string; tone: Tone } {
-    const state = releaseState(deployment.status, live);
+    const state = deployment.build_stopped ? 'stopped' : releaseState(deployment.status, live);
     if (state === 'live' && down) return { state, word: 'Down', tone: 'bad' };
     if (state === 'live') return { state, word: 'Serving', tone: 'ok' };
     if (state === 'shipped') return { state, word: 'Shipped', tone: 'neutral' };
@@ -47,6 +47,7 @@ const marks: Record<ReleaseState, { icon: IconName; colour: string }> = {
     moving: { icon: 'badge-deploying', colour: 'text-info-fg motion-safe:animate-spin-slow' },
     queued: { icon: 'pending', colour: 'text-fg-subtle' },
     failed: { icon: 'badge-failed', colour: 'text-danger-fg' },
+    stopped: { icon: 'pause', colour: 'text-fg-muted' },
     'rolled-back': { icon: 'badge-rolledback', colour: 'text-attention-fg' },
 };
 
