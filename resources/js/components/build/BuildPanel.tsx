@@ -187,8 +187,10 @@ function Loaded({
                                         {build.waiting_push.message}
                                     </span>
                                     <span className="block text-pretty">
-                                        <span className="font-mono">{shortSha(build.waiting_push.sha)}</span> is next.
-                                        It builds when the build that runs now has ended.
+                                        <span className="font-mono">{shortSha(build.waiting_push.sha)}</span>{' '}
+                                        {build.waiting_push.unsure_since
+                                            ? 'waits. Sokmo asks GitHub which commit is the newest before it builds.'
+                                            : 'is next. It builds when the build that runs now has ended.'}
                                     </span>
                                 </p>
                             </div>

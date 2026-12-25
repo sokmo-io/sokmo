@@ -7,6 +7,19 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+**A push is no longer lost while you put an existing release live**, on a site that its own server builds. When you set
+the branch back to an old commit during that deploy or shortly after it, Sokmo took the push for one it knew. Now it is
+built after your deploy, and a late or repeated message about code that the site had already still does not undo a
+rollback. The same holds for a push back to an old commit just after you changed from GitHub Actions to builds on the
+server. When a branch is deleted on GitHub while Sokmo asks which push is newer, an older push that waits ends too. An
+older build of GitHub no longer replaces newer code that is live although its deploy failed, and waits while Sokmo asks
+the server which release is live. **Deploy now** no longer offers a build from before the live release. **Settings →
+Build** says when Sokmo still asks GitHub which commit is the newest, and the button for more memory works on very small
+servers too ([#799](https://github.com/sokmo-io/sokmo/issues/799), [#801](https://github.com/sokmo-io/sokmo/issues/801),
+[#802](https://github.com/sokmo-io/sokmo/issues/802), [#803](https://github.com/sokmo-io/sokmo/issues/803),
+[#804](https://github.com/sokmo-io/sokmo/issues/804), [#805](https://github.com/sokmo-io/sokmo/issues/805),
+[#807](https://github.com/sokmo-io/sokmo/issues/807)).
+
 **A server knows the panel's address by itself.** Setup turns on a guard that blocks an address after failed SSH logins,
 and it must never block the panel. Until now the owner had to write the address into the panel's `.env` and restart it.
 Now each new server takes the address that the panel comes from. `SOKMO_PANEL_IP` stays for a panel with several addresses
@@ -1789,6 +1802,9 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
   site that has it stays as it is, and its server refuses builds with one sentence.
 - The unit of a build is `sokmo-build-<id>.service`. Updates of Ubuntu do not restart it, and the list of what an
   update changed does not name it. A site whose name begins the same is still named there.
+- After updates the agent also watches the workers of a site whose name begins with `run-`. It took them for work of systemd
+  that ends by itself, so nobody heard when such a worker did not come back
+  ([#806](https://github.com/sokmo-io/sokmo/issues/806)).
 - A build gets the processor and the disk after everything else, and has limits for memory, disk, processes and time. A
   tenth of the disk, between 1 and 5 GB, stays free. When memory or disk gets short, the build ends and no site does. The
   answer says what was missing, with numbers. The copy that the deploy makes of the packed release is counted too, and a

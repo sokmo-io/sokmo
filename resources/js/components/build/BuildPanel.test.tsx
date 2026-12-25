@@ -218,6 +218,14 @@ it('says that a push during a build is next, without anything to press', async (
     expect(named('Deploy it')).toBeUndefined();
 });
 
+it('promises nothing about a push that GitHub did not confirm yet', async () => {
+    await show({
+        waiting_push: { sha: 'b7e21d0ffff', message: 'Add gift cards', unsure_since: '2026-12-26T01:00:00Z' },
+    });
+    expect(text()).toContain('b7e21d0 waits. Sokmo asks GitHub which commit is the newest before it builds.');
+    expect(text()).not.toContain('is next');
+});
+
 it('changes nothing for a reader', async () => {
     await show({ has_composer_auth: true }, false);
     expect(fields().every((field) => field.disabled)).toBe(true);

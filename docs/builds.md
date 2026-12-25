@@ -39,6 +39,10 @@ waits, it takes the newest commit. When a build runs already, it goes on, and th
 you started yourself keeps its commit, and a push waits behind it. When you choose another branch for the site, a push to
 the old one that still waits ends at once, also when you come back to that branch later.
 
+When you put an existing release live and push after that, the push is built after your deploy, also when it sets the branch
+back to an old commit. When a message about an earlier push comes late, code that the site had already stays away. New
+code that was never on the site is still built.
+
 Sometimes only GitHub knows which of two pushes is newer. When GitHub does not answer, that push waits and other sites go
 on. After two hours its deploy fails and says so.
 

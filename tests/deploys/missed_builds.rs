@@ -809,6 +809,14 @@ async fn a_found_build_gives_way_to_a_run_started_again(app: Application) -> lar
     world.found(&app).await;
     assert_eq!(world.started().await?, 0);
 
+    // It is live also when its check failed.
+    update!(deployment {
+        status: DeploymentStatus::Failed
+    })
+    .await?;
+    world.found(&app).await;
+    assert_eq!(world.started().await?, 0);
+
     // Its first attempt is nothing that a person chose after this build.
     update!(deployment {
         github_run_attempt: 1_u64

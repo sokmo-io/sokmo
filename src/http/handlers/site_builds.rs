@@ -195,7 +195,7 @@ impl SiteBuildSettings {
             waiting_push: site.next_push.as_ref().map(|push| NextPush {
                 sha: short_sha(&push.sha).to_owned(),
                 message: push.message.lines().next().unwrap_or_default().to_owned(),
-                unsure_since: None,
+                unsure_since: push.unsure_since,
             }),
             tries_first: deployments::tries_first(server, site),
             composer,

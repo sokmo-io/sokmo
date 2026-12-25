@@ -1,7 +1,7 @@
 //! What happens when something changes between two steps of a build on the server.
 
 use app::actions::deployments::Actor;
-use app::actions::{recovery, server_builds};
+use app::actions::{deployments, recovery, server_builds};
 use app::jobs::{BuildSite, RunDeployment};
 use app::models::{
     AuditLog, BuildCommands, BuildState, BuildsOn, Deployment, DeploymentStatus, DeploymentStep, NextPush, Release,
@@ -9,7 +9,7 @@ use app::models::{
 };
 use app::services::jobs::Next;
 use laravel::db::Json;
-use laravel::model::update;
+use laravel::model::{create, update};
 use laravel::queue;
 use laravel::testing::prelude::*;
 use laravel::time::ToSpan;
@@ -216,6 +216,331 @@ async fn a_push_back_to_the_live_commit_is_not_lost_behind_the_one_it_took_back(
         assert_eq!(build_of(&site).await?.id, last.id);
         assert!(Site::find_or_fail(site.id).await?.next_push.is_none());
     }
+    Ok(())
+}
+
+/// The server built this commit, and it went live.
+async fn serves(site: &Site, sha: &str) -> laravel::Result<Release> {
+    let mut build = queued(site, sha).await?;
+    went_live(&build).await?;
+    update!(build {
+        state: BuildState::Built,
+        finished_at: Some(laravel::now().timestamp()),
+    })
+    .await?;
+    let mut release = Release::find_or_fail(deploy_of(&build).await?.release_id).await?;
+    update!(release { kept_position: Some(1) }).await?;
+    Ok(release)
+}
+
+async fn went_live(build: &SiteBuild) -> laravel::Result<()> {
+    ends(&deploy_of(build).await?, DeploymentStatus::Succeeded).await
+}
+
+/// The end of a deploy, as its job saves it.
+async fn ends(deployment: &Deployment, status: DeploymentStatus) -> laravel::Result<()> {
+    let mut deployment = Deployment::find_or_fail(deployment.id).await?;
+    update!(deployment {
+        status,
+        finished_at: Some(laravel::now().timestamp()),
+    })
+    .await?;
+    if status == DeploymentStatus::Succeeded {
+        update!(Site::query().filter(Site::id.eq(deployment.site_id)) {
+            current_release_id: Some(deployment.release_id)
+        })
+        .await?;
+    }
+    Ok(())
+}
+
+/// Somebody puts a release live that is there already, in one of the two ways.
+async fn by_hand(site: &Site, release: &Release, user: &User, back: bool) -> laravel::Result<Deployment> {
+    let site = Site::find_or_fail(site.id).await?;
+    let actor = Actor::User(user);
+    if back {
+        return Box::pin(deployments::rollback(&site, release, actor)).await;
+    }
+    Box::pin(deployments::deploy(&site, release, Trigger::Manual, actor)).await
+}
+
+/// The branch leaves the live commit and comes back to it, while an older release takes its place.
+#[laravel::test]
+async fn a_push_back_to_the_commit_that_a_deploy_by_hand_replaces_is_built_after_it(
+    app: Application,
+) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (user, team) = team().await?;
+    // GitHub knows the newest commit at once, a moment later, or only when the deploy has ended.
+    for (back, github_says) in [
+        (false, "at once"),
+        (true, "at once"),
+        (true, "a moment later"),
+        (false, "after the deploy"),
+        (true, "after the deploy"),
+    ] {
+        let case = format!("back: {back}, {github_says}");
+        let site = shop(&team).await?;
+        let older = Release::find_or_fail(site.current_release_id.unwrap()).await?;
+        support::deployed(&site, &older, DeploymentStatus::Succeeded).await?;
+        serves(&site, FIRST).await?;
+        let last = build_of(&site).await?;
+        let deployment = by_hand(&site, &older, &user, back).await?;
+
+        let (_, http) = github(&app);
+        let at = laravel::now().timestamp().as_second() + 2;
+        match github_says {
+            "at once" => http_heads(&http, &[FIRST]),
+            "a moment later" => http_heads(&http, &[SECOND, FIRST]),
+            _ => {
+                http.fail("timed out");
+                http.fail("timed out");
+            }
+        }
+        for sha in [SECOND, FIRST] {
+            let body = push(&site, &site.branch, sha, at);
+            deliver(&app, &format!("{sha}-{}", site.public_id), &body)
+                .await
+                .assert_successful();
+        }
+        assert_eq!(build_of(&site).await?.id, last.id, "{case}");
+        let waits = Site::find_or_fail(site.id).await?.next_push;
+        assert_eq!(waits.map(|push| push.sha.clone()).as_deref(), Some(FIRST), "{case}");
+
+        ends(&deployment, DeploymentStatus::Succeeded).await?;
+        if github_says == "after the deploy" {
+            let (_, http) = github(&app);
+            http_heads(&http, &[FIRST]);
+        }
+        server_builds::begin(site.id).await?;
+        let next = build_of(&site).await?;
+        assert_ne!(next.id, last.id, "{case}");
+        assert_eq!(sha_of(&next).await?, FIRST, "{case}");
+        assert_eq!(deploy_of(&next).await?.trigger, Trigger::Push);
+    }
+    Ok(())
+}
+
+fn http_heads(http: &sokmo_github::FakeHttpClient, heads: &[&str]) {
+    for sha in heads {
+        head(http, sha);
+    }
+}
+
+/// GitHub's messages can come late or twice, and the person decided after those pushes.
+#[laravel::test]
+async fn a_late_or_repeated_message_never_undoes_a_deploy_by_hand(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (user, team) = team().await?;
+    for (back, over) in [(false, false), (false, true), (true, false), (true, true)] {
+        let case = format!("back: {back}, over: {over}");
+        let site = shop(&team).await?;
+        let older = Release::find_or_fail(site.current_release_id.unwrap()).await?;
+        support::deployed(&site, &older, DeploymentStatus::Succeeded).await?;
+        let (_, http) = github(&app);
+        // Deploy now read the branch, and the messages about its pushes did not come yet.
+        let mut row = Site::find_or_fail(site.id).await?;
+        update!(row {
+            head_read_at: Some(laravel::now().timestamp())
+        })
+        .await?;
+        serves(&site, SECOND).await?;
+        let last = build_of(&site).await?;
+        let at = laravel::now().timestamp().as_second();
+        let deployment = by_hand(&site, &older, &user, back).await?;
+        if over {
+            ends(&deployment, DeploymentStatus::Succeeded).await?;
+        }
+        for (n, (sha, ago)) in [(FIRST, 40), (SECOND, 20), (SECOND, 20), (FIRST, 40)]
+            .into_iter()
+            .enumerate()
+        {
+            head(&http, SECOND);
+            let body = push(&site, &site.branch, sha, at - ago);
+            deliver(&app, &format!("{n}-{}", site.public_id), &body).await;
+            server_builds::begin(site.id).await?;
+            assert_eq!(build_of(&site).await?.id, last.id, "{case}, {n}");
+            assert!(Site::find_or_fail(site.id).await?.next_push.is_none(), "{case}, {n}");
+        }
+    }
+    Ok(())
+}
+
+/// The branch went back to the live commit after a build that failed, and then the person left that commit.
+#[laravel::test]
+async fn a_late_push_of_the_commit_that_was_left_is_not_built_after_a_failed_build(
+    app: Application,
+) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (user, team) = team().await?;
+    for (back, over) in [(true, true), (true, false), (false, true)] {
+        let site = shop(&team).await?;
+        let older = Release::find_or_fail(site.current_release_id.unwrap()).await?;
+        support::deployed(&site, &older, DeploymentStatus::Succeeded).await?;
+        serves(&site, FIRST).await?;
+        let failed = queued(&site, SECOND).await?;
+        ended(&failed).await?;
+        // The branch was read a moment ago, so GitHub is asked about each push.
+        let mut row = Site::find_or_fail(site.id).await?;
+        update!(row {
+            head_read_at: Some(laravel::now().timestamp())
+        })
+        .await?;
+        let at = laravel::now().timestamp().as_second();
+        let deployment = by_hand(&site, &older, &user, back).await?;
+        if over {
+            ends(&deployment, DeploymentStatus::Succeeded).await?;
+        }
+        let (_, http) = github(&app);
+        head(&http, FIRST);
+        let body = push(&site, &site.branch, FIRST, at - 20);
+        deliver(&app, &format!("late-{}", site.public_id), &body).await;
+        assert_eq!(build_of(&site).await?.id, failed.id, "back: {back}, over: {over}");
+        assert!(Site::find_or_fail(site.id).await?.next_push.is_none());
+    }
+    Ok(())
+}
+
+/// The deploy of GitHub's build failed before it went live, so the site never had this commit.
+#[laravel::test]
+async fn a_push_of_a_commit_that_github_could_not_put_live_is_built(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (user, team) = team().await?;
+    let mut site = shop(&team).await?;
+    let live = Release::find_or_fail(site.current_release_id.unwrap()).await?;
+    support::deployed(&site, &live, DeploymentStatus::Succeeded).await?;
+    let failed = create!(Release {
+        site_id: site.id,
+        sha: SECOND,
+        message: "A change",
+        branch: Some(site.branch.as_str()),
+        path: format!("/srv/shop/releases/{SECOND}"),
+        github_run_id: Some(9_000_002_u64),
+        ..
+    })
+    .await?;
+    support::deployed(&site, &failed, DeploymentStatus::Failed).await?;
+    update!(site {
+        builds_on: BuildsOn::Github,
+        repository: "acme/shop",
+    })
+    .await?;
+    app.put(format!("/sites/{}/build", site.public_id))
+        .acting_as(&user)
+        .json(json!({ "builds_on": "server" }))
+        .await
+        .assert_redirect();
+    let (_, http) = github(&app);
+    head(&http, SECOND);
+    let at = laravel::now().timestamp().as_second() + 60;
+    deliver(&app, "p-1", &push(&site, &site.branch, SECOND, at)).await;
+    let build = SiteBuild::first_where(SiteBuild::site_id.eq(site.id)).await?;
+    assert_eq!(sha_of(&build.unwrap()).await?, SECOND);
+    Ok(())
+}
+
+/// Nobody has seen this commit on the site, so it is no code that the person left.
+#[laravel::test]
+async fn new_code_whose_message_comes_after_a_deploy_by_hand_is_built(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (user, team) = team().await?;
+    let site = shop(&team).await?;
+    let older = Release::find_or_fail(site.current_release_id.unwrap()).await?;
+    support::deployed(&site, &older, DeploymentStatus::Succeeded).await?;
+    serves(&site, FIRST).await?;
+    let at = laravel::now().timestamp().as_second();
+    let deployment = by_hand(&site, &older, &user, true).await?;
+    ends(&deployment, DeploymentStatus::Succeeded).await?;
+    let (_, http) = github(&app);
+    head(&http, SECOND);
+    deliver(&app, "late", &push(&site, &site.branch, SECOND, at - 20)).await;
+    assert_eq!(sha_of(&build_of(&site).await?).await?, SECOND);
+    Ok(())
+}
+
+/// The branch goes to the release that somebody puts live at that moment.
+#[laravel::test]
+async fn a_push_of_the_release_that_goes_live_by_hand_is_built_only_when_that_fails(
+    app: Application,
+) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (user, team) = team().await?;
+    for status in [DeploymentStatus::Succeeded, DeploymentStatus::RolledBack] {
+        let site = shop(&team).await?;
+        let older = Release::find_or_fail(site.current_release_id.unwrap()).await?;
+        support::deployed(&site, &older, DeploymentStatus::Succeeded).await?;
+        serves(&site, FIRST).await?;
+        let last = build_of(&site).await?;
+        let deployment = by_hand(&site, &older, &user, true).await?;
+        let (_, http) = github(&app);
+        http_heads(&http, &[&older.sha, &older.sha]);
+        let at = laravel::now().timestamp().as_second() + 2;
+        let body = push(&site, &site.branch, &older.sha, at);
+        deliver(&app, &format!("a-{}", site.public_id), &body).await;
+        assert_eq!(build_of(&site).await?.id, last.id);
+
+        ends(&deployment, status).await?;
+        server_builds::begin(site.id).await?;
+        assert!(Site::find_or_fail(site.id).await?.next_push.is_none(), "{status:?}");
+        let build = build_of(&site).await?;
+        if status == DeploymentStatus::Succeeded {
+            assert_eq!(build.id, last.id);
+        } else {
+            assert_ne!(build.id, last.id);
+            assert_eq!(sha_of(&build).await?, older.sha);
+        }
+    }
+    Ok(())
+}
+
+/// GitHub built the commit that somebody left, and the branch comes back to it after that.
+#[laravel::test]
+async fn a_push_back_to_the_commit_that_a_rollback_left_is_built(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (user, team) = team().await?;
+    let mut site = shop(&team).await?;
+    let older = Release::find_or_fail(site.current_release_id.unwrap()).await?;
+    support::deployed(&site, &older, DeploymentStatus::Succeeded).await?;
+    let newer = create!(Release {
+        site_id: site.id,
+        sha: SECOND,
+        message: "A change",
+        branch: Some(site.branch.as_str()),
+        path: format!("/srv/shop/releases/{SECOND}"),
+        github_run_id: Some(9_000_002_u64),
+        ..
+    })
+    .await?;
+    support::deployed(&site, &newer, DeploymentStatus::Succeeded).await?;
+    update!(site {
+        builds_on: BuildsOn::Github,
+        repository: "acme/shop",
+        current_release_id: Some(newer.id),
+    })
+    .await?;
+    let deployment = by_hand(&site, &older, &user, true).await?;
+    ends(&deployment, DeploymentStatus::Succeeded).await?;
+    app.put(format!("/sites/{}/build", site.public_id))
+        .acting_as(&user)
+        .json(json!({ "builds_on": "server" }))
+        .await
+        .assert_redirect();
+    let at = laravel::now().timestamp().as_second();
+    let builds = async || SiteBuild::query().filter(SiteBuild::site_id.eq(site.id)).count().await;
+
+    // The message of its first push, once more.
+    let (_, http) = github(&app);
+    head(&http, SECOND);
+    deliver(&app, "again", &push(&site, &site.branch, SECOND, at - 30)).await;
+    assert_eq!(builds().await?, 0);
+
+    for name in ["back", "back again"] {
+        let (_, http) = github(&app);
+        head(&http, SECOND);
+        deliver(&app, name, &push(&site, &site.branch, SECOND, at + 60)).await;
+        assert_eq!(builds().await?, 1, "{name}");
+    }
+    assert_eq!(sha_of(&build_of(&site).await?).await?, SECOND);
     Ok(())
 }
 

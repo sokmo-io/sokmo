@@ -894,6 +894,15 @@ fn service_kind(unit: &str) -> OldFilesKind {
     }
 }
 
+/// Whether systemd-run made this name, such as `run-u42.service`, `run-r<32 digits>.service` or
+/// `run-p812-i3045.service`. The slug of a site can begin with `run-` too, and its units end in a word.
+pub fn is_unnamed(unit: &str) -> bool {
+    unit.strip_prefix("run-")
+        .and_then(|name| name.strip_suffix(".service"))
+        .and_then(|name| name.strip_prefix(['p', 'r', 'u']))
+        .is_some_and(|id| id.bytes().all(|b| b.is_ascii_hexdigit() || matches!(b, b'-' | b'i')))
+}
+
 /// The unit of a process, from `/proc/<pid>/cgroup`, and whether it is a site. `None` for what no
 /// restart of a service renews: sessions, containers, and work that ends by itself.
 fn unit(group: &str) -> Option<(&str, bool)> {
@@ -909,7 +918,7 @@ fn unit(group: &str) -> Option<(&str, bool)> {
         .strip_prefix("system.slice/")?
         .split('/')
         .find(|part| !part.ends_with(".slice"))?;
-    let short = is_job_unit(unit) || unit.starts_with("run-") || unit == "sokmo-updates.service";
+    let short = is_job_unit(unit) || is_unnamed(unit) || unit == "sokmo-updates.service";
     (unit.ends_with(".service") && !short).then_some((unit, false))
 }
 

@@ -116,7 +116,12 @@ pub async fn show(
             // after a missing extension was added. The review says that it failed.
             Ok(old) => {
                 let tried = deployments::last_tried(&site).await?;
-                let nothing = if old.is_some() {
+                // The question to GitHub leaves out what the site has already.
+                let before = match &tried {
+                    Some(release) => deployments::is_before_live(&site, release).await?,
+                    None => false,
+                };
+                let nothing = if old.is_some() || before {
                     "The newest build on GitHub is older than what is live or on its way. Push a commit, or choose a \
                      release under Deployments."
                         .to_owned()
@@ -130,7 +135,9 @@ pub async fn show(
                     )
                 };
                 let wanted = match &tried {
-                    Some(release) if !gone.contains(&release.id) => still_wanted(&github, &site, release).await,
+                    Some(release) if !before && !gone.contains(&release.id) => {
+                        still_wanted(&github, &site, release).await
+                    }
                     _ => Ok(false),
                 };
                 match (tried, wanted) {

@@ -23,7 +23,7 @@ use crate::jobs::is_job_unit;
 use crate::php::{dpkg_is_busy, while_dpkg_works};
 use crate::registry::{self, Record};
 use crate::system::{self, timer};
-use crate::updates::{DAILY_LOCK, DPKG_LOCK, LOOK_LOCK, now, template};
+use crate::updates::{DAILY_LOCK, DPKG_LOCK, LOOK_LOCK, is_unnamed, now, template};
 use crate::{change as php_change, look};
 
 const STATE: &str = "/var/lib/sokmo/changes.json";
@@ -453,7 +453,8 @@ impl<'a, H: Host> Changes<'a, H> {
         // These come and go with a login, a job or a timer.
         units.retain(|unit| {
             !is_job_unit(unit)
-                && !["run-", "user@", "sokmo-changes.", "sokmo-updates."]
+                && !is_unnamed(unit)
+                && !["user@", "sokmo-changes.", "sokmo-updates."]
                     .iter()
                     .any(|start| unit.starts_with(start))
         });

@@ -377,6 +377,28 @@ fn the_web_server_is_named_when_it_only_stopped_and_others_when_they_failed() {
     assert_eq!((record.sites, record.stopped), (3, vec![1, 2, 3]));
 }
 
+/// systemd-run gives such names to what ends by itself, and the slug of a site can begin the same.
+#[test]
+fn a_site_whose_name_begins_like_a_passing_unit_is_watched() {
+    let fixture = Fixture::new();
+    let passing = [
+        "run-u42.service",
+        "run-r0b1c2d3e4f5061728394a5b6c7d8e9f0.service",
+        "run-p812-i3045.service",
+    ];
+    let of_a_site = ["run-club-worker@1.service", "run-r1-worker@1.service"];
+    for unit in passing.into_iter().chain(of_a_site) {
+        fixture.server.running.borrow_mut().insert(unit.to_owned());
+    }
+    fixture.check();
+    fixture.install("bash", "5.2-2");
+    for unit in passing.into_iter().chain(of_a_site) {
+        fixture.stop(unit, true);
+    }
+    fixture.check();
+    assert_eq!(units(&fixture.only()), of_a_site);
+}
+
 #[test]
 fn a_restart_names_what_did_not_come_back() {
     let fixture = Fixture::calm();

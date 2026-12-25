@@ -21,7 +21,7 @@ use crate::services::remote::Remote;
 #[laravel::input]
 #[validate(authorize(DeploymentPolicy::deploy, route))]
 pub struct BuildAgain {
-    #[validate(between(400, 4096))]
+    /// What the server can give decides, see [`build_settings::beyond`].
     pub memory_mib: Option<u32>,
     #[validate(max_length(32))]
     pub extension: Option<String>,

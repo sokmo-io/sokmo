@@ -682,10 +682,14 @@ async fn rollback_skips_failures_and_rejects_a_stale_preview(app: Application) -
 #[laravel::test]
 async fn preview_skips_failed_attempts_and_warns_on_an_explicit_retry(app: Application) -> laravel::Result<()> {
     let (user, team) = support::owner().await?;
-    let (site, mut releases) = support::site_with_releases(&team, 3).await?;
+    let (mut site, mut releases) = support::site_with_releases(&team, 3).await?;
     for (i, release) in releases.iter_mut().enumerate() {
         support::built_by_run(release, 901 + i as u64).await?;
     }
+    laravel::model::update!(site {
+        current_release: &releases[0]
+    })
+    .await?;
     has_every_commit(&app, &site).await?;
     for (release, status) in [
         (&releases[0], DeploymentStatus::Succeeded),
