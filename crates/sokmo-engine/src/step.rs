@@ -213,7 +213,8 @@ async fn run(
             match running.wait().await {
                 Ok(exit) if exit.success() => Ok(()),
                 Ok(exit) => {
-                    lost = exit.code == Some(255);
+                    // 255 is ssh's own error. Without a code, a signal ended ssh, and the server goes on.
+                    lost = matches!(exit.code, None | Some(255));
                     Err(failure_reason(&command.display, &exit.describe(), &tail))
                 }
                 Err(error) => {

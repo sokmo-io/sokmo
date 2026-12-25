@@ -396,17 +396,24 @@ pub fn units(files: &SiteFiles) -> Vec<&SiteFile> {
     units
 }
 
-// 0.4.0 did not store its renderings, and knew only Caddy. Keep its two units frozen for in-place upgrades.
+// 0.4.0 did not store its renderings, and knew only Caddy. Keep its files frozen for in-place upgrades.
 pub fn previous(site: &SiteTarget) -> Result<SiteFiles> {
-    let mut files = SiteTemplates {
-        web: include_str!("legacy/site-web.service").into(),
-        worker: include_str!("legacy/site-worker.service").into(),
-        ..templates(WebServer::Caddy)
-    }
-    .render(site, WORKER_STOP_SECS, None)?;
+    let mut files = before_the_longer_wait(site)?;
     // Redirects had no header.
     files.site.contents = files.site.contents.replace("\theader Cache-Control no-cache\n", "");
     Ok(files)
+}
+
+/// The two units of 0.4.0, and the file for Caddy as it was up to 0.16.0. A panel over SSH as root wrote that
+/// one without a record too.
+pub fn before_the_longer_wait(site: &SiteTarget) -> Result<SiteFiles> {
+    Ok(SiteTemplates {
+        web: include_str!("legacy/site-web.service").into(),
+        worker: include_str!("legacy/site-worker.service").into(),
+        site: include_str!("legacy/Caddyfile.site").into(),
+        ..templates(WebServer::Caddy)
+    }
+    .render(site, WORKER_STOP_SECS, None)?)
 }
 
 /// The web service and the workers of a site without PHP, as they were up to 0.15.0. A panel over SSH
@@ -449,8 +456,11 @@ pub fn check_files(
         );
     }
     // PHP sites came later.
-    let old = site.php.is_none().then(|| previous(site)).transpose()?;
-    let old = old.as_ref().map(all).unwrap_or_default();
+    let old = match site.php {
+        None => vec![previous(site)?, before_the_longer_wait(site)?],
+        Some(_) => Vec::new(),
+    };
+    let old: Vec<_> = old.iter().flat_map(all).collect();
     let mut current = legacy.is_none();
     let mut installed = legacy.is_none();
     let mut pre_timer = legacy.is_some();

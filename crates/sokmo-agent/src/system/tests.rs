@@ -959,6 +959,36 @@ www.app1.example.com {
     Ok(())
 }
 
+/// Caddy waited 10 seconds for an app before 0.17.0. A panel over SSH as root wrote that without a record.
+#[test]
+fn a_site_file_from_before_the_longer_wait_is_known_without_a_record() -> Result<()> {
+    use md5::{Digest, Md5};
+    // 0.15.0 knew neither who stands in front of a site nor its protection. The rest is the same.
+    let mut before = include_str!("../legacy/Caddyfile.site").to_owned();
+    for place in ["{{arrival}}", "{{protection}}", "{{arrival_headers}}"] {
+        before = before.replace(place, "");
+    }
+    let digest: String = Md5::digest(&before).iter().map(|byte| format!("{byte:02x}")).collect();
+    assert_eq!(digest, "bbb04e9d4fee534236ba4f1b3ea7b3a6");
+
+    for arrival in [None, Some("cloudflare")] {
+        let host = Machine::default();
+        let site = arrives(arrival)?.target()?;
+        let files = registry::render(&host, &site)?;
+        for file in registry::all(&files) {
+            host.install(&file.path, Some(&file.contents))?;
+        }
+        let old = registry::before_the_longer_wait(&site)?.site.contents;
+        assert!(old.contains("lb_try_duration 10s") && files.site.contents.contains("lb_try_duration 30s"));
+        let import = || registry::check_files(&host, &site, &files, registry::Access::Import);
+        host.install(&files.site.path, Some(&old))?;
+        import()?;
+        host.install(&files.site.path, Some(&old.replace("10s", "11s")))?;
+        assert!(import().is_err());
+    }
+    Ok(())
+}
+
 /// A panel over SSH as root wrote these before 0.16.0. No record says so.
 #[test]
 fn a_site_of_a_server_on_root_can_switch_with_its_untouched_units() -> Result<()> {
@@ -4096,6 +4126,60 @@ mod protected {
     fn position(calls: &[String], text: &str) -> usize {
         let found = calls.iter().position(|call| call.contains(text));
         found.unwrap_or_else(|| panic!("no {text} in\n{}", calls.join("\n")))
+    }
+
+    /// Every form in which 0.15.0 and 0.16.0 wrote the file of an app on a port. The app itself goes on.
+    #[test]
+    fn a_site_file_from_before_the_longer_wait_is_replaced_in_every_form() -> Result<()> {
+        let proxies = || Arrival::Proxies(vec!["10.20.0.0/16".parse().unwrap()]);
+        for arrival in [Arrival::Direct, Arrival::Cloudflare, proxies()] {
+            for protection in [None, Some(all_on()), Some(files(Mode::On))] {
+                let form = format!("{arrival:?} {protection:?}");
+                let (host, record) = upgrade();
+                configure_server(&host, ProvisionRole::AppDatabase, Ok((vec![record], None)));
+                host.known.set(true);
+                let mut request = crate::tests::spec(1);
+                request.arrival = Some(arrival.clone());
+                crate::apply(&host, request, &host.records()?)?;
+                if let Some(protection) = &protection {
+                    set(&host, protection)?;
+                }
+
+                // As if an older agent had written all of it.
+                let mut record = host.records()?.remove(0);
+                let site = record.site.target()?;
+                let new = registry::render(&host, &site)?.site;
+                let old = registry::before_the_longer_wait(&sokmo_engine::SiteTarget {
+                    protection: protection.unwrap_or_default(),
+                    ..site.clone()
+                })?;
+                let old = old.site.contents;
+                assert_ne!(old, new.contents, "{form}");
+                host.install(&new.path, Some(&old))?;
+                record.installed.insert(new.path.clone(), old.clone());
+                record.save(&host)?;
+                let files = registry::render(&host, &site)?;
+                registry::check_files(&host, &site, &files, registry::Access::Registered(&record))
+                    .with_context(|| form.clone())?;
+
+                host.calls.take();
+                configure_server(&host, ProvisionRole::AppDatabase, Ok((vec![record], None)));
+                assert_eq!(host.config(&new.path)?.as_ref(), Some(&new.contents), "{form}");
+                let calls = host.calls.take().join("\n");
+                assert!(calls.contains("reload caddy"), "{form}\n{calls}");
+                for word in ["restart app-", "reload app-"] {
+                    assert!(!calls.contains(word), "{form}\n{calls}");
+                }
+
+                // Somebody else's change is still not overwritten.
+                let record = host.records()?.remove(0);
+                let mine = old.replace("10s", "11s");
+                host.install(&new.path, Some(&mine))?;
+                configure_server(&host, ProvisionRole::AppDatabase, Ok((vec![record], None)));
+                assert_eq!(host.config(&new.path)?, Some(mine), "{form}");
+            }
+        }
+        Ok(())
     }
 
     #[test]

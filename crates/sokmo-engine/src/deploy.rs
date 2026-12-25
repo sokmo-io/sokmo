@@ -276,7 +276,7 @@ impl DeployPlan {
                 keys::MIGRATE,
                 scripts.migrate(&folder),
                 scripts.migrate_display(),
-                options.migrate_timeout,
+                options.migrate_timeout + scripts.after_migrate_time(),
             ),
         ];
         let migrate = if scripts.site.php.is_some() {
@@ -341,7 +341,9 @@ impl DeployPlan {
             self.scripts
                 .rollback(previous, &release_folder(&self.release.sha, self.release.build_id)),
             format!("ln -sfn releases/{previous} current, then restart"),
-            self.options.command_timeout.max(crate::site::UNIT_RESTART_TIMEOUT) + self.scripts.optimize_time(),
+            self.options.command_timeout.max(crate::site::UNIT_RESTART_TIMEOUT)
+                + Duration::from_secs(SWITCH_WAITS.into())
+                + self.scripts.optimize_time(),
         ))
     }
 
@@ -490,8 +492,10 @@ where
             if planned.key == keys::SWITCH {
                 since = switched_at(&run.control).unwrap_or(since);
                 previous = previous_release(&run.control, &release_folder(&plan.release.sha, plan.release.build_id));
-                if run.result.is_err() && !has_control(&run.control, "switched") {
-                    // A disconnect after reading current can hide a successful rename.
+                if run.lost {
+                    // The server can have done all of it, whatever it could still say.
+                    new_or_unknown = LiveRelease::Unknown;
+                } else if run.result.is_err() && !has_control(&run.control, "switched") {
                     new_or_unknown = if run.control.iter().any(|line| line.starts_with("previous=")) {
                         LiveRelease::Unknown
                     } else {
@@ -499,7 +503,8 @@ where
                     };
                 }
             }
-            if planned.key == keys::RESTART && run.lost {
+            if planned.key == keys::RESTART && run.result.is_err() {
+                // The release from before can still run and answer.
                 new_or_unknown = LiveRelease::Unknown;
             }
             run.result
@@ -548,10 +553,10 @@ where
         };
     }
     let Some(previous) = previous else {
-        let why = if new_or_unknown == LiveRelease::Unchanged {
-            "An earlier step failed."
-        } else {
-            "There is no previous release to go back to."
+        let why = match new_or_unknown {
+            LiveRelease::Unchanged => "An earlier step failed.",
+            LiveRelease::New => "There is no previous release to go back to.",
+            LiveRelease::Unknown => "It is not known which release is live.",
         };
         step::skip(observer, rollback_step, why);
         return DeployOutcome::Failed {
@@ -569,7 +574,7 @@ where
             restored_since = switched_at(&run.control).unwrap_or(restored_since);
             (
                 run.result,
-                has_control(&run.control, "switched") || has_control(&run.control, "restoring"),
+                run.lost || has_control(&run.control, "switched") || has_control(&run.control, "restoring"),
             )
         }
         Err(error) => (Err(error.to_string()), false),
@@ -730,7 +735,7 @@ pub enum RollbackOutcome {
         reason: String,
         /// Whether `current` already pointed at the chosen release when the step failed.
         switched: bool,
-        /// The switch was cut off between reading current and confirming the rename.
+        /// The switch was cut off or the restart did not succeed, so nobody knows which release the app runs.
         interrupted: bool,
         /// Diagnosis after the switch.
         cause: Cause,
@@ -796,7 +801,6 @@ where
     let health_step = &health_step[0];
     let mut previous = None;
     let mut switched = false;
-    let mut interrupted = false;
     let mut since = switch_time();
     let mut failure = None;
     for (index, (planned, command)) in steps.iter().zip(&plan.commands).enumerate() {
@@ -819,7 +823,7 @@ where
                 step: planned.key,
                 reason: refused.reason,
                 switched,
-                interrupted,
+                interrupted: false,
                 cause: refused.cause,
                 restored_healthy: None,
             };
@@ -830,15 +834,15 @@ where
             switched = has_control(&run.control, "switched") || run.result.is_ok();
             previous = previous_release(&run.control, &plan.folder);
         }
-        interrupted |= planned.key == keys::RESTART && run.lost;
         if let Err(reason) = run.result {
-            if !switched {
+            // Without a restart, an answer of the app does not say which release it is.
+            if planned.key == keys::SWITCH || (planned.key == keys::RESTART && run.lost) {
                 skip_from(observer, &plan.steps, index + 1, "An earlier step failed.");
                 return RollbackOutcome::Failed {
                     step: planned.key,
                     reason,
                     switched,
-                    interrupted: run.control.iter().any(|line| line.starts_with("previous=")),
+                    interrupted: run.lost || run.control.iter().any(|line| line.starts_with("previous=")),
                     cause: Cause::Unknown,
                     restored_healthy: None,
                 };
@@ -851,6 +855,7 @@ where
 
     let planned = health_step;
     let started = step::start(observer, planned);
+    let not_restarted = failure.as_ref().is_some_and(|(key, _)| *key == keys::RESTART);
     if let Err((reason, cause)) = plan
         .scripts
         .check_restored(runner, health, observer, planned, &plan.options, since)
@@ -865,7 +870,7 @@ where
             step,
             reason: with_findings(reason, &cause),
             switched,
-            interrupted,
+            interrupted: not_restarted,
             cause,
             restored_healthy: Some(false),
         };
@@ -874,15 +879,19 @@ where
         let prune = plan.scripts.prune_command(&plan.folder, previous.as_deref());
         prune_releases(&prune, runner, observer, planned).await;
     }
+    if not_restarted {
+        let line = "The app answers, but it did not restart, so this can be the release from before.";
+        step::say(observer, planned, line.to_owned());
+    }
     step::finish(observer, planned, started, &Ok(()));
     if let Some((step, reason)) = failure {
         return RollbackOutcome::Failed {
             step,
             reason,
             switched,
-            interrupted,
+            interrupted: not_restarted,
             cause: Cause::Unknown,
-            restored_healthy: Some(true),
+            restored_healthy: (!not_restarted).then_some(true),
         };
     }
     RollbackOutcome::Succeeded {
@@ -1120,6 +1129,47 @@ pub fn as_user_prefix(root: bool, user: &str) -> String {
     } else {
         format!("sudo -n -u {user} /usr/bin/dash")
     }
+}
+
+/// Shell lines that wait until no other command of the site migrates, changes what is live or deletes a
+/// release. One whose connection broke goes on, so the next one can start beside it. The lock ends with the
+/// script, or with a program that it became.
+fn lock_releases(seconds: u8) -> String {
+    format!("exec 9< releases\nflock -w {seconds} 9 || {STILL_RUNNING}\n")
+}
+
+const STILL_RUNNING: &str =
+    r#"fail "Another command of this site is still running. Wait for it to finish, then try again.""#;
+
+/// The agent can wait for its turn before each command, and systemd takes a moment to start it.
+const AGENT_WAITS: Duration = Duration::from_secs(120);
+
+/// How long a switch waits for another one, which can have many files to link.
+const SWITCH_WAITS: u8 = 50;
+
+/// A shell condition: the agent runs no Artisan command of a deploy. Those run apart from the script that
+/// asked for them, and without the lock on `releases`.
+fn artisan_rests(site: &SiteTarget) -> String {
+    if site.php.is_none() {
+        return "true".into();
+    }
+    format!(
+        "case $(systemctl is-active {} 2>/dev/null || true) in inactive | failed | unknown) ;; *) false ;; esac",
+        quote(&site.artisan_unit())
+    )
+}
+
+/// A rollback of a PHP site leaves this file before it asks the agent, which can wait for its turn, and takes
+/// it away with the switch.
+const GOING_BACK: &str = "releases/.sokmo-going-back";
+
+/// Shell lines, in the folder of the site, that fail while the agent can still be busy with a switch. The
+/// mark of a rollback that was cut off counts for five minutes: its own time is over before that.
+pub fn live_rests(site: &SiteTarget) -> String {
+    format!(
+        "{}\n[ -z \"$(find {GOING_BACK} -mmin -5 2>/dev/null)\" ]",
+        artisan_rests(site)
+    )
 }
 
 /// A retry can use a complete folder even after its download URL has expired.
@@ -1571,7 +1621,11 @@ chmod 0755 "$tmp/$bin"
             r#"{header}{BUILT_WITH}{PRUNE_NOT_LIVE}mkdir -p releases shared/storage
 # Partial downloads that a killed deploy left behind.
 find releases -maxdepth 1 -name '.partial-*' -mmin +1440 -exec rm -rf {{}} + 2>/dev/null || true
-prune_not_live ''
+# The migration of an earlier deploy can still run, and it needs its release.
+(
+  flock -n 9 && {rests} || exit 0
+  prune_not_live ''
+) 9< releases
 if [ -f "$rel/.sokmo-release" ]; then
   if complete "$folder"; then
     echo "Release $folder is already on the server; using it as it is."
@@ -1580,9 +1634,12 @@ if [ -f "$rel/.sokmo-release" ]; then
   fi
   echo "Release $folder is on the server but incomplete; downloading it again."
 fi
-if [ -L current ] && [ "$(basename "$(readlink current)")" = "$folder" ]; then
-  fail "current points at the incomplete release $folder. Point it at a complete release first."
-fi
+not_live() {{
+  if [ -L current ] && [ "$(basename "$(readlink current)")" = "$folder" ]; then
+    fail "current points at the incomplete release $folder. Point it at a complete release first."
+  fi
+}}
+not_live
 tmp="releases/.partial-$folder"
 rm -rf -- "$tmp"
 mkdir -- "$tmp"
@@ -1657,13 +1714,25 @@ rm -f -- "$tmp/.artifact"
 printf '%s\n' "$folder" > "$tmp/.sokmo-release"
 rm -rf -- "$tmp/.sokmo-not-live" "$tmp/.sokmo-older-files"
 : > "$tmp/.sokmo-not-live"
-rm -rf -- "$rel"
+if [ -e "$rel" ] || [ -L "$rel" ]; then
+  # Another command can use what is there, or can have repaired it during the download.
+  {lock}{rests} || {STILL_RUNNING}
+  if complete "$folder"; then
+    echo "Release $folder is already on the server; using it as it is."
+    built_with
+    exit 0
+  fi
+  not_live
+  rm -rf -- "$rel"
+fi
 mv -T -- "$tmp" "$rel"
 trap - EXIT HUP INT TERM
 echo "Release $folder is ready in $rel"
 built_with
 "#,
             header = self.header(&folder),
+            rests = artisan_rests(&self.site),
+            lock = lock_releases(5),
             scheme = quote(scheme),
             part = DOWNLOAD_PART,
             parts = DOWNLOAD_PARTS,
@@ -1749,6 +1818,17 @@ fi
         }
     }
 
+    /// How much longer the migrate step may take for what PHP sites also do in it.
+    fn after_migrate_time(&self) -> Duration {
+        if self.site.php.is_some() {
+            ReleaseTask::Optimize.limit() + ReleaseTask::Link.limit() + AGENT_WAITS
+        } else {
+            Duration::ZERO
+        }
+    }
+
+    /// A migration can go on after its connection broke or its time was over. The program inherits the lock and
+    /// keeps it until it ends, however that happens. `exec` lets the stop signal at the time limit reach it.
     fn migrate(&self, folder: &str) -> String {
         if self.site.php.is_some() {
             // Artisan ends with its error, and the last line is what people see first.
@@ -1761,10 +1841,11 @@ fi
         }
         self.as_app(format!(
             r#"{header}complete "$folder" || fail "Release $folder was not downloaded completely."
-cd "$rel"
-"./$bin" migrate --force </dev/null
+{lock}cd "$rel"
+exec "./$bin" migrate --force </dev/null
 "#,
             header = self.header(folder),
+            lock = lock_releases(5),
         ))
     }
 
@@ -1772,7 +1853,7 @@ cd "$rel"
     /// one that is taken back must not have pushed out another.
     fn prune_command(&self, folder: &str, previous: Option<&str>) -> RemoteCommand {
         let body = format!(
-            r#"{header}previous={previous}
+            r#"{header}{lock}previous={previous}
 for name in {never_worked}; do
   if [ "$name" != "$folder" ] && [ -f "releases/$name/.sokmo-release" ]; then
     : > "releases/$name/.sokmo-not-live"
@@ -1794,6 +1875,7 @@ for name in $(kept); do
 done
 "#,
             header = self.header(folder),
+            lock = lock_releases(SWITCH_WAITS),
             previous = quote(previous.unwrap_or_default()),
             never_worked = self
                 .never_worked
@@ -1809,7 +1891,7 @@ done
 
     fn switch_command(&self, folder: &str) -> RemoteCommand {
         let body = format!(
-            r#"{header}{PRUNE_NOT_LIVE}linked "$folder" || fail "Release $folder was not downloaded completely, so current stays where it is."
+            r#"{header}{PRUNE_NOT_LIVE}{lock}linked "$folder" || fail "Release $folder was not downloaded completely, so current stays where it is."
 {links}previous=''
 if [ -L current ]; then
   previous=$(basename "$(readlink current)")
@@ -1825,12 +1907,14 @@ echo "sokmo:previous=$previous"
 rm -f -- "$rel/.sokmo-not-live"
 ln -sfn "$rel" current.sokmo-new
 mv -T -- current.sokmo-new current
+rm -f -- {GOING_BACK}
 echo "sokmo:switched"
 echo "sokmo:switched_at=$(date +%s)"
 echo "current now points at $rel"
 prune_not_live "$previous"
 "#,
             header = self.header(folder),
+            lock = lock_releases(SWITCH_WAITS),
             links = self.links_stay_inside(),
         );
         self.command(
@@ -1883,9 +1967,12 @@ echo "sokmo:tried=other"
     /// PHP by now, and its cached configuration holds an old environment.
     fn rollback_switch_command(&self, folder: &str) -> RemoteCommand {
         let command = self.switch_command(folder);
-        if self.site.php.is_some() {
-            return self.prepared_again(folder, command);
+        if self.site.php.is_none() {
+            return command;
         }
+        let mut command = self.prepared_again(folder, command);
+        let mark = self.app_line(&format!("{}: > {GOING_BACK}\n", self.header(folder)));
+        command.script = format!("set -eu\n{mark}\n{}", command.script);
         command
     }
 
@@ -2042,7 +2129,7 @@ echo "sokmo:tried=other"
 
     fn rollback(&self, previous: &str, failed: &str) -> String {
         let switch_back = format!(
-            r#"{header}linked "$folder" || fail "The previous release $folder is gone, so there is nothing to go back to."
+            r#"{header}{lock}linked "$folder" || fail "The previous release $folder is gone, so there is nothing to go back to."
 ln -sfn "$rel" current.sokmo-new
 echo "sokmo:restoring"
 mv -T -- current.sokmo-new current
@@ -2053,6 +2140,7 @@ if [ -d releases/{failed} ]; then : > releases/{failed}/.sokmo-not-live || true;
 echo "current points back at $rel"
 "#,
             header = self.header(previous),
+            lock = lock_releases(SWITCH_WAITS),
             failed = quote(failed),
         );
         let switch_back = self.app_line(&switch_back);

@@ -31,6 +31,14 @@ impl FakeResponse {
         }
     }
 
+    /// Ended by a signal.
+    pub fn killed() -> Self {
+        Self {
+            output: Vec::new(),
+            code: None,
+        }
+    }
+
     /// Adds a line on standard output.
     pub fn stdout(mut self, text: impl Into<String>) -> Self {
         self.output.push(OutputLine::stdout(text));

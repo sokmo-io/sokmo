@@ -735,8 +735,10 @@ impl Lab {
         write_exec(
             &root.join("bin/systemctl"),
             &format!(
-                "#!/bin/sh\necho \"systemctl $*\" >> '{log}'\n[ -f '{flag}' ] && exit 1\nexit 0\n",
+                "#!/bin/sh\nif [ \"$1\" = is-active ]; then [ -f '{busy}' ] && echo activating || echo inactive; exit 3; fi\n\
+                 echo \"systemctl $*\" >> '{log}'\n[ -f '{flag}' ] && exit 1\nexit 0\n",
                 log = log.display(),
+                busy = root.join("artisan-runs").display(),
                 flag = root.join("fail-systemctl").display()
             ),
         );
@@ -788,12 +790,13 @@ impl Lab {
             let app = format!(
                 "#!/bin/sh\necho \"{sha} $*\" >> '{log}'\n\
                  case \"$1\" in\n\
-                   migrate) [ -f '{fail}' ] && {{ echo 'SQLSTATE[42P01]' >&2; exit 1; }} ;;\n\
+                   migrate) while [ -f '{wait}' ]; do sleep 0.05; done; [ -f '{fail}' ] && {{ echo 'SQLSTATE[42P01]' >&2; exit 1; }} ;;\n\
                    key:generate) echo 'base64:dGVzdC1rZXktMzItYnl0ZXMtbG9uZy1lbm91Z2g=' ;;\n\
                    schedule:interrupt|queue:restart) [ -f '{signals}' ] && {{ echo 'cache store `null` keeps nothing' >&2; exit 1; }} ;;\n\
                  esac\nexit 0\n",
                 log = self.root.join("log").display(),
                 fail = self.root.join("fail-migrate").display(),
+                wait = self.root.join("wait-migrate").display(),
                 signals = self.root.join("fail-signals").display(),
             );
             write_exec(&staging.join("example-app"), &app);
@@ -1161,17 +1164,21 @@ async fn a_release_that_never_worked_is_not_one_of_the_good_ones() {
     );
 }
 
-/// `current` leads to the new release, and nobody knows whether anything runs it.
-#[tokio::test]
+/// `current` leads to the new release, and nobody knows whether anything runs it. The old process can still
+/// answer, also when the agent refused the restart.
+#[tokio::test(start_paused = true)]
 async fn a_restart_that_the_server_never_confirmed_leaves_the_release_unknown() {
-    let gone = || FakeResponse::exit(255).stderr("Connection closed by remote host");
-    for (restart, live) in [
-        (gone(), LiveRelease::Unknown),
-        (FakeResponse::exit(1).stderr("Job failed"), LiveRelease::New),
+    for (restart, answers) in [
+        (FakeResponse::exit(255).stderr("Connection closed by remote host"), None),
+        (FakeResponse::exit(1).stderr("Unmanaged or modified file"), None),
+        (FakeResponse::exit(1).stderr("Job failed"), Some(false)),
     ] {
         let runner = fake_server();
         runner.on_key("deploy.restart", restart.clone());
-        runner.on_key("deploy.rollback", gone());
+        runner.on_key(
+            "deploy.rollback",
+            FakeResponse::exit(1).stderr("No space left on device"),
+        );
         let outcome = run_deploy(
             &plan(Runtime::Rust),
             &runner,
@@ -1180,7 +1187,13 @@ async fn a_restart_that_the_server_never_confirmed_leaves_the_release_unknown() 
         )
         .await;
         assert!(
-            matches!(&outcome, DeployOutcome::Failed { live: seen, .. } if *seen == live),
+            matches!(
+                &outcome,
+                DeployOutcome::Failed {
+                    live: LiveRelease::Unknown,
+                    ..
+                }
+            ),
             "{outcome:?}"
         );
 
@@ -1193,12 +1206,130 @@ async fn a_restart_that_the_server_never_confirmed_leaves_the_release_unknown() 
         );
         runner.on_key("deploy.restart", restart);
         let back = RollbackPlan::new(&server("ubuntu"), site(Runtime::Rust), OLD, fast()).unwrap();
-        let outcome = run_rollback(&back, &runner, &FakeHealthChecker::always(200), &mut |_| {}).await;
+        let health = FakeHealthChecker::always(if answers.is_none() { 200 } else { 503 });
+        let outcome = run_rollback(&back, &runner, &health, &mut |_| {}).await;
         assert!(
-            matches!(&outcome, RollbackOutcome::Failed { interrupted, .. } if *interrupted == (live == LiveRelease::Unknown)),
+            matches!(&outcome, RollbackOutcome::Failed { step: "restart", interrupted: true, restored_healthy, .. } if *restored_healthy == answers),
             "{outcome:?}"
         );
     }
+}
+
+/// The server can have done all of a switch when the connection ends before its first line, or before the
+/// last one. After the last one, the apps still run the release before.
+#[tokio::test(start_paused = true)]
+async fn a_switch_that_the_server_never_confirmed_leaves_the_release_unknown() {
+    let gone = || FakeResponse::exit(255).stderr("Connection closed by remote host");
+    for switch in [
+        gone(),
+        // The panel's own ssh was ended.
+        FakeResponse::killed(),
+        gone().stdout("sokmo:previous="),
+        gone().stdout("sokmo:previous=").stdout("sokmo:switched"),
+    ] {
+        let runner = FakeRunner::new();
+        runner.on_key("deploy.switch", switch.clone());
+        let mut events = Vec::new();
+        let outcome = run_deploy(
+            &plan(Runtime::Rust),
+            &runner,
+            &FakeHealthChecker::always(200),
+            &mut |event| events.push(event),
+        )
+        .await;
+        assert!(
+            matches!(
+                &outcome,
+                DeployOutcome::Failed {
+                    step: "switch",
+                    live: LiveRelease::Unknown,
+                    ..
+                }
+            ),
+            "{outcome:?}"
+        );
+
+        let runner = FakeRunner::new();
+        runner.on_key("deploy.switch", switch);
+        let back = RollbackPlan::new(&server("ubuntu"), site(Runtime::Rust), OLD, fast()).unwrap();
+        let outcome = run_rollback(&back, &runner, &FakeHealthChecker::always(200), &mut |_| {}).await;
+        assert!(
+            matches!(
+                &outcome,
+                RollbackOutcome::Failed {
+                    step: "switch",
+                    interrupted: true,
+                    restored_healthy: None,
+                    ..
+                }
+            ),
+            "{outcome:?}"
+        );
+        assert_eq!(
+            runner.keys(),
+            ["deploy.switch"],
+            "nothing was restarted, so an answer says nothing"
+        );
+    }
+
+    // An error of its own is an answer.
+    let runner = FakeRunner::new();
+    runner.on_key(
+        "deploy.switch",
+        FakeResponse::exit(1).stderr("Release was not complete"),
+    );
+    let back = RollbackPlan::new(&server("ubuntu"), site(Runtime::Rust), OLD, fast()).unwrap();
+    let outcome = run_rollback(&back, &runner, &FakeHealthChecker::always(200), &mut |_| {}).await;
+    assert!(
+        matches!(
+            &outcome,
+            RollbackOutcome::Failed {
+                switched: false,
+                interrupted: false,
+                ..
+            }
+        ),
+        "{outcome:?}"
+    );
+}
+
+/// Each part of the step can use all of its own time, after it waited for its turn.
+#[test]
+fn the_migrate_step_of_a_php_site_has_the_time_of_its_three_commands() {
+    let time = |runtime| {
+        let plan = DeployPlan::new(&server("sokmo"), site(runtime), release(NEW), DeployOptions::default()).unwrap();
+        plan.command("migrate").unwrap().timeout
+    };
+    assert_eq!(time(Runtime::Rust), Duration::from_secs(900));
+    assert_eq!(time(Runtime::Php), Duration::from_secs(900 + 300 + 300 + 120));
+}
+
+/// The way back of a failed deploy is a switch too.
+#[tokio::test(start_paused = true)]
+async fn a_way_back_that_the_server_never_confirmed_leaves_the_release_unknown() {
+    let runner = fake_server();
+    runner.on_key(
+        "deploy.rollback",
+        FakeResponse::exit(255).stderr("Connection closed by remote host"),
+    );
+    let outcome = run_deploy(
+        &plan(Runtime::Rust),
+        &runner,
+        &FakeHealthChecker::always(503),
+        &mut |_| {},
+    )
+    .await;
+    assert!(
+        matches!(
+            &outcome,
+            DeployOutcome::Failed {
+                step: "health_check",
+                live: LiveRelease::Unknown,
+                ..
+            }
+        ),
+        "{outcome:?}"
+    );
 }
 
 /// A switch that was cut off can leave the mark on the live release.
@@ -1574,7 +1705,8 @@ async fn deploys_and_rollbacks_restart_every_worker_instance() {
     assert_eq!(restart.script.matches("queue:restart </dev/null").count(), 1);
     assert!(restart.display.contains("example-com-worker@3.service"));
     let rollback = plan.rollback_command(OLD).unwrap();
-    assert_eq!(rollback.timeout, crate::UNIT_RESTART_TIMEOUT);
+    // Before that it can wait for a switch that still runs.
+    assert_eq!(rollback.timeout, crate::UNIT_RESTART_TIMEOUT + Duration::from_secs(50));
     assert!(rollback.script.contains("'example-com-worker@3.service'"));
     assert_eq!(rollback.script.matches("queue:restart </dev/null").count(), 1);
 }
@@ -1690,6 +1822,120 @@ async fn a_rollback_that_never_switched_reports_the_new_release_live() {
     );
 }
 
+/// The panel can call a deploy failed while its migration goes on. The next one must not start beside it.
+#[tokio::test]
+async fn real_scripts_never_run_two_migrations_of_a_site_at_once() {
+    let lab = Lab::new("two-migrations");
+    let wait = lab.root.join("wait-migrate");
+    std::fs::write(&wait, "").unwrap();
+    let health = FakeHealthChecker::always(200);
+    let deploy = |n: usize| {
+        let plan = lab.plan(Runtime::Rust, lab.artifact(&sha(n), Runtime::Rust, true), fast());
+        let (lab, health) = (&lab, &health);
+        async move { run_deploy(&plan, &lab.runner(), health, &mut |_| {}).await }
+    };
+    let started = |n: usize| lab.log().contains(&format!("{} migrate --force", sha(n)));
+
+    let others = async {
+        until("the first migration", || started(1)).await;
+        let others = [deploy(2).await, deploy(3).await];
+        let kept = lab.releases();
+        std::fs::remove_file(&wait).unwrap();
+        (others, kept)
+    };
+    let both = async { tokio::join!(deploy(1), others) };
+    let (first, (others, kept)) = tokio::time::timeout(Duration::from_secs(60), both)
+        .await
+        .unwrap_or_else(|_| panic!("{}", lab.log()));
+    assert!(matches!(first, DeployOutcome::Succeeded { .. }), "{first:?}");
+    for other in others {
+        assert!(
+            matches!(
+                &other,
+                DeployOutcome::Failed { step: "migrate", reason, live: LiveRelease::Unchanged, .. }
+                    if reason.contains("Another command of this site is still running. Wait for it to finish, then try again.")
+            ),
+            "{other:?}"
+        );
+    }
+    assert!(!started(2) && !started(3));
+    assert_eq!(kept, [sha(1), sha(2), sha(3)], "the migration still needs its release");
+
+    // The place is free as soon as the first one is over.
+    let again = deploy(2).await;
+    assert!(matches!(again, DeployOutcome::Succeeded { .. }), "{again:?}");
+}
+
+/// A switch goes on after its connection broke. The way back must not be over before it: it would put the
+/// new release live again.
+#[tokio::test]
+async fn real_scripts_go_back_only_after_a_switch_without_a_connection() {
+    let lab = Lab::new("late-switch");
+    let runner = lab.runner();
+    let health = FakeHealthChecker::always(200);
+    let plan = |n: usize| lab.plan(Runtime::Rust, lab.artifact(&sha(n), Runtime::Rust, true), fast());
+    for n in 1..=2 {
+        let outcome = run_deploy(&plan(n), &runner, &health, &mut |_| {}).await;
+        assert!(matches!(outcome, DeployOutcome::Succeeded { .. }), "{outcome:?}");
+    }
+    let step = PlannedStep {
+        position: 1,
+        key: keys::SWITCH,
+        label: "",
+        command: String::new(),
+    };
+    let run = |command: RemoteCommand| {
+        let (runner, step) = (&runner, &step);
+        async move { step::run_command(runner, &mut |_| {}, step, &command).await.result }
+    };
+    let manual = RollbackPlan::new(&server("ubuntu"), lab.site(Runtime::Rust), &sha(1), fast()).unwrap();
+    for back in [
+        plan(2).rollback_command(&sha(1)).unwrap(),
+        manual.commands[0].clone(),
+        plan(2).command(keys::SWITCH).unwrap().clone(),
+    ] {
+        let (slow, begun) = (lab.root.join("slow-switch"), lab.root.join("begun"));
+        std::fs::write(&slow, "").unwrap();
+        // The slow part of a switch, between reading `current` and changing it.
+        write_exec(
+            &lab.root.join("bin/touch"),
+            &format!(
+                "#!/bin/sh\ncase \"$1\" in */{}/*) : > '{}'; while [ -f '{}' ]; do sleep 0.05; done ;; esac\n",
+                sha(3),
+                begun.display(),
+                slow.display()
+            ),
+        );
+        let late = plan(3);
+        for key in [keys::DOWNLOAD, keys::LINK_SHARED] {
+            assert_eq!(run(late.command(key).unwrap().clone()).await, Ok(()));
+        }
+        let late = late.command(keys::SWITCH).unwrap().clone();
+        let after = async {
+            until("the switch", || begun.exists()).await;
+            let end = async {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                std::fs::remove_file(&slow).unwrap();
+            };
+            tokio::join!(run(back.clone()), end).0
+        };
+        let ended = tokio::join!(run(late), after);
+        assert_eq!(ended, (Ok(()), Ok(())), "{}", back.display);
+        assert_ne!(lab.current(), format!("releases/{}", sha(3)), "{}", back.display);
+        std::fs::remove_file(&begun).unwrap();
+    }
+}
+
+async fn until(what: &str, done: impl Fn() -> bool) {
+    for _ in 0..500 {
+        if done() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("{what} did not begin");
+}
+
 /// `current` pointed at a release someone deleted. There is nothing to roll back to, so the
 /// deploy must not try (and then report `current` as unknown).
 #[tokio::test]
@@ -1744,6 +1990,38 @@ async fn real_scripts_download_again_when_a_kept_release_is_broken() {
     );
     assert_eq!(lab.current(), format!("releases/{}", sha(1)));
     assert!(lab.root.join("site/current/example-app").is_file());
+}
+
+/// A migration can go on in a release that lost a file. It keeps the others.
+#[tokio::test]
+async fn real_scripts_replace_no_release_that_a_migration_still_uses() {
+    let lab = Lab::new("broken-busy");
+    let wait = lab.root.join("wait-migrate");
+    std::fs::write(&wait, "").unwrap();
+    let health = FakeHealthChecker::always(200);
+    let deploy = || async {
+        let plan = lab.plan(Runtime::Rust, lab.artifact(&sha(1), Runtime::Rust, true), fast());
+        run_deploy(&plan, &lab.runner(), &health, &mut |_| {}).await
+    };
+    let release = lab.root.join("site/releases").join(sha(1));
+    let again = async {
+        until("the migration", || lab.log().contains("migrate --force")).await;
+        std::fs::remove_file(release.join("example-app")).unwrap();
+        std::fs::write(release.join("still-the-same"), "").unwrap();
+        let again = deploy().await;
+        let same = release.join("still-the-same").exists();
+        std::fs::remove_file(&wait).unwrap();
+        (again, same)
+    };
+    let (_, (refused, same)) = tokio::join!(deploy(), again);
+    assert!(
+        matches!(&refused, DeployOutcome::Failed { step: "download", reason, .. } if reason.contains("Another command of this site is still running.")),
+        "{refused:?}"
+    );
+    assert!(same);
+    assert_eq!(hidden_entries(&lab.root.join("site/releases")), Vec::<String>::new());
+    let done = deploy().await;
+    assert!(matches!(done, DeployOutcome::Succeeded { .. }), "{done:?}");
 }
 
 /// The prune deletes the marker first, so a prune that is cut short never leaves a release that

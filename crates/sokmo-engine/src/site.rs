@@ -802,10 +802,9 @@ fn write_file(file: &SiteFile) -> String {
     )
 }
 
-/// `flock -w 50 9` for tests, also on a Mac, which has no such program (131 is the system call).
+/// `flock` with `-s`, `-n` and `-w` on 9 for tests, also on a Mac, which has no such program (131 is the system call).
 #[cfg(test)]
-pub(crate) const FLOCK: &str =
-    "[ -x /usr/bin/flock ] && exec /usr/bin/flock \"$@\"\nexec perl -e 'exit(syscall(131, 9, 2) != 0)'";
+pub(crate) const FLOCK: &str = "[ -x /usr/bin/flock ] && exec /usr/bin/flock \"$@\"\nexec perl -e '$how = 6; $end = 0; while (defined($_ = shift)) { $how = 5 if $_ eq \"-s\"; $end = time + shift if $_ eq \"-w\" } while (syscall(131, 9, $how) != 0) { exit 1 if time >= $end; select undef, undef, undef, 0.05 }' -- \"$@\"";
 
 #[cfg(test)]
 mod tests {
@@ -992,8 +991,8 @@ mod tests {
         };
         let json = String::from_utf8_lossy(&output.stdout);
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-        assert!(json.contains("\"try_duration\":10000000000"), "{json}");
-        assert!(json.contains("\"try_interval\":250000000"), "{json}");
+        assert!(json.contains("\"try_duration\":30000000000"), "{json}");
+        assert!(json.contains("\"try_interval\":500000000"), "{json}");
         assert!(json.contains("www.app.example.com"), "{json}");
         assert!(json.contains("https://app.example.com{http.request.uri}"), "{json}");
     }

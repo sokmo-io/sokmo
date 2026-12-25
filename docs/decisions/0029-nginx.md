@@ -146,7 +146,7 @@ The same server and method, both with Sokmo's own configuration. Each was measur
 
 - **A name in upper case in the handshake** finds no certificate. Browsers and curl send lower case.
 - **A crash of the app** can lose the requests it had begun, as with Caddy.
-- **A site that takes longer than 10 seconds to start** shows a 502, as with Caddy. An app that is stopped shows it after 10 seconds.
+- **A site that takes longer than 10 seconds to start** shows a 502. An app that is stopped shows it after 10 seconds. Caddy waits for 30 seconds in both cases, because it cannot tell an old process that still works from an app that is away.
 - **A server with IPv6 switched off in the kernel** cannot start Nginx, because it listens on both.
 - **Every process of Nginx can read every certificate's key**, as every process of Caddy can.
 - **The panel** does not show why a name has no certificate. The reason is in `journalctl -u sokmo-certificates`.

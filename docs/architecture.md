@@ -233,7 +233,7 @@ These follow `docs/deployment.md` in laravel-rust 0.5.0 and go.laravel.com 0.4.0
 
 1. Download the artifact into `releases/<sha>/`.
 2. Link `shared/.env` and `shared/storage/` into it.
-3. `./<bin> migrate --force`. Run it once, from one server.
+3. `./<bin> migrate --force`. Run it once, from one server. A migration can go on after its connection broke or its 15 minutes were over, so it keeps a lock on the folder `releases/` until it ends. Until then the next deploy of the site stops at this step and says that another command is still running.
 4. Point `current` at the new release (an atomic `ln -sfn` plus a rename). Just before it, the release gets hard links to the files in `public/build/assets` of the other kept releases that were live, for pages that are still open. Only files with a hash in their name count. `.sokmo-older-files` lists them, and they are not handed on to the next release, so files of a release that is gone stay for a few deploys at most. When this fails, the deploy goes on. A release that never went live holds the file `.sokmo-not-live`, and only the newest of those stays. The five newest that did stay too: older ones go after the health check, so a release that is taken back pushes out no good one.
 5. For Go, run `./<bin> queue:restart` once. Restart the web unit and all workers through the agent, or directly through systemctl on root servers.
 6. `./<bin> schedule:interrupt`. This matters only when the app has sub-minute tasks, and is harmless otherwise.
@@ -244,7 +244,7 @@ These follow `docs/deployment.md` in laravel-rust 0.5.0 and go.laravel.com 0.4.0
 **Laravel PHP** sites follow the same steps, always through the agent (0.13.0 or later). What differs:
 
 - Step 2 also checks the PHP version and the extensions the release needs, refuses links that lead out of the site, opens `public/` to the web server, and makes the first `APP_KEY` without the app.
-- Step 3 runs `migrate --force`, `optimize` and `storage:link`. The agent runs each as the site's user, in the sandbox of its scheduler. `migrate` never reads a cached configuration: when the live release is deployed again, its cache still has the settings of before. `optimize` then replaces that cache in one move. Compiled views are in the release, not in the shared `storage`.
+- Step 3 runs `migrate --force`, `optimize` and `storage:link`, for up to 15, 5 and 5 minutes. The agent runs each as the site's user, in the sandbox of its scheduler. `migrate` never reads a cached configuration: when the live release is deployed again, its cache still has the settings of before. `optimize` then replaces that cache in one move. Compiled views are in the release, not in the shared `storage`.
 - Between step 3 and step 4 the new release has to answer beside the live one (`try_release`, agent 0.16.0 or later). The agent starts a second PHP-FPM on a socket of its own, as the site's user and with the same sandbox, and asks `/up` there until it answers `200` three times in a row. Bad answers may go on for 15 seconds; a good one may take 10 seconds each time. The workers and the scheduler do not run in a trial. A release that fails gets the mark `.sokmo-not-live`, nothing is switched, and there is no rollback. A lost connection or an unreadable answer also stops the deploy, but gives no mark, because a mark lets a later deploy delete the release. The trial does not count, with a line in the log, when the server has less than 90 MB of free memory, when the second PHP-FPM does not start, or when the kernel ends it for its memory. Steps 4 to 9 stay as they are, because only they prove the public address, the workers and the live PHP-FPM.
 - Step 5 restarts the workers. PHP-FPM reads the new release from the next request on, and reloads after step 7 to empty its cache of older ones. If that reload fails, the deploy shows a warning.
 - A rollback runs `optimize` again before it reloads. One that a person starts also repeats the check and tries the release first; when that fails, the live release stays. Saving the environment with a restart does the same: `optimize`, then a reload.
@@ -255,7 +255,7 @@ The web server stops gracefully on `SIGTERM`. `SERVER_SHUTDOWN_TIMEOUT` defaults
 
 ## Panel internals
 
-- **Long operations** are queued jobs. Setting up a server and deploying a site are made of steps, and each step is an SSH command. When the panel stops in the middle, the run does not go on by itself. 45 minutes after its start a deploy is marked as failed, and a person starts it again. A server setup is marked as failed after about three hours, and then offers **Retry**.
+- **Long operations** are queued jobs. Setting up a server and deploying a site are made of steps, and each step is an SSH command. When the panel stops in the middle, the run does not go on by itself. 58 minutes after its start a deploy is marked as failed, and a person starts it again. A server setup is marked as failed after about three hours, and then offers **Retry**.
 - **Live output:** the job reads output as it arrives and saves it in the log of the step. The page asks for it every 2 seconds while the deploy runs.
 - **Logs of sites and servers:** see [Live logs](#live-logs).
 - **Secrets:** SSH keys and `.env` contents are encrypted with the panel's `APP_KEY`.

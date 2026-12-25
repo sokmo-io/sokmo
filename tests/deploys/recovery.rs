@@ -49,7 +49,7 @@ async fn a_deploy_lost_by_a_dead_worker_is_failed_and_unblocks_the_site(_app: Ap
     let _queue = queue::fake();
     let (_, team) = support::owner().await?;
     let (site, releases) = support::site_with_releases(&team, 1).await?;
-    let lost = running_deploy(&site, 50).await?;
+    let lost = running_deploy(&site, 60).await?;
 
     // While it is marked running, no other deploy can start.
     let blocked = actions::deployments::deploy(&site, &releases[0], Trigger::Push, Actor::GitHub).await;
@@ -354,7 +354,7 @@ async fn recovery_does_not_report_the_old_release_up_after_a_completed_switch(ap
         }
         update!(step { status: StepStatus::Ok }).await?;
     }
-    app.travel(50.minutes());
+    app.travel(60.minutes());
     assert_eq!(recovery::recover_lost_runs().await?.deployments, 1);
     assert_eq!(Deployment::find_or_fail(run.id).await?.status, DeploymentStatus::Failed);
     let saved = Site::find_or_fail(site.id).await?;
@@ -473,7 +473,7 @@ async fn interrupt(site: &mut Site, mut run: Deployment, at: &str) -> laravel::R
     .await?;
     update!(run {
         status: DeploymentStatus::Running,
-        started_at: laravel::now().minus(50.minutes()),
+        started_at: laravel::now().minus(60.minutes()),
     })
     .await?;
     for mut step in run.steps().order_by(DeploymentStep::position).get().await? {
@@ -652,6 +652,34 @@ async fn a_dead_host_leaves_no_claim_about_the_live_release_and_is_asked_again_f
     Ok(())
 }
 
+/// The panel can stop after it saved how the deploy ended, and before it asked for the check.
+#[laravel::test]
+async fn a_check_that_never_began_is_asked_for_again_for_a_day(app: Application) -> laravel::Result<()> {
+    let (_, team) = support::owner().await?;
+    let (mut site, releases) = support::site_with_releases(&team, 1).await?;
+    // Only the newest deploy can say something about the live release.
+    untold(&site, &releases[0], 90).await?;
+    let run = untold(&site, &releases[0], 60).await?;
+    update!(site {
+        status: SiteStatus::Down,
+        current_release_id: None::<u64>,
+    })
+    .await?;
+    assert!(run.release_check_started_at.is_none());
+
+    let queue = queue::fake();
+    recovery::recover_lost_runs().await?;
+    queue.assert_pushed_times::<CheckLiveRelease>(1);
+    queue.assert_pushed_where::<CheckLiveRelease>(|check| check.deployment_id == run.id);
+    drop(queue);
+
+    let queue = queue::fake();
+    app.travel(24.hours());
+    recovery::recover_lost_runs().await?;
+    queue.assert_not_pushed::<CheckLiveRelease>();
+    Ok(())
+}
+
 #[laravel::test]
 async fn malformed_and_foreign_targets_cannot_become_current(app: Application) -> laravel::Result<()> {
     let _queue = queue::fake();
@@ -659,7 +687,7 @@ async fn malformed_and_foreign_targets_cannot_become_current(app: Application) -
     let (_, foreign) = support::site_with_releases(&team, 1).await?;
     for prefix in ["../releases/", "releases/"] {
         let (site, releases) = support::site_with_releases(&team, 1).await?;
-        let run = running_deploy(&site, 50).await?;
+        let run = running_deploy(&site, 60).await?;
         let sha = if prefix == "releases/" {
             &foreign[0].sha
         } else {
@@ -681,7 +709,7 @@ async fn a_late_ssh_answer_cannot_change_a_newer_deploy(app: Application) -> lar
     let _queue = queue::fake();
     let (_, team) = support::owner().await?;
     let (site, releases) = support::site_with_releases(&team, 2).await?;
-    let run = running_deploy(&site, 50).await?;
+    let run = running_deploy(&site, 60).await?;
     let mut remote = support::FakeRemote::new();
     let pause = remote.pause("site.current");
     let runner = remote.install(&app);
@@ -1000,7 +1028,7 @@ async fn recovery_distinguishes_legacy_and_rebuilt_folders_for_the_same_commit(
         let legacy = &releases[0];
         let first = support::rebuild(&site, legacy, 41).await?;
         let second = support::rebuild(&site, legacy, 42).await?;
-        let run = running_deploy(&site, 50).await?;
+        let run = running_deploy(&site, 60).await?;
         let runner = support::FakeRemote::new().install(&app);
         runner.on_key(
             "site.current",
@@ -1106,12 +1134,12 @@ async fn a_lost_deploy_is_ended_only_together_with_its_message(_app: Application
     let (_, team) = support::owner().await?;
     let (site, _) = support::site_with_releases(&team, 1).await?;
     hears_about_deploys(&team, "Alerts").await?;
-    let lost = running_deploy(&site, 50).await?;
+    let lost = running_deploy(&site, 60).await?;
 
     // Another team waits for the same pass.
     let (_, others) = support::owner().await?;
     let (theirs, _) = support::site_with_releases(&others, 1).await?;
-    let their_deploy = running_deploy(&theirs, 50).await?;
+    let their_deploy = running_deploy(&theirs, 60).await?;
     let (mut setting_up, _) = support::site_with_releases(&others, 0).await?;
     update!(setting_up {
         setup_status: SetupStatus::Running,
@@ -1347,13 +1375,43 @@ async fn late_news_does_not_describe_the_site_of_now(_app: Application) -> larav
     let (mut site, releases) = support::site_with_releases(&team, 2).await?;
     hears_about_deploys(&team, "Alerts").await?;
     update!(site { status: SiteStatus::Up }).await?;
-    untold(&site, &releases[1], 10).await?;
+    untold(&site, &releases[0], 10).await?;
     let text = async || {
         recovery::recover_lost_runs().await?;
         let sent = Delivery::query().order_by(Delivery::id.desc()).first_or_fail().await?;
         Ok::<_, laravel::Error>(sent.message.text.clone())
     };
     assert!(text().await?.contains("The release that was live still is."));
+
+    // The health check gets its answer from an app that still runs the release before.
+    update!(site {
+        health_path: "/healthz",
+        running_release: &releases[0].sha,
+    })
+    .await?;
+    untold(&site, &releases[1], 10).await?;
+    let behind = text().await?;
+    assert!(
+        !behind.contains("live all the same") && behind.contains("a part of the app still runs another release"),
+        "{behind}"
+    );
+    update!(site {
+        running_release: None::<String>
+    })
+    .await?;
+
+    // The check found that the switch had worked after all.
+    let mut ended = untold(&site, &releases[1], 10).await?;
+    update!(ended {
+        previous_release_id: releases[0].id
+    })
+    .await?;
+    let went = text().await?;
+    assert!(
+        !went.contains("still is") && went.contains(&format!("{} is live all the same", releases[1].short_sha())),
+        "{went}"
+    );
+    assert!(went.contains("/healthz answers 200") && !went.contains("/up"), "{went}");
 
     // The same, but the next deploy has put another release live by now.
     untold(&site, &releases[1], 10).await?;

@@ -7,7 +7,7 @@
 # sokmo-sites, no sites, the sokmo-agent to test at /usr/sbin/sokmo-agent after `sokmo-agent configure`, and
 # "app" in /var/lib/sokmo/role.json. PHP sites have test-agent-php-sites.sh.
 #
-#   test-web-server.sh <caddy|nginx> all                     every check with the web server's own certificates, 3 minutes
+#   test-web-server.sh <caddy|nginx> all                     every check with the web server's own certificates, 4 minutes
 #   test-web-server.sh <caddy|nginx> all <domain> <alias>    the same with public certificates: the DNS of both, and of
 #                                                      www.<domain>, leads to this server
 #   test-web-server.sh <caddy|nginx> files                   print a checksum of every file of the sites and the web
@@ -123,6 +123,8 @@ class App(BaseHTTPRequestHandler):
         headers = {"Content-Type": "text/html"}
         if self.path == "/slow":
             time.sleep(4)
+        if self.path == "/slower":
+            time.sleep(16)
         if self.path == "/own":
             headers["Strict-Transport-Security"] = "max-age=60"
             headers["Referrer-Policy"] = "no-referrer"
@@ -297,6 +299,28 @@ nothing_lost() {
     same "no form arrived twice" "$twice" 0
 }
 
+long_request() { # <release>: deploys it. Each second one visitor looks at a page and one sends a form
+    local n slow
+    : >"$work/answers"
+    : >"$work/refused"
+    as_site tee "$base/shared/forms" </dev/null
+    get "https://$domain/slower" -w ' %{http_code}' >"$work/slow" &
+    slow=$!
+    sleep 1
+    deploy "$1" &
+    for n in {1..18}; do
+        visit "https://$domain/visit" >>"$work/answers" &
+        visit "https://$domain/form" -d "form=long.$n" >>"$work/answers" &
+        sleep 1
+    done
+    wait "$slow" || true
+    wait
+    same "the old release finishes it" "$(cut -d' ' -f2- "$work/slow")" "/slower 200"
+    same "every visitor waits and gets an answer" "$(sort "$work/answers" | uniq -c | xargs)" "36 200"
+    same "each form arrived once" "$(as_site sort "$base/shared/forms" | uniq -c | awk '{print $1}' | sort | uniq -c | xargs)" "18 1"
+    check "the new release serves" wait_for 30 serves "$1"
+}
+
 clean() {
     local id
     rm -f "$work/go"
@@ -372,6 +396,9 @@ all() {
     wait "$slow" 2>/dev/null || true
     same "a slow request that had begun is finished by the old release" "$(<"$work/slow")" "one /slow 200"
 
+    echo "A deploy while the old release still works on a request for 16 seconds"
+    long_request one
+
     echo "A site that is away for 5 seconds"
     "$agent" unit 9001 stop web </dev/null
     (sleep 5 && "$agent" unit 9001 start web </dev/null) &
@@ -414,10 +441,10 @@ all() {
     echo "The checks notice a loss"
     load_start
     "$agent" unit 9001 stop web </dev/null
-    sleep 12
+    sleep 33
     "$agent" unit 9001 start web </dev/null
     load_stop
-    check "a site that is away for 12 seconds loses requests" test "$lost" -gt 0
+    check "a site that is away for 33 seconds loses requests" test "$lost" -gt 0
 
     echo "Removal"
     check "the site can be removed" "$agent" site remove 9001 </dev/null

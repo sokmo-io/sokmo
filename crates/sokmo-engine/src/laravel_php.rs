@@ -1,6 +1,8 @@
 //! What is Laravel's own in a PHP site. The units, the socket, the pool, the sandbox and the way
 //! folders are closed to the web server hold for any PHP app, and take these values from here.
 
+use std::time::Duration;
+
 use crate::php::PhpVersion;
 
 /// The folder visitors see, inside a release.
@@ -66,6 +68,11 @@ impl ReleaseTask {
     /// Reads [`Self::as_str`].
     pub fn parse(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|task| task.as_str() == name)
+    }
+
+    /// How long the agent lets the task run.
+    pub fn limit(self) -> Duration {
+        Duration::from_secs(if self == Self::Migrate { 900 } else { 300 })
     }
 
     /// What PHP runs, in the release's own folder.

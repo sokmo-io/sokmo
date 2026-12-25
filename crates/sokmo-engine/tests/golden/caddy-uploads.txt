@@ -427,13 +427,14 @@ app.example.org {
 		# A deploy restarts the app with `systemctl restart`: the old process
 		# drains for up to SERVER_SHUTDOWN_TIMEOUT, then the new one binds the
 		# port. While nothing listens, Caddy cannot connect and would answer 502.
-		# Instead it holds each request and tries again every 250 ms for up to
-		# 10 s. A request whose connection failed never reached the app, so it
-		# is always retried. One that reached the app is not: Caddy would send a
-		# GET that the app cuts off again and again, for all of the 10 s. A
-		# request still waiting after 10 s gets the 502.
-		lb_try_duration 10s
-		lb_try_interval 250ms
+		# Instead it holds each request and tries again every 500 ms for up to
+		# 30 s: 20 for the old process and 10 for the start of the new one. A
+		# request whose connection failed never reached the app, so it is always
+		# retried. One that reached the app is not: Caddy would send a GET that
+		# the app cuts off again and again, for all of the 30 s. A request still
+		# waiting after 30 s gets the 502.
+		lb_try_duration 30s
+		lb_try_interval 500ms
 		lb_retry_match expression false
 	}
 

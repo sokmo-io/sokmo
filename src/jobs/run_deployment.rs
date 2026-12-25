@@ -36,7 +36,7 @@ pub struct RunDeployment {
 }
 
 impl RunDeployment {
-    pub const TIMEOUT_MINUTES: i64 = 40;
+    pub const TIMEOUT_MINUTES: i64 = 53;
 }
 
 #[job(name = "deployments.run", queue = "high", tries = 1, timeout = RunDeployment::TIMEOUT_MINUTES.minutes())]

@@ -196,6 +196,7 @@ pub fn create_database(name: &str, password: &str, owner: &str) -> laravel::Resu
 
 /// Prints where `current` leads, and then for each part of the app that runs the folder it was started
 /// from: `web /home/shop/shop/releases/abc1234`, or `web ?` when that could not be read. A PHP site's web pages follow the link by themselves.
+/// It fails while another command can still change the answer: one goes on after its connection broke.
 pub fn read_current(site: &SiteTarget, agent: bool) -> RemoteCommand {
     let web = site.php.is_none().then(|| ("web", site.web_unit()));
     let workers = site.worker_units().into_iter().map(|unit| ("worker", unit));
@@ -207,6 +208,11 @@ pub fn read_current(site: &SiteTarget, agent: bool) -> RemoteCommand {
     let body = format!(
         "set -eu
 cd {}
+if [ -d releases ]; then
+    exec 9< releases
+    flock -s -n 9
+    {}
+fi
 if [ -L current ]; then
     test -f current/.sokmo-release
     target=$(readlink -- current)
@@ -227,7 +233,8 @@ runs() {{
     printf '%s %s\\n' \"$1\" \"$folder\"
 }}
 {running}",
-        quote(&site.base_dir)
+        quote(&site.base_dir),
+        sokmo_engine::deploy::live_rests(site),
     );
     RemoteCommand {
         key: "site.current".into(),
@@ -787,7 +794,8 @@ mod agent_tests {
                 "case $2 in /proc/41/cwd) echo /srv/releases/old (deleted) ;; /proc/*) exit 1 ;; *) exec /usr/bin/readlink \"$2\" ;; esac",
             ),
         ];
-        for (name, body) in tools {
+        let flock = "[ -x /usr/bin/flock ] && exec /usr/bin/flock \"$@\"\nexec perl -e 'exit(syscall(131, 9, 5) != 0)'";
+        for (name, body) in tools.into_iter().chain([("flock", flock)]) {
             let file = bin.join(name);
             sokmo_engine::runner::write_program(
                 &file,
@@ -817,6 +825,15 @@ mod agent_tests {
         assert!(output.status.success());
         assert_eq!(output.stdout, format!("releases/abc1234\n{web}").as_bytes());
 
+        // A switch without a connection can still be going on. Other readers are no reason to wait.
+        let releases = fs::File::open(dir.path().join("releases")).unwrap();
+        releases.lock().unwrap();
+        assert!(!read().status.success());
+        releases.unlock().unwrap();
+        releases.lock_shared().unwrap();
+        assert!(read().status.success());
+        drop(releases);
+
         // systemd did not answer, or the folder of a running process could not be read.
         for tool in ["systemctl", "readlink"] {
             let file = bin.join(tool);
@@ -834,7 +851,8 @@ mod agent_tests {
 
         let mut php = target();
         php.php = Some(sokmo_engine::php::PhpVersion::V8_4);
-        assert!(!read_current(&php, true).script.contains("-web.service"));
+        let script = read_current(&php, true).script;
+        assert!(!script.contains("-web.service") && script.contains("-artisan.service"));
     }
 
     #[test]

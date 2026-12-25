@@ -58,13 +58,22 @@ Each site runs 1 to 8 queue workers, all instances of the one template unit: `{{
 
 ## Restarts without 502s
 
-A deploy switches `current`, then runs `systemctl restart` on the web unit. The old process finishes its requests for up to `SERVER_SHUTDOWN_TIMEOUT` (20 s) and exits, then the new one starts and binds the port. While nothing listens, Caddy cannot connect. `lb_try_duration 10s` and `lb_try_interval 250ms` make Caddy hold each such request and try again every 250 ms for up to 10 s instead of answering 502 at once:
+A deploy switches `current`, then runs `systemctl restart` on the web unit. The old process finishes its requests for up to `SERVER_SHUTDOWN_TIMEOUT` (20 s) and exits, then the new one starts and binds the port. While nothing listens, Caddy cannot connect. `lb_try_duration 30s` and `lb_try_interval 500ms` make Caddy hold each such request and try again every 500 ms for up to 30 s instead of answering 502 at once. That is 20 s for the old process and 10 s for the start of the new one:
 
 - A request whose connection failed never reached the app, so Caddy always retries it, whatever its method.
-- A request that reached the app and then failed (the old process closed the connection mid-request) is not sent again: `lb_retry_match expression false`. With Caddy's default, a `GET` that the app cuts off runs again and again for 10 s, 24 times in our measurement. Caddy's own connection pool may still send a `GET` once more when the app closes a kept connection, and never a `POST`.
-- A request still waiting after 10 s gets the 502. An app that needs longer to start than that still shows a gap; so does one that takes the full shutdown timeout to drain.
+- A request that reached the app and then failed (the old process closed the connection mid-request) is not sent again: `lb_retry_match expression false`. With Caddy's default, a `GET` that the app cuts off runs again and again for all of that time. Caddy's own connection pool may still send a `GET` once more when the app closes a kept connection, and never a `POST`.
+- A request still waiting after 30 s gets the 502. An app that takes the full shutdown timeout to drain and then more than 10 s to start still shows a gap.
+- The other side: when an app is really down, its visitors wait 30 s for the 502, and more of them wait at the same time. Measured with 50 new visitors a second for 40 s at a stopped app on 2 processors:
 
-Nginx cannot wait like that. While it cannot connect, it passes the request to `{{site}}-hold.socket`. There systemd keeps it until `{{site}}-hold.service` sees the port open, for up to 10 s, and `systemd-socket-proxyd` passes it on. A failed connection may always go on. A request that reached the app may go on once, and a `POST` never ([decision 0029](../../docs/decisions/0029-nginx.md)).
+  | Caddy waits | tries again every | processor time | memory before, and at most |
+  |---|---|---|---|
+  | 10 s | 250 ms | 18 s | 71 MB, 121 MB |
+  | 30 s | 250 ms | 27 s | 95 MB, 225 MB |
+  | 30 s | 500 ms | 19 s | 93 MB, 212 MB |
+
+  So a try every 500 ms keeps the processor time where it was, and the first page after a restart comes at most 250 ms later. The memory is the price: Caddy grew by 119 MB instead of 50, because three times as many visitors wait at once. It is accepted, because an app is restarted at every deploy and is rarely down. The panel's own check gives up after 10 s and says "no answer", as it did before.
+
+Nginx cannot wait like that. While it cannot connect, it passes the request to `{{site}}-hold.socket`. There systemd keeps it until `{{site}}-hold.service` sees the port open, and `systemd-socket-proxyd` passes it on. That service starts only after the new process, so its 10 s do not count while the old one finishes its requests. A failed connection may always go on. A request that reached the app may go on once, and a `POST` never ([decision 0029](../../docs/decisions/0029-nginx.md)).
 
 This is not blue/green: requests wait for the gap instead of failing. Running the new release on a second port and switching Caddy's upstream is planned for later.
 
