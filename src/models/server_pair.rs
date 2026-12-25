@@ -72,6 +72,8 @@ pub enum PairProblem {
     Database,
     /// The agent of the database server does not know the question yet.
     Agent,
+    /// The agent of the app server does not know the database program yet.
+    AppAgent,
     /// One of the two servers did not let Sokmo in.
     Server,
     /// The database server did not open its firewall.

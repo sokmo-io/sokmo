@@ -195,11 +195,16 @@ pub async fn site(team: &Team) -> laravel::Result<Site> {
 
 /// Moves the site's database into MySQL of this version, before it has backups.
 pub async fn in_mysql(world: &World, version: &str) -> laravel::Result<()> {
+    in_program(world, "mysql", version).await
+}
+
+/// The same for MySQL or MariaDB.
+pub async fn in_program(world: &World, kind: &str, version: &str) -> laravel::Result<()> {
     let mut site = Site::find_or_fail(world.site.id).await?;
-    update!(site { database_kind: "mysql" }).await?;
+    update!(site { database_kind: kind }).await?;
     create!(ServerDatabase {
         server_id: site.server_id,
-        kind: "mysql",
+        kind,
         version,
         state: ProgramState::Ready,
         actor: "Acme",
@@ -210,9 +215,14 @@ pub async fn in_mysql(world: &World, version: &str) -> laravel::Result<()> {
 
 /// The end of a backup of MySQL, as the agent tells it.
 pub fn mysql_job(backup: &Backup, bytes: usize, release: &str, unsteady: &str) -> FakeResponse {
+    program_job(backup, "mysql", bytes, release, unsteady)
+}
+
+/// The same for MySQL or MariaDB.
+pub fn program_job(backup: &Backup, kind: &str, bytes: usize, release: &str, unsteady: &str) -> FakeResponse {
     let id = backup.job_id.unwrap();
     FakeResponse::ok().stdout(format!(
-        r#"{{"answer":"job","id":"{id}","kind":"back_up","state":"succeeded","step":"uploading","started_at":1,"updated_at":9,"finished_at":9,"bytes":{bytes},"problem":null,"database":"mysql","release":"{release}","unsteady":{unsteady}}}"#
+        r#"{{"answer":"job","id":"{id}","kind":"back_up","state":"succeeded","step":"uploading","started_at":1,"updated_at":9,"finished_at":9,"bytes":{bytes},"problem":null,"database":"{kind}","release":"{release}","unsteady":{unsteady}}}"#
     ))
 }
 

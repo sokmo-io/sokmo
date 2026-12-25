@@ -271,8 +271,6 @@ impl SiteCoverage {
         }
         let agent = sokmo_engine::agent::USER;
         let first_day = laravel::now().minus(FIRST_HOURS.hours()).timestamp();
-        // Sokmo does not back up MariaDB, so there is nothing to plan for it.
-        let not_backed_up = DatabaseKind::Mariadb.key();
         let rows: Vec<CoverageRow> = db::query!(
             "SELECT sites.public_id AS id, sites.name, sites.domain, servers.public_id AS server_id,
                 servers.name AS server,
@@ -326,7 +324,6 @@ impl SiteCoverage {
                     OR active.updated_at >= {changed_since}::timestamptz
                     OR opened.updated_at >= {changed_since}::timestamptz)
                 AND EXISTS (SELECT 1 FROM site_databases WHERE site_databases.site_id = sites.id)
-                AND sites.database_kind <> {not_backed_up}
              ORDER BY sites.name, sites.id"
         )
         .select_as()
@@ -338,14 +335,12 @@ impl SiteCoverage {
     /// `late` can have had a run since then.
     pub async fn count(team_id: u64, late: Timestamp) -> laravel::Result<TeamCount> {
         let team = i64::try_from(team_id)?;
-        let not_backed_up = DatabaseKind::Mariadb.key();
         let now = laravel::now().timestamp();
         let counted = db::query!(
             // Materialized, or PostgreSQL looks for the database of a site once for each number.
             "WITH all_sites AS MATERIALIZED (
                 SELECT sites.public_id, plans.every, plans.time_zone, plans.next_run_at, plans.updated_at,
-                    sites.database_kind <> {not_backed_up}
-                        AND EXISTS (SELECT 1 FROM site_databases WHERE site_databases.site_id = sites.id) AS covered
+                    EXISTS (SELECT 1 FROM site_databases WHERE site_databases.site_id = sites.id) AS covered
                 FROM sites LEFT JOIN backup_plans plans ON plans.site_id = sites.id
                 WHERE sites.team_id = {team} AND sites.removing_at IS NULL
              )

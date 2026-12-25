@@ -93,6 +93,41 @@ pub fn accepted(composer: &str, lock: Option<&str>, today: Day) -> Option<Php> {
     Some(php(&composer, locked(lock.as_ref()), today))
 }
 
+/// The main version that `11.4.2`, `^10.0` or `>=10.1 <12` begins with. With only an upper end, such as
+/// `<11.0`, it is the newest one below that. Of several ranges Composer takes the newest.
+fn main_version(asked: &str) -> Option<u32> {
+    let lowest = |mut range: &str| {
+        let mut below: Option<u32> = None;
+        loop {
+            range = range.trim_start_matches([' ', ',']);
+            let version = range.trim_start_matches(['<', '>', '=', '!', '^', '~']);
+            let sign = &range[..range.len() - version.len()];
+            let version = version.trim_start();
+            let end = version.find([' ', ',']).unwrap_or(version.len());
+            if end == 0 {
+                return below;
+            }
+            // `<11.0.0-dev` and `<11.0@beta` end at the same main version as `<11.0`.
+            let number = version[..end].split(['-', '@']).next().unwrap_or_default();
+            let mut parts = number.trim_start_matches('v').split('.');
+            let major: Option<u32> = parts.next().and_then(|major| major.parse().ok());
+            match (sign, major) {
+                (_, None) => {}
+                ("<" | "<=", Some(major)) => {
+                    let none_of_it = sign == "<" && parts.all(|part| part == "0");
+                    let newest = major.checked_sub(none_of_it.into())?;
+                    below = Some(below.map_or(newest, |below| below.min(newest)));
+                }
+                ("!=" | "<>", _) => {}
+                (_, major) => return major,
+            }
+            range = &version[end..];
+        }
+    };
+    let ranges = asked.split('|').filter(|range| !range.trim().is_empty());
+    ranges.map(lowest).collect::<Option<Vec<u32>>>()?.into_iter().max()
+}
+
 pub fn describe(files: &Files, composer: &Value, today: Day, project: &mut Project) {
     let lock = files.json(COMPOSER_LOCK);
     let packages = locked(lock.as_ref());
@@ -108,6 +143,7 @@ pub fn describe(files: &Files, composer: &Value, today: Day, project: &mut Proje
             .map(|asked| Answer::guessed(asked, COMPOSER))
             .unwrap_or_default(),
     };
+    project.laravel_major = project.laravel.value.as_deref().and_then(main_version);
     project.php = Some(php(composer, packages, today));
     project.frontend = frontend(files, composer);
 

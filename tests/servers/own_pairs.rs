@@ -898,3 +898,69 @@ async fn one_new_server_joins_one_that_is_there(app: Application) -> laravel::Re
     assert_eq!(Server::find_or_fail(world.web.id).await?.status, ServerStatus::Ready);
     Ok(())
 }
+
+#[laravel::test(app=panel)]
+async fn mariadb_works_for_two_servers_of_ones_own_too(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let world = own().await?;
+    ServerPair::query().delete().await?;
+
+    // The database server that is there keeps what it has.
+    create!(app::models::ServerDatabase {
+        server_id: world.data.id,
+        kind: "mariadb",
+        version: "11.8",
+        actor: "owner",
+        state: app::models::ProgramState::Ready,
+    })
+    .await?;
+    let page = app.get("/servers/create").acting_as(&world.user).await;
+    page.assert_inertia().equals("pair_servers.1.program", "mariadb");
+    let mut half = form();
+    half["app"] = json!({ "server_id": world.web.public_id });
+    half["database"] = json!({ "server_id": world.data.public_id });
+    let mut new_keeper = half.clone();
+    new_keeper["database"] = json!({ "name": "db-3" });
+    new_keeper["database_kind"] = json!("mariadb");
+    new_keeper["database_version"] = json!("12.3");
+    for form in [&half, &new_keeper] {
+        let refused = send(&app, &world.user, form).await;
+        refused.assert_status(422);
+        let reason = refused.json()["errors"]["app.server_id"][0].to_string();
+        assert!(
+            reason.contains("MariaDB needs sokmo-agent 0.17.0 or later, and app-1 has 0.15.0."),
+            "{reason}"
+        );
+    }
+    let mut web = world.web.clone();
+    update!(web {
+        agent_version: "0.17.0"
+    })
+    .await?;
+    send(&app, &world.user, &half).await.assert_ok();
+    let (pair, ..) = halves().await?;
+    assert_eq!(
+        (pair.database_kind.as_str(), pair.database_version.as_str()),
+        ("mariadb", "11.8")
+    );
+    ServerPair::query().delete().await?;
+
+    // A new one gets what the form says. Without sites it needs less memory than MySQL.
+    let mut new = form();
+    new["database_kind"] = json!("mariadb");
+    new["app"] = json!({ "name": "app-2" });
+    new["database"] = json!({ "name": "db-2" });
+    let version = send(&app, &world.user, &new).await;
+    version.assert_status(422).assert_invalid(&["database_version"]);
+    new["database_version"] = json!("12.3");
+    let body = send(&app, &world.user, &new).await.json();
+    let small = machine(&world.user, 13, 960, json!([])).await?;
+    let reply = report(&app, &path(&body["commands"][1]), &small).await;
+    assert_eq!(reply["proceed"], true, "{reply}");
+    let (pair, ..) = halves().await?;
+    assert_eq!(
+        (pair.database_kind.as_str(), pair.database_version.as_str()),
+        ("mariadb", "12.3")
+    );
+    Ok(())
+}

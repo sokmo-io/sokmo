@@ -86,7 +86,7 @@ fn sent(runner: &FakeRunner) -> JobRequest {
 fn form(server: &Server) -> Value {
     json!({
         "server_id": server.public_id, "name": "shop", "domain": "shop.example.com", "repository": "acme/shop",
-        "branch": "main", "runtime": "php", "php_version": "8.4"
+        "branch": "main", "runtime": "php", "php_version": "8.4", "database_kind": "postgresql"
     })
 }
 
@@ -1323,7 +1323,7 @@ async fn an_agent_creates_and_reads_a_php_site_over_mcp(app: Application) -> lar
     let site = |more: Value| {
         let mut site = json!({
             "server_id": server.id, "name": "shop", "domain": "shop.example.com", "repository": "acme/shop",
-            "branch": "main", "runtime": "php"
+            "branch": "main", "runtime": "php", "database_kind": "postgresql"
         });
         for (key, value) in more.as_object().into_iter().flatten() {
             site[key] = value.clone();

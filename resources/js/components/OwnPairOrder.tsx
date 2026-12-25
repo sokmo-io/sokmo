@@ -295,7 +295,7 @@ export function OwnPairOrder({ attempt, pair_databases, pair_servers, blocked }:
     };
 
     const memory =
-        here.database || kind === 'postgresql'
+        here.database || offer.least_memory_mb <= 1024
             ? '1 GB memory'
             : fresh.length === 2
               ? `1 GB memory, ${formatGigabytes(offer.least_memory_mb)} for ${partName(kind)}`

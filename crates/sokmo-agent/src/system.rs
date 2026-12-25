@@ -817,7 +817,7 @@ fn configure_server(host: &impl Host, role: ProvisionRole, sites: Result<(Vec<re
 fn limit_sites(host: &impl Host) -> Result<()> {
     host.check_directory("/etc/systemd/system")?;
     let slice = Tuning::new(Tuning::memory(host)?, 0)
-        .beside(crate::database::other(host)?)
+        .beside(crate::database::there(host)?)
         .slice();
     change(host, [(SLICE, Some(slice.as_str()))], || {
         host.exec(SYSTEMCTL, &["daemon-reload"])?;

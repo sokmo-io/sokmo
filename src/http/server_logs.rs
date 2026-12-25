@@ -45,12 +45,12 @@ impl ServerLogs {
         if role.needs("postgresql") {
             logs.push(ServerLog::Postgresql);
         }
-        if programs
-            .iter()
-            .any(|program| program.kind == DatabaseKind::Mysql && program.state == ProgramState::Ready)
-        {
-            logs.push(ServerLog::Mysql);
-        }
+        let ready = programs.iter().filter(|program| program.state == ProgramState::Ready);
+        logs.extend(ready.filter_map(|program| match program.kind {
+            DatabaseKind::Postgresql => None,
+            DatabaseKind::Mysql => Some(ServerLog::Mysql),
+            DatabaseKind::Mariadb => Some(ServerLog::Mariadb),
+        }));
         logs.extend([ServerLog::System, ServerLog::Agent]);
         logs
     }

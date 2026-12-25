@@ -2269,39 +2269,45 @@ async fn php_gets_the_authority_of_mysql_in_a_line_of_its_own(app: Application) 
     use app::actions::environments;
     support::FakeRemote::new().install(&app);
     let (_, team) = support::owner().await?;
-    let (mut site, ..) = mysql_site(&team, "0.15.0", true).await?;
-    update!(site {
-        runtime: app::models::Runtime::Php
-    })
-    .await?;
-    let address = "mysql://shop:secret@203.0.113.4:3306/shop";
-    let public = format!("{address}?ssl-mode=verify_identity&ssl-ca=/home/shop/database-ca.pem");
-    environments::set_database_url(&mut site, &public).await?;
-    assert_eq!(line(&site, "MYSQL_ATTR_SSL_CA"), Some("/home/shop/database-ca.pem"));
-    assert_eq!(line(&site, "DB_URL"), Some("\"${DATABASE_URL}\""));
-    // A path is no secret, so people can read it on the page.
-    assert!(
-        site.environment_config_keys
-            .iter()
-            .any(|key| key == "MYSQL_ATTR_SSL_CA")
-    );
+    for (kind, agent) in [("mysql", "0.15.0"), ("mariadb", "0.17.0")] {
+        let (mut site, ..) = mysql_site(&team, agent, true).await?;
+        update!(site {
+            runtime: app::models::Runtime::Php,
+            database_kind: kind,
+        })
+        .await?;
+        let address = &format!("{kind}://shop:secret@203.0.113.4:3306/shop");
+        let public = format!("{address}?ssl-mode=verify_identity&ssl-ca=/home/shop/database-ca.pem");
+        // The driver of Laravel with the same name.
+        let values = environments::baseline(&site, Some(address));
+        assert!(values.contains(&("DB_CONNECTION", kind.to_owned())), "{values:?}");
+        environments::set_database_url(&mut site, &public).await?;
+        assert_eq!(line(&site, "MYSQL_ATTR_SSL_CA"), Some("/home/shop/database-ca.pem"));
+        assert_eq!(line(&site, "DB_URL"), Some("\"${DATABASE_URL}\""));
+        // A path is no secret, so people can read it on the page.
+        assert!(
+            site.environment_config_keys
+                .iter()
+                .any(|key| key == "MYSQL_ATTR_SSL_CA")
+        );
 
-    environments::set_database_url(&mut site, address).await?;
-    assert_eq!(line(&site, "MYSQL_ATTR_SSL_CA"), None);
-    assert!(
-        !site
-            .environment_config_keys
-            .iter()
-            .any(|key| key == "MYSQL_ATTR_SSL_CA")
-    );
+        environments::set_database_url(&mut site, address).await?;
+        assert_eq!(line(&site, "MYSQL_ATTR_SSL_CA"), None);
+        assert!(
+            !site
+                .environment_config_keys
+                .iter()
+                .any(|key| key == "MYSQL_ATTR_SSL_CA")
+        );
 
-    // Without an address of ours, the line is the person's own.
-    update!(site {
-        environment: "MYSQL_ATTR_SSL_CA=/etc/own.pem\n"
-    })
-    .await?;
-    environments::set_database_url(&mut site, address).await?;
-    assert_eq!(line(&site, "MYSQL_ATTR_SSL_CA"), Some("/etc/own.pem"));
+        // Without an address of ours, the line is the person's own.
+        update!(site {
+            environment: "MYSQL_ATTR_SSL_CA=/etc/own.pem\n"
+        })
+        .await?;
+        environments::set_database_url(&mut site, address).await?;
+        assert_eq!(line(&site, "MYSQL_ATTR_SSL_CA"), Some("/etc/own.pem"));
+    }
     Ok(())
 }
 
@@ -2331,6 +2337,74 @@ async fn an_agent_that_knows_only_postgresql_is_never_asked_for_mysql(app: Appli
                 .iter()
                 .any(|key| matches!(key.as_str(), "site.database" | "database.grant" | "database.revoke"))
         );
+    }
+    Ok(())
+}
+
+/// MariaDB goes the way of MySQL with a word of its own, in the address and to the agent.
+#[laravel::test]
+async fn a_site_in_mariadb_gets_an_address_with_that_name(app: Application) -> laravel::Result<()> {
+    use app::models::ServerDatabase;
+    let _queue = laravel::queue::fake();
+    let (_, team) = support::owner().await?;
+    for agent in ["0.16.0", "0.17.0"] {
+        let runner = support::FakeRemote::new().install(&app);
+        runner.on_key(
+            "agent.version",
+            FakeResponse::ok().stdout(format!("sokmo-agent {agent} protocol 1 configured")),
+        );
+        runner.on(
+            |cmd| cmd.key == "database.grant" && stdin(cmd).contains("\"public\":true"),
+            FakeResponse::ok().stdout(CA),
+        );
+        // Only the public address works.
+        runner.on(
+            |cmd| cmd.key == "database.probe" && cmd.script.contains("10.9.2.5"),
+            FakeResponse::exit(1),
+        );
+        let (mut site, web, db) = mysql_site(&team, agent, true).await?;
+        share_a_network(&web, &db).await?;
+        update!(site {
+            database_kind: "mariadb"
+        })
+        .await?;
+        update!(ServerDatabase::query().filter(ServerDatabase::server_id.is_in([web.id, db.id])) {
+            kind: "mariadb",
+            version: "12.3",
+        })
+        .await?;
+        Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+            .await
+            .assert_succeeded();
+        let site = Site::find_or_fail(site.id).await?;
+        let history = runner.history();
+        let sent: Vec<_> = history
+            .iter()
+            .filter(|cmd| matches!(cmd.key.as_str(), "site.database" | "database.grant" | "database.revoke"))
+            .collect();
+        if agent == "0.16.0" {
+            assert_eq!(site.setup_status, SetupStatus::Failed);
+            let error = site.setup_error.unwrap_or_default();
+            let wanted = "needs sokmo-agent 0.17.0 or later for a site with MariaDB";
+            assert!(error.contains(wanted), "{error}");
+            assert!(sent.is_empty());
+            continue;
+        }
+        assert_eq!(site.setup_status, SetupStatus::Ok, "{:?}", site.setup_error);
+        let name = site.database_name();
+        let file = format!("{}/shared/database-ca.pem", site.base_dir());
+        let url = line(&site, "DATABASE_URL").unwrap();
+        assert!(url.starts_with(&format!("mariadb://{name}:")), "{url}");
+        assert!(
+            url.ends_with(&format!(
+                "@203.0.113.4:3306/{name}?ssl-mode=verify_identity&ssl-ca={file}"
+            )),
+            "{url}"
+        );
+        assert!(!sent.is_empty());
+        for cmd in &sent {
+            assert!(stdin(cmd).contains("\"kind\":\"mariadb\""), "{}", cmd.key);
+        }
     }
     Ok(())
 }

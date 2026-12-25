@@ -82,7 +82,7 @@ export interface MakingServer {
     /** What ran there before Sokmo, while somebody has to say what happens to it. */
     question?: {
         programs: FoundProgram[];
-        /** This PostgreSQL takes the place of the MySQL that the server was to get. */
+        /** This PostgreSQL takes the place of the MySQL or MariaDB that the server was to get. */
         postgresql: number | null;
         /** An old database that the app server can go on using. */
         keep?: {
@@ -98,7 +98,7 @@ export interface MakingServer {
 export interface MakingPair {
     id: PublicId;
     state: 'making' | 'testing' | 'connected' | 'failed';
-    problem: 'database' | 'agent' | 'server' | 'firewall' | 'unreachable' | 'panel' | null;
+    problem: 'database' | 'agent' | 'app_agent' | 'server' | 'firewall' | 'unreachable' | 'panel' | null;
     message: string | null;
     detail: string | null;
     /** What the test went over. */
@@ -107,6 +107,8 @@ export interface MakingPair {
     shares_network: boolean | null;
     /** The firewall is open for the test. */
     open: boolean;
+    /** Sokmo lost the database server during the installation, and waits for it. */
+    unclear?: boolean;
     /** Another test may find a private network by now. */
     can_test_again: boolean;
     kind: DatabaseKind;

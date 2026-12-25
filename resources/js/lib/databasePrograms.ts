@@ -23,6 +23,12 @@ export const hasSecondProgram = (programs: ServerProgram[] = []): boolean =>
 /** The databases of a server with the question open. */
 export const addProgramHref = (id: string, kind: DatabaseKind) => `/servers/${id}/databases?add=${kind}`;
 
+/** The memory of a server with one of the programs that can be added, or with none of them. */
+export const memoryWith = (memory: ServerMemory, kind: string | null): ServerMemory => ({
+    ...memory,
+    offered: memory.offered.filter((program) => program.kind === kind),
+});
+
 export interface MemoryLayer {
     key: 'kept' | 'free' | DatabaseKind;
     mb: number;
@@ -38,9 +44,12 @@ const nowAndMost = ({ now, most }: ProgramMemory): string =>
 /** Rounded as it is shown. */
 const shown = (mb: number) => Math.round((mb / 1024) * 10);
 
-/** What stands in the memory of a server from its bottom up, and what is left when all of it is busy. */
+/**
+ * What stands in the memory of a server from its bottom up, and what is left when all of it is busy. `offered`
+ * holds the chosen one only, see `memoryWith`.
+ */
 export function memoryLayers(memory: ServerMemory): { layers: MemoryLayer[]; free: number } {
-    const programs = [...memory.programs, ...(memory.offered ? [memory.offered] : [])];
+    const programs = [...memory.programs, ...memory.offered];
     // Of the rounded numbers, so that the parts of the picture add up to the whole.
     const taken = programs.reduce((sum, { most }) => sum + shown(most), shown(memory.kept));
     const free = ((shown(memory.total) - taken) / 10) * 1024;

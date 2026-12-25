@@ -1077,7 +1077,7 @@ impl PanelApi for Panel {
                         Some(id) => Some(team_server(caller, id).await?.public_id),
                         None => None,
                     },
-                    database_kind: site.database_kind.map(|kind| new_sites::kind_key(kind).to_owned()),
+                    database_kind: whole.database_kind.map(|kind| new_sites::kind_key(kind).to_owned()),
                     database_version: site.database_version,
                     user_name: None,
                     database_user: None,

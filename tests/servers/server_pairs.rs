@@ -265,7 +265,7 @@ async fn an_order_that_cannot_work_makes_nothing(app: Application) -> laravel::R
         ("/app/price_monthly", json!("11.0"), "app.size"),
         ("/database/price_monthly", json!("12.0"), "database.size"),
         ("/database/size", json!("s-8gb"), "database.size"),
-        ("/database_kind", json!("mariadb"), "database_kind"),
+        ("/database_kind", json!("oracle"), "database_kind"),
         ("/database_version", json!("5.7"), "database_version"),
         ("/region", json!("nyc2"), "region"),
     ] {
@@ -419,7 +419,10 @@ async fn other_settings_for_a_failed_server_keep_the_pair(app: Application) -> l
         .equals("pair_databases.0.kind", "mysql")
         .equals("pair_databases.0.suggested", "9.7")
         .equals("pair_databases.0.least_memory_mb", 2048)
-        .equals("pair_databases.1.kind", "postgresql");
+        .equals("pair_databases.1.kind", "mariadb")
+        .equals("pair_databases.1.suggested", "12.3")
+        .equals("pair_databases.1.least_memory_mb", 1024)
+        .equals("pair_databases.2.kind", "postgresql");
 
     let response = app
         .post("/servers/droplets")
@@ -628,6 +631,33 @@ async fn mysql_comes_first_and_then_the_proof(app: Application) -> laravel::Resu
 }
 
 #[laravel::test]
+async fn a_pair_can_have_mariadb(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let world = World::new("mariadb", "12.3", [Some(NETWORK); 2]).await?;
+    for mut server in [world.web.clone(), world.data.clone()] {
+        update!(server {
+            agent_version: "0.17.0"
+        })
+        .await?;
+    }
+    assert_eq!(world.step().await?.state, PairState::Making);
+    queue.assert_pushed_times::<InstallDatabase>(1);
+    let added = ServerDatabase::query().first_or_fail().await?;
+    assert_eq!((added.kind.as_str(), added.version.as_str()), ("mariadb", "12.3"));
+    update!(ServerDatabase::query().filter(ServerDatabase::server_id.eq(world.data.id)) {
+        state: ProgramState::Ready,
+    })
+    .await?;
+    assert_eq!(world.step().await?.state, PairState::Connected);
+    assert_eq!(
+        world.asked(),
+        [request("open", "mariadb", false), request("close", "mariadb", false)]
+    );
+    app.travel(1.minute());
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_failed_installation_is_tried_again_by_a_person(app: Application) -> laravel::Result<()> {
     let queue = queue::fake();
     let world = World::new("mysql", "9.7", [Some(NETWORK); 2]).await?;
@@ -831,5 +861,229 @@ async fn it_waits_for_both_servers_and_for_whoever_works_on_it(_app: Application
         (PairState::Failed, Some(PairProblem::Server))
     );
     assert_eq!(failed.detail.as_deref(), Some("Sokmo could not connect to db-1."));
+    Ok(())
+}
+
+/// The database server is ready first, and its page can add a program too.
+#[laravel::test]
+async fn a_pair_that_waits_keeps_its_choice(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let world = World::new("mariadb", "12.3", [Some(NETWORK); 2]).await?;
+    for mut server in [world.web.clone(), world.data.clone()] {
+        update!(server {
+            agent_version: "0.17.0"
+        })
+        .await?;
+    }
+    let url = format!("/servers/{}/databases", world.data.public_id);
+    for (kind, version, field) in [("mysql", "9.7", "kind"), ("mariadb", "11.8", "version")] {
+        let refused = app
+            .post(url.as_str())
+            .acting_as(&world.user)
+            .json(json!({ "kind": kind, "version": version }))
+            .await;
+        refused.assert_status(422);
+        let reason = refused.json()["errors"][field][0]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        assert!(reason.starts_with("db-1 waits for MariaDB 12.3"), "{reason}");
+    }
+    queue.assert_nothing_pushed();
+    let page = app.get("/sites/create").acting_as(&world.user).await;
+    let page = page.assert_inertia();
+    let refusal = page.prop("database_servers.0.databases.refusals.mysql");
+    assert!(refusal.is_some_and(Value::is_string));
+
+    page.equals(
+        "database_servers.0.databases.reserved",
+        json!({ "kind": "mariadb", "version": "12.3" }),
+    );
+
+    // The same choice is what the pair wants.
+    app.post(url.as_str())
+        .acting_as(&world.user)
+        .from(&url)
+        .json(json!({ "kind": "mariadb", "version": "12.3" }))
+        .await
+        .assert_redirect();
+    queue.assert_pushed_times::<InstallDatabase>(1);
+    Ok(())
+}
+
+/// Such as after a failure, when the server's page offers every program again.
+#[laravel::test]
+async fn a_pair_never_asks_for_a_program_that_is_not_there(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let mut world = World::new("mariadb", "12.3", [Some(NETWORK); 2]).await?;
+    update!(world.web {
+        agent_version: "0.17.0"
+    })
+    .await?;
+    create!(ServerDatabase {
+        server_id: world.data.id,
+        kind: "mysql",
+        version: "9.7",
+        state: ProgramState::Ready,
+        actor: "Alex",
+    })
+    .await?;
+    let failed = world.step().await?;
+    assert_eq!(
+        (failed.state, failed.problem),
+        (PairState::Failed, Some(PairProblem::Database))
+    );
+    let reason = "MySQL is on this server already. A server has MySQL or MariaDB, not both.";
+    assert_eq!(failed.detail.as_deref(), Some(reason));
+    assert!(world.asked().is_empty());
+    let again = app
+        .post(format!("/server-pairs/{}/connection", failed.public_id))
+        .acting_as(&world.user)
+        .json(json!({}))
+        .await;
+    again.assert_status(422);
+    assert_eq!(again.json()["errors"]["pair"][0], reason);
+
+    // Another version of the same program connects as well, and the pair says which one it is.
+    update!(ServerDatabase::query().filter(ServerDatabase::server_id.eq(world.data.id)) {
+        kind: "mariadb",
+        version: "11.8",
+    })
+    .await?;
+    update!(ServerPair::query().filter(ServerPair::id.eq(failed.id)) { state: PairState::Making }).await?;
+    let pair = world.step().await?;
+    assert_eq!(
+        (pair.state, pair.database_version.as_str()),
+        (PairState::Connected, "11.8")
+    );
+    Ok(())
+}
+
+/// The care of the server finds out how the installation ended, so the pair is not over before that.
+#[laravel::test]
+async fn a_pair_waits_while_nobody_knows_how_the_installation_ended(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let world = World::new("mysql", "9.7", [Some(NETWORK); 2]).await?;
+    let mut added = create!(ServerDatabase {
+        server_id: world.data.id,
+        kind: "mysql",
+        version: "9.7",
+        state: ProgramState::Failed,
+        error: Some("Sokmo could not reach db-1 for two hours."),
+        job_id: Some(laravel::str::uuid7()),
+        actor: "Alex",
+    })
+    .await?;
+    let waits = world.step().await?;
+    assert_eq!((waits.state, waits.problem), (PairState::Making, None));
+    let project = Project::find_or_fail(world.web.project_id).await?;
+    let page = app
+        .get(format!("/projects/{}", project.public_id))
+        .acting_as(&world.user)
+        .await;
+    let page = page.assert_inertia();
+    let steps = page.prop("making.0.database.steps").and_then(Value::as_array).unwrap();
+    // Nothing runs that the panel knows of.
+    assert_eq!(steps.last().unwrap()["status"], "pending");
+    assert_eq!(steps.last().unwrap().get("started_at"), None);
+    page.equals("making.0.unclear", true);
+
+    update!(added {
+        state: ProgramState::Ready,
+        error: None::<String>,
+    })
+    .await?;
+    assert_eq!(world.step().await?.state, PairState::Connected);
+    Ok(())
+}
+
+/// The connection would work, and the first site with MariaDB would not.
+#[laravel::test]
+async fn both_servers_of_a_pair_need_an_agent_that_knows_the_program(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let mut world = World::new("mariadb", "12.3", [Some(NETWORK); 2]).await?;
+    create!(ServerDatabase {
+        server_id: world.data.id,
+        kind: "mariadb",
+        version: "12.3",
+        state: ProgramState::Ready,
+        actor: "Alex",
+    })
+    .await?;
+    update!(world.data {
+        agent_version: "0.17.0"
+    })
+    .await?;
+    let failed = world.step().await?;
+    assert_eq!(failed.state, PairState::Failed);
+    let detail = failed.detail.unwrap_or_default();
+    assert!(
+        detail.starts_with("MariaDB needs sokmo-agent 0.17.0 or later, and app-1 has 0.15.0."),
+        "{detail}"
+    );
+    assert!(world.asked().is_empty());
+    let project = Project::find_or_fail(world.web.project_id).await?;
+    let page = app
+        .get(format!("/projects/{}", project.public_id))
+        .acting_as(&world.user)
+        .await;
+    page.assert_inertia().equals("making.0.problem", "app_agent").equals(
+        "making.0.message",
+        "The app server needs a newer agent for this database.",
+    );
+
+    update!(world.web {
+        agent_version: "0.17.0"
+    })
+    .await?;
+    app.post(format!("/server-pairs/{}/connection", failed.public_id))
+        .acting_as(&world.user)
+        .await
+        .assert_redirect();
+    assert_eq!(world.step().await?.state, PairState::Connected);
+    Ok(())
+}
+
+/// A server that has just come has no version in the panel yet.
+#[laravel::test]
+async fn a_pair_asks_an_app_server_for_the_version_that_nobody_wrote_down(_app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    for (says, state) in [
+        (Some("0.16.0"), PairState::Failed),
+        (None, PairState::Failed),
+        (Some("0.17.0"), PairState::Connected),
+    ] {
+        ServerPair::query().delete().await?;
+        let mut world = World::new("mariadb", "12.3", [Some(NETWORK); 2]).await?;
+        create!(ServerDatabase {
+            server_id: world.data.id,
+            kind: "mariadb",
+            version: "12.3",
+            state: ProgramState::Ready,
+            actor: "Alex",
+        })
+        .await?;
+        update!(world.web {
+            agent_version: None::<String>
+        })
+        .await?;
+        let answer = says.map_or(FakeResponse::exit(1), |version| {
+            FakeResponse::ok().stdout(format!("sokmo-agent {version} protocol 1 configured"))
+        });
+        world.remote.app.runner.on_key("agent.version", answer);
+        let pair = world.step().await?;
+        assert_eq!(pair.state, state, "{says:?} {:?}", pair.detail);
+        assert_eq!(Server::find_or_fail(world.web.id).await?.agent_version.as_deref(), says);
+        if state == PairState::Failed {
+            assert_eq!(pair.problem, Some(PairProblem::AppAgent));
+            let detail = pair.detail.unwrap_or_default();
+            let reason = says.map_or(
+                "app-1 did not say which agent it has.",
+                |_| "MariaDB needs sokmo-agent 0.17.0 or later, and app-1 has 0.16.0.",
+            );
+            assert!(detail.starts_with(reason), "{detail}");
+            assert!(world.asked().is_empty());
+        }
+    }
     Ok(())
 }

@@ -6,7 +6,6 @@ use std::collections::HashSet;
 use laravel::prelude::*;
 use laravel::validation::invalid;
 use serde::Serialize;
-use sokmo_engine::database::DatabaseKind;
 
 use super::environments::{self, UpdateEnvironment};
 use crate::models::{Runtime, SetupStatus, Site, User, environment_key};
@@ -76,7 +75,7 @@ pub fn compare(site: &Site, pasted: &[PastedKey]) -> Vec<Comparison> {
     } else {
         environments::baseline(site, None)
     };
-    let backed_up = site.uses_program() && site.database_program() != DatabaseKind::Mariadb;
+    let backed_up = site.uses_program();
     pasted
         .iter()
         .map(|entry| {

@@ -1632,6 +1632,8 @@ pub enum DatabaseKindChoice {
     Postgresql,
     /// MySQL.
     Mysql,
+    /// MariaDB.
+    Mariadb,
     /// One file in the folder of the site.
     Sqlite,
 }
@@ -1644,12 +1646,13 @@ pub struct NewSite {
     pub project: Option<String>,
     /// local (default for app_database), server (default for app), or none.
     pub database: Option<DatabaseChoice>,
-    /// postgresql (default), mysql or sqlite. A server without MySQL gets it first, and the site's
-    /// setup waits for that. sqlite is a file in the site's folder: leave out database then.
-    /// Sokmo does not back up MySQL or SQLite yet.
+    /// mysql, mariadb, postgresql or sqlite. Defaults to postgresql for rust and go; for php you are
+    /// asked. A server without the chosen program gets it first, and the site's setup waits for that.
+    /// A server has mysql or mariadb, not both. sqlite is a file in the site's folder: leave out
+    /// database then. Sokmo does not back up SQLite yet.
     pub database_kind: Option<DatabaseKindChoice>,
-    /// With mysql on a server that does not have it yet: 9.7 (default) or 8.4. It is one version for
-    /// all sites whose database is there.
+    /// On a server that does not have the program yet: 9.7 (default) or 8.4 of mysql, 12.3 (default)
+    /// or 11.8 of mariadb. It is one version for all sites whose database is there.
     pub database_version: Option<String>,
     /// Ready database host in the app server’s project from list_servers, required with server.
     pub database_server_id: Option<i64>,

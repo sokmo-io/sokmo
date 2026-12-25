@@ -15,7 +15,7 @@ use serde_json::json;
 use tokio::sync::OnceCell;
 
 use crate::actions::database_answers::SiteDatabaseStopped;
-use crate::actions::database_programs::NewProgram;
+use crate::actions::database_programs::{NewProgram, Refusals, guest_refusals};
 use crate::actions::environments::PlainSettings;
 use crate::actions::health::Unchecked;
 use crate::actions::php_extensions::SiteExtensions;
@@ -177,6 +177,8 @@ struct SharingSite {
 #[derive(Serialize)]
 struct ServerOption {
     databases: DatabaseHost,
+    #[serde(skip_serializing_if = "Refusals::is_empty")]
+    guest_refusals: Refusals,
     project_id: Uuid,
     role: crate::models::ServerRole,
     web_server: crate::models::WebServer,
@@ -589,6 +591,7 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
             reading.filter(|metric| !unreachable && metric.captured_at.diff_in_seconds(&now) <= METRICS_FRESH_SECONDS);
         servers.push(ServerOption {
             databases,
+            guest_refusals: guest_refusals(&server),
             sites: sites.len(),
             unreachable,
             read_at: reading.map(|metric| metric.captured_at),
@@ -631,7 +634,7 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
         props! {
             servers, has_database_servers, database_servers, github_connected, site_names,
             php => php_versions::choices(),
-            new_program => NewProgram::offered(),
+            new_programs => NewProgram::all(),
             reserved_slugs => crate::support::site_name::RESERVED,
             reserved_names => sokmo_engine::target::reserved_names()
         },

@@ -30,7 +30,16 @@ use crate::models::{
 };
 use crate::support::counted;
 
-const RESTORE_BY_HAND: &str = "Sokmo cannot restore a backup of MySQL yet. Download it and restore it by hand.";
+/// What the page says instead of offering a restore.
+fn restore_by_hand(program: DatabaseKind) -> Option<&'static str> {
+    match program {
+        DatabaseKind::Postgresql => None,
+        DatabaseKind::Mysql => Some("Sokmo cannot restore a backup of MySQL yet. Download it and restore it by hand."),
+        DatabaseKind::Mariadb => {
+            Some("Sokmo cannot restore a backup of MariaDB yet. Download it and restore it by hand.")
+        }
+    }
+}
 
 /// A backup in a list. It says where the file is, because a person may need it without the panel.
 #[derive(Serialize)]
@@ -128,7 +137,7 @@ impl BackupRow {
             program: backup.program(),
             release: backup.database_release.clone(),
             unsteady: backup.unsteady_tables.0.clone(),
-            restore_off: (backup.program() == DatabaseKind::Mysql).then_some(RESTORE_BY_HAND),
+            restore_off: restore_by_hand(backup.program()),
             storage: storage.map(|storage| storage.name.clone()),
             bucket: storage.map(|storage| storage.bucket.clone()),
             object_key: backup.object_key.clone(),

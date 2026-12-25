@@ -10,6 +10,7 @@ use std::net::IpAddr;
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use sokmo_engine::database::{DatabaseKind, DatabaseProgram};
+use sokmo_engine::database_programs::UnfinishedProgram;
 use sokmo_engine::job::JobProblem;
 use sokmo_engine::php::room::{MEASURES_ITSELF, database_beside_cache, database_fits, temporary_cache};
 use sokmo_engine::restore::Space;
@@ -32,8 +33,8 @@ use program::{MARIADB, MYSQL, Program};
 /// What Sokmo installed, from before its first package on.
 const STATE: &str = "/var/lib/sokmo/database.json";
 const UNFINISHED: &str = "/var/lib/sokmo/database-unfinished";
-/// From before the first start until [`finish`] is done. The program runs and its data stays, but no site
-/// gets it yet.
+/// From before the first start until the last step of [`install`]. The program runs and its data stays, but no
+/// site gets it yet.
 const STARTED: &str = "/var/lib/sokmo/database-started";
 /// Both programs keep their data here.
 pub const DATA: &str = "/var/lib/mysql";
@@ -102,7 +103,8 @@ fn begun(host: &impl Host) -> Result<Option<Installed>> {
     Ok(if host.exists(UNFINISHED)? { None } else { installed })
 }
 
-/// What [`configure`] looks after: [`other`], and one that it has to finish.
+/// What [`configure`] looks after, and what the others leave memory to: [`other`], and one that is not
+/// finished.
 pub fn there(host: &impl Host) -> Result<Option<DatabaseKind>> {
     Ok(begun(host)?.map(|installed| installed.kind))
 }
@@ -115,7 +117,7 @@ pub fn other(host: &impl Host) -> Result<Option<DatabaseKind>> {
 pub fn execute(args: &[&str], data: &[u8]) -> Result<()> {
     ensure!(data.is_empty(), "Unexpected input");
     match args {
-        ["status"] => crate::say(&status(&System)),
+        ["status"] => crate::say(&told(&System)?),
         // Asked every minute, also while another command holds the locks.
         ["answers"] => crate::say(&answers::read(&System)?),
         ["start", kind] => {
@@ -193,13 +195,10 @@ fn refuse(host: &impl Host, program: &Program, wanted: &Installed, space: &mut O
     let servers = packages(host, SERVERS)?;
     match state(host)? {
         Some(there) => {
-            // A try that ended before the first package does not bind the server to its version.
-            let nothing = host.exists(UNFINISHED)? && servers.is_empty();
-            ensure!(nothing || there.kind == wanted.kind, JobProblem::OtherDatabaseProgram);
-            ensure!(
-                nothing || there.version == wanted.version,
-                JobProblem::OtherDatabaseVersion
-            );
+            if binds(host, &servers)? {
+                ensure!(there.kind == wanted.kind, JobProblem::OtherDatabaseProgram);
+                ensure!(there.version == wanted.version, JobProblem::OtherDatabaseVersion);
+            }
             if ready(host)?.is_some() {
                 return Ok(());
             }
@@ -238,6 +237,27 @@ fn refuse(host: &impl Host, program: &Program, wanted: &Installed, space: &mut O
         bail!(JobProblem::DiskSpace);
     }
     Ok(())
+}
+
+/// Whether the server takes only the program and version in [`STATE`]. A try that ended before the first
+/// package does not bind it.
+fn binds(host: &impl Host, servers: &[(String, bool)]) -> Result<bool> {
+    Ok(!(host.exists(UNFINISHED)? && servers.is_empty()))
+}
+
+/// An installation that is not complete, and that keeps every other program and version away.
+fn unfinished(host: &impl Host) -> Result<Option<UnfinishedProgram>> {
+    if ready(host)?.is_some() {
+        return Ok(None);
+    }
+    let Some(there) = state(host)? else {
+        return Ok(None);
+    };
+    Ok(binds(host, &packages(host, SERVERS)?)?.then_some(UnfinishedProgram {
+        kind: there.kind,
+        version: there.version,
+        unfinished: true,
+    }))
 }
 
 const SERVERS: &[&str] = &["mysql*server*", "mariadb*server*", "percona*server*"];
@@ -365,6 +385,11 @@ fn finish(host: &impl Host, program: &Program, version: &str) -> Result<()> {
         "{} is not as Sokmo sets it up",
         program.kind.name()
     );
+    Ok(())
+}
+
+/// From here on it is there for sites. The caller has the lock of [`configure`].
+fn finished(host: &impl Host) -> Result<()> {
     if host.exists(STARTED)? {
         // Together, or a count between them finds nothing to share yet and takes the mark away.
         crate::change::will_share(host)?;
@@ -544,6 +569,7 @@ fn settings(host: &impl Host, program: &Program) -> Result<mysql_config::Setting
 fn make_room(host: &impl Host) -> Result<()> {
     let _locks = host::site_locks(host)?;
     system::share_with_databases(host)?;
+    finished(host)?;
     // The limit is right from the next change or the next agent on.
     if let Err(error) = crate::change::share_memory(host, None) {
         eprintln!("Cannot share the memory between the PHP sites: {error:#}");
@@ -588,6 +614,7 @@ pub fn configure(host: &impl Host) -> Result<()> {
     if first {
         finish(host, program, &installed.version)?;
         system::share_with_databases(host)?;
+        finished(host)?;
     } else if program.kind == DatabaseKind::Mysql {
         // Agents before 0.17.0 could be cut off right before it, and wrote nothing down.
         add_component(host, &installed.version)?;
@@ -694,6 +721,22 @@ pub fn ask_as(host: &impl Host, user: &str, sql: &str, seconds: &str, options: &
     args.extend(program.socket_options);
     args.extend(options);
     host.run("/usr/bin/timeout", &args, sql.as_bytes(), &[0])
+}
+
+/// One entry in the answer to `database status`.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Told {
+    Program(DatabaseProgram),
+    Unfinished(UnfinishedProgram),
+}
+
+/// The whole answer to `database status`. It fails when nobody can say what is unfinished: the panel then
+/// keeps what it knew.
+fn told(host: &impl Host) -> Result<Vec<Told>> {
+    let programs = status(host).into_iter().map(Told::Program);
+    let unfinished = unfinished(host)?.map(Told::Unfinished);
+    Ok(programs.chain(unfinished).collect())
 }
 
 /// The programs that Sokmo looks after. What one of them does not tell stays empty.

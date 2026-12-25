@@ -99,6 +99,21 @@ interrupted backup left in storage. The test of a storage connection ends after 
 Answers of webhooks and files of a repository are read up to a limit. An incident can have 100 notes, and you can always
 close it. Status pages show the newest notes and keep their pictures in a fixed amount of memory.
 
+A site can have its database in **MariaDB**, on its own server or on a database server: version 12.3, or 11.8. It stands
+beside MySQL, PostgreSQL and SQLite in the form for a new site, for a new pair of servers and on the Databases page of a server.
+An app whose files name MariaDB gets it as the suggestion. Backups with their tests, updates, logs, the security checks and the
+messages about a database that stopped work as with MySQL and say MariaDB. A server has MySQL or MariaDB, not both, and the
+other one is off with the reason. MariaDB needs sokmo-agent 0.17.0, and a Laravel PHP app needs Laravel 11 or newer for it.
+Your AI client can choose it too, and is asked which database when a Laravel PHP app does not say.
+
+**When Sokmo loses a server while it installs MySQL or MariaDB**, that choice stays until the server answers again, also when
+you try again before that. Then Sokmo looks what is there and goes on by itself. The project page says meanwhile that Sokmo
+waits for the server. An installation that ended halfway, for
+example because the power failed, can only go on with the same program and version, and the form offers just that one. This
+needs sokmo-agent 0.17.0. Two servers that wait for their connection keep the choice of their database too, and both need
+that agent for MariaDB before Sokmo connects them.
+The command that restores a backup of MySQL by hand works for a name with a dash.
+
 A new site on PHP that does not say which database it uses gets **MySQL** as the suggestion, because most Laravel apps on
 PHP use it. Rust and Go apps still get PostgreSQL. When the files of the app name a database, that one is suggested as
 before, and you can always choose another one.
@@ -1679,6 +1694,11 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 
 ### 0.17.0 — not published
 
+- `database status` also names MySQL or MariaDB that is only partly installed: `kind`, `version` and `"unfinished": true`. The
+  server takes no other program or version before that one is complete. An older panel leaves this entry out. When the
+  agent cannot read the packages of the server, the command fails and does not say that nothing is unfinished.
+- An installation of MySQL or MariaDB is complete only after its last steps: the nightly updates include it, and PostgreSQL
+  and the sites leave it its memory. When the power fails before that, the next try does them.
 - Caddy waits for up to 30 seconds for an app on a port, and it was 10. That is longer than the 20 seconds in which the old
   release may finish its requests. It tries again every 500 ms, and it was 250. Existing sites get the new file with this
   version. Caddy reloads, and no app restarts.

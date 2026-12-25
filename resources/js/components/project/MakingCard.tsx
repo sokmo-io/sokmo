@@ -46,6 +46,8 @@ export function MakingCard({
     const { steps } = server;
     const left = steps.findIndex((step) => step.status !== 'ok');
     const done = left < 0 ? steps.length : left;
+    // The step after the finished ones may run or not: nobody knows.
+    const unclear = role === 'database' && pair.unclear;
     const waiting = steps.filter((step) => step.status === 'pending').length;
     const place = placeOf(server.provider, server.region);
     const title = (
@@ -100,7 +102,9 @@ export function MakingCard({
                         </span>
                         <span className="text-[12px] leading-4 text-fg-muted">
                             {role === 'database'
-                                ? 'Ready for its database'
+                                ? pair.unclear
+                                    ? 'Not known yet'
+                                    : 'Ready for its database'
                                 : server.sites > 0
                                   ? `${plural(server.sites, 'site')} on it`
                                   : 'Ready for your first site'}
@@ -140,11 +144,11 @@ export function MakingCard({
             text={words}
             aside={
                 <span className="shrink-0 font-mono text-[12px] text-fg-muted tabular-nums">
-                    {Math.min(done + 1, steps.length)} of {steps.length}
+                    {unclear ? done : Math.min(done + 1, steps.length)} of {steps.length}
                 </span>
             }
         >
-            <StepBar total={steps.length} done={done} failed={bad} className="px-4 pb-3.5" />
+            <StepBar total={steps.length} done={done} failed={bad} waits={unclear} className="px-4 pb-3.5" />
             {bad && <Stopped pair={pair} role={role} manage={manage} />}
             <ul className="border-t border-line py-[7px]">
                 {done > 0 && (

@@ -8,7 +8,7 @@ Once a week Sokmo [restores the newest one as a test](#the-weekly-restore-test).
 
 1. **Connect a bucket** under **Storage**. Use a bucket for backups only, and a key that reaches only that bucket. Use one key for backups and another one for the files of your apps: Sokmo gives a site no storage that your backups need, also not the same bucket with another key.
 2. **Save the backup key.** The owner of the team downloads it under **Backups**. Keep the file away from your servers, such as in a password manager. No backup starts before this.
-3. **Use the Sokmo agent.** A server that Sokmo still reaches as root cannot make backups. The panel names it under **Backups**, with a button to switch. It needs sokmo-agent 0.12.0 or later, which servers install within a day. For a database in MySQL it needs 0.15.0.
+3. **Use the Sokmo agent.** A server that Sokmo still reaches as root cannot make backups. The panel names it under **Backups**, with a button to switch. It needs sokmo-agent 0.12.0 or later, which servers install within a day. For a database in MySQL it needs 0.15.0, and for MariaDB 0.17.0.
 
 The storage key needs these rights:
 
@@ -113,7 +113,7 @@ The tab says when a test last passed, what it found and how long it took, with a
 | Skipped | The server has too little free disk for a second copy | The next one is in a week. No alert |
 | Could not run | The server was away or busy, or something else stopped the work. This says nothing about the backup | Sokmo tries again the next night. No alert |
 
-If PostgreSQL or MySQL refuses a part of the backup, Sokmo tests it a second time before it says that the backup is bad, because a restart of the program looks the same. After 3 weeks without a test, the tab says so. For a site that never had one, they count from the day you turned the schedule on.
+If the database program refuses a part of the backup, Sokmo tests it a second time before it says that the backup is bad, because a restart of the program looks the same. After 3 weeks without a test, the tab says so. For a site that never had one, they count from the day you turned the schedule on.
 
 When a backup does not restore: read the reason, fix it, and press **Test now**. For a missing extension, install it on the server. For a damaged file, press **Back up now** first. Until a test passes, the tab says that the copy does not open, also when a later test could not run, and Sokmo keeps the last backup that passed. Restoring an older backup yourself does not change that: it says nothing about the newer one. A new copy that nobody tested yet is not called bad: the tab says which copy did not restore.
 
@@ -149,18 +149,19 @@ Open a site, choose **Backups** and then **Back up now**. The site stays online.
 - **One at a time.** A server makes one backup at a time. The next one waits.
 - **The panel may restart** while a backup runs. The server goes on, and the panel looks for the result when it is back. It must be back within 24 hours.
 - **The bucket has trouble?** Once the server has sent every part, it is free for the next backup. Sokmo tries to finish this one for up to 24 hours, and **Stop** ends it. If the bucket refuses the key, it fails after about 5 minutes and names the missing right.
-- **Only whole backups count.** The panel completes the upload after `pg_dump` or `mysqldump` ended well, every part arrived and the size is right. A failed or stopped backup leaves no file in the bucket.
+- **Only whole backups count.** The panel completes the upload after `pg_dump`, `mysqldump` or `mariadb-dump` ended well, every part arrived and the size is right. A failed or stopped backup leaves no file in the bucket.
 
-## MySQL
+## MySQL and MariaDB
 
-A database in MySQL has the same backups, on the site's own server or on a database server. A few things are different:
+A database in MySQL or MariaDB has the same backups, on the site's own server or on a database server. A few things are different:
 
-- **From one moment, without locks.** The backup shows every table as it was when it began, and the app goes on. MySQL can do that only for tables in **InnoDB**, the usual kind. Tables of another kind are named in the details of the copy: what the app wrote during the backup may be there in part. `ALTER TABLE … ENGINE = InnoDB` solves it.
+- **From one moment, without locks.** The backup shows every table as it was when it began, and the app goes on. Both programs can do that only for tables in **InnoDB**, the usual kind. Tables of another kind are named in the details of the copy: what the app wrote during the backup may be there in part. `ALTER TABLE … ENGINE = InnoDB` solves it.
 - **A migration in the middle** of a backup can end it with "A table was changed while the backup ran". The schedule tries again 10 minutes later. Deploys through Sokmo stop the backup first.
 - **Routines, triggers, views and events** are in it, without the name of the login that made them, so it can be read on a server where that login does not exist.
 - **Bringing it back** is by hand for now. Sokmo tests the copies, but it cannot put one in the place of the database yet. The page says so, and **See how** shows the steps.
-- **The test** reads it with a login that can only reach the temporary database, so nothing in a backup can change another one. Events are left out of a test, because MySQL would run them.
-- **The version** stands on each copy, such as MySQL 9.7.4. A backup of 9.7 cannot be tested on a server with 8.4.
+- **The test** reads it with a login that can only reach the temporary database, so nothing in a backup can change another one. Events are left out of a test, because the program would run them.
+- **The version** stands on each copy, such as MySQL 9.7.4 or MariaDB 12.3.2. A backup of 9.7 cannot be tested on a server with 8.4, and one of 12.3 not on a server with 11.8. A backup of one program is never read by the other.
+- **Old rows** of tables with system versioning are in a backup of MariaDB too.
 - **Room for a test:** as much as the database has now, or 8 times the backup if that is more, and 0.5 GB.
 
 Sokmo does not back up a database in SQLite yet.
@@ -195,7 +196,7 @@ A shorter time deletes older backups, so it needs the same role as deleting one.
 
 Open the site and choose **Backups**. **Restore** at the top takes the newest copy, and says up to when it holds your data. Did you lose something before that? Then the newest copy has the loss in it too: press **Choose an older copy**, and open one from the list or from its night.
 
-Restoring from the panel works for PostgreSQL. A backup of [MySQL](#mysql) you restore [by hand](#restore-by-hand) for now.
+Restoring from the panel works for PostgreSQL. A backup of [MySQL or MariaDB](#mysql-and-mariadb) you restore [by hand](#restore-by-hand) for now.
 
 1. **Restore.** First you see what happens, and how much room there is on the server's disk now. The room it needs has a reserve in it. Then the server makes a new database beside the one the site uses, fills it and counts every row. The site works on as before. You see each step with the time it took, and may stop it.
 2. **Look.** Both databases stand side by side, with their sizes. A line says whether all tables are there; if their number is not the same, find out why first. Nothing has changed for the site yet.
@@ -254,11 +255,13 @@ A backup of MySQL ends with `.sql.gz.age`. It needs MySQL of the same version (9
 
 ```sh
 age --decrypt -i sokmo-backup-key.txt -o restore.sql.gz shop.example.com-20261222-020000.sql.gz.age
-mysql -e 'CREATE DATABASE shop_restored CHARACTER SET utf8mb4'
+mysql -e 'CREATE DATABASE `shop_restored` CHARACTER SET utf8mb4'
 gunzip -c restore.sql.gz | mysql --binary-mode shop_restored
 ```
 
 On a Sokmo server, run `mysql` as `root`. The views, triggers, routines and events then belong to `root`, so give the login of the app rights on the new database before it uses them. MySQL begins to run the events at once. Afterwards delete `restore.sql.gz`.
+
+A backup of MariaDB ends the same way, and needs MariaDB of the same version (12.3 or 11.8) or a newer one. Use `mariadb` in place of `mysql` in these commands.
 
 `age` may warn that a future quantum computer could open the file. The file uses the classic age key, because the `age` in Ubuntu 24.04 does not know the newer kind.
 

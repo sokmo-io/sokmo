@@ -45,6 +45,11 @@ function ownSources(webServer: string | null | undefined): Record<ServerLogName,
             icon: <PartMark part="mysql" />,
             about: 'Errors, warnings and restarts of MySQL.',
         },
+        mariadb: {
+            label: 'MariaDB',
+            icon: <PartMark part="mariadb" />,
+            about: 'Errors, warnings and restarts of MariaDB.',
+        },
         system: {
             label: 'System',
             icon: <BrandMark name="ubuntu" />,

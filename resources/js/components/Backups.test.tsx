@@ -194,7 +194,7 @@ it('says what a copy of MySQL is, what it could not hold still, and how to resto
     expect(text()).toContain(
         'age --decrypt -i sokmo-backup-key.txt -o restore.sql.gz shop.example.com-2026.sql.gz.age',
     );
-    expect(text()).toContain("mysql -e 'CREATE DATABASE shop_example_com_restored CHARACTER SET utf8mb4'");
+    expect(text()).toContain("mysql -e 'CREATE DATABASE `shop_example_com_restored` CHARACTER SET utf8mb4'");
     expect(text()).toContain('gunzip -c restore.sql.gz | mysql --binary-mode shop_example_com_restored');
     expect(text()).not.toContain('pg_restore');
 });

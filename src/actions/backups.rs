@@ -18,10 +18,9 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::job::{BACKUP_AGENT, JobAnswer, JobProblem, JobState, MAX_PARTS, Upload, plain_line};
-use sokmo_engine::mysql::{MYSQL_SITES_AGENT, main_version};
+use sokmo_engine::mysql::{agent_for, main_version};
 use tokio::time::timeout;
 
-use super::databases::no_backups;
 use super::status_report::array;
 use super::{
     agent_updates, backup_plans, database_programs, php_versions, restore_tests, restores, site_data, storage,
@@ -196,9 +195,6 @@ pub async fn request(user: &User, site: &Site, connection: Uuid) -> laravel::Res
         storage::check_for_backups(&connection).await?;
         if site.removing() || !site.databases().exists().await? {
             invalid!(backup => "This site has no database to back up.");
-        }
-        if let Some(reason) = no_backups(&site, "backups") {
-            invalid!(backup => reason);
         }
         let server = Box::pin(Server::find_or_fail(database_server(&site))).await?;
         if !server.on_agent() {
@@ -515,9 +511,6 @@ async fn launch(remote: &dyn Remote, resolver: &Resolver, backup: &mut Backup) -
     ) else {
         return Err("The site, its server or the storage connection was removed.".to_owned());
     };
-    if let Some(reason) = no_backups(&site, "backups") {
-        return Err(reason);
-    }
     let mut server = server;
 
     let ssh = remote.connect(&server).await.map_err(|error| {
@@ -529,7 +522,7 @@ async fn launch(remote: &dyn Remote, resolver: &Resolver, backup: &mut Backup) -
     }
     let enough = match backup.program() {
         DatabaseKind::Postgresql => BACKUP_AGENT,
-        DatabaseKind::Mysql | DatabaseKind::Mariadb => MYSQL_SITES_AGENT,
+        kind => agent_for(kind),
     };
     let version = Box::pin(agent_updates::keep_current_now(&ssh, &mut server, enough))
         .await

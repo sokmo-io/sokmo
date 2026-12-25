@@ -3,7 +3,7 @@ import { expect, it } from 'vite-plus/test';
 import type { ServerProgram } from '@/types/models';
 import type { ServerMemory } from '@/types/pages';
 
-import { hasSecondProgram, memoryLayers, programNames } from './databasePrograms';
+import { hasSecondProgram, memoryLayers, memoryWith, programNames } from './databasePrograms';
 
 const postgres: ServerProgram = { kind: 'postgresql', version: '18', state: 'ready' };
 const mysql = (state: ServerProgram['state']): ServerProgram => ({ kind: 'mysql', version: '9.7', state });
@@ -23,7 +23,7 @@ const memory: ServerMemory = {
     kept: 614,
     sites: true,
     programs: [{ kind: 'postgresql', now: 210, most: 900 }],
-    offered: { kind: 'mysql', now: 220, most: 992 },
+    offered: [{ kind: 'mysql', now: 220, most: 992 }],
 };
 
 it('stacks the memory from the bottom up, in numbers that add up', () => {
@@ -36,6 +36,14 @@ it('stacks the memory from the bottom up, in numbers that add up', () => {
     ]);
     // 3.8 is 0.6 and 0.9 and 1 and 1.3.
     expect(free / 1024).toBeCloseTo(1.3);
+});
+
+it('counts only the one of the offered programs that somebody chose', () => {
+    const offered = [...memory.offered, { kind: 'mariadb' as const, now: 110, most: 688 }];
+    const names = (kind: string | null) =>
+        memoryLayers(memoryWith({ ...memory, offered }, kind)).layers.map(({ key }) => key);
+    expect(names('mariadb')).toEqual(['kept', 'postgresql', 'mariadb', 'free']);
+    expect(names(null)).toEqual(['kept', 'postgresql', 'free']);
 });
 
 it('has no free part when the programs may take more than there is', () => {

@@ -218,6 +218,8 @@ pub struct Project {
     /// Without a `kind`: the language the files are in.
     pub looks_like: Option<&'static str>,
     pub laravel: Answer<String>,
+    /// The main version of Laravel in a PHP app, when its files say which one it gets.
+    pub laravel_major: Option<u32>,
     /// The Rust or Go version of the build. Without one, a build takes the newest.
     pub language: Answer<String>,
     pub php: Option<Php>,
@@ -253,6 +255,13 @@ pub const COMPOSER: &str = "composer.json";
 pub const COMPOSER_LOCK: &str = "composer.lock";
 const PACKAGE: &str = "package.json";
 const EXAMPLE: &str = ".env.example";
+/// What Docker Compose reads, the first of them that is there.
+const COMPOSE: [&str; 4] = [
+    "compose.yaml",
+    "compose.yml",
+    "docker-compose.yaml",
+    "docker-compose.yml",
+];
 const RUST_CRATE: &str = "laravel-rust";
 const GO_MODULE: &str = "go.laravel.com";
 const PHP_PACKAGE: &str = "laravel/framework";
@@ -319,7 +328,7 @@ pub fn recognise(files: &Files, today: Day) -> Project {
         project.kind = Answer::found(Kind::LaravelRust, CARGO);
         project.laravel = rust_laravel(files, &laravel);
         project.language = rust_version(files);
-        project.database = rust_database(&laravel);
+        project.database = rust_database(files, &laravel);
         rust_running(files, &laravel, &mut project.running);
     } else if let Some(version) = files.text(GO).and_then(|text| go_requires(text, GO_MODULE)) {
         project.kind = Answer::found(Kind::LaravelGo, GO);
@@ -374,10 +383,10 @@ pub fn recognise(files: &Files, today: Day) -> Project {
             named: json["packageManager"].is_string() && project.package_manager.file.as_deref() == Some(PACKAGE),
             builds: json["scripts"]["build"].is_string(),
         });
+    if project.database.value.is_none() {
+        project.database = likely_database(files);
+    }
     if let Some(example) = files.text(EXAMPLE) {
-        if project.database.value.is_none() {
-            project.database = example_database(example);
-        }
         // A worker for an app that puts its jobs on a queue, when no other file shows the jobs.
         let queue = value_of(example, "QUEUE_CONNECTION").is_some_and(|value| !matches!(value, "" | "sync" | "null"));
         let known = |running: &Running| matches!(running.feature, Feature::Queue | Feature::Horizon);
@@ -460,13 +469,17 @@ fn features(laravel: &toml::Value) -> Vec<&str> {
     list.into_iter().flatten().filter_map(toml::Value::as_str).collect()
 }
 
-/// A binary holds only the drivers it was built with. With several, the file does not say which.
-fn rust_database(laravel: &toml::Value) -> Answer<Database> {
+/// A binary holds only the drivers it was built with. With several, the file does not say which. The one for
+/// MySQL talks to MariaDB too.
+fn rust_database(files: &Files, laravel: &toml::Value) -> Answer<Database> {
     let built: Vec<Database> = features(laravel)
         .into_iter()
         .filter_map(|feature| database(feature.strip_prefix("database-")?))
         .collect();
     match built[..] {
+        [Database::Mysql] => Some(likely_database(files))
+            .filter(|likely| likely.value == Some(Database::Mariadb))
+            .unwrap_or_else(|| Answer::found(Database::Mysql, CARGO)),
         [only] => Answer::found(only, CARGO),
         _ => Answer::default(),
     }
@@ -656,6 +669,43 @@ fn example_database(example: &str) -> Answer<Database> {
         .or_else(|| database(url()?.0))
         .map(|kind| Answer::guessed(kind, EXAMPLE))
         .unwrap_or_default()
+}
+
+/// From the files for a developer's own computer. SQLite in the example is only what every new Laravel app
+/// starts with, and `mysql` there is also how an app connects to MariaDB.
+fn likely_database(files: &Files) -> Answer<Database> {
+    let example = files.text(EXAMPLE).map(example_database).unwrap_or_default();
+    let compose = compose_database(files);
+    match (example.value, compose.value) {
+        (None | Some(Database::Sqlite), Some(_)) | (Some(Database::Mysql), Some(Database::Mariadb)) => compose,
+        _ => example,
+    }
+}
+
+/// The database that Docker Compose starts for the app. Two different ones say nothing.
+fn compose_database(files: &Files) -> Answer<Database> {
+    let Some((file, text)) = COMPOSE.iter().find_map(|file| Some((*file, files.text(file)?))) else {
+        return Answer::default();
+    };
+    let mut kinds: Vec<Database> = text.lines().filter_map(|line| image_database(line.trim())).collect();
+    kinds.dedup();
+    match kinds[..] {
+        [only] => Answer::guessed(only, file),
+        _ => Answer::default(),
+    }
+}
+
+/// `image: 'mariadb:12'`, with or without the name of a registry before it.
+fn image_database(line: &str) -> Option<Database> {
+    let image = line.strip_prefix("image:")?.split(" #").next()?;
+    let image = image.trim().trim_matches(['"', '\'']);
+    let name = image.rsplit('/').next()?.split([':', '@']).next()?;
+    match name {
+        "mysql-server" => Some(Database::Mysql),
+        "postgis" | "pgvector" => Some(Database::Postgresql),
+        "mysql" | "mariadb" | "postgres" | "postgresql" => database(name),
+        _ => None,
+    }
 }
 
 fn assignments(example: &str) -> impl Iterator<Item = (&str, &str)> {

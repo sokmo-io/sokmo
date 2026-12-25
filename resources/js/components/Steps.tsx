@@ -74,14 +74,20 @@ interface StepBarProps {
     done: number;
     /** The step after the finished ones failed instead of running. */
     failed?: boolean;
+    /** Nobody knows whether that step runs. */
+    waits?: boolean;
     className?: string;
 }
 
 /** A segmented progress bar: one segment per step, green when done, blue stripes running, red failed. */
-export function StepBar({ total, done, failed = false, className }: StepBarProps) {
+export function StepBar({ total, done, failed = false, waits = false, className }: StepBarProps) {
     const current = Math.min(done + 1, total);
     const label =
-        done >= total ? `All ${total} steps done` : `Step ${current} of ${total}${failed ? ' failed' : ', running'}`;
+        done >= total
+            ? `All ${total} steps done`
+            : waits
+              ? `${done} of ${total} steps done`
+              : `Step ${current} of ${total}${failed ? ' failed' : ', running'}`;
 
     return (
         <div role="img" aria-label={label} className={cn('flex items-center gap-1', className)}>
@@ -92,7 +98,7 @@ export function StepBar({ total, done, failed = false, className }: StepBarProps
                         'h-[3px] flex-1 rounded-[2px]',
                         index < done
                             ? 'bg-cell-ok'
-                            : index === done
+                            : index === done && !waits
                               ? failed
                                   ? 'bg-cell-bad'
                                   : 'ui-stripes'

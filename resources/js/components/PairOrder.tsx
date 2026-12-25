@@ -703,7 +703,8 @@ export function Tiles<T extends string>({
 }: {
     legend: string;
     name: string;
-    options: { value: T; mark: ReactNode; suggested?: boolean }[];
+    /** `refusal` is why it cannot be chosen. */
+    options: { value: T; mark: ReactNode; suggested?: boolean; refusal?: string | null }[];
     value: T;
     onChange: (value: T) => void;
     error?: string;
@@ -712,22 +713,46 @@ export function Tiles<T extends string>({
     return (
         <fieldset className="grid gap-2">
             <legend className="mb-1.5 text-[12.5px] leading-[18px] font-medium text-fg">{legend}</legend>
-            <div className="grid grid-cols-1 gap-2 @min-[27rem]:grid-cols-2">
+            <div
+                className={cn(
+                    'grid grid-cols-1 gap-2',
+                    // Three stand beside each other or under each other, never two and one.
+                    options.length === 3 ? '@min-[38rem]:grid-cols-3' : '@min-[27rem]:grid-cols-2',
+                )}
+            >
                 {options.map((option) => (
                     <label
                         key={option.value}
-                        className="ui-lift flex h-[52px] cursor-pointer items-center gap-[7px] rounded-lg border border-line bg-subtle px-2.5 text-[13px] text-fg-2 hover:border-line-strong has-checked:border-accent-line has-checked:bg-accent-muted has-checked:text-fg has-focus-visible:outline-2 has-focus-visible:outline-accent-fg @min-[27rem]:h-12 @min-[29rem]:gap-2.5 @min-[29rem]:px-3"
+                        className={cn(
+                            'flex min-h-[52px] items-center gap-[7px] rounded-lg border border-line bg-subtle px-2.5 text-[13px] text-fg-2 has-checked:border-accent-line has-checked:bg-accent-muted has-checked:text-fg has-focus-visible:outline-2 has-focus-visible:outline-accent-fg @min-[27rem]:min-h-12 @min-[29rem]:gap-2.5 @min-[29rem]:px-3',
+                            option.refusal
+                                ? 'cursor-not-allowed py-2'
+                                : 'ui-lift cursor-pointer hover:border-line-strong',
+                        )}
                     >
-                        <span aria-hidden="true" className="grid w-9 shrink-0 place-items-center">
+                        <span
+                            aria-hidden="true"
+                            className={cn('grid w-9 shrink-0 place-items-center', option.refusal && 'opacity-50')}
+                        >
                             {option.mark}
                         </span>
-                        <span className="min-w-0 flex-1 font-medium text-fg">{partName(option.value)}</span>
+                        <span className="min-w-0 flex-1">
+                            <span className={cn('font-medium', option.refusal ? 'text-fg-2' : 'text-fg')}>
+                                {partName(option.value)}
+                            </span>
+                            {option.refusal && (
+                                <span className="block text-[12px] leading-4 text-pretty [overflow-wrap:anywhere] text-fg-muted">
+                                    {option.refusal}
+                                </span>
+                            )}
+                        </span>
                         {option.suggested && <ChoiceBadge mark="suggested" />}
                         <input
                             type="radio"
                             name={name}
                             value={option.value}
                             checked={option.value === value}
+                            disabled={Boolean(option.refusal)}
                             onChange={() => onChange(option.value)}
                             className="size-3.5 shrink-0 accent-accent-fg focus-visible:outline-none"
                         />

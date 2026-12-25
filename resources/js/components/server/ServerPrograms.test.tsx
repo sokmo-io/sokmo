@@ -15,6 +15,7 @@ vi.mock('@inertiajs/react', async (original) => ({
     usePoll: () => ({ start: vi.fn(), stop: vi.fn() }),
     useForm: () => ({
         errors: {},
+        clearErrors: () => {},
         processing: false,
         transform: (change: () => unknown) => (sent = change()),
         post,
@@ -48,9 +49,9 @@ const memory: NonNullable<Programs['memory']> = {
         { kind: 'postgresql', now: 210, most: 900 },
         { kind: 'mysql', now: 220, most: 992 },
     ],
-    offered: null,
+    offered: [],
 };
-const offer: NonNullable<Programs['offer']> = {
+const offer: Programs['offers'][number] = {
     kind: 'mysql',
     suggested: '9.7',
     versions: [
@@ -59,6 +60,18 @@ const offer: NonNullable<Programs['offer']> = {
     ],
     refusal: null,
 };
+const offers: Programs['offers'] = [
+    offer,
+    {
+        kind: 'mariadb',
+        suggested: '12.3',
+        versions: [
+            { version: '12.3', until: '2029-06-12' },
+            { version: '11.8', until: '2028-06-04' },
+        ],
+        refusal: null,
+    },
+];
 const installation: NonNullable<Programs['installation']> = {
     kind: 'mysql',
     version: '9.7',
@@ -71,8 +84,8 @@ const installation: NonNullable<Programs['installation']> = {
 const page = (known: Partial<Programs>) =>
     ({
         server: { id: 'one', name: 'app-1', role: 'app_database' },
-        database_programs: { programs: [postgres], memory, offer: null, installation: null, ...known },
-    }) as ServerShowPageProps;
+        database_programs: { programs: [postgres], memory, offers: [], installation: null, ...known },
+    }) as unknown as ServerShowPageProps;
 const nothing = () => undefined;
 const strip = (known: Partial<Programs>) => {
     const box = document.createElement('div');
@@ -80,7 +93,7 @@ const strip = (known: Partial<Programs>) => {
     return box;
 };
 const added = (known: Partial<Programs>) =>
-    renderToStaticMarkup(<AddProgram page={page(known)} open={false} onOpen={nothing} />);
+    renderToStaticMarkup(<AddProgram page={page(known)} asked="" onAsk={nothing} />);
 
 afterEach(() => {
     post.mockReset();
@@ -89,7 +102,7 @@ afterEach(() => {
 });
 
 it('says nothing about a server with PostgreSQL alone', () => {
-    expect(strip({ offer }).innerHTML).toBe('');
+    expect(strip({ offers }).innerHTML).toBe('');
 });
 
 it('shows both programs beside each other, and words where a bar would be empty', () => {
@@ -127,7 +140,7 @@ it('tells how an installation goes once, not as a program that is there', () => 
 
 it('keeps a failed installation for a day, with its reason and another try', () => {
     const failed = (hours: number): Partial<Programs> => ({
-        offer,
+        offers,
         installation: {
             ...installation,
             state: 'failed',
@@ -137,14 +150,19 @@ it('keeps a failed installation for a day, with its reason and another try', () 
     });
     expect(strip(failed(1)).textContent).toContain('MySQL 9.7 was not installed');
     expect(strip(failed(1)).textContent).toContain('The server has too little disk space.');
-    expect(added(failed(1))).not.toContain('Can run here');
+    expect(added(failed(1))).not.toContain('can run here');
     expect(strip(failed(25)).innerHTML).toBe('');
-    expect(added(failed(25))).toContain('Can run here beside PostgreSQL.');
+    const lost = { ...failed(1), installation: { ...failed(1).installation!, finished_at: null } };
+    expect(strip(lost).textContent).toContain('Sokmo lost the server while MySQL 9.7 was installed');
+    expect(strip(lost).textContent).not.toContain('was not installed');
+    expect(added(failed(25))).toContain('One of them can run here beside PostgreSQL.');
 });
 
 it('gives the reason in place of the button when it cannot be added', () => {
-    const html = added({ offer: { ...offer, refusal: 'MySQL has no packages for Arm servers.' } });
-    expect(html).toContain('MySQL has no packages for Arm servers.');
+    const refusal = 'MySQL and MariaDB need a newer agent.';
+    const html = added({ offers: offers.map((offer) => ({ ...offer, refusal })) });
+    // The same reason stands there once.
+    expect(html.split(refusal)).toHaveLength(2);
     expect(html).not.toContain('<button');
 });
 
@@ -152,7 +170,7 @@ it('adds the suggested version unless another is chosen', () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     const box = document.body.appendChild(document.createElement('div'));
     const root = createRoot(box);
-    act(() => root.render(<AddProgram page={page({ offer })} open onOpen={nothing} />));
+    act(() => root.render(<AddProgram page={page({ offers })} asked="mysql" onAsk={nothing} />));
     const submit = () => act(() => box.querySelector('form')!.requestSubmit());
     submit();
     expect(sent).toEqual({ kind: 'mysql', version: '9.7' });
@@ -161,6 +179,37 @@ it('adds the suggested version unless another is chosen', () => {
     submit();
     expect(sent).toEqual({ kind: 'mysql', version: '8.4' });
     expect(post).toHaveBeenLastCalledWith('/servers/one/databases', expect.anything());
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+});
+
+it('adds MariaDB in a version of its own, and keeps a program off that the server cannot have', () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const box = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(box);
+    const show = (known: Partial<Programs>, asked: string) =>
+        act(() => root.render(<AddProgram page={page(known)} asked={asked} onAsk={nothing} />));
+    const input = (value: string) => box.querySelector<HTMLInputElement>(`input[value="${value}"]`);
+    const submit = () => act(() => box.querySelector('form')!.requestSubmit());
+
+    show({ offers }, 'mysql');
+    act(() => input('8.4')!.click());
+    act(() => input('mariadb')!.click());
+    expect(input('8.4')).toBeNull();
+    submit();
+    expect(sent).toEqual({ kind: 'mariadb', version: '12.3' });
+
+    show({ offers }, '');
+    show({ offers }, 'mariadb');
+    expect(input('mariadb')!.checked).toBe(true);
+
+    // Asked for from somewhere else, where nobody knew that it cannot come.
+    show({ offers }, '');
+    show({ offers: [{ ...offer, refusal: 'MySQL has no packages for Arm servers.' }, offers[1]] }, 'mysql');
+    expect(input('mysql')!.disabled).toBe(true);
+    expect(box.textContent).toContain('MySQL has no packages for Arm servers.');
+    submit();
+    expect(sent).toEqual({ kind: 'mariadb', version: '12.3' });
     act(() => root.unmount());
     vi.unstubAllGlobals();
 });

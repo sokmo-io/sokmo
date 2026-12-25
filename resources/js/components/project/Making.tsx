@@ -156,6 +156,14 @@ function sentence(pair: MakingPair, look: MakingLook, commands: Commands): [Tone
             ];
         }
         case 'working': {
+            if (pair.unclear) {
+                return [
+                    'warn',
+                    <>
+                        Sokmo waits for <Name>{database.name}</Name> and does not know yet how the installation ended.
+                    </>,
+                ];
+            }
             if (ordered(pair)) {
                 return ['info', 'Sokmo makes both servers now. It takes a few minutes, and you can leave this page.'];
             }

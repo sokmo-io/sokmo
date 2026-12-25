@@ -24,6 +24,7 @@ import type { NewProgram } from '@/types/pages';
 /** The light above each logo, in the colour of its program. */
 const tints: Record<NewDatabase, string> = {
     mysql: '107 163 207',
+    mariadb: '95 169 196',
     postgresql: '81 138 190',
     sqlite: '75 167 220',
 };
@@ -49,7 +50,8 @@ interface DatabaseChoiceProps {
     picker?: ReactNode;
     /** Names the user of the database. */
     user?: ReactNode;
-    program?: NewProgram;
+    /** What Sokmo can add to a server. */
+    programs?: NewProgram[];
     version: string | null;
     onVersion: (version: string) => void;
     warning: string | null;
@@ -71,7 +73,7 @@ export function DatabaseChoice({
     onPlace,
     picker,
     user,
-    program,
+    programs,
     version,
     onVersion,
     warning,
@@ -132,7 +134,7 @@ export function DatabaseChoice({
                             card={chosen}
                             host={host}
                             remote={remote}
-                            program={program}
+                            program={programs?.find(({ kind }) => kind === chosen.kind)}
                             version={version}
                             onVersion={onVersion}
                             error={versionError}
@@ -190,13 +192,13 @@ function Choice({
     onChange: () => void;
 }) {
     const { kind, state, refusal } = card;
-    const extra = state === 'new' && !refusal ? extraMemory(memory) : null;
+    const extra = state === 'new' && !refusal ? extraMemory(memory, kind) : null;
     return (
         <label
             data-card
             style={{ '--t': tints[kind] } as CSSProperties}
             className={cn(
-                'group/db relative flex min-h-[84px] min-w-0 cursor-pointer overflow-hidden rounded-xl border border-line bg-subtle transition-[border-color,background-color,box-shadow] duration-150 @lg:flex-col',
+                'group/db relative flex min-h-[84px] min-w-0 cursor-pointer overflow-hidden rounded-xl border border-line bg-subtle transition-[border-color,background-color,box-shadow] duration-150 @min-[44rem]:flex-col',
                 'hover:border-line-strong has-checked:border-accent-fg has-checked:bg-accent-muted has-checked:shadow-[0_0_0_3px_var(--color-accent-muted)]',
                 'has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-(--color-ring)',
                 refusal && 'cursor-not-allowed hover:border-line',
@@ -213,18 +215,18 @@ function Choice({
             />
             <span
                 className={cn(
-                    'grid w-14 shrink-0 place-items-center border-r border-line bg-sunken transition-colors duration-150 group-has-checked/db:border-accent-line @xs:w-16 @lg:h-28 @lg:w-full @lg:border-r-0 @lg:border-b @3xl:h-[104px]',
+                    'grid w-14 shrink-0 place-items-center border-r border-line bg-sunken transition-colors duration-150 group-has-checked/db:border-accent-line @xs:w-16 @min-[44rem]:h-28 @min-[44rem]:w-full @min-[44rem]:border-r-0 @min-[44rem]:border-b @3xl:h-[104px]',
                     refusal && 'opacity-50',
                 )}
             >
-                <span className="@lg:hidden">
+                <span className="@min-[44rem]:hidden">
                     <PartMark part={kind} size={kind === 'mysql' ? 30 : 34} />
                 </span>
-                <span className="hidden @lg:block">
+                <span className="hidden @min-[44rem]:block">
                     <PartMark part={kind} size={kind === 'mysql' ? 42 : 46} />
                 </span>
             </span>
-            <span className="flex min-w-0 flex-1 flex-col justify-center px-3 py-2.5 @lg:justify-start @lg:px-3.5 @lg:pt-3 @lg:pb-3.5">
+            <span className="flex min-w-0 flex-1 flex-col justify-center px-3 py-2.5 @min-[44rem]:justify-start @min-[44rem]:px-3.5 @min-[44rem]:pt-3 @min-[44rem]:pb-3.5">
                 <span className="flex items-center justify-between gap-2">
                     <span className={cn('text-[15px] leading-5 font-semibold', refusal ? 'text-fg-2' : 'text-fg')}>
                         {newDatabaseNames[kind]}
@@ -232,7 +234,7 @@ function Choice({
                     {suggested && (
                         <ChoiceBadge
                             mark="suggested"
-                            className="@lg:absolute @lg:top-[9px] @lg:right-[9px] @lg:bg-panel"
+                            className="@min-[44rem]:absolute @min-[44rem]:top-[9px] @min-[44rem]:right-[9px] @min-[44rem]:bg-panel"
                         />
                     )}
                 </span>
@@ -247,7 +249,7 @@ function Choice({
                         {state === 'new' ? (
                             <Extra extra={extra} />
                         ) : (
-                            <span className="mt-1 flex items-center gap-1.5 text-[12px] leading-5 text-fg @lg:mt-2.5 @lg:min-h-[26px]">
+                            <span className="mt-1 flex items-center gap-1.5 text-[12px] leading-5 text-fg @min-[44rem]:mt-2.5 @min-[44rem]:min-h-[26px]">
                                 <CircleCheck size={16} aria-hidden="true" className="shrink-0 text-success-fg" />
                                 No extra memory
                             </span>
@@ -263,7 +265,7 @@ function Choice({
 function Extra({ extra }: { extra: ReturnType<typeof extraMemory> }) {
     if (!extra) {
         return (
-            <span className="mt-1 text-[12px] leading-4 text-fg-muted @lg:mt-2.5">
+            <span className="mt-1 text-[12px] leading-4 text-fg-muted @min-[44rem]:mt-2.5">
                 Its memory shows after the first reading of the server.
             </span>
         );
@@ -272,7 +274,7 @@ function Extra({ extra }: { extra: ReturnType<typeof extraMemory> }) {
         <>
             <span
                 aria-hidden="true"
-                className="relative mt-[7px] mb-1 block h-2 overflow-hidden rounded-full bg-line @lg:mt-3 @lg:mb-1.5"
+                className="relative mt-[7px] mb-1 block h-2 overflow-hidden rounded-full bg-line @min-[44rem]:mt-3 @min-[44rem]:mb-1.5"
             >
                 <i
                     className="absolute inset-y-0 left-0 rounded-full bg-cell-quiet"
@@ -331,7 +333,11 @@ function Wired({
     }, [count]);
 
     const order = wires.paths.map((_, index) => index).sort((a, b) => Number(a === chosen) - Number(b === chosen));
-    const columns = count === 2 ? '@lg:grid-cols-2' : '@lg:grid-cols-3';
+    const columns = {
+        2: '@min-[44rem]:grid-cols-2',
+        3: '@min-[44rem]:grid-cols-3',
+        4: '@min-[44rem]:grid-cols-4',
+    }[count];
     return (
         <div ref={box} className="relative">
             <svg aria-hidden="true" className="pointer-events-none absolute inset-0 z-1 size-full overflow-visible">
@@ -353,26 +359,27 @@ function Wired({
             {/* Under each other, what does not fit beside the app starts at the right of the line. */}
             <div
                 className={cn(
-                    'mb-3.5 flex flex-wrap items-center gap-x-2.5 gap-y-2 pl-7 @lg:mb-[34px] @lg:grid @lg:pl-0',
+                    'mb-3.5 flex flex-wrap items-center gap-x-2.5 gap-y-2 pl-7 @min-[44rem]:mb-[34px] @min-[44rem]:grid @min-[44rem]:pl-0',
                     columns,
                 )}
             >
                 <span
                     data-app
-                    className="-ml-7 inline-flex h-10 max-w-[calc(100%+1.75rem)] min-w-0 items-center justify-center gap-[9px] rounded-[10px] border border-line-strong bg-raised px-3 text-[14px] font-semibold text-fg @xs:px-4 @lg:ml-0 @lg:h-[42px] @lg:max-w-full"
+                    className="-ml-7 inline-flex h-10 max-w-[calc(100%+1.75rem)] min-w-0 items-center justify-center gap-[9px] rounded-[10px] border border-line-strong bg-raised px-3 text-[14px] font-semibold text-fg @xs:px-4 @min-[44rem]:ml-0 @min-[44rem]:h-[42px] @min-[44rem]:max-w-full"
                 >
                     {app}
                 </span>
                 <span
                     className={cn(
-                        'contents @lg:flex @lg:min-w-0 @lg:flex-wrap @lg:items-center @lg:gap-x-2.5 @lg:gap-y-1',
-                        count === 3 && '@lg:col-span-2',
+                        'contents @min-[44rem]:flex @min-[44rem]:min-w-0 @min-[44rem]:flex-wrap @min-[44rem]:items-center @min-[44rem]:gap-x-2.5 @min-[44rem]:gap-y-1',
+                        count === 3 && '@min-[44rem]:col-span-2',
+                        count === 4 && '@min-[44rem]:col-span-3',
                     )}
                 >
                     {says}
                 </span>
             </div>
-            <div className={cn('grid gap-2 pl-7 @lg:gap-2.5 @lg:pl-0', columns)}>{children}</div>
+            <div className={cn('grid gap-2 pl-7 @min-[44rem]:gap-2.5 @min-[44rem]:pl-0', columns)}>{children}</div>
         </div>
     );
 }
@@ -434,7 +441,7 @@ function Elsewhere({
     const open = opened || place !== places[0];
     const id = useId();
     return (
-        <div className="mt-2 ml-7 rounded-[10px] border border-line @lg:mt-2.5 @lg:ml-0">
+        <div className="mt-2 ml-7 rounded-[10px] border border-line @min-[44rem]:mt-2.5 @min-[44rem]:ml-0">
             <button
                 type="button"
                 aria-expanded={open}
@@ -443,7 +450,7 @@ function Elsewhere({
                     if (open && place !== places[0]) onPlace(places[0]);
                     setOpened(!open);
                 }}
-                className="flex min-h-12 w-full cursor-pointer items-center gap-2.5 rounded-[10px] px-3 py-1.5 text-left text-[13px] leading-[17px] font-medium text-fg-2 transition-colors duration-100 hover:bg-hover @lg:px-3.5 @3xl:min-h-[42px]"
+                className="flex min-h-12 w-full cursor-pointer items-center gap-2.5 rounded-[10px] px-3 py-1.5 text-left text-[13px] leading-[17px] font-medium text-fg-2 transition-colors duration-100 hover:bg-hover @min-[44rem]:px-3.5 @3xl:min-h-[42px]"
             >
                 <Icon name="link" size={16} className="shrink-0 text-fg-muted" />
                 <span className="min-w-0 flex-1">A database somewhere else, or none</span>
@@ -529,7 +536,7 @@ function About({
             </Fact>
         );
     }
-    if (!program || program.kind !== kind) return null;
+    if (!program) return null;
     return (
         <div className="border-t border-line px-4 pt-3.5 pb-4">
             <div className="flex flex-wrap items-baseline justify-between gap-x-2.5 pb-2">

@@ -1,13 +1,16 @@
 import { databaseNames, type AppDatabase, type Project } from '@/lib/findings';
 import { formatGigabytes, formatList, plural } from '@/lib/format';
-import type { DatabaseHost, HostProgram, Runtime } from '@/types/models';
-import type { ServerMemory } from '@/types/pages';
+import type { DatabaseHost, DatabaseRefusals, HostProgram, Runtime } from '@/types/models';
+import type { NewProgram, ServerMemory } from '@/types/pages';
+
+import { memoryWith } from './databasePrograms';
 
 /** What a new site can have its data in. */
-export type NewDatabase = 'mysql' | 'postgresql' | 'sqlite';
+export type NewDatabase = 'mysql' | 'mariadb' | 'postgresql' | 'sqlite';
 
 export const newDatabaseNames: Record<NewDatabase, string> = {
     mysql: databaseNames.mysql,
+    mariadb: databaseNames.mariadb,
     postgresql: databaseNames.postgresql,
     sqlite: databaseNames.sqlite,
 };
@@ -29,9 +32,9 @@ export function suggestedDatabase(project: Project | null | undefined, runtime: 
     const usual = runtime === 'php' ? 'Most Laravel apps on PHP use MySQL' : '';
     const { value = null, certainty, file = null } = project?.database ?? {};
     const says = { file, says: value };
-    if (value === 'mysql') return { ...says, kind: 'mysql', reason: 'Your app uses it' };
-    if (value === 'mariadb') return { ...says, kind: 'mysql', reason: 'MySQL is the closest to MariaDB' };
-    if (value === 'postgresql') return { ...says, kind: 'postgresql', reason: 'Your app uses it' };
+    if (value === 'mysql' || value === 'mariadb' || value === 'postgresql') {
+        return { ...says, kind: value, reason: 'Your app uses it' };
+    }
     if (value === 'sqlite' && certainty === 'found') return { ...says, kind: 'sqlite', reason: 'Your app uses it' };
     if (value === 'sqlite') return { ...says, kind, reason: usual || 'Every new Laravel app starts with SQLite' };
     if (value) return { ...says, kind, reason: `Sokmo has no ${databaseNames[value]}` };
@@ -44,7 +47,30 @@ export function suggestedDatabase(project: Project | null | undefined, runtime: 
  */
 export function offeredDatabases(project: Project | null | undefined, runtime: Runtime | null): NewDatabase[] {
     const sqlite = runtime === 'php' || project?.database.value === 'sqlite';
-    return sqlite ? ['mysql', 'postgresql', 'sqlite'] : ['mysql', 'postgresql'];
+    return ['mysql', 'mariadb', 'postgresql', ...(sqlite ? ['sqlite' as const] : [])];
+}
+
+/**
+ * The first of these that can be chosen: what the person took, what fits the app, what is closest to that,
+ * and PostgreSQL.
+ */
+export function chosenDatabase(
+    cards: DatabaseCard[],
+    taken: NewDatabase | null,
+    { kind }: AppDatabaseWish,
+): NewDatabase | null {
+    const closest = { mysql: 'mariadb', mariadb: 'mysql', postgresql: null, sqlite: null } as const;
+    const possible = (one: NewDatabase | null) => cards.some((card) => card.kind === one && !card.refusal);
+    return [taken, kind, closest[kind], 'postgresql' as const].find(possible) ?? null;
+}
+
+/** Laravel has a driver of its own for MariaDB from version 11, and Sokmo writes its name. */
+function driverRefusal(kind: NewDatabase, project: Project | null | undefined): string | undefined {
+    if (kind !== 'mariadb' || project?.kind.value !== 'laravel_php') return undefined;
+    const major = project.laravel_major ?? 11;
+    return major < 11
+        ? `Laravel ${major} has no driver for MariaDB. Choose MySQL, or update the app first.`
+        : undefined;
 }
 
 /** One sentence when the app is not made for the chosen one. */
@@ -55,6 +81,9 @@ export function databaseWarning(
 ): string | null {
     const { value, certainty } = project?.database ?? {};
     if (!value || !kind || value === kind || (value === 'sqlite' && certainty !== 'found')) return null;
+    // One driver of Rust and Go talks to both.
+    const alike = [value, kind].every((one) => one === 'mysql' || one === 'mariadb');
+    if (runtime !== 'php' && alike) return null;
     const [made, chosen] = [databaseNames[value], newDatabaseNames[kind]];
     const madeFor = certainty === 'found' ? `is made for ${made}` : `is probably made for ${made}`;
     // Its driver is chosen when it is built, not in the environment.
@@ -72,13 +101,32 @@ export interface DatabaseCard {
     refusal?: string;
 }
 
-/** How a database stands on the server that is to have it. Without a server only a file is possible. */
-export function databaseCard(kind: NewDatabase, host: DatabaseHost | undefined): DatabaseCard {
+/**
+ * How a database stands on the server that is to have it. Without a server only a file is possible. `guest`
+ * is why the server of the site cannot use one on another server.
+ */
+export function databaseCard(
+    kind: NewDatabase,
+    host: DatabaseHost | undefined,
+    project?: Project | null,
+    guest?: DatabaseRefusals,
+): DatabaseCard {
     if (kind === 'sqlite') return { kind, state: 'file' };
     if (!host) return { kind, state: 'new', refusal: 'This project has no database server that is ready.' };
     const program = host.programs.find((program) => program.kind === kind && program.state !== 'failed');
-    if (program) return { kind, state: program.state === 'ready' ? 'ready' : 'installing', program };
-    return { kind, state: 'new', refusal: (kind === 'mysql' && host.refusal) || undefined };
+    const refusal = driverRefusal(kind, project) ?? guest?.[kind] ?? host.refusals[kind];
+    if (program) return { kind, state: program.state === 'ready' ? 'ready' : 'installing', program, refusal };
+    return { kind, state: 'new', refusal };
+}
+
+/** What Sokmo can add to a server. One that is kept for a version gets no other. */
+export function programsFor(programs: NewProgram[] | undefined, host: DatabaseHost | undefined) {
+    const reserved = host?.reserved;
+    return programs?.map((program) => {
+        const versions = program.versions.filter(({ version }) => version === reserved?.version);
+        const only = program.kind === reserved?.kind && versions.length > 0;
+        return only ? { ...program, suggested: reserved.version, versions } : program;
+    });
 }
 
 export const TABLE_LOCKED = 'A table is in use, for example by a migration. Try again in a minute.';
@@ -86,10 +134,11 @@ export const TABLE_LOCKED = 'A table is in use, for example by a migration. Try 
 /** Sokmo says this before a person decides, and on the pages of the site. */
 export const NO_BACKUPS = 'Sokmo does not back up SQLite yet.';
 
-/** What the new program takes of the memory that is free when the others are busy. */
-export function extraMemory(memory: ServerMemory | null | undefined) {
-    if (!memory?.offered) return null;
-    const { now, most } = memory.offered;
+/** What a new program takes of the memory that is free when the others are busy. */
+export function extraMemory(memory: ServerMemory | null | undefined, kind: NewDatabase) {
+    const offered = memory && memoryWith(memory, kind).offered[0];
+    if (!offered) return null;
+    const { now, most } = offered;
     const taken = memory.programs.reduce((sum, program) => sum + program.most, memory.kept);
     const free = Math.max(memory.total - taken, most);
     const [from, to] = [formatGigabytes(now ?? 0), formatGigabytes(most)];

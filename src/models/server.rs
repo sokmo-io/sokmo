@@ -27,7 +27,7 @@ pub const PROVISION_STEPS: [(&str, &str); 8] = sokmo_engine::PROVISION_STEPS;
 /// and packaged by the PostgreSQL project (PGDG) for Ubuntu 24.04 and 26.04 LTS.
 pub use sokmo_engine::database::POSTGRES_VERSIONS;
 use sokmo_engine::database::{postgres_offered, postgres_until};
-use sokmo_engine::database_programs::DATABASE_PROGRAMS_AGENT;
+use sokmo_engine::mysql::agent_for;
 
 /// One of them, for a person who adds a server.
 #[derive(Serialize)]
@@ -300,8 +300,8 @@ impl Server {
         if self.role != ServerRole::App && self.postgres_version < 17 {
             version = version.max(sokmo_engine::agent::OLDER_POSTGRES_AGENT);
         }
-        if ServerDatabase::on(self.id).await?.is_some() {
-            version = version.max(DATABASE_PROGRAMS_AGENT);
+        if let Some(added) = ServerDatabase::on(self.id).await? {
+            version = version.max(agent_for(added.program()));
         }
         let told = Site::arrival.ne(Json(Arrival::Direct)) | Site::arrival_reset.eq(true);
         let behind = Site::server_id.eq(self.id) & told;

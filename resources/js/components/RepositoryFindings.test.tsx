@@ -217,6 +217,7 @@ const laravel = (version: string, rest: PhpFindings): Detection => ({
         ...rust.project!,
         kind: found('laravel_php', 'composer.json'),
         laravel: found(version, 'composer.lock'),
+        laravel_major: parseInt(version),
         php: rest,
     },
 });

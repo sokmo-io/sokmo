@@ -169,6 +169,11 @@ const token = {
 const states = {
     making: pair({}, onItsWay),
     'making-long': pair({}, { ...onItsWay, name: names.long }),
+    unclear: pair({ unclear: true }, { database: { steps: until('database', 10, 'pending') } }),
+    'unclear-long': pair(
+        { unclear: true },
+        { database: { steps: until('database', 10, 'pending') }, name: names.long },
+    ),
     testing: pair({ state: 'testing', open: true }),
     connected: pair({ state: 'connected', network: 'private' }),
     'connected-long': pair({ state: 'connected', network: 'private' }, { name: names.long }),
@@ -231,6 +236,7 @@ export const pairPages = (project) => [
     { name: 'droplet-loading', path: create, props: { missing_address: null, account } },
     { name: 'server-pair', path: create, props: order, press: ['Region', 'Frankfurt 1'] },
     { name: 'server-pair-postgresql', path: create, props: order, press: ['PostgreSQL'] },
+    { name: 'server-pair-mariadb', path: create, props: order, press: ['MariaDB'] },
     { name: 'server-pair-errors', path: create, props: order, press: ['Create both servers'] },
     { name: 'server-pair-price', path: create, props: order, press: ['Region', 'Frankfurt 1', 'Create both servers'] },
     ...Object.entries(states).map(([name, made]) => ({

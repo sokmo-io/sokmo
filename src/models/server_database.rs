@@ -8,6 +8,7 @@ use laravel::str::Uuid;
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 use sokmo_engine::database::{DatabaseKind, DatabaseProgram};
+use sokmo_engine::database_programs::UnfinishedProgram;
 use sokmo_engine::known::Known;
 
 use crate::models::{PhpLine, Server};
@@ -31,7 +32,8 @@ pub struct ServerDatabase {
     pub restart_pending: bool,
     /// Who asked for it.
     pub actor: String,
-    /// The job on the server. Saved before it is sent, so a lost connection never loses it.
+    /// The job on the server. Saved before it is sent, so a lost connection never loses it. Without a
+    /// `sent_at` it is the lost job of the try before this one, which is asked about first.
     pub job_id: Option<Uuid>,
     /// What happened, for the page: our own words, and between them what apt said on the server.
     #[default]
@@ -39,6 +41,7 @@ pub struct ServerDatabase {
     /// How many lines of the job's output are in `log` by now.
     pub output_seen: Option<i32>,
     pub sent_at: Option<Timestamp>,
+    /// Nothing after a failure means that nobody heard yet what the job left: see [`ServerDatabase::unclear`].
     pub finished_at: Option<Timestamp>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
@@ -58,7 +61,9 @@ pub struct ServerDatabaseReport {
     pub id: u64,
     pub server_id: u64,
     pub programs: Json<Known<DatabaseProgram>>,
-    /// By the panel's clock.
+    /// The one that is only partly installed. The server takes no other before it is complete.
+    pub unfinished: Option<Json<UnfinishedProgram>>,
+    /// When the panel asked, by its own clock.
     pub answered_at: Timestamp,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
@@ -91,6 +96,12 @@ impl ServerDatabase {
 
     pub fn installing(&self) -> bool {
         self.state == ProgramState::Installing
+    }
+
+    /// The panel lost the server during the job, or right after a failure. The program can be there, also
+    /// partly, so it stays the only choice until the server says what it has.
+    pub fn unclear(&self) -> bool {
+        self.state == ProgramState::Failed && self.job_id.is_some() && self.finished_at.is_none()
     }
 }
 

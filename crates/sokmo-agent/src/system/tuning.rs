@@ -33,7 +33,7 @@ impl Tuning {
         let disk = host.exec("/usr/bin/df", &["-B1", "--output=size", "/var/lib/postgresql"])?;
         Ok(
             Self::new(ram, disk.lines().last().context("Missing disk size")?.trim().parse()?)
-                .beside(crate::database::other(host)?),
+                .beside(crate::database::there(host)?),
         )
     }
 

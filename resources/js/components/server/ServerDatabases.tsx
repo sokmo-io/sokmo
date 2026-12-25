@@ -185,7 +185,6 @@ export function ServerDatabases({ page }: { page: ServerShowPageProps }) {
     const { rows, columns, words } = list;
     const [query, setQuery] = useUrlState('q', '');
     const [adding, setAdding] = useUrlState('add', '');
-    const offered = page.database_programs?.offer?.kind ?? '';
     const typed = useDeferredValue(query).trim();
     const [sorting, setSorting] = useTableSort('sokmo:server-databases-sort', columns);
     const many = rows.length >= SEARCH_FROM;
@@ -199,7 +198,7 @@ export function ServerDatabases({ page }: { page: ServerShowPageProps }) {
     );
     return (
         <div className="flex flex-col gap-3.5">
-            <ServerPrograms page={page} onAdd={() => setAdding(offered)} />
+            <ServerPrograms page={page} onAdd={setAdding} />
             <Card as="section" aria-labelledby="databases-title">
                 <h2 id="databases-title" className="sr-only">
                     Databases on {page.server.name}
@@ -235,7 +234,7 @@ export function ServerDatabases({ page }: { page: ServerShowPageProps }) {
             </Card>
             {page.open_logins && <OpenLogins open={page.open_logins} />}
             {page.kept_databases && <KeptDatabases kept={page.kept_databases} marked={list.marked} />}
-            <AddProgram page={page} open={adding !== ''} onOpen={(open) => setAdding(open ? offered : '')} />
+            <AddProgram page={page} asked={adding} onAsk={setAdding} />
         </div>
     );
 }

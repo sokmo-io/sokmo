@@ -111,7 +111,7 @@ table inet sokmo_guard {{
 
 /// Site operations and configure hold the same lock. Keep removing UIDs until their processes are gone.
 pub fn guard<'a>(host: &impl Host, records: impl IntoIterator<Item = &'a Record>) -> Result<()> {
-    let result = crate::database::other(host).and_then(|other| apply(host, &rules(records, other)));
+    let result = crate::database::there(host).and_then(|other| apply(host, &rules(records, other)));
     if result.is_err() {
         host.install(CONFIGURED_STAMP, None)?;
     }

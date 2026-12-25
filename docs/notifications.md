@@ -40,7 +40,7 @@ or a queue worker, that no longer runs while the sites answer. Both need agent 0
 
 ## When a database stops
 
-Sokmo asks every server that keeps the data of a site once a minute whether PostgreSQL and MySQL take connections. After as many
+Sokmo asks every server that keeps the data of a site once a minute whether PostgreSQL, MySQL and MariaDB take connections. After as many
 failed checks as for a site (3, or `SOKMO_DOWN_AFTER_CHECKS`) you get one message for the server: "MySQL does not run on db-1", with
 the sites that use it. "Database answers again" ends it. Channels that hear "Site down" and "Site recovered" hear these too.
 
@@ -50,7 +50,8 @@ the sites that use it. "Database answers again" ends it. Channels that hear "Sit
 - Nothing counts while Sokmo or apt works on the server (for at most 10 minutes), or in the first 3 minutes after its start.
 - A database that no site uses sends nothing. The **Databases** page of the server shows that it is stopped.
 
-The page of the server has **Start MySQL**. When that does not help, it shows the last lines of the log. It needs agent 0.15.0;
+The page of the server has **Start MySQL**, or the name of the program that stopped. When that does not help, it shows the last
+lines of the log. It needs agent 0.15.0, and 0.17.0 for MariaDB;
 a server with an older one is not asked.
 
 ## Quiet hours

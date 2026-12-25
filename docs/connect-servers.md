@@ -5,7 +5,7 @@ Sokmo can use a server from any provider. You run one command on it, and Sokmo d
 ## What the server needs
 
 - Ubuntu 24.04 or 26.04 LTS on an x86-64 processor, as a virtual or physical server (not a container)
-- 1 GB of memory, and 2 GB when it should run MySQL
+- 1 GB of memory, and 2 GB when one server should run your sites with MySQL or MariaDB beside PostgreSQL
 - 2 GB of free storage
 - A public address, and login as `root` with an SSH key
 
@@ -33,7 +33,7 @@ A command works for one hour and one server. When a check fails, fix it and run 
 ## An app server and a database server
 
 Your sites run on one server, and their databases are on the other. Both need what is in the list above. A database server with
-MySQL needs 2 GB of memory.
+MySQL needs 2 GB of memory. PostgreSQL and MariaDB run there with 1 GB.
 
 1. Press **Servers → Add a server** and choose **App and database on two servers**. Stay on **Connect your servers**: the other
    choice orders new servers at DigitalOcean.
@@ -67,6 +67,9 @@ Sokmo does not touch it. You choose:
 Does your app server use the old MySQL now? Leave **Keep MySQL open for** ticked. The new firewall then lets that server in and
 nobody else. Sokmo needs the address of the app server for this, so run the app command first. When you remove the app server
 from Sokmo later, this rule stays on the database server. Delete it there with `ufw` when you no longer need it.
+
+**MySQL or MariaDB** can be the database too, in place of PostgreSQL. One server has one of the two, not both. MariaDB needs
+sokmo-agent 0.17.0, which a new server gets by itself.
 
 ## When something runs there already
 

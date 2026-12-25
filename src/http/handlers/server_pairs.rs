@@ -228,6 +228,8 @@ pub struct MakingPair {
     shares_network: Option<bool>,
     /// The firewall is open for the test right now, or still.
     open: bool,
+    /// Sokmo lost the database server during the installation, and waits for it.
+    unclear: bool,
     /// Another test may find a private network by now.
     can_test_again: bool,
     kind: DatabaseKind,
@@ -365,6 +367,7 @@ impl PairProblem {
             Self::Agent => {
                 "The agent on the database server can’t test this yet. The first site you make tests the connection."
             }
+            Self::AppAgent => "The app server needs a newer agent for this database.",
             Self::Server => "Sokmo could not sign in to one of the servers.",
             Self::Firewall => "The database server did not open its firewall for the app server.",
             Self::Unreachable if !droplets => {
@@ -411,24 +414,25 @@ impl MakingPair {
         let (app, app_network) = MakingServer::of(pair.app_server_id, may_manage).await?;
         let (mut database, database_network) = MakingServer::of(pair.database_server_id, may_manage).await?;
         let droplets = app.droplet && database.droplet;
+        let unclear = added
+            .as_ref()
+            .is_some_and(|added| added.program() == kind && added.unclear());
         if kind != DatabaseKind::Postgresql {
-            let state = added
-                .as_ref()
-                .filter(|added| added.program() == kind)
-                .map(|added| added.state);
+            let added = added.as_ref().filter(|added| added.program() == kind);
+            let state = added.map(|added| added.state);
             database.steps.push(MakingStep {
                 key: kind.key().to_owned(),
                 label: format!("Install {} {}", kind.name(), pair.database_version),
                 status: match state {
                     Some(ProgramState::Ready) => StepStatus::Ok,
                     Some(ProgramState::Installing) => StepStatus::Running,
+                    // Nothing runs that the panel knows of.
+                    _ if unclear => StepStatus::Pending,
                     Some(ProgramState::Failed) => StepStatus::Failed,
                     None => StepStatus::Pending,
                 },
-                started_at: added.as_ref().and_then(|added| added.sent_at),
-                duration_ms: added
-                    .as_ref()
-                    .and_then(|added| lasted(added.sent_at, added.finished_at)),
+                started_at: added.filter(|_| !unclear).and_then(|added| added.sent_at),
+                duration_ms: added.and_then(|added| lasted(added.sent_at, added.finished_at)),
             });
         }
         Ok(Self {
@@ -441,6 +445,7 @@ impl MakingPair {
             network: pair.network,
             shares_network: server_pairs::shares_network(&app_network, &database_network),
             open: pair.opening.is_some(),
+            unclear,
             kind,
             version: pair.database_version,
             app,

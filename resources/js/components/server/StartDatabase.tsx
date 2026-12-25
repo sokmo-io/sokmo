@@ -90,7 +90,7 @@ export function StartFailed({ server, failed }: { server: PublicId; failed: Fail
             )}
             <p>
                 <Link
-                    href={`${tabHref(server, 'logs')}?source=${kind === 'postgresql' ? 'postgresql' : 'mysql'}`}
+                    href={`${tabHref(server, 'logs')}?source=${kind}`}
                     className="tap-compact text-accent-fg hover:underline"
                 >
                     Open its log

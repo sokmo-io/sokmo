@@ -363,6 +363,7 @@ async fn the_sites_pages_list_and_show_sites(app: Application) -> laravel::Resul
                 .has("users_refusal")
                 .has("taken_names")
                 .has("taken_slugs")
+                .has("guest_refusals.mariadb")
                 .has("site_users")
         });
 
