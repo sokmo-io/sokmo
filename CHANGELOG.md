@@ -7,6 +7,9 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+The form for an app server and a database server has room for the name beside "Suggested" on a small laptop. The form for
+one server says that MySQL can be added later.
+
 The Diary says what changed in **Protection** of a site and in how its visitors arrive. Until now it called some of these a
 new main domain.
 

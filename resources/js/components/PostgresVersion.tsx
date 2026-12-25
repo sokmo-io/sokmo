@@ -72,6 +72,9 @@ export function PostgresVersion({
                     </p>
                 </div>
             </details>
+            <p className="text-xs leading-relaxed text-fg-muted">
+                You can add MySQL later, on the server’s Databases tab or with a new site.
+            </p>
         </div>
     );
 }
