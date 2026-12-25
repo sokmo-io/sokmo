@@ -165,15 +165,21 @@ pub async fn take_push(push: &Push) -> laravel::Result<Vec<u64>> {
             }
             let known = newest_commit(&site).await?;
             // GitHub counts in seconds, and its messages can change places. What the branch had when Sokmo read it
-            // can also be newer than a push from before, and so can what went live before the server built the site.
+            // can also be newer than a push from before, and so can what went live before the server built the site, and
+            // the release that a person chose.
             let same_second = site.pushed_at == Some(push.pushed_at) && known.is_some();
-            let known_since = site
-                .head_read_at
-                .map_or(site.builds_since, |read| read.max(site.builds_since));
+            let known_since = [
+                Some(site.builds_since),
+                site.head_read_at,
+                chosen(&site).await?.map(|chosen| chosen.created_at),
+            ];
+            let known_since = known_since.into_iter().flatten().max().unwrap_or(site.builds_since);
             let unsure = same_second || push.pushed_at <= known_since.as_second() + CLOCKS_APART_SECONDS;
+            // The one that waits is told twice. One that ended says nothing about a push after a choice.
+            let told_twice = same_second && site.next_push.is_some();
             if unsure
                 && known.as_deref() == Some(push.commit.sha.as_str())
-                && (same_second || chosen_before(&site, push.pushed_at).await?.is_none())
+                && (told_twice || chosen_before(&site, push.pushed_at).await?.is_none())
             {
                 continue;
             }

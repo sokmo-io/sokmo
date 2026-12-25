@@ -8,10 +8,10 @@ FROM sites s, generate_series(1, HISTORY) g ORDER BY g DESC, s.id;
 INSERT INTO releases(site_id, sha, message, path, created_at, updated_at)
 SELECT site_id, md5(site_id || '-' || g), 'Change ' || g, '/home/' || site_id || '/releases/' || g, at, at FROM h;
 
-INSERT INTO deployments(team_id, site_id, release_id, trigger, actor, status, started_at, finished_at, told_at, created_at, updated_at)
-SELECT s.team_id, r.site_id, r.id, 'manual', 'x', CASE WHEN r.id % 20 = 0 THEN 'failed' ELSE 'succeeded' END,
+INSERT INTO deployments(team_id, site_id, release_id, previous_release_id, trigger, actor, status, started_at, finished_at, told_at, created_at, updated_at)
+SELECT s.team_id, r.site_id, r.id, lag(r.id) OVER (PARTITION BY r.site_id ORDER BY r.id), 'manual', 'x', CASE WHEN r.id % 20 = 0 THEN 'failed' ELSE 'succeeded' END,
   r.created_at, r.created_at + interval '30 seconds', r.created_at + interval '30 seconds', r.created_at, r.created_at
-FROM releases r JOIN sites s ON s.id = r.site_id WHERE r.message LIKE 'Change %';
+FROM releases r JOIN sites s ON s.id = r.site_id WHERE r.message LIKE 'Change %' ORDER BY r.id;
 
 INSERT INTO deployment_steps(deployment_id, position, key, label, command, status, duration_ms, created_at, updated_at)
 SELECT id, 1, 'download', 'Download', 'x', 'ok', 900, created_at, created_at FROM deployments WHERE actor = 'x';

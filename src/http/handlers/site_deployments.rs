@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use crate::actions::deployments::{self, Actor, NotSetUp, SiteBusy};
 use crate::actions::server_builds::{self, Help};
 use crate::http::handlers;
+use crate::jobs::CheckLiveRelease;
 use crate::models::{
     BuildsOn, Deployment, DeploymentStatus, DeploymentStep, NextPush, Release, Site, SitePolicy, StepStatus, Trigger,
     User,
@@ -77,6 +78,10 @@ pub async fn show(
     }
     site.load((Site::server, Site::current_release)).await?;
     let chosen = input.sha.is_some() || input.release_id.is_some();
+    // Whatever is on offer below: the checks of the first day can have ended without an answer.
+    if !chosen && site.release_unknown() {
+        CheckLiveRelease::ask_again(&site).await?;
+    }
     let head = if server_builds::builds_here(&site) && !chosen {
         match github.branch_head(&site).await {
             Ok(Some(head)) => Some(head),
@@ -153,6 +158,14 @@ pub async fn show(
             Err(error) => return Ok(Json(json!({ "error": could_not_check(&error) }))),
         },
     };
+    let waits = match &found {
+        Found::Release(release) => !chosen && deployments::waits_for_live(&site, release).await?,
+        Found::Build(_) => site.release_unknown(),
+        Found::Commit(_) => false,
+    };
+    if waits {
+        return Ok(Json(json!({ "error": deployments::LiveUnknown.to_string() })));
+    }
     let release_id = match &found {
         Found::Release(release) => Some(release.id),
         Found::Build(_) | Found::Commit(_) => None,
@@ -398,6 +411,7 @@ fn started(sha: &str, begun: laravel::Result<Deployment>) -> laravel::Result<Red
                 || error.is::<NotSetUp>()
                 || error.is::<deployments::ReleaseChanged>()
                 || error.is::<deployments::NewerBuildLive>()
+                || error.is::<deployments::LiveUnknown>()
                 || error.is::<server_builds::NewerCommit>()
                 || error.is::<server_builds::SiteChanged>() =>
         {

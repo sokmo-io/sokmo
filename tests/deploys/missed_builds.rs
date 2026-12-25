@@ -8,7 +8,7 @@ use app::actions::missed_builds;
 use app::jobs::{DeployWorkflowRun, LookForBuilds, RunDeployment};
 use app::models::{
     AuditLog, BuildsOn, Deployment, DeploymentStatus, GitHubApp, PHP_PROGRAM, Release, Runtime, SetupStatus, Site,
-    Team, User,
+    SiteStatus, Team, User,
 };
 use app::services::github::GitHub;
 use laravel::model::update;
@@ -306,6 +306,10 @@ async fn a_rollback_stays(app: Application) -> laravel::Result<()> {
 impl World {
     /// The job for build 555, which the panel found 20 minutes after its artifact was made.
     async fn found(&self, app: &Application) {
+        self.tried(app).await.assert_succeeded();
+    }
+
+    async fn tried(&self, app: &Application) -> laravel::testing::TestJobResult {
         self.has(&[run(555, SHA, "push", 15)], &[(9001, 555, 20)]);
         app.job(DeployWorkflowRun {
             site: Site::find_or_fail(self.site.id).await.unwrap(),
@@ -323,7 +327,6 @@ impl World {
             }),
         })
         .await
-        .assert_succeeded();
     }
 
     async fn started(&self) -> laravel::Result<u64> {
@@ -828,6 +831,129 @@ async fn a_found_build_gives_way_to_a_run_started_again(app: Application) -> lar
     .await?;
     world.found(&app).await;
     assert_eq!(world.started().await?, 1);
+    Ok(())
+}
+
+/// The same, but the worker of that run died, and the server did not say yet which release is live.
+#[laravel::test]
+async fn a_found_build_waits_while_a_run_started_again_can_be_live(app: Application) -> laravel::Result<()> {
+    let mut world = world(&app).await?;
+    let _queue = queue::fake();
+    let mut before = world.site.releases().first_or_fail().await?;
+    support::built_by_run(&mut before, 553).await?;
+    let mut again = Release::factory().for_(Release::site, &world.site).create().await?;
+    update!(again {
+        github_run_id: 554_u64,
+        github_artifact_id: 9002_u64
+    })
+    .await?;
+    let mut lost = support::deployed(&world.site, &again, DeploymentStatus::Failed).await?;
+    update!(lost {
+        github_run_id: 554_u64,
+        github_run_attempt: 2_u64
+    })
+    .await?;
+    let site = &mut world.site;
+    update!(site {
+        status: SiteStatus::Down,
+        current_release_id: None::<u64>,
+    })
+    .await?;
+    world.tried(&app).await.assert_released_after(30.seconds());
+    assert_eq!(world.started().await?, 0);
+    // Deploy now does not offer it either, and a window that still shows it is refused.
+    let url = format!("/sites/{}/deploy", world.site.public_id);
+    let plan = app.get(&url).acting_as(&world.owner).await.json();
+    let error = plan["error"].as_str().unwrap_or_default();
+    assert!(
+        error.contains("still asking the server which release is live"),
+        "{plan}"
+    );
+    let refused = app
+        .post(&url)
+        .acting_as(&world.owner)
+        .json(json!({ "sha": SHA, "artifact_id": 9001, "branch": "main" }))
+        .await
+        .json();
+    assert_eq!(refused["errors"]["deploy"], json!([error]), "{refused}");
+    assert_eq!(world.started().await?, 0);
+
+    // It is live after all. Or it never went live.
+    for (live, started) in [(&again, 0), (&before, 1)] {
+        let site = &mut world.site;
+        update!(site { current_release: live }).await?;
+        world.found(&app).await;
+        assert_eq!(world.started().await?, started);
+    }
+    Ok(())
+}
+
+/// The last deploy lost its worker, so nobody knows what is live. What a person did after this build is known, and no
+/// answer of the server changes that.
+#[laravel::test]
+async fn a_found_build_that_nobody_wants_does_not_wait_for_the_live_release(app: Application) -> laravel::Result<()> {
+    let cases = [
+        ("an older run was started again", 553_u64),
+        ("somebody went back", 556),
+        ("somebody deployed it", 556),
+    ];
+    let mut reasons = Vec::new();
+    for (case, last) in cases {
+        let mut world = world(&app).await?;
+        let _queue = queue::fake();
+        let mut before = world.site.releases().first_or_fail().await?;
+        support::built_by_run(&mut before, 552).await?;
+        let mut other = Release::factory().for_(Release::site, &world.site).create().await?;
+        match case {
+            "an older run was started again" => {
+                update!(other {
+                    github_run_id: 554_u64,
+                    github_artifact_id: 9002_u64
+                })
+                .await?;
+                let mut again = support::deployed(&world.site, &other, DeploymentStatus::Succeeded).await?;
+                update!(again {
+                    github_run_id: 554_u64,
+                    github_run_attempt: 2_u64
+                })
+                .await?;
+            }
+            "somebody went back" => {
+                let site = &mut world.site;
+                update!(site {
+                    builds_since: laravel::now()
+                })
+                .await?;
+            }
+            _ => {
+                update!(other {
+                    sha: SHA,
+                    build_id: 9001_u64,
+                    github_run_id: 555_u64,
+                    github_artifact_id: 9001_u64
+                })
+                .await?;
+                support::deployed(&world.site, &other, DeploymentStatus::Failed).await?;
+            }
+        }
+        let mut lost = Release::factory().for_(Release::site, &world.site).create().await?;
+        support::built_by_run(&mut lost, last).await?;
+        support::loses_its_worker(&world.site, &lost).await?;
+
+        world.tried(&app).await;
+        assert_eq!(world.started().await?, 0, "{case}");
+        let entry = AuditLog::query()
+            .filter(AuditLog::action.eq("deploy") & AuditLog::team_id.eq(world.team.id))
+            .filter(AuditLog::result.is_in(["waiting", "skipped"]))
+            .first_or_fail()
+            .await?;
+        reasons.push((case, entry.result.clone(), entry.meta.unwrap()["reason"].clone()));
+    }
+    let skipped = "Somebody chose another release or branch after this build.";
+    assert_eq!(
+        reasons,
+        cases.map(|(case, _)| (case, "skipped".to_owned(), json!(skipped)))
+    );
     Ok(())
 }
 

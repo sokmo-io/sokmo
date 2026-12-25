@@ -11,9 +11,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use app::actions::backup_coverage::{Of, SiteCoverage};
+use app::actions::deployments::{self, Build};
+use app::actions::server_builds::{self, Push};
 use app::models::{
-    AccessToken, Backup, BackupStatus, Deployment, DeploymentStatus, DeploymentStep, Project, Release, Runtime, Server,
-    ServerComposer, Site, StatusPage, StepStatus, TokenScope, User,
+    AccessToken, Backup, BackupStatus, BuildsOn, Deployment, DeploymentStatus, DeploymentStep, NextPush, Project,
+    Release, Runtime, Server, ServerComposer, Site, SiteStatus, StatusPage, StepStatus, TokenScope, User,
 };
 use app::{console, notifications, seeders};
 use laravel::db;
@@ -260,6 +262,95 @@ async fn built_for_long(server: &Server) -> laravel::Result<()> {
     Ok(())
 }
 
+/// Each push and each build of GitHub asks what was live on the site, and so does Deploy now.
+async fn what_was_live(watch: &mut Watch) -> laravel::Result<()> {
+    let mut site = Site::query()
+        .filter(Site::runtime.eq(Runtime::Php) & Site::current_release_id.is_not_null())
+        .order_by(Site::id)
+        .first_or_fail()
+        .await?;
+    // GitHub built all of it. Each deploy that failed is looked up by itself, with its steps, so this is the most work.
+    let site_id = site.id;
+    db::query!("UPDATE releases SET github_run_id = id, github_artifact_id = id, kept_position = NULL WHERE site_id = {site_id}")
+        .update()
+        .await?;
+    update!(Deployment::query().filter(Deployment::site_id.eq(site.id)) {
+        status: DeploymentStatus::Failed,
+        cause: "server",
+    })
+    .await?;
+    db::query!(
+        "INSERT INTO deployment_steps(deployment_id, position, key, label, command, status, duration_ms, created_at, updated_at)
+         SELECT d.id, s.position, s.key, s.key, 'x', s.status, 0, d.created_at, d.created_at
+         FROM deployments AS d, (VALUES (2, 'link_shared', 'ok'), (3, 'migrate', 'ok'), (4, 'try_release', 'failed'),
+           (5, 'switch', 'skipped'), (6, 'restart', 'skipped'), (7, 'schedule_interrupt', 'skipped'),
+           (8, 'health_check', 'skipped'), (9, 'rollback', 'skipped')) AS s(position, key, status)
+         WHERE d.site_id = {site_id}"
+    )
+    .insert()
+    .await?;
+    db::query!("ANALYZE releases, deployments, deployment_steps")
+        .statement()
+        .await?;
+    let build = Build {
+        run_id: 1,
+        run_attempt: 2,
+        started_at: Some(laravel::now().timestamp()),
+        received_at: Some(laravel::now().timestamp()),
+        found: None,
+    };
+    let artifact = serde_json::from_value(json!({
+        "id": 9001, "name": "sokmo", "size_in_bytes": 1, "expired": false, "archive_download_url": "",
+    }))?;
+    for unknown in [false, true] {
+        if unknown {
+            update!(site {
+                status: SiteStatus::Down,
+                current_release_id: None::<u64>,
+            })
+            .await?;
+        }
+        for visit in 1..=VISITS {
+            watch.quiet = visit != 1 && visit != VISITS;
+            watch
+                .check("what Deploy now offers", None, deployments::deploy_target(&site))
+                .await?;
+            watch
+                .check(
+                    "the release of a build",
+                    None,
+                    deployments::release_of(&site, &"a".repeat(40), "A change", 77, build, &artifact),
+                )
+                .await?;
+        }
+    }
+    update!(site {
+        builds_on: BuildsOn::Server
+    })
+    .await?;
+    for visit in 1..=VISITS {
+        watch.quiet = visit != 1 && visit != VISITS;
+        let push = Push {
+            team_id: site.team_id,
+            repository_id: site.repository_id.unwrap_or(1),
+            repository: site.repository.to_lowercase(),
+            branch: site.branch.clone(),
+            commit: NextPush {
+                sha: "b".repeat(40),
+                message: "A change".to_owned(),
+                unsure_since: None,
+            },
+            pushed_at: laravel::now().timestamp().as_second(),
+        };
+        watch.check("a push", None, server_builds::take_push(&push)).await?;
+        update!(Site::query().filter(Site::id.eq(site.id)) {
+            next_push: None::<db::Json<NextPush>>
+        })
+        .await?;
+    }
+    Ok(())
+}
+
 /// Rows of a year take longer than a page may ask, and the pages of the same test keep their limit.
 #[laravel::test]
 async fn loading_history_has_a_limit_of_its_own(_app: Application) -> laravel::Result<()> {
@@ -480,6 +571,8 @@ async fn a_large_old_account_reads_only_what_it_shows(app: Application) -> larav
     watch
         .check("follow droplets", None, app::actions::droplets::follow_up())
         .await?;
+    // Last, because it changes the deploys of a site.
+    what_was_live(&mut watch).await?;
 
     assert!(watch.problems.is_empty(), "{:#?}", watch.problems);
     Ok(())
