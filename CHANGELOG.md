@@ -1559,7 +1559,7 @@ is older than the version it needs and records each update in the Diary.
 
 Each published version is also a [release on GitHub](https://github.com/sokmo-io/sokmo/releases).
 
-### 0.16.0 — not published
+### 0.16.0 — 2026-12-25
 
 - `site try <id> <release> <path>` starts a second PHP-FPM for one release of a PHP site, as the user of the site and with
   its limits, and asks the page until it answers `200` three times in a row. Bad answers may go on for 15 seconds. It answers
