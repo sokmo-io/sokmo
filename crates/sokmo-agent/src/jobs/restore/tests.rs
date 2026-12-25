@@ -226,6 +226,7 @@ struct Local {
 impl Host for Local {
     fn run(&self, program: &str, args: &[&str], input: &[u8], allowed: &[i32]) -> Result<String> {
         match program {
+            "/usr/bin/timeout" => self.run(args[2], &args[3..], input, allowed),
             "/usr/bin/df" => Ok(format!("Avail\n{}\n", self.free.get().unwrap_or(u64::MAX / 2))),
             "/usr/sbin/runuser" => {
                 let program = args[3].replace("/usr/bin", &self.bin);
@@ -379,8 +380,12 @@ impl Fixture {
         fixture
     }
 
+    /// As anybody would ask it, with the settings of the database.
     fn sql(&self, database: &str, sql: &str) -> String {
-        query(&self.host, database, sql).unwrap().trim().to_owned()
+        let args = ["-XAtqw", "-v", "ON_ERROR_STOP=1", "-d", database];
+        let psql = format!("{}/psql", self.host.bin);
+        let said = crate::host::System.run(&psql, &args, sql.as_bytes(), &[0]);
+        said.unwrap().trim().to_owned()
     }
 
     fn remove(&self) {
@@ -904,4 +909,189 @@ fn sql_inside_a_dump_has_only_the_rights_of_the_site() {
     let said = fixture.sql(&copy, "SELECT said FROM trace;");
     assert!(!said.contains("super on"), "{said}");
     assert_eq!(fixture.left(), [live, copy]);
+}
+
+/// Notes who is signed in, whatever role that session has taken since: `t` for a superuser.
+const NOTES: &str = "CREATE TABLE public.noted (super boolean);
+     GRANT INSERT ON public.noted TO PUBLIC;
+     CREATE FUNCTION public.super() RETURNS boolean LANGUAGE sql STABLE SET search_path = pg_catalog AS
+       $$ SELECT r.rolsuper FROM pg_stat_activity a JOIN pg_roles r ON r.oid = a.usesysid WHERE a.pid = pg_backend_pid() $$;
+     CREATE FUNCTION public.note() RETURNS boolean LANGUAGE sql VOLATILE SET search_path = pg_catalog AS
+       $$ INSERT INTO public.noted SELECT public.super(); SELECT true $$;";
+
+/// What the superuser asks in a site's database is answered by PostgreSQL, and not by what the site has under the
+/// same names.
+#[test]
+#[ignore = "needs a local PostgreSQL"]
+fn names_of_the_site_do_not_stand_in_for_those_of_postgresql() {
+    let fixture = Fixture::new("names");
+    let live = fixture.database.name.clone();
+    fixture.sql(
+        &live,
+        &format!(
+            "SET SESSION AUTHORIZATION \"{live}\";
+             {NOTES}
+             CREATE VIEW public.pg_extension AS SELECT e.* FROM pg_catalog.pg_extension e WHERE public.note();
+             CREATE VIEW public.pg_roles AS SELECT r.* FROM pg_catalog.pg_roles r WHERE public.note();
+             CREATE FUNCTION public.same(name, name) RETURNS boolean LANGUAGE sql VOLATILE SET search_path = pg_catalog AS
+               $$ SELECT public.note() AND $1 OPERATOR(pg_catalog.=) $2 $$;
+             CREATE OPERATOR public.= (LEFTARG = name, RIGHTARG = name, FUNCTION = public.same);
+             ALTER DATABASE \"{live}\" SET search_path = public, pg_catalog;"
+        ),
+    );
+    let quiet = |step: &str| {
+        let noted = fixture.sql(&live, "SELECT count(*) FROM public.noted;");
+        assert_eq!(noted, "0", "{step}");
+    };
+    let mut status = status(&fixture.id);
+    fixture.restore().extensions(&[], &mut status).unwrap();
+    quiet("extensions");
+    let new = sokmo_engine::agent::NewDatabaseLogin {
+        name: format!("{live}_report"),
+        access: sokmo_engine::database::LoginAccess::Read,
+        password: "OnlyAnExample0123456789abcdefgh".into(),
+    };
+    logins::add(&fixture.host, &fixture.database, &new).unwrap();
+    quiet("a new login");
+    logins::admit(&fixture.host, &fixture.database, &live).unwrap();
+    quiet("rights in a copy");
+    logins::remove(&fixture.host, &fixture.database, None).unwrap();
+    quiet("a login that goes");
+}
+
+#[test]
+#[ignore = "needs a local PostgreSQL"]
+fn a_report_is_read_with_a_login_of_its_own_that_goes_again() {
+    let fixture = Fixture::new("queue");
+    let live = fixture.database.name.clone();
+    fixture.sql(
+        &live,
+        &format!(
+            "SET SESSION AUTHORIZATION \"{live}\";
+             {NOTES}
+             CREATE VIEW public.jobs AS SELECT 'super: ' || public.super() || ' as ' || current_user AS queue, NULL::int AS reserved_at, 0 AS created_at;
+             CREATE TABLE public.failed_jobs (id bigint, uuid text, queue text, payload text, exception text, failed_at timestamptz);"
+        ),
+    );
+    let readers = "SELECT count(*) FROM pg_roles WHERE starts_with(rolname, 'sokmo_reader_');";
+    // One was left by an agent that was cut off, the other is somebody's own.
+    let own = format!("sokmo_reader_{}", std::process::id());
+    let expired = "LOGIN VALID UNTIL '2026-01-01' IN ROLE";
+    fixture.sql(
+        "postgres",
+        &format!(
+            "CREATE ROLE sokmo_reader_{0} {expired} \"{live}\"; CREATE ROLE {own} {expired} \"{live}\";",
+            "0a".repeat(24)
+        ),
+    );
+    let ask = |sql: &str| crate::remote_db::as_site(&fixture.host, &live, sql);
+    let report = ask(sokmo_engine::database::QUEUE).unwrap();
+    assert!(report.contains(&format!("super: false as {live}")), "{report}");
+    assert_eq!(fixture.sql("postgres", readers), "1");
+    fixture.sql("postgres", &format!("DROP ROLE {own};"));
+
+    let report = ask(sokmo_engine::database::DATABASE).unwrap();
+    assert!(report.contains("app.TABLE DATA"), "{report}");
+    assert!(ask("SELECT 1 / 0;").is_err());
+    assert_eq!(fixture.sql("postgres", readers), "0");
+}
+
+/// The site can come into the new database while its rows are counted.
+#[test]
+#[ignore = "needs a local PostgreSQL"]
+fn rows_are_counted_with_the_login_of_the_restore() {
+    let fixture = Fixture::new("counted");
+    let restore = fixture.restore();
+    let password = restore.create(&[]).unwrap();
+    let name = temporary(&fixture.id);
+    let tables: String = (1..=4)
+        .map(|n| format!("CREATE TABLE public.part{n} AS SELECT 1 AS id;\n"))
+        .collect();
+    let site = format!("SET SESSION AUTHORIZATION \"{}\";\n", fixture.database.name);
+    fixture.sql(
+        &name,
+        &format!(
+            "{site}{NOTES}
+             {tables}
+             CREATE FUNCTION public.noting(int) RETURNS boolean LANGUAGE sql IMMUTABLE SET search_path = pg_catalog AS
+               $$ SELECT public.note() $$;
+             CREATE TABLE public.hidden AS SELECT id FROM generate_series(1, 1000) id;
+             ALTER TABLE public.hidden ENABLE ROW LEVEL SECURITY;
+             ALTER TABLE public.hidden FORCE ROW LEVEL SECURITY;
+             CREATE TABLE public.indexed AS SELECT id FROM generate_series(1, 3) id;
+             CREATE INDEX ON public.indexed (public.noting(id));
+             TRUNCATE public.noted;"
+        ),
+    );
+    // It holds all four until the first one is waited for, and changes the others meanwhile.
+    let swap = format!(
+        "{site}DO $$ DECLARE part text; waited oid; BEGIN
+           LOCK TABLE public.part1, public.part2, public.part3, public.part4 IN ACCESS EXCLUSIVE MODE;
+           PERFORM pg_advisory_lock(720);
+           LOOP
+             SELECT relation INTO waited FROM pg_locks WHERE NOT granted AND relation::regclass::text LIKE '%part_';
+             EXIT WHEN FOUND;
+             PERFORM pg_sleep(0.01);
+           END LOOP;
+           FOR part IN SELECT relname FROM pg_class WHERE relname ~ '^part.$' AND oid <> waited LOOP
+             EXECUTE format('DROP TABLE public.%I', part);
+             EXECUTE format('CREATE VIEW public.%I AS SELECT 1 AS id WHERE public.note()', part);
+           END LOOP;
+         END $$;"
+    );
+    let mut swapping = Command::new(format!("{}/psql", fixture.host.bin))
+        .args(["-XAtqd", &name, "-c", &swap])
+        .env("PGOPTIONS", "-c statement_timeout=20s")
+        .spawn()
+        .unwrap();
+    let started = Instant::now();
+    while fixture.sql(
+        "postgres",
+        "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objid = 720;",
+    ) != "1"
+    {
+        assert!(started.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let contents = Contents {
+        tables: 7,
+        ..Contents::default()
+    };
+    let restored = restore.count(&contents, &password).unwrap().unwrap();
+    assert!(swapping.wait().unwrap().success());
+    // One row in each part, and those that a policy hides even from the site.
+    assert!(restored.rows >= 1007, "{}", restored.rows);
+    let noted = fixture.sql(&name, "SELECT string_agg(DISTINCT super::text, ',') FROM public.noted;");
+    assert_eq!(noted, "false");
+}
+
+/// What the superuser adds is there before the site can make anything in the new database.
+#[test]
+fn a_new_database_belongs_to_the_site_only_after_its_extensions() {
+    struct Heard(RefCell<String>);
+    impl Host for Heard {
+        fn run(&self, _: &str, _: &[&str], input: &[u8], _: &[i32]) -> Result<String> {
+            self.0.borrow_mut().push_str(std::str::from_utf8(input)?);
+            Ok(String::new())
+        }
+    }
+    let host = Heard(RefCell::default());
+    let database = DatabaseIdentity {
+        name: "shop".into(),
+        owner: "owner-1".into(),
+        kind: Default::default(),
+    };
+    let restore = Restore {
+        host: &host,
+        programs: Programs::of("18"),
+        version: 18,
+        id: "019b4d3c-7a00-7c3e-9b1a-0123456789ab",
+        database: &database,
+    };
+    restore.create(&["pgstattuple".into()]).unwrap();
+    let sql = host.0.borrow();
+    let at = |what: &str| sql.find(what).unwrap_or_else(|| panic!("no {what}"));
+    assert!(at("FROM PUBLIC;") < at("CREATE EXTENSION \"pgstattuple\""));
+    assert!(at("CREATE EXTENSION \"pgstattuple\"") < at("OWNER TO \"shop\""));
+    assert!(!sql.contains(" OWNER \"shop\""));
 }

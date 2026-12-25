@@ -534,7 +534,7 @@ fn postgres(host: &impl Host, sql: &str) -> Result<()> {
             "-v",
             "ON_ERROR_STOP=1",
             "-d",
-            "postgres",
+            &remote_db::safely("postgres"),
         ],
         sql.as_bytes(),
         &[0],

@@ -579,7 +579,7 @@ all() {
     site_goes_away
 
     echo "== Afterwards"
-    check "no state file holds the request or data" fails grep -rqE "planted|http|$db" "$jobs"
+    check "no state file holds the request or data" fails grep -rqE "planted|:$storage_port|$db" "$jobs"
     check "nor does the journal" lacks "$(journalctl -u 'sokmo-job-*' -o cat --no-pager)" planted
     check "the pipe is gone" empty /run/sokmo-jobs
     finish

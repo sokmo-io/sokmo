@@ -19,6 +19,7 @@ use sokmo_engine::target::validate_health_path;
 use crate::fastcgi::Page;
 use crate::host::{Host, account};
 use crate::registry::{self, Record, validate};
+use crate::remote_db::safely;
 use crate::{JOURNALCTL, SYSTEMCTL, database, journal_source, release, system};
 
 const ANSWER: Duration = Duration::from_secs(2);
@@ -196,7 +197,7 @@ fn postgres(host: &impl Host) -> Result<Option<PostgresLook>> {
             "-p",
             "5432",
             "-d",
-            "postgres",
+            &safely("postgres"),
             "-c",
         ];
         let said = host.exec(TIMEOUT, &[&args[..], &[query]].concat()).ok()?;

@@ -1,4 +1,4 @@
-use std::net::IpAddr;
+use std::{fs, io::Read, net::IpAddr};
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -164,8 +164,7 @@ pub fn execute(host: &impl Host, data: &[u8]) -> Result<()> {
                 return Ok(());
             }
             let report = if queue { QUEUE } else { DATABASE };
-            let sql = format!("SET SESSION AUTHORIZATION \"{}\";\n{report}", site.name);
-            print!("{}", query_for(host, REPORT, &site.name, &sql)?);
+            print!("{}", as_site(host, &site.name, report)?);
             Ok(())
         }
     }
@@ -432,14 +431,59 @@ const PSQL: [&str; 11] = [
     "-d",
 ];
 
+/// Where a session looks for names. A site chooses that for its own database, and could put something of its own in the
+/// place of what PostgreSQL has.
+const OWN_NAMES: &str = "options='-c search_path=pg_catalog,pg_temp'";
+
+/// The database for a `psql` of the superuser. What the connection asks for wins over the settings of a database.
+pub(crate) fn safely(db: &str) -> String {
+    format!("dbname={db} {OWN_NAMES}")
+}
+
+/// Goes on in the same `psql` as this login. A superuser that only takes another role can take its own back, and so
+/// could a function of the site: what a site made is read only after this.
+pub(crate) fn signed_in(port: u16, db: &str, login: &str, password: &str) -> String {
+    format!(
+        "\\connect \"host=127.0.0.1 port={port} dbname={db} user={login} password={password} connect_timeout=5 {OWN_NAMES}\"\n"
+    )
+}
+
+pub(crate) fn random() -> Result<String> {
+    let mut random = [0; 24];
+    fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
+    Ok(random.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+/// Reads something in a site's database with a login for this one time, which has the rights of the site and no more.
+/// It takes the role of the site, because the site can hide rows from every other name.
+/// One that is left after a crash lets nobody in after a minute, and the next report removes it.
+pub(crate) fn as_site(host: &impl Host, site: &str, sql: &str) -> Result<String> {
+    let (login, password) = (format!("sokmo_reader_{}", random()?), random()?);
+    let sql = format!(
+        "{UNLOGGED}SELECT format('CREATE ROLE {login} LOGIN PASSWORD ''{password}'' CONNECTION LIMIT 1 VALID UNTIL %L \
+         IN ROLE \"{site}\"', now() + interval '1 minute') \\gexec\n{}SET ROLE \"{site}\";\n{sql}",
+        signed_in(5432, site, &login, &password)
+    );
+    let said = query_for(host, REPORT, "postgres", &sql);
+    let gone = format!(
+        "DROP ROLE IF EXISTS {login};\n\
+         SELECT format('DROP ROLE IF EXISTS %I', rolname) FROM pg_roles \
+         WHERE rolname ~ '^sokmo_reader_[0-9a-f]{{48}}$' AND rolvaliduntil < now() \\gexec\n"
+    );
+    let _ = query_for(host, "3", "postgres", &gone);
+    said
+}
+
 pub(crate) fn query(host: &impl Host, db: &str, sql: &str) -> Result<String> {
-    let args = [&PSQL[1..], &[db]].concat();
+    let db = safely(db);
+    let args = [&PSQL[1..], &[&db]].concat();
     host.run(PSQL[0], &args, sql.as_bytes(), &[0])
 }
 
 /// [`query`] that ends after so many seconds, also when PostgreSQL takes the connection and says nothing.
 fn query_for(host: &impl Host, seconds: &str, db: &str, sql: &str) -> Result<String> {
-    let args = [&["--kill-after=2", seconds], &PSQL[..], &[db]].concat();
+    let db = safely(db);
+    let args = [&["--kill-after=2", seconds], &PSQL[..], &[&db]].concat();
     host.run("/usr/bin/timeout", &args, sql.as_bytes(), &[0])
 }
 
@@ -732,7 +776,7 @@ fn hba(host: &impl Host, grants: &[Grant]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+    use std::{os::unix::fs::PermissionsExt, process::Command};
 
     #[test]
     fn only_a_question_about_one_database_waits_for_nobody() {

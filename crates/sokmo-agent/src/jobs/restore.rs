@@ -20,7 +20,7 @@ use super::PROGRESS;
 use super::download::{Got, Object, Plain, open};
 use crate::host::Host;
 use crate::logins;
-use crate::remote_db::query;
+use crate::remote_db::{query, random, safely, signed_in};
 
 /// Far more than the list of a very large database.
 const LIST_LIMIT: usize = 64 * 1024 * 1024;
@@ -161,7 +161,7 @@ impl<H: Host> Restore<'_, H> {
 
         status.step = JobStep::CountingRows;
         tell(status)?;
-        let restored = check!(self.count(&contents)?);
+        let restored = check!(self.count(&contents, &password)?);
         self.complete(keep_as)?;
         status.restored = Some(restored);
         Ok(None)
@@ -223,7 +223,11 @@ impl<H: Host> Restore<'_, H> {
         }
         let trusted = "SELECT name || ' ' || bool_or(trusted) FROM pg_available_extension_versions GROUP BY name;";
         let trusted = query(self.host, "postgres", trusted)?;
-        let live = query(self.host, &self.database.name, "SELECT extname FROM pg_extension;")?;
+        let live = query(
+            self.host,
+            &self.database.name,
+            "SELECT extname FROM pg_catalog.pg_extension;",
+        )?;
         let find = |name: &str| {
             trusted
                 .lines()
@@ -272,30 +276,32 @@ impl<H: Host> Restore<'_, H> {
     }
 
     /// Makes the empty database, and a login that has the rights of the site's role and no more.
-    /// With a superuser's login, SQL inside a dump could become superuser too.
+    /// With a superuser's login, SQL inside a dump could become superuser too. The rows of the site's own tables that
+    /// it hides from itself still count.
     fn create(&self, special: &[String]) -> Result<String> {
         clean(self.host, self.id)?;
-        let mut random = [0; 24];
-        File::open("/dev/urandom")?.read_exact(&mut random)?;
-        let password: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
+        let password = random()?;
         let (name, site) = (temporary(self.id), &self.database.name);
         let sql = format!(
-            r#"{}CREATE ROLE "{name}" LOGIN PASSWORD '{password}' CONNECTION LIMIT 5 IN ROLE "{site}";
+            r#"{}CREATE ROLE "{name}" LOGIN PASSWORD '{password}' CONNECTION LIMIT 5 BYPASSRLS IN ROLE "{site}";
 ALTER ROLE "{name}" SET lc_messages = 'C';
-CREATE DATABASE "{name}" OWNER "{site}" TEMPLATE template0;
+CREATE DATABASE "{name}" TEMPLATE template0;
 REVOKE ALL ON DATABASE "{name}" FROM PUBLIC;
-GRANT ALL ON DATABASE "{name}" TO "{site}";
 "#,
             named(self.id),
         );
         query(self.host, "postgres", &sql)?;
-        if !special.is_empty() {
-            let sql: String = special
-                .iter()
-                .map(|extension| format!("CREATE EXTENSION \"{extension}\";\n"))
-                .collect();
-            query(self.host, &name, &sql)?;
-        }
+        // The superuser adds these, so the site gets the database only after them. They go where `CREATE EXTENSION`
+        // puts one that has no place of its own.
+        let special: String = special
+            .iter()
+            .map(|extension| format!("CREATE EXTENSION \"{extension}\";\n"))
+            .collect();
+        let sql = format!(
+            "SET search_path = public;\n{special}RESET search_path;\n\
+             ALTER DATABASE \"{name}\" OWNER TO \"{site}\";\nGRANT ALL ON DATABASE \"{name}\" TO \"{site}\";\n"
+        );
+        query(self.host, &name, &sql)?;
         Ok(password)
     }
 
@@ -331,20 +337,21 @@ GRANT ALL ON DATABASE "{name}" TO "{site}";
     }
 
     /// Reads every table once. `pg_restore` ended well before this, so a difference means that Sokmo
-    /// read the dump wrongly.
-    fn count(&self, contents: &Contents) -> Result<Result<Restored, JobProblem>> {
+    /// read the dump wrongly. The site may be in there meanwhile, so all of it happens with the login of the restore.
+    fn count(&self, contents: &Contents, password: &str) -> Result<Result<Restored, JobProblem>> {
         const TABLES: &str = "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
              WHERE n.nspname NOT LIKE 'pg\\_%' AND n.nspname <> 'information_schema' \
              AND NOT EXISTS (SELECT FROM pg_depend d WHERE d.classid = 'pg_class'::regclass \
                  AND d.objid = c.oid AND d.deptype = 'e')";
         let name = temporary(self.id);
+        let login = signed_in(self.programs.port, &name, &name, password);
         let sql = format!(
-            "SET search_path = pg_catalog;\n\
+            "{login}\
              SELECT count(*) {TABLES} AND c.relkind IN ('r', 'p');\n\
              SELECT count(*) FROM pg_extension;\n\
              SELECT format('SELECT count(*) FROM ONLY %I.%I', n.nspname, c.relname) {TABLES} AND c.relkind = 'r' \\gexec\n"
         );
-        let said = query(self.host, &name, &sql)?;
+        let said = query(self.host, "postgres", &sql)?;
         let mut numbers = said.lines().map(|line| line.trim().parse::<u64>());
         let tables = numbers.next().context("no tables")??;
         let extensions = numbers.next().context("no extensions")??;
@@ -354,11 +361,8 @@ GRANT ALL ON DATABASE "{name}" TO "{site}";
             return Ok(Err(JobProblem::RestoreIncomplete));
         }
         // Without this the first pages after a switch are slow.
-        let sql = format!(
-            "SET SESSION AUTHORIZATION \"{}\";\nSET client_min_messages = error;\nANALYZE;",
-            self.database.name
-        );
-        query(self.host, &name, &sql)?;
+        let sql = format!("{login}SET client_min_messages = error;\nANALYZE;");
+        query(self.host, "postgres", &sql)?;
         let bytes = query(self.host, "postgres", &format!("SELECT pg_database_size('{name}');"))?;
         Ok(Ok(Restored {
             tables: tables.try_into()?,
@@ -459,7 +463,7 @@ $sokmo$;
             "--port",
             &self.programs.port.to_string(),
             "--dbname",
-            "postgres",
+            &safely("postgres"),
         ]);
         let mut child = command
             .stdin(Stdio::piped())
@@ -604,9 +608,9 @@ BEGIN
       had := pg_catalog.current_setting(item.name, true);
       PERFORM pg_catalog.set_config(item.name, item.value, true);
       IF item.rolname IS NULL THEN
-        EXECUTE format('ALTER DATABASE %I SET %s FROM CURRENT', '{copy}', item.name);
+        EXECUTE pg_catalog.format('ALTER DATABASE %I SET %s FROM CURRENT', '{copy}', item.name);
       ELSE
-        EXECUTE format('ALTER ROLE %I IN DATABASE %I SET %s FROM CURRENT', item.rolname, '{copy}', item.name);
+        EXECUTE pg_catalog.format('ALTER ROLE %I IN DATABASE %I SET %s FROM CURRENT', item.rolname, '{copy}', item.name);
       END IF;
       -- This session keeps its own: a time limit would end the switch, and its name is how `end_work` finds it.
       PERFORM pg_catalog.set_config(item.name, had, true);
