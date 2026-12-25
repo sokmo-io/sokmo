@@ -1,10 +1,12 @@
-//! What `mysqldump` writes, looked at line by line on its way.
+//! What `mysqldump` and `mariadb-dump` write, looked at line by line on its way.
 //!
-//! It writes one row or one statement on a line and escapes line breaks in data. Only the bodies of
+//! They write one row or one statement on a line and escapes line breaks in data. Only the bodies of
 //! triggers, routines and events have lines of their own, and those stand between `DELIMITER ;;` and
 //! `DELIMITER ;`. So the start of a line tells what it is, and a row is never taken for a statement.
 
 use std::io::{self, Write};
+
+use sokmo_engine::database::DatabaseKind;
 
 /// Longer than anything that this looks for. The rest of a line passes without being held.
 const START: usize = 1024;
@@ -46,7 +48,7 @@ impl<W: Write> Script<W> {
         Self::new(out, Use::Keep)
     }
 
-    /// For a test. Events are left out: MySQL would begin to run them in the copy.
+    /// For a test. Events are left out: they would begin to run in the copy.
     pub fn try_out(out: W) -> Self {
         Self::new(out, Use::Try)
     }
@@ -65,7 +67,7 @@ impl<W: Write> Script<W> {
         }
     }
 
-    /// Whether the last line is the one that `mysqldump` ends with.
+    /// Whether the last line is the one that a dump ends with.
     pub fn whole(&self) -> bool {
         let last = self.rest == Rest::Unknown && is_end(&self.start);
         !self.block && (last || (self.whole && self.start.is_empty()))
@@ -218,26 +220,34 @@ fn without_database(line: &mut Vec<u8>) {
     }
 }
 
-/// The version of the MySQL that a dump comes from, from its first lines. `None` for anything else.
-pub fn release(start: &[u8]) -> Option<String> {
+/// The version of the program that a dump comes from, from its first lines. `None` for one of another
+/// program, and for anything else.
+pub fn release(program: DatabaseKind, start: &[u8]) -> Option<String> {
     let start = String::from_utf8_lossy(&start[..start.len().min(4096)]);
-    if !start.starts_with("-- MySQL dump ") {
+    let first = if program == DatabaseKind::Mariadb {
+        // MariaDB's own client allows no commands of the server's shell after this line.
+        start.strip_prefix("/*M!999999\\- enable the sandbox mode */ \n")
+    } else {
+        Some(&*start)
+    };
+    if !first?.starts_with(&format!("-- {} dump ", program.name())) {
         return None;
     }
     let said = start
         .lines()
         .find_map(|line| line.strip_prefix("-- Server version\t"))?;
-    version(said)
+    version(program, said)
 }
 
-/// `9.7.4` from `9.7.4-log`.
-pub fn version(said: &str) -> Option<String> {
+/// `9.7.4` from `9.7.4-log`, and `12.3.4` from `12.3.4-MariaDB-ubu2404`.
+pub fn version(program: DatabaseKind, said: &str) -> Option<String> {
     let end = said
         .find(|letter: char| !letter.is_ascii_digit() && letter != '.')
         .unwrap_or(said.len());
     let version = &said[..end];
+    let (says_mariadb, is_mariadb) = (said.contains("MariaDB"), program == DatabaseKind::Mariadb);
     let numbers: Vec<_> = version.split('.').map(str::parse::<u16>).collect();
-    ((2..=3).contains(&numbers.len()) && numbers.iter().all(Result::is_ok) && !said.contains("MariaDB"))
+    ((2..=3).contains(&numbers.len()) && numbers.iter().all(Result::is_ok) && says_mariadb == is_mariadb)
         .then(|| version.to_owned())
 }
 
@@ -371,9 +381,10 @@ DELIMITER ;
 
     #[test]
     fn a_dump_says_which_mysql_it_is_from() {
-        assert_eq!(release(DUMP.as_bytes()).as_deref(), Some("9.7.4"));
+        use DatabaseKind::{Mariadb, Mysql};
+        assert_eq!(release(Mysql, DUMP.as_bytes()).as_deref(), Some("9.7.4"));
         assert_eq!(
-            release(DUMP.replace("9.7.4\n", "8.4.13-log\n").as_bytes()).as_deref(),
+            release(Mysql, DUMP.replace("9.7.4\n", "8.4.13-log\n").as_bytes()).as_deref(),
             Some("8.4.13")
         );
         for other in [
@@ -383,11 +394,18 @@ DELIMITER ;
             &DUMP.replace("9.7.4\n", "12.3.1-MariaDB\n"),
             &DUMP[1..],
         ] {
-            assert_eq!(release(other.as_bytes()), None);
+            assert_eq!(release(Mysql, other.as_bytes()), None);
+            assert_eq!(release(Mariadb, other.as_bytes()), None);
         }
         for bad in ["", "9", "9.7.4.1", "a.b", "9..7", "99999.1"] {
-            assert_eq!(version(bad), None, "{bad}");
+            assert_eq!(version(Mysql, bad), None, "{bad}");
+            assert_eq!(version(Mariadb, &format!("{bad}-MariaDB")), None, "{bad}");
         }
+        let mariadb = "/*M!999999\\- enable the sandbox mode */ \n-- MariaDB dump 10.20-12.3.4-MariaDB, for \
+             debian-linux-gnu (x86_64)\n--\n-- Server version\t12.3.4-MariaDB-ubu2404\n";
+        assert_eq!(release(Mariadb, mariadb.as_bytes()).as_deref(), Some("12.3.4"));
+        assert_eq!(release(Mysql, mariadb.as_bytes()), None);
+        assert_eq!(release(Mariadb, DUMP.as_bytes()), None);
         assert!(main_version("9.7.4") > main_version("8.4.13"));
         assert_eq!(main_version("8.4.13"), main_version("8.4.2"));
         assert!(main_version("8.10.0") > main_version("8.4.0"));

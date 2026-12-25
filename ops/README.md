@@ -126,6 +126,7 @@ The agent reads these from the journal and no others. The filters are fixed in `
 | `web-server` | Caddy, or Nginx with the program that gets its certificates, and what systemd says about them | Visits: the web server does not log them |
 | `postgresql` | Every version on the server | |
 | `mysql` | MySQL, from 0.15.0 | Lines without a time, such as the statement that it writes when it crashes, and what stands in quotes after `password` or `identified` |
+| `mariadb` | MariaDB, from 0.17.0 | The same as for MySQL |
 | `system` | Errors of the kernel, notices and failures of systemd and SSH, and the lines of apt, fail2ban, the network, DNS and the clock | Packets that the firewall blocked, each start of a scheduler, sign-ins |
 | `agent` | The units of the agent, and each `sudo` command of the `sokmo` login | `sudo` commands of other people |
 
@@ -218,12 +219,12 @@ Minor releases (18.7 to 18.8) keep the data format and carry the security fixes,
 
 ### Services that start again (steps 5 and 7)
 
-The packages leave Caddy, Nginx and PostgreSQL down after a crash. `50-sokmo-restart.conf`, a systemd drop-in for each of them, starts them again. `sokmo-agent configure` writes the same files on servers from before, without a restart. MySQL has the pauses and the limit in its own drop-in; the package already starts it again.
+The packages leave Caddy, Nginx and PostgreSQL down after a crash. `50-sokmo-restart.conf`, a systemd drop-in for each of them, starts them again. `sokmo-agent configure` writes the same files on servers from before, without a restart. MySQL and MariaDB have the pauses and the limit in their own drop-in; their packages already start them again.
 
 | | Pauses between the tries | Ends |
 |---|---|---|
 | Caddy, Nginx | 2, 4, 8, 15, 30 and then 60 seconds | never: it has no data that a try could harm |
-| PostgreSQL, MySQL | 2, 4, 8, 15 and then 30 seconds | after about 5 tries, because each start can repair data |
+| PostgreSQL, MySQL, MariaDB | 2, 4, 8, 15 and then 30 seconds | after about 5 tries, because each start can repair data |
 
 - **Only after a crash.** `systemctl stop` and `pg_ctlcluster <version> main stop` stay a stop, and a service that is masked or turned off is never started. Between two tries only `systemctl stop postgresql@<version>-main` ends them: `pg_ctlcluster` sees a cluster that is stopped already.
 - **The next crash** of a web server waits 2 seconds again, because a start that works clears the count. For a database only a stop in order does that, so a crash after earlier tries can wait up to 30 seconds.

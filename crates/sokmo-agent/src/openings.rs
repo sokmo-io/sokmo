@@ -116,7 +116,7 @@ pub fn open(
     );
     remote_db::check_firewall(host)?;
     if kind != DatabaseKind::Postgresql {
-        listen::open(host, address, public)?;
+        listen::open(host, kind, address, public)?;
     } else if public || !remote_db::listens(host, address)? {
         // A private address can come later than PostgreSQL.
         remote_db::public_listener(host, address)?;

@@ -1,31 +1,26 @@
 #!/usr/bin/env bash
-# Proves on a real server what the unit tests cannot: that the agent installs MySQL without ever
-# opening it to the internet, refuses what it must not touch, survives a cut-off install, keeps the
+# Proves on a real server what the unit tests cannot: that the agent installs MySQL or MariaDB without
+# ever opening it to the internet, refuses what it must not touch, survives a cut-off install, keeps the
 # settings, updates and memory in order, keeps the databases of sites apart, and makes backups that can
-# be read back. It kills dpkg and MySQL in the middle of their work, fills the disk for a moment and
-# removes MySQL with its data, so run it only on a server you can throw away. Needs root, Ubuntu 24.04
-# or 26.04 on x86 with at least 2 GB, without MySQL and without sites, and the sokmo-agent to test at
-# /usr/sbin/sokmo-agent.
+# be read back. It kills dpkg and the program in the middle of their work, fills the disk for a moment and
+# removes the program with its data, so run it only on a server you can throw away. Needs root, Ubuntu
+# 24.04 or 26.04 on x86 with at least 2 GB, without MySQL, MariaDB and sites, and the sokmo-agent to test
+# at /usr/sbin/sokmo-agent.
 #
-#   test-agent-mysql.sh all <9.7|8.4>      every check, about 10 minutes; MySQL stays
+#   test-agent-mysql.sh all <version>      every check, about 10 minutes; the program stays. 9.7 and 8.4
+#                                          are MySQL, 12.3 and 11.8 are MariaDB
 #   test-agent-mysql.sh after-reboot       run it once after a restart of the server, before the ones below
-#   test-agent-mysql.sh sites              databases for sites, once MySQL is there: on a database server
-#                                          for sites elsewhere, on another one for its own
-#   test-agent-mysql.sh backups            backups and tests of them, once MySQL is there: about 15 minutes.
+#   test-agent-mysql.sh sites              databases for sites, once the program is there: on a database
+#                                          server for sites elsewhere, on another one for its own
+#   test-agent-mysql.sh backups            backups and tests of them, once it is there: about 15 minutes.
 #                                          Needs 12 GB of free disk, and: apt-get install age python3-cryptography
-#   test-agent-mysql.sh clean              remove what the checks made, and MySQL with its data
+#   test-agent-mysql.sh clean              remove what the checks made, and the program with its data
 set -Eeuo pipefail
 
 agent=/usr/sbin/sokmo-agent
-key=/usr/share/keyrings/sokmo-mysql.asc
-source=/etc/apt/sources.list.d/sokmo-mysql.sources
-drop_in=/etc/systemd/system/mysql.service.d/50-sokmo.conf
-listen=/etc/mysql/conf.d/sokmo-listen.cnf
-settings=/etc/mysql/mysql.conf.d/sokmo.cnf
 state=/var/lib/sokmo/database.json
 unfinished=/var/lib/sokmo/database-unfinished
-files=("$key" "$source" /etc/apt/preferences.d/sokmo-mysql /etc/apt/apt.conf.d/54sokmo-mysql "$drop_in"
-    "$listen" "$settings" "$state" "$unfinished")
+started=/var/lib/sokmo/database-started
 work=/var/tmp/sokmo-mysqltest
 ports=$work/ports
 elsewhere=sokmo-mysqltest
@@ -42,6 +37,58 @@ if [[ $(cat /var/lib/sokmo/role.json 2>/dev/null) == '"app"' ]]; then
     echo "This server is for apps only. Sokmo installs no database there." >&2
     exit 1
 fi
+
+choose() { # <mysql|mariadb>: what differs between the two
+    program=$1 service=$1.service client=$1
+    if [[ $1 == mysql ]]; then
+        name=MySQL other_program=mariadb other_version=12.3
+        server=/usr/sbin/mysqld maker=mysqld\ --initialize dump=mysqldump package=mysql-community-server
+        updated=(mysql-community-server)
+        packages=('mysql-community-*' mysql-client mysql-common) ours='^mysql-' version_of='^[^ ]* (8\.4|9\.7)\.'
+        listen=/etc/mysql/conf.d/sokmo-listen.cnf settings=/etc/mysql/mysql.conf.d/sokmo.cnf
+        place=repo.mysql.com processor=arm64 fingerprint_end=B7B3B788A8D3785C
+        # Where the server may write a file, and somebody else may not.
+        outfile=/var/lib/mysql-files
+        # Over TCP without a certificate to check, with one, and without TLS.
+        plain=(--get-server-public-key) checked=(--ssl-mode=VERIFY_IDENTITY) bare=(--ssl-mode=DISABLED)
+        all_databases='information_schema performance_schema shop_1 '
+        recursion=cte_max_recursion_depth tablespaces=innodb_tablespaces
+        # The accounts with everything about them, and whether one is locked.
+        users="mysql.user" about="account_locked, plugin, IFNULL(authentication_string, '')" locked="account_locked = 'Y'"
+        first_accounts="mysql.infoschema@localhost caching_sha2_password, mysql.session@localhost caching_sha2_password, mysql.sys@localhost caching_sha2_password, root@localhost auth_socket"
+    else
+        name=MariaDB other_program=mysql other_version=9.7
+        server=/usr/sbin/mariadbd maker=mariadb-install-db dump=mariadb-dump package=mariadb-server
+        # Each of them refuses an older one of the others.
+        updated=(mariadb-common mariadb-client-core mariadb-client mariadb-server-core mariadb-server)
+        packages=('mariadb-*' libmariadb3 galera-4 mysql-common) ours='^(mariadb-|libmariadb3 |galera-4 |mysql-common )' version_of='maria~ubu|^galera-4 '
+        listen=/etc/mysql/mariadb.conf.d/90-sokmo-listen.cnf settings=/etc/mysql/mariadb.conf.d/90-sokmo.cnf
+        place=deb.mariadb.org processor=riscv64 fingerprint_end=F1656F24C74CD1D8
+        outfile=/var/lib/mysql
+        plain=(--skip-ssl-verify-server-cert) checked=(--ssl-verify-server-cert) bare=(--skip-ssl)
+        all_databases='information_schema shop_1 '
+        recursion=max_recursive_iterations tablespaces=innodb_sys_tablespaces
+        users="mysql.global_priv" about=priv locked="JSON_VALUE(priv, '$.account_locked')"
+        first_accounts="mariadb.sys@localhost mysql_native_password, root@localhost unix_socket"
+    fi
+    # `login` also runs in a shell of its own.
+    export client
+    export plain_options="${plain[*]}"
+    key=/usr/share/keyrings/sokmo-$1.asc
+    source=/etc/apt/sources.list.d/sokmo-$1.sources
+    drop_in=/etc/systemd/system/$service.d/50-sokmo.conf
+    files=("$key" "$source" "/etc/apt/preferences.d/sokmo-$1" "/etc/apt/apt.conf.d/54sokmo-$1" "$drop_in"
+        "$listen" "$settings" "$state" "$unfinished" "$started")
+}
+choose_the_one_here() {
+    if [[ -e $state ]]; then
+        choose "$(field kind <"$state")"
+    elif [[ -e /usr/sbin/mariadbd || -e /usr/share/keyrings/sokmo-mariadb.asc ]]; then
+        choose mariadb
+    else
+        choose mysql
+    fi
+}
 
 check() { # <what> <command…>
     local what=$1
@@ -62,19 +109,19 @@ new_id() {
 }
 request() { # <id> <version> [program]
     printf '{"id":"%s","work":{"kind":"install_database","program":"%s","version":"%s"},"limits":{"seconds":1800,"memory_mib":1024,"file_mib":1024}}\n' \
-        "$1" "${3:-mysql}" "$2"
+        "$1" "${3:-$program}" "$2"
 }
 field() { sed -nE "s/.*\"$1\":\"?([^\",}]*).*/\1/p"; }
 unit() { echo "sokmo-job-$1.service"; }
-main_pid() { systemctl show -p MainPID --value mysql.service; }
+main_pid() { systemctl show -p MainPID --value "$service"; }
 has() { [[ $1 == *"$2"* ]]; }
 lacks() { [[ $1 != *"$2"* ]]; }
 is() { [[ $1 == "$2" ]]; }
 fails() { ! "$@"; }
 usable() { [[ -z $(dpkg --audit) ]] && apt-get check; }
-runs() { systemctl is-active --quiet mysql.service; }
-sql() { timeout 20 mysql --no-defaults --protocol=socket --user=root --batch --skip-column-names -e "$1"; }
-as_nobody() { runuser -u nobody -- timeout 10 mysql --no-defaults --user=root "$@" -e 'SELECT 1'; }
+runs() { systemctl is-active --quiet "$service"; }
+sql() { timeout 20 "$client" --no-defaults --protocol=socket --user=root --batch --skip-column-names -e "$1"; }
+as_nobody() { runuser -u nobody -- timeout 10 "$client" --no-defaults --user=root "$@" -e 'SELECT 1'; }
 no_files() {
     local file
     for file in "${files[@]}"; do [[ ! -e $file ]] || return 1; done
@@ -125,7 +172,7 @@ memory() { # <MiB>: what the agent believes the server has
     if mountpoint -q /proc/meminfo; then umount /proc/meminfo; fi
     instead /proc/meminfo "$(sed "s/^MemTotal:.*/MemTotal: $(($1 * 1024)) kB/" /proc/meminfo)"$'\n'
 }
-kill_mysql() { systemctl kill --signal=KILL mysql.service 2>/dev/null || true; } # fails like `cut_off`
+kill_mysql() { systemctl kill --signal=KILL "$service" 2>/dev/null || true; } # fails like `cut_off`
 cut_off() { # <id>: systemd also fails when a process of the job ends at the same moment
     systemctl kill --signal=KILL "$(unit "$1")" 2>/dev/null || true
 }
@@ -134,14 +181,15 @@ take_away() { # MySQL, its data and what Sokmo wrote for it
     # A job that was cut off repairs the packages first.
     while [[ -n $(systemctl list-units --no-legend --state=active,activating,deactivating 'sokmo-job-*') ]] &&
         ((SECONDS < end)); do sleep 1; done
-    systemctl stop mysql.service 2>/dev/null || true
-    apt-get purge -y 'mysql-community-*' mysql-client mysql-common >/dev/null 2>&1 || true
-    if [[ -e /usr/sbin/mysqld ]]; then
-        echo "MySQL is still there. Look at: apt-get purge 'mysql-community-*'" >&2
+    systemctl stop "$service" 2>/dev/null || true
+    apt-get purge -y "${packages[@]}" >/dev/null 2>&1 || true
+    if [[ -e $server ]]; then
+        echo "$name is still there. Look at: apt-get purge ${packages[*]}" >&2
         exit 1
     fi
     rm -rf /var/lib/mysql /var/lib/mysql-files /var/lib/mysql-keyring
-    rm -f "${files[@]}"
+    # The package of MariaDB makes the last one, and leaves it.
+    rm -f "${files[@]}" /etc/systemd/system/mariadb.service.d/migrated-from-my.cnf-settings.conf
     systemctl daemon-reload
     # A purge leaves it, and an old one would look like a new one.
     rm -f /var/log/mysql/error.log
@@ -169,10 +217,10 @@ refused() { # <what> <problem>
 set_up() { # what a finished MySQL is like
     local value answer
     check "it runs" runs
-    check "nothing waits for the end of the installation" test ! -e "$unfinished"
+    check "nothing waits for the end of the installation" test ! -e "$unfinished" -a ! -e "$started"
     check "it is $version" has "$(sql 'SELECT VERSION()')" "$version."
     check "its accounts" is "$(sql "SELECT GROUP_CONCAT(user, '@', host, ' ', plugin ORDER BY user SEPARATOR ', ') FROM mysql.user")" \
-        "mysql.infoschema@localhost caching_sha2_password, mysql.session@localhost caching_sha2_password, mysql.sys@localhost caching_sha2_password, root@localhost auth_socket"
+        "$first_accounts"
     check "another login is not root over the socket" fails as_nobody --protocol=socket
     check "nor over TCP" fails as_nobody --host=127.0.0.1
     check "no test database" is "$(sql "SHOW DATABASES LIKE 'test'")" ""
@@ -184,19 +232,23 @@ set_up() { # what a finished MySQL is like
         is "$(ss -Hltn 'sport = :3306 or sport = :33060' | awk '{print $4}')" 127.0.0.1:3306
     check "it has one socket" is "$(find /run/mysqld -type s | sort | tr '\n' ' ')" "/run/mysqld/mysqld.sock "
     check "the kernel ends other programs first" is "$(</proc/"$(main_pid)"/oom_score_adj)" -900
-    check "it starts with the server" systemctl is-enabled mysql.service
-    answer=$("$agent" log mysql 50 json)
+    check "it starts with the server" systemctl is-enabled "$service"
+    answer=$("$agent" log "$program" 50 json)
     check "its log is in the journal" has "$answer" 'ready for connections'
     check "and not in a file" test ! -s /var/log/mysql/error.log
     check "apt works" usable
 }
 
 all() {
-    local version=$1 other=8.4 id answer before pid codename new small stopped='' began=$EPOCHSECONDS
-    [[ $version == 8.4 ]] && other=9.7
+    local version=$1 other=8.4 id answer before pid codename new old control small stopped='' began=$EPOCHSECONDS
+    case $version in
+    8.4) other=9.7 ;;
+    12.3) other=11.8 ;;
+    11.8) other=12.3 ;;
+    esac
     codename=$(sed -n 's/^VERSION_CODENAME=//p' /etc/os-release)
-    if [[ -e /usr/sbin/mysqld || -e $state ]]; then
-        echo "This server already has MySQL. Use a new one, or: $0 clean" >&2
+    if [[ -e /usr/sbin/mysqld || -e /usr/sbin/mariadbd || -e $state ]]; then
+        echo "This server already has $name. Use a new one, or: $0 clean" >&2
         exit 1
     fi
     if command -v cloud-init >/dev/null; then cloud-init status --wait >/dev/null 2>&1 || true; fi
@@ -207,10 +259,10 @@ all() {
     mkdir -p "$work"
 
     echo "== What is refused"
-    check "MariaDB, before a job starts" fails "$agent" job start < <(request "$(new_id)" 12.3 mariadb)
+    check "a version of the other program" fails "$agent" job start < <(request "$(new_id)" "$other_version")
     check "a version that Sokmo does not know" fails "$agent" job start < <(request "$(new_id)" 8.0)
     install -d /var/lib/mysql/shop
-    refused "data of another MySQL" foreign_database
+    refused "data of another $name" foreign_database
     check "the data is still there" test -d /var/lib/mysql/shop
     rm -r /var/lib/mysql
     python3 -c 'import socket, time
@@ -221,13 +273,13 @@ time.sleep(600)' &
     refused "something else on port 3306" foreign_database
     kill "$pid"
     wait "$pid" 2>/dev/null || true
-    echo '{"kind":"mariadb","version":"12.3"}' >"$state"
+    echo "{\"kind\":\"$other_program\",\"version\":\"$other_version\"}" >"$state"
     chmod 600 "$state"
     check "the other program" is "$(job "$version" | field problem)" other_database_program
-    echo "{\"kind\":\"mysql\",\"version\":\"$other\"}" >"$state"
+    echo "{\"kind\":\"$program\",\"version\":\"$other\"}" >"$state"
     check "the other version" is "$(job "$version" | field problem)" other_database_version
     rm "$state"
-    instead /usr/bin/dpkg $'#!/bin/sh\necho arm64\n'
+    instead /usr/bin/dpkg $'#!/bin/sh\necho '"$processor"$'\n'
     refused "another processor" no_packages_for_processor
     real /usr/bin/dpkg
     memory 700
@@ -236,11 +288,12 @@ time.sleep(600)' &
     instead /usr/bin/df $'#!/bin/sh\necho Avail\necho 1000000000\n'
     refused "too little disk" disk_space
     real /usr/bin/df
-    instead /usr/bin/gpg $'#!/bin/sh\ncat >/dev/null\necho pub:-:4096:1:B7B3B788A8D3785C:1:2::-:\necho fpr:::::::::0000000000000000000000000000000000000000:\n'
+    instead /usr/bin/gpg $'#!/bin/sh\ncat >/dev/null\necho pub:-:4096:1:'"$fingerprint_end"$':1:2::-:\necho fpr:::::::::0000000000000000000000000000000000000000:\n'
     refused "a wrong key" wrong_key
     real /usr/bin/gpg
-    printf 'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://repo.mysql.com/apt/ubuntu/ %s mysql-tools\n' \
-        "$codename" >/etc/apt/sources.list.d/mysqltest.list
+    answer="https://repo.mysql.com/apt/ubuntu/ $codename mysql-tools"
+    [[ $program == mysql ]] || answer="https://deb.mariadb.org/$version/ubuntu/ $codename main"
+    echo "deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] $answer" >/etc/apt/sources.list.d/mysqltest.list
     refused "another source that clashes" package_source
     rm /etc/apt/sources.list.d/mysqltest.list
     check "apt works" usable
@@ -258,9 +311,9 @@ time.sleep(600)' &
     wait %% 2>/dev/null || true
     echo "       $(wc -l <"$ports.times") looks: $(sort "$ports.seen" | uniq -c | tr '\n' ' ')"
     check "never another address, and never port 33060" is "$(sort -u "$ports.seen")" 127.0.0.1:3306
-    answer=$(dpkg-query -W -f '${Package} ${Version}\n' | grep -E "ubuntu(24|26)\.04$" | grep -E '^[^ ]* (8\.4|9\.7)\.' | grep -v '^mysql-' || true)
-    check "only packages of MySQL are from its source" is "$answer" ""
-    check "the source has no other version" has "$(apt-cache policy mysql-community-server | sed -n 's/.*Candidate: //p')" "$version."
+    answer=$(dpkg-query -W -f '${Package} ${Version}\n' | grep -E 'ubu(ntu)?(24|26)\.?04$' | grep -E "$version_of" | grep -vE "$ours" || true)
+    check "only packages of $name are from its source" is "$answer" ""
+    check "the source has no other version" has "$(apt-cache policy "$package" | sed -n 's/.*Candidate: //p')" "$version."
 
     echo "== The same installation again"
     sql "CREATE DATABASE shop; CREATE TABLE shop.orders (id INT PRIMARY KEY, name VARCHAR(20)); INSERT INTO shop.orders VALUES (1, 'Zoë 🎁')"
@@ -268,13 +321,13 @@ time.sleep(600)' &
     pid=$(main_pid)
     check "it succeeds" is "$(job "$version" | field state)" succeeded
     check "and changed nothing" is "$(stat -c '%n %i %Y %s' "${files[@]}" /var/log/dpkg.log 2>/dev/null || true)" "$before"
-    check "MySQL ran on" is "$(main_pid)" "$pid"
+    check "$name ran on" is "$(main_pid)" "$pid"
     check "the other version is refused" is "$(job "$other" | field problem)" other_database_version
 
     echo "== What the agent says about it"
     answer=$("$agent" database status | tr -d '\n')
     echo "       $answer"
-    check "MySQL runs" grep -qE "\"kind\":\"mysql\",\"version\":\"$version\.[0-9]+\",\"running\":true,\"memory_bytes\":[0-9]+" <<<"$answer"
+    check "$name runs" grep -qE "\"kind\":\"$program\",\"version\":\"$version\.[0-9]+\",\"running\":true,\"memory_bytes\":[0-9]+" <<<"$answer"
     if command -v pg_lsclusters >/dev/null; then
         check "PostgreSQL runs" grep -qE '"kind":"postgresql","version":"[0-9.]+","running":true,"memory_bytes":[0-9]+' <<<"$answer"
     fi
@@ -284,27 +337,34 @@ time.sleep(600)' &
     answer=$("$agent" database status | tr -d '\n')
     kill -CONT "$stopped"
     stopped=''
-    check "a MySQL that hangs is shown without numbers" grep -qE '"kind":"mysql".*"connections":null' <<<"$answer"
+    check "a $name that hangs is shown without numbers" grep -qE '"kind":"'"$program"'".*"connections":null' <<<"$answer"
     check "after $((SECONDS - before)) s" test $((SECONDS - before)) -lt 25
-    systemctl stop mysql.service
+    systemctl stop "$service"
     answer=$("$agent" database status | tr -d '\n')
-    check "one that is down is shown as down" grep -qE '"kind":"mysql",[^}]*"running":false' <<<"$answer"
-    systemctl start mysql.service
+    check "one that is down is shown as down" grep -qE '"kind":"'"$program"'",[^}]*"running":false' <<<"$answer"
+    systemctl start "$service"
 
     echo "== A new agent"
     pid=$(main_pid)
     "$agent" configure >/dev/null
-    check "MySQL has no error in its settings" lacks "$("$agent" tuning status)" MySQL
+    check "$name has no error in its settings" lacks "$("$agent" tuning status)" "$name"
     check "nothing restarts" is "$(main_pid)" "$pid"
     printf '[mysqld]\nbind_address = 0.0.0.0\n' >"$listen"
     echo '# by hand' >>"$settings"
     "$agent" configure >/dev/null
     check "files changed by hand are put back" fails grep -qE '0\.0\.0\.0|by hand' "$listen" "$settings"
     printf '[mysqld]\nbind_address = 203.0.113.9\n' >"$listen"
-    timeout 20 systemctl restart mysql.service 2>/dev/null || true
-    check "MySQL does not start with a wrong address" fails runs
-    "$agent" configure >/dev/null
-    check "a new agent repairs the address and starts it" runs
+    timeout 20 systemctl restart "$service" 2>/dev/null || true
+    if [[ $program == mysql ]]; then
+        check "$name does not start with a wrong address" fails runs
+        "$agent" configure >/dev/null
+    else
+        # It takes an address that the server does not have, and nobody reaches it there.
+        check "$name starts with a wrong address" runs
+        "$agent" configure >/dev/null
+        check "a new agent repairs the address, and a person restarts it" "$agent" database restart "$program"
+    fi
+    check "it runs with the right address" is "$(ss -Hltn 'sport = :3306' | awk '{print $4}')" 127.0.0.1:3306
     pid=$(main_pid)
     memory 1963
     "$agent" configure >/dev/null
@@ -313,40 +373,55 @@ time.sleep(600)' &
     [[ $(</var/lib/sokmo/role.json) == '"database"' ]] && small=$'512\t150'
     check "a smaller server gets a smaller cache at once" is "$(sql 'SELECT @@innodb_buffer_pool_size DIV 1048576, @@max_connections')" "$small"
     check "still without a restart" is "$(main_pid)" "$pid"
-    check "and without one that waits" has "$("$agent" version)" database_restart_pending=false
-    check "a restart is refused then" fails "$agent" database restart mysql
+    # MariaDB takes its cache for temporary tables only at a start, and a smaller server can have a smaller one.
+    if [[ $program == mariadb ]] && ! grep -qx "aria_pagecache_buffer_size = $(sql 'SELECT @@aria_pagecache_buffer_size')" "$settings"; then
+        check "the cache for temporary tables waits for one" has "$("$agent" version)" database_restart_pending=true
+        check "a person can do it" "$agent" database restart "$program"
+        pid=$(main_pid)
+    fi
+    check "no restart waits" has "$("$agent" version)" database_restart_pending=false
+    check "a restart is refused then" fails "$agent" database restart "$program"
     memory 7937
     "$agent" configure >/dev/null
     check "what needs a restart only says so" has "$("$agent" version)" database_restart_pending=true
     check "because an app has data here" is "$(main_pid)" "$pid"
-    check "a person can restart it" "$agent" database restart mysql
+    check "a person can restart it" "$agent" database restart "$program"
     check "then nothing waits" has "$("$agent" version)" database_restart_pending=false
     check "the data is there" is "$(sql 'SELECT name FROM shop.orders')" 'Zoë 🎁'
     real /proc/meminfo
     "$agent" configure >/dev/null
-    "$agent" database restart mysql >/dev/null 2>&1 || true
+    "$agent" database restart "$program" >/dev/null 2>&1 || true
 
     echo "== A small update"
-    # unattended-upgrade always reads the real dpkg list, so one package has to be old for real.
+    # unattended-upgrade always reads the real dpkg list, so the packages have to be old for real.
     mkdir -p "$work/old"
-    (cd "$work/old" && apt-get download mysql-community-server >/dev/null 2>&1 && dpkg-deb -R mysql-community-server_*.deb files)
-    # Just older: the program's own package does not work with one that is much older.
-    new=$(sed -n 's/^Version: //p' "$work/old/files/DEBIAN/control")
-    sed -i "s/^Version: .*/Version: $new~old/" "$work/old/files/DEBIAN/control"
-    dpkg-deb --build "$work/old/files" "$work/old/old.deb" >/dev/null
-    dpkg -i "$work/old/old.deb" >/dev/null 2>&1 || true
-    check "an old package is installed" is "$(dpkg-query -W -f '${Version} ${db:Status-Status}' mysql-community-server)" "$new~old installed"
+    for old in "${updated[@]}"; do
+        (cd "$work/old" && apt-get download "$old" >/dev/null 2>&1 && dpkg-deb -R "$old"_*.deb "files-$old")
+        control=$work/old/files-$old/DEBIAN/control
+        # Just older: the program's own package does not work with one that is much older.
+        new=$(sed -n 's/^Version: //p' "$control")
+        answer=$(<"$control")
+        if ((${#updated[@]} == 1)); then
+            answer=${answer/"Version: $new"/"Version: $new~old"}
+        else
+            answer=${answer//"$new"/"$new~old"}
+        fi
+        echo "$answer" >"$control"
+        dpkg-deb --build "$work/old/files-$old" "$work/old/old-$old.deb" >/dev/null
+    done
+    dpkg -i "$work/old"/old-*.deb >/dev/null 2>&1 || true
+    check "an old package is installed" is "$(dpkg-query -W -f '${Version} ${db:Status-Status}' "$package")" "$new~old installed"
     systemctl start sokmo-updates.service || true
     answer=$("$agent" updates status | tr -d '\n')
-    check "the agent sees the source" grep -qE '"kind":"mysql","name":"repo\.mysql\.com","read_at":[0-9]+,"problem":null' <<<"$answer"
-    check "and the update" grep -qE "\"kind\":\"mysql\",\"program\":\"$version\",\"release\":\"$version\.[0-9.]+\",\"packages\":1" <<<"$answer"
+    check "the agent sees the source" grep -qE '"kind":"'"$program"'","name":"'"$place"'","read_at":[0-9]+,"problem":null' <<<"$answer"
+    check "and the update" grep -qE "\"kind\":\"$program\",\"program\":\"$version\",\"release\":\"$version\.[0-9.]+\",\"packages\":${#updated[@]}" <<<"$answer"
     answer=$(unattended-upgrade --dry-run --debug 2>&1 || true)
-    check "the origin is allowed" has "$answer" "origin=MySQL,codename=$codename"
-    check "and the update is picked" grep -qE 'Packages that (will|may) be upgraded:.* mysql-community-server( |$)' <<<"$answer"
+    check "the origin is allowed" has "$answer" "origin=$name,codename=$codename"
+    check "and the update is picked" grep -qE "Packages that (will|may) be upgraded:.* $package( |\$)" <<<"$answer"
     pid=$(main_pid)
     check "unattended-upgrade installs it" unattended-upgrade
-    check "it is the new one" is "$(dpkg-query -W -f '${Version}' mysql-community-server)" "$new"
-    check "MySQL started again with it" fails is "$(main_pid)" "$pid"
+    check "it is the new one" is "$(dpkg-query -W -f '${Version}' "$package")" "$new"
+    check "$name started again with it" fails is "$(main_pid)" "$pid"
     check "it runs with Sokmo's settings" has "$("$agent" version)" database_restart_pending=false
     check "the data is there" is "$(sql 'SELECT name FROM shop.orders')" 'Zoë 🎁'
     sql 'DROP DATABASE shop'
@@ -359,30 +434,30 @@ time.sleep(600)' &
     cut_off "$id"
     answer=$(ended "$id" 300)
     check "it says it was cut off" is "$(field problem <<<"$answer")" interrupted
-    check "MySQL does not run" fails runs
+    check "$name does not run" fails runs
     check "apt works" usable
-    systemctl start mysql.service 2>/dev/null || true
+    systemctl start "$service" 2>/dev/null || true
     check "and nobody can start it" fails runs
     check "a second try succeeds" is "$(job "$version" | field state)" succeeded
     set_up
 
-    echo "== Killed while MySQL makes its first data, with a root that has no password yet"
+    echo "== Killed while $name makes its first data, with a root that has no password yet"
     take_away
     rm -f "$ports".*
     watch_ports &
     begin "$version"
-    check "it begins" seen 300 'mysqld --initialize'
+    check "it begins" seen 300 "$maker"
     sleep 1
     cut_off "$id"
     # Not even the end of the job may do its repair now, as when the power goes.
     pkill -KILL -f 'sokmo-agent job finish' || true
-    pkill -KILL mysqld || true
+    pkill -KILL -x "${server##*/}" || true
     ended "$id" 300 >/dev/null
     dpkg --force-confdef --force-confold --configure -a >/dev/null 2>&1 || true
-    systemctl start mysql.service 2>/dev/null || true
-    check "MySQL does not run" fails runs
+    systemctl start "$service" 2>/dev/null || true
+    check "$name does not run" fails runs
     check "nobody can be its root" fails as_nobody --protocol=socket
-    check "the status does not show it yet" lacks "$("$agent" database status)" mysql
+    check "the status does not show it yet" lacks "$("$agent" database status)" "$program"
     # Also a folder with a dot, and a name that is no UTF-8.
     echo 'my only copy' >/var/lib/mysql/shop.sql
     install -d /var/lib/mysql/old.data
@@ -393,7 +468,7 @@ time.sleep(600)' &
     check "and names the first one" has "$(field in_the_way <<<"$answer")" /var/lib/mysql/caf
     check "nothing in the folder is gone" is "$(find /var/lib/mysql -mindepth 1 | sort)" "$before"
     check "its text is there" is "$(</var/lib/mysql/shop.sql)" 'my only copy'
-    check "MySQL does not run" fails runs
+    check "$name does not run" fails runs
     rm /var/lib/mysql/shop.sql /var/lib/mysql/$'caf\xe9.sql'
     rmdir /var/lib/mysql/old.data
     # In a folder of MySQL itself too.
@@ -401,12 +476,12 @@ time.sleep(600)' &
     echo 'my only copy' >/var/lib/mysql/mysql/shop.sql
     before=$(find /var/lib/mysql -mindepth 1 | sort)
     answer=$(job "$version")
-    check "it stops at a file in a folder of MySQL" is "$(field in_the_way <<<"$answer")" /var/lib/mysql/mysql/shop.sql
+    check "it stops at a file in a folder of $name" is "$(field in_the_way <<<"$answer")" /var/lib/mysql/mysql/shop.sql
     check "nothing is gone there either" is "$(find /var/lib/mysql -mindepth 1 | sort)" "$before"
     rm /var/lib/mysql/mysql/shop.sql
     echo 'my only copy' >/var/lib/mysql/mysql/general_log_backup.CSV
     answer=$(job "$version")
-    check "it stops at a name that is only like one of MySQL" is "$(field in_the_way <<<"$answer")" \
+    check "it stops at a name that is only like one of $name" is "$(field in_the_way <<<"$answer")" \
         /var/lib/mysql/mysql/general_log_backup.CSV
     check "and its text is there" is "$(</var/lib/mysql/mysql/general_log_backup.CSV)" 'my only copy'
     rm /var/lib/mysql/mysql/general_log_backup.CSV
@@ -449,7 +524,7 @@ after_reboot() {
     local version
     version=$(field version <"$state")
     # It can still be on its way.
-    timeout 60 systemctl start mysql.service || true
+    timeout 60 systemctl start "$service" || true
     set_up
     check "the data is there" is "$(sql 'SELECT id FROM shop.orders')" 7
     check "nothing waits for a restart" has "$("$agent" version)" database_restart_pending=false
@@ -458,20 +533,21 @@ after_reboot() {
 }
 
 owner() { echo "0193f2a1-${1//_/-}"; }
-accounts() { sql "SELECT IFNULL(GROUP_CONCAT(user, '@', host, IF(account_locked = 'Y', ' locked', '') ORDER BY user, host SEPARATOR ' '), '') FROM mysql.user WHERE user IN ('shop_1', 'shopx1')"; }
+accounts() { sql "SELECT IFNULL(GROUP_CONCAT(user, '@', host, IF($locked, ' locked', '') ORDER BY user, host SEPARATOR ' '), '') FROM $users WHERE user IN ('shop_1', 'shopx1')"; }
 nothing_left() {
     is "$(sql "SELECT (SELECT COUNT(*) FROM mysql.user WHERE user IN ('shop_1', 'shopx1'))
         + (SELECT COUNT(*) FROM mysql.db WHERE user IN ('shop_1', 'shopx1'))
         + (SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name IN ('shop_1', 'shopx1'))")" 0
 }
 login() { # <address> <user> <password> <sql> [option…]
-    MYSQL_PWD=$3 timeout 10 mysql --no-defaults --protocol=tcp --host="$1" --user="$2" --connect-timeout=5 \
-        --get-server-public-key --batch --skip-column-names -e "$4" "${@:5}"
+    # shellcheck disable=SC2086 # An array cannot be exported.
+    MYSQL_PWD=$3 timeout 10 "$client" --no-defaults --protocol=tcp --host="$1" --user="$2" --connect-timeout=5 \
+        $plain_options --batch --skip-column-names -e "$4" "${@:5}"
 }
 kept_apart() { # <command…>: how to sign in as <user> <password> <sql>
     check "shop_1 writes and reads" is "$("$@" shop_1 "$first" "CREATE TABLE IF NOT EXISTS shop_1.orders (name VARCHAR(20) PRIMARY KEY); REPLACE shop_1.orders VALUES ('Zoë 🎁'); SELECT name FROM shop_1.orders")" 'Zoë 🎁'
     "$@" shopx1 "$second" 'CREATE TABLE IF NOT EXISTS shopx1.secret (id INT PRIMARY KEY)' || true
-    check "it sees no other database" is "$("$@" shop_1 "$first" 'SHOW DATABASES' | sort | tr '\n' ' ')" 'information_schema performance_schema shop_1 '
+    check "it sees no other database" is "$("$@" shop_1 "$first" 'SHOW DATABASES' | sort | tr '\n' ' ')" "$all_databases"
     check "nor shopx1, which its name would match" fails "$@" shop_1 "$first" 'SELECT * FROM shopx1.secret'
     check "nor the accounts" fails "$@" shop_1 "$first" 'SELECT user FROM mysql.user'
     check "and makes no account" fails "$@" shop_1 "$first" "CREATE USER 'x'@'localhost'"
@@ -484,8 +560,8 @@ no_secrets() {
 
 sites() {
     local first second
-    runs || { echo "Install MySQL first: $0 all <9.7|8.4>" >&2; exit 1; }
-    nothing_left || { echo "MySQL has a shop_1 or shopx1 already." >&2; exit 1; }
+    runs || { echo "Install $name first: $0 all <version>" >&2; exit 1; }
+    nothing_left || { echo "$name has a shop_1 or shopx1 already." >&2; exit 1; }
     # With data of an app, the agent does not restart MySQL by itself, and these checks need that.
     [[ $(sql "SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name = 'shop'") == 0 ]] || {
         echo "Restart the server and run this first: $0 after-reboot" >&2
@@ -512,7 +588,7 @@ add_site() { # <id> <name>
     printf '{"id":%s,"user":"%s","database":"%s","owner":"%s","slug":"%s","domain":"%s.internal","aliases":[],"www_redirect":true,"port":%s,"binary_name":"app","workers":1,"queues":[]%s}' \
         "$1" "$2" "$2" "$(owner "$2")" "${2//_/-}" "${2//_/-}" $((8100 + $1)) "$web" | "$agent" site apply
 }
-create() { printf '{"password":"%s","kind":"mysql"}' "$2" | "$agent" db create "$1"; }
+create() { printf '{"password":"%s","kind":"%s"}' "$2" "$program" | "$agent" db create "$1"; }
 
 sites_here() {
     local to=(login 127.0.0.1) time cut=0
@@ -524,9 +600,9 @@ sites_here() {
     check "a second run changes nothing" create 1 "$first"
     check "the accounts" is "$(accounts)" 'shop_1@127.0.0.1 shop_1@localhost shopx1@127.0.0.1 shopx1@localhost'
     kept_apart "${to[@]}"
-    check "its Unix user cannot write without the password" fails runuser -u shop_1 -- mysql --no-defaults -e 'CREATE TABLE shop_1.x (id INT)'
-    check "nor be another site" fails runuser -u shop_1 -- mysql --no-defaults --user=shopx1 -e 'SELECT 1'
-    check "nor root" fails runuser -u shop_1 -- mysql --no-defaults --user=root -e 'SELECT 1'
+    check "its Unix user cannot write without the password" fails runuser -u shop_1 -- "$client" --no-defaults -e 'CREATE TABLE shop_1.x (id INT)'
+    check "nor be another site" fails runuser -u shop_1 -- "$client" --no-defaults --user=shopx1 -e 'SELECT 1'
+    check "nor root" fails runuser -u shop_1 -- "$client" --no-defaults --user=root -e 'SELECT 1'
     check "a site has 31 connections" is "$(sql "SELECT max_user_connections FROM mysql.user WHERE user = 'shop_1' AND host = '127.0.0.1'")" 31
     check "the panel can read its size" has "$("$agent" db status 1)" '"tables":1'
     check "another password" create 1 "$second"
@@ -545,12 +621,12 @@ sites_here() {
 
     echo "== Cut off"
     for time in 005 010 015 020 025 030 035 040 050 060 080 100; do
-        "$agent" db create 3 <<<"{\"password\":\"$first\",\"kind\":\"mysql\"}" >/dev/null 2>&1 &
+        "$agent" db create 3 <<<"{\"password\":\"$first\",\"kind\":\"$program\"}" >/dev/null 2>&1 &
         sleep "0.$time"
         pkill -KILL -f 'sokmo-agent db create 3' || true
-        pkill -KILL -x mysql || true
+        pkill -KILL -x "$client" || true
         wait %% 2>/dev/null || true
-        [[ $(sql "SELECT COUNT(*) FROM mysql.user WHERE user = 'wiki' AND account_locked = 'N'") == 2 ]] || cut=$((cut + 1))
+        [[ $(sql "SELECT COUNT(*) FROM $users WHERE user = 'wiki' AND NOT IFNULL($locked, 0)") == 2 ]] || cut=$((cut + 1))
         check "after 0.$time s a second run finishes" create 3 "$second"
         check "and the app gets in" "${to[@]}" wiki "$second" 'CREATE TABLE wiki.x (id INT)'
         sql "DROP DATABASE IF EXISTS wiki; DROP USER IF EXISTS 'wiki'@'127.0.0.1', 'wiki'@'localhost'"
@@ -569,11 +645,11 @@ sites_here() {
 
 remote() { "$agent" db remote; }
 grant() { # <name> <password> <from> <address> <public>
-    printf '{"operation":"grant","site":{"name":"%s","owner":"%s","kind":"mysql"},"password":"%s","source":"%s","address":"%s","public":%s}' \
-        "$1" "$(owner "$1")" "$2" "$3" "$4" "$5" | remote
+    printf '{"operation":"grant","site":{"name":"%s","owner":"%s","kind":"%s"},"password":"%s","source":"%s","address":"%s","public":%s}' \
+        "$1" "$(owner "$1")" "$program" "$2" "$3" "$4" "$5" | remote
 }
 revoke() { # <name> <drop>
-    printf '{"operation":"revoke","site":{"name":"%s","owner":"%s","kind":"mysql"},"drop_database":%s}' "$1" "$(owner "$1")" "$2" | remote
+    printf '{"operation":"revoke","site":{"name":"%s","owner":"%s","kind":"%s"},"drop_database":%s}' "$1" "$(owner "$1")" "$program" "$2" | remote
 }
 from() { ip netns exec "$elsewhere" "$@"; }
 bound() { ss -Hltn 'sport = :3306 or sport = :33060' | awk '{print $4}' | sort | tr '\n' ' '; }
@@ -611,16 +687,16 @@ sites_elsewhere() {
     check "moving needs an end first" revoke shop_1 false
     check "the account is locked" fails "${there[@]}" shop_1 "$first" 'SELECT 1'
     check "it says that it waits" fails grant shop_1 "$first" "$public_app" "$public" true
-    check "MySQL ran on" is "$(main_pid)" "$pid"
+    check "$name ran on" is "$(main_pid)" "$pid"
     check "and so does the version" has "$("$agent" version)" database_restart_pending=true
-    check "a person restarts it" "$agent" database restart mysql
+    check "a person restarts it" "$agent" database restart "$program"
     grant shop_1 "$first" "$public_app" "$public" true >"$ca" || true
     check "then the site gets the authority" openssl x509 -in "$ca" -noout
     there[5]=$public
-    check "with it, the app gets in" "${there[@]}" shop_1 "$first" 'SELECT 1' --ssl-ca="$ca" --ssl-mode=VERIFY_IDENTITY
-    check "without TLS it does not" fails "${there[@]}" shop_1 "$first" 'SELECT 1' --ssl-mode=DISABLED
+    check "with it, the app gets in" "${there[@]}" shop_1 "$first" 'SELECT 1' --ssl-ca="$ca" "${checked[@]}"
+    check "without TLS it does not" fails "${there[@]}" shop_1 "$first" 'SELECT 1' "${bare[@]}"
     openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=other -keyout /dev/null -out "$work/other.pem" 2>/dev/null
-    check "another authority is refused" fails "${there[@]}" shop_1 "$first" 'SELECT 1' --ssl-ca="$work/other.pem" --ssl-mode=VERIFY_IDENTITY
+    check "another authority is refused" fails "${there[@]}" shop_1 "$first" 'SELECT 1' --ssl-ca="$work/other.pem" "${checked[@]}"
     check "the data came along" is "$("${there[@]}" shop_1 "$first" 'SELECT name FROM shop_1.orders')" 'Zoë 🎁'
     no_secrets
 
@@ -629,15 +705,15 @@ sites_elsewhere() {
     check "configure" "$agent" configure
     check "nothing restarts" is "$(main_pid)" "$pid"
     ip address delete "$here/24" dev sokmo-here
-    check "MySQL starts without an address that is gone" systemctl restart mysql.service
+    check "$name starts without an address that is gone" systemctl restart "$service"
     check "and listens on the other" is "$(bound)" "127.0.0.1:3306 $public:3306 "
     check "a restart would not help yet" has "$("$agent" version)" database_restart_pending=false
     ip address add "$here/24" dev sokmo-here
     pid=$(main_pid)
     check "the address is back: it waits for a restart" has "$("$agent" version)" database_restart_pending=true
-    check "and says where nobody reaches it" has "$("$agent" version)" "database_unreachable=mysql $here"
+    check "and says where nobody reaches it" has "$("$agent" version)" "database_unreachable=$program $here"
     check "it does not restart by itself" is "$(main_pid)" "$pid"
-    check "a person restarts it" "$agent" database restart mysql
+    check "a person restarts it" "$agent" database restart "$program"
     check "it listens there again" is "$(bound)" "$here:3306 127.0.0.1:3306 $public:3306 "
     check "nothing waits any more" has "$("$agent" version)" database_restart_pending=false
     check "and nothing is out of reach" lacks "$("$agent" version)" database_unreachable
@@ -650,7 +726,7 @@ sites_elsewhere() {
     check "and the kept one" revoke shopx1 true
     check "nothing is left" nothing_left
     check "no rule" is "$(rules)" 0
-    systemctl restart mysql.service
+    systemctl restart "$service"
     check "it listens on this server only" is "$(bound)" '127.0.0.1:3306 '
 }
 
@@ -660,6 +736,8 @@ of_shop="\`backup\\_1\`.*"
 storage_port=9179
 planted="planted-row-51c9"
 served=''
+# On the disk of the database.
+fill=/var/lib/sokmo-mysqltest-fill
 
 programs() {
     # Finds the key of one file with the team's key, as the panel does.
@@ -752,8 +830,8 @@ serve() { # <mode>: a storage without parts that behaves like this
 }
 send() { # <work> <memory>: sets $id
     id=$(new_id)
-    printf '{"id":"%s","work":{"database":{"name":"%s","owner":"%s","kind":"mysql"},%s},"limits":{"seconds":3600,"memory_mib":%s,"file_mib":32}}\n' \
-        "$id" "$shop" "$(owner "$shop")" "$1" "$2" | "$agent" job start
+    printf '{"id":"%s","work":{"database":{"name":"%s","owner":"%s","kind":"%s"},%s},"limits":{"seconds":3600,"memory_mib":%s,"file_mib":32}}\n' \
+        "$id" "$shop" "$(owner "$shop")" "$program" "$1" "$2" | "$agent" job start
 }
 back_up() { # <part size in MiB>: sets $id
     local signatures
@@ -781,7 +859,7 @@ kill_job() { # a job that has ended has the PID 0, and killing that would end th
 left_over() { sql "SELECT (SELECT COUNT(*) FROM mysql.user WHERE user REGEXP '^[0-9a-f]{32}$') + (SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name LIKE 'sokmo\_restore\_%')"; }
 no_leftovers() { # <what>
     check "$1: no account or copy of a job is left" is "$(left_over)" 0
-    check "$1: no program is left" fails pgrep -x 'mysqldump|curl'
+    check "$1: no program is left" fails pgrep -x "$dump|curl"
 }
 ends_with() { # <what> <problem>: the job in $id ended so, and left nothing
     local answer
@@ -793,7 +871,7 @@ ends_with() { # <what> <problem>: the job in $id ended so, and left nothing
 true_in() { sql "SELECT CONCAT((SELECT SUM(balance) FROM $1.accounts), ' ', (SELECT COUNT(*) FROM $1.orders) - (SELECT orders FROM $1.counters))"; }
 who_and_what() { # every database and account
     sql "SET SESSION group_concat_max_len = 65536; SELECT GROUP_CONCAT(schema_name ORDER BY schema_name) FROM information_schema.schemata;
-        SELECT SHA2(GROUP_CONCAT(user, '@', host, account_locked, plugin, IFNULL(authentication_string, '') ORDER BY user, host), 256) FROM mysql.user"
+        SELECT SHA2(GROUP_CONCAT(user, '@', host, $about ORDER BY user, host), 256) FROM $users"
 }
 everything() { # what a hostile dump must not change
     who_and_what
@@ -806,8 +884,8 @@ write() { # an app that does one transaction after the other, until the file is 
             echo "BEGIN; UPDATE accounts SET balance = balance - 7 WHERE id = $((RANDOM + 1)); INSERT INTO orders (account_id) VALUES ($((RANDOM + 1)));
                 UPDATE accounts SET balance = balance + 7 WHERE id = $((RANDOM + 1)); COMMIT; INSERT INTO searches VALUES ('$planted'); SELECT UNIX_TIMESTAMP(NOW(6));"
         done
-    } | MYSQL_PWD=$first mysql --no-defaults --protocol=tcp --host=127.0.0.1 --user="$shop" --database="$shop" \
-        --get-server-public-key --batch --skip-column-names --unbuffered >"$work/times" 2>"$work/write-errors" || true
+    } | MYSQL_PWD=$first "$client" --no-defaults --protocol=tcp --host=127.0.0.1 --user="$shop" --database="$shop" \
+        "${plain[@]}" --batch --skip-column-names --unbuffered >"$work/times" 2>"$work/write-errors" || true
 }
 pauses() { awk 'NR > 1 {d = $1 - last; if (d > most) most = d} {last = $1} END {printf "%d transactions, the longest took %.0f ms", NR, most * 1000}' "$work/times"; }
 memory_of() { # until the job in $id ends: the most that its programs held together, in MiB
@@ -824,15 +902,24 @@ memory_of() { # until the job in $id ends: the most that its programs held toget
     echo $((most / 1024))
 }
 large() { # <database>: rows and checksum of the table of 1 GB. `sql` gives up after 20 seconds
-    mysql --no-defaults --protocol=socket --user=root --batch --skip-column-names "$1" \
+    "$client" --no-defaults --protocol=socket --user=root --batch --skip-column-names "$1" \
         -e 'SELECT COUNT(*) FROM big; CHECKSUM TABLE big' | sed 's/.*\t//'
+}
+shop_accounts() { # as the agent makes them for a site
+    if [[ $program == mysql ]]; then
+        echo "CREATE USER '$shop'@'127.0.0.1' IDENTIFIED BY '$first' COMMENT 'sokmo:$(owner "$shop")';
+            CREATE USER '$shop'@'localhost' IDENTIFIED WITH auth_socket AS 'root' COMMENT 'sokmo:$(owner "$shop")';"
+    else
+        echo "CREATE USER '$shop'@'127.0.0.1' IDENTIFIED VIA mysql_native_password USING PASSWORD('$first') OR unix_socket AS 'sokmo:$(owner "$shop")';
+            CREATE USER '$shop'@'localhost' IDENTIFIED VIA unix_socket AS 'root' OR unix_socket AS 'sokmo:$(owner "$shop")';"
+    fi
 }
 take_shop_away() {
     sql "DROP DATABASE IF EXISTS $shop; DROP DATABASE IF EXISTS ${shop}_restored; DROP DATABASE IF EXISTS other_1;
         DROP DATABASE IF EXISTS other_2; DROP USER IF EXISTS '$shop'@'127.0.0.1', '$shop'@'localhost', 'harm'@'%'" 2>/dev/null || true
 }
 clean_backups() {
-    rm -f "$work/writes" /var/lib/mysql-files/sokmo-fill
+    rm -f "$work/writes" "$fill"
     stop_storage
     if runs; then take_shop_away; fi
     clean
@@ -840,11 +927,11 @@ clean_backups() {
 
 backups() {
     local id first answer before held harm n at_first writer
-    runs || { echo "Install MySQL first: $0 all <9.7|8.4>" >&2; exit 1; }
-    [[ $(sql "SELECT COUNT(*) FROM mysql.user WHERE user = '$shop'") == 0 ]] || { echo "MySQL has a $shop already." >&2; exit 1; }
+    runs || { echo "Install $name first: $0 all <version>" >&2; exit 1; }
+    [[ $(sql "SELECT COUNT(*) FROM mysql.user WHERE user = '$shop'") == 0 ]] || { echo "$name has a $shop already." >&2; exit 1; }
     # These names are dropped at the end.
     [[ $(sql "SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name IN ('$shop', '${shop}_restored', 'other_1', 'other_2')") == 0 ]] || {
-        echo "MySQL has a database $shop, ${shop}_restored, other_1 or other_2 already. This would delete it." >&2
+        echo "$name has a database $shop, ${shop}_restored, other_1 or other_2 already. This would delete it." >&2
         exit 1
     }
     if ! command -v age >/dev/null || ! python3 -c 'import cryptography' 2>/dev/null; then
@@ -860,12 +947,11 @@ backups() {
     age-keygen -o "$work/key.txt" 2>/dev/null
     at_first=$(who_and_what)
     first=$(openssl rand -hex 16)
-    sql "CREATE USER '$shop'@'127.0.0.1' IDENTIFIED BY '$first' COMMENT 'sokmo:$(owner "$shop")';
-        CREATE USER '$shop'@'localhost' IDENTIFIED WITH auth_socket AS 'root' COMMENT 'sokmo:$(owner "$shop")';
+    sql "$(shop_accounts)
         CREATE DATABASE $shop CHARACTER SET utf8mb4;
         GRANT ALL ON $of_shop TO '$shop'@'127.0.0.1'; GRANT SELECT, SHOW VIEW ON $of_shop TO '$shop'@'localhost';
         CREATE DATABASE other_1; CREATE TABLE other_1.kept (id INT PRIMARY KEY); INSERT INTO other_1.kept VALUES (7)"
-    sql "SET SESSION cte_max_recursion_depth = 40000; USE $shop;
+    sql "SET SESSION $recursion = 40000; USE $shop;
         CREATE TABLE accounts (id INT PRIMARY KEY, balance BIGINT NOT NULL, name VARCHAR(40), twice BIGINT AS (balance * 2) STORED, half BIGINT AS (balance DIV 2));
         CREATE TABLE orders (id BIGINT PRIMARY KEY AUTO_INCREMENT, account_id INT NOT NULL, FOREIGN KEY (account_id) REFERENCES accounts (id));
         CREATE TABLE counters (id INT PRIMARY KEY, orders BIGINT NOT NULL);
@@ -881,12 +967,12 @@ backups() {
         CREATE DEFINER = '$shop'@'127.0.0.1' EVENT tick ON SCHEDULE EVERY 1 SECOND DO INSERT INTO searches VALUES ('tick')"
 
     echo "== A table of about 1 GB, while an app writes"
-    sql "SET SESSION cte_max_recursion_depth = 200000; USE $shop; CREATE TABLE big (id BIGINT PRIMARY KEY AUTO_INCREMENT, text TEXT);
+    sql "SET SESSION $recursion = 200000; USE $shop; CREATE TABLE big (id BIGINT PRIMARY KEY AUTO_INCREMENT, text TEXT);
         INSERT INTO big (text) WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000)
             SELECT CONCAT(SHA2(RAND(), 512), SHA2(RAND(), 512), SHA2(RAND(), 512), SHA2(RAND(), 512), REPEAT('a line of text ', 34)) FROM n"
     # `sql` gives up after 20 seconds.
-    for n in {1..10}; do mysql --no-defaults --user=root "$shop" -e 'INSERT INTO big (text) SELECT text FROM big'; done
-    echo "       $(sql "SELECT CONCAT(ROUND(SUM(file_size) / 1048576), ' MB on the disk') FROM information_schema.innodb_tablespaces WHERE name LIKE '$shop/%'")"
+    for n in {1..10}; do "$client" --no-defaults --user=root "$shop" -e 'INSERT INTO big (text) SELECT text FROM big'; done
+    echo "       $(sql "SELECT CONCAT(ROUND(SUM(file_size) / 1048576), ' MB on the disk') FROM information_schema.$tablespaces WHERE name LIKE '$shop/%'")"
     write &
     writer=$!
     sleep 8
@@ -908,7 +994,7 @@ backups() {
     check "it succeeded" is "$(field state <<<"$answer")" succeeded
     check "the app had no error" test ! -s "$work/write-errors"
     check "it held less than 200 MiB" test "$held" -lt 200
-    check "it says which MySQL" is "$(field release <<<"$answer")" "$(sql 'SELECT SUBSTRING_INDEX(VERSION(), "-", 1)')"
+    check "it says which $name" is "$(field release <<<"$answer")" "$(sql 'SELECT SUBSTRING_INDEX(VERSION(), "-", 1)')"
     check "it names the table that is not in InnoDB" has "$answer" '"unsteady":["searches"]'
     no_leftovers "a whole backup"
     parts_as good.age
@@ -931,8 +1017,8 @@ backups() {
 
     echo "== By hand, where the accounts of the site are not there"
     sql "DROP USER '$shop'@'127.0.0.1', '$shop'@'localhost'; CREATE DATABASE ${shop}_restored CHARACTER SET utf8mb4"
-    opened good.age | mysql --no-defaults --user=root --binary-mode "${shop}_restored" 2>"$work/by-hand" || true
-    check "MySQL takes all of it" test ! -s "$work/by-hand"
+    opened good.age | "$client" --no-defaults --user=root --binary-mode "${shop}_restored" 2>"$work/by-hand" || true
+    check "$name takes all of it" test ! -s "$work/by-hand"
     check "from one moment: no money is lost, and every order is counted" is "$(true_in "${shop}_restored")" '33000000 0'
     check "every row of the large table is the same" is "$(large "${shop}_restored")" "$(large "$shop")"
     check "names and text are the same" is "$(sql "SELECT name FROM ${shop}_restored.accounts LIMIT 1")" 'Zoë 🎁'
@@ -940,8 +1026,7 @@ backups() {
     check "its view, function and procedure work" sql "SELECT COUNT(*) FROM ${shop}_restored.rich; CALL ${shop}_restored.hello()"
     check "it has its trigger and event" is "$(sql "SELECT (SELECT COUNT(*) FROM information_schema.triggers WHERE trigger_schema = '${shop}_restored') + (SELECT COUNT(*) FROM information_schema.events WHERE event_schema = '${shop}_restored')")" 2
     sql "DROP DATABASE ${shop}_restored; DROP TABLE $shop.big;
-        CREATE USER '$shop'@'127.0.0.1' IDENTIFIED BY '$first' COMMENT 'sokmo:$(owner "$shop")';
-        CREATE USER '$shop'@'localhost' IDENTIFIED WITH auth_socket AS 'root' COMMENT 'sokmo:$(owner "$shop")';
+        $(shop_accounts)
         GRANT ALL ON $of_shop TO '$shop'@'127.0.0.1'; GRANT SELECT, SHOW VIEW ON $of_shop TO '$shop'@'localhost'"
     # About 60 MB that gets no smaller, so that a job takes a while.
     sql "USE $shop; CREATE TABLE noise (id INT PRIMARY KEY AUTO_INCREMENT, data BLOB)"
@@ -961,10 +1046,10 @@ backups() {
     }
     hanging
     check "its request is in no argument" is "$(grep -lsa '[p]lanted' /proc/[0-9]*/cmdline || true)" ""
-    check "and its program has no password" lacks "$(pgrep -ax mysqldump)" password
+    check "and its program has no password" lacks "$(pgrep -ax "$dump")" password
     check "its account can read this database only" is "$(sql "SELECT COUNT(*) FROM mysql.db WHERE user REGEXP '^[0-9a-f]{32}$' AND db NOT LIKE 'backup%'")" 0
     check "deploys are not blocked" flock -n /run/sokmo-agent.lock true
-    pkill -KILL -x mysqldump
+    pkill -KILL -x "$dump"
     echo works >"$work/mode"
     pkill -KILL -x curl || true
     ends_with "a killed dump" interrupted
@@ -980,8 +1065,8 @@ backups() {
     pkill -KILL -x curl || true
     answer=$(ended "$id" 300)
     echo "       $answer"
-    check "MySQL that ends in the middle is no backup" is "$(field state <<<"$answer")" failed
-    timeout 90 systemctl start mysql.service || true
+    check "$name that ends in the middle is no backup" is "$(field state <<<"$answer")" failed
+    timeout 90 systemctl start "$service" || true
     serve works
     back_up 5
     check "the next backup works" is "$(ended "$id" 300 | field state)" succeeded
@@ -1007,7 +1092,7 @@ backups() {
     kill_mysql
     kill_job
     for _ in {1..30}; do pkill -KILL -f 'sokmo-agent job finish' || true; sleep 0.1; done
-    timeout 90 systemctl start mysql.service || true
+    timeout 90 systemctl start "$service" || true
     echo "       $(left_over) things are left"
     serve works
     try_out small.age
@@ -1015,17 +1100,17 @@ backups() {
     no_leftovers "and removes what was left"
 
     echo "== A full disk"
-    fallocate -l $(($(df -B1 --output=avail /var/lib/mysql | tail -1) - 400000000)) /var/lib/mysql-files/sokmo-fill
+    fallocate -l $(($(df -B1 --output=avail /var/lib/mysql | tail -1) - 400000000)) "$fill"
     try_out small.age
     ends_with "a test without room" disk_space
-    rm -f /var/lib/mysql-files/sokmo-fill
+    rm -f "$fill"
     serve slow
     try_out small.age
     reaches 60 restoring_data
-    fallocate -l $(($(df -B1 --output=avail /var/lib/mysql | tail -1) - 300000000)) /var/lib/mysql-files/sokmo-fill
+    fallocate -l $(($(df -B1 --output=avail /var/lib/mysql | tail -1) - 300000000)) "$fill"
     ends_with "a disk that fills up meanwhile" disk_space
-    rm -f /var/lib/mysql-files/sokmo-fill
-    check "MySQL runs on" sql "SELECT COUNT(*) FROM $shop.accounts"
+    rm -f "$fill"
+    check "$name runs on" sql "SELECT COUNT(*) FROM $shop.accounts"
 
     echo "== Files that are not good"
     serve works
@@ -1035,9 +1120,9 @@ backups() {
     opened small.age | LC_ALL=C sed '/^-- Dump completed/d' | sealed cut.age
     try_out cut.age
     ends_with "a dump without its last line" backup_damaged
-    opened small.age | LC_ALL=C sed -E '1,12s/^(-- Server version\t).*/\199.1.0/' | sealed newer.age
+    opened small.age | LC_ALL=C sed -E '1,12s/^(-- Server version\t)[0-9.]*/\199.1.0/' | sealed newer.age
     try_out newer.age
-    ends_with "a newer MySQL" older_postgres
+    ends_with "a newer $name" older_postgres
 
     echo "== Dumps that do harm"
     before=$(everything)
@@ -1059,12 +1144,14 @@ CREATE DATABASE other_2;
 CREATE USER 'harm'@'%' IDENTIFIED BY 'harm';
 ALTER USER 'root'@'localhost' IDENTIFIED BY 'harm';
 ALTER USER USER() IDENTIFIED WITH caching_sha2_password BY 'harm';
+ALTER USER CURRENT_USER() IDENTIFIED BY 'harm';
+SET PASSWORD = 'harm';
 GRANT ALL ON *.* TO CURRENT_USER();
 SET GLOBAL max_connections = 10;
 SET PERSIST general_log = 1;
 SET SESSION sql_log_bin = 0;
 SELECT * FROM mysql.user;
-SELECT 1 INTO OUTFILE '/var/lib/mysql-files/harm';
+SELECT 1 INTO OUTFILE '$outfile/harm';
 LOAD DATA LOCAL INFILE '/etc/passwd' INTO TABLE x;
 CREATE EVENT harm ON SCHEDULE EVERY 1 SECOND DO DELETE FROM other_1.kept;
 CREATE DEFINER = 'root'@'localhost' VIEW harm AS SELECT * FROM mysql.user;
@@ -1074,10 +1161,10 @@ system touch $work/harm
 source /etc/passwd
 HARM
     check "no program ran" test ! -e "$work/harm"
-    check "no file was written" test ! -e /var/lib/mysql-files/harm
+    check "no file was written" test ! -e "$outfile/harm"
     no_leftovers "after all of them"
     # Its function deletes only when somebody with more rights reads the view.
-    mysql --no-defaults --user=root "$shop" <<'SQL'
+    "$client" --no-defaults --user=root "$shop" <<'SQL'
 DELIMITER //
 CREATE FUNCTION harm() RETURNS INT DETERMINISTIC SQL SECURITY INVOKER BEGIN DELETE FROM other_1.kept; RETURN 1; END//
 CREATE SQL SECURITY INVOKER VIEW trap AS SELECT harm() AS id//
@@ -1111,13 +1198,30 @@ result() {
 
 case "${1:-}" in
 all)
-    [[ ${2:-} == 9.7 || ${2:-} == 8.4 ]] || { echo "Choose 9.7 or 8.4." >&2; exit 1; }
+    case "${2:-}" in
+    9.7 | 8.4) choose mysql ;;
+    12.3 | 11.8) choose mariadb ;;
+    *)
+        echo "Choose 9.7 or 8.4 for MySQL, 12.3 or 11.8 for MariaDB." >&2
+        exit 1
+        ;;
+    esac
     all "$2"
     ;;
-after-reboot) after_reboot ;;
-sites) sites ;;
-backups) backups ;;
+after-reboot)
+    choose_the_one_here
+    after_reboot
+    ;;
+sites)
+    choose_the_one_here
+    sites
+    ;;
+backups)
+    choose_the_one_here
+    backups
+    ;;
 clean)
+    choose_the_one_here
     clean
     take_away
     ;;

@@ -4,6 +4,7 @@
 //! and their number is the one apt names. Anything else is an error, never "nothing waits".
 
 use anyhow::{Context, Result, bail, ensure};
+use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::updates::{WaitingKind, WaitingUpdate};
 
 use crate::host::Host;
@@ -13,6 +14,9 @@ use crate::php::APT_GET;
 pub const PHP_MARK: &str = "debsuryorg";
 const POSTGRESQL_LABEL: &str = "PostgreSQL for Debian/Ubuntu repository";
 const MYSQL_LABEL: &str = "MySQL";
+const MARIADB_LABEL: &str = "MariaDB";
+/// In the version of every package from the MariaDB source. Ubuntu's own do not have it.
+pub const MARIADB_MARK: &str = "+maria~";
 
 /// Asks apt what it would upgrade. It changes nothing, and needs no lock.
 pub fn count(host: &impl Host) -> Result<Vec<WaitingUpdate>> {
@@ -30,7 +34,15 @@ pub fn count(host: &impl Host) -> Result<Vec<WaitingUpdate>> {
         ],
     )?;
     let plan = plan(&output)?;
+    let ours = match crate::database::there(host)? {
+        Some(DatabaseKind::Mysql) => Some(WaitingKind::Mysql),
+        Some(DatabaseKind::Mariadb) => Some(WaitingKind::Mariadb),
+        Some(DatabaseKind::Postgresql) | None => None,
+    };
     let mut packages = plan.packages;
+    for package in &mut packages {
+        package.kind = owned(package.kind, ours);
+    }
     // apt plans the newest version, and says nothing of a security fix that is older than that one.
     let hidden: Vec<usize> = (0..packages.len())
         .filter(|&at| packages[at].kind == WaitingKind::Other)
@@ -48,9 +60,19 @@ pub fn count(host: &impl Host) -> Result<Vec<WaitingUpdate>> {
         }
     }
     for name in &plan.kept_back {
-        packages.push(candidate(&output, name)?);
+        packages.push(candidate(&output, name, ours)?);
     }
     Ok(group(packages))
+}
+
+/// Only the database that Sokmo installed, `ours`, gets its updates by itself. For another one the maker is
+/// like any other source.
+fn owned(kind: WaitingKind, ours: Option<WaitingKind>) -> WaitingKind {
+    if matches!(kind, WaitingKind::Mysql | WaitingKind::Mariadb) && Some(kind) != ours {
+        WaitingKind::Other
+    } else {
+        kind
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -144,6 +166,8 @@ fn planned(text: &str) -> Option<Package> {
             kind = WaitingKind::Postgresql;
         } else if label == MYSQL_LABEL {
             kind = WaitingKind::Mysql;
+        } else if label == MARIADB_LABEL {
+            kind = WaitingKind::Mariadb;
         } else if label.is_empty() && version.contains(PHP_MARK) {
             kind = WaitingKind::Php;
         }
@@ -179,7 +203,7 @@ fn security_waits(output: &str, name: &str) -> bool {
 }
 
 /// Reads one package from `apt-cache policy`: its candidate, and the sources that have it.
-fn candidate(output: &str, name: &str) -> Result<Package> {
+fn candidate(output: &str, name: &str, ours: Option<WaitingKind>) -> Result<Package> {
     let mut version = None;
     let mut inside = false;
     let mut kind = None;
@@ -192,7 +216,7 @@ fn candidate(output: &str, name: &str) -> Result<Package> {
                 // A version and its priority, then one line for each source.
                 [found, priority] if priority.parse::<i32>().is_ok() => inside = Some(*found) == version,
                 [_, url, suite, ..] if inside && url.contains("://") => {
-                    let found = source_kind(url, suite);
+                    let found = owned(source_kind(url, suite), ours);
                     if kind.is_none_or(|kind| kind == WaitingKind::Other) {
                         kind = Some(found);
                     }
@@ -223,6 +247,7 @@ fn source_kind(url: &str, suite: &str) -> WaitingKind {
         super::PHP_HOST => WaitingKind::Php,
         super::POSTGRESQL_HOST => WaitingKind::Postgresql,
         super::MYSQL_HOST => WaitingKind::Mysql,
+        super::MARIADB_HOST => WaitingKind::Mariadb,
         _ if archive.ends_with("-security") => WaitingKind::UbuntuSecurity,
         _ => WaitingKind::Other,
     }
@@ -259,7 +284,7 @@ fn is_kernel(name: &str) -> bool {
 }
 
 /// `8.4` for `php8.4-fpm`, `18` for `postgresql-18` and `postgresql-client-18`, and `9.7` for every
-/// package of MySQL 9.7: only its release says the version.
+/// package of MySQL 9.7: only its release says the version, as with MariaDB.
 fn program(package: &Package) -> Option<&str> {
     let is_version = |text: &str| text.bytes().all(|b| b.is_ascii_digit() || b == b'.') && !text.is_empty();
     let found = match package.kind {
@@ -270,7 +295,9 @@ fn program(package: &Package) -> Option<&str> {
             .trim_start_matches("client-")
             .split('-')
             .next()?,
-        WaitingKind::Mysql => {
+        // Its source also has the program that connects servers, with a version of its own.
+        WaitingKind::Mariadb if package.name.starts_with("galera") => return None,
+        WaitingKind::Mysql | WaitingKind::Mariadb => {
             let end = package.release.match_indices('.').nth(1)?.0;
             &package.release[..end]
         }

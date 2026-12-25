@@ -113,7 +113,7 @@ pub fn execute(host: &impl Host, data: &[u8]) -> Result<()> {
                 .context("No active public grant")?;
             let ca = match site.kind {
                 DatabaseKind::Postgresql => public_listener(host, grant.address)?,
-                _ => listen::authority(host, grant.address)?,
+                kind => listen::authority(host, kind, grant.address)?,
             };
             print!("{ca}");
             Ok(())
@@ -307,7 +307,7 @@ fn grant(host: &impl Host, mut grants: Vec<Grant>, grant: Grant, password: &str)
     let ca = if postgresql {
         public.then(|| public_listener(host, address)).transpose()?
     } else {
-        listen::open(host, address, public)?
+        listen::open(host, site.kind, address, public)?
     };
     let database = || {
         if postgresql {
@@ -370,9 +370,9 @@ fn revoke(host: &impl Host, mut grants: Vec<Grant>, site: &DatabaseIdentity, dro
     } else {
         let used = others.any(|other| other.address == grant.address);
         sites::revoke(host, site, drop_database)?;
-        // After the database: once nobody has one here, MySQL can restart by itself.
+        // After the database: once nobody has one here, the program can restart by itself.
         if !used {
-            listen::close(host, grant.address, grant.public)?;
+            listen::close(host, site.kind, grant.address, grant.public)?;
         }
     }
     if !drop_database {

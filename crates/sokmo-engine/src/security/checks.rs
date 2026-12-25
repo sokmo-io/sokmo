@@ -198,6 +198,10 @@ impl Check {
                 "MySQL, security guidelines",
                 "https://dev.mysql.com/doc/refman/8.4/en/security-guidelines.html",
             ),
+            source(
+                "MariaDB, remote access",
+                "https://mariadb.com/kb/en/configuring-mariadb-for-remote-client-access/",
+            ),
         ];
         const WRONG_SIGN_INS: &[Source] = &[
             source(
@@ -214,6 +218,7 @@ impl Check {
                 "MySQL, releases",
                 "https://dev.mysql.com/doc/refman/8.4/en/mysql-releases.html",
             ),
+            source("MariaDB, releases", "https://mariadb.org/about/#maintenance-policy"),
         ];
         const SITE_FILES: &[Source] = &[
             UBUNTU_USERS,

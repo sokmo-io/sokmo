@@ -74,6 +74,13 @@ it('offers no restart of a database that Sokmo does not manage, and still names 
     }
     expect(of([mysql], [own]).databases).toEqual([{ kind: 'mysql', why: 'files' }]);
     expect(of([mysql], [own]).foreign).toEqual([]);
+    // The one of Sokmo has the same word, and its own name.
+    const mariadb = { kind: 'mariadb', version: '12.3', state: 'ready' };
+    expect(of([mariadb], [foreign])).toMatchObject({
+        databases: [{ kind: 'mariadb', why: 'files' }],
+        services: [],
+        foreign: [],
+    });
     // One that Sokmo has not finished is not a stranger.
     expect(of([{ ...mysql, state: 'failed' }], [own])).toEqual({ databases: [], services: [], foreign: [], todo: 0 });
 });

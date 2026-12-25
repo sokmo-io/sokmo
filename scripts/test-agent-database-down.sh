@@ -5,8 +5,8 @@
 # again, and what one question costs. It stops each database program of the server several times for some
 # seconds, so run it only on a server you can throw away. The data is never touched: the bad disk is a
 # small one with a copy of it, laid over the data for that check. Needs root, Ubuntu 24.04 or 26.04 set
-# up by the panel (the login sokmo may use the agent with sudo) with PostgreSQL, MySQL or both, and the
-# sokmo-agent to test at /usr/sbin/sokmo-agent after `sokmo-agent configure`.
+# up by the panel (the login sokmo may use the agent with sudo) with PostgreSQL, MySQL or
+# MariaDB, and the sokmo-agent to test at /usr/sbin/sokmo-agent after `sokmo-agent configure`.
 #
 #   test-agent-database-down.sh all      every check, about 5 minutes for each program
 #   test-agent-database-down.sh cost     only what one question costs; stops nothing
@@ -17,6 +17,9 @@ agent=/usr/sbin/sokmo-agent
 work=/var/tmp/sokmo-database-down
 keys=/etc/ssh/sokmo/authorized_keys/sokmo
 failures=0
+# The client of the program beside PostgreSQL.
+client=mysql
+[[ ! -e /usr/sbin/mariadbd ]] || client=mariadb
 export LC_ALL=C.UTF-8
 
 [[ $EUID == 0 ]] || { echo "Run as root." >&2; exit 1; }
@@ -79,6 +82,11 @@ choose() { # <kind>: sets what is different between the programs
         data=/var/lib/mysql
         unit=mysql.service
         ;;
+    mariadb)
+        name=MariaDB
+        data=/var/lib/mysql
+        unit=mariadb.service
+        ;;
     esac
 }
 kinds() { ask | python3 -I -c 'import json, sys
@@ -111,7 +119,7 @@ put_back() { # also after a check that was cut off
         rm -f "$work/frozen"
     fi
     if [[ -e $work/connections ]]; then
-        mysql --no-defaults --protocol=socket --user=root \
+        "$client" --no-defaults --protocol=socket --user=root \
             -e "SET GLOBAL max_connections = $(<"$work/connections")" 2>/dev/null || true
         rm -f "$work/connections"
     fi
@@ -249,11 +257,12 @@ no_connection_left() {
         sleep 8
         check "a login is refused" refused
     else
-        mysql --no-defaults --protocol=socket --user=root -BNe 'SELECT @@max_connections' >"$work/connections"
-        mysql --no-defaults --protocol=socket --user=root -e 'SET GLOBAL max_connections = 1'
-        # One more than the limit: MySQL keeps a place for its administrator.
-        for _ in 1 2; do
-            mysql --no-defaults --protocol=socket --user=root -e 'SELECT SLEEP(15)' >/dev/null 2>&1 &
+        "$client" --no-defaults --protocol=socket --user=root -BNe 'SELECT @@max_connections' >"$work/connections"
+        "$client" --no-defaults --protocol=socket --user=root -e 'SET GLOBAL max_connections = 1'
+        # One more than the limit: there is a place for the administrator. MariaDB takes no limit below 10.
+        most=$("$client" --no-defaults --protocol=socket --user=root -BNe 'SELECT @@max_connections')
+        for ((i = 0; i <= most; i++)); do
+            "$client" --no-defaults --protocol=socket --user=root -e 'SELECT SLEEP(15)' >/dev/null 2>&1 &
         done
         pid=$!
         sleep 1
@@ -261,9 +270,9 @@ no_connection_left() {
     fi
     check "it still counts as answering" answers
     wait "$pid" 2>/dev/null || true
-    if [[ $kind == mysql ]]; then
+    if [[ $kind != postgresql ]]; then
         sleep 1
-        mysql --no-defaults --protocol=socket --user=root -e "SET GLOBAL max_connections = $(<"$work/connections")"
+        "$client" --no-defaults --protocol=socket --user=root -e "SET GLOBAL max_connections = $(<"$work/connections")"
         rm -f "$work/connections"
     fi
     check "and logins work again" wait_for 40 login
@@ -272,18 +281,18 @@ login() {
     if [[ $kind == postgresql ]]; then
         runuser -u postgres -- psql -XAtc 'SELECT 1'
     else
-        mysql --no-defaults --protocol=socket --user=root -e 'SELECT 1'
+        "$client" --no-defaults --protocol=socket --user=root -e 'SELECT 1'
     fi
 }
 refused() { matches "$(login 2>&1 || true)" 'too many clients|remaining connection slots|Too many connections'; }
 
 # The program gets a small disk with a copy of its data, and then not one byte is free on it.
-# PostgreSQL does not start on a full disk. MySQL does, so its disk is one that turned read-only, as
+# PostgreSQL does not start on a full disk. The others do, so theirs is one that turned read-only, as
 # Linux does after an error of the disk.
 bad_disk() {
     local answer size free why='No space left'
-    if [[ $kind == mysql ]]; then why="Read-only file system|must be writable|not writable|errno: 30"; fi
-    echo "== The disk of $name is $([[ $kind == mysql ]] && echo read-only || echo full)"
+    if [[ $kind != postgresql ]]; then why="Read-only file system|must be writable|not writable|errno: 30"; fi
+    echo "== The disk of $name is $([[ $kind == postgresql ]] && echo full || echo read-only)"
     systemctl stop "$unit"
     size=$(($(du -sm "$data" | cut -f1) * 5 / 4 + 64))
     free=$(df -m --output=avail "$work" | tail -1)
@@ -297,7 +306,7 @@ bad_disk() {
     mkfs.ext4 -q -m 0 "$work/disk"
     mount -o loop "$work/disk" "$work/full"
     cp -a "$data" "$work/full/copy"
-    if [[ $kind == mysql ]]; then
+    if [[ $kind != postgresql ]]; then
         mount -o remount,ro "$work/full"
     else
         dd if=/dev/zero of="$work/full/filler" bs=4k status=none 2>/dev/null || true

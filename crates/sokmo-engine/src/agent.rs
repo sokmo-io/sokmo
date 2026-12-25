@@ -81,16 +81,19 @@ pub enum ServerLog {
     Postgresql,
     /// MySQL, without lines that can hold a password. Agents before 0.15.0 do not know this name.
     Mysql,
+    /// MariaDB, in the same way. Agents before [`crate::mysql::MARIADB_AGENT`] do not know this name.
+    Mariadb,
 }
 
 impl ServerLog {
     /// Every log.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::WebServer,
         Self::System,
         Self::Agent,
         Self::Postgresql,
         Self::Mysql,
+        Self::Mariadb,
     ];
 
     /// The log's name in a request to the agent.
@@ -101,6 +104,7 @@ impl ServerLog {
             Self::Agent => "agent",
             Self::Postgresql => "postgresql",
             Self::Mysql => "mysql",
+            Self::Mariadb => "mariadb",
         }
     }
 

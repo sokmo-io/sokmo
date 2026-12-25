@@ -137,6 +137,16 @@ fn a_program_that_answers_costs_one_small_command() {
     );
 }
 
+/// With TLS, its client calls a server without a free connection one that it cannot reach.
+#[test]
+fn mariadb_is_asked_without_tls() {
+    let asked = Asked::other(DatabaseKind::Mariadb).unwrap();
+    assert_eq!(
+        asked.question.join(" "),
+        "5 /usr/bin/mariadb-admin --no-defaults --protocol=socket --user=root --connect-timeout=4 --skip-ssl ping"
+    );
+}
+
 #[test]
 fn a_silent_program_says_what_systemd_knows() {
     let server = Server::new("app", true).silent(1, FAILED);

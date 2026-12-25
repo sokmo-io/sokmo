@@ -1,6 +1,6 @@
-//! Backups of a site's database in MySQL, and tests of them.
+//! Backups of a site's database in MySQL or MariaDB, and tests of them.
 //!
-//! Nothing of a site is read or run with the rights of MySQL's root. A site can put a view in the place
+//! Nothing of a site is read or run with the rights of the program's root. A site can put a view in the place
 //! of a table while a dump runs, and a function behind it would do what the reader may do. So each job
 //! has an account of its own, that only root of the server can be: it comes over the socket and has no
 //! password. For a backup it can only read the one database and run its functions. For a test it can only
@@ -25,16 +25,19 @@ use sokmo_engine::restore::{Download, Restored, Space};
 use super::download::{Got, Object, open};
 use super::restore::{RESERVE, Tell, check, feed, free, temporary, terminate, wait};
 use super::script::{Script, release, version};
+use crate::database::program::Program;
 use crate::database::{DATA, ask, ask_as, sites};
 use crate::host::Host;
 
 /// SQL as text with gzip grows about this much, with its indexes.
 const GROWTH: u64 = 8;
-/// The longest that MySQL may take to count, in seconds. The job has its own limit.
+/// The longest that the program may take to count, in seconds. The job has its own limit.
 const COUNTING: &str = "21600";
 /// What a dump says about itself is in its first lines.
 const HEAD: u64 = 64 * 1024;
 const MARK: &str = "sokmo:job";
+/// The second kind is only in MariaDB: tables that keep what was in them before.
+const TABLES: &str = "'BASE TABLE', 'SYSTEM VERSIONED'";
 
 pub struct Mysql<'a, H> {
     pub host: &'a H,
@@ -61,15 +64,27 @@ fn is_account(name: &str) -> bool {
 }
 
 /// Removes the accounts and copies of every job that is over, and closes what still works in them.
-pub fn clean(host: &impl Host) -> Result<()> {
+pub fn clean(host: &impl Host, program: DatabaseKind) -> Result<()> {
+    // MariaDB has no comments on accounts. There the mark is a second way in, which nobody can use.
+    let accounts = if program == DatabaseKind::Mariadb {
+        format!(
+            "SELECT 'account', user FROM mysql.global_priv WHERE host = 'localhost'
+    AND JSON_VALUE(priv, '$.authentication_string') = '{MARK}'"
+        )
+    } else {
+        format!(
+            "SELECT 'account', user FROM mysql.user WHERE host = 'localhost'
+    AND JSON_UNQUOTE(JSON_EXTRACT(user_attributes, '$.metadata.comment')) = '{MARK}'"
+        )
+    };
     let left = format!(
-        "SELECT 'account', user FROM mysql.user WHERE host = 'localhost'
-    AND JSON_UNQUOTE(JSON_EXTRACT(user_attributes, '$.metadata.comment')) = '{MARK}'
+        "{accounts}
 UNION ALL
 SELECT 'copy', schema_name FROM information_schema.schemata WHERE schema_name LIKE 'sokmo\\_restore\\_%';
 "
     );
-    let left = ask(host, &left).context("MySQL does not answer")?;
+    let name = program.name();
+    let left = ask(host, &left).with_context(|| format!("{name} does not answer"))?;
     let of = |kind: &str| -> Vec<&str> {
         left.lines()
             .filter_map(|line| line.split_once('\t'))
@@ -86,15 +101,15 @@ SELECT 'copy', schema_name FROM information_schema.schemata WHERE schema_name LI
             .map(|name| format!("ALTER USER IF EXISTS '{name}'@'localhost' ACCOUNT LOCK;\n"))
             .collect();
         ask(host, &lock)?;
-        // MySQL goes on with a statement after the program that asked for it is gone, and it does not
-        // remove a database that is in use.
+        // A statement goes on after the program that asked for it is gone, and a database that is in use
+        // is not removed.
         let names = accounts
             .iter()
             .map(|name| format!("'{name}'"))
             .collect::<Vec<_>>()
             .join(", ");
         let open = format!("SELECT id FROM information_schema.processlist WHERE user IN ({names});\n");
-        sites::disconnect(host, DatabaseKind::Mysql, &open)?;
+        sites::disconnect(host, program, &open)?;
     }
     let drop: String = copies
         .iter()
@@ -106,80 +121,108 @@ SELECT 'copy', schema_name FROM information_schema.schemata WHERE schema_name LI
         )
         .collect();
     if !drop.is_empty() {
-        ask(host, &drop).context("MySQL could not remove what a job left")?;
+        ask(host, &drop).with_context(|| format!("{name} could not remove what a job left"))?;
     }
     Ok(())
 }
 
 impl<H: Host> Mysql<'_, H> {
+    fn mariadb(&self) -> bool {
+        self.database.kind == DatabaseKind::Mariadb
+    }
+
+    fn version(&self) -> Result<String> {
+        version(self.database.kind, &ask(self.host, "SELECT VERSION();")?).context("Unexpected version")
+    }
+
     /// The account for this job, with these rights.
     fn admit(&self, before: &str, grants: &str) -> Result<()> {
-        clean(self.host)?;
+        clean(self.host, self.database.kind)?;
         let account = account(self.id);
         ensure!(is_account(&account), "Invalid job ID");
-        let sql = format!(
-            "{before}CREATE USER '{account}'@'localhost' IDENTIFIED WITH auth_socket AS 'root' COMMENT '{MARK}';\n{grants}"
-        );
-        ask(self.host, &sql).context("MySQL did not make the account of the job")?;
+        let identity = if self.mariadb() {
+            format!("IDENTIFIED VIA unix_socket AS 'root' OR unix_socket AS '{MARK}'")
+        } else {
+            format!("IDENTIFIED WITH auth_socket AS 'root' COMMENT '{MARK}'")
+        };
+        let sql = format!("{before}CREATE USER '{account}'@'localhost' {identity};\n{grants}");
+        let name = self.database.kind.name();
+        ask(self.host, &sql).with_context(|| format!("{name} did not make the account of the job"))?;
         Ok(())
     }
 
     /// Makes the account that reads for the dump.
     pub fn prepare(&self) -> Result<Source> {
         let name = &self.database.name;
-        let release = version(&ask(self.host, "SELECT VERSION();")?).context("Unexpected version")?;
-        // MySQL gives the same moment of every table only for InnoDB.
+        let release = self.version()?;
+        // The same moment of every table is possible only with InnoDB.
         let unsteady = format!(
             "SELECT table_name FROM information_schema.tables WHERE table_schema = '{name}'
-    AND table_type = 'BASE TABLE' AND engine <> 'InnoDB' ORDER BY table_name LIMIT {MAX_MISSING};\n"
+    AND table_type IN ({TABLES}) AND engine <> 'InnoDB' ORDER BY table_name LIMIT {MAX_MISSING};\n"
         );
         let unsteady = ask(self.host, &unsteady)?.lines().map(plain_line).collect();
         let (tables, account) = (all_tables(name), account(self.id));
-        // MySQL shows a view only to who may run the functions in it, and how a routine is made only with
-        // the last one.
-        self.admit(
-            "",
-            &format!(
-                "GRANT SELECT, SHOW VIEW, EXECUTE, TRIGGER, EVENT ON {tables} TO '{account}'@'localhost';
+        // A view is shown only to who may run the functions in it, and how a routine is made only with the
+        // last one. MariaDB has that right for one database.
+        let rights = "SELECT, SHOW VIEW, EXECUTE, TRIGGER, EVENT";
+        let grants = if self.mariadb() {
+            format!("GRANT {rights}, SHOW CREATE ROUTINE ON {tables} TO '{account}'@'localhost';\n")
+        } else {
+            format!(
+                "GRANT {rights} ON {tables} TO '{account}'@'localhost';
 GRANT SHOW_ROUTINE ON *.* TO '{account}'@'localhost';
 "
-            ),
-        )?;
+            )
+        };
+        self.admit("", &grants)?;
         Ok(Source { release, unsteady })
     }
 
-    fn command(&self, program: &str) -> Command {
-        let mut command = Command::new(format!("{}/{program}", self.bin));
+    fn command(&self, program: &Program, name: &str) -> Command {
+        let mut command = Command::new(format!("{}/{name}", self.bin));
         command
             // Must come first. Without it, files of root could change what this does.
             .args(["--no-defaults", "--protocol=socket"])
             .arg(format!("--user={}", account(self.id)))
             .args(["--default-character-set=utf8mb4", "--max-allowed-packet=1G"])
+            .args(program.socket_options)
             .env_clear()
             .env("LC_ALL", "C");
         command
     }
 
     /// Reads all tables as they were at one moment and locks none, one row at a time.
-    pub fn mysqldump(&self) -> Command {
-        let mut command = self.command("mysqldump");
+    pub fn dump(&self) -> Result<Command> {
+        let program = Program::of(self.database.kind)?;
+        let mut command = self.command(program, program.dump);
         command
             .args(["--single-transaction", "--skip-lock-tables", "--quick"])
             .args(["--routines", "--triggers", "--events"])
-            // Both ask for rights on the whole server, and the file is for any other one.
-            .args(["--no-tablespaces", "--set-gtid-purged=OFF"])
-            .arg(&self.database.name);
-        command
+            // Like the next one, it asks for rights on the whole server, and the file is for any other one.
+            .arg("--no-tablespaces");
+        // Without it, a table that keeps what was in it before would come back without that.
+        command.arg(if self.mariadb() {
+            "--dump-history"
+        } else {
+            "--set-gtid-purged=OFF"
+        });
+        command.arg(&self.database.name);
+        Ok(command)
     }
 
-    fn mysql(&self) -> Command {
-        let mut command = self.command("mysql");
+    fn client(&self) -> Result<Command> {
+        let program = Program::of(self.database.kind)?;
+        let mut command = self.command(program, program.kind.key());
         command
             // `--binary-mode` also turns off the commands of the program itself, such as the one that
             // runs another program.
-            .args(["--batch", "--binary-mode", "--local-infile=0", "--skip-reconnect"])
-            .arg(format!("--database={}", temporary(self.id)));
-        command
+            .args(["--batch", "--binary-mode", "--local-infile=0", "--skip-reconnect"]);
+        if self.mariadb() {
+            // Says the same in one more way. And its errors would show the row that they are about.
+            command.args(["--sandbox", "--skip-print-query-on-error"]);
+        }
+        command.arg(format!("--database={}", temporary(self.id)));
+        Ok(command)
     }
 
     /// Reads a backup into a copy, counts what is there and removes it again.
@@ -202,10 +245,10 @@ GRANT SHOW_ROUTINE ON *.* TO '{account}'@'localhost';
         if unpacked.by_ref().take(HEAD).read_to_end(&mut head).is_err() {
             return damaged();
         }
-        let Some(release) = release(&head) else {
+        let Some(release) = release(self.database.kind, &head) else {
             return damaged();
         };
-        let here = version(&ask(self.host, "SELECT VERSION();")?).context("Unexpected version")?;
+        let here = self.version()?;
         let newer = main_version(&release) > main_version(&here);
         status.release = Some(release);
         if newer {
@@ -220,7 +263,7 @@ GRANT SHOW_ROUTINE ON *.* TO '{account}'@'localhost';
         tell(status)?;
         self.make_copy()?;
         let mut child = self
-            .mysql()
+            .client()?
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -228,7 +271,7 @@ GRANT SHOW_ROUTINE ON *.* TO '{account}'@'localhost';
         let mut script = Script::try_out(child.stdin.take().context("no input")?);
         let fed = feed(self.host, &mut script, &head, &mut unpacked, status, got, DATA, tell);
         let (whole, tables) = (script.whole(), script.tables());
-        // Its end is what ends `mysql`.
+        // Its end is what ends the client.
         let _ = script.finish();
         drop(script);
         let problem = match fed {
@@ -250,7 +293,7 @@ GRANT SHOW_ROUTINE ON *.* TO '{account}'@'localhost';
         status.step = JobStep::CountingRows;
         tell(status)?;
         let restored = check!(self.count(tables)?);
-        clean(self.host)?;
+        clean(self.host, self.database.kind)?;
         status.restored = Some(restored);
         Ok(None)
     }
@@ -259,7 +302,7 @@ GRANT SHOW_ROUTINE ON *.* TO '{account}'@'localhost';
     fn short_of(&self, compressed: u64) -> Result<Option<Space>> {
         let sizes = ask(
             self.host,
-            &sizes_sql(&[&self.database.name]).map_err(anyhow::Error::msg)?,
+            &sizes_sql(self.database.kind, &[&self.database.name]).map_err(anyhow::Error::msg)?,
         )?;
         let live: u64 = sizes.split_whitespace().nth(1).context("no size")?.parse()?;
         let needed = live.max(compressed.saturating_mul(GROWTH)).saturating_add(RESERVE);
@@ -267,8 +310,8 @@ GRANT SHOW_ROUTINE ON *.* TO '{account}'@'localhost';
         Ok((free < needed).then_some(Space { needed, free }))
     }
 
-    /// An empty database, and an account that has it and nothing else. It may not make events: MySQL
-    /// would run them.
+    /// An empty database, and an account that has it and nothing else. It may not make events: they
+    /// would run.
     fn make_copy(&self) -> Result<()> {
         let (name, account) = (temporary(self.id), account(self.id));
         self.admit(
@@ -287,14 +330,19 @@ GRANT SHOW_ROUTINE ON *.* TO '{account}'@'localhost';
     fn count(&self, expected: usize) -> Result<Result<Restored, JobProblem>> {
         let (name, account) = (temporary(self.id), account(self.id));
         let run = |sql: &str| ask_as(self.host, &account, sql, COUNTING, &["--raw"]);
-        // MySQL writes the questions itself. They go back as one text, whatever a name holds.
+        // The program writes the questions itself. They go back as one text, whatever a name holds.
         let questions = run(&format!(
             "SELECT CONCAT('SELECT COUNT(*) FROM `{name}`.`', REPLACE(table_name, '`', '``'), '`;')
-    FROM information_schema.tables WHERE table_schema = '{name}' AND table_type = 'BASE TABLE';
+    FROM information_schema.tables WHERE table_schema = '{name}' AND table_type IN ({TABLES});
 "
         ))?;
-        // With more than one, a count takes the processor from the sites.
-        let counts = run(&format!("SET SESSION innodb_parallel_read_threads = 1;\n{questions}"))?;
+        // With more than one, a count takes the processor from the sites. MariaDB has never more.
+        let one = if self.mariadb() {
+            ""
+        } else {
+            "SET SESSION innodb_parallel_read_threads = 1;\n"
+        };
+        let counts = run(&format!("{one}{questions}"))?;
         let counts = counts
             .lines()
             .map(|line| line.trim().parse::<u64>())
@@ -302,10 +350,20 @@ GRANT SHOW_ROUTINE ON *.* TO '{account}'@'localhost';
         if counts.len() != expected {
             return Ok(Err(JobProblem::RestoreIncomplete));
         }
+        let (files, others) = if self.mariadb() {
+            // It has no list of the files of its other engines.
+            let others = format!(
+                " + (SELECT COALESCE(SUM(data_length + index_length), 0) FROM information_schema.tables
+        WHERE table_schema = '{name}' AND engine <> 'InnoDB')"
+            );
+            ("innodb_sys_tablespaces", others)
+        } else {
+            ("innodb_tablespaces", String::new())
+        };
         let bytes = ask(
             self.host,
             &format!(
-                "SELECT CAST(COALESCE(SUM(file_size), 0) AS UNSIGNED) FROM information_schema.innodb_tablespaces
+                "SELECT CAST(COALESCE(SUM(file_size), 0){others} AS UNSIGNED) FROM information_schema.{files}
     WHERE name LIKE '{}/%';
 ",
                 name.replace('_', "\\_")

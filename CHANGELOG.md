@@ -1686,6 +1686,29 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
   "Could not get" and "could not save" are two answers. An own Composer of the server is not used and not changed.
 - `site command <id> <release>` runs a command from standard input for a deploy, as the user of the site, with the sandbox
   of its scheduler and for at most 10 minutes.
+- `install_database` installs MariaDB 12.3 or 11.8 from deb.mariadb.org, on amd64 and arm64. As with MySQL, the agent carries
+  the key and checks its whole fingerprint, one source file has one main version only, and nothing starts before root has no
+  open login. MariaDB and MySQL are never on one server: the agent refuses the second one.
+- Databases of sites, access from another server, TLS, settings, `database status`, `log mariadb`, updates, the report about a
+  site and backups with their tests work with MariaDB as with MySQL. The mark of a site stands in its account as a second way
+  in that nobody can use. The agent sends MariaDB the hash of a password and never the password.
+- A backup of MariaDB also has the old rows of tables with system versioning. A test reads it with `--sandbox`, so a dump
+  cannot start a program or read a file of the server. Copies of a database and a switch to one stay with PostgreSQL.
+- MySQL and MariaDB are only installed from the source with the chosen version. When apt could take the package from another
+  source on the server, also one with the same version, the job ends with `package_source` and the files of before are back.
+- A MySQL or MariaDB that started for the first time is not there for sites and not in `database status` before its last step
+  is done. When the server stops in between, `configure` finishes it. It also adds the component of MySQL 9.7 that an older
+  agent left out when it was cut off there.
+- Where the setup of a server kept an old database from the nightly updates, a MySQL or MariaDB from Sokmo gets them now.
+  The rule for its name goes from `51-sokmo-keep-database` when the package is installed, or with `configure`.
+- When a change of files fails, the agent brings back every file that it can and names the ones that it could not.
+- `updates status` counts what waits for a MySQL or MariaDB from its maker that Sokmo did not install as `other`: the nightly
+  updates leave it alone. A security fix of Ubuntu that is older than that version is still counted as one.
+- A broken release goes back also when its log has 3306 as a part of an IPv6 address. Only the port counts.
+- On Ubuntu 26.04, an AppArmor profile of Ubuntu's own MariaDB stays in the kernel after that package is gone, and the
+  maker's MariaDB cannot start with it. The agent takes it out of the kernel before the installation. When its file is still
+  there, the agent changes nothing and names it.
+- For MySQL and PostgreSQL every file stays byte by byte.
 
 ### 0.16.0 — 2026-12-25
 

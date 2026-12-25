@@ -468,6 +468,7 @@ fn main_programs(log: ServerLog) -> &'static [&'static str] {
         ServerLog::WebServer => &["caddy", "nginx"],
         ServerLog::Postgresql => &["postgres"],
         ServerLog::Mysql => &["mysqld"],
+        ServerLog::Mariadb => &["mariadbd"],
         ServerLog::System | ServerLog::Agent => &[],
     }
 }

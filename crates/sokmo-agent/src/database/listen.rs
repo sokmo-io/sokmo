@@ -1,13 +1,14 @@
-//! MySQL for sites on other servers: the addresses where it listens, and the certificate that it shows.
+//! MySQL or MariaDB for sites on other servers: the addresses where it listens, and the certificate that
+//! it shows.
 //!
-//! The settings file has the addresses, as `listen_addresses` has them for PostgreSQL. MySQL reads them
+//! The settings file has the addresses, as `listen_addresses` has them for PostgreSQL. The program reads them
 //! only when it starts. And an address that the server does not have would stop it at that start, so its
 //! unit calls [`refresh`] before.
 
 use std::collections::BTreeSet;
 use std::net::{IpAddr, Ipv4Addr};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use sokmo_engine::database::DatabaseKind;
 
@@ -38,11 +39,11 @@ pub fn of_this_server(host: &impl Host) -> Result<BTreeSet<IpAddr>> {
     Ok(addresses.filter_map(|address| address.local).collect())
 }
 
-/// Where MySQL should listen from its next start on: those in its file and those that sites use, as far
+/// Where the program should listen from its next start on: those in its file and those that sites use, as far
 /// as the server has them.
-pub(super) fn addresses(host: &impl Host) -> Result<Vec<IpAddr>> {
-    let mut wanted: BTreeSet<IpAddr> = mysql_config::addresses(host)?.into_iter().collect();
-    wanted.extend(remote_db::addresses(host, DatabaseKind::Mysql)?);
+pub(super) fn addresses(host: &impl Host, program: &Program) -> Result<Vec<IpAddr>> {
+    let mut wanted: BTreeSet<IpAddr> = mysql_config::addresses(host, program)?.into_iter().collect();
+    wanted.extend(remote_db::addresses(host, program.kind)?);
     wanted.remove(&LOCAL);
     if !wanted.is_empty() {
         let there = of_this_server(host)?;
@@ -78,17 +79,20 @@ pub fn missing(host: &impl Host, kind: DatabaseKind) -> Result<Vec<IpAddr>> {
 
 fn write(host: &impl Host, program: &Program, addresses: &[IpAddr]) -> Result<()> {
     drop_in(host, program, addresses)?;
-    mysql_config::write_listen(host, addresses)
+    mysql_config::write_listen(host, program, addresses)
 }
 
 /// Before a start: the addresses that the server has now.
 pub(super) fn refresh(host: &impl Host) -> Result<()> {
-    if host.config(mysql_config::LISTEN)?.is_none() {
+    let Some(program) = Program::here(host)? else {
+        return Ok(());
+    };
+    if host.config(program.listen)?.is_none() {
         return Ok(());
     }
-    let all = addresses(host)?;
-    if all != mysql_config::addresses(host)? {
-        mysql_config::write_listen(host, &all)?;
+    let all = addresses(host, program)?;
+    if all != mysql_config::addresses(host, program)? {
+        mysql_config::write_listen(host, program, &all)?;
     }
     Ok(())
 }
@@ -103,19 +107,20 @@ fn restart_if_unused(host: &impl Host, program: &Program) -> Result<bool> {
     Ok(unused)
 }
 
-/// Makes MySQL listen on an address of this server. For a public one it gives back the authority that
+/// Makes the program listen on an address of this server. For a public one it gives back the authority that
 /// the app must know.
-pub fn open(host: &impl Host, address: IpAddr, public: bool) -> Result<Option<String>> {
-    let program = Program::of(DatabaseKind::Mysql)?;
+pub fn open(host: &impl Host, kind: DatabaseKind, address: IpAddr, public: bool) -> Result<Option<String>> {
+    let program = Program::of(kind)?;
+    let name = kind.name();
     ensure!(
         other(host)? == Some(program.kind),
-        "This server has no MySQL from Sokmo"
+        "This server has no {name} from Sokmo"
     );
-    let mut all = addresses(host)?;
+    let mut all = addresses(host, program)?;
     if !all.contains(&address) {
         ensure!(
             of_this_server(host)?.contains(&address),
-            "The database server does not have this address itself, so MySQL cannot listen on it."
+            "The database server does not have this address itself, so {name} cannot listen on it."
         );
         all.push(address);
         all[1..].sort();
@@ -124,15 +129,16 @@ pub fn open(host: &impl Host, address: IpAddr, public: bool) -> Result<Option<St
     write(host, program, &all)?;
     // Other settings can wait for a restart too, and nothing here needs those.
     let bound = look(host, "SELECT @@bind_address;")?;
-    if !bound.trim().split(',').any(|one| one.parse() == Ok(address)) {
+    let bound = bound.trim().split(',').any(|one| one.parse() == Ok(address));
+    if !bound || (public && kind == DatabaseKind::Mariadb && !knows_certificate(host)?) {
         ensure!(
             restart_if_unused(host, program)?,
-            "Restart MySQL on the database server to bind its {} address, then try again.",
+            "Restart {name} on the database server to bind its {} address, then try again.",
             if public { "public" } else { "private" }
         );
     }
     let Some(new) = new else { return Ok(None) };
-    serve_tls(host, address, new)?;
+    serve_tls(host, program, address, new)?;
     let ca = host.config("/var/lib/sokmo/pg-ca.pem")?;
     Ok(Some(ca.context("Missing the authority of the database server")?))
 }
@@ -140,8 +146,8 @@ pub fn open(host: &impl Host, address: IpAddr, public: bool) -> Result<Option<St
 /// Takes an address away that no site uses any more. While apps have data here, a public one waits for the
 /// next restart, and a private one stays: the firewall is closed, and nobody should have to restart
 /// anything because a site is gone.
-pub fn close(host: &impl Host, address: IpAddr, public: bool) -> Result<()> {
-    let program = Program::of(DatabaseKind::Mysql)?;
+pub fn close(host: &impl Host, kind: DatabaseKind, address: IpAddr, public: bool) -> Result<()> {
+    let program = Program::of(kind)?;
     if other(host)? != Some(program.kind) {
         return Ok(());
     }
@@ -149,7 +155,7 @@ pub fn close(host: &impl Host, address: IpAddr, public: bool) -> Result<()> {
     if !public && !unused {
         return Ok(());
     }
-    let mut all = addresses(host)?;
+    let mut all = addresses(host, program)?;
     if unused {
         // Nor does one from before stay.
         let sites = remote_db::addresses(host, program.kind)?;
@@ -157,23 +163,27 @@ pub fn close(host: &impl Host, address: IpAddr, public: bool) -> Result<()> {
     }
     all.retain(|one| *one != address);
     write(host, program, &all)?;
-    if mysql_config::pending(host)? {
+    if mysql_config::pending(host, program)? {
         restart_if_unused(host, program)?;
     }
     Ok(())
 }
 
 /// Renews the certificate of a server that has one.
-pub(super) fn configure(host: &impl Host, addresses: &[IpAddr]) -> Result<()> {
+pub(super) fn configure(host: &impl Host, program: &Program, addresses: &[IpAddr]) -> Result<()> {
     if host.exists(&format!("{TLS}/server.pem"))? && addresses.len() > 1 {
         let new = install_tls(host, addresses)?;
-        serve_tls(host, addresses[1], new)?;
+        if program.kind == DatabaseKind::Mariadb && !knows_certificate(host)? {
+            // Its restart is pending already.
+            return Ok(());
+        }
+        serve_tls(host, program, addresses[1], new)?;
     }
     Ok(())
 }
 
-/// A certificate for these addresses from the server's own authority, which PostgreSQL uses too. MySQL
-/// gets a copy without the key of the authority. Says whether something is new.
+/// A certificate for these addresses from the server's own authority, which PostgreSQL uses too. The
+/// program gets a copy without the key of the authority. Says whether something is new.
 fn install_tls(host: &impl Host, addresses: &[IpAddr]) -> Result<bool> {
     let names: Vec<String> = addresses[1..].iter().map(ToString::to_string).collect();
     remote_db::issue(host, "mysql-server", &names)?;
@@ -184,27 +194,42 @@ fn install_tls(host: &impl Host, addresses: &[IpAddr]) -> Result<bool> {
     Ok(said.trim() == "new")
 }
 
-/// MySQL takes another certificate while it runs. The next start reads the same from the file.
-fn serve_tls(host: &impl Host, address: IpAddr, new: bool) -> Result<()> {
+/// Whether the program uses the files with the certificate.
+fn knows_certificate(host: &impl Host) -> Result<bool> {
     let wanted = mysql_config::tls_files();
     let names = wanted.each_ref().map(|(name, _)| format!("@@{name}")).join(", ");
     let now = look(host, &format!("SELECT {names};"))?;
-    let same = now.split_whitespace().eq(wanted.iter().map(|(_, path)| path.as_str()));
+    Ok(now.split_whitespace().eq(wanted.iter().map(|(_, path)| path.as_str())))
+}
+
+/// The program takes another certificate while it runs. The next start reads the same from the file.
+fn serve_tls(host: &impl Host, program: &Program, address: IpAddr, new: bool) -> Result<()> {
+    let name = program.kind.name();
+    let known = knows_certificate(host)?;
+    let mariadb = program.kind == DatabaseKind::Mariadb;
+    if mariadb && !known {
+        // MariaDB learns the names of the files only when it starts.
+        bail!("Restart {name} on the database server so that it uses its certificate, then try again.");
+    }
     let reload = || {
-        let set: String = wanted
+        if mariadb {
+            return ask(host, "FLUSH SSL;");
+        }
+        let set: String = mysql_config::tls_files()
             .iter()
             .map(|(name, path)| format!("SET GLOBAL {name} = '{path}';\n"))
             .collect();
         // Without the last words it would go on without encryption when it cannot read them.
         ask(host, &format!("{set}ALTER INSTANCE RELOAD TLS;"))
     };
-    if new || !same {
-        reload().context("MySQL refuses the certificate")?;
+    let refused = || format!("{name} refuses the certificate");
+    if new || !known {
+        reload().with_context(refused)?;
     }
     if check_tls(host, address).is_err() {
         // A run before can have been cut off between the files and this.
-        reload().context("MySQL refuses the certificate")?;
-        check_tls(host, address).context("MySQL TLS verification failed")?;
+        reload().with_context(refused)?;
+        check_tls(host, address).with_context(|| format!("{name} TLS verification failed"))?;
     }
     Ok(())
 }
@@ -218,10 +243,11 @@ fn check_tls(host: &impl Host, address: IpAddr) -> Result<()> {
     Ok(())
 }
 
-/// The authority for the sites that come over the internet, after a check that MySQL shows it.
-pub fn authority(host: &impl Host, address: IpAddr) -> Result<String> {
-    let new = install_tls(host, &addresses(host)?)?;
-    serve_tls(host, address, new)?;
+/// The authority for the sites that come over the internet, after a check that the program shows it.
+pub fn authority(host: &impl Host, kind: DatabaseKind, address: IpAddr) -> Result<String> {
+    let program = Program::of(kind)?;
+    let new = install_tls(host, &addresses(host, program)?)?;
+    serve_tls(host, program, address, new)?;
     host.config("/var/lib/sokmo/pg-ca.pem")?
         .context("Missing the authority of the database server")
 }

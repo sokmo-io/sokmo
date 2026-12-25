@@ -43,17 +43,19 @@ elif [ "$database" = postgresql ]; then
             runuser -u postgres -- /usr/bin/psql -XAtq -v ON_ERROR_STOP=1 -v "role=$role" -p 5432 -d postgres || true
     fi
 else
-    echo '[mysql]'
+    client=mysql
+    case "$database" in mariadb*) client=mariadb ;; esac
+    echo "[$client]"
     data=/
     state=elsewhere
-    if [ "$database" = mysql ]; then
+    if [ "$database" = "$client" ]; then
         data=/var/lib/mysql
-        state=$(systemctl is-active mysql.service || true)
+        state=$(systemctl is-active "$client.service" || true)
     fi
     echo "$state"
     if [ "$state" = active ]; then
-        printf '%s\n' "SELECT CONCAT_WS('|', @@max_connections, COUNT(*) - 1, COALESCE(SUM(user = '$role'), 0)) FROM information_schema.processlist WHERE user <> 'event_scheduler';" |
-            timeout 5 /usr/bin/mysql --no-defaults --protocol=socket --user=root --batch --skip-column-names || true
+        printf '%s\n' "SELECT CONCAT_WS('|', @@max_connections, COUNT(*) - 1, COALESCE(SUM(user = '$role'), 0)) FROM information_schema.processlist WHERE user NOT IN ('event_scheduler', 'system user');" |
+            timeout 5 "/usr/bin/$client" --no-defaults --protocol=socket --user=root --batch --skip-column-names || true
     fi
 fi
 

@@ -22,8 +22,9 @@ The pages of the panel load everything from the panel itself: no fonts, scripts,
 link to another website, such as a droplet at `cloud.digitalocean.com`, opens only when you press it.
 
 The same is true for the sources on the [Security](security-checks.md) page: `ubuntu.com`, `github.com`,
-`cheatsheetseries.owasp.org`, `man.openbsd.org`, `www.openssh.org`, `www.postgresql.org`, `dev.mysql.com`, `www.php.net`,
-`laravel.com`, `letsencrypt.org` and `www.cisa.gov`. Your servers and the panel never ask them.
+`cheatsheetseries.owasp.org`, `man.openbsd.org`, `www.openssh.org`, `www.postgresql.org`, `dev.mysql.com`,
+`mariadb.com`, `mariadb.org`, `www.php.net`, `laravel.com`, `letsencrypt.org` and `www.cisa.gov`. Your
+servers and the panel never ask them.
 
 ## The panel, after you set it up
 
@@ -62,6 +63,7 @@ never in an alert. You choose [which alerts](notifications.md) a channel gets.
 | `apt.sokmo.io` | A question for the newest agent | During setup, with the daily updates, and when the panel updates the agent | It cannot be turned off: an old agent gets no fixes |
 | `apt.postgresql.org`, `www.postgresql.org` | Questions for PostgreSQL and its key | The same | Only on servers with PostgreSQL |
 | `repo.mysql.com` | Questions for MySQL. Its key comes with the agent | The same | Only on servers with MySQL |
+| `deb.mariadb.org` | Questions for MariaDB. Its key comes with the agent | The same | Only on servers with MariaDB |
 | `dl.cloudsmith.io` | Questions for Caddy and its key | The same | Only on servers with Caddy |
 | `nginx.org` | Questions for Nginx and its key | The same | Only on servers with Nginx |
 | `packages.sury.org` | Questions for PHP | The same | Only on servers with PHP |

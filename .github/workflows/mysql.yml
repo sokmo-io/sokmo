@@ -1,6 +1,6 @@
-name: MySQL
+name: MySQL and MariaDB
 
-# Backups with a real MySQL. It runs only when the agent or this test changes, so it cannot be a check that
+# Backups with a real MySQL and MariaDB. It runs only when the agent or this test changes, so it cannot be a check that
 # is required to merge: GitHub would wait for it forever on every other pull request.
 on:
     push:
@@ -22,9 +22,9 @@ concurrency:
 
 jobs:
     mysql:
-        name: MySQL 8.4 and 9.7
+        name: MySQL 8.4 and 9.7, MariaDB 11.8 and 12.3
         runs-on: ubuntu-24.04
-        timeout-minutes: 20
+        timeout-minutes: 30
         env:
             CARGO_TERM_COLOR: always
             CARGO_INCREMENTAL: 0

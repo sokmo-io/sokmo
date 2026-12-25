@@ -484,6 +484,7 @@ impl<'a, H: Host> Updates<'a, H> {
                 "php*",
                 "postgresql*",
                 "mysql-community-server",
+                "mariadb-server",
             ],
             &[],
             // 1: one of them was never installed.
@@ -503,6 +504,10 @@ impl<'a, H: Host> Updates<'a, H> {
         }
         if has("mysql-community-server") {
             expected.push((SourceKind::Mysql, MYSQL_HOST));
+        }
+        // Ubuntu has a MariaDB of its own.
+        if has(waiting::MARIADB_MARK) {
+            expected.push((SourceKind::Mariadb, MARIADB_HOST));
         }
         Ok(expected)
     }
@@ -833,6 +838,7 @@ struct OldUnit {
 const PHP_HOST: &str = "packages.sury.org";
 const POSTGRESQL_HOST: &str = "apt.postgresql.org";
 const MYSQL_HOST: &str = "repo.mysql.com";
+const MARIADB_HOST: &str = "deb.mariadb.org";
 
 pub fn now() -> Result<u64> {
     Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())
@@ -994,6 +1000,7 @@ fn target(output: &str) -> Result<Option<Target>> {
             PHP_HOST => SourceKind::Php,
             POSTGRESQL_HOST => SourceKind::Postgresql,
             MYSQL_HOST => SourceKind::Mysql,
+            MARIADB_HOST => SourceKind::Mariadb,
             "apt.sokmo.io" => SourceKind::Sokmo,
             _ => SourceKind::Other,
         };

@@ -1,4 +1,4 @@
-//! With recorded answers and small scripts in the place of MySQL's programs. A real MySQL is in `real.rs`,
+//! With recorded answers and small scripts in the place of the programs. A real one is in `real.rs`,
 //! and a whole server is what `scripts/test-agent-mysql.sh backups` is for.
 
 use std::cell::{Cell, RefCell};
@@ -29,13 +29,37 @@ struct Server {
     counts: &'static str,
 }
 
+impl Server {
+    fn kind(&self) -> DatabaseKind {
+        if self.version.contains("MariaDB") {
+            DatabaseKind::Mariadb
+        } else {
+            DatabaseKind::Mysql
+        }
+    }
+
+    fn site(&self) -> DatabaseIdentity {
+        DatabaseIdentity {
+            name: "shop".into(),
+            owner: "owner-1".into(),
+            kind: self.kind(),
+        }
+    }
+}
+
 impl Host for Server {
+    fn config(&self, path: &str) -> Result<Option<String>> {
+        assert_eq!(path, "/var/lib/sokmo/database.json");
+        Ok(Some(format!(r#"{{"kind":"{}","version":"1"}}"#, self.kind().key())))
+    }
+
     fn run(&self, program: &str, args: &[&str], input: &[u8], _: &[i32]) -> Result<String> {
         if program == "/usr/bin/df" {
             assert_eq!(args.last(), Some(&"/var/lib/mysql"));
             return Ok(format!("Avail\n{}\n", self.free.get()));
         }
-        assert_eq!((program, args[2]), ("/usr/bin/timeout", "/usr/bin/mysql"));
+        let client = format!("/usr/bin/{}", self.kind().key());
+        assert_eq!((program, args[2]), ("/usr/bin/timeout", client.as_str()));
         assert!(args.contains(&"--no-defaults") && args.contains(&"--protocol=socket"));
         let user = args.iter().find_map(|arg| arg.strip_prefix("--user=")).unwrap();
         let sql = String::from_utf8(input.to_vec()).unwrap();
@@ -53,15 +77,21 @@ impl Host for Server {
             self.open.borrow_mut().pop().unwrap_or_default().to_owned()
         } else if sql.contains("VERSION()") {
             format!("{}\n", self.version)
-        } else if sql.contains("engine <> 'InnoDB'") {
+        } else if sql.contains("engine <> 'InnoDB' ORDER BY") {
             "searches\nold\u{202e}log\n".into()
         } else if sql.contains("schemata s") {
             format!("shop\t{}\n", self.live)
         } else if sql.contains("CONCAT('SELECT COUNT(*)") {
             format!("SELECT COUNT(*) FROM `{COPY}`.`orders`;\n")
-        } else if sql.contains("innodb_parallel_read_threads") {
+        } else if match self.kind() {
+            DatabaseKind::Mariadb => sql.starts_with("SELECT COUNT(*) FROM `"),
+            _ => sql.contains("innodb_parallel_read_threads"),
+        } {
             self.counts.into()
-        } else if sql.contains("innodb_tablespaces") {
+        } else if sql.contains(match self.kind() {
+            DatabaseKind::Mariadb => "FROM information_schema.innodb_sys_tablespaces",
+            _ => "information_schema.innodb_tablespaces",
+        }) {
             "114688\n".into()
         } else {
             panic!("unexpected {sql}")
@@ -85,12 +115,20 @@ fn server() -> Server {
     }
 }
 
-fn site() -> DatabaseIdentity {
-    DatabaseIdentity {
-        name: "shop".into(),
-        owner: "owner-1".into(),
-        kind: DatabaseKind::Mysql,
+fn mariadb() -> Server {
+    Server {
+        version: "12.3.4-MariaDB-ubu2404",
+        ..server()
     }
+}
+
+/// The parts that are not in every dump of MariaDB are in `real.rs`.
+fn mariadb_dump() -> String {
+    DUMP.replace(
+        "-- MySQL dump 10.13  Distrib 9.7.4, for Linux (x86_64)",
+        "/*M!999999\\- enable the sandbox mode */ \n-- MariaDB dump 10.20-12.3.4-MariaDB, for debian-linux-gnu (x86_64)",
+    )
+    .replace("Server version\t9.7.4", "Server version\t12.3.4-MariaDB-ubu2404")
 }
 
 pub fn packed(text: impl AsRef<[u8]>) -> Vec<u8> {
@@ -99,10 +137,10 @@ pub fn packed(text: impl AsRef<[u8]>) -> Vec<u8> {
     packed.finish().unwrap()
 }
 
-/// Reads an object as the job does. `mysql` is a shell script, whose folder is its `$0`.
+/// Reads an object as the job does. `mysql` is a shell script in the place of the client.
 fn read(server: &Server, object: Vec<u8>, key: &str, mysql: &str) -> (Option<JobProblem>, JobStatus, String) {
     let dir = tempfile::tempdir().unwrap();
-    let program = dir.path().join("mysql");
+    let program = dir.path().join(server.kind().key());
     sokmo_engine::runner::write_program(
         &program,
         format!("#!/bin/sh\nPATH=/bin:/usr/bin\ncd {}\n{mysql}\n", dir.path().display()),
@@ -112,7 +150,7 @@ fn read(server: &Server, object: Vec<u8>, key: &str, mysql: &str) -> (Option<Job
     let storage = Storage::new(object, []);
     let download = download(&storage.url, bytes, key);
     let mut status = status(ID);
-    let site = site();
+    let site = server.site();
     let mysql = Mysql {
         host: server,
         bin: dir.path().to_str().unwrap(),
@@ -190,7 +228,7 @@ fn what_a_test_made_is_removed_after_its_connections() {
     let server = server();
     server.left.replace(format!("account\t{ACCOUNT}\ncopy\t{COPY}\n"));
     server.open.replace(vec!["", "17\n"]);
-    clean(&server).unwrap();
+    clean(&server, DatabaseKind::Mysql).unwrap();
     let asked = all(&server, "root");
     let at = |text: &str| asked.find(text).unwrap_or_else(|| panic!("no {text}"));
     assert!(at("ACCOUNT LOCK") < at("KILL 17;"));
@@ -205,7 +243,7 @@ fn what_a_test_made_is_removed_after_its_connections() {
     ] {
         server.asked.borrow_mut().clear();
         server.left.replace(left.into());
-        clean(&server).unwrap();
+        clean(&server, DatabaseKind::Mysql).unwrap();
         assert_eq!(server.asked.borrow().len(), 1, "{left}");
     }
 }
@@ -286,7 +324,8 @@ fn nothing_is_made_for_a_newer_backup_or_without_room() {
 
 #[test]
 fn a_dump_reads_with_an_account_that_can_change_nothing() {
-    let (server, site) = (server(), site());
+    let server = server();
+    let site = server.site();
     let mysql = Mysql {
         host: &server,
         bin: "/usr/bin",
@@ -303,7 +342,7 @@ fn a_dump_reads_with_an_account_that_can_change_nothing() {
     )));
     assert_eq!(root.matches("GRANT").count(), 2);
 
-    let command = mysql.mysqldump();
+    let command = mysql.dump().unwrap();
     assert_eq!(command.get_program(), "/usr/bin/mysqldump");
     let args: Vec<_> = command.get_args().map(|arg| arg.to_str().unwrap()).collect();
     assert_eq!(args[0], "--no-defaults");
@@ -323,8 +362,71 @@ fn a_dump_reads_with_an_account_that_can_change_nothing() {
     }
     assert!(!args.iter().any(|arg| arg.contains("password")));
 
-    let command = mysql.mysql();
+    let command = mysql.client().unwrap();
     let args: Vec<_> = command.get_args().map(|arg| arg.to_str().unwrap()).collect();
     assert!(args.contains(&"--binary-mode") && args.contains(&"--local-infile=0"));
     assert!(args.contains(&format!("--database={COPY}").as_str()) && !args.contains(&"--force"));
+}
+
+#[test]
+fn a_test_with_mariadb_uses_its_own_words() {
+    let server = mariadb();
+    let (problem, status, read) = try_text(&server, &mariadb_dump(), READ);
+    assert_eq!(problem, None);
+    assert_eq!(status.release.as_deref(), Some("12.3.4"));
+    let restored = status.restored.unwrap();
+    assert_eq!((restored.tables, restored.rows, restored.bytes), (1, 3, 114_688));
+    assert!(read.contains("INSERT INTO `orders`") && !read.contains("EVENT"));
+    let root = all(&server, "root");
+    assert!(root.contains(&format!(
+        "CREATE USER '{ACCOUNT}'@'localhost' IDENTIFIED VIA unix_socket AS 'root' OR unix_socket AS 'sokmo:job';"
+    )));
+    assert!(root.contains("mysql.global_priv") && !root.contains("user_attributes"));
+
+    // A backup of one never goes to the other.
+    let damaged = Some(JobProblem::BackupDamaged);
+    assert_eq!(try_text(&server, DUMP, READ).0, damaged);
+    assert_eq!(try_text(&self::server(), &mariadb_dump(), READ).0, damaged);
+    let old = Server {
+        version: "11.8.10-MariaDB-ubu2404",
+        ..mariadb()
+    };
+    assert_eq!(try_text(&old, &mariadb_dump(), READ).0, Some(JobProblem::OlderPostgres));
+}
+
+#[test]
+fn a_dump_of_mariadb_has_the_old_rows_and_no_right_on_the_whole_server() {
+    let server = mariadb();
+    let site = server.site();
+    let mysql = Mysql {
+        host: &server,
+        bin: "/usr/bin",
+        id: ID,
+        database: &site,
+    };
+    assert_eq!(mysql.prepare().unwrap().release, "12.3.4");
+    let root = all(&server, "root");
+    assert_eq!((root.matches("GRANT").count(), root.matches("*.*").count()), (1, 0));
+    assert!(root.contains("EVENT, SHOW CREATE ROUTINE ON `shop`.* TO"));
+
+    let command = mysql.dump().unwrap();
+    assert_eq!(command.get_program(), "/usr/bin/mariadb-dump");
+    let args: Vec<_> = command.get_args().map(|arg| arg.to_str().unwrap()).collect();
+    assert_eq!((args[0], args.last()), ("--no-defaults", Some(&"shop")));
+    assert!(args.contains(&"--dump-history") && args.contains(&"--single-transaction"));
+    assert!(args.contains(&"--skip-ssl"));
+    assert!(!args.iter().any(|arg| arg.contains("gtid") || arg.contains("password")));
+
+    let command = mysql.client().unwrap();
+    assert_eq!(command.get_program(), "/usr/bin/mariadb");
+    let args: Vec<_> = command.get_args().map(|arg| arg.to_str().unwrap()).collect();
+    for option in [
+        "--sandbox",
+        "--skip-ssl",
+        "--binary-mode",
+        "--skip-print-query-on-error",
+        "--local-infile=0",
+    ] {
+        assert!(args.contains(&option), "{option}");
+    }
 }

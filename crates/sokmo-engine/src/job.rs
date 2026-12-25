@@ -6,7 +6,7 @@
 //! A status holds only numbers, times and fixed words. Nothing from the request's secrets, the
 //! work's data or another program's error text fits in it. There are three exceptions: the names of
 //! missing PHP or PostgreSQL extensions, which are few, short and checked, the names of tables that a
-//! dump of MySQL cannot hold still, with the same limits, and what apt says while a PHP job works, of
+//! dump of MySQL or MariaDB cannot hold still, with the same limits, and what apt says while a PHP job works, of
 //! which the agent passes on only the lines it knows (see [`JobOutput`]).
 
 use std::time::Duration;
@@ -349,13 +349,11 @@ impl JobRequest {
         let identity = |database: &DatabaseIdentity| {
             crate::database::is_identifier(&database.name) && crate::database::valid_owner(&database.owner)
         };
-        // With a program that a job does not know, it must never begin. For MySQL there are backups and
-        // tests of them, and no copies that stay.
+        // For MySQL and MariaDB there are backups and tests of them, and no copies that stay.
         let postgresql = |database: &DatabaseIdentity| database.kind == DatabaseKind::Postgresql;
-        let backed_up = |database: &DatabaseIdentity| postgresql(database) || database.kind == DatabaseKind::Mysql;
         let work = match &self.work {
-            JobWork::MeasureDump { database } => backed_up(database) && identity(database),
-            JobWork::BackUp { database, upload } => backed_up(database) && identity(database) && upload.valid(),
+            JobWork::MeasureDump { database } => identity(database),
+            JobWork::BackUp { database, upload } => identity(database) && upload.valid(),
             JobWork::InstallPhp { .. } | JobWork::RemovePhp { .. } => true,
             JobWork::InstallDatabase { program, version } => {
                 *program != DatabaseKind::Postgresql && program.versions().contains(&version.as_str())
@@ -379,7 +377,7 @@ impl JobRequest {
                 download,
                 keep_as,
             } => {
-                (postgresql(database) || (backed_up(database) && keep_as.is_none()))
+                (postgresql(database) || keep_as.is_none())
                     && identity(database)
                     && download.valid()
                     && keep_as.as_ref().is_none_or(|name| is_copy_name(name, &database.name))
@@ -454,7 +452,7 @@ pub enum JobState {
 pub enum JobStep {
     /// Accepted; its unit is not working yet.
     Starting,
-    /// Reading from `pg_dump` or `mysqldump`.
+    /// Reading from `pg_dump`, `mysqldump` or `mariadb-dump`.
     Dumping,
     /// Adding packages, or waiting for another program that uses apt.
     Installing,
@@ -503,11 +501,11 @@ pub enum JobStep {
 pub enum JobProblem {
     /// systemd did not start the unit.
     NotStarted,
-    /// `pg_dump` or `mysqldump` ended with an error, or before the end of the database.
+    /// `pg_dump`, `mysqldump` or `mariadb-dump` ended with an error, or before the end of the database.
     DumpFailed,
     /// Another session held a lock on a table for too long.
     TableLocked,
-    /// A table got other columns while MySQL was read, so the dump would not be whole.
+    /// A table got other columns while MySQL or MariaDB was read, so the dump would not be whole.
     TableChanged,
     /// The built-in key of the packages is not the expected one. Nothing was changed.
     WrongKey,
@@ -572,7 +570,7 @@ pub enum JobProblem {
     BackupDamaged,
     /// The key does not open the file.
     BackupKey,
-    /// The backup comes from a newer PostgreSQL or MySQL than the server has.
+    /// The backup comes from a newer version of the program than the server has.
     OlderPostgres,
     /// See [`JobStatus::missing`]: the server does not have these PostgreSQL extensions.
     MissingDatabaseExtensions,
@@ -583,7 +581,7 @@ pub enum JobProblem {
     DiskSpace,
     /// The disk has room, and cannot take so many more files.
     DiskFiles,
-    /// `pg_restore` or `mysql` ended with an error.
+    /// `pg_restore`, `mysql` or `mariadb` ended with an error.
     RestoreFailed,
     /// The new database does not have what the backup lists.
     RestoreIncomplete,
@@ -649,6 +647,13 @@ impl JobProblem {
                 "The backup comes from a newer MySQL than this server has. Restore it on a newer server."
             }
             (Self::RestoreFailed, DatabaseKind::Mysql) => "MySQL refused a part of the backup.",
+            (Self::DumpFailed, DatabaseKind::Mariadb) => {
+                "mariadb-dump stopped with an error. Check that MariaDB is running."
+            }
+            (Self::OlderPostgres, DatabaseKind::Mariadb) => {
+                "The backup comes from a newer MariaDB than this server has. Restore it on a newer server."
+            }
+            (Self::RestoreFailed, DatabaseKind::Mariadb) => "MariaDB refused a part of the backup.",
             _ => self.message(),
         }
     }
@@ -833,10 +838,10 @@ pub struct JobStatus {
     /// The program whose database this job is about.
     #[serde(default, skip_serializing_if = "DatabaseKind::is_default")]
     pub database: DatabaseKind,
-    /// The version of the MySQL that made the dump, such as `9.7.4`.
+    /// The version of the MySQL or MariaDB that made the dump, such as `9.7.4`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release: Option<String>,
-    /// Tables that MySQL cannot hold still for a dump, because they are not InnoDB. What the app writes
+    /// Tables that MySQL or MariaDB cannot hold still for a dump, because they are not InnoDB. What the app writes
     /// into them meanwhile may be in the dump in part. The app chooses these names, so there are at most
     /// [`crate::laravel_php::MAX_MISSING`], each a [`plain_line`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1453,7 +1458,7 @@ mod tests {
     }
 
     #[test]
-    fn a_database_in_mysql_is_backed_up_and_tested_and_nothing_else() {
+    fn a_database_in_mysql_or_mariadb_is_backed_up_and_tested_and_nothing_else() {
         let start = |kind: DatabaseKind, work: &dyn Fn(DatabaseIdentity) -> JobWork| {
             let database = DatabaseIdentity { kind, ..database() };
             start(&JobRequest {
@@ -1493,16 +1498,18 @@ mod tests {
             database,
             copy: copy.into(),
         };
-        let sent = start(DatabaseKind::Mysql, &dump).unwrap().stdin.unwrap();
-        assert!(String::from_utf8(sent).unwrap().contains(r#""kind":"mysql""#));
-        assert!(start(DatabaseKind::Mysql, &upload).is_ok());
-        assert!(start(DatabaseKind::Mysql, &restore(None)).is_ok());
-        assert!(start(DatabaseKind::Mysql, &restore(Some(copy))).is_err());
-        assert!(start(DatabaseKind::Mysql, &switch).is_err() && start(DatabaseKind::Mysql, &remove).is_err());
-        assert!(start(DatabaseKind::Postgresql, &switch).is_ok() && start(DatabaseKind::Postgresql, &remove).is_ok());
-        for work in [&dump as &dyn Fn(_) -> _, &upload, &restore(None)] {
-            assert!(start(DatabaseKind::Mariadb, work).is_err());
+        for (kind, word) in [
+            (DatabaseKind::Mysql, r#""kind":"mysql""#),
+            (DatabaseKind::Mariadb, r#""kind":"mariadb""#),
+        ] {
+            let sent = start(kind, &dump).unwrap().stdin.unwrap();
+            assert!(String::from_utf8(sent).unwrap().contains(word));
+            assert!(start(kind, &upload).is_ok());
+            assert!(start(kind, &restore(None)).is_ok());
+            assert!(start(kind, &restore(Some(copy))).is_err());
+            assert!(start(kind, &switch).is_err() && start(kind, &remove).is_err());
         }
+        assert!(start(DatabaseKind::Postgresql, &switch).is_ok() && start(DatabaseKind::Postgresql, &remove).is_ok());
     }
 
     #[test]
@@ -1512,8 +1519,13 @@ mod tests {
             JobProblem::OlderPostgres,
             JobProblem::RestoreFailed,
         ] {
-            assert!(!problem.message_for(DatabaseKind::Mysql).contains("Postgre"));
-            assert!(problem.message_for(DatabaseKind::Mysql).contains("MySQL"));
+            for (kind, others) in [
+                (DatabaseKind::Mysql, ["Postgre", "MariaDB"]),
+                (DatabaseKind::Mariadb, ["Postgre", "MySQL"]),
+            ] {
+                let message = problem.message_for(kind);
+                assert!(message.contains(kind.name()) && !others.iter().any(|other| message.contains(other)));
+            }
             assert_eq!(problem.message_for(DatabaseKind::Postgresql), problem.message());
         }
         let same = JobProblem::UploadFailed;
