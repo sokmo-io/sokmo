@@ -771,12 +771,11 @@ mod agent_tests {
         ];
         for (name, body) in tools {
             let file = bin.join(name);
-            fs::write(
+            sokmo_engine::runner::write_program(
                 &file,
                 format!("#!/bin/sh\n{}\n", body.replace("old (deleted)", "'old (deleted)'")),
             )
             .unwrap();
-            fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         }
         let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
         let read = || {

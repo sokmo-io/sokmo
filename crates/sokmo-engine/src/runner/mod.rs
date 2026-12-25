@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot};
 
-pub use fake::{FakeResponse, FakeRunner};
+pub use fake::{FakeResponse, FakeRunner, write_program};
 pub use local::LocalRunner;
 pub use ssh::{SshOptions, SshRunner};
 

@@ -266,6 +266,7 @@ impl Runner for SshRunner {
 
 #[cfg(test)]
 mod tests {
+    use super::super::write_program;
     use super::*;
 
     fn runner(user: &str) -> SshRunner {
@@ -344,15 +345,13 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sokmo-engine-ssh-key-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let fake_ssh = dir.join("ssh");
-        std::fs::write(
+        write_program(
             &fake_ssh,
             "#!/bin/sh\necho '@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@' >&2\n\
              echo '@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @' >&2\n\
              echo 'Host key verification failed.' >&2\nexit 255\n",
         )
         .unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&fake_ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
         let mut options = SshOptions::new("/kh");
         options.program = fake_ssh.clone();
         let runner = SshRunner::new(runner("root").server().clone(), options).unwrap();
@@ -412,9 +411,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sokmo-engine-ssh-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let fake_ssh = dir.join("ssh");
-        std::fs::write(&fake_ssh, "#!/bin/sh\nsleep 1\necho 'timed out' >&2\nexit 124\n").unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&fake_ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write_program(&fake_ssh, "#!/bin/sh\nsleep 1\necho 'timed out' >&2\nexit 124\n").unwrap();
         let mut options = SshOptions::new("/kh");
         options.program = fake_ssh;
         let runner = SshRunner::new(runner("sokmo").server().clone(), options).unwrap();
@@ -430,12 +427,11 @@ mod tests {
     /// An `ssh` that prints its process ID, writes a word to `ended` when its input closes, and says
     /// nothing in between.
     fn quiet_ssh(name: &str) -> (PathBuf, SshRunner) {
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("sokmo-engine-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let program = dir.join("ssh");
         let ended = dir.join("ended");
-        std::fs::write(
+        write_program(
             &program,
             format!(
                 "#!/bin/sh\necho $$\ncat >/dev/null\necho closed > '{}'\n",
@@ -443,7 +439,6 @@ mod tests {
             ),
         )
         .unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
         let mut options = SshOptions::new("/kh");
         options.program = program;
         (dir, SshRunner::new(runner("sokmo").server().clone(), options).unwrap())
@@ -529,7 +524,6 @@ mod tests {
 
     /// An `ssh` that writes down each start and runs `script` before it works.
     fn busy_ssh(name: &str, script: &str) -> (PathBuf, SshRunner) {
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("sokmo-engine-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -542,8 +536,7 @@ mod tests {
              say 'debug1: ' 'Remote protocol version 2.0, remote software version OpenSSH_9.6p1'\ncat\necho done\n",
             starts.display()
         );
-        std::fs::write(&program, script).unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write_program(&program, script).unwrap();
         let mut options = SshOptions::new("/kh");
         options.program = program;
         (dir, SshRunner::new(runner("sokmo").server().clone(), options).unwrap())
