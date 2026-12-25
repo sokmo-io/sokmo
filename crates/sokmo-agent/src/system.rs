@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use crate::host::{Host, System, metadata, read, remove, replace, try_own_lock};
 use crate::{SYSTEMCTL, account, enable_site, php, postgres, registry};
 use sokmo_engine::database::ownership_sql;
+use sokmo_engine::job::JobProblem;
 use sokmo_engine::provision::ProvisionRole;
 use sokmo_engine::{Arrival, SiteFile, SiteFiles, WebServer};
 
@@ -826,7 +827,8 @@ fn limit_sites(host: &impl Host) -> Result<()> {
 }
 
 /// After MySQL or MariaDB came: the sites may reach it, and PostgreSQL and the sites leave it its memory.
-/// PostgreSQL gives its part back at its next restart, which somebody chooses when there are sites.
+/// PostgreSQL gives its part back at its next restart, which somebody chooses when there are sites. It is an
+/// error when it refuses the settings for that.
 pub fn share_with_databases(host: &impl Host) -> Result<()> {
     let records = host.records()?;
     let role = role(host)?;
@@ -834,11 +836,15 @@ pub fn share_with_databases(host: &impl Host) -> Result<()> {
         guard(host, &records)?;
         limit_sites(host)?;
     }
-    if role.needs("postgresql")
-        && let Err(error) = tune_postgres(host, records.is_empty(), role == ProvisionRole::Database)
-    {
-        // MySQL works. `configure` reports what is wrong with PostgreSQL.
-        eprintln!("PostgreSQL: {error:#}");
+    if role.needs("postgresql") {
+        // A try that was cut off can have written the file without telling PostgreSQL.
+        Tuning::detect(host)
+            .and_then(|tuning| postgres_config::write(host, &tuning, true))
+            .context(JobProblem::PostgresRefused)?;
+        // Now only the restart is left. `configure` reports what keeps it away.
+        if let Err(error) = tune_postgres(host, records.is_empty(), role == ProvisionRole::Database) {
+            eprintln!("PostgreSQL: {error:#}");
+        }
     }
     Ok(())
 }

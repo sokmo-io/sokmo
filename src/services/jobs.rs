@@ -181,8 +181,18 @@ pub fn change_php(
 
 /// The server answered, but not about this job. It can still know another one.
 #[derive(Debug, thiserror::Error)]
-#[error("{0}")]
-pub struct UnreadableJob(String);
+#[error("{message}")]
+pub struct UnreadableJob {
+    message: String,
+    /// The server has a record of the job, and nobody can read it. Any other answer can be another one soon.
+    pub damaged: bool,
+}
+
+/// Whether the server says for certain that nothing works on this job any more.
+pub async fn stopped(connection: &Connection, id: &str) -> laravel::Result<bool> {
+    let answer = commands::capture_data(&*connection.runner, &job::unit(id)?).await?;
+    Ok(answer.succeeded && matches!(answer.last_line().trim(), "inactive" | "failed"))
+}
 
 pub async fn start(connection: &Connection, request: &JobRequest) -> laravel::Result<JobAnswer> {
     send(connection, job::start(request)?).await
@@ -235,14 +245,25 @@ async fn send(connection: &Connection, command: RemoteCommand) -> laravel::Resul
             return Err(JobProblem::SiteBusy.into());
         }
         let error = format!("{} failed ({}): {}", command.display, result.exit, result.last_line());
+        // The cause follows below it.
+        let damaged = result.lines.iter().any(|line| line.contains("Damaged job status"));
         return Err(if result.disconnected {
             laravel::Error::msg(error)
         } else {
-            UnreadableJob(error).into()
+            UnreadableJob {
+                message: error,
+                damaged,
+            }
+            .into()
         });
     }
-    JobAnswer::parse(&result.lines.join("\n"))
-        .ok_or_else(|| UnreadableJob(format!("{} gave an answer Sokmo cannot read.", command.display)).into())
+    JobAnswer::parse(&result.lines.join("\n")).ok_or_else(|| {
+        UnreadableJob {
+            message: format!("{} gave an answer Sokmo cannot read.", command.display),
+            damaged: false,
+        }
+        .into()
+    })
 }
 
 #[cfg(test)]

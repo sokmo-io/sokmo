@@ -968,7 +968,7 @@ async fn a_pair_waits_while_nobody_knows_how_the_installation_ended(app: Applica
         server_id: world.data.id,
         kind: "mysql",
         version: "9.7",
-        state: ProgramState::Failed,
+        state: ProgramState::Unclear,
         error: Some("Sokmo could not reach db-1 for two hours."),
         job_id: Some(laravel::str::uuid7()),
         actor: "Alex",
@@ -1027,10 +1027,9 @@ async fn both_servers_of_a_pair_need_an_agent_that_knows_the_program(app: Applic
         .get(format!("/projects/{}", project.public_id))
         .acting_as(&world.user)
         .await;
-    page.assert_inertia().equals("making.0.problem", "app_agent").equals(
-        "making.0.message",
-        "The app server needs a newer agent for this database.",
-    );
+    page.assert_inertia()
+        .equals("making.0.problem", "app_agent")
+        .equals("making.0.message", "Check the agent on the app server first.");
 
     update!(world.web {
         agent_version: "0.17.0"
@@ -1048,10 +1047,13 @@ async fn both_servers_of_a_pair_need_an_agent_that_knows_the_program(app: Applic
 #[laravel::test]
 async fn a_pair_asks_an_app_server_for_the_version_that_nobody_wrote_down(_app: Application) -> laravel::Result<()> {
     let _queue = queue::fake();
-    for (says, state) in [
-        (Some("0.16.0"), PairState::Failed),
-        (None, PairState::Failed),
-        (Some("0.17.0"), PairState::Connected),
+    let version = |version: &str| FakeResponse::ok().stdout(format!("sokmo-agent {version} protocol 1 configured"));
+    for (answer, says, state) in [
+        (version("0.16.0"), Some("0.16.0"), PairState::Failed),
+        (FakeResponse::exit(1), None, PairState::Failed),
+        // No answer at all: this one is more than the panel reads.
+        (FakeResponse::ok().stdout("x".repeat(9 << 20)), None, PairState::Failed),
+        (version("0.17.0"), Some("0.17.0"), PairState::Connected),
     ] {
         ServerPair::query().delete().await?;
         let mut world = World::new("mariadb", "12.3", [Some(NETWORK); 2]).await?;
@@ -1067,9 +1069,6 @@ async fn a_pair_asks_an_app_server_for_the_version_that_nobody_wrote_down(_app: 
             agent_version: None::<String>
         })
         .await?;
-        let answer = says.map_or(FakeResponse::exit(1), |version| {
-            FakeResponse::ok().stdout(format!("sokmo-agent {version} protocol 1 configured"))
-        });
         world.remote.app.runner.on_key("agent.version", answer);
         let pair = world.step().await?;
         assert_eq!(pair.state, state, "{says:?} {:?}", pair.detail);
@@ -1085,5 +1084,88 @@ async fn a_pair_asks_an_app_server_for_the_version_that_nobody_wrote_down(_app: 
             assert!(world.asked().is_empty());
         }
     }
+    Ok(())
+}
+
+/// The panel before this one asked for another version than the server has.
+#[laravel::test]
+async fn a_pair_takes_the_version_that_is_half_there(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let world = World::new("mariadb", "12.3", [Some(NETWORK); 2]).await?;
+    update!(Server::query() {
+        agent_version: "0.17.0"
+    })
+    .await?;
+    let added = create!(ServerDatabase {
+        server_id: world.data.id,
+        kind: "mariadb",
+        version: "12.3",
+        state: ProgramState::Installing,
+        job_id: Some(laravel::str::uuid7()),
+        actor: "Alex",
+    })
+    .await?;
+    let runner = support::backups::server("0.17.0");
+    let refused = json!({
+        "answer": "job", "id": laravel::str::uuid7(), "kind": "install_database", "state": "failed",
+        "step": "installing", "started_at": 1, "updated_at": 2, "finished_at": 2, "bytes": 0,
+        "problem": "postgres_refused"
+    });
+    runner.on_key("job.status", FakeResponse::ok().stdout(refused.to_string()));
+    let half = json!([{ "kind": "mariadb", "version": "11.8", "unfinished": true }]);
+    runner.on_key("database.status", FakeResponse::ok().stdout(half.to_string()));
+    let mut running = refused.clone();
+    running["state"] = "running".into();
+    runner.on_key("job.start", FakeResponse::ok().stdout(running.to_string()));
+    for _ in 0..3 {
+        Box::pin(app::actions::database_programs::advance(
+            &support::backups::remote(&runner),
+            added.id,
+        ))
+        .await?;
+    }
+    let failed = world.step().await?;
+    assert_eq!(
+        (failed.state, failed.database_version.as_str()),
+        (PairState::Failed, "11.8")
+    );
+    app.travel(1.hour());
+    app.post(format!("/server-pairs/{}/connection", failed.public_id))
+        .acting_as(&world.user)
+        .await
+        .assert_redirect();
+    let again = ServerDatabase::on(world.data.id).await?.unwrap();
+    assert_eq!(
+        (again.state, again.version.as_str()),
+        (ProgramState::Installing, "11.8")
+    );
+
+    // The server said it only after the pair had failed.
+    update!(ServerPair::query() {
+        state: PairState::Failed,
+        problem: Some(PairProblem::Database),
+        database_version: "12.3",
+    })
+    .await?;
+    update!(ServerDatabase::query() {
+        state: ProgramState::Failed,
+        finished_at: Some(laravel::now().timestamp()),
+    })
+    .await?;
+    app.post(format!("/server-pairs/{}/connection", failed.public_id))
+        .acting_as(&world.user)
+        .await
+        .assert_redirect();
+    let again = ServerDatabase::on(world.data.id).await?.unwrap();
+    assert_eq!(
+        (again.state, again.version.as_str()),
+        (ProgramState::Installing, "11.8")
+    );
+    // The page says it at once.
+    let pair = ServerPair::of(world.data.id).await?.unwrap();
+    assert_eq!(
+        (pair.state, pair.database_version.as_str()),
+        (PairState::Making, "11.8")
+    );
     Ok(())
 }

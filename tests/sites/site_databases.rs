@@ -591,6 +591,7 @@ async fn care_with(app: &Application, server: &Server, job: FakeResponse, progra
         FakeResponse::ok().stdout("sokmo-agent 0.17.0 protocol 1 configured"),
     );
     runner.on_key("job.status", job);
+    runner.on_key("job.unit", FakeResponse::ok().stdout("inactive"));
     runner.on_key("database.status", programs);
     app.job(ServerUpkeep { server_id: server.id }).await.assert_succeeded();
 }
@@ -626,7 +627,7 @@ async fn a_lost_installation_keeps_its_program_and_version(app: Application) -> 
         assert_eq!(Box::pin(database_programs::advance(&silent, id)).await?, Next::Silent);
         app.travel(3.hours());
         assert_eq!(Box::pin(database_programs::advance(&silent, id)).await?, Next::Over);
-        assert_eq!(now().await?.state, ProgramState::Failed);
+        assert_eq!(now().await?.state, ProgramState::Unclear);
 
         let choose = async |kind: &str, version: &str| {
             app.post(format!("/servers/{}/databases", server.public_id))
@@ -725,7 +726,7 @@ async fn lost(app: &Application, user: &User, team: &Team, name: &str) -> larave
     app.travel(3.hours());
     Box::pin(database_programs::advance(&silent, id)).await?;
     let added = ServerDatabase::find_or_fail(id).await?;
-    assert!(added.state == ProgramState::Failed && added.job_id.is_some());
+    assert!(added.state == ProgramState::Unclear && added.job_id.is_some());
     Ok((server, added))
 }
 
@@ -777,7 +778,7 @@ async fn a_new_try_first_asks_about_the_lost_job(app: Application) -> laravel::R
         let added = ServerDatabase::find_or_fail(before.id).await?;
         assert_eq!(
             (added.state, added.job_id),
-            (ProgramState::Failed, before.job_id),
+            (ProgramState::Unclear, before.job_id),
             "{name}"
         );
         choose(&app, &owner, &server, "mysql", "9.7").await.assert_status(422);
@@ -959,7 +960,7 @@ async fn a_failure_keeps_its_choice_until_the_server_says_what_is_left(app: Appl
     for _ in 0..2 {
         Box::pin(database_programs::advance(&support::backups::remote(&runner), id)).await?;
     }
-    assert_eq!(ServerDatabase::find_or_fail(id).await?.state, ProgramState::Failed);
+    assert_eq!(ServerDatabase::find_or_fail(id).await?.state, ProgramState::Unclear);
     choose(&app, &owner, &server, "mysql", "9.7").await.assert_status(422);
     // Nor does a question that fails open it.
     let failed = || job("failed", json!({ "problem": "packages_failed" }));
@@ -981,7 +982,6 @@ async fn a_failure_keeps_its_choice_until_the_server_says_what_is_left(app: Appl
 async fn a_damaged_record_of_the_job_leaves_it_to_what_is_there(app: Application) -> laravel::Result<()> {
     let _queue = queue::fake();
     let (owner, team) = support::owner().await?;
-    let damaged = || FakeResponse::exit(1).stderr("Error: Damaged job status");
     let postgres = there("postgresql", "18.1");
     let half = json!({ "kind": "mariadb", "version": "11.8", "unfinished": true });
     for (name, programs, state, mysql) in [
@@ -1010,6 +1010,7 @@ async fn a_damaged_record_of_the_job_leaves_it_to_what_is_there(app: Application
         choose(&app, &owner, &server, "mariadb", "11.8").await.assert_redirect();
         let runner = support::backups::server("0.17.0");
         runner.on_key("job.status", damaged());
+        runner.on_key("job.unit", FakeResponse::ok().stdout("inactive"));
         runner.on_key("database.status", FakeResponse::ok().stdout(programs.to_string()));
         runner.on_key("job.start", job("running", json!({})));
         for _ in 0..2 {
@@ -1109,5 +1110,438 @@ async fn a_new_try_of_the_site_takes_the_version_that_is_half_there(app: Applica
         (added.version.as_str(), added.state),
         ("11.8", ProgramState::Installing)
     );
+    Ok(())
+}
+
+/// Nobody waits two hours for a record that cannot be read.
+#[laravel::test]
+async fn a_running_job_with_a_damaged_record_ends_with_what_is_there(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let postgres = there("postgresql", "18.1");
+    let half = json!({ "kind": "mariadb", "version": "11.8", "unfinished": true });
+    let said = |programs: Value| FakeResponse::ok().stdout(programs.to_string());
+    for (name, programs, state, mysql) in [
+        (
+            "whole",
+            said(json!([postgres, there("mariadb", "11.8.4")])),
+            ProgramState::Ready,
+            422,
+        ),
+        ("half", said(json!([postgres, half])), ProgramState::Failed, 422),
+        ("nothing", said(json!([postgres])), ProgramState::Failed, 302),
+        ("silent", FakeResponse::exit(1), ProgramState::Installing, 422),
+    ] {
+        let mut server = server(&team, name, ServerRole::AppDatabase, 4 * GIB).await?;
+        update!(server {
+            agent_version: "0.17.0"
+        })
+        .await?;
+        choose(&app, &owner, &server, "mariadb", "11.8").await.assert_redirect();
+        let id = ServerDatabase::on(server.id).await?.unwrap().id;
+        let runner = support::backups::server("0.17.0");
+        runner.on_key("job.start", job("running", json!({})));
+        runner.on_key("job.status", damaged());
+        runner.on_key("job.unit", FakeResponse::ok().stdout("inactive"));
+        runner.on_key("database.status", programs);
+        for _ in 0..2 {
+            Box::pin(database_programs::advance(&support::backups::remote(&runner), id)).await?;
+        }
+        assert_eq!(ServerDatabase::find_or_fail(id).await?.state, state, "{name}");
+        app.travel(5.minutes());
+        choose(&app, &owner, &server, "mysql", "9.7").await.assert_status(mysql);
+    }
+    Ok(())
+}
+
+/// The panel before this one asked for another version, and nobody heard how that ended.
+#[laravel::test]
+async fn a_new_try_takes_the_version_that_the_server_names_during_it(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let half = |kind: &str, version: &str| json!({ "kind": kind, "version": version, "unfinished": true });
+    for (name, left, state, version, reason) in [
+        ("half", half("mariadb", "11.8"), ProgramState::Installing, "11.8", None),
+        ("whole", there("mariadb", "11.8.4"), ProgramState::Ready, "11.8", None),
+        (
+            "other",
+            half("mysql", "9.7"),
+            ProgramState::Failed,
+            "9.7",
+            Some("MySQL 9.7 is only partly installed on other"),
+        ),
+    ] {
+        let (server, mut added) = lost(&app, &owner, &team, name).await?;
+        update!(added { version: "12.3" }).await?;
+        choose(&app, &owner, &server, "mariadb", "12.3").await.assert_redirect();
+        let runner = support::backups::server("0.17.0");
+        runner.on_key(
+            "job.status",
+            job("failed", json!({ "problem": "other_database_version" })),
+        );
+        let programs = json!([there("postgresql", "18.1"), left]).to_string();
+        runner.on_key("database.status", FakeResponse::ok().stdout(programs));
+        runner.on_key("job.start", job("running", json!({})));
+        for _ in 0..2 {
+            Box::pin(database_programs::advance(&support::backups::remote(&runner), added.id)).await?;
+        }
+        let added = ServerDatabase::find_or_fail(added.id).await?;
+        assert_eq!((added.state, added.version.as_str()), (state, version), "{name}");
+        let error = added.error.unwrap_or_default();
+        assert!(error.starts_with(reason.unwrap_or_default()), "{error}");
+        assert_eq!(reason.is_some(), !error.is_empty(), "{error}");
+        let sent = runner
+            .history()
+            .into_iter()
+            .filter(|command| command.key == "job.start");
+        let sent: Vec<_> = sent
+            .map(|command| String::from_utf8_lossy(&command.stdin.unwrap_or_default()).into_owned())
+            .collect();
+        assert_eq!(sent.len(), usize::from(state == ProgramState::Installing), "{name}");
+        assert!(sent.iter().all(|sent| sent.contains("\"11.8\"")), "{sent:?}");
+    }
+    Ok(())
+}
+
+/// "Try again" alone would fail again.
+#[laravel::test]
+async fn a_reason_that_the_server_gave_stays(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let (server, before) = lost(&app, &owner, &team, "app-1").await?;
+    let failed = job(
+        "failed",
+        json!({ "problem": "foreign_database", "in_the_way": "/var/lib/mysql/shop.sql" }),
+    );
+    care(&app, &server, failed, json!([there("postgresql", "18.1")])).await;
+    let added = ServerDatabase::find_or_fail(before.id).await?;
+    assert!(added.finished_at.is_some());
+    let error = added.error.unwrap_or_default();
+    assert!(
+        error.starts_with("/var/lib/mysql/shop.sql is not from MariaDB."),
+        "{error}"
+    );
+    Ok(())
+}
+
+/// The agent prints the cause below its own words.
+fn damaged() -> FakeResponse {
+    FakeResponse::exit(1).stderr("Error: Damaged job status\n\nCaused by:\n    expected value at line 1 column 1")
+}
+
+/// Only a damaged record of a job that ended leaves it to what the server has.
+#[laravel::test]
+async fn an_installation_goes_on_while_nobody_says_that_it_ended(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    for (name, answer, unit, state) in [
+        ("late", FakeResponse::exit(124), "inactive", ProgramState::Installing),
+        (
+            "refused",
+            FakeResponse::exit(1).stderr("sudo: a password is required"),
+            "inactive",
+            ProgramState::Installing,
+        ),
+        (
+            "strange",
+            FakeResponse::ok().stdout("{}"),
+            "inactive",
+            ProgramState::Installing,
+        ),
+        ("works", damaged(), "active", ProgramState::Installing),
+        ("nobody-knows", damaged(), "", ProgramState::Installing),
+        ("over", damaged(), "inactive", ProgramState::Failed),
+    ] {
+        let mut server = server(&team, name, ServerRole::AppDatabase, 4 * GIB).await?;
+        update!(server {
+            agent_version: "0.17.0"
+        })
+        .await?;
+        choose(&app, &owner, &server, "mariadb", "11.8").await.assert_redirect();
+        let id = ServerDatabase::on(server.id).await?.unwrap().id;
+        let runner = support::backups::server("0.17.0");
+        runner.on_key("job.start", job("running", json!({})));
+        runner.on_key("job.status", answer);
+        runner.on_key("job.unit", FakeResponse::ok().stdout(unit));
+        let programs = json!([there("postgresql", "18.1")]).to_string();
+        runner.on_key("database.status", FakeResponse::ok().stdout(programs));
+        for _ in 0..2 {
+            Box::pin(database_programs::advance(&support::backups::remote(&runner), id)).await?;
+        }
+        assert_eq!(ServerDatabase::find_or_fail(id).await?.state, state, "{name}");
+    }
+    Ok(())
+}
+
+/// The server has a whole other program, so that one counts, and nothing else is offered.
+#[laravel::test]
+async fn a_new_try_takes_over_another_program_that_is_there(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let (server, before) = lost(&app, &owner, &team, "app-1").await?;
+    let mut site = Site::factory().recycle(&team).recycle(&server).create().await?;
+    update!(site {
+        database: "local",
+        database_kind: "mariadb",
+        setup_status: SetupStatus::Failed,
+    })
+    .await?;
+    choose(&app, &owner, &server, "mariadb", "11.8").await.assert_redirect();
+    let runner = support::backups::server("0.17.0");
+    runner.on_key(
+        "job.status",
+        job("failed", json!({ "problem": "other_database_program" })),
+    );
+    let programs = json!([there("postgresql", "18.1"), there("mysql", "9.7.4")]).to_string();
+    runner.on_key("database.status", FakeResponse::ok().stdout(programs));
+    Box::pin(database_programs::advance(
+        &support::backups::remote(&runner),
+        before.id,
+    ))
+    .await?;
+    let added = ServerDatabase::find_or_fail(before.id).await?;
+    assert_eq!(
+        (added.kind.as_str(), added.version.as_str(), added.state, added.error),
+        ("mysql", "9.7", ProgramState::Ready, None)
+    );
+    let site = Site::find_or_fail(site.id).await?;
+    assert_eq!(site.setup_status, SetupStatus::Failed);
+    let reason = site.setup_error.unwrap_or_default();
+    assert!(reason.contains("MySQL is on this server already."), "{reason}");
+    choose(&app, &owner, &server, "mariadb", "11.8")
+        .await
+        .assert_status(422);
+    // Nobody asked for MySQL, and Sokmo installed none.
+    let diary =
+        AuditLog::query().filter(AuditLog::action.eq("server.database_install") & AuditLog::result.ne("started"));
+    let diary: Vec<_> = diary.order_by(AuditLog::id).get().await?.into_iter().collect();
+    assert!(diary.iter().all(|entry| entry.result == "failed"));
+    let said = diary.last().and_then(|entry| entry.meta.clone()).unwrap();
+    assert_eq!(
+        (&said["program"], &said["version"]),
+        (&json!("MariaDB"), &json!("11.8"))
+    );
+    assert!(
+        said["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("MySQL is on this server already.")
+    );
+    Ok(())
+}
+
+/// The care of the server hears why the job failed, and not what it left.
+#[laravel::test]
+async fn a_reason_is_kept_while_nobody_knows_what_is_left(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let (server, before) = lost(&app, &owner, &team, "app-1").await?;
+    let mut lines = None;
+    for _ in 0..2 {
+        let failed = json!({ "problem": "foreign_database", "in_the_way": "/var/lib/mysql/shop.sql" });
+        care_with(&app, &server, job("failed", failed), FakeResponse::exit(1)).await;
+        let added = ServerDatabase::find_or_fail(before.id).await?;
+        assert_eq!((added.state, added.job_id), (ProgramState::Unclear, before.job_id));
+        let error = added.error.unwrap_or_default();
+        assert!(
+            error.starts_with("/var/lib/mysql/shop.sql is not from MariaDB."),
+            "{error}"
+        );
+        assert_eq!(*lines.get_or_insert(added.log.len()), added.log.len());
+    }
+    assert_eq!(lines, Some(before.log.len() + 1));
+    // Silence is no news.
+    care_with(&app, &server, FakeResponse::exit(124), FakeResponse::exit(1)).await;
+    let added = ServerDatabase::find_or_fail(before.id).await?;
+    assert_eq!(Some(added.log.len()), lines);
+    Ok(())
+}
+
+/// A worker that was slow to connect read the try before.
+#[laravel::test]
+async fn a_slow_worker_leaves_a_newer_try_alone(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    for (name, answers) in [("app-1", false), ("app-2", true)] {
+        let mut server = server(&team, name, ServerRole::AppDatabase, 4 * GIB).await?;
+        update!(server {
+            agent_version: "0.17.0"
+        })
+        .await?;
+        choose(&app, &owner, &server, "mysql", "9.7").await.assert_redirect();
+        let id = ServerDatabase::on(server.id).await?.unwrap().id;
+        let runner = support::backups::server("0.17.0");
+        runner.on_key("job.start", job("running", json!({})));
+        let mut slow = support::backups::remote(&runner);
+        slow.connect_delay = Some(std::time::Duration::from_secs(1));
+        let slow = if answers {
+            slow
+        } else {
+            slow.refusing("Connection timed out")
+        };
+        let newer = async {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            let silent = support::FakeRemote::new().refusing("Connection timed out");
+            Box::pin(database_programs::advance(&silent, id)).await?;
+            choose(&app, &owner, &server, "mariadb", "11.8").await.assert_redirect();
+            Ok::<_, laravel::Error>(())
+        };
+        let (older, newer) = tokio::join!(Box::pin(database_programs::advance(&slow, id)), newer);
+        older?;
+        newer?;
+        let added = ServerDatabase::find_or_fail(id).await?;
+        assert_eq!(
+            (added.kind.as_str(), added.version.as_str(), added.state, added.job_id),
+            ("mariadb", "11.8", ProgramState::Installing, None),
+            "{name}"
+        );
+        assert!(!runner.keys().contains(&"job.start".to_owned()));
+    }
+    Ok(())
+}
+
+/// Two workers have the same try, and only one of them reaches the server.
+#[laravel::test]
+async fn a_worker_that_cannot_connect_leaves_the_job_of_another(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let mut server = server(&team, "app-1", ServerRole::AppDatabase, 4 * GIB).await?;
+    update!(server {
+        agent_version: "0.17.0"
+    })
+    .await?;
+    choose(&app, &owner, &server, "mariadb", "11.8").await.assert_redirect();
+    let id = ServerDatabase::on(server.id).await?.unwrap().id;
+    let mut slow = support::FakeRemote::new().refusing("Connection timed out");
+    slow.connect_delay = Some(std::time::Duration::from_secs(1));
+    let runner = support::backups::server("0.17.0");
+    runner.on_key("job.start", job("running", json!({})));
+    let other = async {
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        Box::pin(database_programs::advance(&support::backups::remote(&runner), id)).await
+    };
+    let (one, two) = tokio::join!(Box::pin(database_programs::advance(&slow, id)), other);
+    one?;
+    two?;
+    let added = ServerDatabase::find_or_fail(id).await?;
+    assert!(added.installing() && added.job_id.is_some(), "{:?}", added.error);
+    Ok(())
+}
+
+/// The installation finds MySQL while somebody makes a site that would wait for MariaDB.
+#[laravel::test(app = support::lost_answers::app_that_loses_answers)]
+async fn a_new_site_never_waits_for_an_installation_that_just_ended(app: Application) -> laravel::Result<()> {
+    support::lost_answers::ready(&app).await;
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let mut server = server(&team, "app-1", ServerRole::AppDatabase, 4 * GIB).await?;
+    update!(server {
+        agent_version: "0.17.0"
+    })
+    .await?;
+    choose(&app, &owner, &server, "mariadb", "11.8").await.assert_redirect();
+    let id = ServerDatabase::on(server.id).await?.unwrap().id;
+    let found = tokio::sync::Notify::new();
+    let ends = db::transaction(async |_| {
+        let mut added = ServerDatabase::query().lock_for_update().find_or_fail(id).await?;
+        update!(added {
+            kind: "mysql",
+            version: "9.7",
+            state: ProgramState::Ready,
+        })
+        .await?;
+        found.notify_one();
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        Ok(())
+    });
+    let site = async {
+        found.notified().await;
+        let input = json!({ "database_kind": "mariadb", "database_version": "11.8" });
+        error(&app, &owner, form(&server, input), "database_kind").await
+    };
+    let (ended, refused) = tokio::join!(ends, site);
+    ended?;
+    assert_eq!(
+        refused,
+        "MySQL is on this server already. A server has MySQL or MariaDB, not both."
+    );
+    assert_eq!(Site::query().count().await?, 0);
+    Ok(())
+}
+
+/// The page of the site says what a person has to do, and not that the server was away.
+#[laravel::test]
+async fn a_failed_site_hears_the_reason_that_comes_later(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let mut server = server(&team, "app-1", ServerRole::AppDatabase, 4 * GIB).await?;
+    update!(server {
+        agent_version: "0.17.0"
+    })
+    .await?;
+    let input = json!({ "database_kind": "mariadb", "database_version": "11.8" });
+    post(&app, &owner, form(&server, input)).await.assert_redirect();
+    let id = the_program().await?.id;
+    let runner = support::backups::server("0.17.0");
+    runner.on_key("job.start", job("running", json!({})));
+    Box::pin(database_programs::advance(&support::backups::remote(&runner), id)).await?;
+    let silent = support::FakeRemote::new().refusing("Connection timed out");
+    Box::pin(database_programs::advance(&silent, id)).await?;
+    app.travel(3.hours());
+    Box::pin(database_programs::advance(&silent, id)).await?;
+    let site = the_site().await?;
+    assert!(site.setup_error.unwrap_or_default().contains("for two hours"));
+    // Another site failed for a reason of its own.
+    let mut other = Site::factory().recycle(&team).create().await?;
+    update!(other {
+        server_id: server.id,
+        port: 3999,
+        database: "local",
+        database_kind: "mariadb",
+        setup_status: SetupStatus::Failed,
+        setup_error: Some("The domain is taken."),
+    })
+    .await?;
+
+    let failed = job(
+        "failed",
+        json!({ "problem": "foreign_database", "in_the_way": "/var/lib/mysql/shop.sql" }),
+    );
+    care(&app, &server, failed, json!([there("postgresql", "18.1")])).await;
+    let site = Site::find_or_fail(site.id).await?;
+    let wanted = "MariaDB 11.8 could not be installed on app-1. /var/lib/mysql/shop.sql is not from MariaDB.";
+    assert!(site.setup_error.unwrap_or_default().starts_with(wanted));
+    let other = Site::find_or_fail(other.id).await?;
+    assert_eq!(other.setup_error.as_deref(), Some("The domain is taken."));
+    let log = ServerDatabase::find_or_fail(id).await?.log;
+    assert!(log.last().unwrap().text.starts_with("/var/lib/mysql/shop.sql"));
+    Ok(())
+}
+
+#[path = "../../database/migrations/2026_12_26_000580_say_when_an_installation_is_unclear.rs"]
+mod unclear_installations;
+
+#[laravel::test]
+async fn an_installation_that_was_lost_before_the_upgrade_is_unclear(_app: Application) -> laravel::Result<()> {
+    let (_, team) = support::owner().await?;
+    let mut rows = Vec::new();
+    for (name, job_id, finished, state) in [
+        ("lost", true, false, ProgramState::Unclear),
+        ("known", true, true, ProgramState::Failed),
+        ("never-sent", false, false, ProgramState::Failed),
+    ] {
+        let server = server(&team, name, ServerRole::AppDatabase, 4 * GIB).await?;
+        let mut added = mysql_on(&server, "8.4", ProgramState::Failed).await?;
+        update!(added {
+            job_id: job_id.then(laravel::str::uuid7),
+            finished_at: finished.then(|| laravel::now().timestamp()),
+        })
+        .await?;
+        rows.push((name, added.id, state));
+    }
+    db::transaction(async |tx| unclear_installations::migrate(tx).await).await?;
+    for (name, id, state) in rows {
+        assert_eq!(ServerDatabase::find_or_fail(id).await?.state, state, "{name}");
+    }
     Ok(())
 }

@@ -86,6 +86,10 @@ struct Server {
     dies: Cell<bool>,
     /// The installer goes on right after somebody looked at one of its marks.
     passes: Cell<bool>,
+    /// It is done right after somebody looked at the last mark.
+    finishes: Cell<bool>,
+    /// PostgreSQL needs a restart for its new settings.
+    postgres_waits: Cell<bool>,
     /// The process is killed while the package's script makes the first data.
     cut: Cell<bool>,
     /// The source with a newer version, which apt would take.
@@ -142,6 +146,8 @@ impl Server {
             exactly: Cell::new(false),
             dies: Cell::new(false),
             passes: Cell::new(false),
+            finishes: Cell::new(false),
+            postgres_waits: Cell::new(false),
             cut: Cell::new(false),
             elsewhere: Cell::new(""),
             also: Cell::new(""),
@@ -427,6 +433,9 @@ impl Host for Server {
             self.files.borrow_mut().insert(STARTED.into(), String::new());
             self.files.borrow_mut().remove(UNFINISHED);
         }
+        if path == STARTED && self.finishes.replace(false) {
+            self.files.borrow_mut().remove(STARTED);
+        }
         Ok(there)
     }
 
@@ -606,6 +615,22 @@ impl Host for Server {
                 let addresses = self.addresses.get().split(' ');
                 let addresses: Vec<_> = addresses.map(|ip| serde_json::json!({ "local": ip })).collect();
                 serde_json::json!([{ "ifname": "eth0", "addr_info": addresses }]).to_string()
+            }
+            ("/usr/bin/pg_lsclusters", _) if self.file(PG_STATS).is_some() => "18 main 5432 online postgres /data\n".into(),
+            ("/usr/bin/pg_ctlcluster", _) => String::new(),
+            ("/usr/sbin/runuser", _) if args.contains(&"pg-config") => {
+                let path = format!("{}/{}", args[7], args[9]);
+                match args[8] {
+                    "read" => return Ok(self.file(&path).map(|text| format!("+{text}")).unwrap_or_default()),
+                    "write" => self.files.borrow_mut().insert(path, String::from_utf8(input.to_vec())?),
+                    _ => self.files.borrow_mut().remove(&path),
+                };
+                String::new()
+            }
+            ("/usr/sbin/runuser", _) if args.contains(&"pg-pair") => "ok\n".into(),
+            ("/usr/sbin/runuser", _) if args.contains(&"-C") => "pg_stat_statements\n".into(),
+            ("/usr/sbin/runuser", _) if call.contains("pending_restart") => {
+                if self.postgres_waits.get() { "t\n" } else { "f\n" }.into()
             }
             ("/usr/sbin/runuser", "-u") => {
                 assert_eq!(input, b"SHOW listen_addresses;");
@@ -908,7 +933,7 @@ fn a_program_is_not_there_for_sites_before_it_is_finished() -> Result<()> {
         assert_eq!(server.runs.get(), last != "enable --now");
         assert!(!server.component.get());
         assert_eq!(other(&server)?, None, "{last}");
-        assert!(status(&server).is_empty());
+        assert!(programs(&server)?.is_empty());
         assert_eq!(there(&server)?, Some(program.kind));
 
         // The next run of the agent does the same, and the data stays.
@@ -1140,6 +1165,10 @@ fn the_status_names_an_installation_that_binds_the_server() -> Result<()> {
     Ok(())
 }
 
+fn programs(server: &Server) -> Result<Vec<DatabaseProgram>> {
+    Ok(status(server, ready(server)?))
+}
+
 fn answer(server: &Server) -> Result<serde_json::Value> {
     Ok(serde_json::to_value(told(server)?)?)
 }
@@ -1182,6 +1211,93 @@ fn an_installation_is_unfinished_until_its_last_steps_are_done() -> Result<()> {
             );
         }
     }
+    Ok(())
+}
+
+/// Only a server with this file has PostgreSQL here.
+const PG_STATS: &str = "/usr/lib/postgresql/18/lib/pg_stat_statements.so";
+
+const SHARE: &str = "/etc/postgresql/18/main/conf.d/50-sokmo.conf";
+const OLD_SHARE: &str = "shared_buffers = 979MB\n";
+
+fn beside_postgresql(program: &'static Program) -> Server {
+    let server = Server::with(program);
+    for (path, text) in [
+        ("/var/lib/sokmo/role.json", "\"app_database\""),
+        (PG_STATS, ""),
+        (SHARE, OLD_SHARE),
+    ] {
+        server.files.borrow_mut().insert(path.into(), text.into());
+    }
+    server
+}
+
+/// PostgreSQL would keep the memory that the new program counts on.
+#[test]
+fn an_installation_waits_until_postgresql_took_its_new_share() -> Result<()> {
+    for program in [&MYSQL, &MARIADB] {
+        let version = program.kind.suggested();
+        let server = beside_postgresql(program);
+        server.broken.set("pg_ctlcluster 18 main reload");
+        let error = format!("{:#}", server.install(version).unwrap_err());
+        assert!(error.contains("PostgreSQL did not take its new settings"), "{error}");
+        assert_eq!(server.file(SHARE).as_deref(), Some(OLD_SHARE));
+        assert!(server.file(STARTED).is_some());
+        assert_eq!(other(&server)?, None);
+
+        server.broken.set("");
+        server.install(version)?;
+        assert_ne!(server.file(SHARE).as_deref(), Some(OLD_SHARE));
+        assert_eq!(other(&server)?, Some(program.kind));
+
+        // It took them, and a person can choose the moment of the restart.
+        let server = beside_postgresql(program);
+        server.postgres_waits.set(true);
+        server.broken.set("pg_ctlcluster 18 main restart");
+        server.install(version)?;
+        assert_eq!(server.broke.borrow().len(), 1);
+        assert_eq!(other(&server)?, Some(program.kind));
+    }
+    Ok(())
+}
+
+/// The file alone says nothing about what PostgreSQL has read.
+#[test]
+fn a_new_try_asks_postgresql_again_after_a_cut_before_its_reload() -> Result<()> {
+    let server = beside_postgresql(&MARIADB);
+    server.broken.set("pg_ctlcluster 18 main reload");
+    server.dies.set(true);
+    assert!(server.install("12.3").is_err());
+    assert_ne!(server.file(SHARE).as_deref(), Some(OLD_SHARE));
+
+    server.dies.set(false);
+    assert!(server.install("12.3").is_err());
+    assert_eq!(other(&server)?, None);
+    server.broken.set("");
+    server.install("12.3")?;
+    assert_eq!(other(&server)?, Some(DatabaseKind::Mariadb));
+    Ok(())
+}
+
+#[test]
+fn a_disk_that_nobody_can_measure_is_no_failure_of_apt() -> Result<()> {
+    let server = beside_postgresql(&MYSQL);
+    server.broken.set("df -B1 --output=size");
+    let error = format!("{:#}", server.install("9.7").unwrap_err());
+    assert!(error.contains("PostgreSQL did not take its new settings"), "{error}");
+    assert_eq!(other(&server)?, None);
+    Ok(())
+}
+
+/// The last step can be done between two looks.
+#[test]
+fn a_program_that_gets_ready_during_the_answer_is_still_in_it() -> Result<()> {
+    let server = Server::installed_with(&MARIADB);
+    server.files.borrow_mut().insert(STARTED.into(), String::new());
+    server.finishes.set(true);
+    let half = serde_json::json!([{ "kind": "mariadb", "version": "12.3", "unfinished": true }]);
+    assert_eq!(answer(&server)?, half);
+    assert_eq!(answer(&server)?[0]["running"], true);
     Ok(())
 }
 
@@ -1540,7 +1656,7 @@ fn the_status_never_fails_because_of_one_program() -> Result<()> {
         connections: Some(3),
         max_connections: Some(200),
     };
-    assert_eq!(status(&server), std::slice::from_ref(&ready));
+    assert_eq!(programs(&server)?, std::slice::from_ref(&ready));
 
     let silent = DatabaseProgram {
         memory_limit_bytes: None,
@@ -1549,7 +1665,7 @@ fn the_status_never_fails_because_of_one_program() -> Result<()> {
         ..ready.clone()
     };
     server.broken.set("sql SELECT");
-    assert_eq!(status(&server), std::slice::from_ref(&silent));
+    assert_eq!(programs(&server)?, std::slice::from_ref(&silent));
     server.broken.set("");
     server.runs.set(false);
     let down = DatabaseProgram {
@@ -1557,19 +1673,19 @@ fn the_status_never_fails_because_of_one_program() -> Result<()> {
         memory_bytes: None,
         ..silent
     };
-    assert_eq!(status(&server), std::slice::from_ref(&down));
+    assert_eq!(programs(&server)?, std::slice::from_ref(&down));
 
     // PostgreSQL does not answer at all here.
     let role = "/var/lib/sokmo/role.json";
     server.files.borrow_mut().insert(role.into(), "\"app_database\"".into());
-    assert_eq!(status(&server), [down]);
+    assert_eq!(programs(&server)?, [down]);
     // It is not there before it is complete.
     server.files.borrow_mut().insert(UNFINISHED.into(), String::new());
-    assert_eq!(status(&server), []);
+    assert_eq!(programs(&server)?, []);
     // Nor after its first start, before the rest is done.
     server.files.borrow_mut().remove(UNFINISHED);
     server.files.borrow_mut().insert(STARTED.into(), String::new());
-    assert_eq!(status(&server), []);
+    assert_eq!(programs(&server)?, []);
     let answer = serde_json::to_string(&[ready])?;
     assert_eq!(serde_json::from_str::<Known<DatabaseProgram>>(&answer)?.len(), 1);
     Ok(())
@@ -2258,6 +2374,7 @@ fn the_memory_of_mariadb_has_room_for_all_its_caches() -> Result<()> {
             let server = Server::with(&MARIADB);
             let file = "/var/lib/sokmo/role.json".to_owned();
             server.files.borrow_mut().insert(file, format!("\"{role}\""));
+            server.files.borrow_mut().insert(PG_STATS.into(), String::new());
             server.memory.set(memory);
             server.install("12.3")?;
             let settings = server.file(MARIADB.settings).unwrap();

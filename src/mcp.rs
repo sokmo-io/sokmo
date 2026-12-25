@@ -1215,7 +1215,7 @@ impl PanelApi for Panel {
                                 state: match program.state {
                                     ProgramState::Installing => "installing",
                                     ProgramState::Ready => "ready",
-                                    ProgramState::Failed => "failed",
+                                    ProgramState::Failed | ProgramState::Unclear => "failed",
                                 }
                                 .to_owned(),
                             })

@@ -7,6 +7,13 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+**An installation of MySQL or MariaDB that is interrupted** ends with what the server really has. When Sokmo finds the
+other program there, it says so on the sites that wait and in the Diary, and does not say that it installed that one. When
+it finds another version, a new try and the page of the two servers take that version. The reason why an installation
+failed, such as a file that is in the way, reaches the page of the site also when Sokmo hears it later. A slow answer of
+the server no longer counts as the end of an installation, and a new site no longer waits for one that ended at that
+moment ([#784](https://github.com/sokmo-io/sokmo/issues/784)).
+
 **Watching a backup or a restore** keeps no worker of the panel busy any more. Sokmo looks at it for a moment, does other
 work, and looks again after two to four seconds. So eight backups at once no longer hold up the checks of your sites.
 Icons of sites are looked up over the day, and not all at midnight
@@ -1729,7 +1736,11 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
   server takes no other program or version before that one is complete. An older panel leaves this entry out. When the
   agent cannot read the packages of the server, the command fails and does not say that nothing is unfinished.
 - An installation of MySQL or MariaDB is complete only after its last steps: the nightly updates include it, and PostgreSQL
-  and the sites leave it its memory. When the power fails before that, the next try does them.
+  and the sites leave it its memory. When the power fails before that, the next try does them. When PostgreSQL refuses its
+  new settings, the installation says so and stays open for another try. A restart that PostgreSQL waits for is no reason.
+  The last step always asks PostgreSQL to read its settings, because a try that was cut off can have written only the file.
+  When the size of the disk cannot be read there, the job names PostgreSQL's settings as the reason and not the packages.
+- `database status` looks once at the state of MySQL or MariaDB, so an installation that ends during the answer is in it.
 - Caddy waits for up to 30 seconds for an app on a port, and it was 10. That is longer than the 20 seconds in which the old
   release may finish its requests. It tries again every 500 ms, and it was 250. Existing sites get the new file with this
   version. Caddy reloads, and no app restarts.

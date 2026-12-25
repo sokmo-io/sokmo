@@ -41,7 +41,6 @@ pub struct ServerDatabase {
     /// How many lines of the job's output are in `log` by now.
     pub output_seen: Option<i32>,
     pub sent_at: Option<Timestamp>,
-    /// Nothing after a failure means that nobody heard yet what the job left: see [`ServerDatabase::unclear`].
     pub finished_at: Option<Timestamp>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
@@ -53,6 +52,9 @@ pub enum ProgramState {
     Installing,
     Ready,
     Failed,
+    /// The panel lost the server during the job, or right after a failure. The program can be there, also
+    /// partly, so it stays the only choice until the server says what it has. Pages read "failed".
+    Unclear,
 }
 
 /// What each program of a server uses, from the agent's last answer.
@@ -98,10 +100,17 @@ impl ServerDatabase {
         self.state == ProgramState::Installing
     }
 
-    /// The panel lost the server during the job, or right after a failure. The program can be there, also
-    /// partly, so it stays the only choice until the server says what it has.
-    pub fn unclear(&self) -> bool {
-        self.state == ProgramState::Failed && self.job_id.is_some() && self.finished_at.is_none()
+    /// The last try ended without the program, as far as the panel knows.
+    pub fn failed(&self) -> bool {
+        self.shown() == ProgramState::Failed
+    }
+
+    /// The state for a person.
+    pub fn shown(&self) -> ProgramState {
+        match self.state {
+            ProgramState::Unclear => ProgramState::Failed,
+            state => state,
+        }
     }
 }
 
@@ -157,7 +166,7 @@ impl Server {
         let added = added.map(|added| ServerProgram {
             kind: added.program(),
             version: added.version.clone(),
-            state: added.state,
+            state: added.shown(),
             restart_pending: added.restart_pending,
             unreachable_on: unreachable_on(added.program()),
         });

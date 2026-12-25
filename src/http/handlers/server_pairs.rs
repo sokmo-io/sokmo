@@ -367,7 +367,7 @@ impl PairProblem {
             Self::Agent => {
                 "The agent on the database server can’t test this yet. The first site you make tests the connection."
             }
-            Self::AppAgent => "The app server needs a newer agent for this database.",
+            Self::AppAgent => "Check the agent on the app server first.",
             Self::Server => "Sokmo could not sign in to one of the servers.",
             Self::Firewall => "The database server did not open its firewall for the app server.",
             Self::Unreachable if !droplets => {
@@ -416,7 +416,7 @@ impl MakingPair {
         let droplets = app.droplet && database.droplet;
         let unclear = added
             .as_ref()
-            .is_some_and(|added| added.program() == kind && added.unclear());
+            .is_some_and(|added| added.program() == kind && added.state == ProgramState::Unclear);
         if kind != DatabaseKind::Postgresql {
             let added = added.as_ref().filter(|added| added.program() == kind);
             let state = added.map(|added| added.state);
@@ -426,10 +426,9 @@ impl MakingPair {
                 status: match state {
                     Some(ProgramState::Ready) => StepStatus::Ok,
                     Some(ProgramState::Installing) => StepStatus::Running,
-                    // Nothing runs that the panel knows of.
-                    _ if unclear => StepStatus::Pending,
                     Some(ProgramState::Failed) => StepStatus::Failed,
-                    None => StepStatus::Pending,
+                    // Nothing runs that the panel knows of.
+                    Some(ProgramState::Unclear) | None => StepStatus::Pending,
                 },
                 started_at: added.filter(|_| !unclear).and_then(|added| added.sent_at),
                 duration_ms: added.and_then(|added| lasted(added.sent_at, added.finished_at)),
