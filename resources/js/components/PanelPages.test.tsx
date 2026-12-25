@@ -300,7 +300,7 @@ it('retains GitHub rate-limit feedback through the panel client', async () => {
         await vi.advanceTimersByTimeAsync(1);
     });
     expect(request).toHaveBeenCalledWith(expect.objectContaining({ method: 'get', url: '/sites/create/repositories' }));
-    expect(document.body.textContent).toContain('GitHub limited access');
+    expect(document.body.textContent).toContain('There is no answer for now');
 });
 
 function renderSite(

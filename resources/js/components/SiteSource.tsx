@@ -66,7 +66,7 @@ export function GitHubError({ status, retry }: { status: number; retry: () => vo
     return (
         <div role="alert" className="flex flex-wrap items-center gap-2 text-xs text-fg-muted">
             {status === 429
-                ? 'GitHub limited access. Try again in a few minutes.'
+                ? 'There is no answer for now. Try again in a few minutes, or check your GitHub connection.'
                 : status === 409 || status === 404
                   ? 'Check your GitHub connection and repository access.'
                   : 'Couldn’t reach GitHub.'}

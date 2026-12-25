@@ -1464,6 +1464,40 @@ async fn each_token_has_its_own_request_limit(app: Application) -> laravel::Resu
 }
 
 #[laravel::test]
+async fn restarts_in_the_panel_and_through_agents_count_together(app: Application) -> laravel::Result<()> {
+    app.freeze_time();
+    let runner = support::FakeRemote::new().install(&app);
+    runner.on_key("site.restart", sokmo_engine::FakeResponse::ok().stdout("active"));
+    let (owner, team) = support::owner().await?;
+    let (site, _) = support::site_with_releases(&team, 1).await?;
+    let token = AccessToken::issue(&owner, "deploys", TokenScope::Deploy).await?;
+    let args = json!({ "site_id": site.id, "daemon": "web" });
+    let agent = async || {
+        let answer = mcp(&app, Some(&token.plain_text), call("restart_daemon", args.clone())).await;
+        answer.json()["result"].clone()
+    };
+    let panel = async || {
+        app.post(format!("/sites/{}/restart", site.public_id))
+            .acting_as(&owner)
+            .json(json!({ "daemon": "web" }))
+            .await
+    };
+    for _ in 0..19 {
+        panel().await.assert_redirect();
+    }
+    assert_ne!(agent().await["isError"], true);
+    let refused = agent().await;
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert!(refused.to_string().contains("too many restarts"), "{refused}");
+    panel().await.assert_status(422);
+    assert_eq!(runner.keys().len(), 20);
+
+    app.travel(1.minutes());
+    panel().await.assert_redirect();
+    Ok(())
+}
+
+#[laravel::test]
 async fn dns_status_names_the_records_of_both_addresses(app: Application) -> laravel::Result<()> {
     struct OneOldRecord;
     #[async_trait::async_trait]

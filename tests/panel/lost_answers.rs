@@ -180,6 +180,52 @@ async fn a_database_program_is_installed_once(app: Application) -> laravel::Resu
     Ok(())
 }
 
+/// PostgreSQL refuses to give this lock back.
+async fn keep_lock(name: &str) -> laravel::Result<()> {
+    let refuse = format!(
+        "CREATE TRIGGER \"keep {name}\" BEFORE DELETE ON cache_locks FOR EACH ROW
+             WHEN (OLD.key LIKE '%{name}') EXECUTE FUNCTION \"keep {name}\"()"
+    );
+    for sql in [
+        format!(
+            "CREATE FUNCTION \"keep {name}\"() RETURNS trigger LANGUAGE plpgsql AS $$
+                 BEGIN RAISE EXCEPTION 'the lock stays'; END $$"
+        ),
+        refuse,
+    ] {
+        laravel::db::default_connection()?
+            .query(laravel::db::AssertSqlSafe(sql))
+            .statement()
+            .await?;
+    }
+    Ok(())
+}
+
+#[laravel::test(app = app_that_loses_answers)]
+async fn a_restart_that_worked_says_so(app: Application) -> laravel::Result<()> {
+    ready(&app).await;
+    let (owner, team) = support::owner().await?;
+    let (site, _) = support::site_with_releases(&team, 1).await?;
+    let runner = FakeRemote::new().install(&app);
+    runner.on_key("site.restart", sokmo_engine::FakeResponse::ok().stdout("active"));
+    keep_lock(&format!("site:restart:{}", site.id)).await?;
+
+    let restart = async || {
+        app.post(format!("/sites/{}/restart", site.public_id))
+            .acting_as(&owner)
+            .json(serde_json::json!({}))
+            .await
+    };
+    restart().await.assert_redirect();
+    assert_eq!(times(&runner, "site.restart"), 2, "web and workers");
+    // The lock did stay.
+    restart().await.assert_status(422);
+    assert_eq!(times(&runner, "site.restart"), 2);
+    let entry = serde_json::json!({ "action": "daemon.restart", "result": "succeeded" });
+    app.assert_database_has("audit_logs", entry).await;
+    Ok(())
+}
+
 #[laravel::test(app = app_that_loses_answers)]
 async fn the_password_of_a_new_login_is_still_shown(app: Application) -> laravel::Result<()> {
     ready(&app).await;
@@ -188,22 +234,7 @@ async fn the_password_of_a_new_login_is_still_shown(app: Application) -> laravel
     let remote = support::backups::remote(&support::backups::server("0.15.0"));
 
     // The lock goes back as the last thing, and the password is in no other place.
-    let refuse = format!(
-        "CREATE TRIGGER keep_{0} BEFORE DELETE ON cache_locks FOR EACH ROW
-             WHEN (OLD.key LIKE '%site:logins:{0}') EXECUTE FUNCTION keep_locks()",
-        site.id
-    );
-    for sql in [
-        "CREATE OR REPLACE FUNCTION keep_locks() RETURNS trigger LANGUAGE plpgsql AS $$
-             BEGIN RAISE EXCEPTION 'the lock stays'; END $$"
-            .to_owned(),
-        refuse,
-    ] {
-        laravel::db::default_connection()?
-            .query(laravel::db::AssertSqlSafe(sql))
-            .statement()
-            .await?;
-    }
+    keep_lock(&format!("site:logins:{}", site.id)).await?;
     let made = Box::pin(database_people::add(
         &owner,
         &remote,

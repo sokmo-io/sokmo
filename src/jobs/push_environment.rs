@@ -206,38 +206,69 @@ async fn apply(
             );
         }
     }
-    if switches {
-        return Box::pin(switch_database(remote, options, &connection, site, outcome)).await;
+    if !switches && !site.environment_restart {
+        return Box::pin(write(remote, &connection, site)).await;
     }
+    // Before the file is written: what another restart starts would read it already.
+    let mut turn = sites::Turn::wait(site)
+        .await
+        .map_err(|_| "Another restart of this site may still run. Nothing was changed. Retry in a few minutes.")?;
+    let done = if switches {
+        Box::pin(switch_database(remote, options, &connection, site, outcome, &mut turn)).await
+    } else {
+        Box::pin(write_and_restart(remote, &connection, site, outcome, &mut turn)).await
+    };
+    turn.give_back().await;
+    done
+}
+
+async fn write(remote: &dyn Remote, connection: &Connection, site: &mut Site) -> Result<(), String> {
     if site.pending_database_url.is_some() {
         environments::replace_database_url(remote, site).await.map_err(
             |_| "Could not revoke managed database access. Check the SSH tunnel and database server, then retry.",
         )?;
     }
-    environments::push(&connection, site).await.map_err(|error| {
+    environments::push(connection, site).await.map_err(|error| {
         if error.is::<environments::EnvCutOff>() {
             error.to_string()
         } else {
             "Could not write shared/.env. Check APP_KEY and file permissions, then retry.".to_owned()
         }
     })?;
-    if !site.environment_restart {
-        return Ok(());
-    }
+    Ok(())
+}
+
+async fn write_and_restart(
+    remote: &dyn Remote,
+    connection: &Connection,
+    site: &mut Site,
+    outcome: &mut Outcome,
+    turn: &mut sites::Turn,
+) -> Result<(), String> {
+    Box::pin(write(remote, connection, site)).await?;
     let target = site
         .target()
         .map_err(|_| "Check the site settings before restarting.")?;
     let command = commands::restart_environment(&target, connection.agent());
     outcome.restart_attempted = true;
-    let restarted = commands::require(&connection, &command).await;
-    outcome.restarted = restarted.is_ok();
-    if sites::refresh_units(&connection, site).await.is_err() {
+    let restarted = turn.run(&*connection.runner, &command).await;
+    outcome.restarted = restarted.as_ref().is_ok_and(|answer| answer.succeeded);
+    if sites::refresh_units(connection, site).await.is_err() {
         tracing::warn!(
             site_id = site.id,
             "Could not refresh unit states after the environment update"
         );
     }
-    restarted.map_err(|_| "Saved .env but the unit restart failed. Check the site logs and retry.")?;
+    if turn.lost() {
+        return Err(
+            "Saved .env, but the server did not answer while the app restarted. Check the site, and retry in a few \
+             minutes if it still has the old settings."
+                .into(),
+        );
+    }
+    if !outcome.restarted {
+        return Err("Saved .env but the unit restart failed. Check the site logs and retry.".into());
+    }
     let status = health::check_once(site, &*remote.health())
         .await
         .map_err(|_| "Restarted but could not record the health check.")?;
@@ -256,6 +287,7 @@ async fn switch_database(
     connection: &Connection,
     site: &mut Site,
     outcome: &mut Outcome,
+    turn: &mut sites::Turn,
 ) -> Result<(), String> {
     let target = site
         .target()
@@ -287,13 +319,28 @@ async fn switch_database(
                 .into(),
         );
     }
-    let restart = async || {
+    let mut restart = async || {
         let command = commands::restart_environment(&target, connection.agent());
-        commands::require(connection, &command).await.ok()?;
-        Some(health::wait_for_app(&target, &*remote.health(), options).await)
+        // The app must not stay between two databases, so it restarts also when the turn is over.
+        turn.keep().await;
+        let restarted = turn.run(&*connection.runner, &command).await;
+        if turn.lost() {
+            return Err(());
+        }
+        if !restarted.is_ok_and(|answer| answer.succeeded) {
+            return Ok(None);
+        }
+        Ok(Some(health::wait_for_app(&target, &*remote.health(), options).await))
     };
     outcome.restart_attempted = true;
-    let answer = restart().await;
+    // The app may have started with the new address and saved data there, so the old one does not go back.
+    let Ok(answer) = restart().await else {
+        return Err(
+            "The server did not answer while the app restarted, so Sokmo does not know which database it uses. The \
+             new address stays, and the old login is still open. Retry in a few minutes."
+                .into(),
+        );
+    };
     let code = answer
         .as_ref()
         .map(|answer| answer.as_ref().map_or(0, |answer| i32::from(answer.status)));
@@ -345,6 +392,13 @@ async fn switch_database(
     outcome.old_url = true;
     let answer = restart().await;
     old_url_is_back(site).await;
+    let Ok(answer) = answer else {
+        record(connection, site, None).await;
+        return Err(format!(
+            "{with}, {failed}. The old one is back in shared/.env, but the server did not answer while the app \
+             restarted, so the app may still use the new one. To keep the old one, save it again in a few minutes."
+        ));
+    };
     let works = matches!(&answer, Some(Ok(answer)) if answer.is_up());
     record(connection, site, answer).await;
     Err(if works {

@@ -789,6 +789,50 @@ async fn the_old_database_stays_open_when_the_app_fails_with_the_new_address(app
 }
 
 #[laravel::test]
+async fn a_new_database_address_stays_when_nobody_knows_whether_the_app_has_it(
+    app: Application,
+) -> laravel::Result<()> {
+    let _queue = laravel::queue::fake();
+    let (owner, team) = support::owner().await?;
+    let site = live_with_remote_database(&team).await?;
+    let runner = support::FakeRemote::new().install(&app);
+    runner.on_key("site.restart", FakeResponse::exit(255));
+    app.post(format!("/sites/{}/environment", site.public_id))
+        .signed_in_as(&owner)
+        .json(json!({"key": "DATABASE_URL", "value": NEW_URL}))
+        .await
+        .assert_redirect();
+    Box::pin(app.job(support::environment_job(&site).await?).into_future())
+        .await
+        .assert_succeeded();
+    assert_eq!(
+        runner.keys(),
+        ["site.env", "site.restart"],
+        "the old one does not go back"
+    );
+    let failed = Site::find_or_fail(site.id).await?;
+    assert!(failed.database_switch_open && failed.pending_database_url.is_some());
+    let reason = failed.environment_error.unwrap();
+    assert!(reason.contains("does not know which database"), "{reason}");
+
+    // The next try finishes it.
+    app.travel(9.minutes());
+    let runner = support::FakeRemote::new().install(&app);
+    app.post(format!("/sites/{}/environment/apply", site.public_id))
+        .acting_as(&owner)
+        .await
+        .assert_redirect();
+    Box::pin(app.job(support::environment_job(&site).await?).into_future())
+        .await
+        .assert_succeeded();
+    assert!(runner.keys().contains(&"database.revoke".to_owned()));
+    let saved = Site::find_or_fail(site.id).await?;
+    assert!(saved.environment_error.is_none() && !saved.database_switch_open);
+    assert!(saved.environment.as_deref().unwrap().contains(NEW_URL));
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_new_database_address_that_cannot_be_applied_leaves_the_old_one(app: Application) -> laravel::Result<()> {
     let _queue = laravel::queue::fake();
     let (owner, team) = support::owner().await?;

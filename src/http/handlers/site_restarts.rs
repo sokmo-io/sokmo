@@ -28,9 +28,13 @@ pub async fn store(
         None => vec![DaemonKind::Web, DaemonKind::Worker],
     };
 
+    let done = match actions::sites::restart_for(&user, &*remote, &site, &kinds).await {
+        Ok(done) => done,
+        Err(refused) => invalid!(daemon => format!("Couldn't restart it: {refused}")),
+    };
     let mut states = Vec::new();
-    for kind in kinds {
-        match actions::sites::restart(&*remote, &site, kind).await {
+    for (kind, state) in done {
+        match state {
             Ok(state) => states.push(format!("{} is {state}", kind.unit_name(&site.slug))),
             Err(error) => {
                 AuditLog::user(

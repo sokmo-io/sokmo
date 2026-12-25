@@ -1641,6 +1641,212 @@ async fn a_site_without_a_release_has_nothing_to_restart(app: Application) -> la
 }
 
 #[laravel::test]
+async fn a_second_restart_does_not_start_before_the_first_is_done(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let (site, _) = support::site_with_releases(&team, 1).await?;
+    let (other, _) = support::site_with_releases(&team, 1).await?;
+    let runner = support::FakeRemote::new().install(&app);
+    runner.on_key("site.restart", FakeResponse::ok().stdout("active"));
+    let restart = async |site: &Site| {
+        app.post(format!("/sites/{}/restart", site.public_id))
+            .acting_as(&owner)
+            .json(serde_json::json!({ "daemon": "web" }))
+            .await
+    };
+    let first = laravel::cache::lock(&format!("site:restart:{}", site.id), 4.minutes())?;
+    assert!(first.acquire().await?);
+    let response = restart(&site).await;
+    response.assert_status(422);
+    let said = response.json()["errors"]["daemon"][0].to_string();
+    assert!(said.contains("may still run"), "{said}");
+    assert!(runner.keys().is_empty());
+    restart(&other).await.assert_redirect();
+
+    first.release().await?;
+    // Each one gives its turn back.
+    restart(&site).await.assert_redirect();
+    restart(&site).await.assert_redirect();
+    assert_eq!(runner.keys(), ["site.restart"; 3]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn nothing_comes_between_the_web_server_and_the_workers(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let (site, _) = support::site_with_releases(&team, 1).await?;
+    let mut remote = support::FakeRemote::new();
+    let pause = remote.pause("site.restart");
+    let runner = remote.install(&app);
+    runner.on_key("site.restart", FakeResponse::ok().stdout("active"));
+    let restart = async |daemons| {
+        app.post(format!("/sites/{}/restart", site.public_id))
+            .acting_as(&owner)
+            .json(daemons)
+            .await
+    };
+    let another = async || {
+        restart(json!({ "daemon": "web" })).await.assert_status(422);
+    };
+    let meanwhile = async {
+        pause.started.notified().await;
+        another().await;
+        pause.resume.notify_one();
+        pause.started.notified().await;
+        another().await;
+        pause.resume.notify_one();
+    };
+    let (both, ()) = tokio::join!(restart(json!({})), meanwhile);
+    both.assert_redirect();
+    assert_eq!(runner.keys(), ["site.restart"; 2]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_workers_restart_only_in_the_turn_of_the_web_server(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let (site, _) = support::site_with_releases(&team, 1).await?;
+    let mut remote = support::FakeRemote::new();
+    let pause = remote.pause("site.restart");
+    let runner = remote.install(&app);
+    runner.on_key("site.restart", FakeResponse::ok().stdout("active"));
+    let url = format!("/sites/{}/restart", site.public_id);
+    let meanwhile = async {
+        pause.started.notified().await;
+        let turn = laravel::cache::lock(&format!("site:restart:{}", site.id), 1.minutes()).unwrap();
+        turn.force_release().await.unwrap();
+        pause.resume.notify_one();
+    };
+    let (both, ()) = tokio::join!(app.post(url).acting_as(&owner).json(json!({})), meanwhile);
+    both.assert_status(422);
+    assert_eq!(runner.keys(), ["site.restart"]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_restart_keeps_its_turn_when_the_browser_stops_waiting(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let (site, _) = support::site_with_releases(&team, 1).await?;
+    let restart = async || {
+        app.post(format!("/sites/{}/restart", site.public_id))
+            .acting_as(&owner)
+            .json(json!({ "daemon": "worker" }))
+            .await
+    };
+    let mut remote = support::FakeRemote::new();
+    let pause = remote.pause("site.restart");
+    remote.install(&app);
+    tokio::select! {
+        _ = restart() => panic!("the restart did not pause"),
+        () = pause.started.notified() => {}
+    }
+
+    let runner = support::FakeRemote::new().install(&app);
+    runner.on_key("site.restart", FakeResponse::ok().stdout("active"));
+    restart().await.assert_status(422);
+    assert!(runner.keys().is_empty());
+    app.travel(9.minutes());
+    restart().await.assert_redirect();
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_check_of_a_release_does_not_restart_into_another_restart(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, team) = support::owner().await?;
+    let (mut site, releases) = support::site_with_releases(&team, 2).await?;
+    let (old, new) = (&releases[0].sha, &releases[1].sha);
+    let run = actions::deployments::deploy(&site, &releases[1], Trigger::Push, Actor::GitHub).await?;
+    let check = Box::pin(interrupt(&mut site, run.clone(), "switch")).await?;
+    let asked = laravel::cache::lock(&format!("site:restart:{}", site.id), 4.minutes())?;
+    assert!(asked.acquire().await?);
+    let runner = support::FakeRemote::new().install(&app);
+    runs(&runner, &site, new, &[("web", old)], &[("web", old)]);
+    app.job(check).await.assert_succeeded();
+    let restarts = || runner.keys().iter().filter(|key| *key == "site.restart").count();
+    assert_eq!(restarts(), 0);
+    assert!(Site::find_or_fail(site.id).await?.release_unknown());
+
+    // The next check does it.
+    asked.release().await?;
+    app.travel(6.minutes());
+    app.job(CheckLiveRelease { deployment_id: run.id })
+        .await
+        .assert_succeeded();
+    assert_eq!(restarts(), 1);
+    assert!(!Site::find_or_fail(site.id).await?.release_unknown());
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_check_of_a_release_does_not_repeat_a_restart_without_an_answer(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, team) = support::owner().await?;
+    let (mut site, releases) = support::site_with_releases(&team, 2).await?;
+    let (old, new) = (&releases[0].sha, &releases[1].sha);
+    let run = actions::deployments::deploy(&site, &releases[1], Trigger::Push, Actor::GitHub).await?;
+    let check = Box::pin(interrupt(&mut site, run.clone(), "switch")).await?;
+    let runner = support::FakeRemote::new().install(&app);
+    let both = [("web", old.as_str()), ("worker", old.as_str())];
+    // Only the first of the two gets no answer.
+    let lost = std::sync::atomic::AtomicBool::new(false);
+    runner.on(
+        move |command| command.key == "site.restart" && !lost.swap(true, std::sync::atomic::Ordering::Relaxed),
+        FakeResponse::exit(255),
+    );
+    runs(&runner, &site, new, &both, &both);
+    app.job(check).await.assert_succeeded();
+    let restarts = || runner.keys().iter().filter(|key| *key == "site.restart").count();
+    assert_eq!(restarts(), 2, "web and workers, once each");
+    assert!(Site::find_or_fail(site.id).await?.running_release.is_some());
+    let turn = laravel::cache::lock(&format!("site:restart:{}", site.id), 1.minutes())?;
+    assert!(!turn.acquire().await?, "the first may still run");
+
+    app.travel(9.minutes());
+    app.job(CheckLiveRelease { deployment_id: run.id })
+        .await
+        .assert_succeeded();
+    assert_eq!(restarts(), 2, "web and workers, once each");
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_restart_without_an_answer_keeps_its_turn(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let (site, _) = support::site_with_releases(&team, 1).await?;
+    let restart = async || {
+        app.post(format!("/sites/{}/restart", site.public_id))
+            .acting_as(&owner)
+            .json(json!({ "daemon": "web" }))
+            .await
+    };
+    let runner = support::FakeRemote::new().install(&app);
+    let lost = [FakeResponse::exit(255), FakeResponse::killed(), FakeResponse::exit(124)];
+    for (times, lost) in lost.into_iter().enumerate() {
+        runner.forget_answers();
+        runner.on_key("site.restart", lost);
+        restart().await.assert_status(422);
+        runner.forget_answers();
+        runner.on_key("site.restart", FakeResponse::ok().stdout("active"));
+        restart().await.assert_status(422);
+        assert_eq!(runner.keys().len(), 2 * times + 1);
+        app.travel(9.minutes());
+        restart().await.assert_redirect();
+    }
+    // The server's own no is an answer.
+    runner.forget_answers();
+    runner.on_key("site.restart", FakeResponse::exit(1));
+    restart().await.assert_status(422);
+    restart().await.assert_status(422);
+    assert_eq!(runner.keys().len(), 8);
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_restart_after_a_first_deploy_that_died_does_not_say_restarted(app: Application) -> laravel::Result<()> {
     let _queue = queue::fake();
     let (owner, team) = support::owner().await?;

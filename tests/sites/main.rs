@@ -13,6 +13,7 @@ mod environment_imports;
 mod hidden_values;
 mod php_sites;
 mod protected_files;
+mod request_limits;
 mod site_arrival;
 mod site_changes;
 mod site_data;

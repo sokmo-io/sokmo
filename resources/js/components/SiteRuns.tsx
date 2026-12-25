@@ -160,7 +160,7 @@ function ChangeBranch({ site, close }: { site: SiteDetail; close: () => void }) 
                 <Field
                     label="Branch"
                     error={form.errors.branch}
-                    hint={failed ? 'GitHub did not send the list of branches, so type the name.' : undefined}
+                    hint={failed ? 'The list of branches is not here, so type the name.' : undefined}
                 >
                     {({ id, describedBy, invalid }) =>
                         failed ? (
