@@ -122,6 +122,9 @@ const CONTROL_LINES: usize = 500;
 /// An answer names a few pages and what they said.
 const ANSWER_ROOM: OutputRoom = OutputRoom::new(20_000, 1024 * 1024);
 
+/// Stands behind the beginning of a line that was too long.
+const LINE_CUT: &str = " [Sokmo left out the rest of this line.]";
+
 /// How many of the last output lines a failure message quotes from.
 const TAIL_LINES: usize = 20;
 
@@ -206,7 +209,7 @@ async fn run(
             Err(error.to_string())
         }
         Ok(mut running) => {
-            while let Some(line) = running.next_line().await {
+            while let Some(mut line) = running.next_line().await {
                 if line.stream == OutputStream::Stdout
                     && let Some(answer) = &mut answer
                 {
@@ -229,6 +232,9 @@ async fn run(
                     }
                     control.push(message.to_owned());
                     continue;
+                }
+                if line.cut {
+                    line.text.push_str(LINE_CUT);
                 }
                 if !line.text.trim().is_empty() {
                     if tail.len() == TAIL_LINES {
@@ -352,7 +358,10 @@ mod tests {
     use super::*;
 
     async fn run_with(output: Vec<OutputLine>, answers: bool) -> (StepRun, String) {
-        let mut response = crate::FakeResponse::ok();
+        run_that(crate::FakeResponse::ok(), output, answers).await
+    }
+
+    async fn run_that(mut response: crate::FakeResponse, output: Vec<OutputLine>, answers: bool) -> (StepRun, String) {
         response.output = output;
         let runner = crate::FakeRunner::new();
         runner.on_key("test", response);
@@ -384,6 +393,19 @@ mod tests {
         assert!(run.result.is_ok());
         assert_eq!(run.control.len(), 2 * CONTROL_LINES);
         assert_eq!((run.control[0].as_str(), run.control[999].as_str()), ("0", "4999"));
+    }
+
+    #[tokio::test]
+    async fn a_reason_that_was_cut_says_so() {
+        let mut line = OutputLine::stderr("[err] a long reason");
+        line.cut = true;
+        let output = vec![line, OutputLine::stdout("later")];
+        let (run, _) = run_that(crate::FakeResponse::exit(1), output, false).await;
+        let reason = run.result.unwrap_err();
+        assert!(
+            reason.ends_with("a long reason [Sokmo left out the rest of this line.]"),
+            "{reason}"
+        );
     }
 
     #[tokio::test]

@@ -590,8 +590,17 @@ async fn every_incident_keeps_its_newest_note(_app: Application) -> laravel::Res
     let told = status_report::history(&[shop.id, blog.id], 30).await?;
     let notes = |id: u64| told.iter().find(|told| told.incident.id == id).unwrap().notes.clone();
     assert_eq!(notes(busy.id).len(), 5);
+    // An open one keeps what the page shows without a press.
+    assert_eq!(notes(first.id).len(), 2);
+    incidents::add_note(&user, &first, IncidentState::Resolved, "Three").await?;
+    incidents::add_note(&user, &busy, IncidentState::Investigating, "More").await?;
+    update!(IncidentNote::query().filter(IncidentNote::incident_id.eq(busy.id)) { body: "a".repeat(1_100_000) })
+        .await?;
+    let told = status_report::history(&[shop.id, blog.id], 30).await?;
+    let notes = |id: u64| told.iter().find(|told| told.incident.id == id).unwrap().notes.clone();
+    assert_eq!(notes(busy.id).len(), status_report::OPEN_NOTES);
     let kept = notes(first.id);
-    assert_eq!((kept.len(), kept[0].state), (1, IncidentState::Monitoring));
+    assert_eq!((kept.len(), kept[0].state), (1, IncidentState::Resolved));
     Ok(())
 }
 

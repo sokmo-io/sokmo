@@ -554,6 +554,45 @@ async fn the_banner_says_what_a_visitor_notices(app: Application) -> laravel::Re
 }
 
 #[laravel::test]
+async fn an_open_incident_with_the_most_notes_shows_the_newest(app: Application) -> laravel::Result<()> {
+    let (_, team) = support::owner().await?;
+    let (shop, _) = support::site_with_releases(&team, 1).await?;
+    page_for(&team, &[(&shop, "Shop", None)]).await?;
+    let open = incident(&shop, "Slow today", 2, None).await?;
+    let add = async |number: u64| {
+        create!(IncidentNote {
+            incident_id: open.id,
+            state: IncidentState::Investigating,
+            body: format!("Update {number}."),
+            author_name: "Ada",
+        })
+        .await
+        .map(drop)
+    };
+    for number in 1..=3 {
+        add(number).await?;
+    }
+    let few = page(&app, "/status/acme").await;
+    assert!(few.contains("Update 1.") && !few.contains("earlier update"));
+
+    let most = app::actions::incidents::MOST_NOTES;
+    for number in 4..=most {
+        add(number).await?;
+    }
+    app.travel(1.minutes());
+    let full = page(&app, "/status/acme").await;
+    let (shown, folded) = full
+        .split_once(&format!("{} earlier updates", most - 3))
+        .expect("the older notes are folded");
+    for number in most - 2..=most {
+        assert!(shown.contains(&format!("Update {number}.")), "{number}");
+    }
+    assert!(!shown.contains(&format!("Update {}.", most - 3)));
+    assert!(folded.contains("Update 1.") && folded.contains(&format!("Update {}.", most - 3)));
+    Ok(())
+}
+
+#[laravel::test]
 async fn the_history_page_lists_what_is_kept_by_month(app: Application) -> laravel::Result<()> {
     app.travel_to("2026-12-22T09:00:00Z".parse::<laravel::time::Timestamp>()?);
     let (user, team) = support::owner().await?;
