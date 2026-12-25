@@ -6,6 +6,7 @@ use crate::health::{FakeHealth, FakeHealthChecker};
 use crate::runner::{FakeResponse, FakeRunner, LocalRunner};
 use crate::step::{StepEvent, StepStatus};
 
+mod built;
 mod php;
 mod trial;
 

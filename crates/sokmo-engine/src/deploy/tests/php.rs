@@ -10,6 +10,12 @@ echo "agent $*" >> "$LAB/log"
 case "$1 $2" in
   'unit 1') [ ! -f "$LAB/fail-$3-$4" ] || { cat "$LAB/fail-$3-$4" >&2; exit 1; }; exit 0 ;;
   'site release') while [ -f "$LAB/agent-waits" ]; do : > "$LAB/agent-asked"; sleep 0.05; done ;;
+  'build take') cat "$LAB/built"; exit 0 ;;
+  'build drop') rm -f "$LAB/built"; exit 0 ;;
+  'site command')
+    echo "own: $(cat)" >> "$LAB/log"
+    [ ! -f "$LAB/fail-own" ] || { echo 'own says no' >&2; exit 1; }
+    exit 0 ;;
   'site try')
     [ ! -f "$LAB/fail-try" ] || { echo 'Error: the trial broke' >&2; exit 1; }
     cat "$LAB/trial" 2>/dev/null || echo '{"trial":"asked","since":5,"pages":[{"path":"/up","status":200,"passed":true}]}'

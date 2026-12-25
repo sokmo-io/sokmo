@@ -10,9 +10,11 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
 use sokmo_engine::database::LOCKED;
+use sokmo_engine::job::readable_line;
 
 use crate::fastcgi::{self, Page};
 use crate::follow;
+use crate::jobs::build;
 use crate::listen::{self, Hear};
 use crate::look;
 use crate::proof;
@@ -252,13 +254,23 @@ pub trait Host {
     }
 
     /// Runs a program whose output goes straight to the panel. Returns its exit code.
-    fn stream(&self, program: &str, args: &[String]) -> Result<i32> {
-        let status = Command::new(program)
+    fn stream(&self, program: &str, args: &[String], input: &[u8]) -> Result<i32> {
+        let mut child = Command::new(program)
             .args(args)
-            .stdin(Stdio::null())
-            .status()
+            .stdin(if input.is_empty() {
+                Stdio::null()
+            } else {
+                Stdio::piped()
+            })
+            .spawn()
             .with_context(|| format!("starting {program}"))?;
-        Ok(status.code().unwrap_or(1))
+        if let Some(mut stdin) = child.stdin.take()
+            && let Err(error) = stdin.write_all(input)
+            && error.kind() != ErrorKind::BrokenPipe
+        {
+            return Err(error.into());
+        }
+        Ok(child.wait()?.code().unwrap_or(1))
     }
 
     /// Runs a program for as long as the panel reads what it prints. See [`follow::supervise`].
@@ -283,6 +295,40 @@ pub trait Host {
         )
     }
 
+    /// Runs one step of a build with `input`, and lets `hear` hear it, also when it is silent. Returns its exit
+    /// code, or none after a signal.
+    fn work(&self, program: &str, args: &[&str], input: &[u8], hear: Hear) -> Result<Option<i32>> {
+        let mut command = Command::new(program);
+        let (status, _) = listen::run_with(command.args(args), input, listen::OFTEN, readable_line, hear)?;
+        Ok(status.code())
+    }
+
+    /// What a site that goes kept for its builds.
+    fn forget_builds(&self, id: u64) -> Result<()> {
+        build::forget(build::DIR.as_ref(), id)
+    }
+
+    /// The room of the file system with this folder.
+    fn room(&self, folder: &str) -> Result<Room> {
+        let folder = std::ffi::CString::new(folder)?;
+        // SAFETY: the path ends with a zero, and the numbers are read only after a success.
+        let numbers = unsafe {
+            let mut numbers: libc::statvfs = std::mem::zeroed();
+            ensure!(
+                libc::statvfs(folder.as_ptr(), &raw mut numbers) == 0,
+                std::io::Error::last_os_error()
+            );
+            numbers
+        };
+        #[allow(clippy::unnecessary_cast, reason = "macOS has other types")]
+        Ok(Room {
+            size: numbers.f_blocks as u64 * numbers.f_frsize as u64,
+            free: numbers.f_bavail as u64 * numbers.f_frsize as u64,
+            // Some file systems have no limit, and say 0.
+            files: (numbers.f_files > 0).then_some(numbers.f_favail as u64),
+        })
+    }
+
     /// Whether a program ended well, and its errors.
     fn outcome(&self, program: &str, args: &[&str]) -> Result<(bool, String)> {
         outcome(Command::new(program).args(args))
@@ -300,6 +346,17 @@ fn outcome(command: &mut Command) -> Result<(bool, String)> {
         output.status.success(),
         String::from_utf8_lossy(&output.stderr).into_owned(),
     ))
+}
+
+/// See [`Host::room`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Room {
+    /// Bytes in all.
+    pub size: u64,
+    /// Bytes that a program without special rights can still write.
+    pub free: u64,
+    /// How many files can still be made, where that has a limit.
+    pub files: Option<u64>,
 }
 
 pub struct System;

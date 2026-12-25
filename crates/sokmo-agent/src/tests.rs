@@ -386,6 +386,20 @@ fn only_a_site_without_a_database_takes_another_name_for_it() {
     }
     assert!(rename_database(&both(true), &asked, &records).is_err());
 
+    let of_builds = SiteSpec {
+        database: Some("sokmo-build".into()),
+        ..spec(1)
+    };
+    let error = rename_database(&web, &of_builds, &records).err().unwrap();
+    assert!(
+        error.to_string().starts_with("The name sokmo-build is for builds."),
+        "{error}"
+    );
+    // One that has it from before.
+    let mut before = records.clone();
+    before[0].site = of_builds.clone();
+    assert!(rename_database(&web, &of_builds, &before).unwrap().is_none());
+
     let mut records = records;
     records[0].site.database_kind = DatabaseKind::Mysql;
     assert!(rename_database(&web, &asked, &records).is_err());
@@ -480,6 +494,50 @@ fn a_role_with_the_name_of_a_registered_user_asks_for_a_person() {
         let error = register(&host, asked.clone(), &[], false).err().unwrap();
         assert_eq!(error.to_string().contains("Rename that role"), bound);
     }
+}
+
+/// An older panel does not know that builds have it.
+#[test]
+fn a_new_site_cannot_take_the_name_of_builds_and_one_that_has_it_stays() {
+    /// Whose account is being made. Every command after the check fails with its name.
+    struct Server(Option<&'static str>);
+    impl Host for Server {
+        fn config(&self, path: &str) -> Result<Option<String>> {
+            let pending = path == "/var/lib/sokmo/sites/sokmo-build.pending";
+            Ok(self.0.filter(|_| pending).map(str::to_owned))
+        }
+        fn run(&self, program: &str, _: &[&str], _: &[u8], _: &[i32]) -> Result<String> {
+            ensure!(program == "/usr/bin/getent", "asked {program}");
+            Ok("sokmo-build:x:1234:1234::/home/sokmo-build:".into())
+        }
+    }
+    let named = |user: &str, database: &str| SiteSpec {
+        user: Some(user.into()),
+        database: Some(database.into()),
+        ..spec(1)
+    };
+    let told = |host: Server, site: &SiteSpec, records: &[Record], import| {
+        let error = register(&host, site.clone(), records, import).err().unwrap();
+        error.to_string()
+    };
+    let refused = "The name sokmo-build is for builds. Choose another one for this site.";
+    let goes_on = "asked /usr/sbin/runuser";
+    for site in [named("sokmo-build", "shop"), named("shop", "sokmo-build")] {
+        assert_eq!(told(Server(None), &site, &[], false), refused);
+        let record = Record {
+            user: site.target().unwrap().user,
+            site: site.clone(),
+            uid: 1234,
+            installed: Default::default(),
+            coming: Default::default(),
+        };
+        assert_eq!(told(Server(None), &site, &[record], false), goes_on);
+        assert_eq!(told(Server(None), &site, &[], true), goes_on);
+    }
+    // An older agent was cut off after it made the account.
+    let site = named("sokmo-build", "shop");
+    assert_eq!(told(Server(Some("owner-1")), &site, &[], false), goes_on);
+    assert_eq!(told(Server(Some("owner-2")), &site, &[], false), refused);
 }
 
 #[derive(Default)]
@@ -966,6 +1024,56 @@ fn release_tasks_run_as_the_site_in_the_sandbox_of_its_services() {
         "--working-directory={}/releases/1111111aaaaaaa-7",
         site.base_dir
     )));
+}
+
+#[test]
+fn an_own_command_has_the_sandbox_of_the_site_and_is_in_no_argument() {
+    let (site, files) = php_site();
+    let host = Releases {
+        current: "releases/1111111aaaaaaa-7\n",
+        state: "inactive",
+    };
+    let run = |folder: &str, command: &str| release::own_command(&host, &site, &files, folder, command.as_bytes());
+    let args = run("2222222bbbbbbb", "php artisan app:warm --key=planted").unwrap();
+    assert!(!args.join(" ").contains("planted"));
+    let check = release::prepare(&host, &site, &files, "2222222bbbbbbb", "check")
+        .unwrap()
+        .unwrap();
+    // All that a task of a deploy has, but for the time.
+    let end = check.iter().position(|arg| arg == "--").unwrap();
+    for arg in check[..end].iter().filter(|arg| !arg.contains("RuntimeMaxSec=")) {
+        assert!(args.contains(arg), "{arg}");
+    }
+    assert!(args.contains(&"--property=RuntimeMaxSec=600".into()));
+    assert!(args.last().unwrap().contains("/usr/bin/php8.5"));
+    for (folder, command) in [("../etc", "true"), ("2222222bbbbbbb", ""), ("2222222bbbbbbb", "a\0b")] {
+        assert!(run(folder, command).is_err(), "{folder} {command:?}");
+    }
+
+    // What it says and how it ends is what a shell does with it.
+    let shell = |command: &str| {
+        let at = args.iter().position(|arg| arg == "/bin/bash").unwrap();
+        let script = args.last().unwrap().replace("/usr/bin/php8.5", "/bin/echo PHP");
+        let mut child = std::process::Command::new("/bin/bash")
+            .args(&args[at + 1..args.len() - 1])
+            .arg(script)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), command.as_bytes()).unwrap();
+        let output = child.wait_with_output().unwrap();
+        (output.status.code().unwrap(), String::from_utf8(output.stdout).unwrap())
+    };
+    assert_eq!(
+        shell("php artisan 'a  b'\necho done"),
+        (0, "PHP artisan a  b\ndone\n".into())
+    );
+    // The first line that fails is the last one, also in front of a pipe.
+    assert_eq!(shell("echo one\n(exit 3)\necho two"), (3, "one\n".into()));
+    assert_eq!(shell("(exit 4) | cat\necho two").0, 4);
+    // It never waits for somebody to type.
+    assert_eq!(shell("cat\necho done"), (0, "done\n".into()));
 }
 
 #[test]

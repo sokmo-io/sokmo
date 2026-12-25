@@ -49,6 +49,13 @@ pub fn live(host: &impl Host, site: &SiteTarget) -> Result<Option<String>> {
     Ok(Some(folder.into()))
 }
 
+/// How long systemd lets a command run that somebody wrote.
+pub const OWN_LIMIT: Duration = Duration::from_secs(600);
+
+/// Runs what somebody wrote, with the PHP of the site as `php`. The text comes on standard input, because the
+/// arguments of a unit can be read by everybody on the server.
+const OWN: &str = r#"own=$(cat); eval "$own" </dev/null"#;
+
 /// How long systemd lets a task run.
 pub fn limit(task: &str) -> Duration {
     ReleaseTask::parse(task).unwrap_or(ReleaseTask::Check).limit()
@@ -74,6 +81,48 @@ pub fn prepare(
     } else {
         folder
     };
+    let mut args = unit_args(host, site, files, folder, limit(task.as_str()), |line| {
+        // Laravel makes `public/storage` here. The deploy checks where every link leads.
+        task != ReleaseTask::Link || !line.starts_with("SystemCallFilter=~symlink ")
+    })?;
+    if task == ReleaseTask::Migrate {
+        let release = format!("{}/releases/{folder}", site.base_dir);
+        args.push(format!("--setenv=APP_CONFIG_CACHE={release}/{MIGRATE_CONFIG}"));
+    }
+    args.extend(["--".into(), format!("/usr/bin/php{version}")]);
+    args.extend(task.args().into_iter().map(String::from));
+    Ok(Some(args))
+}
+
+/// The same for a command that somebody wrote for the deploys of the site.
+pub fn own_command(
+    host: &impl Host,
+    site: &SiteTarget,
+    files: &SiteFiles,
+    folder: &str,
+    command: &[u8],
+) -> Result<Vec<String>> {
+    let version = site.php.context("Only PHP sites have commands")?;
+    ensure!(
+        std::str::from_utf8(command).is_ok_and(sokmo_engine::build::is_command),
+        "Invalid command"
+    );
+    let mut args = unit_args(host, site, files, folder, OWN_LIMIT, |_| true)?;
+    args.extend(["--", "/bin/bash", "-e", "-o", "pipefail", "-c"].map(String::from));
+    args.push(format!(
+        "php() {{ /usr/bin/php{version} \"$@\"; }}; export -f php; {OWN}"
+    ));
+    Ok(args)
+}
+
+fn unit_args(
+    host: &impl Host,
+    site: &SiteTarget,
+    files: &SiteFiles,
+    folder: &str,
+    limit: Duration,
+    keep: impl Fn(&str) -> bool,
+) -> Result<Vec<String>> {
     parse_release_folder(folder)?;
     ensure!(
         !runs(host, site)?,
@@ -101,21 +150,15 @@ pub fn prepare(
         // Artisan wraps an error at the width of the terminal, and a deploy quotes its last line.
         "--setenv=COLUMNS=2000".into(),
         // A client that goes away does not stop the unit.
-        format!("--property=RuntimeMaxSec={}", limit(task.as_str()).as_secs()),
+        format!("--property=RuntimeMaxSec={}", limit.as_secs()),
     ]);
-    if task == ReleaseTask::Migrate {
-        args.push(format!("--setenv=APP_CONFIG_CACHE={release}/{MIGRATE_CONFIG}"));
-    }
     args.extend(
         protections(&files.scheduler.contents)?
-            // Laravel makes `public/storage` here. The deploy checks where every link leads.
-            .filter(|line| task != ReleaseTask::Link || !line.starts_with("SystemCallFilter=~symlink "))
+            .filter(|line| keep(line))
             .map(|line| format!("--property={line}")),
     );
     args.extend(extensions(&files.scheduler.contents));
-    args.extend(["--".into(), format!("/usr/bin/php{version}")]);
-    args.extend(task.args().into_iter().map(String::from));
-    Ok(Some(args))
+    Ok(args)
 }
 
 /// What makes PHP read the site's own extensions, as one of its units says it.

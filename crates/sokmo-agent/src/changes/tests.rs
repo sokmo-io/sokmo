@@ -102,6 +102,8 @@ impl Host for Server {
     }
 }
 
+const BUILD: &str = "sokmo-build-019b4d3c-7a00-7c3e-9b1a-0123456789ab.service";
+
 impl Fixture {
     fn new() -> Self {
         let fixture = Self {
@@ -121,6 +123,9 @@ impl Fixture {
                         "app-1-web.service",
                         "app-1-worker@1.service",
                         "user@1000.service",
+                        BUILD,
+                        "sokmo-build-step.service",
+                        "sokmo-build-shop-worker@1.service",
                         "fwupd.service",
                     ]
                     .map(String::from)
@@ -352,11 +357,22 @@ fn the_web_server_is_named_when_it_only_stopped_and_others_when_they_failed() {
     fixture.stop("caddy.service", false);
     fixture.stop("fwupd.service", false);
     fixture.stop("user@1000.service", true);
+    fixture.stop(BUILD, true);
+    fixture.stop("sokmo-build-step.service", true);
+    // Only its name begins like that of a build.
+    fixture.stop("sokmo-build-shop-worker@1.service", true);
     fixture.stop("app-1-worker@1.service", true);
     fixture.check();
     let record = fixture.only();
-    assert_eq!(units(&record), ["caddy.service", "app-1-worker@1.service"]);
-    assert_eq!(record.services[1].site, Some(1));
+    assert_eq!(
+        units(&record),
+        [
+            "caddy.service",
+            "sokmo-build-shop-worker@1.service",
+            "app-1-worker@1.service"
+        ]
+    );
+    assert_eq!(record.services[2].site, Some(1));
     // On its own port each site still answers, but no visitor gets there.
     assert_eq!((record.sites, record.stopped), (3, vec![1, 2, 3]));
 }

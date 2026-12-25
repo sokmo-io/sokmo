@@ -502,6 +502,8 @@ pub fn status(id: &str) -> JobStatus {
         space: None,
         in_the_way: None,
         output: JobOutput::default(),
+        build: None,
+        composer: None,
     }
 }
 

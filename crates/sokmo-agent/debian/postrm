@@ -72,7 +72,24 @@ if [ "${1:-}" = purge ]; then
     rm -f /usr/lib/sokmo-php /etc/sokmo-php
     rm -f /usr/lib/sokmo-php-jobs/memory.ini
     if [ -d /usr/lib/sokmo-php-jobs ]; then rmdir --ignore-fail-on-non-empty /usr/lib/sokmo-php-jobs; fi
-    if command -v nft >/dev/null; then nft destroy table inet sokmo_guard; fi
+    if command -v nft >/dev/null; then
+        nft destroy table inet sokmo_guard
+        nft destroy table inet sokmo_builds
+    fi
+    # Composer and what builds kept, and their user when the agent made it.
+    rm -rf /var/lib/sokmo/builds
+    mark=/var/lib/sokmo/build-user
+    if [ -s "$mark" ]; then
+        # Its number and its comment, or only that when the agent was cut off before it knew the number.
+        known=$(cat "$mark")
+        identity=${known#*:}
+        account=$(getent passwd sokmo-build | cut -d: -f3,5)
+        case ${identity#sokmo-build-} in
+            "$identity" | '' | *[!0-9a-f]*) ;; # A damaged mark says nothing about a user.
+            *) if [ "$account" = "$known" ] || [ "${account#*:}" = "$known" ]; then userdel sokmo-build; fi ;;
+        esac
+        rm -f "$mark"
+    fi
     rm -f /etc/sokmo-guard.nft
     rm -f /etc/ssh/sshd_config.d/90-sokmo.conf /etc/sudoers.d/sokmo
     if systemctl is-active --quiet ssh.service; then systemctl reload ssh.service || true; fi

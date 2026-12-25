@@ -40,6 +40,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
 use host::{Host, Lock, System, account, private_dir};
+use jobs::build::USER as BUILD_USER;
 use php::Php;
 use registry::{Record, check_files, render, validate};
 
@@ -63,6 +64,10 @@ fn say(answer: &impl serde::Serialize) -> Result<()> {
 }
 
 fn main() -> Result<()> {
+    // Inside a build, as its user. It has only the variables that the agent gave it.
+    if std::env::args().skip(1).eq(["build", "fetch"]) {
+        std::process::exit(jobs::build::code::fetch()?);
+    }
     // This binary never starts a thread. Reset inherited state before spawning anything.
     unsafe {
         for (name, _) in std::env::vars_os() {
@@ -76,7 +81,7 @@ fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let args: Vec<_> = args.iter().map(String::as_str).collect();
     let limit = match args.as_slice() {
-        ["job", "start"] => sokmo_engine::job::START_LIMIT,
+        ["job" | "build", "start"] => sokmo_engine::job::START_LIMIT,
         ["visitors", "apply"] => sokmo_engine::visitors::REQUEST_LIMIT,
         _ => LIMIT,
     };
@@ -215,6 +220,7 @@ fn main() -> Result<()> {
         }
         // Jobs have their own lock: a deploy or a removal must not wait for one.
         ["job", rest @ ..] => return jobs::execute(rest, &data),
+        ["build", rest @ ..] => return jobs::execute_build(rest, &data),
         // The apt hook of agents before 0.13.0 calls it by this name.
         ["php", "refresh"] => return updates::execute(&["refresh"], &data),
         ["php", rest @ ..] => return php::execute(rest, &data),
@@ -285,6 +291,7 @@ fn main() -> Result<()> {
         | ["site", "remove", id, "--drop-database"]
         | ["site", "keys", id]
         | ["site", "release" | "try", id, _, _]
+        | ["site", "command", id, _]
         | ["site", "pg-ca" | "database-ca", id]
         | ["db", "create", id]
         | ["db", "login", id, "add" | "remove"] => id.parse()?,
@@ -294,8 +301,10 @@ fn main() -> Result<()> {
         ensure!(data.is_empty(), "Unexpected input");
         return unregister(&System, &records, id, args.len() == 4);
     }
-    if matches!(args.as_slice(), ["site", "release" | "try", ..] | ["unit", ..])
-        && !matches!(args.as_slice(), ["unit", _, "is-active", _])
+    if matches!(
+        args.as_slice(),
+        ["site", "release" | "try" | "command", ..] | ["unit", ..]
+    ) && !matches!(args.as_slice(), ["unit", _, "is-active", _])
         && let Some(record) = records.iter().find(|r| r.site.id == id)
     {
         change::settle(&System, record)?;
@@ -304,19 +313,25 @@ fn main() -> Result<()> {
         }
     }
     let (record, site, files, _) = registered(&System, &records, id)?;
-    if let ["site", "release", _, folder, task] = args.as_slice() {
-        ensure!(data.is_empty(), "Unexpected input");
-        let Some(command) = release::prepare(&System, &site, &files, folder, task)? else {
+    if let ["site", "release", _, folder, ..] | ["site", "command", _, folder] = args.as_slice() {
+        let task = args.get(4).copied();
+        ensure!(data.is_empty() || task.is_none(), "Unexpected input");
+        let command = match task {
+            Some(task) => release::prepare(&System, &site, &files, folder, task)?,
+            None => Some(release::own_command(&System, &site, &files, folder, &data)?),
+        };
+        let Some(command) = command else {
             println!("The site has no release yet.");
             return Ok(());
         };
         let deploy = *folder != sokmo_engine::agent::CURRENT;
         if deploy {
-            change::deploy_goes_on(&System, id, release::limit(task) + change::BETWEEN_COMMANDS)?;
+            let limit = task.map_or(release::OWN_LIMIT, release::limit);
+            change::deploy_goes_on(&System, id, limit + change::BETWEEN_COMMANDS)?;
         }
         // Migrations can take minutes, and nothing must wait for them.
         drop((own, locks));
-        let code = System.stream("/usr/bin/systemd-run", &command)?;
+        let code = System.stream("/usr/bin/systemd-run", &command, &data)?;
         if deploy {
             let silent = if code == 0 {
                 change::BETWEEN_COMMANDS
@@ -406,7 +421,10 @@ fn command_locks(host: &impl Host, args: &[&str], data: &[u8]) -> Result<(Option
         ["site", "apply"] => Some(serde_json::from_slice::<SiteSpec>(data)?.id),
         // It only asks.
         ["unit", _, "is-active", _] => None,
-        ["unit", id, _, _] | ["site", "remove", id, ..] | ["site", "release" | "try", id, _, _] => Some(id.parse()?),
+        ["unit", id, _, _]
+        | ["site", "remove", id, ..]
+        | ["site", "release" | "try", id, _, _]
+        | ["site", "command", id, _] => Some(id.parse()?),
         _ => None,
     };
     let own = id.map(|id| host::own_lock(host, id)).transpose()?;
@@ -428,7 +446,8 @@ fn unit_command(host: &impl Host, site: &SiteTarget, verb: &str, kind: &str, loc
 fn loads_php(args: &[&str]) -> bool {
     matches!(
         args,
-        ["site", "release" | "try", ..] | ["unit", _, "start" | "restart" | "reload", "web" | "all" | "environment"]
+        ["site", "release" | "try" | "command", ..]
+            | ["unit", _, "start" | "restart" | "reload", "web" | "all" | "environment"]
     )
 }
 
@@ -680,6 +699,8 @@ fn apply(host: &impl Host, mut spec: SiteSpec, records: &[Record]) -> Result<()>
 
 /// The records with the new name, when a site that has no database here yet asks for another one: a
 /// database server said that the first is in use. Its account and files stay as they are.
+const NAME_OF_BUILDS: &str = "The name sokmo-build is for builds. Choose another one for this site.";
+
 fn rename_database(host: &impl Host, spec: &SiteSpec, records: &[Record]) -> Result<Option<Vec<Record>>> {
     let Some(old) = records.iter().find(|r| r.site.id == spec.id) else {
         return Ok(None);
@@ -688,6 +709,7 @@ fn rename_database(host: &impl Host, spec: &SiteSpec, records: &[Record]) -> Res
     if name == spec.database_name() {
         return Ok(None);
     }
+    ensure!(spec.database_name() != BUILD_USER, NAME_OF_BUILDS);
     ensure!(
         old.site.database_kind == DatabaseKind::default(),
         "The site has its database already"
@@ -737,6 +759,9 @@ fn register(host: &impl Host, spec: SiteSpec, records: &[Record], import: bool) 
     let site = validate(&spec, records, None)?;
     let user = site.user.as_str();
     let old = records.iter().find(|r| r.site.id == spec.id);
+    if old.is_none() && !import && (user == BUILD_USER || site.database == BUILD_USER) {
+        ensure!(has_account(host, user, &spec.owner)?, NAME_OF_BUILDS);
+    }
     if system::role(host)?.needs("postgresql") {
         let mut sql = String::new();
         if old.is_none() && !import {
@@ -1327,6 +1352,7 @@ fn unregister(host: &impl Host, records: &[Record], id: u64, drop_database: bool
         change::will_share(host)?;
     }
     protection::forget(host, id)?;
+    host.forget_builds(id)?;
     host.install(&registry::path(id), None)?;
     let left: Vec<_> = records.iter().filter(|r| r.site.id != id).cloned().collect();
     protection::refresh(host, &left)?;

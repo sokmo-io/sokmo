@@ -1,0 +1,1492 @@
+=== deploy.download: download https://example.net/artifact.zip?… into releases/4f2a9c1e-7
+set -eu
+exec sudo -n -u site_11 /usr/bin/dash -c 'set -eu
+umask 027
+fail() { printf '\''%s\n'\'' "$*" >&2; exit 1; }
+base='\''/home/site_11/plain-example-com'\''
+bin='\''shop'\''
+folder='\''4f2a9c1e-7'\''
+rel="releases/$folder"
+cd "$base" || fail "The site directory $base does not exist."
+views_present() { :; }
+
+complete() {
+  dir="releases/$1"
+  [ ! -L "$dir" ] && [ -f "$dir/.sokmo-release" ] && [ ! -L "$dir/.sokmo-release" ] &&
+    printf '\''%s\n'\'' "$1" | cmp -s - "$dir/.sokmo-release" &&
+    [ -x "$dir/$bin" ] && [ -d "$dir/public" ] &&
+    views_present
+}
+linked() {
+  complete "$1" && [ -L "releases/$1/.env" ] && [ -L "releases/$1/storage" ]
+}
+kept() {
+  set --
+  for marker in releases/*/.sokmo-release; do
+    name=${marker#releases/}
+    name=${name%/.sokmo-release}
+    case "$name" in '\'''\''|*[!0-9a-f-]*) continue ;; esac
+    printf '\''%s\n'\'' "$name" | grep -Eq '\''^[0-9a-f]{7,64}(-[1-9][0-9]{0,19})?$'\'' || continue
+    if linked "$name"; then set -- "$@" "$marker"; fi
+  done
+  if [ "$#" -gt 0 ]; then
+    markers=$(ls -1t "$@") || return 1
+    for marker in $markers; do
+      name=${marker#releases/}
+      echo "${name%/.sokmo-release}"
+    done
+  fi
+}
+
+
+built_with() {
+  file="releases/$folder/.sokmo-built-with"
+  if [ -f "$file" ] && [ ! -L "$file" ]; then
+    echo "sokmo:built_with=$(head -c 64 "$file" | head -n 1)"
+  fi
+}
+
+prune_not_live() {
+  live='\'''\''
+  if [ -L current ]; then live=$(basename "$(readlink current)"); fi
+  newest='\'''\''
+  for mark in $(ls -1t releases/*/.sokmo-not-live 2>/dev/null || true); do
+    name=${mark#releases/}
+    name=${name%/.sokmo-not-live}
+    printf '\''%s\n'\'' "$name" | grep -Eq '\''^[0-9a-f]{7,64}(-[1-9][0-9]{0,19})?$'\'' || continue
+    if [ "$name" = "$folder" ] || [ "$name" = "$live" ] || [ "$name" = "$1" ]; then continue; fi
+    if [ -z "$newest" ]; then newest=$name; continue; fi
+    if rm -f -- "releases/$name/.sokmo-release" && rm -rf -- "releases/$name"; then
+      echo "Removed release $name, which never went live"
+    else
+      echo "Could not remove release $name" >&2
+    fi
+  done
+}
+mkdir -p releases shared/storage
+# Partial downloads that a killed deploy left behind.
+find releases -maxdepth 1 -name '\''.partial-*'\'' -mmin +1440 -exec rm -rf {} + 2>/dev/null || true
+# The migration of an earlier deploy can still run, and it needs its release.
+(
+  flock -n 9 && true || exit 0
+  prune_not_live '\'''\''
+) 9< releases
+if [ -f "$rel/.sokmo-release" ]; then
+  if complete "$folder"; then
+    echo "Release $folder is already on the server; using it as it is."
+    built_with
+    exit 0
+  fi
+  echo "Release $folder is on the server but incomplete; downloading it again."
+fi
+not_live() {
+  if [ -L current ] && [ "$(basename "$(readlink current)")" = "$folder" ]; then
+    fail "current points at the incomplete release $folder. Point it at a complete release first."
+  fi
+}
+not_live
+tmp="releases/.partial-$folder"
+rm -rf -- "$tmp"
+mkdir -- "$tmp"
+trap '\''rm -rf -- "$tmp"'\'' EXIT
+trap '\''exit 1'\'' HUP INT TERM
+echo "Downloading the artifact"
+# The signed URL arrives on standard input as curl config. It stays in a file only the app user
+# can read, inside the partial release, and goes once the download is done.
+src="$tmp/.source"
+(umask 077; cat > "$src")
+get() { curl --disable --fail --silent --show-error --location --proto '\''=https'\'' --proto-redir '\''=https'\'' --retry 3 --connect-timeout 15 --config "$src" "$@"; }
+# One connection to GitHub'\''s artifact storage can be slow from far away (about 180 KB/s from
+# Singapore), so an artifact downloads in parallel byte ranges when the storage serves them.
+size=$(get --range 0-0 --output /dev/null --dump-header - | tr -d '\''\r'\'' | awk '\''tolower($1) == "content-range:" { n = split($3, a, "/"); print a[n] }'\'' | tail -n 1)
+case "$size" in '\'''\''|*[!0-9]*) size=0 ;; esac
+parts=$(( size / 262144 ))
+[ "$parts" -le 32 ] || parts=32
+if [ "$size" -ge 1048576 ]; then
+  echo "Downloading $size bytes in $parts parts"
+  chunk=$(( (size + parts - 1) / parts ))
+  i=0
+  pids=""
+  while [ "$i" -lt "$parts" ]; do
+    from=$(( i * chunk ))
+    to=$(( from + chunk - 1 ))
+    [ "$to" -lt "$size" ] || to=$(( size - 1 ))
+    get --range "$from-$to" --output "$tmp/.part$i" &
+    pids="$pids $!"
+    i=$(( i + 1 ))
+  done
+  for pid in $pids; do
+    wait "$pid" || fail "A part of the artifact download failed."
+  done
+  : > "$tmp/.artifact"
+  i=0
+  while [ "$i" -lt "$parts" ]; do
+    cat "$tmp/.part$i" >> "$tmp/.artifact"
+    rm -f -- "$tmp/.part$i"
+    i=$(( i + 1 ))
+  done
+  [ "$(wc -c < "$tmp/.artifact" | tr -d '\'' '\'')" -eq "$size" ] || fail "The artifact download came back with the wrong size."
+else
+  get --output "$tmp/.artifact"
+fi
+rm -f -- "$src"
+echo "Downloaded $(wc -c < "$tmp/.artifact" | tr -d '\'' '\'') bytes"
+want='\''abababababababababababababababababababababababababababababababab'\''
+if [ -n "$want" ]; then
+  if command -v sha256sum >/dev/null 2>&1; then
+    got=$(sha256sum "$tmp/.artifact" | cut -d '\'' '\'' -f 1)
+  else
+    got=$(shasum -a 256 "$tmp/.artifact" | cut -d '\'' '\'' -f 1)
+  fi
+  [ "$got" = "$want" ] || fail "The artifact does not match the SHA-256 digest its build recorded ($want), so it was changed or damaged on the way. Not deploying it."
+  echo "The artifact matches the SHA-256 digest its build recorded"
+fi
+if unzip -tq "$tmp/.artifact" >/dev/null 2>&1; then
+  mkdir -- "$tmp/.unzipped"
+  unzip -q "$tmp/.artifact" -d "$tmp/.unzipped"
+  set -- "$tmp"/.unzipped/*.tar.gz
+  if [ "$#" -eq 1 ] && [ -f "$1" ]; then
+    tar -xzf "$1" -C "$tmp"
+  else
+    cp -R "$tmp/.unzipped/." "$tmp/"
+  fi
+  rm -rf -- "$tmp/.unzipped"
+else
+  tar -xzf "$tmp/.artifact" -C "$tmp"
+fi
+rm -f -- "$tmp/.artifact"
+[ -f "$tmp/$bin" ] || fail "The artifact has no file named $bin at its top level."
+chmod 0755 "$tmp/$bin"
+[ -d "$tmp/public" ] || fail "The artifact has no public/ directory."
+rm -f -- "$tmp/.sokmo-release"
+printf '\''%s\n'\'' "$folder" > "$tmp/.sokmo-release"
+rm -rf -- "$tmp/.sokmo-not-live" "$tmp/.sokmo-older-files"
+: > "$tmp/.sokmo-not-live"
+if [ -e "$rel" ] || [ -L "$rel" ]; then
+  # Another command can use what is there, or can have repaired it during the download.
+  exec 9< releases
+flock -w 5 9 || fail "Another command of this site is still running. Wait for it to finish, then try again."
+true || fail "Another command of this site is still running. Wait for it to finish, then try again."
+  if complete "$folder"; then
+    echo "Release $folder is already on the server; using it as it is."
+    built_with
+    exit 0
+  fi
+  not_live
+  rm -rf -- "$rel"
+fi
+mv -T -- "$tmp" "$rel"
+trap - EXIT HUP INT TERM
+echo "Release $folder is ready in $rel"
+built_with
+'
+
+--- stdin
+url = "https://example.net/artifact.zip?signature=planted"
+
+=== deploy.link_shared: ln -s shared/.env shared/storage into releases/4f2a9c1e-7
+set -eu
+exec sudo -n -u site_11 /usr/bin/dash -c 'set -eu
+umask 027
+fail() { printf '\''%s\n'\'' "$*" >&2; exit 1; }
+base='\''/home/site_11/plain-example-com'\''
+bin='\''shop'\''
+folder='\''4f2a9c1e-7'\''
+rel="releases/$folder"
+cd "$base" || fail "The site directory $base does not exist."
+views_present() { :; }
+
+complete() {
+  dir="releases/$1"
+  [ ! -L "$dir" ] && [ -f "$dir/.sokmo-release" ] && [ ! -L "$dir/.sokmo-release" ] &&
+    printf '\''%s\n'\'' "$1" | cmp -s - "$dir/.sokmo-release" &&
+    [ -x "$dir/$bin" ] && [ -d "$dir/public" ] &&
+    views_present
+}
+linked() {
+  complete "$1" && [ -L "releases/$1/.env" ] && [ -L "releases/$1/storage" ]
+}
+kept() {
+  set --
+  for marker in releases/*/.sokmo-release; do
+    name=${marker#releases/}
+    name=${name%/.sokmo-release}
+    case "$name" in '\'''\''|*[!0-9a-f-]*) continue ;; esac
+    printf '\''%s\n'\'' "$name" | grep -Eq '\''^[0-9a-f]{7,64}(-[1-9][0-9]{0,19})?$'\'' || continue
+    if linked "$name"; then set -- "$@" "$marker"; fi
+  done
+  if [ "$#" -gt 0 ]; then
+    markers=$(ls -1t "$@") || return 1
+    for marker in $markers; do
+      name=${marker#releases/}
+      echo "${name%/.sokmo-release}"
+    done
+  fi
+}
+
+complete "$folder" || fail "Release $folder was not downloaded completely."
+[ -f shared/.env ] || fail "shared/.env is missing. Save the site'\''s environment before deploying."
+key_missing=0
+grep -Eq '\''^APP_KEY=.*[[:alnum:]]'\'' shared/.env || key_missing=$?
+[ "$key_missing" -le 1 ] || fail "Sokmo cannot read shared/.env as the site'\''s user. Check who owns the file."
+mkdir -p shared/storage
+for item in .env storage; do
+  if [ -L "$rel/$item" ] && [ "$(readlink "$rel/$item")" = "$base/shared/$item" ]; then
+    continue
+  fi
+  rm -rf -- "$rel/$item"
+  ln -s "$base/shared/$item" "$rel/$item"
+done
+echo "Linked shared/.env and shared/storage into $rel"
+exec 9< "$base/shared"
+flock -w 50 9 || { echo '\''Another change of shared/.env is still going. Try again in a minute.'\'' >&2; exit 5; }
+if [ "$key_missing" -eq 1 ] && ! grep -Eq '\''^APP_KEY=.*[[:alnum:]]'\'' shared/.env; then
+  out=$(cd "$rel" && "./$bin" key:generate --show </dev/null)
+  key=$(printf '\''%s\n'\'' "$out" | tail -n 1)
+  case "$key" in
+    base64:?*) ;;
+    *) fail "key:generate --show did not print a key." ;;
+  esac
+  (umask 077; { grep -v '\''^APP_KEY='\'' shared/.env || [ $? -eq 1 ]; printf '\''APP_KEY=%s\n'\'' "$key"; } > shared/.env.sokmo-new)
+  mv -f shared/.env.sokmo-new shared/.env
+  echo "Generated APP_KEY on the server and saved it in shared/.env. It is not shown here."
+fi
+'
+
+--- stdin
+
+=== deploy.migrate: ./shop migrate --force
+set -eu
+exec sudo -n -u site_11 /usr/bin/dash -c 'set -eu
+umask 027
+fail() { printf '\''%s\n'\'' "$*" >&2; exit 1; }
+base='\''/home/site_11/plain-example-com'\''
+bin='\''shop'\''
+folder='\''4f2a9c1e-7'\''
+rel="releases/$folder"
+cd "$base" || fail "The site directory $base does not exist."
+views_present() { :; }
+
+complete() {
+  dir="releases/$1"
+  [ ! -L "$dir" ] && [ -f "$dir/.sokmo-release" ] && [ ! -L "$dir/.sokmo-release" ] &&
+    printf '\''%s\n'\'' "$1" | cmp -s - "$dir/.sokmo-release" &&
+    [ -x "$dir/$bin" ] && [ -d "$dir/public" ] &&
+    views_present
+}
+linked() {
+  complete "$1" && [ -L "releases/$1/.env" ] && [ -L "releases/$1/storage" ]
+}
+kept() {
+  set --
+  for marker in releases/*/.sokmo-release; do
+    name=${marker#releases/}
+    name=${name%/.sokmo-release}
+    case "$name" in '\'''\''|*[!0-9a-f-]*) continue ;; esac
+    printf '\''%s\n'\'' "$name" | grep -Eq '\''^[0-9a-f]{7,64}(-[1-9][0-9]{0,19})?$'\'' || continue
+    if linked "$name"; then set -- "$@" "$marker"; fi
+  done
+  if [ "$#" -gt 0 ]; then
+    markers=$(ls -1t "$@") || return 1
+    for marker in $markers; do
+      name=${marker#releases/}
+      echo "${name%/.sokmo-release}"
+    done
+  fi
+}
+
+complete "$folder" || fail "Release $folder was not downloaded completely."
+exec 9< releases
+flock -w 5 9 || fail "Another command of this site is still running. Wait for it to finish, then try again."
+cd "$rel"
+exec "./$bin" migrate --force </dev/null
+'
+
+--- stdin
+
+=== deploy.switch: ln -sfn releases/4f2a9c1e-7 current.sokmo-new && mv -T current.sokmo-new current
+set -eu
+exec sudo -n -u site_11 /usr/bin/dash -c 'set -eu
+umask 027
+fail() { printf '\''%s\n'\'' "$*" >&2; exit 1; }
+base='\''/home/site_11/plain-example-com'\''
+bin='\''shop'\''
+folder='\''4f2a9c1e-7'\''
+rel="releases/$folder"
+cd "$base" || fail "The site directory $base does not exist."
+views_present() { :; }
+
+complete() {
+  dir="releases/$1"
+  [ ! -L "$dir" ] && [ -f "$dir/.sokmo-release" ] && [ ! -L "$dir/.sokmo-release" ] &&
+    printf '\''%s\n'\'' "$1" | cmp -s - "$dir/.sokmo-release" &&
+    [ -x "$dir/$bin" ] && [ -d "$dir/public" ] &&
+    views_present
+}
+linked() {
+  complete "$1" && [ -L "releases/$1/.env" ] && [ -L "releases/$1/storage" ]
+}
+kept() {
+  set --
+  for marker in releases/*/.sokmo-release; do
+    name=${marker#releases/}
+    name=${name%/.sokmo-release}
+    case "$name" in '\'''\''|*[!0-9a-f-]*) continue ;; esac
+    printf '\''%s\n'\'' "$name" | grep -Eq '\''^[0-9a-f]{7,64}(-[1-9][0-9]{0,19})?$'\'' || continue
+    if linked "$name"; then set -- "$@" "$marker"; fi
+  done
+  if [ "$#" -gt 0 ]; then
+    markers=$(ls -1t "$@") || return 1
+    for marker in $markers; do
+      name=${marker#releases/}
+      echo "${name%/.sokmo-release}"
+    done
+  fi
+}
+
+
+prune_not_live() {
+  live='\'''\''
+  if [ -L current ]; then live=$(basename "$(readlink current)"); fi
+  newest='\'''\''
+  for mark in $(ls -1t releases/*/.sokmo-not-live 2>/dev/null || true); do
+    name=${mark#releases/}
+    name=${name%/.sokmo-not-live}
+    printf '\''%s\n'\'' "$name" | grep -Eq '\''^[0-9a-f]{7,64}(-[1-9][0-9]{0,19})?$'\'' || continue
+    if [ "$name" = "$folder" ] || [ "$name" = "$live" ] || [ "$name" = "$1" ]; then continue; fi
+    if [ -z "$newest" ]; then newest=$name; continue; fi
+    if rm -f -- "releases/$name/.sokmo-release" && rm -rf -- "releases/$name"; then
+      echo "Removed release $name, which never went live"
+    else
+      echo "Could not remove release $name" >&2
+    fi
+  done
+}
+exec 9< releases
+flock -w 50 9 || fail "Another command of this site is still running. Wait for it to finish, then try again."
+linked "$folder" || fail "Release $folder was not downloaded completely, so current stays where it is."
+previous='\'''\''
+if [ -L current ]; then
+  previous=$(basename "$(readlink current)")
+  if ! linked "$previous"; then
+    echo "current pointed at $previous, which is not a complete release, so there is nothing to roll back to."
+    previous='\'''\''
+  fi
+elif [ -e current ]; then
+  fail "current is not a symlink. Move it away by hand."
+fi
+echo "sokmo:previous=$previous"
+
+older_files() {
+  at=public/build/assets
+  list="$rel/.sokmo-older-files"
+  hashed='\''^[A-Za-z0-9_][A-Za-z0-9_.-]*-[A-Za-z0-9_-]{8}[.][a-z0-9]+([.](map|gz|br))?$'\''
+  for dir in public public/build "$at"; do
+    if [ -L "$rel/$dir" ]; then return 0; fi
+  done
+  if [ -f "$list" ]; then
+    if [ -d "$rel/$at" ]; then
+      grep -E "$hashed" "$list" | (cd "$rel/$at" && xargs rm -f --) || return 1
+    fi
+    rm -f -- "$list"
+  fi
+  for name in $(kept); do
+    from="releases/$name"
+    if [ "$name" = "$folder" ] || [ ! -d "$from/$at" ] || [ -L "$from/$at" ]; then continue; fi
+    if [ -f "$from/.sokmo-not-live" ] && [ "$name" != "$previous" ]; then continue; fi
+    not_its_own=/dev/null
+    if [ -f "$from/.sokmo-older-files" ]; then not_its_own="$from/.sokmo-older-files"; fi
+    find "$from/$at" -maxdepth 1 -type f | sed '\''s|.*/||'\'' | grep -E "$hashed" | grep -vxF -f "$not_its_own" |
+      while read -r file; do
+        # A web server sends app.js.gz in place of app.js, so both have to come from one build.
+        plain=${file%.gz}
+        plain=${plain%.br}
+        if [ -e "$rel/$at/$file" ] || [ -e "$rel/$at/$plain" ]; then continue; fi
+        printf '\''%s\n'\'' "$file"
+      done > "$list.new"
+    if [ ! -s "$list.new" ]; then continue; fi
+    mkdir -p -- "$rel/$at" || return 1
+    cat "$list.new" >> "$list" || return 1
+    (cd "$from/$at" && xargs sh -c '\''ln -- "$@" "$0"'\'' "$base/$rel/$at") < "$list.new" || return 1
+  done
+  rm -f -- "$list.new"
+  if [ -f "$list" ]; then
+    echo "Kept $(wc -l < "$list" | tr -d '\'' '\'') scripts and styles of earlier releases for pages that are still open"
+  fi
+}
+older_files || echo "Pages that are open now may miss their old scripts and styles." >&2
+touch "$rel/.sokmo-release"
+rm -f -- "$rel/.sokmo-not-live"
+ln -sfn "$rel" current.sokmo-new
+mv -T -- current.sokmo-new current
+rm -f -- releases/.sokmo-going-back
+echo "sokmo:switched"
+echo "sokmo:switched_at=$(date +%s)"
+echo "current now points at $rel"
+prune_not_live "$previous"
+'
+
+--- stdin
+
+=== deploy.restart: ./shop queue:restart; sudo -n /usr/sbin/sokmo-agent unit 11 restart all
+set -eu
+sudo -n -u site_11 /usr/bin/dash -c 'set -eu
+umask 027
+fail() { printf '\''%s\n'\'' "$*" >&2; exit 1; }
+base='\''/home/site_11/plain-example-com'\''
+bin='\''shop'\''
+folder='\'''\''
+rel="releases/$folder"
+cd "$base" || fail "The site directory $base does not exist."
+views_present() { :; }
+
+complete() {
+  dir="releases/$1"
+  [ ! -L "$dir" ] && [ -f "$dir/.sokmo-release" ] && [ ! -L "$dir/.sokmo-release" ] &&
+    printf '\''%s\n'\'' "$1" | cmp -s - "$dir/.sokmo-release" &&
+    [ -x "$dir/$bin" ] && [ -d "$dir/public" ] &&
+    views_present
+}
+linked() {
+  complete "$1" && [ -L "releases/$1/.env" ] && [ -L "releases/$1/storage" ]
+}
+kept() {
+  set --
+  for marker in releases/*/.sokmo-release; do
+    name=${marker#releases/}
+    name=${name%/.sokmo-release}
+    case "$name" in '\'''\''|*[!0-9a-f-]*) continue ;; esac
+    printf '\''%s\n'\'' "$name" | grep -Eq '\''^[0-9a-f]{7,64}(-[1-9][0-9]{0,19})?$'\'' || continue
+    if linked "$name"; then set -- "$@" "$marker"; fi
+  done
+  if [ "$#" -gt 0 ]; then
+    markers=$(ls -1t "$@") || return 1
+    for marker in $markers; do
+      name=${marker#releases/}
+      echo "${name%/.sokmo-release}"
+    done
+  fi
+}
+
+cd "$base/current"
+"./$bin" queue:restart </dev/null || echo '\''queue:restart failed; the workers are restarted by systemd anyway.'\'' >&2
+'
+sudo -n /usr/sbin/sokmo-agent unit 11 restart all
+echo 'Restarted plain-example-com-web.service, plain-example-com-worker@1.service'
+
+--- stdin
+
+=== deploy.schedule_interrupt: ./shop schedule:interrupt
+set -eu
+exec sudo -n -u site_11 /usr/bin/dash -c 'set -eu
+umask 027
+fail() { printf '\''%s\n'\'' "$*" >&2; exit 1; }
+base='\''/home/site_11/plain-example-com'\''
+bin='\''shop'\''
+folder='\'''\''
+rel="releases/$folder"
+cd "$base" || fail "The site directory $base does not exist."
+views_present() { :; }
+
+complete() {
+  dir="releases/$1"
+  [ ! -L "$dir" ] && [ -f "$dir/.sokmo-release" ] && [ ! -L "$dir/.sokmo-release" ] &&
+    printf '\''%s\n'\'' "$1" | cmp -s - "$dir/.sokmo-release" &&
+    [ -x "$dir/$bin" ] && [ -d "$dir/public" ] &&
+    views_present
+}
+linked() {
+  complete "$1" && [ -L "releases/$1/.env" ] && [ -L "releases/$1/storage" ]
+}
+kept() {
+  set --
+  for marker in releases/*/.sokmo-release; do
+    name=${marker#releases/}
+    name=${name%/.sokmo-release}
+    case "$name" in '\'''\''|*[!0-9a-f-]*) continue ;; esac
+    printf '\''%s\n'\'' "$name" | grep -Eq '\''^[0-9a-f]{7,64}(-[1-9][0-9]{0,19})?$'\'' || continue
+    if linked "$name"; then set -- "$@" "$marker"; fi
+  done
+  if [ "$#" -gt 0 ]; then
+    markers=$(ls -1t "$@") || return 1
+    for marker in $markers; do
+      name=${marker#releases/}
+      echo "${name%/.sokmo-release}"
+    done
+  fi
+}
+
+cd "$base/current"
+"./$bin" schedule:interrupt </dev/null || echo '\''schedule:interrupt failed; the scheduler picks up the release at the next minute.'\'' >&2
+'
+
+--- stdin
+
+=== deploy.download: download https://example.net/artifact.zip?… into releases/4f2a9c1e-7
+set -eu
+exec sudo -n -u site_21 /usr/bin/dash -c 'set -eu
+umask 027
+fail() { printf '\''%s\n'\'' "$*" >&2; exit 1; }
+base='\''/home/site_21/plain-example-net'\''
+bin='\''shop'\''
+folder='\''4f2a9c1e-7'\''
+rel="releases/$folder"
+cd "$base" || fail "The site directory $base does not exist."
+views_present() { [ -d "$dir/resources/views" ]; }
+
+complete() {
+  dir="releases/$1"
+  [ ! -L "$dir" ] && [ -f "$dir/.sokmo-release" ] && [ ! -L "$dir/.sokmo-release" ] &&
+    printf '\''%s\n'\'' "$1" | cmp -s - "$dir/.sokmo-release" &&
+    [ -x "$dir/$bin" ] && [ -d "$dir/public" ] &&
+    views_present
+}
+linked() {
+  complete "$1" && [ -L "releases/$1/.env" ] && [ -L "releases/$1/storage" ]
+}
+kept() {
+  set --
+  for marker in releases/*/.sokmo-release; do
+    name=${marker#releases/}
+    name=${name%/.sokmo-release}
+    case "$name" in '\'''\''|*[!0-9a-f-]*) continue ;; esac
+    printf '\''%s\n'\'' "$name" | grep -Eq '\''^[0-9a-f]{7,64}(-[1-9][0-9]{0,19})?$'\'' || continue
+    if linked "$name"; then set -- "$@" "$marker"; fi
+  done
+  if [ "$#" -gt 0 ]; then
+    markers=$(ls -1t "$@") || return 1
+    for marker in $markers; do
+      name=${marker#releases/}
+      echo "${name%/.sokmo-release}"
+    done
+  fi
+}
+
+
+built_with() {
+  file="releases/$folder/.sokmo-built-with"
+  if [ -f "$file" ] && [ ! -L "$file" ]; then
+    echo "sokmo:built_with=$(head -c 64 "$file" | head -n 1)"
+  fi
+}
+
+prune_not_live() {
+  live='\'''\''
+  if [ -L current ]; then live=$(basename "$(readlink current)"); fi
+  newest='\'''\''
+  for mark in $(ls -1t releases/*/.sokmo-not-live 2>/dev/null || true); do
+    name=${mark#releases/}
+    name=${name%/.sokmo-not-live}
+    printf '\''%s\n'\'' "$name" | grep -Eq '\''^[0-9a-f]{7,64}(-[1-9][0-9]{0,19})?$'\'' || continue
+    if [ "$name" = "$folder" ] || [ "$name" = "$live" ] || [ "$name" = "$1" ]; then continue; fi
+    if [ -z "$newest" ]; then newest=$name; continue; fi
+    if rm -f -- "releases/$name/.sokmo-release" && rm -rf -- "releases/$name"; then
+      echo "Removed release $name, which never went live"
+    else
+      echo "Could not remove release $name" >&2
+    fi
+  done
+}
+mkdir -p releases shared/storage
+# Partial downloads that a killed deploy left behind.
+find releases -maxdepth 1 -name '\''.partial-*'\'' -mmin +1440 -exec rm -rf {} + 2>/dev/null || true
+# The migration of an earlier deploy can still run, and it needs its release.
+(
+  flock -n 9 && true || exit 0
+  prune_not_live '\'''\''
+) 9< releases
+if [ -f "$rel/.sokmo-release" ]; then
+  if complete "$folder"; then
+    echo "Release $folder is already on the server; using it as it is."
+    built_with
+    exit 0
+  fi
+  echo "Release $folder is on the server but incomplete; downloading it again."
+fi
+not_live() {
+  if [ -L current ] && [ "$(basename "$(readlink current)")" = "$folder" ]; then
+    fail "current points at the incomplete release $folder. Point it at a complete release first."
+  fi
+}
+not_live
+tmp="releases/.partial-$folder"
+rm -rf -- "$tmp"
+mkdir -- "$tmp"
+trap '\''rm -rf -- "$tmp"'\'' EXIT
+trap '\''exit 1'\'' HUP INT TERM
+echo "Downloading the artifact"
+# The signed URL arrives on standard input as curl config. It stays in a file only the app user
+# can read, inside the partial release, and goes once the download is done.
+src="$tmp/.source"
+(umask 077; cat > "$src")
+get() { curl --disable --fail --silent --show-error --location --proto '\''=https'\'' --proto-redir '\''=https'\'' --retry 3 --connect-timeout 15 --config "$src" "$@"; }
+# One connection to GitHub'\''s artifact storage can be slow from far away (about 180 KB/s from
+# Singapore), so an artifact downloads in parallel byte ranges when the storage serves them.
+size=$(get --range 0-0 --output /dev/null --dump-header - | tr -d '\''\r'\'' | awk '\''tolower($1) == "content-range:" { n = split($3, a, "/"); print a[n] }'\'' | tail -n 1)
+case "$size" in '\'''\''|*[!0-9]*) size=0 ;; esac
+parts=$(( size / 262144 ))
+[ "$parts" -le 32 ] || parts=32
+if [ "$size" -ge 1048576 ]; then
+  echo "Downloading $size bytes in $parts parts"
+  chunk=$(( (size + parts - 1) / parts ))
+  i=0
+  pids=""
+  while [ "$i" -lt "$parts" ]; do
+    from=$(( i * chunk ))
+    to=$(( from + chunk - 1 ))
+    [ "$to" -lt "$size" ] || to=$(( size - 1 ))
+    get --range "$from-$to" --output "$tmp/.part$i" &
+    pids="$pids $!"
+    i=$(( i + 1 ))
+  done
+  for pid in $pids; do
+    wait "$pid" || fail "A part of the artifact download failed."
+  done
+  : > "$tmp/.artifact"
+  i=0
+  while [ "$i" -lt "$parts" ]; do
+    cat "$tmp/.part$i" >> "$tmp/.artifact"
+    rm -f -- "$tmp/.part$i"
+    i=$(( i + 1 ))
+  done
+  [ "$(wc -c < "$tmp/.artifact" | tr -d '\'' '\'')" -eq "$size" ] || fail "The artifact download came back with the wrong size."
+else
+  get --output "$tmp/.artifact"
+fi
+rm -f -- "$src"
+echo "Downloaded $(wc -c < "$tmp/.artifact" | tr -d '\'' '\'') bytes"
+want='\''abababababababababababababababababababababababababababababababab'\''
+if [ -n "$want" ]; then
+  if command -v sha256sum >/dev/null 2>&1; then
+    got=$(sha256sum "$tmp/.artifact" | cut -d '\'' '\'' -f 1)
+  else
+    got=$(shasum -a 256 "$tmp/.artifact" | cut -d '\'' '\'' -f 1)
+  fi
+  [ "$got" = "$want" ] || fail "The artifact does not match the SHA-256 digest its build recorded ($want), so it was changed or damaged on the way. Not deploying it."
+  echo "The artifact matches the SHA-256 digest its build recorded"
+fi
+if unzip -tq "$tmp/.artifact" >/dev/null 2>&1; then
+  mkdir -- "$tmp/.unzipped"
+  unzip -q "$tmp/.artifact" -d "$tmp/.unzipped"
+  set -- "$tmp"/.unzipped/*.tar.gz
+  if [ "$#" -eq 1 ] && [ -f "$1" ]; then
+    tar -xzf "$1" -C "$tmp"
+  else
+    cp -R "$tmp/.unzipped/." "$tmp/"
+  fi
+  rm -rf -- "$tmp/.unzipped"
+else
+  tar -xzf "$tmp/.artifact" -C "$tmp"
+fi
+rm -f -- "$tmp/.artifact"
+[ -f "$tmp/$bin" ] || fail "The artifact has no file named $bin at its top level."
+chmod 0755 "$tmp/$bin"
+[ -d "$tmp/public" ] || fail "The artifact has no public/ directory."
+[ -d "$tmp/resources/views" ] || fail "The artifact has no resources/views/ directory, which a Laravel for Rust app reads at runtime."
+rm -f -- "$tmp/.sokmo-release"
+printf '\''%s\n'\'' "$folder" > "$tmp/.sokmo-release"
+rm -rf -- "$tmp/.sokmo-not-live" "$tmp/.sokmo-older-files"
+: > "$tmp/.sokmo-not-live"
+if [ -e "$rel" ] || [ -L "$rel" ]; then
+  # Another command can use what is there, or can have repaired it during the download.
+  exec 9< releases
+flock -w 5 9 || fail "Another command of this site is still running. Wait for it to finish, then try again."
+true || fail "Another command of this site is still running. Wait for it to finish, then try again."
+  if complete "$folder"; then
+    echo "Release $folder is already on the server; using it as it is."
+    built_with
+    exit 0
+  fi
+  not_live
+  rm -rf -- "$rel"
+fi
+mv -T -- "$tmp" "$rel"
+trap - EXIT HUP INT TERM
+echo "Release $folder is ready in $rel"
+built_with
+'
+
+--- stdin
+url = "https://example.net/artifact.zip?signature=planted"
+
+=== deploy.link_shared: ln -s shared/.env shared/storage into releases/4f2a9c1e-7
+set -eu
+exec sudo -n -u site_21 /usr/bin/dash -c 'set -eu
+umask 027
+fail() { printf '\''%s\n'\'' "$*" >&2; exit 1; }
+base='\''/home/site_21/plain-example-net'\''
+bin='\''shop'\''
+folder='\''4f2a9c1e-7'\''
+rel="releases/$folder"
+cd "$base" || fail "The site directory $base does not exist."
+views_present() { [ -d "$dir/resources/views" ]; }
+
+complete() {
+  dir="releases/$1"
+  [ ! -L "$dir" ] && [ -f "$dir/.sokmo-release" ] && [ ! -L "$dir/.sokmo-release" ] &&
+    printf '\''%s\n'\'' "$1" | cmp -s - "$dir/.sokmo-release" &&
+    [ -x "$dir/$bin" ] && [ -d "$dir/public" ] &&
+    views_present
+}
+linked() {
+  complete "$1" && [ -L "releases/$1/.env" ] && [ -L "releases/$1/storage" ]
+}
+kept() {
+  set --
+  for marker in releases/*/.sokmo-release; do
+    name=${marker#releases/}
+    name=${name%/.sokmo-release}
+    case "$name" in '\'''\''|*[!0-9a-f-]*) continue ;; esac
+    printf '\''%s\n'\'' "$name" | grep -Eq '\''^[0-9a-f]{7,64}(-[1-9][0-9]{0,19})?$'\'' || continue
+    if linked "$name"; then set -- "$@" "$marker"; fi
+  done
+  if [ "$#" -gt 0 ]; then
+    markers=$(ls -1t "$@") || return 1
+    for marker in $markers; do
+      name=${marker#releases/}
+      echo "${name%/.sokmo-release}"
+    done
+  fi
+}
+
+complete "$folder" || fail "Release $folder was not downloaded completely."
+[ -f shared/.env ] || fail "shared/.env is missing. Save the site'\''s environment before deploying."
+key_missing=0
+grep -Eq '\''^APP_KEY=.*[[:alnum:]]'\'' shared/.env || key_missing=$?
+[ "$key_missing" -le 1 ] || fail "Sokmo cannot read shared/.env as the site'\''s user. Check who owns the file."
+mkdir -p shared/storage
+for item in .env storage; do
+  if [ -L "$rel/$item" ] && [ "$(readlink "$rel/$item")" = "$base/shared/$item" ]; then
+    continue
+  fi
+  rm -rf -- "$rel/$item"
+  ln -s "$base/shared/$item" "$rel/$item"
+done
+echo "Linked shared/.env and shared/storage into $rel"
+exec 9< "$base/shared"
+flock -w 50 9 || { echo '\''Another change of shared/.env is still going. Try again in a minute.'\'' >&2; exit 5; }
+if [ "$key_missing" -eq 1 ] && ! grep -Eq '\''^APP_KEY=.*[[:alnum:]]'\'' shared/.env; then
+  out=$(cd "$rel" && "./$bin" key:generate --show </dev/null)
+  key=$(printf '\''%s\n'\'' "$out" | tail -n 1)
+  case "$key" in
+    base64:?*) ;;
+    *) fail "key:generate --show did not print a key." ;;
+  esac
+  (umask 077; { grep -v '\''^APP_KEY='\'' shared/.env || [ $? -eq 1 ]; printf '\''APP_KEY=%s\n'\'' "$key"; } > shared/.env.sokmo-new)
+  mv -f shared/.env.sokmo-new shared/.env
+  echo "Generated APP_KEY on the server and saved it in shared/.env. It is not shown here."
+fi
+'
+
+--- stdin
+
+=== deploy.migrate: ./shop migrate --force
+set -eu
+exec sudo -n -u site_21 /usr/bin/dash -c 'set -eu
+umask 027
+fail() { printf '\''%s\n'\'' "$*" >&2; exit 1; }
+base='\''/home/site_21/plain-example-net'\''
+bin='\''shop'\''
+folder='\''4f2a9c1e-7'\''
+rel="releases/$folder"
+cd "$base" || fail "The site directory $base does not exist."
+views_present() { [ -d "$dir/resources/views" ]; }
+
+complete() {
+  dir="releases/$1"
+  [ ! -L "$dir" ] && [ -f "$dir/.sokmo-release" ] && [ ! -L "$dir/.sokmo-release" ] &&
+    printf '\''%s\n'\'' "$1" | cmp -s - "$dir/.sokmo-release" &&
+    [ -x "$dir/$bin" ] && [ -d "$dir/public" ] &&
+    views_present
+}
+linked() {
+  complete "$1" && [ -L "releases/$1/.env" ] && [ -L "releases/$1/storage" ]
+}
+kept() {
+  set --
+  for marker in releases/*/.sokmo-release; do
+    name=${marker#releases/}
+    name=${name%/.sokmo-release}
+    case "$name" in '\'''\''|*[!0-9a-f-]*) continue ;; esac
+    printf '\''%s\n'\'' "$name" | grep -Eq '\''^[0-9a-f]{7,64}(-[1-9][0-9]{0,19})?$'\'' || continue
+    if linked "$name"; then set -- "$@" "$marker"; fi
+  done
+  if [ "$#" -gt 0 ]; then
+    markers=$(ls -1t "$@") || return 1
+    for marker in $markers; do
+      name=${marker#releases/}
+      echo "${name%/.sokmo-release}"
+    done
+  fi
+}
+
+complete "$folder" || fail "Release $folder was not downloaded completely."
+exec 9< releases
+flock -w 5 9 || fail "Another command of this site is still running. Wait for it to finish, then try again."
+cd "$rel"
+exec "./$bin" migrate --force </dev/null
+'
+
+--- stdin
+
+=== deploy.switch: ln -sfn releases/4f2a9c1e-7 current.sokmo-new && mv -T current.sokmo-new current
+set -eu
+exec sudo -n -u site_21 /usr/bin/dash -c 'set -eu
+umask 027
+fail() { printf '\''%s\n'\'' "$*" >&2; exit 1; }
+base='\''/home/site_21/plain-example-net'\''
+bin='\''shop'\''
+folder='\''4f2a9c1e-7'\''
+rel="releases/$folder"
+cd "$base" || fail "The site directory $base does not exist."
+views_present() { [ -d "$dir/resources/views" ]; }
+
+complete() {
+  dir="releases/$1"
+  [ ! -L "$dir" ] && [ -f "$dir/.sokmo-release" ] && [ ! -L "$dir/.sokmo-release" ] &&
+    printf '\''%s\n'\'' "$1" | cmp -s - "$dir/.sokmo-release" &&
+    [ -x "$dir/$bin" ] && [ -d "$dir/public" ] &&
+    views_present
+}
+linked() {
+  complete "$1" && [ -L "releases/$1/.env" ] && [ -L "releases/$1/storage" ]
+}
+kept() {
+  set --
+  for marker in releases/*/.sokmo-release; do
+    name=${marker#releases/}
+    name=${name%/.sokmo-release}
+    case "$name" in '\'''\''|*[!0-9a-f-]*) continue ;; esac
+    printf '\''%s\n'\'' "$name" | grep -Eq '\''^[0-9a-f]{7,64}(-[1-9][0-9]{0,19})?$'\'' || continue
+    if linked "$name"; then set -- "$@" "$marker"; fi
+  done
+  if [ "$#" -gt 0 ]; then
+    markers=$(ls -1t "$@") || return 1
+    for marker in $markers; do
+      name=${marker#releases/}
+      echo "${name%/.sokmo-release}"
+    done
+  fi
+}
+
+
+prune_not_live() {
+  live='\'''\''
+  if [ -L current ]; then live=$(basename "$(readlink current)"); fi
+  newest='\'''\''
+  for mark in $(ls -1t releases/*/.sokmo-not-live 2>/dev/null || true); do
+    name=${mark#releases/}
+    name=${name%/.sokmo-not-live}
+    printf '\''%s\n'\'' "$name" | grep -Eq '\''^[0-9a-f]{7,64}(-[1-9][0-9]{0,19})?$'\'' || continue
+    if [ "$name" = "$folder" ] || [ "$name" = "$live" ] || [ "$name" = "$1" ]; then continue; fi
+    if [ -z "$newest" ]; then newest=$name; continue; fi
+    if rm -f -- "releases/$name/.sokmo-release" && rm -rf -- "releases/$name"; then
+      echo "Removed release $name, which never went live"
+    else
+      echo "Could not remove release $name" >&2
+    fi
+  done
+}
+exec 9< releases
+flock -w 50 9 || fail "Another command of this site is still running. Wait for it to finish, then try again."
+linked "$folder" || fail "Release $folder was not downloaded completely, so current stays where it is."
+previous='\'''\''
+if [ -L current ]; then
+  previous=$(basename "$(readlink current)")
+  if ! linked "$previous"; then
+    echo "current pointed at $previous, which is not a complete release, so there is nothing to roll back to."
+    previous='\'''\''
+  fi
+elif [ -e current ]; then
+  fail "current is not a symlink. Move it away by hand."
+fi
+echo "sokmo:previous=$previous"
+
+older_files() {
+  at=public/build/assets
+  list="$rel/.sokmo-older-files"
+  hashed='\''^[A-Za-z0-9_][A-Za-z0-9_.-]*-[A-Za-z0-9_-]{8}[.][a-z0-9]+([.](map|gz|br))?$'\''
+  for dir in public public/build "$at"; do
+    if [ -L "$rel/$dir" ]; then return 0; fi
+  done
+  if [ -f "$list" ]; then
+    if [ -d "$rel/$at" ]; then
+      grep -E "$hashed" "$list" | (cd "$rel/$at" && xargs rm -f --) || return 1
+    fi
+    rm -f -- "$list"
+  fi
+  for name in $(kept); do
+    from="releases/$name"
+    if [ "$name" = "$folder" ] || [ ! -d "$from/$at" ] || [ -L "$from/$at" ]; then continue; fi
+    if [ -f "$from/.sokmo-not-live" ] && [ "$name" != "$previous" ]; then continue; fi
+    not_its_own=/dev/null
+    if [ -f "$from/.sokmo-older-files" ]; then not_its_own="$from/.sokmo-older-files"; fi
+    find "$from/$at" -maxdepth 1 -type f | sed '\''s|.*/||'\'' | grep -E "$hashed" | grep -vxF -f "$not_its_own" |
+      while read -r file; do
+        # A web server sends app.js.gz in place of app.js, so both have to come from one build.
+        plain=${file%.gz}
+        plain=${plain%.br}
+        if [ -e "$rel/$at/$file" ] || [ -e "$rel/$at/$plain" ]; then continue; fi
+        printf '\''%s\n'\'' "$file"
+      done > "$list.new"
+    if [ ! -s "$list.new" ]; then continue; fi
+    mkdir -p -- "$rel/$at" || return 1
+    cat "$list.new" >> "$list" || return 1
+    (cd "$from/$at" && xargs sh -c '\''ln -- "$@" "$0"'\'' "$base/$rel/$at") < "$list.new" || return 1
+  done
+  rm -f -- "$list.new"
+  if [ -f "$list" ]; then
+    echo "Kept $(wc -l < "$list" | tr -d '\'' '\'') scripts and styles of earlier releases for pages that are still open"
+  fi
+}
+older_files || echo "Pages that are open now may miss their old scripts and styles." >&2
+touch "$rel/.sokmo-release"
+rm -f -- "$rel/.sokmo-not-live"
+ln -sfn "$rel" current.sokmo-new
+mv -T -- current.sokmo-new current
+rm -f -- releases/.sokmo-going-back
+echo "sokmo:switched"
+echo "sokmo:switched_at=$(date +%s)"
+echo "current now points at $rel"
+prune_not_live "$previous"
+'
+
+--- stdin
+
+=== deploy.restart: sudo -n /usr/sbin/sokmo-agent unit 21 restart all
+set -eu
+sudo -n /usr/sbin/sokmo-agent unit 21 restart all
+echo 'Restarted plain-example-net-web.service, plain-example-net-worker@1.service'
+
+--- stdin
+
+=== deploy.schedule_interrupt: ./shop schedule:interrupt
+set -eu
+exec sudo -n -u site_21 /usr/bin/dash -c 'set -eu
+umask 027
+fail() { printf '\''%s\n'\'' "$*" >&2; exit 1; }
+base='\''/home/site_21/plain-example-net'\''
+bin='\''shop'\''
+folder='\'''\''
+rel="releases/$folder"
+cd "$base" || fail "The site directory $base does not exist."
+views_present() { [ -d "$dir/resources/views" ]; }
+
+complete() {
+  dir="releases/$1"
+  [ ! -L "$dir" ] && [ -f "$dir/.sokmo-release" ] && [ ! -L "$dir/.sokmo-release" ] &&
+    printf '\''%s\n'\'' "$1" | cmp -s - "$dir/.sokmo-release" &&
+    [ -x "$dir/$bin" ] && [ -d "$dir/public" ] &&
+    views_present
+}
+linked() {
+  complete "$1" && [ -L "releases/$1/.env" ] && [ -L "releases/$1/storage" ]
+}
+kept() {
+  set --
+  for marker in releases/*/.sokmo-release; do
+    name=${marker#releases/}
+    name=${name%/.sokmo-release}
+    case "$name" in '\'''\''|*[!0-9a-f-]*) continue ;; esac
+    printf '\''%s\n'\'' "$name" | grep -Eq '\''^[0-9a-f]{7,64}(-[1-9][0-9]{0,19})?$'\'' || continue
+    if linked "$name"; then set -- "$@" "$marker"; fi
+  done
+  if [ "$#" -gt 0 ]; then
+    markers=$(ls -1t "$@") || return 1
+    for marker in $markers; do
+      name=${marker#releases/}
+      echo "${name%/.sokmo-release}"
+    done
+  fi
+}
+
+cd "$base/current"
+"./$bin" schedule:interrupt </dev/null || echo '\''schedule:interrupt failed; the scheduler picks up the release at the next minute.'\'' >&2
+'
+
+--- stdin
+
+=== deploy.download: download https://example.net/artifact.zip?… into releases/4f2a9c1e-7
+set -eu
+exec sudo -n -u site_21 /usr/bin/dash -c 'set -eu
+umask 027
+fail() { printf '\''%s\n'\'' "$*" >&2; exit 1; }
+base='\''/home/site_21/plain-example-net'\''
+bin='\''shop'\''
+folder='\''4f2a9c1e-7'\''
+rel="releases/$folder"
+cd "$base" || fail "The site directory $base does not exist."
+views_present() { [ -d "$dir/resources/views" ]; }
+
+complete() {
+  dir="releases/$1"
+  [ ! -L "$dir" ] && [ -f "$dir/.sokmo-release" ] && [ ! -L "$dir/.sokmo-release" ] &&
+    printf '\''%s\n'\'' "$1" | cmp -s - "$dir/.sokmo-release" &&
+    [ -x "$dir/$bin" ] && [ -d "$dir/public" ] &&
+    views_present
+}
+linked() {
+  complete "$1" && [ -L "releases/$1/.env" ] && [ -L "releases/$1/storage" ]
+}
+kept() {
+  set --
+  for marker in releases/*/.sokmo-release; do
+    name=${marker#releases/}
+    name=${name%/.sokmo-release}
+    case "$name" in '\'''\''|*[!0-9a-f-]*) continue ;; esac
+    printf '\''%s\n'\'' "$name" | grep -Eq '\''^[0-9a-f]{7,64}(-[1-9][0-9]{0,19})?$'\'' || continue
+    if linked "$name"; then set -- "$@" "$marker"; fi
+  done
+  if [ "$#" -gt 0 ]; then
+    markers=$(ls -1t "$@") || return 1
+    for marker in $markers; do
+      name=${marker#releases/}
+      echo "${name%/.sokmo-release}"
+    done
+  fi
+}
+
+
+built_with() {
+  file="releases/$folder/.sokmo-built-with"
+  if [ -f "$file" ] && [ ! -L "$file" ]; then
+    echo "sokmo:built_with=$(head -c 64 "$file" | head -n 1)"
+  fi
+}
+
+prune_not_live() {
+  live='\'''\''
+  if [ -L current ]; then live=$(basename "$(readlink current)"); fi
+  newest='\'''\''
+  for mark in $(ls -1t releases/*/.sokmo-not-live 2>/dev/null || true); do
+    name=${mark#releases/}
+    name=${name%/.sokmo-not-live}
+    printf '\''%s\n'\'' "$name" | grep -Eq '\''^[0-9a-f]{7,64}(-[1-9][0-9]{0,19})?$'\'' || continue
+    if [ "$name" = "$folder" ] || [ "$name" = "$live" ] || [ "$name" = "$1" ]; then continue; fi
+    if [ -z "$newest" ]; then newest=$name; continue; fi
+    if rm -f -- "releases/$name/.sokmo-release" && rm -rf -- "releases/$name"; then
+      echo "Removed release $name, which never went live"
+    else
+      echo "Could not remove release $name" >&2
+    fi
+  done
+}
+mkdir -p releases shared/storage
+# Partial downloads that a killed deploy left behind.
+find releases -maxdepth 1 -name '\''.partial-*'\'' -mmin +1440 -exec rm -rf {} + 2>/dev/null || true
+# The migration of an earlier deploy can still run, and it needs its release.
+(
+  flock -n 9 && true || exit 0
+  prune_not_live '\'''\''
+) 9< releases
+if [ -f "$rel/.sokmo-release" ]; then
+  if complete "$folder"; then
+    echo "Release $folder is already on the server; using it as it is."
+    built_with
+    exit 0
+  fi
+  echo "Release $folder is on the server but incomplete; downloading it again."
+fi
+not_live() {
+  if [ -L current ] && [ "$(basename "$(readlink current)")" = "$folder" ]; then
+    fail "current points at the incomplete release $folder. Point it at a complete release first."
+  fi
+}
+not_live
+tmp="releases/.partial-$folder"
+rm -rf -- "$tmp"
+mkdir -- "$tmp"
+trap '\''rm -rf -- "$tmp"'\'' EXIT
+trap '\''exit 1'\'' HUP INT TERM
+echo "Downloading the artifact"
+# The signed URL arrives on standard input as curl config. It stays in a file only the app user
+# can read, inside the partial release, and goes once the download is done.
+src="$tmp/.source"
+(umask 077; cat > "$src")
+get() { curl --disable --fail --silent --show-error --location --proto '\''=https'\'' --proto-redir '\''=https'\'' --retry 3 --connect-timeout 15 --config "$src" "$@"; }
+# One connection to GitHub'\''s artifact storage can be slow from far away (about 180 KB/s from
+# Singapore), so an artifact downloads in parallel byte ranges when the storage serves them.
+size=$(get --range 0-0 --output /dev/null --dump-header - | tr -d '\''\r'\'' | awk '\''tolower($1) == "content-range:" { n = split($3, a, "/"); print a[n] }'\'' | tail -n 1)
+case "$size" in '\'''\''|*[!0-9]*) size=0 ;; esac
+parts=$(( size / 262144 ))
+[ "$parts" -le 32 ] || parts=32
+if [ "$size" -ge 1048576 ]; then
+  echo "Downloading $size bytes in $parts parts"
+  chunk=$(( (size + parts - 1) / parts ))
+  i=0
+  pids=""
+  while [ "$i" -lt "$parts" ]; do
+    from=$(( i * chunk ))
+    to=$(( from + chunk - 1 ))
+    [ "$to" -lt "$size" ] || to=$(( size - 1 ))
+    get --range "$from-$to" --output "$tmp/.part$i" &
+    pids="$pids $!"
+    i=$(( i + 1 ))
+  done
+  for pid in $pids; do
+    wait "$pid" || fail "A part of the artifact download failed."
+  done
+  : > "$tmp/.artifact"
+  i=0
+  while [ "$i" -lt "$parts" ]; do
+    cat "$tmp/.part$i" >> "$tmp/.artifact"
+    rm -f -- "$tmp/.part$i"
+    i=$(( i + 1 ))
+  done
+  [ "$(wc -c < "$tmp/.artifact" | tr -d '\'' '\'')" -eq "$size" ] || fail "The artifact download came back with the wrong size."
+else
+  get --output "$tmp/.artifact"
+fi
+rm -f -- "$src"
+echo "Downloaded $(wc -c < "$tmp/.artifact" | tr -d '\'' '\'') bytes"
+want='\''abababababababababababababababababababababababababababababababab'\''
+if [ -n "$want" ]; then
+  if command -v sha256sum >/dev/null 2>&1; then
+    got=$(sha256sum "$tmp/.artifact" | cut -d '\'' '\'' -f 1)
+  else
+    got=$(shasum -a 256 "$tmp/.artifact" | cut -d '\'' '\'' -f 1)
+  fi
+  [ "$got" = "$want" ] || fail "The artifact does not match the SHA-256 digest its build recorded ($want), so it was changed or damaged on the way. Not deploying it."
+  echo "The artifact matches the SHA-256 digest its build recorded"
+fi
+if unzip -tq "$tmp/.artifact" >/dev/null 2>&1; then
+  mkdir -- "$tmp/.unzipped"
+  unzip -q "$tmp/.artifact" -d "$tmp/.unzipped"
+  set -- "$tmp"/.unzipped/*.tar.gz
+  if [ "$#" -eq 1 ] && [ -f "$1" ]; then
+    tar -xzf "$1" -C "$tmp"
+  else
+    cp -R "$tmp/.unzipped/." "$tmp/"
+  fi
+  rm -rf -- "$tmp/.unzipped"
+else
+  tar -xzf "$tmp/.artifact" -C "$tmp"
+fi
+rm -f -- "$tmp/.artifact"
+[ -f "$tmp/$bin" ] || fail "The artifact has no file named $bin at its top level."
+chmod 0755 "$tmp/$bin"
+[ -d "$tmp/public" ] || fail "The artifact has no public/ directory."
+[ -d "$tmp/resources/views" ] || fail "The artifact has no resources/views/ directory, which a Laravel for Rust app reads at runtime."
+rm -f -- "$tmp/.sokmo-release"
+printf '\''%s\n'\'' "$folder" > "$tmp/.sokmo-release"
+rm -rf -- "$tmp/.sokmo-not-live" "$tmp/.sokmo-older-files"
+: > "$tmp/.sokmo-not-live"
+if [ -e "$rel" ] || [ -L "$rel" ]; then
+  # Another command can use what is there, or can have repaired it during the download.
+  exec 9< releases
+flock -w 5 9 || fail "Another command of this site is still running. Wait for it to finish, then try again."
+true || fail "Another command of this site is still running. Wait for it to finish, then try again."
+  if complete "$folder"; then
+    echo "Release $folder is already on the server; using it as it is."
+    built_with
+    exit 0
+  fi
+  not_live
+  rm -rf -- "$rel"
+fi
+mv -T -- "$tmp" "$rel"
+trap - EXIT HUP INT TERM
+echo "Release $folder is ready in $rel"
+built_with
+'
+
+--- stdin
+url = "https://example.net/artifact.zip?signature=planted"
+
+=== deploy.link_shared: ln -s shared/.env shared/storage into releases/4f2a9c1e-7
+set -eu
+exec sudo -n -u site_21 /usr/bin/dash -c 'set -eu
+umask 027
+fail() { printf '\''%s\n'\'' "$*" >&2; exit 1; }
+base='\''/home/site_21/plain-example-net'\''
+bin='\''shop'\''
+folder='\''4f2a9c1e-7'\''
+rel="releases/$folder"
+cd "$base" || fail "The site directory $base does not exist."
+views_present() { [ -d "$dir/resources/views" ]; }
+
+complete() {
+  dir="releases/$1"
+  [ ! -L "$dir" ] && [ -f "$dir/.sokmo-release" ] && [ ! -L "$dir/.sokmo-release" ] &&
+    printf '\''%s\n'\'' "$1" | cmp -s - "$dir/.sokmo-release" &&
+    [ -x "$dir/$bin" ] && [ -d "$dir/public" ] &&
+    views_present
+}
+linked() {
+  complete "$1" && [ -L "releases/$1/.env" ] && [ -L "releases/$1/storage" ]
+}
+kept() {
+  set --
+  for marker in releases/*/.sokmo-release; do
+    name=${marker#releases/}
+    name=${name%/.sokmo-release}
+    case "$name" in '\'''\''|*[!0-9a-f-]*) continue ;; esac
+    printf '\''%s\n'\'' "$name" | grep -Eq '\''^[0-9a-f]{7,64}(-[1-9][0-9]{0,19})?$'\'' || continue
+    if linked "$name"; then set -- "$@" "$marker"; fi
+  done
+  if [ "$#" -gt 0 ]; then
+    markers=$(ls -1t "$@") || return 1
+    for marker in $markers; do
+      name=${marker#releases/}
+      echo "${name%/.sokmo-release}"
+    done
+  fi
+}
+
+complete "$folder" || fail "Release $folder was not downloaded completely."
+[ -f shared/.env ] || fail "shared/.env is missing. Save the site'\''s environment before deploying."
+key_missing=0
+grep -Eq '\''^APP_KEY=.*[[:alnum:]]'\'' shared/.env || key_missing=$?
+[ "$key_missing" -le 1 ] || fail "Sokmo cannot read shared/.env as the site'\''s user. Check who owns the file."
+mkdir -p shared/storage
+for item in .env storage; do
+  if [ -L "$rel/$item" ] && [ "$(readlink "$rel/$item")" = "$base/shared/$item" ]; then
+    continue
+  fi
+  rm -rf -- "$rel/$item"
+  ln -s "$base/shared/$item" "$rel/$item"
+done
+echo "Linked shared/.env and shared/storage into $rel"
+exec 9< "$base/shared"
+flock -w 50 9 || { echo '\''Another change of shared/.env is still going. Try again in a minute.'\'' >&2; exit 5; }
+if [ "$key_missing" -eq 1 ] && ! grep -Eq '\''^APP_KEY=.*[[:alnum:]]'\'' shared/.env; then
+  out=$(cd "$rel" && "./$bin" key:generate --show </dev/null)
+  key=$(printf '\''%s\n'\'' "$out" | tail -n 1)
+  case "$key" in
+    base64:?*) ;;
+    *) fail "key:generate --show did not print a key." ;;
+  esac
+  (umask 077; { grep -v '\''^APP_KEY='\'' shared/.env || [ $? -eq 1 ]; printf '\''APP_KEY=%s\n'\'' "$key"; } > shared/.env.sokmo-new)
+  mv -f shared/.env.sokmo-new shared/.env
+  echo "Generated APP_KEY on the server and saved it in shared/.env. It is not shown here."
+fi
+'
+
+--- stdin
+
+=== deploy.migrate: ./shop migrate --force
+set -eu
+exec sudo -n -u site_21 /usr/bin/dash -c 'set -eu
+umask 027
+fail() { printf '\''%s\n'\'' "$*" >&2; exit 1; }
+base='\''/home/site_21/plain-example-net'\''
+bin='\''shop'\''
+folder='\''4f2a9c1e-7'\''
+rel="releases/$folder"
+cd "$base" || fail "The site directory $base does not exist."
+views_present() { [ -d "$dir/resources/views" ]; }
+
+complete() {
+  dir="releases/$1"
+  [ ! -L "$dir" ] && [ -f "$dir/.sokmo-release" ] && [ ! -L "$dir/.sokmo-release" ] &&
+    printf '\''%s\n'\'' "$1" | cmp -s - "$dir/.sokmo-release" &&
+    [ -x "$dir/$bin" ] && [ -d "$dir/public" ] &&
+    views_present
+}
+linked() {
+  complete "$1" && [ -L "releases/$1/.env" ] && [ -L "releases/$1/storage" ]
+}
+kept() {
+  set --
+  for marker in releases/*/.sokmo-release; do
+    name=${marker#releases/}
+    name=${name%/.sokmo-release}
+    case "$name" in '\'''\''|*[!0-9a-f-]*) continue ;; esac
+    printf '\''%s\n'\'' "$name" | grep -Eq '\''^[0-9a-f]{7,64}(-[1-9][0-9]{0,19})?$'\'' || continue
+    if linked "$name"; then set -- "$@" "$marker"; fi
+  done
+  if [ "$#" -gt 0 ]; then
+    markers=$(ls -1t "$@") || return 1
+    for marker in $markers; do
+      name=${marker#releases/}
+      echo "${name%/.sokmo-release}"
+    done
+  fi
+}
+
+complete "$folder" || fail "Release $folder was not downloaded completely."
+exec 9< releases
+flock -w 5 9 || fail "Another command of this site is still running. Wait for it to finish, then try again."
+cd "$rel"
+exec "./$bin" migrate --force </dev/null
+'
+
+--- stdin
+
+=== deploy.switch: ln -sfn releases/4f2a9c1e-7 current.sokmo-new && mv -T current.sokmo-new current
+set -eu
+exec sudo -n -u site_21 /usr/bin/dash -c 'set -eu
+umask 027
+fail() { printf '\''%s\n'\'' "$*" >&2; exit 1; }
+base='\''/home/site_21/plain-example-net'\''
+bin='\''shop'\''
+folder='\''4f2a9c1e-7'\''
+rel="releases/$folder"
+cd "$base" || fail "The site directory $base does not exist."
+views_present() { [ -d "$dir/resources/views" ]; }
+
+complete() {
+  dir="releases/$1"
+  [ ! -L "$dir" ] && [ -f "$dir/.sokmo-release" ] && [ ! -L "$dir/.sokmo-release" ] &&
+    printf '\''%s\n'\'' "$1" | cmp -s - "$dir/.sokmo-release" &&
+    [ -x "$dir/$bin" ] && [ -d "$dir/public" ] &&
+    views_present
+}
+linked() {
+  complete "$1" && [ -L "releases/$1/.env" ] && [ -L "releases/$1/storage" ]
+}
+kept() {
+  set --
+  for marker in releases/*/.sokmo-release; do
+    name=${marker#releases/}
+    name=${name%/.sokmo-release}
+    case "$name" in '\'''\''|*[!0-9a-f-]*) continue ;; esac
+    printf '\''%s\n'\'' "$name" | grep -Eq '\''^[0-9a-f]{7,64}(-[1-9][0-9]{0,19})?$'\'' || continue
+    if linked "$name"; then set -- "$@" "$marker"; fi
+  done
+  if [ "$#" -gt 0 ]; then
+    markers=$(ls -1t "$@") || return 1
+    for marker in $markers; do
+      name=${marker#releases/}
+      echo "${name%/.sokmo-release}"
+    done
+  fi
+}
+
+
+prune_not_live() {
+  live='\'''\''
+  if [ -L current ]; then live=$(basename "$(readlink current)"); fi
+  newest='\'''\''
+  for mark in $(ls -1t releases/*/.sokmo-not-live 2>/dev/null || true); do
+    name=${mark#releases/}
+    name=${name%/.sokmo-not-live}
+    printf '\''%s\n'\'' "$name" | grep -Eq '\''^[0-9a-f]{7,64}(-[1-9][0-9]{0,19})?$'\'' || continue
+    if [ "$name" = "$folder" ] || [ "$name" = "$live" ] || [ "$name" = "$1" ]; then continue; fi
+    if [ -z "$newest" ]; then newest=$name; continue; fi
+    if rm -f -- "releases/$name/.sokmo-release" && rm -rf -- "releases/$name"; then
+      echo "Removed release $name, which never went live"
+    else
+      echo "Could not remove release $name" >&2
+    fi
+  done
+}
+exec 9< releases
+flock -w 50 9 || fail "Another command of this site is still running. Wait for it to finish, then try again."
+linked "$folder" || fail "Release $folder was not downloaded completely, so current stays where it is."
+previous='\'''\''
+if [ -L current ]; then
+  previous=$(basename "$(readlink current)")
+  if ! linked "$previous"; then
+    echo "current pointed at $previous, which is not a complete release, so there is nothing to roll back to."
+    previous='\'''\''
+  fi
+elif [ -e current ]; then
+  fail "current is not a symlink. Move it away by hand."
+fi
+echo "sokmo:previous=$previous"
+
+older_files() {
+  at=public/build/assets
+  list="$rel/.sokmo-older-files"
+  hashed='\''^[A-Za-z0-9_][A-Za-z0-9_.-]*-[A-Za-z0-9_-]{8}[.][a-z0-9]+([.](map|gz|br))?$'\''
+  for dir in public public/build "$at"; do
+    if [ -L "$rel/$dir" ]; then return 0; fi
+  done
+  if [ -f "$list" ]; then
+    if [ -d "$rel/$at" ]; then
+      grep -E "$hashed" "$list" | (cd "$rel/$at" && xargs rm -f --) || return 1
+    fi
+    rm -f -- "$list"
+  fi
+  for name in $(kept); do
+    from="releases/$name"
+    if [ "$name" = "$folder" ] || [ ! -d "$from/$at" ] || [ -L "$from/$at" ]; then continue; fi
+    if [ -f "$from/.sokmo-not-live" ] && [ "$name" != "$previous" ]; then continue; fi
+    not_its_own=/dev/null
+    if [ -f "$from/.sokmo-older-files" ]; then not_its_own="$from/.sokmo-older-files"; fi
+    find "$from/$at" -maxdepth 1 -type f | sed '\''s|.*/||'\'' | grep -E "$hashed" | grep -vxF -f "$not_its_own" |
+      while read -r file; do
+        # A web server sends app.js.gz in place of app.js, so both have to come from one build.
+        plain=${file%.gz}
+        plain=${plain%.br}
+        if [ -e "$rel/$at/$file" ] || [ -e "$rel/$at/$plain" ]; then continue; fi
+        printf '\''%s\n'\'' "$file"
+      done > "$list.new"
+    if [ ! -s "$list.new" ]; then continue; fi
+    mkdir -p -- "$rel/$at" || return 1
+    cat "$list.new" >> "$list" || return 1
+    (cd "$from/$at" && xargs sh -c '\''ln -- "$@" "$0"'\'' "$base/$rel/$at") < "$list.new" || return 1
+  done
+  rm -f -- "$list.new"
+  if [ -f "$list" ]; then
+    echo "Kept $(wc -l < "$list" | tr -d '\'' '\'') scripts and styles of earlier releases for pages that are still open"
+  fi
+}
+older_files || echo "Pages that are open now may miss their old scripts and styles." >&2
+touch "$rel/.sokmo-release"
+rm -f -- "$rel/.sokmo-not-live"
+ln -sfn "$rel" current.sokmo-new
+mv -T -- current.sokmo-new current
+rm -f -- releases/.sokmo-going-back
+echo "sokmo:switched"
+echo "sokmo:switched_at=$(date +%s)"
+echo "current now points at $rel"
+prune_not_live "$previous"
+'
+
+--- stdin
+
+=== deploy.restart: sudo -n /usr/sbin/sokmo-agent unit 21 restart all
+set -eu
+sudo -n /usr/sbin/sokmo-agent unit 21 restart all
+echo 'Restarted plain-example-net-web.service, plain-example-net-worker@1.service'
+
+--- stdin
+
+=== deploy.schedule_interrupt: ./shop schedule:interrupt
+set -eu
+exec sudo -n -u site_21 /usr/bin/dash -c 'set -eu
+umask 027
+fail() { printf '\''%s\n'\'' "$*" >&2; exit 1; }
+base='\''/home/site_21/plain-example-net'\''
+bin='\''shop'\''
+folder='\'''\''
+rel="releases/$folder"
+cd "$base" || fail "The site directory $base does not exist."
+views_present() { [ -d "$dir/resources/views" ]; }
+
+complete() {
+  dir="releases/$1"
+  [ ! -L "$dir" ] && [ -f "$dir/.sokmo-release" ] && [ ! -L "$dir/.sokmo-release" ] &&
+    printf '\''%s\n'\'' "$1" | cmp -s - "$dir/.sokmo-release" &&
+    [ -x "$dir/$bin" ] && [ -d "$dir/public" ] &&
+    views_present
+}
+linked() {
+  complete "$1" && [ -L "releases/$1/.env" ] && [ -L "releases/$1/storage" ]
+}
+kept() {
+  set --
+  for marker in releases/*/.sokmo-release; do
+    name=${marker#releases/}
+    name=${name%/.sokmo-release}
+    case "$name" in '\'''\''|*[!0-9a-f-]*) continue ;; esac
+    printf '\''%s\n'\'' "$name" | grep -Eq '\''^[0-9a-f]{7,64}(-[1-9][0-9]{0,19})?$'\'' || continue
+    if linked "$name"; then set -- "$@" "$marker"; fi
+  done
+  if [ "$#" -gt 0 ]; then
+    markers=$(ls -1t "$@") || return 1
+    for marker in $markers; do
+      name=${marker#releases/}
+      echo "${name%/.sokmo-release}"
+    done
+  fi
+}
+
+cd "$base/current"
+"./$bin" schedule:interrupt </dev/null || echo '\''schedule:interrupt failed; the scheduler picks up the release at the next minute.'\'' >&2
+'
+
+--- stdin
+

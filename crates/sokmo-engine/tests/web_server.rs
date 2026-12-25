@@ -674,6 +674,33 @@ fn the_root_commands_for_caddy_stay_the_same() {
     golden("caddy-commands.txt", &out);
 }
 
+/// A site whose release GitHub builds gets the same commands, whatever its server can do besides.
+#[test]
+fn the_commands_of_a_deploy_from_github_stay_the_same() {
+    let sites = sites();
+    let mut out = String::new();
+    for (site, tries) in [(&sites[0], false), (&sites[7], false), (&sites[7], true)] {
+        let release = Release {
+            sha: "4f2a9c1e".into(),
+            artifact_url: Some("https://example.net/artifact.zip?signature=planted".into()),
+            build_id: Some(7),
+            artifact_sha256: Some("ab".repeat(32)),
+        };
+        let options = DeployOptions {
+            try_release: tries,
+            ..DeployOptions::default()
+        };
+        let server = server(sokmo_engine::agent::USER, WebServer::Nginx);
+        let plan = DeployPlan::new(&server, site.clone(), release, options).unwrap();
+        for command in plan.steps().iter().filter_map(|step| plan.command(step.key)) {
+            show(&mut out, command);
+            let input = command.stdin.as_deref().unwrap_or_default();
+            writeln!(out, "--- stdin\n{}", String::from_utf8_lossy(input)).unwrap();
+        }
+    }
+    golden("deploy-commands.txt", &out);
+}
+
 fn link_shared(web_server: WebServer) -> RemoteCommand {
     let release = Release {
         sha: "4f2a9c1e".into(),

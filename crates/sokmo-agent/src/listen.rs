@@ -1,9 +1,9 @@
-//! Runs apt and dpkg, and passes on what they print while they work.
+//! Runs programs such as apt, and passes on what they print while they work.
 
 use std::fs::File;
-use std::io::{ErrorKind, Read};
+use std::io::{ErrorKind, Read, Write};
 use std::os::fd::{AsRawFd, OwnedFd};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -13,6 +13,8 @@ use sokmo_engine::job::plain_line;
 pub type Hear<'a> = &'a dyn Fn(Option<&str>);
 
 const TICK: Duration = Duration::from_secs(1);
+/// For a program whose memory is looked at meanwhile.
+pub const OFTEN: Duration = Duration::from_millis(250);
 /// What comes after this in one line is dropped.
 const LONGEST_LINE: usize = 4096;
 /// apt's errors are short. More than this comes only from something broken.
@@ -24,13 +26,15 @@ const LAST_READS: u32 = 64;
 struct Pipe {
     file: Option<File>,
     line: Vec<u8>,
+    clean: fn(&str) -> String,
 }
 
 impl Pipe {
-    fn new(end: Option<impl Into<OwnedFd>>) -> Self {
+    fn new(end: Option<impl Into<OwnedFd>>, clean: fn(&str) -> String) -> Self {
         Self {
             file: end.map(|end| File::from(end.into())),
             line: Vec::new(),
+            clean,
         }
     }
 
@@ -59,7 +63,7 @@ impl Pipe {
     }
 
     fn end_line(&mut self, hear: Hear) {
-        let line = plain_line(&String::from_utf8_lossy(&self.line));
+        let line = (self.clean)(&String::from_utf8_lossy(&self.line));
         self.line.clear();
         if !line.is_empty() {
             hear(Some(&line));
@@ -70,13 +74,39 @@ impl Pipe {
 /// Whether the command ended well, and its errors. After the start nothing here gives up before the
 /// command ended: a dpkg that nobody waits for leaves apt broken.
 pub fn run(command: &mut Command, hear: Hear) -> Result<(bool, String)> {
+    let (status, errors) = run_with(command, &[], TICK, plain_line, hear)?;
+    Ok((status.success(), errors))
+}
+
+/// The same with an input, which has to fit into a pipe, with another pause between two silences, and with
+/// what makes a line fit to be read.
+pub fn run_with(
+    command: &mut Command,
+    input: &[u8],
+    tick: Duration,
+    clean: fn(&str) -> String,
+    hear: Hear,
+) -> Result<(ExitStatus, String)> {
     let mut child = command
-        .stdin(Stdio::null())
+        .stdin(if input.is_empty() {
+            Stdio::null()
+        } else {
+            Stdio::piped()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .with_context(|| format!("starting {}", command.get_program().display()))?;
-    let mut pipes = [Pipe::new(child.stdout.take()), Pipe::new(child.stderr.take())];
+    if let Some(mut stdin) = child.stdin.take()
+        && let Err(error) = stdin.write_all(input)
+        && error.kind() != ErrorKind::BrokenPipe
+    {
+        return Err(error.into());
+    }
+    let mut pipes = [
+        Pipe::new(child.stdout.take(), clean),
+        Pipe::new(child.stderr.take(), clean),
+    ];
     let mut errors = Vec::new();
     let mut buffer = vec![0; 16 * 1024];
     let mut ticked = Instant::now();
@@ -87,7 +117,7 @@ pub fn run(command: &mut Command, hear: Hear) -> Result<(bool, String)> {
         if ended {
             last_reads += 1;
         }
-        let wait = if ended { Duration::ZERO } else { TICK };
+        let wait = if ended { Duration::ZERO } else { tick };
         let ready = readable(&pipes, wait);
         if ended && (last_reads > LAST_READS || !ready.contains(&true)) {
             break;
@@ -99,7 +129,7 @@ pub fn run(command: &mut Command, hear: Hear) -> Result<(bool, String)> {
                 errors.extend_from_slice(&data[..data.len().min(room)]);
             }
         }
-        if ticked.elapsed() >= TICK {
+        if ticked.elapsed() >= tick {
             hear(None);
             ticked = Instant::now();
         }
@@ -108,7 +138,7 @@ pub fn run(command: &mut Command, hear: Hear) -> Result<(bool, String)> {
         pipe.end_line(hear);
     }
     let status = child.wait()?;
-    Ok((status.success(), String::from_utf8_lossy(&errors).into_owned()))
+    Ok((status, String::from_utf8_lossy(&errors).into_owned()))
 }
 
 /// Which pipes have something to read, or their end.

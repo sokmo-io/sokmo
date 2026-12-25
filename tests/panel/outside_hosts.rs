@@ -8,8 +8,15 @@ use std::path::Path;
 
 const PAGE: &str = include_str!("../../docs/connections.md");
 
-/// They look like hosts, but nothing opens them: two XML formats, a package source and a Go module.
-const ONLY_NAMES: [&str; 4] = ["www.w3.org", "s3.amazonaws.com", "deb.sury.org", "go.laravel.com"];
+/// They look like hosts, but nothing opens them: two XML formats, a package source, a Go module and the first
+/// line of a file that Git LFS left in place of another.
+const ONLY_NAMES: [&str; 5] = [
+    "www.w3.org",
+    "s3.amazonaws.com",
+    "deb.sury.org",
+    "go.laravel.com",
+    "git-lfs.github.com",
+];
 
 /// Without `://` in front, only these endings make a host. `restore.run` and `disk.sh` are code and files.
 const ENDINGS: [&str; 8] = ["com", "org", "net", "io", "dev", "ai", "cloud", "eu"];

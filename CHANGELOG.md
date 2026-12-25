@@ -1590,6 +1590,37 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 - Caddy waits for up to 30 seconds for an app on a port, and it was 10. That is longer than the 20 seconds in which the old
   release may finish its requests. It tries again every 500 ms, and it was 250. Existing sites get the new file with this
   version. Caddy reloads, and no app restarts.
+- `build start` builds a release of a Laravel PHP site from the code of one commit, on the site's own server. It runs the
+  steps of the workflow file with the same commands: the code, the packages, the scripts of the app, the checks and
+  `release.tar.gz`. `build status`, `build stop` and `build log <id> <from>` tell how it goes. One build runs at a time, and
+  other jobs of the agent go on beside it. The build goes on when the panel is away.
+- A build runs as `sokmo-build`, a user that owns nothing else, and each step is a unit of its own. It sees the code, the
+  kept packages of its site, PHP and Composer. It does not see other sites, their `.env`, the agent, other builds or other
+  processes. It cannot reach a port or socket of the server, private networks or the address where clouds give out their
+  data. Only names are asked at the server's own resolver. The table `inet sokmo_builds` closes that before a step begins.
+  It cannot open a port either, so it never takes the one of a site that restarts.
+- The user `sokmo-build` has a mark of its own, `/var/lib/sokmo/build-user`, with its number and an identity that is also
+  its comment. When the server has one that Sokmo did not make, the build is refused and says so, and removing the package
+  leaves that user alone. A new site cannot have this name for its user or its database, also when an older panel asks. A
+  site that has it stays as it is, and its server refuses builds with one sentence.
+- The unit of a build is `sokmo-build-<id>.service`. Updates of Ubuntu do not restart it, and the list of what an
+  update changed does not name it. A site whose name begins the same is still named there.
+- A build gets the processor and the disk after everything else, and has limits for memory, disk, processes and time. A
+  tenth of the disk, between 1 and 5 GB, stays free. When memory or disk gets short, the build ends and no site does. The
+  answer says what was missing, with numbers. The copy that the deploy makes of the packed release is counted too, and a
+  disk that has room but cannot take more files has an answer of its own.
+- The sign-in for private packages is there only while Composer downloads, without scripts and plugins. It is in no
+  argument, unit, status or log. The log has no address of the code either.
+- Code with a path or a link that leads out, with a submodule or files in Git LFS, or that needs Node.js, is refused before
+  anything is built.
+- After a build, also one that failed, was stopped or was cut off by a restart, its folder is gone. Up to 500 MB of packages
+  stay for each site, and go with the site. The packed release moves to its place, so it never takes its room twice.
+- The agent gets Composer 2 from getcomposer.org when the first build needs it, and checks it against the published
+  SHA-256. It keeps the version from before. A change names the version to have, so asking twice changes nothing more, and
+  after a cut the answer says which one is there.
+  "Could not get" and "could not save" are two answers. An own Composer of the server is not used and not changed.
+- `site command <id> <release>` runs a command from standard input for a deploy, as the user of the site, with the sandbox
+  of its scheduler and for at most 10 minutes.
 
 ### 0.16.0 — 2026-12-25
 

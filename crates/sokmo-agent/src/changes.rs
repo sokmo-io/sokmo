@@ -19,6 +19,7 @@ use sokmo_engine::updates::changes::{ProgramChange, SAME_CHANGE, ServerChange, S
 use crate::SYSTEMCTL;
 use crate::database::MYSQL_UNIT;
 use crate::host::{self, Host};
+use crate::jobs::is_job_unit;
 use crate::php::{dpkg_is_busy, while_dpkg_works};
 use crate::registry::{self, Record};
 use crate::system::{self, timer};
@@ -450,9 +451,10 @@ impl<'a, H: Host> Changes<'a, H> {
         let mut units = self.units("running")?;
         // These come and go with a login, a job or a timer.
         units.retain(|unit| {
-            !["run-", "sokmo-job-", "user@", "sokmo-changes.", "sokmo-updates."]
-                .iter()
-                .any(|start| unit.starts_with(start))
+            !is_job_unit(unit)
+                && !["run-", "user@", "sokmo-changes.", "sokmo-updates."]
+                    .iter()
+                    .any(|start| unit.starts_with(start))
         });
         Ok(units)
     }
