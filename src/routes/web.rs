@@ -257,7 +257,9 @@ pub fn routes(route: &mut Router) {
         route.get("/sites/create", sites::create);
         route.get("/sites/create/repositories", site_sources::index);
         route.get("/sites/create/branches", site_sources::branches::index);
-        route.get("/sites/create/source", site_sources::show);
+        route
+            .get("/sites/create/source", site_sources::show)
+            .middleware(Throttle::per_minute(30).bucket("repository-files"));
         route.get("/sites/create/dns", site_sources::records::show);
         route.post("/sites", sites::store);
         // Before the page of one site, whose address could be any word. No site has a word as its ID.
@@ -299,7 +301,9 @@ pub fn routes(route: &mut Router) {
         route.post("/sites/{site}/domains", site_domains::store);
         route.put("/sites/{site}/domains/{name}", site_domains::update);
         route.delete("/sites/{site}/domains/{name}", site_domains::destroy);
-        route.get("/sites/{site}/php-version", site_php::index);
+        route
+            .get("/sites/{site}/php-version", site_php::index)
+            .middleware(Throttle::per_minute(30).bucket("repository-files"));
         route
             .middleware(Throttle::per_minute(10).bucket("site-php"))
             .group(|route| {
@@ -487,7 +491,9 @@ pub fn routes(route: &mut Router) {
         route.post("/status-pages/{status_page}/incidents", incidents::store);
         route.put("/incidents/{site_incident}", incidents::update);
         route.delete("/incidents/{site_incident}", incidents::destroy);
-        route.post("/incidents/{site_incident}/notes", incident_notes::store);
+        route
+            .post("/incidents/{site_incident}/notes", incident_notes::store)
+            .middleware(Throttle::per_minute(20).bucket("incident-notes"));
         route.put(
             "/incidents/{site_incident}/notes/{incident_note}",
             incident_notes::update,

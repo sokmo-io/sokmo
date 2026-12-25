@@ -515,12 +515,23 @@ impl Follow {
         let connection = remote.connect_for_poll(&source.server).await?;
         let mut running = connection.runner.run(&source.read(lines)).await?;
         let mut cleaner = source.cleaner();
+        let mut entries = Vec::new();
+        let (mut sent, mut bytes) = (0, 0);
         while let Some(line) = running.next_line().await {
             if line.stream == OutputStream::Stdout {
                 cleaner.push(&line.text);
+                sent += 1;
+            }
+            for entry in cleaner.ready() {
+                bytes += size(&entry);
+                entries.push(entry);
+            }
+            // It was asked for so many. The shared buffer then shows what it has.
+            if sent > lines || bytes > 2 * MOST_BYTES {
+                return Ok(None);
             }
         }
-        let mut entries = cleaner.rest();
+        entries.extend(cleaner.rest());
         let ring = lock(&self.ring);
         let meeting = entries
             .iter()

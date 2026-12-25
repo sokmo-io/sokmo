@@ -16,6 +16,7 @@ use aws_sigv4::http_request::{
 use aws_sigv4::sign::v4;
 use laravel::http::client::{self, reqwest};
 use laravel::stream::TryStreamExt;
+use sokmo_engine::job::MAX_PARTS;
 use tokio::time::timeout;
 use url::Url;
 
@@ -29,6 +30,16 @@ const ANSWER_LIMIT: usize = 16 * 1024;
 /// A list holds at most 1,000 entries.
 const LIST_LIMIT: usize = 4 * 1024 * 1024;
 
+/// All pages together. S3 has 1,000 parts on a page. With 25, there is a third of a second for each of 400.
+const LIST_TIME: Duration = Duration::from_secs(2 * 60);
+/// S3 writes 34 letters, and never more than 40.
+const MOST_ETAG: usize = 256;
+const MOST_UPLOAD_ID: usize = 1024;
+/// A backup opens one upload, and one more when the panel stopped in between.
+pub const MOST_UPLOADS: usize = 10;
+/// The whole test of a connection with the look-up of its name, while a person waits.
+const TEST_TIME: Duration = Duration::from_secs(60);
+
 /// Why storage could not be used, in words safe to show and keep: no keys and none of the
 /// service's own text, which can repeat the access key.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -41,6 +52,8 @@ pub struct StorageError {
     pub refused: bool,
     /// Nobody knows whether storage did it: no answer came, or one that tells of trouble there.
     pub unsure: bool,
+    /// No answer came in time, so each try costs its whole time.
+    pub slow: bool,
     /// The field of the connection's form that most likely needs a change.
     pub field: Option<&'static str>,
 }
@@ -52,8 +65,14 @@ impl StorageError {
             missing: false,
             refused: false,
             unsure: false,
+            slow: false,
             field: None,
         }
+    }
+
+    /// A clean-up did what one try may do, and the next one goes on.
+    pub fn unfinished() -> Self {
+        Self::new("Storage still has unfinished uploads of this backup, so the clean-up goes on later.")
     }
 
     fn about(self, field: &'static str) -> Self {
@@ -83,6 +102,15 @@ impl<'a> From<&'a StorageConnection> for Place<'a> {
             prefix: connection.prefix.as_deref(),
             keys: &connection.keys,
         }
+    }
+}
+
+impl Place<'_> {
+    fn host_name(&self) -> String {
+        Url::parse(self.endpoint)
+            .ok()
+            .and_then(|url| url.host_str().map(str::to_owned))
+            .unwrap_or_default()
     }
 }
 
@@ -157,14 +185,34 @@ pub struct Bucket<'a> {
 /// upload in parts there and throws it away, because a backup needs rights of its own for that. One of
 /// them finds an upload whose ID got lost.
 pub async fn test(place: Place<'_>, resolver: &Resolver, allow_private: bool) -> Result<(), StorageError> {
-    let bucket = Bucket::open(place, resolver, allow_private).await?;
+    test_within(TEST_TIME, place, resolver, allow_private).await
+}
+
+/// [`test`] with its limit, for a look-up as slow as the storage.
+pub async fn test_within(
+    time: Duration,
+    place: Place<'_>,
+    resolver: &Resolver,
+    allow_private: bool,
+) -> Result<(), StorageError> {
     let name = format!("connection-test-{}.txt", laravel::str::uuid());
     let key = StorageConnection::key_in(place.prefix, &name);
+    let test = async { test_with(&Bucket::open(place, resolver, allow_private).await?, &key).await };
+    timeout(time, test).await.unwrap_or_else(|_| {
+        Err(StorageError::new(format!(
+            "{} answered too slowly for the test. The test file {key} may still be there.",
+            place.host_name()
+        ))
+        .about("endpoint"))
+    })
+}
+
+async fn test_with(bucket: &Bucket<'_>, key: &str) -> Result<(), StorageError> {
     let body = format!("Sokmo wrote this to test {key}. It is safe to delete.\n");
 
-    bucket.send(Operation::Write, &key, "", body.as_bytes()).await?;
-    let read = bucket.send(Operation::Read, &key, "", &[]).await;
-    let deleted = bucket.send(Operation::Delete, &key, "", &[]).await;
+    bucket.send(Operation::Write, key, "", body.as_bytes()).await?;
+    let read = bucket.send(Operation::Read, key, "", &[]).await;
+    let deleted = bucket.send(Operation::Delete, key, "", &[]).await;
 
     if read? != body {
         return Err(StorageError::new(
@@ -177,10 +225,10 @@ pub async fn test(place: Place<'_>, resolver: &Resolver, allow_private: bool) ->
     };
     deleted.map_err(|error| left(error, "file"))?;
 
-    let upload = bucket.begin(&key).await?;
-    let found = bucket.uploads_of(&key).await;
-    let listed = bucket.parts(&key, &upload).await;
-    let thrown_away = bucket.abort(&key, &upload).await;
+    let upload = bucket.begin(key).await?;
+    let found = bucket.uploads_of(key).await;
+    let listed = bucket.parts(key, &upload).await;
+    let thrown_away = bucket.abort(key, &upload).await;
     found?;
     listed?;
     thrown_away.map_err(|error| left(error, "upload"))
@@ -208,11 +256,14 @@ impl<'a> Bucket<'a> {
                     "The endpoint leads to a private or local address, which this panel doesn't allow.".to_owned(),
                 ));
             }
-            Ok(Err(ResolveError::Lookup | ResolveError::Unresolved(_))) | Err(_) => {
-                return Err(refused(format!(
-                    "Could not find {}. Check the endpoint for a typing mistake.",
-                    url.host_str().unwrap_or_default()
-                )));
+            answer @ (Ok(Err(ResolveError::Lookup | ResolveError::Unresolved(_))) | Err(_)) => {
+                return Err(StorageError {
+                    slow: answer.is_err(),
+                    ..refused(format!(
+                        "Could not find {}. Check the endpoint for a typing mistake.",
+                        url.host_str().unwrap_or_default()
+                    ))
+                });
             }
         };
         Ok(Self {
@@ -225,7 +276,7 @@ impl<'a> Bucket<'a> {
     pub async fn begin(&self, key: &str) -> Result<String, StorageError> {
         let answer = self.send(Operation::Begin, key, "uploads=", &[]).await?;
         tag(&answer, "UploadId")
-            .filter(|id| !id.is_empty() && id.len() <= 1024 && !id.contains('&'))
+            .filter(|id| !id.is_empty() && id.len() <= MOST_UPLOAD_ID && !id.contains('&'))
             .map(str::to_owned)
             .ok_or_else(|| {
                 StorageError::new("The storage service did not open an upload. Check that the endpoint is an S3 API.")
@@ -234,9 +285,18 @@ impl<'a> Bucket<'a> {
 
     /// Every part storage has for this upload, in order.
     pub async fn parts(&self, key: &str, upload: &str) -> Result<Vec<Part>, StorageError> {
+        timeout(LIST_TIME, self.all_parts(key, upload))
+            .await
+            .unwrap_or_else(|_| Err(self.too_slow()))
+    }
+
+    async fn all_parts(&self, key: &str, upload: &str) -> Result<Vec<Part>, StorageError> {
+        let unreadable =
+            || StorageError::new("The storage service listed the parts of the upload in a way Sokmo cannot read.");
         let mut parts: Vec<Part> = Vec::new();
         loop {
-            let after = parts.last().map_or(0, |part| part.number);
+            let last = |parts: &[Part]| parts.last().map_or(0, |part| part.number);
+            let after = last(&parts);
             let query = format!("part-number-marker={after}&uploadId={}", encode(upload));
             let answer = self.send(Operation::ListParts, key, &query, &[]).await?;
             let before = parts.len();
@@ -248,10 +308,10 @@ impl<'a> Bucket<'a> {
                         etag: tag(part, "ETag")?.to_owned(),
                     })
                 };
-                let part = read().filter(|part| part.number > after).ok_or_else(|| {
-                    StorageError::new("The storage service listed the parts of the upload in a way Sokmo cannot read.")
-                })?;
-                parts.push(part);
+                // The numbers only go up, so there is an end.
+                let next = last(&parts) + 1..=MAX_PARTS;
+                let fits = |part: &Part| next.contains(&part.number) && part.etag.len() <= MOST_ETAG;
+                parts.push(read().filter(fits).ok_or_else(unreadable)?);
             }
             if tag(&answer, "IsTruncated") != Some("true") || parts.len() == before {
                 return Ok(parts);
@@ -288,14 +348,19 @@ impl<'a> Bucket<'a> {
         done(self.send(Operation::Abort, key, &query, &[]).await)
     }
 
-    /// The IDs of unfinished uploads of exactly this object.
-    pub async fn uploads_of(&self, key: &str) -> Result<Vec<String>, StorageError> {
+    /// The IDs of unfinished uploads of exactly this object, at most [`MOST_UPLOADS`], and whether storage has
+    /// or may have others.
+    pub async fn uploads_of(&self, key: &str) -> Result<(Vec<String>, bool), StorageError> {
         let query = format!("prefix={}&uploads=", encode(key));
         let answer = self.send(Operation::ListUploads, "", &query, &[]).await?;
-        Ok(blocks(&answer, "Upload")
+        let named: Vec<Option<&str>> = blocks(&answer, "Upload")
             .filter(|upload| tag(upload, "Key") == Some(key))
-            .filter_map(|upload| tag(upload, "UploadId").map(str::to_owned))
-            .collect())
+            .map(|upload| tag(upload, "UploadId").filter(|id| !id.is_empty() && id.len() <= MOST_UPLOAD_ID))
+            .collect();
+        let ids = named.iter().flatten().take(MOST_UPLOADS);
+        let ids: Vec<String> = ids.map(|id| (*id).to_owned()).collect();
+        let more = ids.len() < named.len() || tag(&answer, "IsTruncated") == Some("true");
+        Ok((ids, more))
     }
 
     /// The object's size, or `None` when it is not there.
@@ -421,11 +486,15 @@ impl<'a> Bucket<'a> {
                 ))
                 .about("endpoint")
             }),
-            _ => Err(StorageError {
-                unsure: true,
-                ..StorageError::new(format!("{} took too long to answer. Try again.", self.host_name()))
-                    .about("endpoint")
-            }),
+            _ => Err(self.too_slow()),
+        }
+    }
+
+    pub fn too_slow(&self) -> StorageError {
+        StorageError {
+            unsure: true,
+            slow: true,
+            ..StorageError::new(format!("{} took too long to answer. Try again.", self.host_name())).about("endpoint")
         }
     }
 
@@ -529,15 +598,13 @@ impl<'a> Bucket<'a> {
             missing,
             refused: matches!(status, 401 | 403) && code != Some("RequestTimeTooSkewed"),
             unsure: status >= 500,
+            slow: false,
             field,
         }
     }
 
     fn host_name(&self) -> String {
-        Url::parse(self.place.endpoint)
-            .ok()
-            .and_then(|url| url.host_str().map(str::to_owned))
-            .unwrap_or_default()
+        self.place.host_name()
     }
 }
 

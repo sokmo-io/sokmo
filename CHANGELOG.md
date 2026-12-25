@@ -46,6 +46,23 @@ account. It counts while you are an owner of the team. The page shows the whole 
 that came into your account this way before stay there: look at **Settings → SSH keys** and delete the ones you do not know.
 A droplet that Sokmo made has to report from its own address. A report from another one waits for an owner.
 
+Secrets are hidden in more places and in more forms. A value stays hidden in logs after you replace or remove it, also when
+the `.env` has it in single quotes, when it is made of other keys, and when the app prints it as JSON or in an address. The
+MCP tool `app_log` hides the same as the Logs page, and each of its lines begins with the time. It needs sokmo-agent 0.7.4
+on the server, and says so when the agent is older. The Diary hides a value also when you mark it as a secret later. The
+upgrade cleans the reasons of deploys that are in the Diary already.
+
+Reading a log has a size limit, and so has every other answer of a server. A log that writes very many short lines no longer
+slows the panel down. A log entry shows 2,000 lines at most. The output of a deploy step keeps its end, as before, and the
+steps themselves are never lost.
+
+Storage that answers slowly no longer holds up the other work of the panel. Sokmo asks again less and less often, for a day
+as before, and only a few backups wait for such an answer at the same time. The same goes for what a stopped or
+interrupted backup left in storage. The test of a storage connection ends after a minute at the latest.
+
+Answers of webhooks and files of a repository are read up to a limit. An incident can have 100 notes, and you can always
+close it. Status pages show the newest notes and keep their pictures in a fixed amount of memory.
+
 A new site on PHP that does not say which database it uses gets **MySQL** as the suggestion, because most Laravel apps on
 PHP use it. Rust and Go apps still get PostgreSQL. When the files of the app name a database, that one is suggested as
 before, and you can always choose another one.

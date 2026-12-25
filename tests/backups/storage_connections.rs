@@ -6,6 +6,7 @@ use crate::support::SignsIn as _;
 use crate::support::backups::World;
 
 use std::net::IpAddr;
+use std::time::Duration;
 
 use crate::support::s3::{ACCESS_KEY, BUCKET, FakeS3, Mode, REGION, SECRET_KEY, connection, local_storage};
 use app::jobs::PushEnvironment;
@@ -13,6 +14,7 @@ use app::models::{
     AuditLog, Backup, BackupDefault, BackupEvery, BackupPlan, BackupStatus, SetupStatus, Site, StorageConnection,
     StorageKeys, Team, TeamRole, User,
 };
+use app::services::object_storage::{self, Place};
 use app::services::public_http::Resolver;
 use laravel::http::client;
 use laravel::model::{create, update};
@@ -1236,5 +1238,24 @@ async fn the_key_that_a_server_still_has_counts(app: Application) -> laravel::Re
     let logs = json!(AuditLog::query().get().await?).to_string();
     assert!(!logs.contains(ACCESS_KEY));
     start(&world.connection).await.assert_redirect();
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_time_of_a_test_has_the_look_up_in_it(_app: Application) -> laravel::Result<()> {
+    let keys = StorageKeys {
+        access_key: "not-a-real-key".into(),
+        secret_key: "not-a-real-secret".into(),
+    };
+    let place = Place {
+        endpoint: "https://storage.invalid",
+        region: "auto",
+        bucket: "files",
+        prefix: None,
+        keys: &keys,
+    };
+    let result = object_storage::test_within(Duration::ZERO, place, &Resolver::default(), false).await;
+    let error = result.unwrap_err().to_string();
+    assert!(error.starts_with("storage.invalid answered too slowly"), "{error}");
     Ok(())
 }

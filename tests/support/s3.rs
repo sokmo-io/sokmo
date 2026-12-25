@@ -29,6 +29,10 @@ pub enum Mode {
     RefusesAll,
     /// Works, but answers a list of an upload's parts with this status and S3 error code.
     RefusesParts(u16, &'static str),
+    /// Works, but always lists the first parts of an upload, and says that there are more.
+    RepeatsParts,
+    /// Works, but lists one of the bucket's uploads and says whether there are more.
+    ShortLists,
     /// Works, but answers a list of the bucket's uploads with this status and S3 error code.
     RefusesUploads(u16, &'static str),
     /// Sends `method` to another address.
@@ -162,6 +166,11 @@ fn answer(mut stream: TcpStream, behaves: &Mutex<Mode>, contents: &Mutex<Content
         Mode::RefusesParts(status, code) if method == "GET" && target.contains("uploadId=") => {
             (status, None, error(code))
         }
+        Mode::RepeatsParts if method == "GET" && target.contains("uploadId=") => {
+            let list: String = (1..=PAGE).map(|number| listed(number, b"a")).collect();
+            let list = format!("<R><IsTruncated>true</IsTruncated>{list}</R>");
+            (200, None, list.into_bytes())
+        }
         Mode::RefusesUploads(status, code) if method == "GET" && target.contains("uploads=") => {
             (status, None, error(code))
         }
@@ -185,7 +194,8 @@ fn answer(mut stream: TcpStream, behaves: &Mutex<Mode>, contents: &Mutex<Content
             if completes && mode == Mode::FailsLate {
                 (200, None, error("InternalError"))
             } else {
-                let done = act(&method, &target, body, &mut contents.lock().unwrap());
+                let most = if mode == Mode::ShortLists { 1 } else { 1000 };
+                let done = act(&method, &target, body, &mut contents.lock().unwrap(), most);
                 let deletes = method == "DELETE" && mode == Mode::DeletesInSilence;
                 if deletes || (completes && mode == Mode::CompletesInSilence) {
                     return;
@@ -213,7 +223,7 @@ fn answer(mut stream: TcpStream, behaves: &Mutex<Mode>, contents: &Mutex<Content
 
 type Answer = Result<(u16, Vec<u8>), (u16, &'static str)>;
 
-fn act(method: &str, target: &str, body: Vec<u8>, contents: &mut Contents) -> Answer {
+fn act(method: &str, target: &str, body: Vec<u8>, contents: &mut Contents, most: usize) -> Answer {
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     let query: HashMap<String, String> = url::form_urlencoded::parse(query.as_bytes()).into_owned().collect();
     let path = path.to_owned();
@@ -227,14 +237,16 @@ fn act(method: &str, target: &str, body: Vec<u8>, contents: &mut Contents) -> An
     }
     if get("uploads").is_some() {
         let prefix = get("prefix").unwrap();
-        let list: String = contents
+        let found: Vec<String> = contents
             .uploads
             .iter()
             .filter_map(|(id, (path, _))| Some((id, path.strip_prefix(&format!("/{BUCKET}/"))?)))
             .filter(|(_, key)| key.starts_with(prefix.as_str()))
             .map(|(id, key)| format!("<Upload><Key>{key}</Key><UploadId>{id}</UploadId></Upload>"))
             .collect();
-        return Ok((200, format!("<R>{list}</R>").into_bytes()));
+        let (more, list) = (found.len() > most, found[..found.len().min(most)].concat());
+        let list = format!("<R><IsTruncated>{more}</IsTruncated>{list}</R>");
+        return Ok((200, list.into_bytes()));
     }
     if let Some(id) = get("uploadId") {
         let upload = contents.uploads.get_mut(id).filter(|(of, _)| *of == path);

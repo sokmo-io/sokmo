@@ -452,6 +452,9 @@ fn mysql_findings(d: &Diagnosis, lines: &[String], findings: &mut Vec<Finding>) 
     }
 }
 
+/// The last lines of a few logs, also when each of them is very long.
+const REPORT_ROOM: crate::OutputRoom = crate::OutputRoom::new(20_000, 4 * 1024 * 1024);
+
 pub(crate) async fn inspect(
     runner: &(impl crate::Runner + ?Sized),
     site: &SiteTarget,
@@ -476,7 +479,11 @@ pub(crate) async fn inspect(
     // Never stream the journal into the deployment log.
     let mut running = runner.run(&command).await.ok()?;
     let mut output = String::new();
+    let mut room = REPORT_ROOM;
     while let Some(line) = running.next_line().await {
+        if !room.take(&line) {
+            return None;
+        }
         if line.stream == crate::OutputStream::Stdout {
             output.push_str(&line.text);
             output.push('\n');

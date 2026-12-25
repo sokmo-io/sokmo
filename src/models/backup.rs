@@ -115,6 +115,9 @@ pub struct Backup {
     /// Since when storage says no to the key, each time.
     #[serde(skip)]
     pub refused_since: Option<Timestamp>,
+    /// Storage is not asked to finish the backup before then.
+    #[serde(skip)]
+    pub store_after: Option<Timestamp>,
     pub finished_at: Option<Timestamp>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,

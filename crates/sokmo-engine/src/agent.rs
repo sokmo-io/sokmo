@@ -464,6 +464,9 @@ pub fn version() -> RemoteCommand {
 /// helper operation or setting.
 pub const REQUIRED_AGENT: (u64, u64, u64) = (0, 7, 1);
 
+/// Prints the entries of a site's log as JSON.
+pub const JOURNAL_AGENT: (u64, u64, u64) = (0, 7, 4);
+
 /// Knows the files that a panel wrote as root, also those of this one. `08-agent.sh` has it too.
 pub const IMPORT_AGENT: (u64, u64, u64) = (0, 17, 0);
 

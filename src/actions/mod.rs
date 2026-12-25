@@ -18,6 +18,7 @@ pub mod databases;
 pub mod deploy_changes;
 pub mod deploy_news;
 pub mod deployments;
+pub mod diary_reasons;
 pub mod droplets;
 pub mod environment_imports;
 pub mod environments;

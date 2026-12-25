@@ -1,7 +1,7 @@
 //! A site's `.env`: the panel keeps the source copy (encrypted in `sites.environment`) and writes it
 //! to `shared/.env` on the server.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use laravel::db;
 use laravel::model::update;
@@ -23,6 +23,7 @@ use crate::models::{
 };
 use crate::services::commands;
 use crate::services::remote::{Connection, Remote};
+use crate::support::redact::worth_hiding;
 use crate::support::writes::once;
 
 #[laravel::input]
@@ -277,6 +278,7 @@ async fn modify(
         let mut config = latest.environment_config_keys.0.clone();
         let environment = change(contents(&latest), &mut config)?;
         update!(latest {
+            environment_retired: retired_by(&latest, &environment),
             environment: environment.as_str(),
             environment_config_keys: config,
         })
@@ -513,6 +515,39 @@ async fn remember_lines(site: &mut Site, old: &str) -> laravel::Result<()> {
     Ok(())
 }
 
+/// How many old lines stay known: a whole pasted `.env` of 200 keys, twice.
+const MOST_RETIRED: usize = 400;
+const MOST_RETIRED_BYTES: usize = 256 * 1024;
+
+/// The secret lines that `environment` had, with those that the new one drops. See [`Site::environment_retired`].
+pub fn retired_by(site: &Site, environment: &str) -> Option<String> {
+    let kept: BTreeSet<&str> = environment.lines().collect();
+    with_retired(site, contents(site).lines().filter(|line| !kept.contains(line)))
+}
+
+fn with_retired<'a>(site: &Site, gone: impl IntoIterator<Item = &'a str>) -> Option<String> {
+    let old = site
+        .environment_retired
+        .as_deref()
+        .map(String::as_str)
+        .unwrap_or_default();
+    let mut lines: Vec<&str> = old.lines().collect();
+    for line in gone {
+        if environment_key(line).is_some() && worth_hiding(line, &site.environment_config_keys) {
+            lines.retain(|known| *known != line);
+            lines.push(line);
+        }
+    }
+    let mut room = MOST_RETIRED_BYTES;
+    let newest = lines.iter().rev().take(MOST_RETIRED).take_while(|line| {
+        let fits = line.len() < room;
+        room = room.saturating_sub(line.len() + 1);
+        fits
+    });
+    let first = lines.len() - newest.count();
+    (first < lines.len()).then(|| lines[first..].join("\n"))
+}
+
 impl UpdateEnvironment {
     fn kind_of_change(&self, known: bool) -> KeyChange {
         match (self.remove, known) {
@@ -535,13 +570,17 @@ impl UpdateEnvironment {
                 let pending = site.pending_database_url.as_deref().cloned();
                 pending.filter(|_| with_pending_url(site) == environment)
             };
+            // The app is tried with it, and can print it also when that fails.
+            let tried = replacement.as_deref().map(|value| format!("DATABASE_URL={value}"));
             update!(site {
+                environment_retired: with_retired(site, tried.as_deref()),
                 database_switch_open: site.database_switch_open && replacement.is_some(),
                 pending_database_url: replacement,
             })
             .await?;
         } else {
             update!(site {
+                environment_retired: retired_by(site, &environment),
                 environment: environment.as_str(),
                 environment_config_keys: config,
             })
@@ -635,6 +674,7 @@ async fn keep_own_database(site: &mut Site) -> laravel::Result<bool> {
         return Ok(false);
     }
     update!(site {
+        environment_retired: retired_by(site, &environment),
         environment: environment.as_str(),
         environment_config_keys: config,
         pending_database_url: None::<String>,
@@ -748,6 +788,7 @@ pub(crate) async fn replace_database_url(remote: &dyn Remote, site: &mut Site) -
             update!(latest {
                 database: "none",
                 database_server_id: None::<u64>,
+                environment_retired: retired_by(&latest, &environment),
                 environment: environment.as_str(),
                 environment_config_keys: config,
                 pending_database_url: None::<String>,

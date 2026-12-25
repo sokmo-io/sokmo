@@ -215,34 +215,6 @@ fn status_of(lines: &[DaemonStatus]) -> DaemonStatus {
     }
 }
 
-/// The last `lines` lines of a unit's journal, oldest first, with the site's secrets redacted.
-pub async fn journal(remote: &dyn Remote, site: &Site, kind: DaemonKind, lines: u32) -> laravel::Result<Vec<String>> {
-    let target = site.target()?;
-    let server = Server::find_or_fail(site.server_id).await?;
-    let connection = remote.connect(&server).await?;
-
-    let read = commands::capture(
-        &*connection.runner,
-        &commands::journal(&target, kind, lines, connection.agent()),
-    )
-    .await?;
-    if !read.succeeded {
-        return Err(laravel::Error::msg(format!(
-            "journalctl failed with {}: {}",
-            read.exit,
-            Redactor::for_site(site).redact(read.last_line())
-        )));
-    }
-
-    let redactor = Redactor::for_site(site);
-    Ok(read
-        .lines
-        .iter()
-        .filter(|line| line.as_str() != "-- No entries --")
-        .map(|line| redactor.redact(line))
-        .collect())
-}
-
 #[laravel::input(fills = Site)]
 #[validate(authorize(SitePolicy::create), rules = Self::rules)]
 pub struct NewSite {

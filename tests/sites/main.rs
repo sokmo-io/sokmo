@@ -10,6 +10,7 @@ mod database_passwords;
 mod database_people;
 mod environment;
 mod environment_imports;
+mod hidden_values;
 mod php_sites;
 mod protected_files;
 mod site_arrival;

@@ -93,6 +93,28 @@ impl OutputLine {
     }
 }
 
+/// How much of a command's output a reader keeps in memory. A runner limits one line; this limits all of
+/// them, because only the server decides how many it sends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OutputRoom {
+    lines: usize,
+    bytes: usize,
+}
+
+impl OutputRoom {
+    /// Room for so many lines, and for so many bytes in all of them together.
+    pub const fn new(lines: usize, bytes: usize) -> Self {
+        Self { lines, bytes }
+    }
+
+    /// Whether this line still fits. After one that does not, no other does.
+    pub fn take(&mut self, line: &OutputLine) -> bool {
+        let left = self.lines.checked_sub(1).zip(self.bytes.checked_sub(line.text.len()));
+        (self.lines, self.bytes) = left.unwrap_or_default();
+        left.is_some()
+    }
+}
+
 /// How a command ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CommandExit {

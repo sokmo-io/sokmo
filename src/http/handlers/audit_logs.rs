@@ -6,6 +6,7 @@ use laravel::time::Timestamp;
 use serde::Serialize;
 use serde_json::json;
 
+use crate::actions::diary_reasons::hide_secrets;
 use crate::actions::team_members::role_of;
 use crate::http::daily;
 use crate::http::resources::{AuditDetail, AuditTarget};
@@ -111,7 +112,8 @@ pub async fn index(
         .await?
         .with_query_string();
     let next_page = page.next_page_url();
-    let logs = page.into_items();
+    let mut logs = page.into_items();
+    hide_secrets(team.id, &mut logs).await?;
     let links = AuditTarget::resolve(team.id, &logs).await?;
     let entries: Vec<Entry> = logs
         .into_iter()

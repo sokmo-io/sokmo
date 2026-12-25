@@ -2,7 +2,9 @@
 
 use laravel::http::client::{self, PendingRequest, reqwest};
 use laravel::mail;
+use laravel::stream::TryStreamExt;
 use serde_json::{Value, json};
+use tokio::time::timeout;
 use url::Url;
 
 use crate::models::Team;
@@ -41,6 +43,9 @@ pub fn unreachable(channel: &Channel) -> Option<Failure> {
 }
 
 const USER_AGENT: &str = "Sokmo-Notifications/1.0";
+
+/// The reason in a refused message is one sentence.
+const MOST_ANSWER: usize = 16 * 1024;
 
 /// Sends the delivery and returns the channel's HTTP status, or `None` for email.
 pub async fn send(
@@ -103,12 +108,37 @@ async fn post(request: PendingRequest, settings: &NotificationSettings) -> Resul
         .timeout(settings.timeout)
         .configure_transport(|transport| transport.redirect(reqwest::redirect::Policy::none()));
 
-    match request.await {
-        Ok(response) if response.successful() => Ok(Some(response.status().as_u16())),
-        Ok(response) => {
-            let code = response.status().as_u16();
-            let detail = response
-                .json::<Value>()
+    // The streaming client's own timeout resets for each chunk.
+    let answer = timeout(*settings.timeout, async {
+        let response = request.stream().await?;
+        let code = response.status().as_u16();
+        // What stands in a good answer changes nothing, so nobody reads it.
+        if response.successful() {
+            return Ok((code, None));
+        }
+        let mut chunks = response.chunks();
+        let mut body = Vec::new();
+        while let Some(chunk) = chunks.try_next().await? {
+            let room = MOST_ANSWER - body.len();
+            body.extend_from_slice(&chunk[..chunk.len().min(room)]);
+            if body.len() == MOST_ANSWER {
+                break;
+            }
+        }
+        Ok::<_, client::Error>((code, Some(body)))
+    })
+    .await
+    .unwrap_or_else(|_| Ok((0, None)));
+
+    match answer {
+        Ok((0, _)) => Err(Failure {
+            status: None,
+            message: "The channel took too long to answer.".to_owned(),
+            retryable: true,
+        }),
+        Ok((code, None)) => Ok(Some(code)),
+        Ok((code, Some(body))) => {
+            let detail = serde_json::from_slice::<Value>(&body)
                 .ok()
                 .and_then(|body| {
                     body["description"]

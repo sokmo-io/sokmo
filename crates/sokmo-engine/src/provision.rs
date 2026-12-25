@@ -426,7 +426,11 @@ where
     {
         let connect = &plan.steps[0];
         let started = step::start(observer, connect);
-        let run = step::run_command(runner, observer, connect, &plan.commands[0]).await;
+        let wanted: Vec<String> = keys
+            .iter()
+            .flat_map(|key| [format!("root-key {key}"), format!("signed-in {key}")])
+            .collect();
+        let run = step::run_command_wanting(runner, observer, connect, &plan.commands[0], &wanted).await;
         let result = run.result.and_then(|()| {
             let said = |mark: &str, key: &str| run.control.iter().any(|line| line.strip_prefix(mark) == Some(key));
             let mut on_root = keys.iter().filter(|key| said("root-key ", key)).peekable();
@@ -715,6 +719,24 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[tokio::test]
+    async fn an_owner_key_is_found_anywhere_in_a_long_list() {
+        let plan = ProvisionPlan::new(&server("root"), scripts(), &[])
+            .unwrap()
+            .require_owner_key(vec!["SHA256:600".into()], Some("SHA256:panel"))
+            .require_sign_in();
+        let mut answer = FakeResponse::ok();
+        for mark in ["root-key", "signed-in"] {
+            for key in 0..1_200 {
+                answer = answer.stdout(format!("sokmo:{mark} SHA256:{key}"));
+            }
+        }
+        let runner = FakeRunner::new();
+        runner.on_key("provision.connect", answer);
+        let outcome = run_provision(&plan, &runner, &mut |_| {}, 0).await;
+        assert_eq!(outcome, ProvisionOutcome::Succeeded);
     }
 
     #[tokio::test]

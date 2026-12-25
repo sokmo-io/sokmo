@@ -14,6 +14,7 @@ use sokmo_engine::database::DatabaseKind;
 use sokmo_mcp::ToolName;
 
 use crate::actions::backups::BackupPart;
+use crate::actions::diary_reasons::hide_secrets;
 use crate::actions::health::Unchecked;
 use crate::actions::site_protection;
 use crate::actions::updates::{self, UpdatesNote};
@@ -1150,7 +1151,12 @@ pub struct DiaryEntry {
 impl DiaryEntry {
     /// The entries as diary lines, each with a link to what it is about.
     /// Only people who `may_manage` the team read the address of a visitor.
-    pub async fn for_team(team_id: u64, entries: Vec<AuditLog>, may_manage: bool) -> laravel::Result<Vec<DiaryEntry>> {
+    pub async fn for_team(
+        team_id: u64,
+        mut entries: Vec<AuditLog>,
+        may_manage: bool,
+    ) -> laravel::Result<Vec<DiaryEntry>> {
+        hide_secrets(team_id, &mut entries).await?;
         let targets = AuditTarget::resolve(team_id, &entries).await?;
 
         Ok(entries
@@ -1356,13 +1362,14 @@ impl AuditTarget {
         if domains.is_empty() {
             return Ok(());
         }
-        let sites: HashMap<String, Uuid> = Site::query()
-            .filter(Site::team_id.eq(team_id) & Site::domain.is_in(domains))
+        // Only these columns: a site whose environment nobody can read any more still has a page.
+        let team = i64::try_from(team_id).unwrap_or(i64::MAX);
+        let sites: Vec<(String, Uuid)> = db::table("sites")
+            .select(["domain", "public_id"])
+            .filter(col("team_id").eq(team) & col("domain").is_in(domains))
             .get()
-            .await?
-            .into_iter()
-            .map(|site| (site.domain, site.public_id))
-            .collect();
+            .await?;
+        let sites: HashMap<String, Uuid> = sites.into_iter().collect();
         for (entry, target) in entries.iter().zip(resolved) {
             if target.target_url.is_none() {
                 target.target_url = match sites.get(&entry.target) {
@@ -1512,6 +1519,14 @@ fn target_of(entry: &AuditLog) -> Option<(TargetKind, TargetKey)> {
     };
 
     Some((kind, named()))
+}
+
+/// Whether the entry names a site, or a deployment of one.
+pub(crate) fn is_about_a_site(entry: &AuditLog) -> bool {
+    matches!(
+        target_of(entry),
+        Some((TargetKind::Site | TargetKind::Environment | TargetKind::Deployment, _))
+    )
 }
 
 /// The panel page of a target that exists, as a path. `public_id` is the target's, for the

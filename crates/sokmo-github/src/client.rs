@@ -1,7 +1,7 @@
 //! GitHub REST calls: manifest code exchange, installation tokens and Actions artifacts.
 
 mod discovery;
-pub use discovery::{AccessibleRepository, ContentEntry, GitObject, TreeEntry};
+pub use discovery::{AccessibleRepository, ContentEntry, GitObject, MOST_TEXT, TreeEntry};
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -11,7 +11,7 @@ use serde::de::DeserializeOwned;
 use url::Url;
 
 use crate::error::Error;
-use crate::http::{HttpClient, HttpRequest, HttpResponse, Method};
+use crate::http::{HttpClient, HttpRequest, HttpResponse, MOST_ANSWER, Method};
 use crate::jwt::AppAuth;
 use crate::manifest::AppCredentials;
 use crate::secret::Secret;
@@ -526,6 +526,7 @@ impl<C: HttpClient> GitHubClient<C> {
             ],
             bearer,
             body: None,
+            most: MOST_ANSWER,
         }
     }
 }

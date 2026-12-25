@@ -13,10 +13,13 @@ use app::models::{
     AuditLog, Backup, BackupKey, BackupStatus, BackupTrigger, Deployment, DeploymentStatus, Release, Server, Site,
     StopCause, Team, TeamRole, Trigger, User,
 };
+use app::services::object_storage::Bucket;
 use app::services::public_http::Resolver;
 use app::services::remote::Remote;
 use laravel::model::{create, update};
+use laravel::str::Uuid;
 use laravel::testing::prelude::*;
+use laravel::time::Timestamp;
 use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::job::JobWork;
 use sokmo_engine::{FakeResponse, FakeRunner};
@@ -592,6 +595,312 @@ async fn what_a_failed_backup_leaves_is_removed_later(app: Application) -> larav
     backups::clean_up(&Resolver::default(), lost.id).await?;
     let left: Vec<_> = world.s3.contents().uploads.keys().cloned().collect();
     assert_eq!(left, ["someone else's"]);
+    Ok(())
+}
+
+/// Waits until the row says so, while something else is at work.
+async fn until(id: u64, says: impl Fn(&Backup) -> bool) -> laravel::Result<Backup> {
+    for _ in 0..500 {
+        let backup = Backup::find_or_fail(id).await?;
+        if says(&backup) {
+            return Ok(backup);
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("it never said so");
+}
+
+#[laravel::test(app = local_storage)]
+async fn storage_that_does_not_answer_keeps_few_workers(app: Application) -> laravel::Result<()> {
+    let world = World::ready(app).await?;
+    let mut waiting = Vec::new();
+    for _ in 0..3 {
+        let (mut backup, file) = world.sent().await?;
+        update!(backup {
+            job_ended_at: Some(laravel::now().timestamp()),
+            bytes: Some(i64::try_from(file.len())?),
+        })
+        .await?;
+        // One site has one running backup, so the others belong to no site.
+        update!(backup { site_id: None::<u64> }).await?;
+        waiting.push(backup);
+    }
+    let nobody = FakeRunner::new();
+    let (remote, resolver) = (remote(&nobody), Resolver::default());
+    let follow = |backup: &Backup| backups::follow(&remote, &resolver, backup.id);
+    world.s3.behave(Mode::Holds("POST"));
+    let last = async {
+        for backup in &waiting[..2] {
+            // The next try is known before this one ends, so one that is cut off waits too.
+            let now = laravel::now().timestamp();
+            let backup = until(backup.id, |backup| backup.store_after.is_some()).await?;
+            assert!(backup.store_after >= Some(now.plus(1.minute())));
+        }
+        // A third one of the same team does not ask at all.
+        let asked = world.s3.seen().len();
+        assert!(follow(&waiting[2]).await?);
+        assert!(Backup::find_or_fail(waiting[2].id).await?.store_after.is_none());
+        backups::move_along(&resolver).await?;
+        world.queue.assert_pushed_times::<FollowBackup>(1);
+        assert!(world.s3.seen().len() <= asked + 4);
+        world.s3.behave(Mode::Works);
+        Ok::<_, laravel::Error>(())
+    };
+    let (first, second, last) = tokio::join!(follow(&waiting[0]), follow(&waiting[1]), last);
+    last?;
+    assert!(!first? && !second?);
+    assert!(!follow(&waiting[2]).await?, "their places are free again");
+    for backup in waiting {
+        assert_eq!(Backup::find_or_fail(backup.id).await?.status, BackupStatus::Succeeded);
+    }
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn a_list_of_parts_is_read_while_it_goes_on(app: Application) -> laravel::Result<()> {
+    let world = World::ready(app).await?;
+    let (backup, file) = world.sent().await?;
+    let (key, upload) = (backup.object_key.clone().unwrap(), backup.upload_id.clone().unwrap());
+    world.s3.contents().uploads.get_mut(&upload).unwrap().1 = (1..=500).map(|number| (number, vec![b'a'])).collect();
+    let bucket = Bucket::open(&world.connection, &Resolver::default(), true).await?;
+    // Two on a page, so these are 250 pages.
+    assert_eq!(bucket.parts(&key, &upload).await?.len(), 500);
+
+    // A list that begins again and again ends.
+    world.s3.behave(Mode::RepeatsParts);
+    let asked = world.s3.seen().len();
+    let (backup, more) = world
+        .follow(&backup, job(&backup, "succeeded", file.len(), "null"))
+        .await?;
+    assert!(more && backup.error.unwrap().contains("in a way Sokmo cannot read"));
+    assert_eq!(world.s3.seen().len() - asked, 2);
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn storage_that_takes_too_long_is_asked_later(app: Application) -> laravel::Result<()> {
+    let world = World::ready(app).await?;
+    let (backup, file) = world.sent().await?;
+    world.s3.behave(Mode::Hangs);
+    let (backup, more) = world
+        .follow(&backup, job(&backup, "succeeded", file.len(), "null"))
+        .await?;
+    assert!(more && backup.error.unwrap().contains("took too long to answer"));
+    assert!(backup.store_after > Some(laravel::now().timestamp()));
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn few_clean_ups_wait_for_storage_at_once(app: Application) -> laravel::Result<()> {
+    let world = World::ready(app).await?;
+    let mut left = Vec::new();
+    for _ in 0..3 {
+        let (mut backup, _) = world.sent().await?;
+        update!(backup {
+            site_id: None::<u64>,
+            status: BackupStatus::Failed,
+            clean_up_at: Some(laravel::now().timestamp()),
+        })
+        .await?;
+        left.push(backup);
+    }
+    let resolver = Resolver::default();
+    let clean = |backup: &Backup| backups::clean_up(&resolver, backup.id);
+    world.s3.behave(Mode::Holds("DELETE"));
+    let last = async {
+        let now = laravel::now().timestamp();
+        for backup in &left[..2] {
+            until(backup.id, |backup| backup.clean_up_at > Some(now)).await?;
+        }
+        let asked = world.s3.seen().len();
+        tokio::time::timeout(Duration::from_secs(5), clean(&left[2])).await??;
+        assert!(world.s3.seen().len() <= asked + 2);
+        // The next minute tries it again.
+        let third = Backup::find_or_fail(left[2].id).await?;
+        assert!(third.upload_open && third.clean_up_at <= Some(laravel::now().timestamp()));
+        Ok::<_, laravel::Error>(())
+    };
+    let last = async {
+        let last = last.await;
+        world.s3.behave(Mode::Works);
+        last
+    };
+    let (first, second, last) = tokio::join!(clean(&left[0]), clean(&left[1]), last);
+    first?;
+    second?;
+    last?;
+    clean(&left[2]).await?;
+    assert!(world.s3.is_empty(), "their places are free again");
+    Ok(())
+}
+
+/// The panel stopped while it started this backup: its upload is open, and no job has it.
+async fn cut_off(world: &World) -> laravel::Result<Backup> {
+    let (mut backup, _) = world.sent().await?;
+    update!(backup {
+        status: BackupStatus::Queued,
+        job_id: None::<Uuid>,
+        started_at: None::<Timestamp>,
+        claimed_at: None::<Timestamp>,
+    })
+    .await?;
+    Ok(backup)
+}
+
+#[laravel::test(app = local_storage)]
+async fn a_start_that_was_cut_off_waits_for_its_turn_at_storage(app: Application) -> laravel::Result<()> {
+    let world = World::ready(app).await?;
+    let mut left = Vec::new();
+    for _ in 0..2 {
+        let (mut backup, _) = world.sent().await?;
+        update!(backup {
+            site_id: None::<u64>,
+            status: BackupStatus::Failed,
+        })
+        .await?;
+        left.push(backup);
+    }
+    let again = cut_off(&world).await?;
+    let old = again.upload_id.clone().unwrap();
+    let resolver = Resolver::default();
+    let clean = |backup: &Backup| backups::clean_up(&resolver, backup.id);
+    world.s3.behave(Mode::Holds("DELETE"));
+    let last = async {
+        let now = laravel::now().timestamp();
+        for backup in &left {
+            until(backup.id, |backup| backup.clean_up_at > Some(now)).await?;
+        }
+        let start = tokio::time::timeout(Duration::from_secs(5), world.start(&again)).await;
+        world.s3.behave(Mode::Works);
+        start.expect("it does not wait for storage")
+    };
+    let (first, second, last) = tokio::join!(clean(&left[0]), clean(&left[1]), last);
+    first?;
+    second?;
+    let (runner, started) = last?;
+    assert!(!started && runner.keys().iter().all(|key| key != "job.start"));
+    let waiting = Backup::find_or_fail(again.id).await?;
+    assert_eq!((waiting.status, waiting.claimed_at), (BackupStatus::Queued, None));
+    assert!(waiting.upload_open && world.s3.contents().uploads.contains_key(&old));
+
+    // The next minute starts it.
+    assert!(world.start(&again).await?.1);
+    let contents = world.s3.contents();
+    assert!(contents.uploads.len() == 1 && !contents.uploads.contains_key(&old));
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn trouble_with_an_old_upload_is_asked_about_once(app: Application) -> laravel::Result<()> {
+    let world = World::ready(app).await?;
+    let again = cut_off(&world).await?;
+    world.s3.behave(Mode::Refuses("DELETE", 503, "SlowDown"));
+    let asked = world.s3.seen().len();
+    assert!(!world.start(&again).await?.1);
+    let failed = Backup::find_or_fail(again.id).await?;
+    assert!(failed.status == BackupStatus::Failed && failed.error.is_some() && failed.upload_open);
+    assert_eq!(world.s3.seen().len() - asked, 1);
+
+    // The same when a job sees the end of a backup.
+    let (backup, _) = world.sent().await?;
+    let runner = FakeRemote::new().install(&world.app);
+    runner.on_key("job.status", job(&backup, "failed", 5, "\"dump_failed\""));
+    let asked = world.s3.seen().len();
+    let backup_id = backup.id;
+    world.app.job(FollowBackup { backup_id }).await.assert_succeeded();
+    assert_eq!(Backup::find_or_fail(backup.id).await?.status, BackupStatus::Failed);
+    assert_eq!(world.s3.seen().len() - asked, 1);
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn a_try_that_is_cut_off_keeps_the_end_of_a_refusal(app: Application) -> laravel::Result<()> {
+    let world = World::ready(app).await?;
+    let (mut backup, file) = world.sent().await?;
+    let now = laravel::now();
+    let refused = now.minus(1.minute()).timestamp();
+    update!(backup {
+        started_at: Some(now.minus(3.hours()).timestamp()),
+        job_ended_at: Some(now.minus(2.hours()).timestamp()),
+        bytes: Some(i64::try_from(file.len())?),
+        refused_since: Some(refused),
+    })
+    .await?;
+    world.s3.behave(Mode::Holds("GET"));
+    let (nobody, resolver) = (FakeRunner::new(), Resolver::default());
+    let remote = remote(&nobody);
+    // The panel stops while storage has not answered.
+    let row = tokio::select! {
+        _ = backups::follow(&remote, &resolver, backup.id) => panic!("storage does not answer"),
+        row = until(backup.id, |backup| backup.store_after.is_some()) => row?,
+    };
+    world.s3.behave(Mode::Works);
+    let next = row.store_after.unwrap();
+    assert!(next > now.timestamp() && next <= refused.plus(5.minutes()), "{next}");
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn an_upload_is_gone_only_when_storage_says_so(app: Application) -> laravel::Result<()> {
+    let world = World::ready(app).await?;
+    let (mut backup, _) = world.sent().await?;
+    let object = format!("/acme-files/{}", backup.object_key.clone().unwrap());
+    update!(backup {
+        upload_id: None::<String>,
+        status: BackupStatus::Failed,
+    })
+    .await?;
+    let resolver = Resolver::default();
+    // Sokmo cannot name this one.
+    let upload = (object.clone(), Default::default());
+    world.s3.contents().uploads.insert("x".repeat(1025), upload.clone());
+    backups::clean_up(&resolver, backup.id).await?;
+    assert!(Backup::find_or_fail(backup.id).await?.upload_open);
+
+    // A list can stop before its end.
+    world.s3.contents().uploads = [("one".to_owned(), upload.clone()), ("two".to_owned(), upload)].into();
+    world.s3.behave(Mode::ShortLists);
+    for left in [1, 0] {
+        assert!(Backup::find_or_fail(backup.id).await?.upload_open);
+        world.app.travel(5.minutes());
+        backups::clean_up(&resolver, backup.id).await?;
+        assert_eq!(world.s3.contents().uploads.len(), left);
+    }
+    assert!(!Backup::find_or_fail(backup.id).await?.upload_open);
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn a_clean_up_does_a_little_at_a_time(app: Application) -> laravel::Result<()> {
+    let world = World::ready(app).await?;
+    let (mut backup, _) = world.sent().await?;
+    let object = format!("/acme-files/{}", backup.object_key.clone().unwrap());
+    for number in 0..11 {
+        let upload = (object.clone(), Default::default());
+        world.s3.contents().uploads.insert(format!("left-{number}"), upload);
+    }
+    update!(backup {
+        upload_id: None::<String>,
+        status: BackupStatus::Failed,
+        clean_up_at: Some(laravel::now().timestamp()),
+    })
+    .await?;
+    let resolver = Resolver::default();
+    // The next time is saved before the work begins.
+    world.s3.behave(Mode::Holds("DELETE"));
+    let now = laravel::now().timestamp();
+    let (done, waits) = tokio::join!(backups::clean_up(&resolver, backup.id), async {
+        let row = until(backup.id, |backup| backup.clean_up_at > Some(now)).await;
+        world.s3.behave(Mode::Works);
+        row
+    });
+    done?;
+    assert!(waits?.upload_open);
+    assert_eq!(world.s3.contents().uploads.len(), 2);
+    assert!(Backup::find_or_fail(backup.id).await?.upload_open);
+    world.app.travel(5.minutes());
+    backups::clean_up(&resolver, backup.id).await?;
+    assert!(world.s3.is_empty() && !Backup::find_or_fail(backup.id).await?.upload_open);
     Ok(())
 }
 

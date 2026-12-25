@@ -1,15 +1,17 @@
 //! Storing the engine's step events while a plan runs.
 //!
-//! The engine calls its observer inline and synchronously, so [`run_observed`] hands it a channel
-//! sender and writes the events to the database from a second future on the same task (the
+//! The engine calls its observer inline and synchronously, so [`channel`] hands it a queue and
+//! [`record`] writes the events to the database from a second future on the same task (the
 //! application context stays available to it). Output lines of one step that arrive together are
-//! written in one update.
+//! written in one update. While they wait they are one text with the limit of a step's output, so a
+//! step that prints faster than the database writes costs no memory. Every other event stays.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::future::Future;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use sokmo_engine::{Observer, StepEvent, StepStatus as EngineStatus};
-use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
+use tokio::sync::Notify;
 
 use crate::models::StepStatus;
 
@@ -44,36 +46,111 @@ pub trait StepSink {
     }
 }
 
-/// An engine observer that forwards every event to [`record`].
-pub struct ChannelObserver(UnboundedSender<StepEvent>);
+/// An engine observer that hands every event to [`record`].
+pub struct ChannelObserver(Arc<Queue>);
+
+/// The events that [`record`] did not take yet.
+pub struct Events(Arc<Queue>);
+
+#[derive(Default)]
+struct Queue {
+    waiting: Mutex<Waiting>,
+    changed: Notify,
+}
+
+#[derive(Default)]
+struct Waiting {
+    events: VecDeque<Waits>,
+    ended: bool,
+}
+
+enum Waits {
+    /// Lines of one step that came right after each other.
+    Output(i16, String),
+    Event(StepEvent),
+}
+
+impl Queue {
+    fn lock(&self) -> MutexGuard<'_, Waiting> {
+        self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
 
 impl Observer for ChannelObserver {
     fn on_event(&mut self, event: StepEvent) {
-        // The receiver lives until every event is read, so a send cannot fail here.
-        let _ = self.0.send(event);
+        let mut waiting = self.0.lock();
+        match event {
+            StepEvent::Output { position, line, .. } => {
+                let position = i16::from(position);
+                match waiting.events.back_mut() {
+                    Some(Waits::Output(same, text)) if *same == position => push_line(text, &line.text),
+                    _ => waiting
+                        .events
+                        .push_back(Waits::Output(position, format!("{}\n", line.text))),
+                }
+            }
+            event => waiting.events.push_back(Waits::Event(event)),
+        }
+        drop(waiting);
+        self.0.changed.notify_one();
+    }
+}
+
+impl Drop for ChannelObserver {
+    fn drop(&mut self) {
+        self.0.lock().ended = true;
+        self.0.changed.notify_one();
+    }
+}
+
+impl Events {
+    /// Everything that came since the last time, or `None` after the observer is gone.
+    async fn next(&mut self) -> Option<VecDeque<Waits>> {
+        loop {
+            {
+                let mut waiting = self.0.lock();
+                if !waiting.events.is_empty() {
+                    return Some(std::mem::take(&mut waiting.events));
+                }
+                if waiting.ended {
+                    return None;
+                }
+            }
+            self.0.changed.notified().await;
+        }
     }
 }
 
 /// An observer for the engine, and the events it receives for [`record`]. Run the plan and
 /// `record` side by side with `tokio::join!`, and drop the observer when the plan ends: that ends
 /// `record`.
-pub fn channel() -> (ChannelObserver, UnboundedReceiver<StepEvent>) {
-    let (sender, receiver) = mpsc::unbounded_channel();
+pub fn channel() -> (ChannelObserver, Events) {
+    let queue = Arc::new(Queue::default());
 
-    (ChannelObserver(sender), receiver)
+    (ChannelObserver(queue.clone()), Events(queue))
 }
 
 /// Writes events to `sink` as they arrive, until the observer is dropped. A database error does
 /// not stop the reading: the remaining events are still read, and the first error is returned.
-pub async fn record<S: StepSink>(mut receiver: UnboundedReceiver<StepEvent>, sink: &mut S) -> laravel::Result<()> {
+pub async fn record<S: StepSink>(mut events: Events, sink: &mut S) -> laravel::Result<()> {
     let mut outputs: HashMap<i16, String> = HashMap::new();
     let mut first_error = None;
-    let mut batch = Vec::new();
 
-    while receiver.recv_many(&mut batch, 256).await > 0 {
+    while let Some(batch) = events.next().await {
         let mut pending_output: Vec<i16> = Vec::new();
 
-        for event in batch.drain(..) {
+        for event in batch {
+            let event = match event {
+                Waits::Output(position, text) => {
+                    let text = text.strip_suffix('\n').unwrap_or(&text);
+                    push_line(outputs.entry(position).or_default(), text);
+                    if !pending_output.contains(&position) {
+                        pending_output.push(position);
+                    }
+                    continue;
+                }
+                Waits::Event(event) => event,
+            };
             let result = match event {
                 StepEvent::Started {
                     position,
@@ -85,15 +162,7 @@ pub async fn record<S: StepSink>(mut receiver: UnboundedReceiver<StepEvent>, sin
                     outputs.insert(position, String::new());
                     sink.started(position, label, &command).await
                 }
-                StepEvent::Output { position, line, .. } => {
-                    let position = i16::from(position);
-                    let output = outputs.entry(position).or_default();
-                    push_line(output, &line.text);
-                    if !pending_output.contains(&position) {
-                        pending_output.push(position);
-                    }
-                    Ok(())
-                }
+                StepEvent::Output { .. } => Ok(()),
                 StepEvent::Finished {
                     position,
                     status,
@@ -162,6 +231,108 @@ pub fn status_of(status: EngineStatus) -> StepStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Default)]
+    struct Seen(Vec<String>);
+
+    impl StepSink for Seen {
+        async fn started(&mut self, position: i16, _: &str, _: &str) -> laravel::Result<()> {
+            self.0.push(format!("started {position}"));
+            Ok(())
+        }
+
+        async fn output(&mut self, position: i16, output: &str) -> laravel::Result<()> {
+            self.0.push(format!("output {position} {}", output.len()));
+            Ok(())
+        }
+
+        async fn finished(&mut self, position: i16, _: StepStatus, output: &str, _: i32) -> laravel::Result<()> {
+            self.0.push(format!(
+                "finished {position} {}",
+                output.lines().last().unwrap_or_default()
+            ));
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn output_that_waits_has_a_limit_and_no_step_is_lost() {
+        let (mut observer, events) = channel();
+        let queue = events.0.clone();
+        for position in 1..=3 {
+            observer.on_event(StepEvent::Started {
+                position,
+                key: "build",
+                label: "Build",
+                command: "build".into(),
+            });
+            for n in 0..20_000 {
+                observer.on_event(StepEvent::Output {
+                    position,
+                    key: "build",
+                    line: sokmo_engine::OutputLine::stdout(format!("line {n}")),
+                });
+            }
+            observer.on_event(StepEvent::Finished {
+                position,
+                key: "build",
+                status: EngineStatus::Ok,
+                duration: std::time::Duration::ZERO,
+                message: None,
+            });
+        }
+        drop(observer);
+        {
+            let waiting = queue.lock();
+            assert_eq!(waiting.events.len(), 9);
+            for event in &waiting.events {
+                assert!(!matches!(event, Waits::Output(_, text) if text.len() > MAX_OUTPUT_BYTES));
+            }
+        }
+        let mut seen = Seen::default();
+        record(events, &mut seen).await.unwrap();
+        let expected: Vec<String> = (1..=3)
+            .flat_map(|n| [format!("started {n}"), format!("finished {n} line 19999")])
+            .collect();
+        assert_eq!(seen.0, expected);
+    }
+
+    #[tokio::test]
+    async fn empty_lines_stay_when_the_output_pauses() {
+        struct Text(String);
+        impl StepSink for Text {
+            async fn started(&mut self, _: i16, _: &str, _: &str) -> laravel::Result<()> {
+                Ok(())
+            }
+
+            async fn output(&mut self, _: i16, output: &str) -> laravel::Result<()> {
+                output.clone_into(&mut self.0);
+                Ok(())
+            }
+
+            async fn finished(&mut self, _: i16, _: StepStatus, _: &str, _: i32) -> laravel::Result<()> {
+                Ok(())
+            }
+        }
+        let (mut observer, events) = channel();
+        let mut text = Text(String::new());
+        let prints = async move {
+            for part in [&["Preparing", "", ""][..], &["Finished"]] {
+                for line in part {
+                    observer.on_event(StepEvent::Output {
+                        position: 1,
+                        key: "build",
+                        line: sokmo_engine::OutputLine::stdout(*line),
+                    });
+                }
+                // The recorder takes what is there.
+                tokio::task::yield_now().await;
+            }
+        };
+        let (_, recorded) = tokio::join!(prints, record(events, &mut text));
+        recorded.unwrap();
+        assert_eq!(text.0, "Preparing\n\n\nFinished\n");
+    }
 
     #[test]
     fn long_output_keeps_its_end() {
