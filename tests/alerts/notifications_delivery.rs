@@ -431,6 +431,47 @@ async fn the_config_flag_lets_webhooks_reach_private_addresses(app: Application)
     Ok(())
 }
 
+/// Answers with this status and a body that has no end.
+fn endless(status: &'static str) -> String {
+    use std::io::{Read, Write};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/hook", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let _ = stream.read(&mut [0; 4096]);
+            let _ = write!(stream, "HTTP/1.1 {status}\r\nconnection: close\r\n\r\n");
+            while stream.write_all(b"{\"a\":0}\n").is_ok() {
+                std::thread::sleep(std::time::Duration::from_micros(100));
+            }
+        }
+    });
+    url
+}
+
+#[laravel::test(app = private_urls_allowed)]
+async fn a_long_answer_is_not_read_to_its_end(app: Application) -> laravel::Result<()> {
+    for (status, ends) in [
+        ("200 OK", DeliveryStatus::Sent),
+        ("404 Not Found", DeliveryStatus::Failed),
+    ] {
+        let channel = webhook_channel(&endless(status)).await?;
+        let delivery = pending(&channel).await?;
+        let began = std::time::Instant::now();
+        app.job(DeliverNotification {
+            delivery: delivery.clone(),
+        })
+        .await
+        .assert_succeeded();
+        // It does not wait for the timeout of ten seconds.
+        assert!(began.elapsed().as_secs() < 5, "{status}");
+        let delivery = Delivery::find_or_fail(delivery.id).await?;
+        assert_eq!(delivery.status, ends);
+        assert_eq!(delivery.response_code, status[..3].parse().ok());
+    }
+    Ok(())
+}
+
 #[test]
 fn only_public_addresses_count_as_public() {
     let public = ["203.0.113.50", "8.8.8.8", "2606:4700:4700::1111"];

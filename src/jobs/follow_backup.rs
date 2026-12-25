@@ -39,6 +39,10 @@ impl FollowBackup {
                 backups::after_job(self.backup_id).await?;
                 break;
             }
+            // The worker is free for others until the next minute.
+            if backups::only_waits_for_storage(self.backup_id).await? {
+                break;
+            }
         }
         backups::clean_up(&resolver, self.backup_id).await
     }

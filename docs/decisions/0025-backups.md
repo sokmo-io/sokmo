@@ -72,7 +72,7 @@
 - **Servers, sites, and then what belongs to a site.** A new row for a backup or a restore holds its server until the transaction ends. So whoever makes one locks the server before the site, as a deploy does. In the other order the two waited for each other, and PostgreSQL ended one of them.
 - **A person who does not wait for the second try takes it over.** From then on it is their backup, and retention leaves it alone.
 - **"Safe" needs three facts:** the copy is outside the server, a copy was restored and counted, and the owner downloaded the key. The panel cannot know that the file was kept, so the page says "downloaded", never "saved". The page never says safe with one missing, and names that one. A copy that did not restore counts until the copies open again: a test passes, or a person restores the newest copy. A test that could not run says nothing, and neither does an older copy that a person restores. The plan and the page go by one rule (`opens` in `restore_tests.rs`). A site in MySQL can be safe too: its copies are tested, only bringing one back is by hand.
-- **The server is free when its job has ended well** ([#525](https://github.com/sokmo-io/sokmo/issues/525)). What is left is between the panel and storage: tried for 24 hours, but only for 5 minutes when storage refuses the key.
+- **The server is free when its job has ended well** ([#525](https://github.com/sokmo-io/sokmo/issues/525)). What is left is between the panel and storage: tried for 24 hours, but only for 5 minutes when storage refuses the key. Storage that answers slowly is asked less and less often, at least once an hour, and two backups of a team, or four of all teams, wait for such an answer at the same time, to be finished or cleaned up.
 
 ## 5. Restore
 

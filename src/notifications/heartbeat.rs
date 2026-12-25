@@ -119,11 +119,13 @@ async fn call(raw: &str, resolver: &Resolver, settings: &NotificationSettings) -
         })?;
         request = host.pin(request);
     }
+    // Only the status counts, so the body is never read.
     let response = request
         .redact_url()
         .header("user-agent", "Sokmo-Heartbeat/1.0")
         .timeout(settings.timeout)
         .configure_transport(|transport| transport.redirect(reqwest::redirect::Policy::none()))
+        .stream()
         .await
         .map_err(|error| {
             tracing::debug!(%error, "the sign of life got no answer");

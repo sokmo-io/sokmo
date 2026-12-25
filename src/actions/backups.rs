@@ -5,8 +5,9 @@
 //! well and storage has every byte. So half a dump never becomes a backup.
 //! See `docs/decisions/0025-backups.md`.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use laravel::cache::{self, Lock};
 use laravel::db::{self, Json};
 use laravel::model::{create, update};
 use laravel::prelude::*;
@@ -18,6 +19,7 @@ use serde_json::{Value, json};
 use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::job::{BACKUP_AGENT, JobAnswer, JobProblem, JobState, MAX_PARTS, Upload, plain_line};
 use sokmo_engine::mysql::{MYSQL_SITES_AGENT, main_version};
+use tokio::time::timeout;
 
 use super::databases::no_backups;
 use super::status_report::array;
@@ -43,6 +45,18 @@ const GIVE_UP_HOURS: i64 = 24;
 
 /// Storage that says no to the key gets some more tries in this time. Then the backup is over.
 const REFUSED_MINUTES: i64 = 5;
+
+/// The longest that putting a backup together takes: 2 minutes for the list of its parts, 5 for the answer, and
+/// what is asked around them.
+const STORE_MINUTES: i64 = 8;
+
+/// Storage that answers sooner costs nobody a worker, so the next minute may ask again.
+const QUICK_ANSWER: Duration = Duration::from_secs(10);
+
+/// How many backups wait for the answer of their storage at once, to be finished or cleaned up: of one team, and of all. There are
+/// eight workers, and checks and alerts need them too.
+const WAITING_OF_TEAM: usize = 2;
+const WAITING_OF_ALL: usize = 4;
 
 /// The server gets a short rest before the second try.
 const RETRY_MINUTES: i64 = 10;
@@ -449,6 +463,27 @@ pub async fn start(remote: &dyn Remote, resolver: &Resolver, id: u64) -> laravel
             return Ok(false);
         }
     };
+    // An earlier start that was cut off can have opened an upload.
+    if backup.upload_open {
+        backup.load(Backup::storage_connection).await?;
+        match Box::pin(sweep_in_turn(resolver, &mut backup)).await? {
+            Swept::Clean => {}
+            Swept::NoTurn => {
+                // The next minute asks again.
+                let queued = Backup::status.eq(BackupStatus::Queued);
+                update!(Backup::query().filter(Backup::id.eq(id) & queued) {
+                    claimed_at: None::<Timestamp>
+                })
+                .await?;
+                return Ok(false);
+            }
+            Swept::Trouble(reason) => {
+                // Storage was just asked, so the clean-up waits for the next minute.
+                Box::pin(end(id, BackupStatus::Failed, Some(&reason))).await?;
+                return Ok(false);
+            }
+        }
+    }
     match Box::pin(launch(remote, resolver, &mut backup)).await {
         Ok(()) => Ok(true),
         Err(reason) => {
@@ -505,15 +540,6 @@ async fn launch(remote: &dyn Remote, resolver: &Resolver, backup: &mut Backup) -
             "Backups need sokmo-agent {major}.{minor}.{patch} on {}, and it could not be updated. Its server page says why.",
             server.name
         ));
-    }
-
-    // An earlier start that was cut off can have opened an upload.
-    if backup.upload_open
-        && let Some(key) = &backup.object_key
-    {
-        Box::pin(sweep(&connection, resolver, key, backup.upload_id.as_deref()))
-            .await
-            .map_err(|error| error.to_string())?;
     }
 
     // Only a guide for the number of parts, so a backup goes on without it.
@@ -700,7 +726,7 @@ pub async fn follow(remote: &dyn Remote, resolver: &Resolver, id: u64) -> larave
                 return Ok(false);
             }
             if backup.error.as_deref() != Some(note.as_str()) {
-                update!(Backup::query().filter(Backup::id.eq(id) & Backup::status.eq(BackupStatus::Running)) {
+                update!(running(id) {
                     error: Some(note.clone())
                 })
                 .await?;
@@ -708,21 +734,43 @@ pub async fn follow(remote: &dyn Remote, resolver: &Resolver, id: u64) -> larave
             Ok(true)
         }
         Progress::Done => {
-            let stored = match Box::pin(store(resolver, &backup)).await {
+            let now = laravel::now();
+            if backup.store_after.is_some_and(|at| at > now.timestamp()) {
+                return Ok(true);
+            }
+            let Some(turn) = turn_at_storage(backup.team_id).await? else {
+                return Ok(true);
+            };
+            // Saved first, so that a try that is cut off also waits before the next one. While this one goes on,
+            // its job is the only one for this backup.
+            let started = backup.started_at.unwrap_or(backup.created_at);
+            let done = backup.job_ended_at.unwrap_or(now.timestamp());
+            update!(running(id) {
+                store_after: Some(next_try(now.timestamp(), done, started, backup.refused_since))
+            })
+            .await?;
+            let began = Instant::now();
+            let result = Box::pin(store(resolver, &backup)).await;
+            for lock in turn {
+                lock.release().await?;
+            }
+            let stored = match result {
                 Ok(stored) => stored,
                 Err(error) => {
                     // The parts wait in storage, so the next check can still complete them.
                     let now = laravel::now();
-                    let started = backup.started_at.unwrap_or(backup.created_at);
                     let refused_since = error
                         .refused
                         .then(|| backup.refused_since.unwrap_or_else(|| now.timestamp()));
                     let refused =
                         refused_since.is_some_and(|at| at <= now.minus(REFUSED_MINUTES.minutes()).timestamp());
                     if !refused && started > now.minus(GIVE_UP_HOURS.hours()).timestamp() {
-                        update!(Backup::query().filter(Backup::id.eq(id) & Backup::status.eq(BackupStatus::Running)) {
+                        let slow = error.slow || began.elapsed() > QUICK_ANSWER;
+                        let next = next_try(now.timestamp(), done, started, refused_since);
+                        update!(running(id) {
                             error: Some(error.to_string()),
                             refused_since,
+                            store_after: slow.then_some(next),
                         })
                         .await?;
                         return Ok(true);
@@ -742,6 +790,50 @@ pub async fn follow(remote: &dyn Remote, resolver: &Resolver, id: u64) -> larave
             Ok(false)
         }
     }
+}
+
+/// When storage is asked again, later each time after the server was `done`. Never after the moment at which one
+/// more no ends the backup.
+fn next_try(now: Timestamp, done: Timestamp, started: Timestamp, refused_since: Option<Timestamp>) -> Timestamp {
+    let age = now.duration_since(done).as_secs();
+    let given_up = started.plus(GIVE_UP_HOURS.hours());
+    let refused = refused_since.map_or(given_up, |at| at.plus(REFUSED_MINUTES.minutes()));
+    now.plus(age.clamp(60, 60 * 60).seconds()).min(given_up).min(refused)
+}
+
+fn running(id: u64) -> laravel::db::Builder<Backup> {
+    Backup::query().filter(Backup::id.eq(id) & Backup::status.eq(BackupStatus::Running))
+}
+
+/// Whether the server is done with a backup, so that only storage has to answer. The next minute asks.
+pub async fn only_waits_for_storage(id: u64) -> laravel::Result<bool> {
+    running(id).filter(Backup::job_ended_at.is_not_null()).exists().await
+}
+
+/// A place among the backups that wait for storage, or `None` when all are taken. Release what it returns.
+async fn turn_at_storage(team_id: u64) -> laravel::Result<Option<Vec<Lock>>> {
+    let mut held: Vec<Lock> = Vec::new();
+    for (name, places) in [
+        (format!("backups:storage:team:{team_id}"), WAITING_OF_TEAM),
+        ("backups:storage".to_owned(), WAITING_OF_ALL),
+    ] {
+        let mut found = None;
+        for place in 0..places {
+            let lock = cache::lock(&format!("{name}:{place}"), STORE_MINUTES.minutes())?;
+            if lock.acquire().await? {
+                found = Some(lock);
+                break;
+            }
+        }
+        let Some(lock) = found else {
+            for lock in held {
+                lock.release().await?;
+            }
+            return Ok(None);
+        };
+        held.push(lock);
+    }
+    Ok(Some(held))
 }
 
 enum Progress {
@@ -806,14 +898,13 @@ async fn check(remote: &dyn Remote, backup: &mut Backup) -> laravel::Result<Prog
                 .to_owned(),
         ),
     };
-    let running = Backup::query().filter(Backup::id.eq(backup.id) & Backup::status.eq(BackupStatus::Running));
     let now = laravel::now().timestamp();
     // The server's clock may be wrong, and the panel may hear of the end much later.
     let said = status
         .finished_at
         .and_then(|at| Timestamp::from_second(i64::try_from(at).ok()?).ok());
     let ended = said.filter(|at| *at <= now && backup.started_at.is_some_and(|started| *at >= started));
-    update!(running {
+    update!(running(backup.id) {
         job_ended_at: matches!(progress, Progress::Done).then(|| ended.unwrap_or(now)),
         bytes: Some(i64::try_from(status.bytes)?),
         postgres_version: status.postgres.and_then(|version| i16::try_from(version).ok()),
@@ -1031,26 +1122,63 @@ async fn record_end(backup: &Backup) -> laravel::Result<()> {
 }
 
 /// Removes what an ended backup left in storage. A failure is tried again later, less and less
-/// often, because the keys or the bucket can be gone for good.
+/// often, because the keys or the bucket can be gone for good. Before that time it does nothing.
 pub async fn clean_up(resolver: &Resolver, id: u64) -> laravel::Result<()> {
+    let now = laravel::now().timestamp();
     let backup = Backup::query().with(Backup::storage_connection).find(id).await?;
-    let Some(mut backup) = backup.filter(|backup| backup.upload_open && !backup.status.active()) else {
+    let left = backup.filter(|backup| backup.upload_open && !backup.status.active());
+    let Some(mut backup) = left.filter(|backup| backup.clean_up_at.is_none_or(|at| at <= now)) else {
         return Ok(());
     };
-    let result = match (backup.storage_connection.as_ref(), &backup.object_key) {
-        (Some(connection), Some(key)) => Box::pin(sweep(connection, resolver, key, backup.upload_id.as_deref())).await,
-        _ => Ok(()),
-    };
-    if let Err(error) = result {
-        tracing::warn!(backup_id = id, %error, "could not remove an unfinished upload");
-        let now = laravel::now();
-        let since = backup.finished_at.unwrap_or(backup.created_at);
-        let age = now.timestamp().duration_since(since).as_secs();
+    if let Swept::Trouble(reason) = Box::pin(sweep_in_turn(resolver, &mut backup)).await? {
+        tracing::warn!(backup_id = id, reason, "could not remove an unfinished upload");
+    }
+    Ok(())
+}
+
+enum Swept {
+    Clean,
+    /// Enough others wait for storage.
+    NoTurn,
+    Trouble(String),
+}
+
+/// Throws away what a backup has in storage. `clean_up_at` says when to try again after anything else than
+/// [`Swept::Clean`].
+async fn sweep_in_turn(resolver: &Resolver, backup: &mut Backup) -> laravel::Result<Swept> {
+    let now = laravel::now();
+    let Some(turn) = turn_at_storage(backup.team_id).await? else {
+        // The next minute asks again.
         update!(backup {
-            clean_up_at: Some(now.plus(age.clamp(60, 24 * 60 * 60).seconds()).timestamp())
+            clean_up_at: Some(now.timestamp())
         })
         .await?;
-        return Ok(());
+        return Ok(Swept::NoTurn);
+    };
+    // Saved first, so that a try that is cut off also waits before the next one.
+    let since = backup.finished_at.or(backup.claimed_at).unwrap_or(backup.created_at);
+    let age = now.timestamp().duration_since(since).as_secs();
+    update!(backup {
+        clean_up_at: Some(now.plus(age.clamp(60, 24 * 60 * 60).seconds()).timestamp())
+    })
+    .await?;
+    let result = match (backup.storage_connection.as_ref(), &backup.object_key) {
+        (Some(connection), Some(key)) => {
+            let swept = sweep(connection, resolver, key, backup.upload_id.as_deref());
+            Box::pin(timeout(SWEEP_TIME, swept)).await
+        }
+        _ => Ok(Ok(())),
+    };
+    for lock in turn {
+        lock.release().await?;
+    }
+    match result {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => return Ok(Swept::Trouble(error.to_string())),
+        Err(_) => {
+            let reason = "The storage service took too long to remove an unfinished upload. Try again later.";
+            return Ok(Swept::Trouble(reason.to_owned()));
+        }
     }
     update!(backup {
         upload_open: false,
@@ -1058,8 +1186,11 @@ pub async fn clean_up(resolver: &Resolver, id: u64) -> laravel::Result<()> {
         clean_up_at: None::<Timestamp>,
     })
     .await?;
-    Ok(())
+    Ok(Swept::Clean)
 }
+
+/// One request takes a second or less, and there are a few.
+const SWEEP_TIME: Duration = Duration::from_secs(60);
 
 async fn sweep(
     connection: &StorageConnection,
@@ -1068,13 +1199,16 @@ async fn sweep(
     upload: Option<&str>,
 ) -> Result<(), StorageError> {
     let bucket = storage::open(connection, resolver).await?;
-    let uploads = match upload {
-        Some(upload) => vec![upload.to_owned()],
+    let (uploads, more) = match upload {
+        Some(upload) => (vec![upload.to_owned()], false),
         // The panel stopped between opening the upload and saving its ID.
         None => bucket.uploads_of(key).await?,
     };
-    for upload in uploads {
-        bucket.abort(key, &upload).await?;
+    for upload in &uploads {
+        bucket.abort(key, upload).await?;
+    }
+    if more {
+        return Err(StorageError::unfinished());
     }
     // It can have been completed without the panel hearing the answer.
     if bucket.size(key).await?.is_some() {
@@ -1212,7 +1346,9 @@ pub async fn move_along(resolver: &Resolver) -> laravel::Result<()> {
     for backup in unfinished {
         let backup_id = backup.id;
         if backup.status != BackupStatus::Queued {
-            FollowBackup { backup_id }.dispatch().await?;
+            if backup.status != BackupStatus::Running || backup.store_after.is_none_or(|at| at <= now.timestamp()) {
+                FollowBackup { backup_id }.dispatch().await?;
+            }
         } else if backup.site_id.is_none() || backup.server_id.is_none() {
             let reason = "The site or its server was removed before the backup started.";
             Box::pin(finish(resolver, backup_id, BackupStatus::Stopped, Some(reason))).await?;
@@ -1384,5 +1520,19 @@ mod tests {
     fn a_domain_cannot_leave_its_folder() {
         assert_eq!(folder("shop.example.com"), "shop.example.com");
         assert_eq!(folder("*.example.com/../a?b"), "-.example.com-..-a-b");
+    }
+
+    #[test]
+    fn the_next_try_comes_later_and_never_after_the_end() {
+        let start = Timestamp::from_second(1_800_000_000).unwrap();
+        let at = |minutes: i64| start.plus(minutes.minutes());
+        let next = |now, refused: Option<i64>| next_try(at(now), at(10), start, refused.map(at));
+        assert_eq!(next(10, None), at(11));
+        assert_eq!(next(40, None), at(70));
+        assert_eq!(next(10 * 60, None), at(11 * 60));
+        // The first no after hours still ends the backup within 5 minutes.
+        assert_eq!(next(10 * 60, Some(10 * 60)), at(10 * 60 + 5));
+        assert_eq!(next(10 * 60 + 4, Some(10 * 60)), at(10 * 60 + 5));
+        assert_eq!(next(24 * 60 - 10, None), at(24 * 60));
     }
 }

@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use app::actions::health;
+use app::actions::{health, incidents, status_report};
 use app::jobs::{CheckSites, RunDeployment};
 use app::models::{
     AuditLog, IncidentNote, IncidentState, Project, Server, Site, SiteIncident, StatusPage, StatusPageSite, Team,
@@ -536,6 +536,62 @@ async fn members_with_deploy_rights_tell_visitors_about_an_incident(app: Applica
     );
     app.delete(&path).acting_as(&user).await.assert_redirect();
     assert_eq!(public(&app).await["incidents"], json!([]));
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_incident_has_so_many_notes_and_can_still_be_closed(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let (shop, _) = support::site_with_releases(&team, 1).await?;
+    page_for(&team, &[&shop]).await?;
+    let first = incidents::open(&user, &shop, "Slow payments", IncidentState::Investigating, "Note 0").await?;
+    for n in 1..100 {
+        incidents::add_note(&user, &first, IncidentState::Monitoring, &format!("Note {n}")).await?;
+    }
+    let path = format!("/incidents/{}/notes", first.public_id);
+    let note = |state: &'static str| {
+        app.post(&path)
+            .acting_as(&user)
+            .form([("state", state), ("body", "One more.")])
+    };
+    note("monitoring").await.assert_invalid(&["body"]);
+    note("resolved").await.assert_redirect().assert_valid(&["body"]);
+    note("resolved").await.assert_invalid(&["body"]);
+    // The page has the newest of them, the oldest first.
+    let notes = public(&app).await["incidents"][0]["notes"].clone();
+    let notes = notes.as_array().unwrap();
+    assert_eq!(notes.len(), 100);
+    assert_eq!(
+        (&notes[0]["text"], &notes[99]["text"]),
+        (&json!("Note 1"), &json!("One more."))
+    );
+
+    // Very long ones leave when all together are too much for a page.
+    let body = "a".repeat(200_000);
+    update!(IncidentNote::query().filter(IncidentNote::incident_id.eq(first.id)) { body: body }).await?;
+    let told = status_report::history(&[shop.id], 30).await?;
+    assert_eq!(told[0].notes.len(), 5);
+    Ok(())
+}
+
+#[laravel::test]
+async fn every_incident_keeps_its_newest_note(_app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let (shop, _) = support::site_with_releases(&team, 1).await?;
+    let (blog, _) = support::site_with_releases(&team, 1).await?;
+    let first = incidents::open(&user, &shop, "Slow payments", IncidentState::Investigating, "One").await?;
+    incidents::add_note(&user, &first, IncidentState::Monitoring, "Two").await?;
+    let busy = incidents::open(&user, &blog, "Slow pages", IncidentState::Investigating, "One").await?;
+    for _ in 0..6 {
+        incidents::add_note(&user, &busy, IncidentState::Investigating, "More").await?;
+    }
+    let body = "a".repeat(200_000);
+    update!(IncidentNote::query().filter(IncidentNote::incident_id.eq(busy.id)) { body: body }).await?;
+    let told = status_report::history(&[shop.id, blog.id], 30).await?;
+    let notes = |id: u64| told.iter().find(|told| told.incident.id == id).unwrap().notes.clone();
+    assert_eq!(notes(busy.id).len(), 5);
+    let kept = notes(first.id);
+    assert_eq!((kept.len(), kept[0].state), (1, IncidentState::Monitoring));
     Ok(())
 }
 

@@ -136,6 +136,9 @@ pub async fn open(
     .await
 }
 
+/// One each quarter of an hour, for a whole day.
+pub const MOST_NOTES: u64 = 100;
+
 /// Adds a note. `Resolved` closes an incident a member opened; one from the checks closes by itself.
 pub async fn add_note(user: &User, incident: &SiteIncident, state: IncidentState, body: &str) -> laravel::Result<()> {
     Box::pin(db::transaction(async |_| {
@@ -149,8 +152,13 @@ pub async fn add_note(user: &User, incident: &SiteIncident, state: IncidentState
         if resolved && !ended && incident.automatic {
             invalid!(state => "The checks still fail. This incident closes by itself when the site answers again.");
         }
-        write_note(user, &incident, state, body).await?;
         let closes = resolved && !ended;
+        // It can always be closed.
+        let notes = IncidentNote::query().filter(IncidentNote::incident_id.eq(incident.id));
+        if !closes && notes.count().await? >= MOST_NOTES {
+            invalid!(body => "This incident has {MOST_NOTES} notes, and that is the most. Edit the last one instead.");
+        }
+        write_note(user, &incident, state, body).await?;
         if closes {
             laravel::model::update!(incident { ended_at: now }).await?;
         }

@@ -1,7 +1,7 @@
 use laravel::{cache, prelude::*};
 use serde::{Deserialize, Serialize};
 use sokmo_engine::php::PhpVersion;
-use sokmo_github::{AccessibleRepository, AppAuth, GitObject, RepoName, Secret, TokenRequest, TreeEntry};
+use sokmo_github::{AccessibleRepository, AppAuth, GitObject, MOST_TEXT, RepoName, Secret, TokenRequest, TreeEntry};
 
 use super::{GitHub, GitHubApp};
 use crate::actions::failed_builds::FailedRun;
@@ -392,6 +392,7 @@ impl GitHub {
             .await
             .map_err(unavailable)?;
         entries.retain(|e| e.kind == "file" && (e.name.ends_with(".yml") || e.name.ends_with(".yaml")));
+        entries.retain(|e| e.size.is_none_or(|size| size <= MOST_TEXT as u64));
         let likely = |name: &str| {
             ["sokmo", "deploy", "release", "build"]
                 .iter()

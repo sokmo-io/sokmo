@@ -10,7 +10,7 @@ use std::time::Duration;
 use sokmo_engine::agent::{HELPER, ServerLog, SiteDatabaseRequest, follow};
 use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::shell::quote;
-use sokmo_engine::{OutputLine, OutputStream, RemoteCommand, Runner, SiteTarget};
+use sokmo_engine::{OutputLine, OutputRoom, OutputStream, RemoteCommand, Runner, SiteTarget};
 
 use crate::models::DaemonKind;
 
@@ -35,6 +35,9 @@ impl Captured {
     }
 }
 
+/// The answer about 400 sites has less than 1 MB.
+const CAPTURE_ROOM: OutputRoom = OutputRoom::new(50_000, 8 * 1024 * 1024);
+
 /// Runs a command and collects its output (standard output and standard error, in order).
 pub async fn capture(runner: &dyn Runner, command: &RemoteCommand) -> laravel::Result<Captured> {
     capture_output(runner, command, false).await
@@ -48,7 +51,11 @@ pub async fn capture_data(runner: &dyn Runner, command: &RemoteCommand) -> larav
 async fn capture_output(runner: &dyn Runner, command: &RemoteCommand, data: bool) -> laravel::Result<Captured> {
     let mut running = runner.run(command).await?;
     let mut lines = Vec::new();
+    let mut room = CAPTURE_ROOM;
     while let Some(line) = running.next_line().await {
+        if !room.take(&line) {
+            return Err(laravel::Error::msg("The answer of the server was too long."));
+        }
         lines.push(line);
     }
     let exit = running.wait().await?;
@@ -465,27 +472,6 @@ pub fn schedulers(sites: &[SiteTarget]) -> RemoteCommand {
     }
 }
 
-/// The last `lines` journal lines of one unit; the scheduler logs under its own tag.
-pub fn journal(site: &SiteTarget, kind: DaemonKind, lines: u32, agent: bool) -> RemoteCommand {
-    let tag = kind.journal_tag(site.slug());
-    RemoteCommand {
-        key: "site.journal".to_owned(),
-        script: if agent {
-            let source = journal_source(kind);
-            format!("{HELPER} journal {} {source} {}", site.id, lines.clamp(1, 500))
-        } else {
-            format!(
-                "exec journalctl -t {} -n {} --no-pager -o short-iso\n",
-                quote(&tag),
-                lines.clamp(1, 500)
-            )
-        },
-        display: format!("journalctl -t {tag} -n {lines}"),
-        stdin: None,
-        timeout: Duration::from_secs(30),
-    }
-}
-
 fn journal_source(kind: DaemonKind) -> &'static str {
     match kind {
         DaemonKind::Web => "web",
@@ -511,13 +497,22 @@ pub fn journal_entries(
             DaemonKind::Worker => site.worker_units()[0].clone(),
             DaemonKind::Scheduler => site.scheduler_unit(),
         };
+        // All workers have one tag, also those with a number that the site does not have any more.
+        let workers: String = match kind {
+            DaemonKind::Worker => site
+                .worker_units()
+                .iter()
+                .map(|unit| format!(" {}", quote(&format!("_SYSTEMD_UNIT={unit}"))))
+                .collect(),
+            DaemonKind::Web | DaemonKind::Scheduler => String::new(),
+        };
         let cursor = since
             .map(|s| format!(" --after-cursor {}", quote(s)))
             .unwrap_or_default();
         format!(
             r#"uid=$(id -u {}) || exit 1
 if [ "$(systemctl show --property=LoadState --value {})" = not-found ]; then echo not-found; fi
-exec journalctl --no-pager -o json -n {lines} --quiet --output-fields=MESSAGE,_SYSTEMD_UNIT{cursor} "_UID=$uid" -t {}
+exec journalctl --no-pager -o json -n {lines} --quiet --output-fields=MESSAGE,_SYSTEMD_UNIT{cursor} "_UID=$uid" -t {}{workers}
 "#,
             quote(&site.user),
             quote(&unit),
@@ -695,6 +690,24 @@ mod agent_tests {
         assert_eq!(error.to_string(), "The answer of the server was too long.");
     }
 
+    #[tokio::test]
+    async fn an_answer_without_an_end_is_not_kept() {
+        use sokmo_engine::{FakeResponse, FakeRunner};
+
+        let command = sokmo_engine::php::status();
+        for (lines, fits) in [(49_999, true), (50_001, false)] {
+            let mut answer = FakeResponse::ok();
+            answer.output = vec![OutputLine::stdout(""); lines];
+            let runner = FakeRunner::new();
+            runner.on_key("php.status", answer);
+            assert_eq!(capture(&runner, &command).await.is_ok(), fits, "{lines}");
+        }
+        let mut room = OutputRoom::new(3, 10);
+        let said = |text: &str| OutputLine::stderr(text);
+        assert!(room.take(&said("12345678")));
+        assert!(!room.take(&said("123")) && !room.take(&said("")));
+    }
+
     fn target() -> SiteTarget {
         SiteTarget {
             id: 42,
@@ -863,13 +876,16 @@ mod agent_tests {
             format!("{HELPER} unit 42 is-active all")
         );
         assert_eq!(
-            journal(&site, DaemonKind::Worker, 10, true).script,
-            format!("{HELPER} journal 42 worker 10")
-        );
-        assert_eq!(
             journal_entries(&site, DaemonKind::Worker, 2000, Some("s=abc;i=1"), true).script,
             format!("{HELPER} journal 42 worker 2000 json 's=abc;i=1'")
         );
+        // As root too, only the workers that the site has now: a higher number has no place in the log.
+        let script = journal_entries(&site, DaemonKind::Worker, 2000, None, false).script;
+        for unit in site.worker_units() {
+            assert!(script.contains(&format!(" '_SYSTEMD_UNIT={unit}'")), "{script}");
+        }
+        let web = journal_entries(&site, DaemonKind::Web, 2000, None, false).script;
+        assert!(!web.contains("'_SYSTEMD_UNIT="), "{web}");
         assert!(unit_states(&site, false).script.contains("'app-scheduler.timer'"));
         let restart = restart_unit(&site, DaemonKind::Worker, true).unwrap();
         assert!(restart.script.contains(&format!("{HELPER} unit 42 restart workers")));

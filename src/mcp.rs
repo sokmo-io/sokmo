@@ -1452,7 +1452,7 @@ impl PanelApi for Panel {
             .scope(async move {
                 let site = find_site(&caller, site_id).await?;
                 let remote = laravel::resolve::<dyn Remote>().await.map_err(internal)?;
-                let lines = actions::sites::journal(&*remote, &site, kind(daemon), lines)
+                let lines = actions::site_logs::tail(&*remote, &site, kind(daemon), lines)
                     .await
                     .map_err(|error| {
                         PanelError::Conflict(format!(

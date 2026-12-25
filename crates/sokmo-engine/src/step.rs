@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-use crate::runner::{OutputLine, OutputStream, RemoteCommand, Runner};
+use crate::runner::{OutputLine, OutputRoom, OutputStream, RemoteCommand, Runner};
 
 /// A step's status, as stored in `deployment_steps.status`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -115,6 +115,13 @@ impl<F: FnMut(StepEvent) + Send> Observer for F {
 /// They are read, not shown. The engine only acts on them for steps whose script it wrote.
 pub(crate) const CONTROL_PREFIX: &str = "sokmo:";
 
+/// Sokmo's scripts print a handful of control lines, and one for each SSH key of a server. Of more than
+/// this, as many of the first and of the last stay: a script says both how it began and how it ended.
+const CONTROL_LINES: usize = 500;
+
+/// An answer names a few pages and what they said.
+const ANSWER_ROOM: OutputRoom = OutputRoom::new(20_000, 1024 * 1024);
+
 /// How many of the last output lines a failure message quotes from.
 const TAIL_LINES: usize = 20;
 
@@ -152,7 +159,18 @@ pub(crate) async fn run_command(
     step: &PlannedStep,
     command: &RemoteCommand,
 ) -> StepRun {
-    run(runner, observer, step, command, None).await
+    run(runner, observer, step, command, None, &[]).await
+}
+
+/// Like [`run_command`]. The `wanted` control lines stay wherever they are, also in a very long list.
+pub(crate) async fn run_command_wanting(
+    runner: &(impl Runner + ?Sized),
+    observer: &mut (impl Observer + ?Sized),
+    step: &PlannedStep,
+    command: &RemoteCommand,
+    wanted: &[String],
+) -> StepRun {
+    run(runner, observer, step, command, None, wanted).await
 }
 
 /// For a command whose standard output is an answer for the engine. Only its errors are shown.
@@ -163,7 +181,7 @@ pub(crate) async fn run_command_answer(
     command: &RemoteCommand,
 ) -> (StepRun, String) {
     let mut answer = String::new();
-    let run = run(runner, observer, step, command, Some(&mut answer)).await;
+    let run = run(runner, observer, step, command, Some(&mut answer), &[]).await;
     (run, answer)
 }
 
@@ -173,9 +191,13 @@ async fn run(
     step: &PlannedStep,
     command: &RemoteCommand,
     mut answer: Option<&mut String>,
+    wanted: &[String],
 ) -> StepRun {
     let mut tail = VecDeque::with_capacity(TAIL_LINES);
     let mut control = Vec::new();
+    let mut kept = Vec::new();
+    let mut answer_room = ANSWER_ROOM;
+    let mut too_long = false;
 
     let mut lost = false;
     let result = match runner.run(command).await {
@@ -188,13 +210,23 @@ async fn run(
                 if line.stream == OutputStream::Stdout
                     && let Some(answer) = &mut answer
                 {
-                    answer.push_str(&line.text);
-                    answer.push('\n');
+                    // The rest is still read, so that the command can end.
+                    too_long |= !answer_room.take(&line);
+                    if !too_long {
+                        answer.push_str(&line.text);
+                        answer.push('\n');
+                    }
                     continue;
                 }
                 if line.stream == OutputStream::Stdout
                     && let Some(message) = line.text.strip_prefix(CONTROL_PREFIX)
                 {
+                    if control.len() == 2 * CONTROL_LINES {
+                        let gone = control.remove(CONTROL_LINES);
+                        if wanted.contains(&gone) && !kept.contains(&gone) {
+                            kept.push(gone);
+                        }
+                    }
                     control.push(message.to_owned());
                     continue;
                 }
@@ -211,6 +243,9 @@ async fn run(
                 });
             }
             match running.wait().await {
+                Ok(exit) if exit.success() && too_long => {
+                    Err(format!("`{}` answered with more than Sokmo reads", command.display))
+                }
                 Ok(exit) if exit.success() => Ok(()),
                 Ok(exit) => {
                     // 255 is ssh's own error. Without a code, a signal ended ssh, and the server goes on.
@@ -225,6 +260,7 @@ async fn run(
         }
     };
 
+    control.extend(kept);
     StepRun { result, lost, control }
 }
 
@@ -314,6 +350,51 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    async fn run_with(output: Vec<OutputLine>, answers: bool) -> (StepRun, String) {
+        let mut response = crate::FakeResponse::ok();
+        response.output = output;
+        let runner = crate::FakeRunner::new();
+        runner.on_key("test", response);
+        let command = RemoteCommand {
+            key: "test".to_owned(),
+            script: String::new(),
+            display: "ask".to_owned(),
+            stdin: None,
+            timeout: Duration::from_secs(1),
+        };
+        let step = PlannedStep {
+            position: 1,
+            key: "test",
+            label: "Test",
+            command: "ask".to_owned(),
+        };
+        let mut seen = |_: StepEvent| {};
+        if answers {
+            run_command_answer(&runner, &mut seen, &step, &command).await
+        } else {
+            (run_command(&runner, &mut seen, &step, &command).await, String::new())
+        }
+    }
+
+    #[tokio::test]
+    async fn control_lines_keep_the_first_and_the_last() {
+        let lines = (0..5_000).map(|n| OutputLine::stdout(format!("{CONTROL_PREFIX}{n}")));
+        let (run, _) = run_with(lines.collect(), false).await;
+        assert!(run.result.is_ok());
+        assert_eq!(run.control.len(), 2 * CONTROL_LINES);
+        assert_eq!((run.control[0].as_str(), run.control[999].as_str()), ("0", "4999"));
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_is_too_long_fails_the_step() {
+        let lines = |count| vec![OutputLine::stdout("x".repeat(1000)); count];
+        let (run, answer) = run_with(lines(1_000), true).await;
+        assert!(run.result.is_ok() && answer.len() == 1_001_000);
+        let (run, answer) = run_with(lines(3_000), true).await;
+        assert_eq!(run.result.unwrap_err(), "`ask` answered with more than Sokmo reads");
+        assert!(answer.len() < 1_100_000);
+    }
 
     #[test]
     fn a_failure_quotes_the_reason_and_not_a_late_warning() {

@@ -9,7 +9,7 @@ use laravel::time::civil::Date;
 use laravel::time::{Dates, Timestamp};
 use serde::Serialize;
 
-use crate::actions::incidents::{INCIDENT_DAYS, silent_since};
+use crate::actions::incidents::{INCIDENT_DAYS, MOST_NOTES, silent_since};
 use crate::models::{IncidentNote, IncidentState, SiteIncident, UPTIME_DAYS};
 
 /// A slower answer than this, as the middle of the last checks, makes a site degraded.
@@ -449,6 +449,10 @@ pub fn percent(passed: i64, checks: i64) -> Option<f64> {
     (checks > 0).then(|| (passed * 10_000 / checks) as f64 / 100.0)
 }
 
+/// A page shows the newest notes up to this size: some thousands of usual ones. It stands in the memory of the
+/// panel while people read it. The newest note of each incident is always there: it says how far the work is.
+const NOTES_BYTES: i64 = 1024 * 1024;
+
 /// At most `limit` of the sites' incidents of the last [`INCIDENT_DAYS`] with their notes: open ones first, then
 /// the ones that ended last.
 pub async fn history(site_ids: &[u64], limit: u64) -> laravel::Result<Vec<Told>> {
@@ -461,13 +465,20 @@ pub async fn history(site_ids: &[u64], limit: u64) -> laravel::Result<Vec<Told>>
         .limit(limit)
         .get()
         .await?;
-    let ids: Vec<u64> = incidents.iter().map(|incident| incident.id).collect();
+    let ids = array(incidents.iter().map(|incident| incident.id));
+    let most = i64::try_from(MOST_NOTES)?;
     let mut notes: HashMap<u64, Vec<IncidentNote>> = HashMap::new();
-    for note in IncidentNote::query()
-        .filter(IncidentNote::incident_id.is_in(ids))
-        .order_by(IncidentNote::id)
-        .get()
-        .await?
+    for note in db::query!(
+        "SELECT * FROM incident_notes WHERE id IN (
+            SELECT id FROM (
+                SELECT id, row_number() OVER (PARTITION BY incident_id ORDER BY id DESC) AS place,
+                    sum(octet_length(body)) OVER (ORDER BY id DESC) AS size
+                FROM incident_notes WHERE incident_id = ANY({ids}::bigint[])
+            ) AS newest WHERE place = 1 OR (place <= {most} AND size <= {NOTES_BYTES})
+        ) ORDER BY id"
+    )
+    .select_as::<IncidentNote>()
+    .await?
     {
         notes.entry(note.incident_id).or_default().push(note);
     }

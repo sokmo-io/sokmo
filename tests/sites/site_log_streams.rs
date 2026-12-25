@@ -390,6 +390,30 @@ async fn a_new_page_gets_older_lines_also_when_the_command_began_at_someone_else
 }
 
 #[laravel::test]
+async fn a_server_that_sends_more_older_lines_than_asked_adds_none(app: Application) -> laravel::Result<()> {
+    let (remote, user, _, site) = site(&app, quick(), "0.15.0").await?;
+    let too_many = (1..=300).map(|n| OutputLine::stdout(entry(n, &format!("line {n}"))));
+    remote.journal.lock().unwrap().extend(too_many);
+    let url = stream(&site);
+    let back = format!("{url}&after=s%3Da%3Bi%3D298");
+    let (_, response, ()) = tokio::join!(
+        app.get(&back).acting_as(&user),
+        async {
+            sleep(Duration::from_millis(300)).await;
+            app.get(&url).acting_as(&user).await
+        },
+        async {
+            remote.wait_for(1).await;
+            remote.writes(0, 299..=300);
+            remote.says(0, "following");
+            until("the read", || remote.reads.load(Ordering::Relaxed) == 1).await;
+        }
+    );
+    assert_eq!(lines(&events(&response)), ["line 299", "line 300"]);
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_slow_page_is_told_how_many_lines_it_missed(app: Application) -> laravel::Result<()> {
     let settings = Settings {
         fresh: Settings::default().fresh,

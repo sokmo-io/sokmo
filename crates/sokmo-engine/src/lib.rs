@@ -92,7 +92,7 @@ pub use provision::{
     PROVISION_STEPS, ProvisionOutcome, ProvisionPlan, ProvisionScript, ProvisionScripts, RestartWait, run_provision,
 };
 pub use runner::{
-    CommandExit, FakeResponse, FakeRunner, LocalRunner, OutputLine, OutputStream, RemoteCommand, Runner,
+    CommandExit, FakeResponse, FakeRunner, LocalRunner, OutputLine, OutputRoom, OutputStream, RemoteCommand, Runner,
     RunningCommand, SshOptions, SshRunner,
 };
 pub use site::{

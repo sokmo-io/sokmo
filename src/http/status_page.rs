@@ -232,17 +232,28 @@ pub async fn history(slug: &str, place: Place) -> laravel::Result<Option<Publish
     }))
 }
 
+/// How many pictures stay in memory: those of 20 pages. The database has the others.
+const IMAGE_PLACES: u64 = 60;
+
+fn image_place(page: u64, place: usize) -> u64 {
+    page.wrapping_mul(3).wrapping_add(place as u64) % IMAGE_PLACES
+}
+
 /// A PNG the published page uses now. An older version is as unknown as a wrong one.
 pub async fn image(slug: &str, version: &str, place: Place) -> laravel::Result<Option<Vec<u8>>> {
-    let Some(page) = published(slug, place)
-        .await?
-        .filter(|page| page.images.iter().any(|known| known == version))
-    else {
+    let Some(page) = published(slug, place).await? else {
+        return Ok(None);
+    };
+    let Some(place) = page.images.iter().position(|known| known == version) else {
         return Ok(None);
     };
     let store = cache::store("memory")?;
-    let key = format!("status-page-image:{}:{version}", page.id);
-    if let Some(kept) = store.get::<String>(&key).await? {
+    // A new picture takes the place of the old one, and there are only so many places.
+    let key = format!("status-page-image:{}", image_place(page.id, place));
+    if let Some((id, known, kept)) = store.get::<(u64, String, String)>(&key).await?
+        && id == page.id
+        && known == version
+    {
         return Ok(Base64::decode_vec(&kept).ok());
     }
     let bytes = StatusPageImage::query()
@@ -250,7 +261,8 @@ pub async fn image(slug: &str, version: &str, place: Place) -> laravel::Result<O
         .value(StatusPageImage::bytes)
         .await?;
     if let Some(bytes) = &bytes {
-        store.put(&key, &Base64::encode_string(bytes), 10.minutes()).await?;
+        let kept = (page.id, version, Base64::encode_string(bytes));
+        store.put(&key, &kept, 10.minutes()).await?;
     }
     Ok(bytes)
 }
@@ -296,5 +308,20 @@ pub fn field(kind: ImageKind) -> &'static str {
         ImageKind::Logo => "logo",
         ImageKind::LogoDark => "logo_dark",
         ImageKind::Icon => "icon",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pictures_have_so_many_places_and_those_of_a_page_have_their_own() {
+        for page in (0..500).chain([u64::MAX]) {
+            let mut places: Vec<u64> = (0..3).map(|place| image_place(page, place)).collect();
+            assert!(places.iter().all(|place| *place < IMAGE_PLACES));
+            places.dedup();
+            assert_eq!(places.len(), 3);
+        }
     }
 }

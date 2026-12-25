@@ -109,6 +109,10 @@ pub struct Site {
     /// does so again, it may still use them. None beside `environment_changes` means that they are not known.
     #[serde(skip)]
     pub environment_before: Option<Encrypted<String>>,
+    /// The secret lines that `environment` had before, the newest last. Logs and messages from then can still
+    /// hold them, so they are hidden there. Nothing else reads this.
+    #[serde(skip)]
+    pub environment_retired: Option<Encrypted<String>>,
     /// Encrypted until managed access has been revoked. An empty replacement removes the key.
     #[serde(skip)]
     pub pending_database_url: Option<Encrypted<String>>,

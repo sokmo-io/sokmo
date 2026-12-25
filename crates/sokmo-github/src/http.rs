@@ -32,7 +32,13 @@ pub struct HttpRequest {
     pub bearer: Option<Secret>,
     /// The JSON body, if any.
     pub body: Option<Vec<u8>>,
+    /// The longest answer that is read. A longer one ends one byte after it, so the caller sees that it is
+    /// too long and nobody keeps the rest.
+    pub most: usize,
 }
+
+/// Enough for a page of any list, and for a comparison with the text of 300 changed files.
+pub const MOST_ANSWER: usize = 16 * 1024 * 1024;
 
 impl HttpRequest {
     /// Returns the value of a non-secret header, matched case-insensitively.
@@ -142,14 +148,21 @@ impl HttpClient for ReqwestClient {
             builder = builder.body(body);
         }
 
-        let response = builder.send().await.map_err(transport_error)?;
+        let mut response = builder.send().await.map_err(transport_error)?;
         let status = response.status().as_u16();
         let location = response
             .headers()
             .get(reqwest::header::LOCATION)
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned);
-        let body = response.bytes().await.map_err(transport_error)?.to_vec();
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(transport_error)? {
+            let room = request.most.saturating_add(1) - body.len();
+            body.extend_from_slice(&chunk[..chunk.len().min(room)]);
+            if body.len() > request.most {
+                break;
+            }
+        }
 
         Ok(HttpResponse { status, location, body })
     }
@@ -222,5 +235,38 @@ impl HttpClient for FakeHttpClient {
             .ok()
             .and_then(|mut responses| responses.pop_front())
             .unwrap_or_else(|| Err(TransportError("the fake client has no queued response".to_owned())))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    #[tokio::test]
+    async fn an_answer_is_read_up_to_its_limit() -> Result<(), Box<dyn std::error::Error>> {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let url = format!("http://{}/", listener.local_addr()?);
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let _ = stream.read(&mut [0; 4096]);
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 5000\r\nconnection: close\r\n\r\n");
+                let _ = stream.write_all(&[b'a'; 5000]);
+            }
+        });
+        let client = ReqwestClient::from_client(reqwest::Client::new());
+        for (most, read) in [(100, 101), (4999, 5000), (5000, 5000), (MOST_ANSWER, 5000)] {
+            let request = HttpRequest {
+                method: Method::Get,
+                url: url.clone(),
+                url_is_secret: false,
+                headers: Vec::new(),
+                bearer: None,
+                body: None,
+                most,
+            };
+            assert_eq!(client.send(request).await?.body.len(), read);
+        }
+        Ok(())
     }
 }

@@ -1023,6 +1023,96 @@ async fn failed_journal_reads_redact_the_last_line(app: Application) -> laravel:
 }
 
 #[laravel::test]
+async fn a_program_reads_the_log_like_the_page_does(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    let (user, team) = support::owner().await?;
+    let mut site = Site::factory().recycle(&team).create().await?;
+    update!(site {
+        environment: "API_TOKEN='not-a-real/one'\n"
+    })
+    .await?;
+    let entry = |cursor: &str, message: &str| {
+        json!({
+            "__CURSOR": cursor, "__REALTIME_TIMESTAMP": "1704067200000000", "_SYSTEMD_UNIT": "", "MESSAGE": message
+        })
+        .to_string()
+    };
+    // In two pieces, and as JSON writes it.
+    runner.on_key(
+        "site.journal",
+        sokmo_engine::FakeResponse::ok()
+            .stdout(entry("s=1", "start not-a-r"))
+            .stdout(entry("s=2", "eal/one end"))
+            .stdout(entry("s=3", r#"{"token":"not-a-real\/one"}"#)),
+    );
+    let token = AccessToken::issue(&user, "logs", TokenScope::Read).await?;
+    let response = mcp(
+        &app,
+        Some(&token.plain_text),
+        call("app_log", json!({"site_id":site.id})),
+    )
+    .await;
+    response.assert_ok();
+    let answer = response.json().to_string();
+    assert!(!answer.contains("not-a-r") && !answer.contains("eal/one"), "{answer}");
+    let lines = &response.json()["result"]["structuredContent"]["lines"];
+    let said: Vec<&str> = lines
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|line| line.as_str()?.split_once(' '))
+        .map(|line| line.1)
+        .collect();
+    assert_eq!(
+        said,
+        ["start [redacted]", "[redacted] end", r#"{"token":"[redacted]"}"#]
+    );
+    // Only what the account of the site wrote counts, also when Sokmo signs in as root.
+    let script = &runner.history()[0].script;
+    assert!(script.contains("_UID="), "{script}");
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_old_agent_says_what_a_log_needs(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    let (user, team) = support::owner().await?;
+    let site = Site::factory().recycle(&team).create().await?;
+    let mut server = Server::find_or_fail(site.server_id).await?;
+    update!(server {
+        ssh_user: "sokmo",
+        agent_private_key: "agent-key",
+        agent_version: Some("0.7.3"),
+    })
+    .await?;
+    runner.on_key(
+        "site.journal",
+        sokmo_engine::FakeResponse::exit(1).stderr("usage: sokmo-agent journal"),
+    );
+    let token = AccessToken::issue(&user, "logs", TokenScope::Read).await?;
+    let ask = || {
+        mcp(
+            &app,
+            Some(&token.plain_text),
+            call("app_log", json!({"site_id":site.id})),
+        )
+    };
+    let answer = ask().await.json().to_string();
+    assert!(answer.contains("needs sokmo-agent 0.7.4 or later"), "{answer}");
+    // A newer one has another reason.
+    update!(server {
+        agent_version: Some("0.12.0")
+    })
+    .await?;
+    let answer = ask().await.json().to_string();
+    assert!(
+        answer.contains("journalctl failed") && !answer.contains("0.7.4"),
+        "{answer}"
+    );
+    Ok(())
+}
+
+#[laravel::test]
 async fn rollback_only_accepts_a_kept_noncurrent_release_of_this_site(app: Application) -> laravel::Result<()> {
     let queue = queue::fake();
     let (owner, team) = support::owner().await?;

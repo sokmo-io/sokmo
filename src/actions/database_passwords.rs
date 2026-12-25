@@ -743,6 +743,7 @@ impl Run {
             if let (End::Done, Some(new)) = (&end, &self.new) {
                 let environment = with_password(&site, &self.old, new);
                 update!(site {
+                    environment_retired: environments::retired_by(&site, &environment),
                     environment: environment.as_str()
                 })
                 .await?;

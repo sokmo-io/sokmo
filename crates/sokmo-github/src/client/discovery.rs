@@ -80,6 +80,9 @@ enum RawObject {
     Other,
 }
 
+/// The longest text file that is read.
+pub const MOST_TEXT: usize = 1024 * 1024;
+
 #[derive(Deserialize)]
 struct RawEntry {
     name: String,
@@ -268,6 +271,7 @@ impl<C: HttpClient> GitHubClient<C> {
         let url = self.url(&parts, &[("ref", branch)])?;
         let mut request = self.request(Method::Get, url, Some(token.clone()));
         if raw {
+            request.most = MOST_TEXT;
             request.headers.retain(|(name, _)| *name != "accept");
             request
                 .headers
@@ -305,7 +309,7 @@ impl<C: HttpClient> GitHubClient<C> {
         Ok(self
             .contents(token, repo, branch, path, true)
             .await?
-            .filter(|response| response.body.len() <= 1_048_576)
+            .filter(|response| response.body.len() <= MOST_TEXT)
             .and_then(|response| String::from_utf8(response.body).ok()))
     }
 }
