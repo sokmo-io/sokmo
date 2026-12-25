@@ -5,6 +5,7 @@ import { ActionBar } from '@/components/ActionBar';
 import { AuthFrame } from '@/components/AuthFrame';
 import { Button } from '@/components/Button';
 import { Field, TextInput } from '@/components/Field';
+import { PasswordInput } from '@/components/PasswordInput';
 import { EmptyArt } from '@/components/illustrations';
 import { Time } from '@/components/Time';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
@@ -160,7 +161,7 @@ function Go({
 }
 
 function NewAccount({ email }: { email: string }) {
-    const form = useForm({ name: '', password: '' });
+    const form = useForm({ name: '', password: '', password_confirmation: '' });
     const ref = useRef<HTMLFormElement>(null);
     const focusError = useFocusFirstError(ref, form.errors);
     return (
@@ -171,7 +172,10 @@ function NewAccount({ email }: { email: string }) {
             className="flex flex-col gap-4"
             onSubmit={(event) => {
                 event.preventDefault();
-                form.post('/invitation/account', { onError: focusError, onFinish: () => form.reset('password') });
+                form.post('/invitation/account', {
+                    onError: focusError,
+                    onFinish: () => form.reset('password', 'password_confirmation'),
+                });
             }}
         >
             <Field label="Email">
@@ -202,14 +206,26 @@ function NewAccount({ email }: { email: string }) {
             </Field>
             <Field label="Password (at least 12 characters)" error={form.errors.password}>
                 {({ id, describedBy, invalid }) => (
-                    <TextInput
+                    <PasswordInput
                         id={id}
                         name="password"
-                        type="password"
                         aria-describedby={describedBy}
                         aria-invalid={invalid}
                         value={form.data.password}
                         onChange={(event) => form.setData('password', event.target.value)}
+                        autoComplete="new-password"
+                        required
+                    />
+                )}
+            </Field>
+            <Field label="Confirm password">
+                {({ id }) => (
+                    <PasswordInput
+                        id={id}
+                        name="password_confirmation"
+                        what="confirmed password"
+                        value={form.data.password_confirmation}
+                        onChange={(event) => form.setData('password_confirmation', event.target.value)}
                         autoComplete="new-password"
                         required
                     />

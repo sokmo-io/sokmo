@@ -5,6 +5,7 @@ import { useEffect, useRef, type FormEvent } from 'react';
 import { Button } from '@/components/Button';
 import { Checkbox } from '@/components/Checkbox';
 import { Field, TextInput } from '@/components/Field';
+import { PasswordInput } from '@/components/PasswordInput';
 import { Banner } from '@/components/FormAlert';
 import { AuthFrame } from '@/components/AuthFrame';
 import { PasskeyButton } from '@/components/PasskeyButton';
@@ -95,9 +96,8 @@ export default function Login({ errors }: LoginPageProps) {
                     </Field>
                     <Field label="Password" error={passwordError}>
                         {({ id, describedBy, invalid }) => (
-                            <TextInput
+                            <PasswordInput
                                 id={id}
-                                type="password"
                                 name="password"
                                 aria-describedby={describedBy}
                                 aria-invalid={invalid}

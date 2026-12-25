@@ -10,6 +10,7 @@ import { Passkeys } from '@/components/Passkeys';
 import { RememberedDevices } from '@/components/RememberedDevices';
 import { Dialog } from '@/components/Dialog';
 import { Field, TextInput } from '@/components/Field';
+import { PasswordInput } from '@/components/PasswordInput';
 import { Card, CardHeader } from '@/components/Card';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { SettingsLayout } from '@/layouts/SettingsLayout';
@@ -435,9 +436,8 @@ function DisableDialog({ open, onClose, hasPasskey }: { hasPasskey: boolean; ope
             <form ref={formRef} onSubmit={submit} noValidate className="flex flex-col gap-4">
                 <Field label="Your password" error={form.errors.password}>
                     {({ id, describedBy, invalid }) => (
-                        <TextInput
+                        <PasswordInput
                             id={id}
-                            type="password"
                             name="password"
                             aria-describedby={describedBy}
                             aria-invalid={invalid}

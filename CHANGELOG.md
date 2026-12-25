@@ -7,6 +7,15 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+A dialog no longer opens on top of another one. When an action asks you to confirm that it is you, the same window changes to
+that step, and **Back** returns to what you were doing with everything still filled in. "Confirm it's you" shows what you are
+about to do and one way to confirm it, with the others below. The security settings, where you add a
+passkey or a 2FA code, open in a new tab from there.
+
+Every password field has a button that shows what you typed and hides it again. The first owner of a panel, and a person who
+joins by invitation, now type their new password twice, so a typing mistake no longer locks them out. `sokmo:install` asks for
+it twice too.
+
 A new site on PHP that does not say which database it uses gets **MySQL** as the suggestion, because most Laravel apps on
 PHP use it. Rust and Go apps still get PostgreSQL. When the files of the app name a database, that one is suggested as
 before, and you can always choose another one.

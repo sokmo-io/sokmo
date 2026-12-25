@@ -267,10 +267,11 @@ it('offers the one step that fits the person', () => {
     expect(document.querySelector<HTMLInputElement>('[type=email]')!.readOnly).toBe(true);
     fill('name', 'Ben');
     fill('password', 'a-long-password');
+    fill('password_confirmation', 'a-long-password');
     act(() => button('Create account and join').click());
     expect(post.mock.lastCall?.slice(0, 2)).toEqual([
         '/invitation/account',
-        { name: 'Ben', password: 'a-long-password' },
+        { name: 'Ben', password: 'a-long-password', password_confirmation: 'a-long-password' },
     ]);
 
     show(<Invitation invitation={null} />);

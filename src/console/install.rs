@@ -55,9 +55,15 @@ pub async fn install(
     let owner = Owner {
         name,
         email,
-        password: Password::from(password),
+        password: Password::from(password.clone()),
     };
     owner.validate().await?;
+    let again = console.password("Type the password again").required(true).await?;
+    if again != password {
+        console.error("The two passwords are not the same. Run the command again.");
+
+        return Ok(1);
+    }
 
     OwnerSetup::finish(None, &owner.name, &owner.email, &owner.password, &team_name).await?;
 

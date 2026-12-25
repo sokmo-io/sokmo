@@ -679,6 +679,10 @@
 
 @layer base {
     /* The browser's own cross is blue. */
+    /* PasswordInput.tsx has its own button for this. */
+    input[data-password]::-ms-reveal {
+        display: none;
+    }
     input[type='search']::-webkit-search-cancel-button {
         appearance: none;
         width: 14px;
@@ -1969,6 +1973,33 @@ html[data-input='keyboard'] .kbd-row * {
 }
 html[data-input='keyboard'] .ui-press:active {
     transform: none;
+}
+
+/*
+ * A dialog that opens from another one is its next step (dialogStack.ts): it takes the place of the other at
+ * once and only what is in it fades in. The other keeps the dark layer for both.
+ */
+.ui-dialog[data-behind] {
+    /* Not its opacity: that has a transition, and the page would shine through on the way back. */
+    clip-path: inset(100%);
+}
+.ui-dialog.ui-dialog[data-next-step],
+.ui-dialog[data-next-step]::backdrop {
+    transition: none;
+}
+.ui-dialog[data-next-step]::backdrop {
+    background: transparent;
+}
+.ui-dialog[data-next-step] > div {
+    animation: fade-in calc(150ms * var(--motion)) var(--ease-out);
+}
+html[data-input='keyboard'] .ui-dialog[data-next-step] > div {
+    animation: none;
+}
+@media (width >= 1024px) {
+    .ui-dialog[data-next-step] {
+        min-width: min(var(--step-width, 0px), calc(100vw - 2rem));
+    }
 }
 
 @layer components {

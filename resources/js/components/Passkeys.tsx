@@ -7,6 +7,7 @@ import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { Dialog } from '@/components/Dialog';
 import { Field, TextInput } from '@/components/Field';
+import { PasswordInput } from '@/components/PasswordInput';
 import { Fact, Facts, SheetRow } from '@/components/Phone';
 import { Time } from '@/components/Time';
 import { useRoomy } from '@/hooks/useWide';
@@ -214,10 +215,9 @@ function PasskeyDialog({ open, action, onClose }: { open: boolean; action: Actio
                 {removing ? (
                     <Field label="Your password" error={form.errors.password}>
                         {({ id, describedBy, invalid }) => (
-                            <TextInput
+                            <PasswordInput
                                 id={id}
                                 data-autofocus
-                                type="password"
                                 name="password"
                                 required
                                 autoComplete="current-password"

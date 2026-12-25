@@ -5,9 +5,10 @@ import { useForm } from '@inertiajs/react';
 import { AuthFrame } from '@/components/AuthFrame';
 import { Button } from '@/components/Button';
 import { Field, TextInput } from '@/components/Field';
+import { PasswordInput } from '@/components/PasswordInput';
 
 export default function Owner() {
-    const form = useForm({ name: '', email: '', team: 'Personal', password: '' });
+    const form = useForm({ name: '', email: '', team: 'Personal', password: '', password_confirmation: '' });
     const formRef = useRef<HTMLFormElement>(null);
     const focusError = useFocusFirstError(formRef, form.errors);
     return (
@@ -18,7 +19,10 @@ export default function Owner() {
                 className="flex flex-col gap-4"
                 onSubmit={(event) => {
                     event.preventDefault();
-                    form.post('/setup', { onError: focusError, onFinish: () => form.reset('password') });
+                    form.post('/setup', {
+                        onError: focusError,
+                        onFinish: () => form.reset('password', 'password_confirmation'),
+                    });
                 }}
             >
                 <h1 className="text-display">Create the owner account</h1>
@@ -27,7 +31,6 @@ export default function Owner() {
                         ['name', 'Your name'],
                         ['email', 'Email'],
                         ['team', 'Team name'],
-                        ['password', 'Password (at least 12 characters)'],
                     ] as const
                 ).map(([key, label]) => (
                     <Field key={key} label={label} error={form.errors[key]}>
@@ -37,10 +40,8 @@ export default function Owner() {
                                 name={key}
                                 aria-describedby={describedBy}
                                 aria-invalid={invalid}
-                                type={key === 'password' ? 'password' : key === 'email' ? 'email' : 'text'}
-                                autoComplete={
-                                    key === 'password' ? 'new-password' : key === 'team' ? 'organization' : key
-                                }
+                                type={key === 'email' ? 'email' : 'text'}
+                                autoComplete={key === 'team' ? 'organization' : key}
                                 value={form.data[key]}
                                 onChange={(e) => form.setData(key, e.target.value)}
                                 required
@@ -48,6 +49,33 @@ export default function Owner() {
                         )}
                     </Field>
                 ))}
+                <Field label="Password (at least 12 characters)" error={form.errors.password}>
+                    {({ id, describedBy, invalid }) => (
+                        <PasswordInput
+                            id={id}
+                            name="password"
+                            aria-describedby={describedBy}
+                            aria-invalid={invalid}
+                            value={form.data.password}
+                            onChange={(event) => form.setData('password', event.target.value)}
+                            autoComplete="new-password"
+                            required
+                        />
+                    )}
+                </Field>
+                <Field label="Confirm password">
+                    {({ id }) => (
+                        <PasswordInput
+                            id={id}
+                            name="password_confirmation"
+                            what="confirmed password"
+                            value={form.data.password_confirmation}
+                            onChange={(event) => form.setData('password_confirmation', event.target.value)}
+                            autoComplete="new-password"
+                            required
+                        />
+                    )}
+                </Field>
                 <ActionBar>
                     <Button type="submit" loading={form.processing}>
                         Create account

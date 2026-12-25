@@ -1,10 +1,11 @@
 import { Link, useForm, usePage } from '@inertiajs/react';
-import { useRef } from 'react';
+import { useRef, useState } from 'react';
 
 import { ActionBar } from '@/components/ActionBar';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { Field, TextInput } from '@/components/Field';
+import { PasswordInput } from '@/components/PasswordInput';
 import { SettingsLayout } from '@/layouts/SettingsLayout';
 import { Time } from '@/components/Time';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
@@ -19,6 +20,8 @@ interface ProfileProps {
 export default function Profile({ two_factor, ssh_key_count, activity }: ProfileProps) {
     const { auth, team } = usePage().props;
     const profile = useForm({ name: auth.user?.name ?? '' });
+    // A new form after Cancel, so its passwords are hidden again.
+    const [round, setRound] = useState(0);
     const password = useForm({ current_password: '', password: '', password_confirmation: '' });
     const nameRef = useRef<HTMLFormElement>(null);
     const passwordRef = useRef<HTMLFormElement>(null);
@@ -126,6 +129,7 @@ export default function Profile({ two_factor, ssh_key_count, activity }: Profile
                 <Card>
                     <CardHeader title="Change password" id="password" className="scroll-mt-20" icon="firewall" />
                     <form
+                        key={round}
                         ref={passwordRef}
                         className="grid gap-4 p-4"
                         onSubmit={(event) => {
@@ -152,11 +156,11 @@ export default function Profile({ two_factor, ssh_key_count, activity }: Profile
                                 hint={name === 'password' ? 'Use at least 12 characters.' : undefined}
                             >
                                 {({ id, describedBy, invalid }) => (
-                                    <TextInput
+                                    <PasswordInput
                                         id={id}
                                         name={name}
-                                        type="password"
                                         autoComplete={name === 'current_password' ? 'current-password' : 'new-password'}
+                                        what={label.toLowerCase()}
                                         aria-describedby={describedBy}
                                         aria-invalid={invalid}
                                         required
@@ -173,6 +177,7 @@ export default function Profile({ two_factor, ssh_key_count, activity }: Profile
                                     ? () => {
                                           password.reset();
                                           password.clearErrors();
+                                          setRound(round + 1);
                                       }
                                     : undefined
                             }

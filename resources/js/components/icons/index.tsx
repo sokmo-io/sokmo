@@ -525,6 +525,14 @@ export const Eye = glyph(
         <circle cx="8" cy="8" r="2" />
     </>,
 );
+export const EyeOff = glyph(
+    'EyeOff',
+    <>
+        <path d="M1 8s2.5-5 7-5 7 5 7 5-2.5 5-7 5-7-5-7-5Z" />
+        <circle cx="8" cy="8" r="2" />
+        <path d="M2.5 13.5 13.5 2.5" />
+    </>,
+);
 
 export const Copy = glyph(
     'Copy',
