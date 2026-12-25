@@ -13,8 +13,8 @@ import type { AppDatabase, Project } from './findings';
 const app = (value: AppDatabase | null, certainty: 'found' | 'guessed' = 'found') =>
     ({ database: { value, certainty, file: '.env.example' } }) as Project;
 
-it('suggests what the app uses, and PostgreSQL when that says nothing', () => {
-    const kind = (...of: Parameters<typeof app>) => suggestedDatabase(app(...of)).kind;
+it('suggests what the app uses, and what most people use when that says nothing', () => {
+    const kind = (...of: Parameters<typeof app>) => suggestedDatabase(app(...of), 'rust').kind;
     expect(kind('mysql')).toBe('mysql');
     expect(kind('mysql', 'guessed')).toBe('mysql');
     expect(kind('mariadb')).toBe('mysql');
@@ -23,7 +23,15 @@ it('suggests what the app uses, and PostgreSQL when that says nothing', () => {
     // Every new Laravel app starts with it, so it is no choice of anybody.
     expect(kind('sqlite', 'guessed')).toBe('postgresql');
     expect(kind('sqlserver')).toBe('postgresql');
-    expect(suggestedDatabase(null).kind).toBe('postgresql');
+    expect(suggestedDatabase(null, 'go').kind).toBe('postgresql');
+    expect(suggestedDatabase(null, null).kind).toBe('postgresql');
+
+    const php = (...of: Parameters<typeof app>) => suggestedDatabase(app(...of), 'php').kind;
+    expect(php('sqlite', 'guessed')).toBe('mysql');
+    expect(php(null)).toBe('mysql');
+    expect(php('postgresql')).toBe('postgresql');
+    expect(php('postgresql', 'guessed')).toBe('postgresql');
+    expect(php('sqlite')).toBe('sqlite');
 });
 
 it('offers a file only to an app that can open one', () => {
