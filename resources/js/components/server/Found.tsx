@@ -154,7 +154,7 @@ export function Choice({
     checked: boolean;
     onChange: () => void;
     mark: ReactNode;
-    title: string;
+    title: ReactNode;
     suggested: boolean;
     children: ReactNode;
 }) {
@@ -170,8 +170,10 @@ export function Choice({
                 {mark}
             </span>
             <span className="grid min-w-0">
-                <span className="text-ui font-medium text-fg">{title}</span>
-                <span className="text-[12px] leading-4 text-pretty text-fg-muted">{children}</span>
+                <span className="text-ui font-medium text-fg [overflow-wrap:anywhere]">{title}</span>
+                <span className="text-[12px] leading-4 text-pretty text-fg-muted [overflow-wrap:anywhere]">
+                    {children}
+                </span>
             </span>
             {suggested && (
                 <ChoiceBadge

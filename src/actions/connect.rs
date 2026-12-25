@@ -370,6 +370,14 @@ pub(crate) async fn waits_for_sign_in(server: &Server, token: Option<&ConnectTok
         && way_in(server, token).await? == WayIn::Untried)
 }
 
+/// Whether the setup may turn off SSH passwords without another question.
+pub(crate) async fn access_proven(server: &Server, token: Option<&ConnectToken>) -> laravel::Result<bool> {
+    Ok(server.status == ServerStatus::Waiting
+        && server.provision_step < 4
+        && !server.console_access
+        && way_in(server, token).await? == WayIn::Proven)
+}
+
 /// Asks the server whether an owner signed in with a key that is on root. If so, the setup starts.
 pub async fn look_for_sign_in(user: &User, server: &Server, remote: &dyn Remote) -> laravel::Result<()> {
     let token = ConnectToken::for_server(server.id).await?;

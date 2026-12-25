@@ -205,6 +205,9 @@ struct ServerDetail {
     console_access: bool,
     /// Setup starts by itself once an owner signed in with a key.
     waits_for_sign_in: bool,
+    /// An owner's key is on root and somebody signed in with it, perhaps the key of another owner.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    access_proven: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     provision_error: Option<String>,
     ssh_user: String,
@@ -673,6 +676,7 @@ pub async fn show(
         None
     };
     let waits_for_sign_in = connect::waits_for_sign_in(&server, token.as_ref()).await?;
+    let access_proven = connect::access_proven(&server, token.as_ref()).await?;
     let connection = token.map(|token| ConnectionState {
         found_keys: if root_key_choices
             .as_ref()
@@ -845,7 +849,7 @@ pub async fn show(
         "Servers/Show",
         props! {
             metric_limits => server.metric_alerts.limits(config.disk_alert_percent),
-            server => ServerDetail::new(server, required, provision_started, (connection, waits_for_sign_in), root_key_choices, droplet, programs),
+            server => ServerDetail::new(server, required, provision_started, (connection, waits_for_sign_in, access_proven), root_key_choices, droplet, programs),
             tab,
             if on(&[ServerTab::Settings]) {
                 steps,
@@ -970,7 +974,7 @@ impl ServerDetail {
         server: Server,
         required: Option<(u64, u64, u64)>,
         provision_started: bool,
-        (connection, waits_for_sign_in): (Option<ConnectionState>, bool),
+        (connection, waits_for_sign_in, access_proven): (Option<ConnectionState>, bool, bool),
         root_key_choices: Option<Vec<RootKeyRow>>,
         droplet: Option<DropletDetail>,
         programs: Vec<ServerProgram>,
@@ -998,6 +1002,7 @@ impl ServerDetail {
             setup_waits,
             console_access: server.console_access,
             waits_for_sign_in,
+            access_proven,
             provision_error: server.provision_error,
             ssh_user: server.ssh_user,
             switching_agent: server.switching_agent,

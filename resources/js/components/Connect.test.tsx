@@ -230,7 +230,8 @@ it('only renders a fresh command for the right draft, then shows the failed chec
     expect(revoked).not.toContain('secret');
     expect(revoked).not.toContain('run the same command again');
     const access = view({ connection: { ...connection, reported: true, active: false } });
-    expect(access).toContain('Before Sokmo turns off SSH passwords');
+    expect(access).toContain('How do you get in after setup?');
+    expect(access).toContain('An owner has it in Settings');
     expect(access).toContain('Continue setup');
     expect(access).not.toContain('secret');
     handoff();
@@ -523,7 +524,7 @@ it('counts down unused commands and renews the expired draft at its original URL
     }
 });
 
-it('claims only the selected fingerprint and shows confirmed access on the returned server page', async () => {
+it('asks which key is yours, chooses none, and claims only the chosen one', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     const submit = vi.spyOn(router, 'post').mockImplementation(() => {});
     const root = createRoot(document.body.appendChild(document.createElement('div')));
@@ -534,35 +535,90 @@ it('claims only the selected fingerprint and shows confirmed access on the retur
         { comment: 'asyraf@macbook-pro-14', kind: 'ED25519', fingerprint },
     ];
     const detail = { ...server, connection: { ...connection, found_keys }, root_key_choices: [] };
-    const button = (label: string) => [...document.querySelectorAll('button')].filter((b) => b.textContent === label);
+    const button = (label: string) => [...document.querySelectorAll('button')].find((b) => b.textContent === label);
+    const choices = () => [...document.querySelectorAll<HTMLInputElement>('input[type="radio"]')];
+    const choice = (words: string) => choices().find((one) => one.closest('label')!.textContent!.includes(words))!;
     try {
-        expect(view({ connection: detail.connection })).not.toContain('This is my key');
-        expect(view({ ...detail, provision_step: 4 })).not.toContain('This is my key');
+        // Somebody who may not claim a key does not see what the server says.
+        expect(view({ connection: detail.connection })).not.toContain('Which key is yours?');
+        expect(view({ ...detail, provision_step: 4 })).not.toContain('Which key is yours?');
         act(() => root.render(<Show server={detail} sites={[]} steps={[]} can_manage />));
-        expect(document.body.textContent).toContain('The server says these keys are on root');
-        expect(document.body.textContent).toContain(`asyraf@macbook-pro-14 ${fingerprint}`);
-        expect(button('Use a different key')).toHaveLength(1);
-        expect(button('This is my key')).toHaveLength(2);
-        act(() => document.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());
-        act(() => button('This is my key')[1].click());
+        expect(document.body.textContent).toContain('Which key is yours?');
+        expect(document.body.textContent).toContain('for key in ~/.ssh/*.pub; do ssh-keygen -lf');
+        expect(choices().map((one) => one.closest('label')!.textContent)).toEqual([
+            'RSA keySHA256:12345678901234567890',
+            `asyraf@macbook-pro-14${fingerprint}`,
+            'Another keyAdd it here, and Sokmo puts it on this server.',
+            'None. I use my provider’s consoleI can open this server there without SSH.',
+        ]);
+        expect(choices().some((one) => one.checked)).toBe(false);
+
+        act(() => button('Continue setup')!.click());
+        expect(submit).not.toHaveBeenCalled();
+        expect(document.querySelector('[role="alert"]')?.textContent).toContain('Choose how you get in.');
+
+        act(() => choice('asyraf@macbook-pro-14').click());
+        expect(document.querySelector('[role="alert"]')).toBeNull();
+        expect(button('Continue setup')).toBeUndefined();
+        act(() => button('Use this key')!.click());
         expect(submit).toHaveBeenCalledWith('/servers/one/root-keys/claim', { fingerprint }, expect.anything());
         const visit = submit.mock.calls[0][2]!;
         act(() => visit.onStart?.(expect.anything()));
-        expect(button('This is my key')[0].disabled).toBe(true);
-        expect(button('This is my key')[1].getAttribute('aria-busy')).toBe('true');
+        expect(button('Use this key')!.getAttribute('aria-busy')).toBe('true');
+        // Its answer belongs to this key.
+        expect(document.querySelector('fieldset')!.disabled).toBe(true);
         const root_key_choices = [{ name: found_keys[1].comment, fingerprint, on_root: true, signed_in: true }];
         await act(async () => {
             root.render(<Show server={{ ...server, connection, root_key_choices }} sites={[]} steps={[]} can_manage />);
             visit.onSuccess?.(expect.anything());
             visit.onFinish?.(expect.anything());
         });
-        expect(button('This is my key')).toHaveLength(0);
-        expect(document.body.textContent).toContain('You can still log in after setup');
-        expect(document.body.textContent).toContain('asyraf@macbook-pro-14 is on root');
-        act(() => button('Continue setup')[0].click());
+        expect(choices()).toHaveLength(0);
+        expect(document.body.textContent).toContain('You can still sign in after setup');
+        expect(document.body.textContent).toContain('With the key asyraf@macbook-pro-14');
+        act(() => button('Continue setup')!.click());
         expect(submit).toHaveBeenLastCalledWith(
             '/servers/one/provision',
             { console_access: false, address: '203.0.113.8:22' },
+            expect.anything(),
+        );
+    } finally {
+        act(() => root.unmount());
+        document.body.replaceChildren();
+        submit.mockRestore();
+        vi.unstubAllGlobals();
+    }
+});
+
+it('shows why a found key could not be used, and goes on with the console', () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const submit = vi.spyOn(router, 'post').mockImplementation(() => {});
+    const root = createRoot(document.body.appendChild(document.createElement('div')));
+    const connection = {
+        expires_at,
+        reported: true,
+        active: false,
+        failures: [],
+        found_keys: [{ comment: 'laptop', kind: 'ED25519', fingerprint: 'SHA256:12345678901234567890' }],
+    };
+    const button = (label: string) => [...document.querySelectorAll('button')].find((b) => b.textContent === label)!;
+    const radios = () => document.querySelectorAll<HTMLInputElement>('input[type="radio"]');
+    try {
+        act(() =>
+            root.render(
+                <Show server={{ ...server, connection, root_key_choices: [] }} sites={[]} steps={[]} can_manage />,
+            ),
+        );
+        act(() => radios()[0].click());
+        act(() => button('Use this key').click());
+        act(() => submit.mock.calls[0][2]!.onError?.({ fingerprint: 'This key isn’t in the latest report.' }));
+        expect(document.querySelector('[role="alert"]')?.textContent).toContain('This key isn’t in the latest report.');
+        act(() => radios()[2].click());
+        expect(document.querySelector('[role="alert"]')).toBeNull();
+        act(() => button('Continue setup').click());
+        expect(submit).toHaveBeenLastCalledWith(
+            '/servers/one/provision',
+            { console_access: true, address: '203.0.113.8:22' },
             expect.anything(),
         );
     } finally {
@@ -598,8 +654,9 @@ it('shows the owner’s saved keys and confirms a root key with a copyable SSH c
         act(() =>
             root.render(<Show server={{ ...server, connection, root_key_choices }} sites={[]} steps={[]} can_manage />),
         );
-        // Office is already on root: the banner says so and offers another key.
-        expect(document.body.textContent).toContain('You can still log in after setup');
+        // Office is already on root: the card says so and offers another key.
+        expect(document.body.textContent).toContain('You can still sign in after setup');
+        expect(document.body.textContent).toContain('With the key Office');
         act(() => button('Add another key').click());
         const dialog = document.querySelector('dialog[open]')!;
         expect(dialog.textContent).toContain('Paste a new key');
@@ -624,9 +681,9 @@ it('shows the owner’s saved keys and confirms a root key with a copyable SSH c
             visit.onFinish?.(expect.anything());
         });
         expect(document.querySelector('dialog[open]')).toBeNull();
-        const success = [...document.querySelectorAll('[role="status"]')].find((one) => one.querySelector('button'))!;
-        expect(success.textContent).toContain('MacBook is on root. Test it:ssh root@203.0.113.8');
-        expect(success.querySelector('button')?.getAttribute('aria-label')).toContain('Copy SSH command');
+        expect(document.body.textContent).toContain('MacBook is on this server now.');
+        expect(document.body.textContent).toContain('ssh root@203.0.113.8');
+        expect(document.body.textContent).toContain('Copy SSH command');
         act(() => button('Continue setup').click());
         expect(submit).toHaveBeenLastCalledWith(
             '/servers/one/provision',
@@ -641,6 +698,172 @@ it('shows the owner’s saved keys and confirms a root key with a copyable SSH c
     }
 });
 
+it('takes a key that was just added as the way in, not the console from before', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const submit = vi.spyOn(router, 'post').mockImplementation(() => {});
+    const root = createRoot(document.body.appendChild(document.createElement('div')));
+    const connection = { expires_at, reported: true, active: false, failures: [] };
+    const root_key_choices = [
+        { id: 'old', name: 'Old laptop', fingerprint: 'SHA256:1', on_root: true, signed_in: false },
+        { id: 'mac', name: 'MacBook', fingerprint: 'SHA256:2', on_root: false, signed_in: false },
+    ];
+    const button = (label: string) => [...document.querySelectorAll('button')].find((b) => b.textContent === label)!;
+    const radios = () => [...document.querySelectorAll<HTMLInputElement>('input[type="radio"]')];
+    try {
+        act(() =>
+            root.render(
+                <Show
+                    server={{ ...server, connection, root_key_choices, waits_for_sign_in: true }}
+                    sites={[]}
+                    steps={[]}
+                    can_manage
+                />,
+            ),
+        );
+        act(() => radios()[1].click());
+        act(() => button('Add another key').click());
+        act(() => button('Add to root').click());
+        const visit = submit.mock.calls[0][2]!;
+        await act(async () => {
+            visit.onSuccess?.(expect.anything());
+            visit.onFinish?.(expect.anything());
+        });
+        const both = root_key_choices.map((key) => ({ ...key, on_root: true }));
+        act(() =>
+            root.render(
+                <Show
+                    server={{ ...server, connection, root_key_choices: both, waits_for_sign_in: true }}
+                    sites={[]}
+                    steps={[]}
+                    can_manage
+                />,
+            ),
+        );
+        expect(radios().map((one) => one.checked)).toEqual([true, false]);
+        expect(document.querySelector('fieldset')!.textContent).toContain('MacBook is on this server.');
+        // The setup starts by itself after the sign-in.
+        expect(button('Continue setup')).toBeUndefined();
+        expect(document.body.textContent).toContain('Waiting for the sign-in. Setup starts by itself.');
+
+        // Another owner proves their way in while this person types.
+        act(() => button('Add another key').click());
+        const field = () => document.querySelector<HTMLInputElement>('dialog[open] form input')!;
+        const typed = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!;
+        act(() => {
+            typed.set!.call(field(), 'New laptop');
+            field().dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        act(() =>
+            root.render(
+                <Show
+                    server={{ ...server, connection, root_key_choices: both, access_proven: true }}
+                    sites={[]}
+                    steps={[]}
+                    can_manage
+                />,
+            ),
+        );
+        expect(document.body.textContent).toContain('An owner can still sign in after setup');
+        expect(field().value).toBe('New laptop');
+    } finally {
+        act(() => root.unmount());
+        document.body.replaceChildren();
+        submit.mockRestore();
+        vi.unstubAllGlobals();
+    }
+});
+
+it('still offers your key while it waits for another owner', () => {
+    const found_keys = [{ comment: 'kim@laptop', kind: 'ED25519', fingerprint: 'SHA256:12345678901234567890' }];
+    const connection = { expires_at, reported: true, active: false, failures: [], found_keys };
+    const html = words(view({ connection, root_key_choices: [], waits_for_sign_in: true }));
+    expect(html).toContain('Which key is yours?');
+    expect(html).toContain('kim@laptop');
+    expect(html).toContain('Setup also starts by itself after an owner signs in with a key that Sokmo knows.');
+});
+
+it('goes on with the key of another owner that works', () => {
+    const connection = { expires_at, reported: true, active: false, failures: [] };
+    const html = words(view({ connection, root_key_choices: [], access_proven: true }));
+    expect(html).toContain('An owner can still sign in after setup');
+    expect(html).toContain('Continue setup');
+    expect(html).toContain('Add another key');
+    expect(html).not.toContain('ssh root@');
+    // A key of this person that nobody tried is not named as the one that works.
+    const mine = [{ id: 'old', name: 'Old laptop', fingerprint: 'SHA256:1', on_root: true, signed_in: false }];
+    expect(words(view({ connection, root_key_choices: mine, access_proven: true }))).not.toContain('Old laptop');
+    const found_keys = [{ comment: 'kim@laptop', kind: 'ED25519', fingerprint: 'SHA256:12345678901234567890' }];
+    expect(
+        words(view({ connection: { ...connection, found_keys }, root_key_choices: [], access_proven: true })),
+    ).toContain('Choose my own key too');
+});
+
+it('tells an admin that only an owner can add the key', () => {
+    const connection = { expires_at, reported: true, active: false, failures: [] };
+    member.role = 'admin';
+    try {
+        const html = words(view({ connection }));
+        expect(html).toContain('No owner has a key on this server yet. An owner can add one on this page.');
+        expect(html).not.toContain('With an owner’s SSH key');
+        expect(html).toContain('With my provider’s console');
+        // The setup stopped at this question. After an owner put the key back by hand, an admin tries again.
+        const provision_error = 'Setup stopped before changing SSH passwords. Add an owner’s SSH key.';
+        const again = words(view({ connection, status: 'failed', provision_step: 1, provision_error }));
+        expect(again).toContain('With an owner’s SSH key');
+        expect(again).not.toContain('No owner has a key on this server yet');
+    } finally {
+        member.role = 'owner';
+    }
+});
+
+it('can start with a key that is on a server added by hand', () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const submit = vi.spyOn(router, 'post').mockImplementation(() => {});
+    const root = createRoot(document.body.appendChild(document.createElement('div')));
+    const manual = { ...server, connection: null, root_key_choices: [] };
+    try {
+        act(() => root.render(<Show server={manual} sites={[]} steps={[]} can_manage />));
+        const choice = document.querySelector<HTMLInputElement>('input[type="radio"]:checked')!;
+        expect(choice.closest('label')!.textContent).toContain('With a key that is there already');
+        act(() =>
+            [...document.querySelectorAll('button')].find((b) => b.textContent === 'Start provisioning')!.click(),
+        );
+        expect(submit).toHaveBeenCalledExactlyOnceWith(
+            '/servers/one/provision',
+            { console_access: false, address: '203.0.113.8:22' },
+            expect.anything(),
+        );
+    } finally {
+        act(() => root.unmount());
+        document.body.replaceChildren();
+        submit.mockRestore();
+        vi.unstubAllGlobals();
+    }
+});
+
+it('leaves no error behind when you go on without your own key', () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const root = createRoot(document.body.appendChild(document.createElement('div')));
+    const found_keys = [{ comment: 'kim@laptop', kind: 'ED25519', fingerprint: 'SHA256:12345678901234567890' }];
+    const connection = { expires_at, reported: true, active: false, failures: [], found_keys };
+    const detail = { ...server, connection, root_key_choices: [], access_proven: true };
+    const press = (text: string) =>
+        act(() => [...document.querySelectorAll('button')].find((b) => b.textContent === text)!.click());
+    try {
+        act(() => root.render(<Show server={detail} sites={[]} steps={[]} can_manage />));
+        press('Choose my own key too');
+        press('Continue setup');
+        expect(document.body.textContent).toContain('Choose how you get in.');
+        press('Go on without my own key');
+        expect(document.body.textContent).toContain('An owner can still sign in after setup');
+        expect(document.body.textContent).not.toContain('Choose how you get in.');
+    } finally {
+        act(() => root.unmount());
+        document.body.replaceChildren();
+        vi.unstubAllGlobals();
+    }
+});
+
 it('waits for a sign-in with the key that is on root, and asks the server by itself', () => {
     vi.useFakeTimers();
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -651,18 +874,19 @@ it('waits for a sign-in with the key that is on root, and asks the server by its
         { id: 'old', name: 'Old laptop', fingerprint: 'SHA256:12345678901234567890', on_root: true, signed_in: false },
     ];
     const waiting = { ...server, connection, root_key_choices, waits_for_sign_in: true };
-    const next = () => [...document.querySelectorAll('button')].find((b) => b.textContent === 'Continue setup')!;
+    const next = () => [...document.querySelectorAll('button')].find((b) => b.textContent === 'Continue setup');
     const show = (detail: ServerDetail, manage = true) =>
         act(() => root.render(<Show server={detail} sites={[]} steps={[]} can_manage={manage} />));
     try {
         show(waiting);
         const text = document.body.textContent;
         expect(text).toContain('Sign in once with your key');
-        expect(text).toContain('so you are not locked out');
+        expect(text).toContain('Old laptop is on this server.');
         expect(text).toContain('ssh root@203.0.113.8');
         expect(text).toContain('Setup starts by itself');
-        expect(text).not.toContain('You can still log in after setup');
-        expect(next().disabled).toBe(true);
+        expect(text).not.toContain('You can still sign in after setup');
+        // Nothing to press: the sign-in itself goes on.
+        expect(next()).toBeUndefined();
         act(() => void vi.advanceTimersByTime(5000));
         expect(submit).toHaveBeenCalledTimes(1);
         expect(submit).toHaveBeenCalledWith(
@@ -677,14 +901,20 @@ it('waits for a sign-in with the key that is on root, and asks the server by its
         act(() => void vi.advanceTimersByTime(5000));
         expect(submit).toHaveBeenCalledTimes(2);
 
-        act(() => document.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());
-        expect(next().disabled).toBe(false);
+        act(() => document.querySelectorAll<HTMLInputElement>('input[type="radio"]')[1].click());
+        expect(document.body.textContent).not.toContain('ssh root@203.0.113.8');
+        act(() => next()!.click());
+        expect(submit).toHaveBeenLastCalledWith(
+            '/servers/one/provision',
+            { console_access: true, address: '203.0.113.8:22' },
+            expect.anything(),
+        );
 
         // Nobody else can sign in with the key of an owner.
         submit.mockClear();
         member.role = 'admin';
         show({ ...waiting, root_key_choices: undefined });
-        expect(document.body.textContent).toContain('An owner has to sign in');
+        expect(document.body.textContent).toContain('An owner signs in once with their key');
         show({ ...waiting, waits_for_sign_in: false, status: 'provisioning' });
         act(() => void vi.advanceTimersByTime(20_000));
         expect(submit).not.toHaveBeenCalled();
@@ -737,9 +967,13 @@ it('pastes a new key when none are saved and includes the server port in the tes
         await act(async () => {
             submit.mock.calls[0][2]!.onSuccess?.(expect.anything());
         });
-        expect(document.body.textContent).toContain(
-            'Office is on root. Sign in with it in a new terminal:ssh root@203.0.113.8 -p 2222',
-        );
+        expect(document.querySelector('dialog[open]')).toBeNull();
+        const root_key_choices = [
+            { id: 'office', name: 'Office', fingerprint: 'SHA256:1', on_root: true, signed_in: false },
+        ];
+        act(() => root.render(<Show server={{ ...detail, root_key_choices }} sites={[]} steps={[]} can_manage />));
+        expect(document.body.textContent).toContain('Office is on this server.');
+        expect(document.body.textContent).toContain('ssh root@203.0.113.8 -p 2222');
     } finally {
         act(() => root.unmount());
         document.body.replaceChildren();
