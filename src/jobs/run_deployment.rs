@@ -17,6 +17,7 @@ use crate::jobs::{FetchFavicon, NoteDeployChanges, ReadRelease};
 use crate::models::{
     Deployment, DeploymentStatus, DeploymentStep, Release, Runtime, Server, Site, SiteStatus, StepStatus,
 };
+use crate::services::commands::{self, Captured};
 use crate::services::dns;
 use crate::services::github::GitHub;
 use crate::services::public_http::Resolver;
@@ -364,11 +365,7 @@ async fn deploy(
 ) -> Run {
     let target = site.target().map_err(|error| error.to_string())?;
     let cached = if release.kept_position.is_some() || release.build_id.is_none() {
-        let check = sokmo_engine::deploy::check_release(&connection.target, target.clone(), &release.folder())
-            .map_err(|error| error.to_string())?;
-        let output = crate::services::commands::capture_data(&*connection.runner, &check)
-            .await
-            .map_err(|error| error.to_string())?;
+        let output = look_for(connection, site, release).await?;
         if !output.succeeded {
             return Err("Could not check the release on the server.".to_owned());
         }
@@ -444,6 +441,16 @@ async fn deploy(
     Ok((ending, stored))
 }
 
+/// Asks the server whether it has the whole release.
+async fn look_for(connection: &Connection, site: &Site, release: &Release) -> Result<Captured, String> {
+    let target = site.target().map_err(|error| error.to_string())?;
+    let check = sokmo_engine::deploy::check_release(&connection.target, target, &release.folder())
+        .map_err(|error| error.to_string())?;
+    commands::capture_data(&*connection.runner, &check)
+        .await
+        .map_err(|error| error.to_string())
+}
+
 async fn rollback(
     connection: &Connection,
     remote: &dyn Remote,
@@ -452,6 +459,15 @@ async fn rollback(
     release: &Release,
     sink: &mut DeploymentSteps,
 ) -> Run {
+    // A server that does not answer must not count against the release: no step has begun yet. Anything
+    // else that is wrong shows in the first step, with its output.
+    let output = look_for(connection, site, release).await?;
+    if output.disconnected {
+        return Err(format!(
+            "The server did not answer, so nothing was changed. {}",
+            output.last_line()
+        ));
+    }
     let target = site.target().map_err(|error| error.to_string())?;
     let plan =
         RollbackPlan::new(&connection.target, target, &release.folder(), options).map_err(|error| error.to_string())?;

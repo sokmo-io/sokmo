@@ -560,11 +560,13 @@ async fn restarting_the_database_for_a_failed_site_retries_only_after_success(ap
     )
     .await;
 
+    let tab = format!("{path}/database");
     app.post(&url)
         .acting_as(&admin)
+        .from(&tab)
         .json(input.clone())
         .await
-        .assert_redirect_to(path);
+        .assert_redirect_to(&tab);
     queue.assert_pushed_times::<SetUpSite>(1);
     queue.assert_pushed_where::<SetUpSite>(|job| job.site.id == site.id);
     assert!(!Server::find_or_fail(db.id).await?.postgres_restart_pending);

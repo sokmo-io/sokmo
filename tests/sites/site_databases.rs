@@ -223,11 +223,13 @@ async fn a_failed_installation_fails_the_site_and_retry_does_both(app: Applicati
 
     // The first job ended, and nothing runs jobs here that would let go of its lock.
     app.travel(1.hour());
+    let tab = format!("{address}/settings");
     app.post(format!("{address}/setup"))
         .acting_as(&owner)
+        .from(&tab)
         .json(json!({}))
         .await
-        .assert_redirect();
+        .assert_redirect_to(&tab);
     let (site, again) = (the_site().await?, the_program().await?);
     assert_eq!((site.setup_status, site.setup_error), (SetupStatus::Pending, None));
     assert_eq!((again.id, again.state), (added.id, ProgramState::Installing));

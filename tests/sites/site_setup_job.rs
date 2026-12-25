@@ -1719,7 +1719,11 @@ async fn only_managers_of_the_site_can_retry_setup_or_delete_it(app: Application
     queue.assert_nothing_pushed();
     assert!(runner.keys().is_empty());
 
-    app.post(&setup).acting_as(&owner).await.assert_redirect_to(&path);
+    app.post(&setup)
+        .acting_as(&owner)
+        .from(&path)
+        .await
+        .assert_redirect_to(&path);
     queue.assert_pushed_times::<SetUpSite>(1);
     queue.assert_pushed_where::<SetUpSite>(|job| job.queue() == "high" && job.site.id == site.id);
     // The first one still waits, so nothing new is queued and the Diary does not say so.

@@ -4,7 +4,16 @@ import { ActionBar } from '@/components/ActionBar';
 import { Link, router, useForm, usePage } from '@inertiajs/react';
 import { ExternalLink, GitHub, Server } from '@/components/icons';
 import { SiteMark } from '@/components/SiteMark';
-import { useLayoutEffect, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import {
+    useCallback,
+    useLayoutEffect,
+    useEffect,
+    useMemo,
+    useRef,
+    useState,
+    type FormEvent,
+    type ReactNode,
+} from 'react';
 
 import { ConfirmButton, RestartDatabaseButton } from '@/components/Actions';
 import { StatusPill } from '@/components/Badge';
@@ -65,7 +74,7 @@ import {
 } from '@/lib/format';
 import { deployMarks } from '@/lib/logDigest';
 import { ariaKeys, withShortcut } from '@/lib/hotkeys';
-import { siteParts, siteTabHref, siteTabLabel, siteTabVisit } from '@/lib/siteParts';
+import { siteParts, siteTabAsks, siteTabHref, siteTabLabel, siteTabVisit } from '@/lib/siteParts';
 import { siteStory } from '@/lib/siteStory';
 import { isHostKeyMismatch } from '@/lib/hostKey';
 import { BackupsPanel, NoBackups } from '@/pages/Sites/Backups';
@@ -318,6 +327,8 @@ export default function SitesShow({
     const [actionErrors, setActionErrors] = useState<Record<string, string | undefined>>({});
     const [settingUp, setSettingUp] = useState(false);
     const [setupError, setSetupError] = useState<string | null>(null);
+    // Until a worker takes the setup, the page still has the state from before.
+    const [setupAsked, setSetupAsked] = useState(0);
     const [restarting, setRestarting] = useState<RestartTarget | null>(null);
     const [restartError, setRestartError] = useState<string | null>(null);
     const deploying =
@@ -337,6 +348,7 @@ export default function SitesShow({
         Boolean(site.removing) ||
         deploying ||
         setupBusy ||
+        setupAsked > 0 ||
         site.setup_waiting ||
         environmentPending ||
         movingDomain ||
@@ -371,6 +383,26 @@ export default function SitesShow({
         'fleet',
     ]);
 
+    useEffect(() => {
+        if (setupAsked === 0) return;
+        const timer = setTimeout(() => setSetupAsked(0), setupBusy ? 0 : 300_000);
+        return () => clearTimeout(timer);
+    }, [setupAsked, setupBusy]);
+
+    // The answer to a retry leaves out what a tab reads from the server, and a setup that ends can bring
+    // what the tab did not have, such as the logins of the database.
+    const readTabAgain = useCallback(() => {
+        const only = [...siteTabAsks(tab), ...(tab === 'database' ? ['database', 'database_disk'] : [])];
+        if (only.length > 0) router.reload({ only });
+    }, [tab]);
+    const setupWas = useRef(setupStatus);
+    useEffect(() => {
+        const was = setupWas.current;
+        setupWas.current = setupStatus;
+        // A short setup can run between two polls, so the state in the middle may never show.
+        if (was !== setupStatus && !setupBusy) readTabAgain();
+    }, [setupStatus, setupBusy, readTabAgain]);
+
     function runSetup(restartHost?: string) {
         router.post(
             restartHost ? `/servers/${restartHost}/maintenance` : `/sites/${site.id}/setup`,
@@ -380,6 +412,10 @@ export default function SitesShow({
                 onStart: () => {
                     setSettingUp(true);
                     setSetupError(null);
+                },
+                onSuccess: () => {
+                    setSetupAsked((times) => times + 1);
+                    readTabAgain();
                 },
                 onError: (errors) => setSetupError(Object.values(errors)[0] ?? 'Couldn’t start the setup.'),
                 onFinish: () => setSettingUp(false),

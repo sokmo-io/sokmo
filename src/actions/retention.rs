@@ -94,7 +94,8 @@ async fn delete_audit_logs(before: Timestamp) -> laravel::Result<u64> {
 }
 
 /// Steps go with their deployment. The last attempt of each release a site can still go back to
-/// stays: without it a failed release looks untried and a healthy one cannot be rolled back to.
+/// stays: without it a failed release looks untried and a healthy one cannot be rolled back to. So does
+/// the last one that did something on the server (`began` in `deployments.rs`), which decides that.
 async fn delete_deployments(before: Timestamp) -> laravel::Result<u64> {
     let batch = i64::try_from(BATCH)?;
     let last_kept = DEPLOYMENTS_KEPT_PER_SITE - 1;
@@ -111,7 +112,12 @@ async fn delete_deployments(before: Timestamp) -> laravel::Result<u64> {
                 ) AS last_kept
                 CROSS JOIN LATERAL (
                     SELECT ARRAY(
-                        SELECT MAX(id) FROM deployments
+                        SELECT unnest(ARRAY[MAX(id), COALESCE(MAX(id) FILTER (WHERE NOT (status = 'failed' AND (
+                            SELECT bool_and(step.started_at IS NULL AND (step.status = 'skipped'
+                                       OR step.status = 'failed' AND step.duration_ms IS NOT DISTINCT FROM 0))
+                                   AND (deployments.started_at IS NULL OR bool_or(step.status = 'failed'))
+                            FROM deployment_steps AS step WHERE step.deployment_id = deployments.id
+                        ) IS TRUE)), MAX(id))]) FROM deployments
                         WHERE status NOT IN ('queued', 'running') AND release_id IN (
                             SELECT id FROM releases
                             WHERE site_id = sites.id

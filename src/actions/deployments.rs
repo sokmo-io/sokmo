@@ -1,3 +1,4 @@
+use laravel::db::Builder;
 use laravel::model::create;
 use laravel::time::{Timestamp, ToSpan};
 use laravel::{cache, db};
@@ -173,6 +174,20 @@ pub async fn last_tried(site: &Site) -> laravel::Result<Option<Release>> {
         .await
 }
 
+/// The deploys and rollbacks of a site that did something on its server. One that failed before its first
+/// step says nothing about its release: the server did not answer, or no worker took the job. What a lost
+/// worker did is not known, so that counts. The clean-up of old deploys (`retention.rs`) has the same rule.
+fn began(site: &Site) -> Builder<Deployment> {
+    site.deployments().filter(db::raw!(
+        "NOT (deployments.status = 'failed' AND (
+            SELECT bool_and(step.started_at IS NULL AND (step.status = 'skipped'
+                       OR step.status = 'failed' AND step.duration_ms IS NOT DISTINCT FROM 0))
+                   AND (deployments.started_at IS NULL OR bool_or(step.status = 'failed'))
+            FROM deployment_steps AS step WHERE step.deployment_id = deployments.id
+        ) IS TRUE)"
+    ))
+}
+
 /// The releases a rollback can go to, newest first: those on the server, other than the live one, whose
 /// last deploy here succeeded.
 pub async fn rollback_choices(site: &Site) -> laravel::Result<Vec<Release>> {
@@ -184,8 +199,7 @@ async fn choices_of(site: &Site, mut candidates: Vec<Release>) -> laravel::Resul
     if candidates.is_empty() {
         return Ok(candidates);
     }
-    let last_attempts = site
-        .deployments()
+    let last_attempts = began(site)
         .filter(Deployment::release_id.is_in(candidates.iter().map(|r| r.id).collect::<Vec<_>>()))
         .group_by([Deployment::release_id])
         .select_column(Deployment::id.max());
@@ -225,8 +239,7 @@ async fn target_of(site: &Site, choices: Vec<Release>) -> laravel::Result<Option
 }
 
 async fn why_no_rollback(site: &Site, release: &Release) -> laravel::Result<RollbackRefused> {
-    let last = site
-        .deployments()
+    let last = began(site)
         .filter(Deployment::release_id.eq(release.id))
         .order_by(Deployment::id.desc())
         .first()

@@ -7,6 +7,11 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+A rollback that could not begin, because the server did not answer, no longer takes its release out of the list. You can
+choose it again once the server is back. Until now only a new deploy of that release helped.
+
+**Retry setup** leaves you on the tab where you pressed it. The steps are shown there too.
+
 A new release of a PHP site now has to answer before visitors get it. Sokmo starts it beside the live one, on the same
 server, and asks its health page. Only then it goes live. A release that fails is never shown to anybody: the deploy ends as
 failed, the live release goes on, and there is nothing to roll back. The log says why, also when PHP itself could not load
