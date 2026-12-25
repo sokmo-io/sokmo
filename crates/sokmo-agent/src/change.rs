@@ -298,6 +298,7 @@ fn find(host: &impl Host, wanted: &Wanted) -> Result<(Record, SiteTarget, Option
         "Xdebug and PCOV need a time after which they end"
     );
     let (_, site, _, _) = crate::registered(host, &records, id)?;
+    crate::protection::check(host, &site)?;
     ensure!(!busy(host, &site)?, JobProblem::SiteBusy);
     let folder = release::live(host, &site)?;
     // The first deploy can need an extension, and there is nothing yet that a change could break.

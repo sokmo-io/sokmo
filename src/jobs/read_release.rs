@@ -1,7 +1,7 @@
 use laravel::container::Inject;
 use laravel::queue::{Queueable, job};
 
-use crate::actions::app_readings;
+use crate::actions::{app_readings, site_protection};
 use crate::models::{Release, Site};
 use crate::services::github::GitHub;
 
@@ -17,5 +17,25 @@ pub struct ReadRelease {
 impl ReadRelease {
     async fn handle(self, github: Inject<GitHub>) -> laravel::Result<()> {
         app_readings::read(&github, &self.site, &self.release).await
+    }
+
+    /// The protection of the site waits for it. Here and not above, because a reading that takes too long
+    /// is cut off there.
+    pub async fn failed(self, _error: &laravel::Error) -> laravel::Result<()> {
+        site_protection::read_code(&self.site).await
+    }
+}
+
+/// Reads what the live release of a protected site has itself, when no deploy does: after a rollback, or
+/// when the protection begins.
+#[derive(Queueable)]
+pub struct ReadLiveCode {
+    pub site: Site,
+}
+
+#[job(name = "github.read_live_code", queue = "background", tries = 5, backoff = [30.seconds(), 10.minutes(), 1.hours()], timeout = 30.seconds())]
+impl ReadLiveCode {
+    async fn handle(self, github: Inject<GitHub>) -> laravel::Result<()> {
+        app_readings::read_live(&github, &self.site).await
     }
 }

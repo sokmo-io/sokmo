@@ -14,7 +14,12 @@ export interface BarDatum {
     id?: string | number;
     label: string;
     /** Segments bottom to top. */
-    parts: Array<{ value: number; tone: 'ok' | 'bad' | 'warn' | 'info' | 'neutral'; name: string; display?: string }>;
+    parts: Array<{
+        value: number;
+        tone: 'ok' | 'bad' | 'warn' | 'info' | 'neutral' | 'grey';
+        name: string;
+        display?: string;
+    }>;
     /** A longer label for the readout (a date, a sha). */
     detail?: string;
     deploy?: string;
@@ -27,6 +32,8 @@ const fill: Record<string, string> = {
     warn: 'var(--color-cell-warn)',
     info: 'var(--color-cell-info)',
     neutral: 'color-mix(in srgb, var(--color-accent-fg) 60%, var(--color-panel))',
+    // What is no state and needs nobody, such as requests that were refused.
+    grey: 'var(--color-cell-neutral)',
 };
 
 const total = (bar: BarDatum) => bar.parts.reduce((sum, part) => sum + part.value, 0);

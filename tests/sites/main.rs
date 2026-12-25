@@ -18,6 +18,7 @@ mod site_databases;
 mod site_log_streams;
 mod site_logs;
 mod site_look;
+mod site_protection;
 mod site_setup_job;
 mod site_sources;
 mod sites_domains_and_workers;

@@ -819,3 +819,36 @@ async fn a_later_commit_is_read_with_one_request() {
         }
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn pages_that_an_app_has_itself_are_found() {
+    let look = async |more: &[(&str, &str)]| {
+        let mut all = more.to_vec();
+        // The first one of a name counts.
+        all.extend([("composer.json", COMPOSER_JSON), ("public/index.php", "")]);
+        let fake = Fake::new(&all);
+        let project = recognise(&read_again(&fake).await.unwrap(), TODAY);
+        assert_eq!(fake.asked.lock().unwrap().len(), 1);
+        (project.scanned, project.livewire)
+    };
+    assert_eq!(
+        look(&[("routes/web.php", "Route::get('/login', ..)")]).await,
+        (vec![], false)
+    );
+    let old_address = "Route::redirect('/WP-Login.php', '/login');";
+    for path in ["routes/web.php", "routes/auth.php"] {
+        assert_eq!(look(&[(path, old_address)]).await.0, [Check::Wordpress], "{path}");
+    }
+    assert_eq!(look(&[("public/wp-login.php", "")]).await.0, [Check::Wordpress]);
+    assert_eq!(look(&[("public/adminer.php", "")]).await.0, [Check::DatabaseTools]);
+    let livewire = COMPOSER_JSON.replace("laravel/tinker", "livewire/livewire");
+    assert!(look(&[("composer.json", livewire.as_str())]).await.1);
+
+    // The file is there, but nobody could read it: it may have any of them.
+    let mut unread = files(&[("composer.json", COMPOSER_JSON)]);
+    unread.unread.push("routes/web.php".into());
+    assert_eq!(
+        recognise(&unread, TODAY).scanned,
+        [Check::Wordpress, Check::DatabaseTools]
+    );
+}

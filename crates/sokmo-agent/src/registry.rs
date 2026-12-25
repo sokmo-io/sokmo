@@ -253,6 +253,16 @@ pub fn panel_port() -> Result<Option<u16>> {
 }
 
 pub fn render(host: &impl Host, site: &SiteTarget) -> Result<SiteFiles> {
+    let web_server = web_server(host)?;
+    // While the settings cannot be read, the file that works is the right one.
+    let (protection, kept) = match crate::protection::saved(host, web_server, site.id, site.slug())? {
+        Ok(protection) => (protection, None),
+        Err(_) => (Default::default(), host.config(&web_server.site_path(site.slug()))?),
+    };
+    let site = &SiteTarget {
+        protection,
+        ..site.clone()
+    };
     let pool = match site.php {
         Some(_) => {
             let others = host.records()?;
@@ -261,7 +271,11 @@ pub fn render(host: &impl Host, site: &SiteTarget) -> Result<SiteFiles> {
         }
         None => None,
     };
-    Ok(templates(web_server(host)?).render(site, WORKER_STOP_SECS, pool)?)
+    let mut files = templates(web_server).render(site, WORKER_STOP_SECS, pool)?;
+    if let Some(kept) = kept {
+        files.site.contents = kept;
+    }
+    Ok(files)
 }
 
 fn templates(web_server: WebServer) -> SiteTemplates {

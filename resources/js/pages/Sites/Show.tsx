@@ -37,6 +37,7 @@ import { SiteDomainsCard } from '@/components/SiteDomains';
 import { OutputLines } from '@/components/OutputLines';
 import { RemoveSite } from '@/components/RemoveSite';
 import { DefaultMark } from '@/components/visitors/DefaultSite';
+import { ProtectionPanel } from '@/components/protection/ProtectionPanel';
 import { phpWorks } from '@/components/SitePhp';
 import { SiteRunsCard } from '@/components/SiteRuns';
 import { SiteNameField, WorkerFields, type WorkerSettingsValue } from '@/components/SiteSettingsFields';
@@ -84,6 +85,7 @@ import { WhatTheAppSays } from '@/components/WhatTheAppSays';
 import { WhereItStopsCard } from '@/components/WhereItStopsCard';
 import { announce } from '@/lib/announce';
 import { asksToSetUp } from '@/lib/arrival';
+import { protectionLook } from '@/lib/protection';
 import { cn } from '@/lib/cn';
 import type {
     Daemon,
@@ -220,7 +222,7 @@ function ShortSteps({ steps, deploymentId }: { steps: DeploymentStep[]; deployme
 
 /** Errors the deploy and rollback actions can come back with. */
 /** The pages about something else than the release. Beside backups, "Roll back" would even read as one of data. */
-const ownWork = new Set<SiteTab>(['backups', 'database', 'php', 'settings']);
+const ownWork = new Set<SiteTab>(['backups', 'database', 'php', 'protection', 'settings']);
 /** On a phone the bar with Deploy would cover these pages, so there it is in their menu. */
 const deployInMenu = new Set<SiteTab>(['environment', 'logs', 'queue']);
 
@@ -287,6 +289,7 @@ export default function SitesShow({
     worker_states,
     domains,
     arrival,
+    protection,
     env_keys = [],
     env_plain,
     storage_connections = [],
@@ -354,6 +357,7 @@ export default function SitesShow({
         'php',
         'php_values',
         'php_extensions',
+        'protection',
         'database_host',
         'database_choice',
         'database_login_change',
@@ -458,6 +462,7 @@ export default function SitesShow({
         ['site', 'deployments', 'releases_kept', 'rollback_target', 'fleet'],
         'pause',
     );
+    useLivePoll(!working && tab === 'protection', 60_000, ['site', 'protection', 'fleet'], 'pause');
     // Its server answers in its own time, and also when somebody comes from another tab.
     const asksServer = tab === 'overview' && Boolean(what_changed);
     useOnDemand(asksServer ? 'where_it_stops' : undefined, !asksServer || where_it_stops !== undefined);
@@ -598,7 +603,8 @@ export default function SitesShow({
     }
 
     // One white button on a screen: a card has the next step.
-    const cardLeads = tab === 'settings' && canManage && arrival !== undefined && asksToSetUp(arrival);
+    const cardLeads =
+        tab === 'protection' || (tab === 'settings' && canManage && arrival !== undefined && asksToSetUp(arrival));
     const story = siteStory({
         site,
         latest,
@@ -673,10 +679,16 @@ export default function SitesShow({
                         name={site.name}
                         tab={tab}
                         parts={siteParts(site)}
-                        state={[
-                            { tone: siteLook.tone, label: stateLabel },
-                            ...(environmentPending ? [{ tone: 'info' as const, label: 'Environment pending' }] : []),
-                        ]}
+                        state={
+                            tab === 'protection' && protection
+                                ? [protectionLook(protection, Date.now())]
+                                : [
+                                      { tone: siteLook.tone, label: stateLabel },
+                                      ...(environmentPending
+                                          ? [{ tone: 'info' as const, label: 'Environment pending' }]
+                                          : []),
+                                  ]
+                        }
                         visit={siteTabVisit}
                     />
                 }
@@ -1035,6 +1047,8 @@ export default function SitesShow({
                             onDirty={setDirty}
                         />
                     )
+                ) : tab === 'protection' ? (
+                    <ProtectionPanel key={site.id} site={site} protection={protection} canManage={canManage} />
                 ) : tab === 'settings' ? (
                     <FormLayout
                         // On a phone each of these stands in its own row.

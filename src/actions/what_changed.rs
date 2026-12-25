@@ -30,7 +30,7 @@ const BACKUP_MINUTES: i64 = 5;
 const GOOD_MINUTES: i64 = 5;
 const NAMED_KEYS: usize = 3;
 
-const ON_THE_SITE: [&str; 22] = [
+const ON_THE_SITE: [&str; 25] = [
     "deploy",
     "rollback",
     "env.update",
@@ -45,6 +45,9 @@ const ON_THE_SITE: [&str; 22] = [
     "site.domain.update",
     "site.health_path",
     "site.arrival",
+    "site.protection",
+    "site.protection.allow",
+    "site.protection.undo",
     "site.update",
     "site.setup",
     "daemon.restart",
@@ -426,6 +429,19 @@ fn other(entry: &AuditLog) -> Option<(ChangeKind, String, Option<String>)> {
             ChangeKind::Settings,
             format!("Visitors were set to arrive {}", to.unwrap_or("another way")),
         ),
+        "site.protection" => (
+            ChangeKind::Settings,
+            match to {
+                Some("on") => "Protection was turned on",
+                Some("off") => "Protection was turned off",
+                Some(_) => "Protection began to watch",
+                None => "The protection changed",
+            }
+            .to_owned(),
+        ),
+        "site.protection.allow" | "site.protection.undo" => {
+            (ChangeKind::Settings, "What the protection allows changed".to_owned())
+        }
         "site.update" => (ChangeKind::Settings, "The settings of the site changed".to_owned()),
         "site.setup" => (ChangeKind::Settings, "The site was set up on its server".to_owned()),
         "backup.finish" => (ChangeKind::Backup, "The database was backed up".to_owned()),

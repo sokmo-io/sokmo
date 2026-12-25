@@ -755,7 +755,9 @@ export interface SiteDetail {
     /** Queues in priority order; empty means the default queue. */
     queues?: string[];
     /** What somebody has to look at. The menu of the site marks the part that has it. */
-    to_look_at?: { deploy: boolean; backup: boolean; restore_test: boolean; worker: boolean };
+    to_look_at?: { deploy: boolean; backup: boolean; restore_test: boolean; worker: boolean; protection?: boolean };
+    /** Null when the server's agent is too old for it: then the site has no such page. */
+    protection?: ProtectionMode | null;
 }
 
 /** What a domain of a site does besides being the main one. */
@@ -778,6 +780,142 @@ export interface SiteArrival {
     mixed: boolean;
     /** Why this server cannot do it, as a sentence to show. */
     blocked: string | null;
+}
+
+export type ProtectionMode = 'off' | 'watch' | 'on';
+/** On the page of all sites: Off is only called so once the server took it. */
+export type ProtectionListed = ProtectionMode | 'off_waits';
+
+/** The two limits, which count one visitor at a time. */
+export type ProtectionLimit = 'sign_in' | 'site';
+
+/** The pages that only scanners ask for. */
+export type ScannerCheck = 'wordpress' | 'secret_files' | 'database_tools';
+
+export type ProtectionCheck = ScannerCheck | ProtectionLimit;
+
+/** What Protection stopped in one hour, or would have. A check that is missing stopped nothing. */
+export type ProtectionHour = Partial<Record<ProtectionCheck, number>> & {
+    at: Timestamp;
+    /** Requests that reached the app. Null when nobody counts them, as for Rust and Go. */
+    through: number | null;
+    /** Some of it may be from before the server refused anybody. */
+    only_counted?: boolean;
+};
+
+export interface VisitorLimit {
+    on: boolean;
+    per_minute: number;
+    /** What − and + go through, smallest first. */
+    steps: number[];
+}
+
+/** Somebody or something that a check lets through. */
+export interface ProtectionAllowed {
+    id: PublicId;
+    what: 'address' | 'path' | 'pages';
+    value: string;
+    check: ProtectionCheck;
+    by: string | null;
+    at: Timestamp;
+}
+
+/** A limit that refuses far more than usual. It stays on until the owner decides. */
+export interface ProtectionAlert {
+    check: ProtectionLimit;
+    since: Timestamp;
+    refused: number;
+    addresses: number;
+    /** What it was in the days before. */
+    before: number;
+    before_days: number;
+}
+
+export interface SiteProtection {
+    mode: ProtectionMode;
+    /** When this mode began. */
+    since: Timestamp;
+    web_server: 'nginx' | 'caddy';
+    /** What the server lacks. Then only Off can be chosen. */
+    needs_agent?: string;
+    /** Off was chosen, and the server has not taken it yet. */
+    off_waits?: boolean;
+    watch: { started_at: Timestamp; ends_at: Timestamp; over: boolean } | null;
+    scanners: {
+        on: boolean;
+        /** The app has such pages itself, so these are not checked. */
+        has: ScannerCheck[];
+        /** Nobody has read the code of the app yet. Until then only secret files are refused. */
+        unread?: boolean;
+    };
+    limits: {
+        on: boolean;
+        /** Why limits cannot work here. */
+        needs: 'real_address' | 'nginx' | null;
+        /** What stands in front, while the real address is missing. */
+        behind: InFront | null;
+        sign_in: VisitorLimit & {
+            path: string;
+            /** Turned on while the question about its visitors is open. */
+            only_watches: boolean;
+            /** Forms of this library may go to a path that the limit does not see. */
+            unseen: 'livewire' | null;
+        };
+        site: VisitorLimit;
+    };
+    /** The last 8 days, only hours with something in them. */
+    hours: ProtectionHour[];
+    counted_at: Timestamp | null;
+    allowed: ProtectionAllowed[];
+    alert: ProtectionAlert | null;
+}
+
+/** What somebody can allow. The body of the request, without a change. */
+export type ProtectionAllow =
+    | { what: 'address'; check: ProtectionLimit; addresses: string[] }
+    | { what: 'path'; path: string }
+    | { what: 'pages'; check: 'wordpress' | 'database_tools' };
+
+export interface ProtectionLine {
+    check: ProtectionCheck;
+    paths: string[];
+    count: number;
+    /** Some of them. `address_count` is all. */
+    addresses: string[];
+    address_count: number;
+    last: Timestamp;
+    /** The web server refuses it in every mode. */
+    always: boolean;
+    /** Pages among them that it refuses in every mode, while the others can be allowed. See `joinLines`. */
+    still?: string[];
+    allow: ProtectionAllow | null;
+}
+
+/** One address that made over half of the hits of a limit, on three days or more. */
+export interface ProtectionQuestion {
+    check: ProtectionLimit;
+    address: string;
+    count: number;
+    days: Array<{ day: string; count: number }>;
+    /** The hours of the day when it came. */
+    hours: number[];
+    weekend: boolean;
+}
+
+/** What the server itself answers: who and where. The panel keeps nothing of it. */
+export interface ProtectionSeen {
+    asked_at: Timestamp;
+    /** `since`, and the days and hours of the question, are in this zone. */
+    zone: string;
+    since: Timestamp;
+    silence: 'no_answer' | null;
+    /** The list was full, so the counts are "at least". */
+    cut: boolean;
+    lines: ProtectionLine[];
+    bars: { check: ProtectionLimit; minutes: number; from: Timestamp; counts: number[] } | null;
+    /** The most requests of one address in one minute, for the check of `bars`. */
+    busiest: Array<{ address: string; most: number }>;
+    question: ProtectionQuestion | null;
 }
 
 /** The domains of a site, for its Settings tab. */

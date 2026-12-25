@@ -32,7 +32,7 @@ const MAX_UNKNOWN_TOOL_NAME: usize = 64;
 
 const INSTRUCTIONS: &str = "Sokmo runs this team's servers and sites. Find ids with list_servers \
 and list_sites, check a site with site_status, deploy_log and app_log, and ship with deploy_site, \
-then follow deploy_log until the deploy finishes. list_env shows names and types. server_metrics reads stored measurements, and server_security what to look at for the safety of a server. list_members shows who is in the team. get_env, set_env, create_database, set_visitors and set_arrival require admin scope. deploy_site, \
+then follow deploy_log until the deploy finishes. list_env shows names and types. server_metrics reads stored measurements, and server_security what to look at for the safety of a server. list_members shows who is in the team. get_env, set_env, create_database, set_visitors, set_arrival and set_protection require admin scope. deploy_site, \
 rollback_site, restart_daemon, run_command and retry_failed_job need a token with the deploy scope. Use list_repositories, inspect_repository and dns_status before create_site (admin only): it needs only a repository and a domain, and asks when a person has to choose. Only admins can create a secret one-time install command with create_connect_command. Every call is audited.";
 
 /// Sokmo's MCP server.
@@ -127,6 +127,11 @@ impl<P: PanelApi, A: AuditSink> SokmoMcp<P, A> {
             }
             ToolName::SetVisitors => to_json(&panel.set_visitors(caller, parse(arguments)?).await?),
             ToolName::SetArrival => to_json(&panel.set_arrival(caller, parse(arguments)?).await?),
+            ToolName::GetProtection => {
+                let input: SiteArguments = parse(arguments)?;
+                to_json(&panel.get_protection(caller, input.site_id).await?)
+            }
+            ToolName::SetProtection => to_json(&panel.set_protection(caller, parse(arguments)?).await?),
             ToolName::ListRepositories => {
                 let input: SearchArguments = parse(arguments)?;
                 to_json(

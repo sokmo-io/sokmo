@@ -10,6 +10,7 @@ use std::path::Path;
 
 use sokmo_engine::php::PhpVersion;
 use sokmo_engine::php::room::PhpPool;
+use sokmo_engine::protection::{Check, Mode, Protection, SignInLimit, SiteLimit};
 use sokmo_engine::provision::ProvisionRole;
 use sokmo_engine::visitors::{self, Answer, OwnPage, SiteAnswer, Visitors};
 use sokmo_engine::{
@@ -45,6 +46,7 @@ fn site(id: u64, runtime: Runtime, domain: &str) -> SiteTarget {
         www_redirect: false,
         redirects: Vec::new(),
         arrival: Default::default(),
+        protection: Default::default(),
         workers: Workers::default(),
     }
 }
@@ -209,6 +211,140 @@ fn what_sites_behind_a_proxy_get_stays_the_same() {
             assert!(!files.contains(other.cloudflare_path()) && !files.contains("client_ip"));
             assert!(!files.contains("real_ip"));
         }
+    }
+}
+
+/// Three sites with limits of their own, and what they share. What the other sites get is in the files above.
+#[test]
+fn what_protected_sites_get_stays_the_same() {
+    let networks = |networks: &[&str]| -> Vec<Network> {
+        let networks = networks.iter().map(|network| Network::parse(network).unwrap());
+        networks.collect()
+    };
+    let with = |site: SiteTarget, protection| SiteTarget { protection, ..site };
+    let sign_in = |per_minute, only_watches, allowed: &[&str]| {
+        Some(SignInLimit {
+            path: "/login".into(),
+            per_minute,
+            only_watches,
+            allowed: networks(allowed),
+        })
+    };
+    let whole = |per_minute, paths: &[&str]| {
+        Some(SiteLimit {
+            per_minute,
+            allowed: Vec::new(),
+            paths: paths.iter().map(|path| (*path).to_owned()).collect(),
+        })
+    };
+    let sites = [
+        with(
+            site(51, Runtime::Php, "on.example.org"),
+            Protection {
+                mode: Mode::On,
+                pages: Check::PAGES.into(),
+                sign_in: sign_in(5, false, &["203.0.113.80", "2001:db8:4f::/64"]),
+                site: whole(300, &["/invoices/*", "/hooks/v1.2"]),
+                ..Protection::default()
+            },
+        ),
+        with(
+            site(52, Runtime::Php, "watch.example.org"),
+            Protection {
+                mode: Mode::Watch,
+                pages: vec![Check::SecretFiles],
+                sign_in: sign_in(5, false, &[]),
+                site: whole(300, &[]),
+                ..Protection::default()
+            },
+        ),
+        with(
+            site(53, Runtime::Go, "app.example.com"),
+            Protection {
+                mode: Mode::On,
+                pages: Check::PAGES.into(),
+                health_path: Some("/healthz".into()),
+                sign_in: sign_in(30, true, &[]),
+                site: whole(1200, &[]),
+            },
+        ),
+        with(
+            SiteTarget {
+                arrival: Arrival::Cloudflare,
+                ..site(54, Runtime::Rust, "pages.example.net")
+            },
+            Protection {
+                mode: Mode::On,
+                pages: vec![Check::SecretFiles, Check::DatabaseTools],
+                ..Protection::default()
+            },
+        ),
+    ];
+    for (web_server, name) in [
+        (WebServer::Caddy, "caddy-protection.txt"),
+        (WebServer::Nginx, "nginx-protection.txt"),
+    ] {
+        let mut out = String::new();
+        let shared = web_server.protection(
+            sites.iter().map(|site| &site.protection),
+            &CloudflareNetworks::default(),
+        );
+        assert_eq!(shared.is_some(), web_server.protection_path().is_some());
+        if let (Some(path), Some(text)) = (web_server.protection_path(), shared) {
+            writeln!(out, "=== {path}\n{text}").unwrap();
+        }
+        let render = |site: &SiteTarget| {
+            let pool = site.php.map(|_| PhpPool {
+                processes: 8,
+                ready: true,
+            });
+            templates(web_server).render(site, WORKER_STOP_SECS, pool).unwrap().site
+        };
+        for site in &sites {
+            let file = render(site);
+            writeln!(out, "=== {}\n{}", file.path, file.contents).unwrap();
+
+            // Off, and nothing to check, are the file of before.
+            let before = render(&with(site.clone(), Protection::default()));
+            for off in [
+                Protection {
+                    mode: Mode::Off,
+                    ..site.protection.clone()
+                },
+                Protection {
+                    mode: Mode::On,
+                    ..Protection::default()
+                },
+            ] {
+                assert_eq!(render(&with(site.clone(), off)), before);
+            }
+        }
+        // Visitors without a site who get one of these. A name that only the site's file has would stop the
+        // web server when the site is Off.
+        let visitors = Visitors {
+            address: Some(Answer::Site { id: 51 }),
+            domain: Some(Answer::Site { id: 53 }),
+        };
+        let files: Vec<_> = sites.iter().map(|site| (site, render(site).contents)).collect();
+        let answer = |id| {
+            let (site, file) = files.iter().find(|(site, _)| site.id == id)?;
+            Some(SiteAnswer { site, file })
+        };
+        for (path, content) in visitors::files(web_server, &visitors, answer, None).unwrap() {
+            if let Some(content) = content {
+                assert!(!content.contains("$sokmo_free_sign_in_51"), "{content}");
+                assert!(!content.contains("log {"), "{content}");
+                writeln!(out, "=== {path}\n{content}").unwrap();
+            }
+        }
+        golden(name, &out);
+        assert!(
+            web_server
+                .protection([&Protection::default()], &CloudflareNetworks::default())
+                .is_none()
+        );
+        let others = files_of(web_server);
+        assert!(!others.contains("sokmo_requests") && !others.contains("sokmo_gone"));
     }
 }
 

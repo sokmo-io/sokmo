@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Serialize;
 use serde_json::Value;
 use sokmo_engine::php::Day;
+use sokmo_engine::protection::Check;
 
 pub use apps::Apps;
 use other::other_app;
@@ -228,6 +229,12 @@ pub struct Project {
     pub assets: Option<Assets>,
     pub database: Answer<Database>,
     pub running: Vec<Running>,
+    /// Pages that it has itself, although mostly scanners ask for them. Only [`read_again`] looks for them.
+    #[serde(skip)]
+    pub scanned: Vec<Check>,
+    /// Its forms are made with Livewire.
+    #[serde(skip)]
+    pub livewire: bool,
     pub environment: Option<Environment>,
     pub unread: Vec<String>,
 }
@@ -250,10 +257,55 @@ const RUST_CRATE: &str = "laravel-rust";
 const GO_MODULE: &str = "go.laravel.com";
 const PHP_PACKAGE: &str = "laravel/framework";
 
+/// Where the routes of an app stand, and what visitors get as a file.
+const ROUTES: [&str; 4] = [
+    "routes/web.php",
+    "routes/auth.php",
+    "src/routes/web.rs",
+    "routes/web.go",
+];
+const PUBLIC: &str = "public";
+
+fn names_livewire(text: &str) -> bool {
+    text.contains("\"livewire/livewire\"")
+}
+
+/// The kinds of pages that the app may have itself. A file that could not be read may have any.
+fn scanned(files: &Files) -> Vec<Check> {
+    let kinds: [(Check, &[&str]); 2] = [
+        (Check::Wordpress, &["wp-login", "wp-admin", "wp-includes", "xmlrpc"]),
+        (Check::DatabaseTools, &["phpmyadmin", "adminer"]),
+    ];
+    let unread = ROUTES
+        .iter()
+        .any(|path| files.unread.iter().any(|unread| unread == path));
+    let mut texts: Vec<String> = ROUTES
+        .iter()
+        .filter_map(|path| files.text(path))
+        .map(str::to_ascii_lowercase)
+        .collect();
+    texts.extend(
+        files
+            .folders
+            .get(PUBLIC)
+            .into_iter()
+            .flatten()
+            .map(|name| name.to_ascii_lowercase()),
+    );
+    kinds
+        .into_iter()
+        .filter(|(_, words)| unread || texts.iter().any(|text| words.iter().any(|word| text.contains(word))))
+        .map(|(kind, _)| kind)
+        .collect()
+}
+
 /// Says what the app in these files is. `today` decides which PHP versions are still supported.
 pub fn recognise(files: &Files, today: Day) -> Project {
     let mut project = Project {
         unread: files.unread.clone(),
+        scanned: scanned(files),
+        livewire: files.text(COMPOSER).is_some_and(names_livewire)
+            || files.text(COMPOSER_LOCK).is_some_and(names_livewire),
         ..Project::default()
     };
     let package = files.json(PACKAGE);

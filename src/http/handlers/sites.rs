@@ -30,7 +30,9 @@ use crate::actions::site_look::WhereItStops;
 pub use crate::actions::sites::NewSite;
 use crate::actions::sites::{check_hostnames, check_name, check_port};
 use crate::actions::what_changed::WhatChanged;
-use crate::actions::{app_readings, failed_builds, php_versions, projects, restores, site_data, sites, status_pages};
+use crate::actions::{
+    app_readings, failed_builds, php_versions, projects, restores, site_data, site_protection, sites, status_pages,
+};
 use crate::http::answers::{AnswerTimes, Range};
 use crate::http::changes::Changes;
 use crate::http::checks::{self, PulseStrip};
@@ -49,6 +51,7 @@ use crate::http::outages::OutageRow;
 use crate::http::php_sites::{PhpChoices, PhpFilter, PhpQuery};
 use crate::http::resources::{DatabaseCopy, METRICS_FRESH_SECONDS, ProjectRef, PulseCheck, SiteDetail};
 use crate::http::server_programs::{DatabaseHost, SetupDatabase};
+use crate::http::site_protection::SiteProtection;
 use crate::jobs::SetUpSite;
 use crate::models::{
     AuditLog, Daemon, DaemonKind, Deployment, DeploymentStatus, DeploymentStep, GitHubApp, HealthCheck, KeptDatabase,
@@ -715,6 +718,7 @@ pub enum SiteTab {
     Backups,
     Queue,
     Php,
+    Protection,
     Settings,
 }
 
@@ -776,6 +780,10 @@ pub async fn show(
     if matches!(tab, SiteTab::Php) && site.runtime != Runtime::Php {
         return Err(laravel::abort(404));
     }
+    if matches!(tab, SiteTab::Protection) {
+        let server = Server::find_or_fail(site.server_id).await?;
+        site_protection::shown_mode(&site, &server).or_abort(404)?;
+    }
     head::merge(Head::new().title(match tab {
         SiteTab::Overview => site.name.clone(),
         SiteTab::Deployments => format!("Deployments of {}", site.name),
@@ -785,6 +793,7 @@ pub async fn show(
         SiteTab::Backups => format!("Backups of {}", site.name),
         SiteTab::Queue => format!("Queue of {}", site.name),
         SiteTab::Php => format!("PHP of {}", site.name),
+        SiteTab::Protection => format!("Protection of {}", site.name),
         SiteTab::Settings => format!("Settings of {}", site.name),
     }));
 
@@ -953,6 +962,12 @@ pub async fn show(
             domains => inertia::lazy(page.callback(async |page| SiteDomains::load(page.with_server().await?).await)),
             arrival => inertia::lazy(page.callback(async |page| {
                 Ok::<_, laravel::Error>(SiteArrival::of(page.with_server().await?))
+            })),
+            protection => inertia::lazy(page.callback(async move |page| {
+                if !matches!(tab, SiteTab::Protection) {
+                    return Ok(None);
+                }
+                SiteProtection::load(page.with_server().await?).await
             })),
             env_plain => inertia::lazy(page.callback(async |page| {
                 Ok::<_, laravel::Error>(if page.can_manage().await? {

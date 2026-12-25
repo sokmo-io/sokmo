@@ -20,7 +20,7 @@ const kindOf = (path: string) => path.replace(/\/(\d+|[0-9a-f]{8}-[0-9a-f-]{27})
 export const pageOf = (path: string) =>
     path
         .replace(/^(\/servers\/[^/]+)\/(sites|databases|backups|access|updates|settings)$/, '$1')
-        .replace(/^(\/sites\/[^/]+)\/(deployments|logs|environment|database|backups|queue|settings)$/, '$1');
+        .replace(/^(\/sites\/[^/]+)\/(deployments|logs|environment|database|backups|queue|protection|settings)$/, '$1');
 
 const isDeploy = (path: string) => /^\/deployments\/./.test(path);
 const isSite = (path: string) => kindOf(pageOf(path)) === '/sites/*';

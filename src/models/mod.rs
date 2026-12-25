@@ -47,6 +47,7 @@ mod site_incident;
 mod site_password_change;
 mod site_php_change;
 mod site_php_usage;
+mod site_protection;
 mod ssh_key;
 mod status_page;
 mod storage_connection;
@@ -109,6 +110,10 @@ pub use site_incident::{IncidentNote, IncidentState, SiteIncident, SiteIncidentP
 pub use site_password_change::{PasswordChangeState, SitePasswordChange};
 pub use site_php_change::{PhpChangeState, PhpLeftover, PhpLine, SitePhpChange};
 pub use site_php_usage::SitePhpUsage;
+pub use site_protection::{
+    AllowedWhat, LiveCode, ProtectionAlert, ProtectionCheck, ProtectionMode, ProtectionNeed, ProtectionSettings,
+    RefusesSince, SiteProtectionAllowance, SiteProtectionDay,
+};
 pub use ssh_key::{ParsedKey, SiteSshKey, SshKey, SshKeyPolicy, parse_public_key};
 pub use status_page::{
     DomainState, ImageKind, ImageVersion, PageLayout, PageLink, PageTheme, StatusPage, StatusPageImage,

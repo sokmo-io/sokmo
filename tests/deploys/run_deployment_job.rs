@@ -5,11 +5,11 @@ use std::sync::Arc;
 
 use app::actions;
 use app::actions::deployments::Actor;
-use app::jobs::{FetchFavicon, NoteDeployChanges, ReadRelease, RunDeployment};
+use app::jobs::{FetchFavicon, NoteDeployChanges, ReadLiveCode, ReadRelease, RunDeployment};
 use app::models::{
     AuditLog, Backup, BackupKind, BackupRestore, BackupStatus, BackupTrigger, DaemonKind, DaemonStatus, Deployment,
-    DeploymentStatus, DeploymentStep, Release, RestoreStatus, Server, ServerRole, Site, SiteStatus, StepStatus,
-    Trigger, User,
+    DeploymentStatus, DeploymentStep, ProtectionMode, Release, RestoreStatus, Server, ServerRole, Site, SiteStatus,
+    StepStatus, Trigger, User,
 };
 use app::services::dns::Resolver;
 use app::services::github::GitHub;
@@ -594,6 +594,42 @@ async fn rolling_back_runs_the_engines_rollback_plan(app: Application) -> larave
     assert_eq!(after.current_release_id, Some(releases[0].id));
 
     queue.assert_pushed_where::<FetchFavicon>(|job| job.site.id == site.id);
+    Ok(())
+}
+
+/// Another code is live then, and nobody knows yet which pages it has itself.
+#[laravel::test]
+async fn a_rollback_has_the_code_of_a_protected_site_read(app: Application) -> laravel::Result<()> {
+    for mode in [ProtectionMode::Off, ProtectionMode::On] {
+        let runner = support::FakeRemote::new().install(&app);
+        let queue = queue::fake();
+        let (user, team) = support::owner().await?;
+        let (mut site, releases) = support::site_with_releases(&team, 2).await?;
+        support::deployed(&site, &releases[0], DeploymentStatus::Succeeded).await?;
+        update!(site { protection_mode: mode }).await?;
+        let mut server = Server::find_or_fail(site.server_id).await?;
+        update!(server {
+            ssh_user: "sokmo",
+            agent_private_key: app::services::ssh_keys::generate("sokmo@test")?.private_key,
+            agent_version: "0.16.0",
+        })
+        .await?;
+        let version = FakeResponse::ok().stdout("sokmo-agent 0.16.0 protocol 1 configured");
+        runner.on_key("agent.version", version);
+        runner.on_key("site.answer", FakeResponse::ok().stdout("200"));
+        switch_from(&runner, &releases[1].sha);
+        let deployment = actions::deployments::rollback(&site, &releases[0], Actor::User(&user)).await?;
+        app.job(RunDeployment {
+            deployment: deployment.clone(),
+        })
+        .await
+        .assert_succeeded();
+        let deployment = Deployment::find_or_fail(deployment.id).await?;
+        assert_eq!(deployment.status, DeploymentStatus::Succeeded);
+        let times = usize::from(mode == ProtectionMode::On);
+        queue.assert_pushed_times::<ReadLiveCode>(times);
+        queue.assert_not_pushed::<ReadRelease>();
+    }
     Ok(())
 }
 

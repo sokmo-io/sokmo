@@ -1,7 +1,7 @@
 //! Nginx gets no certificates by itself: `sokmo-certificates` on the server reads the names in the
 //! site files and does that. See `docs/decisions/0029-nginx.md`.
 
-use super::Tuned;
+use super::{Tuned, protection};
 use crate::arrival::{Arrival, CloudflareNetworks};
 use crate::target::SiteTarget;
 use crate::visitors::{PAGES, Question, Reply, SECURITY_POLICY, SiteAnswer, VisitorsError};
@@ -38,7 +38,20 @@ pub(super) fn site_values(site: &SiteTarget) -> Vec<(&'static str, String)> {
         redirects.push_str(&redirect(&site.redirects.join(" "), &site.domain));
     }
     let [arrival, headers] = arrival(site);
+    let [maps, top, app, mut places] = protection::nginx_site(site, ERRORS);
+    if site.php.is_none() && site.protection.is_active() && site.protection.sign_in.is_some() {
+        // The place of the sign-in passes everything on, and only a place with a name takes it.
+        places.push_str(&format!(
+            "    location @sokmo_app {{\n        js_header_filter sokmo.quiet;\n{app}{headers}        \
+             proxy_pass http://sokmo-{};\n    }}\n\n",
+            site.slug()
+        ));
+    }
     vec![
+        ("protection_maps", maps),
+        ("protection", top),
+        ("protection_app", app),
+        ("protection_places", places),
         ("names", names),
         ("redirects", redirects),
         ("arrival", arrival),
@@ -231,7 +244,16 @@ fn site_block(answer: &SiteAnswer<'_>) -> Result<(String, String), VisitorsError
                 || line.starts_with("add_header Strict-Transport-Security ")
                 || line == "fastcgi_param HTTPS on;")
         })
-        .map(|line| line.replace("$host;", &format!("{domain};")) + "\n")
+        .map(|line| {
+            // What this names is gone before this file is, when the site allows nobody any more.
+            match line.split_once(" $sokmo_free_") {
+                Some((start, _)) if start.ends_with("set") && line.matches("$sokmo_free_").count() == 2 => {
+                    let name = line.split_whitespace().nth(1).unwrap_or_default();
+                    format!("{start} {name} \"\";\n")
+                }
+                _ => line.replace("$host;", &format!("{domain};")) + "\n",
+            }
+        })
         .collect();
     let (top, places) = block.split_once("    location ").ok_or(VisitorsError::SiteFile)?;
     let mut top = top.trim_matches('\n').to_owned() + "\n";

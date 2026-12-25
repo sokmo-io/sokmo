@@ -12,12 +12,14 @@ use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::php::PhpVersion;
 use sokmo_engine::php::extensions::PhpExtensions;
 use sokmo_engine::php::settings::PhpSettings;
+use sokmo_engine::protection::Protection;
 use sokmo_engine::{Arrival, SiteTarget, ValidationError, Workers};
 
 use crate::actions::site_arrival::BehindOf;
 use crate::models::{
-    Daemon, Deployment, FaviconVersion, HealthCheck, Project, Release, Server, SiteDatabase, SiteFavicon, Team,
-    TeamRole, User, team_access,
+    Daemon, Deployment, FaviconVersion, HealthCheck, LiveCode, Project, ProtectionAlert, ProtectionMode,
+    ProtectionNeed, ProtectionSettings, RefusesSince, Release, Server, SiteDatabase, SiteFavicon, Team, TeamRole, User,
+    team_access,
 };
 
 /// What stands in for a program's name where the app has none to build.
@@ -152,6 +154,38 @@ pub struct Site {
     #[default]
     #[serde(skip)]
     pub behind: Json<BehindOf>,
+    /// What the web server does with scanners, and with visitors who send too many requests.
+    #[default]
+    #[serde(skip)]
+    pub protection_mode: ProtectionMode,
+    #[default]
+    #[serde(skip)]
+    pub protection: Json<ProtectionSettings>,
+    /// Since when it has this mode. Empty until somebody chose one.
+    #[serde(skip)]
+    pub protection_since: Option<Timestamp>,
+    #[serde(skip)]
+    pub protection_watch_ends_at: Option<Timestamp>,
+    /// What its server took last. Boxed, like the alert: every step of a change carries copies of a site.
+    #[serde(skip)]
+    pub protection_sent: Option<Json<Box<Protection>>>,
+    /// Nobody knows what the server has: it did not answer yet, or it lost what it had.
+    #[default]
+    #[serde(skip)]
+    pub protection_unsure: bool,
+    #[default]
+    #[serde(skip)]
+    pub protection_refuses: Json<RefusesSince>,
+    /// Read through [`crate::actions::site_protection::live_code`].
+    #[serde(skip)]
+    pub protection_code: Option<Json<Box<LiveCode>>>,
+    #[serde(skip)]
+    pub protection_counted_at: Option<Timestamp>,
+    /// Why a person has to look at it, noticed when the numbers come in.
+    #[serde(skip)]
+    pub protection_needs: Option<ProtectionNeed>,
+    #[serde(skip)]
+    pub protection_alert: Option<Json<Box<ProtectionAlert>>>,
     /// How many `queue:work` processes run, 1 to 8...
     #[default]
     pub workers: i16,
@@ -382,6 +416,8 @@ impl Site {
             www_redirect: self.www_redirect,
             redirects: self.redirects.0.clone(),
             arrival: self.arrival.0.clone(),
+            // It goes to the agent on its own, and the agent keeps it.
+            protection: Default::default(),
             workers: Workers {
                 count: u8::try_from(self.workers).map_err(|_| ValidationError::Workers(0))?,
                 queues: self.queues.0.clone(),

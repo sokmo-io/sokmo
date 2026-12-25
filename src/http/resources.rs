@@ -15,6 +15,7 @@ use sokmo_mcp::ToolName;
 
 use crate::actions::backups::BackupPart;
 use crate::actions::health::Unchecked;
+use crate::actions::site_protection;
 use crate::actions::updates::{self, UpdatesNote};
 use crate::http::handlers::{
     agents, deployments, github_settings, notification_settings, servers, sites, status_pages, storage_connections,
@@ -22,9 +23,9 @@ use crate::http::handlers::{
 use crate::http::server_marks::ServerMarks;
 use crate::models::{
     ActorType, AuditLog, Backup, BackupEvery, BackupRestore, BackupStatus, BackupTrigger, ConnectToken, Deployment,
-    DeploymentStatus, Droplet, DropletState, GitHubApp, HealthCheck, METRICS_KEPT_DAYS, Project, Provider, RestoreLine,
-    RestoreStatus, Runtime, Server, ServerMetric, ServerRole, ServerStatus, SetupStatus, Site, SiteStatus, TeamRole,
-    VisitorAnswer, VisitorQuestion, short_sha,
+    DeploymentStatus, Droplet, DropletState, GitHubApp, HealthCheck, METRICS_KEPT_DAYS, Project, ProtectionMode,
+    Provider, RestoreLine, RestoreStatus, Runtime, Server, ServerMetric, ServerRole, ServerStatus, SetupStatus, Site,
+    SiteStatus, TeamRole, VisitorAnswer, VisitorQuestion, short_sha,
 };
 use crate::support::counted;
 
@@ -724,9 +725,29 @@ pub struct SiteDetail {
     pub workers: i16,
     /// Queues in priority order; empty means the default queue...
     pub queues: Vec<String>,
+    /// What its web server does with scanners and too many requests. `None`: its server cannot do that.
+    pub protection: Option<ProtectionMode>,
     pub to_look_at: SiteToLookAt,
     /// The questions that it answers for visitors without a site.
     pub default_for: Vec<VisitorQuestion>,
+}
+
+/// What somebody did with the protection of a site, for the Diary.
+fn protection_words(entry: &AuditLog) -> String {
+    let target = &entry.target;
+    let meta = entry.meta.as_ref();
+    match meta.and_then(|meta| meta["to"].as_str()) {
+        Some("on") => return format!("turned Protection on for {target}."),
+        Some("off") => return format!("turned Protection off for {target}."),
+        Some(_) => return format!("let Protection watch {target} for 7 days."),
+        None => {}
+    }
+    let changed = meta.and_then(|meta| meta["changed"].as_array()).into_iter().flatten();
+    let changed: Vec<&str> = changed.filter_map(Value::as_str).collect();
+    if changed.is_empty() {
+        return format!("kept the limits of {target} as they are.");
+    }
+    format!("changed the protection of {target}: {}.", changed.join(", "))
 }
 
 /// What somebody has to look at, by the part of the site's page that has it. Its menu marks those.
@@ -740,12 +761,15 @@ pub struct SiteToLookAt {
     pub restore_test: bool,
     /// A site that was deployed has no worker running.
     pub worker: bool,
+    /// A limit refuses far more than usual, or Watch is over and nobody has decided.
+    pub protection: bool,
 }
 
 impl SiteToLookAt {
     async fn load(site: &Site) -> laravel::Result<Self> {
         let id = i64::try_from(site.id)?;
         let live = site.current_release_id.is_some();
+        let protection = site.protection_needs.is_some();
         let found = db::query!(
             "SELECT COALESCE((
                     SELECT status IN ('failed', 'rolled_back') FROM deployments
@@ -755,7 +779,8 @@ impl SiteToLookAt {
                 COALESCE(plan.every <> 'off' AND plan.test_failing_since IS NOT NULL, false) AS restore_test,
                 {live} AND EXISTS (
                     SELECT 1 FROM daemons WHERE site_id = {id} AND kind = 'worker' AND status <> 'active'
-                ) AS worker
+                ) AS worker,
+                {protection} AS protection
              FROM (SELECT 1) AS one LEFT JOIN backup_plans AS plan ON plan.site_id = {id}"
         )
         .select_one_as()
@@ -840,6 +865,7 @@ impl From<&Site> for SiteDetail {
             www_redirect_from: site.www_redirect.then(|| sokmo_engine::www_counterpart(&site.domain)),
             workers: site.workers,
             queues: site.queues.0.clone(),
+            protection: site_protection::shown_mode(site, &site.server),
             to_look_at: SiteToLookAt::default(),
             default_for: Vec::new(),
         }
@@ -1636,6 +1662,7 @@ impl AuditDetail {
                     | "site.branch"
                     | "site.health_path"
                     | "site.arrival"
+                    | "site.protection"
                     | "site.php"
                     | "site.php_extensions"
                     | "server.address"
@@ -1920,6 +1947,22 @@ fn describe(entry: &AuditLog) -> String {
                 how.unwrap_or("another way")
             )
         }
+        ("site.protection", _) => protection_words(entry),
+        ("site.protection.allow" | "site.protection.undo", _) => {
+            let values = entry.meta.as_ref().and_then(|meta| meta["values"].as_array());
+            let values: Vec<&str> = values.into_iter().flatten().filter_map(Value::as_str).collect();
+            let what = match values.as_slice() {
+                ["wordpress"] => "WordPress pages".to_owned(),
+                ["database_tools"] => "database tools".to_owned(),
+                [one] => (*one).to_owned(),
+                more => format!("{} addresses", more.len()),
+            };
+            if entry.action == "site.protection.allow" {
+                format!("let the protection of {target} allow {what}.")
+            } else {
+                format!("stopped the protection of {target} from allowing {what}.")
+            }
+        }
         ("site.main_domain" | "site.branch" | "site.health_path", result) => {
             let word = |key: &str| {
                 let meta = entry.meta.as_ref();
@@ -2154,6 +2197,8 @@ fn phrase(action: &str) -> Option<(&'static str, &'static str)> {
             "change what visitors without a site get on",
         ),
         "set_arrival" => ("changed how visitors arrive at", "change how visitors arrive at"),
+        "get_protection" => ("checked the protection of", "check the protection of"),
+        "set_protection" => ("changed the protection of", "change the protection of"),
         "server.risk_accept" => ("accepted a security risk on", "accept a security risk on"),
         "server.risk_change" => (
             "changed an accepted security risk on",

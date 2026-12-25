@@ -50,17 +50,23 @@ export default function SitesIndex({
                 }
                 actionsClassName="max-sm:w-auto"
                 actions={
-                    manage &&
                     !none && (
                         <>
-                            {canMove && roomy && <SelectButton selection={selection} />}
-                            <Button
-                                href={'/sites/create' + (project ? `?project=${project.id}` : '')}
-                                icon="site"
-                                variant="primary"
-                            >
-                                Create a site
+                            <Button href="/sites/protection" icon="security" variant="default">
+                                Protection
                             </Button>
+                            {manage && (
+                                <>
+                                    {canMove && roomy && <SelectButton selection={selection} />}
+                                    <Button
+                                        href={'/sites/create' + (project ? `?project=${project.id}` : '')}
+                                        icon="site"
+                                        variant="primary"
+                                    >
+                                        Create a site
+                                    </Button>
+                                </>
+                            )}
                         </>
                     )
                 }

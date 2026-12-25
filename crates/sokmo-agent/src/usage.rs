@@ -19,7 +19,10 @@ use crate::registry::Record;
 use crate::system::timer;
 
 const STATE: &str = "/var/lib/sokmo/php-usage.json";
-const DAY: u64 = 24 * 60 * 60;
+const HOUR: u64 = 60 * 60;
+const DAY: u64 = 24 * HOUR;
+/// The panel asks every five minutes.
+const HOURS_KEPT: u64 = 3 * DAY;
 /// One line is about 30 bytes. More than this is not counted, and goes away too.
 const MOST_READ: u64 = 256 * 1024 * 1024;
 /// What may stay of a site that nobody can count.
@@ -29,7 +32,10 @@ const SERVICE_PATH: &str = "/etc/systemd/system/sokmo-php-usage.service";
 const SERVICE: &str = "# Managed by the sokmo-agent package.
 [Unit]
 Description=Count what PHP uses
-ConditionPathExistsGlob=/etc/systemd/system/*-web.conf
+# One of these is enough.
+ConditionPathExistsGlob=|/etc/systemd/system/*-web.conf
+ConditionPathExistsGlob=|/var/lib/sokmo/sites/*.protection
+ConditionPathExistsGlob=|/var/lib/sokmo/sites/*.refused
 
 [Service]
 Type=oneshot
@@ -95,6 +101,9 @@ struct Kept {
     values: Option<(PhpSettings, u64)>,
     /// By days since 1970.
     days: BTreeMap<u64, PhpUsage>,
+    /// How many requests, by the start of the hour. For the last days only.
+    #[serde(default)]
+    hours: BTreeMap<u64, u64>,
 }
 
 pub fn configure(host: &impl Host) -> Result<()> {
@@ -105,6 +114,13 @@ pub fn configure(host: &impl Host) -> Result<()> {
 /// Counts what is new, and gives the last days of every site.
 pub fn read(host: &impl Host) -> Result<Vec<SiteUsage>> {
     count(host, SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())
+}
+
+/// The requests of each PHP site by hour, as they were counted last.
+pub fn hours(host: &impl Host) -> Result<BTreeMap<u64, BTreeMap<u64, u64>>> {
+    let state: Option<State> = host.config(STATE)?.and_then(|text| serde_json::from_str(&text).ok());
+    let sites = state.unwrap_or_default().sites;
+    Ok(sites.into_iter().map(|(id, kept)| (id, kept.hours)).collect())
 }
 
 fn count(host: &impl Host, now: u64) -> Result<Vec<SiteUsage>> {
@@ -168,6 +184,7 @@ fn count(host: &impl Host, now: u64) -> Result<Vec<SiteUsage>> {
     for (record, slug) in &sites {
         let kept = state.sites.entry(record.site.id).or_default();
         kept.days.retain(|day, _| *day <= today && day + DAYS > today);
+        kept.hours.retain(|at, _| *at <= now && at + HOURS_KEPT > now);
         // Nobody answers before the first deploy.
         let fpm = fpm(host, slug, record);
         let values = record.site.php_settings.for_pages();
@@ -190,7 +207,12 @@ fn count(host: &impl Host, now: u64) -> Result<Vec<SiteUsage>> {
             ..PhpUsage::default()
         });
         match host.requests(&format!("/run/{slug}-web/requests.log"), record.uid) {
-            Ok(requests) => add(day, requests, now),
+            Ok(requests) => {
+                if requests.count > 0 {
+                    *kept.hours.entry(now / HOUR * HOUR).or_default() += requests.count;
+                }
+                add(day, requests, now);
+            }
             Err(error) => eprintln!("Cannot count the requests of {slug}: {error:#}"),
         }
         if let Some(fpm) = &fpm {

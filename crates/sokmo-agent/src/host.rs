@@ -16,6 +16,7 @@ use crate::follow;
 use crate::listen::{self, Hear};
 use crate::look;
 use crate::proof;
+use crate::protection;
 use crate::registry::{self, Record};
 use crate::usage;
 
@@ -58,6 +59,14 @@ pub trait Host {
 
     fn config(&self, path: &str) -> Result<Option<String>> {
         read(path)
+    }
+
+    /// The same for a file whose damage may stop only one site: a byte that is no UTF-8 becomes U+FFFD.
+    fn config_lossy(&self, path: &str) -> Result<Option<String>> {
+        Ok(match is_ours(path)? {
+            true => Some(String::from_utf8_lossy(&fs::read(path)?).into_owned()),
+            false => None,
+        })
     }
 
     /// Whose a file is, and since when it is there. Never through a link.
@@ -159,6 +168,16 @@ pub trait Host {
     /// See [`usage::take_requests`].
     fn requests(&self, path: &str, owner: u32) -> Result<usage::Requests> {
         usage::take_requests(path, owner)
+    }
+
+    /// What the web server refused and nobody has counted. See [`crate::protection`].
+    fn refused(&self, web_server: sokmo_engine::WebServer) -> Result<protection::Lines> {
+        protection::refused(self, web_server)
+    }
+
+    /// After those lines were counted and saved.
+    fn forget_refused(&self, lines: &protection::Lines) -> Result<()> {
+        lines.forget()
     }
 
     /// Held while a PHP site is applied and while a version is removed. Otherwise the removal could
@@ -355,12 +374,20 @@ fn read_from_home(path: &str, uid: u32, most: u64) -> Result<Option<String>> {
 }
 
 pub fn read(path: &str) -> Result<Option<String>> {
-    let Some(m) = metadata(path)? else { return Ok(None) };
+    Ok(match is_ours(path)? {
+        true => Some(fs::read_to_string(path)?),
+        false => None,
+    })
+}
+
+/// Whether a file is there. One that somebody else could change is an error.
+fn is_ours(path: &str) -> Result<bool> {
+    let Some(m) = metadata(path)? else { return Ok(false) };
     ensure!(
         m.is_file() && m.uid() == 0 && m.mode() & 0o022 == 0 && m.nlink() == 1,
         "Unsafe file {path}"
     );
-    Ok(Some(fs::read_to_string(path)?))
+    Ok(true)
 }
 
 /// How the name of a file begins while it is written.
@@ -426,7 +453,7 @@ fn names(folder: &str) -> Result<Vec<OsString>> {
     Ok(names)
 }
 
-fn link(host: &(impl Host + ?Sized), folder: &str, links: &BTreeMap<String, String>) -> Result<()> {
+pub(crate) fn link(host: &(impl Host + ?Sized), folder: &str, links: &BTreeMap<String, String>) -> Result<()> {
     let path = Path::new(folder);
     let parents = path.ancestors().skip(1).take(2);
     if links.is_empty() {

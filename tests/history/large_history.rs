@@ -22,7 +22,7 @@ use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 
 /// Tables that grow with every deploy, backup and message.
-const HISTORY: [&str; 9] = [
+const HISTORY: [&str; 10] = [
     "audit_logs",
     "backup_restores",
     "backups",
@@ -32,6 +32,7 @@ const HISTORY: [&str; 9] = [
     "notification_deliveries",
     "releases",
     "server_changes",
+    "site_protection_days",
 ];
 /// A few rows for each of the 400 sites.
 const HISTORY_ROWS: i64 = 6_000;
@@ -204,6 +205,33 @@ async fn call(app: &Application, token: &str, tool: &str, arguments: serde_json:
         .await
 }
 
+/// Every site is protected and has numbers of 90 days.
+async fn protected_for_long(server: &mut Server) -> laravel::Result<()> {
+    update!(server {
+        ssh_user: "sokmo",
+        agent_version: Some("0.16.0")
+    })
+    .await?;
+    db::query!(
+        "UPDATE sites SET protection_mode = 'on', protection_since = now() - interval '90 days',
+             protection_needs = CASE WHEN id % 40 = 0 THEN 'alert' END,
+             protection_alert = CASE WHEN id % 40 = 0 THEN jsonb_build_object(
+                 'check', 'sign_in', 'since', now(), 'refused', 1265, 'addresses', 3, 'before', 46,
+                 'before_days', 7, 'last', now()) END"
+    )
+    .update()
+    .await?;
+    db::query!(
+        "INSERT INTO site_protection_days (site_id, day, created_at, updated_at, hours)
+         SELECT id, current_date - ago, now(), now(), jsonb_build_object(
+             (extract(epoch FROM current_date - ago)::bigint)::text, '{{\"refused\":{{\"sign_in\":7}}}}'::jsonb)
+         FROM sites, generate_series(0, 89) AS ago"
+    )
+    .insert()
+    .await?;
+    Ok(())
+}
+
 #[laravel::test]
 async fn a_large_old_account_reads_only_what_it_shows(app: Application) -> laravel::Result<()> {
     let _queue = queue::fake();
@@ -212,10 +240,11 @@ async fn a_large_old_account_reads_only_what_it_shows(app: Application) -> larav
     add_history(250).await?;
     let owner = User::find_or_fail(owner.id).await?;
     let token = AccessToken::issue(&owner, "claude", TokenScope::Read).await?.plain_text;
-    let server = Server::query()
+    let mut server = Server::query()
         .filter(Server::name.eq("clients-web-1"))
         .first_or_fail()
         .await?;
+    protected_for_long(&mut server).await?;
     let site = Site::query()
         .filter(Site::server_id.eq(server.id))
         .order_by(Site::id)
@@ -270,6 +299,9 @@ async fn a_large_old_account_reads_only_what_it_shows(app: Application) -> larav
         "/sites?extension=xdebug&php=changed",
         "/sites?php=standard",
         "/sites/create",
+        "/sites/protection",
+        "/sites/protection?mode=on&page=2",
+        "/sites/protection?needs=alerts",
         "/status-pages",
         "/status-pages/create",
         "/storage",
@@ -296,6 +328,7 @@ async fn a_large_old_account_reads_only_what_it_shows(app: Application) -> larav
         "/backups",
         "/queue",
         "/php",
+        "/protection",
         "/settings",
         "/deploy",
         "/domains",

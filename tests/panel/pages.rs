@@ -2,7 +2,7 @@
 
 use crate::support;
 
-use app::models::{Deployment, DeploymentStatus, Server, Site, TeamRole, User};
+use app::models::{Deployment, DeploymentStatus, ProtectionNeed, Server, Site, TeamRole, User};
 use app::seeders;
 use laravel::model::update;
 use laravel::testing::prelude::*;
@@ -409,6 +409,7 @@ async fn the_sites_pages_list_and_show_sites(app: Application) -> laravel::Resul
                 .equals("www_redirect", false)
                 .equals("workers", 1)
                 .equals("queues", json!([]))
+                .equals("protection", json!(null))
                 .has("to_look_at")
         })
         .has_count("deployments", 3)
@@ -564,7 +565,7 @@ async fn the_agents_and_audit_pages_render(app: Application) -> laravel::Result<
             token.has("id").equals("name", "Claude Code").equals("scope", "deploy").equals("sites", json!(null)).has("last_used_at").has("expires_at").has("created_at").has_count("calls_per_day", 14)
         })
         .equals("mcp_url", format!("{}/mcp", laravel::config().app.url.trim_end_matches('/')))
-        .has_count("tools", 26)
+        .has_count("tools", 28)
         .equals("tools.11.name", "inspect_repository")
         .equals("tools.11.scope", "read")
         .equals("tools.17.name", "queue_status")
@@ -1081,7 +1082,7 @@ async fn a_site_says_which_of_its_parts_need_a_look(app: Application) -> laravel
             .equals("site.to_look_at", expected);
     };
     // The demo shop: its last deploy was rolled back.
-    look(json!({ "deploy": true, "backup": false, "restore_test": false, "worker": false })).await;
+    look(json!({ "deploy": true, "backup": false, "restore_test": false, "worker": false, "protection": false })).await;
 
     let id = i64::try_from(shop.id)?;
     laravel::db::query!("UPDATE deployments SET status = 'succeeded' WHERE site_id = {id}")
@@ -1090,6 +1091,12 @@ async fn a_site_says_which_of_its_parts_need_a_look(app: Application) -> laravel
     laravel::db::query!("UPDATE daemons SET status = 'failed' WHERE site_id = {id} AND kind = 'worker'")
         .update()
         .await?;
-    look(json!({ "deploy": false, "backup": false, "restore_test": false, "worker": true })).await;
+    look(json!({ "deploy": false, "backup": false, "restore_test": false, "worker": true, "protection": false })).await;
+    let mut shop = site("shop.example.com").await?;
+    update!(shop {
+        protection_needs: Some(ProtectionNeed::Alert)
+    })
+    .await?;
+    look(json!({ "deploy": false, "backup": false, "restore_test": false, "worker": true, "protection": true })).await;
     Ok(())
 }

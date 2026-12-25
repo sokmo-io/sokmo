@@ -56,6 +56,13 @@ const parts: Record<SiteTab, { label: string; icon: IconName; about: string; fin
         finds: 'memory_limit upload_max_filesize max_execution_time pm fpm version extension timeout',
         asks: ['php', 'php_values', 'php_extensions'],
     },
+    protection: {
+        label: 'Protection',
+        icon: 'security',
+        about: 'Scanners, and limits for each visitor',
+        finds: 'waf firewall rate limit sign-in tries block refuse attack bots',
+        asks: ['protection'],
+    },
     settings: {
         label: 'Settings',
         icon: 'settings',
@@ -99,15 +106,23 @@ export function siteTabVisit(tab: SiteTab): Pick<InertiaLinkProps, 'component' |
 
 /** The parts of a site's page, settings last. Each has an address of its own. */
 export function siteParts(site: SiteDetail): PlacePart<SiteTab>[] {
-    const { deploy = false, backup = false, restore_test = false, worker = false } = site.to_look_at ?? {};
+    const {
+        deploy = false,
+        backup = false,
+        restore_test = false,
+        worker = false,
+        protection = false,
+    } = site.to_look_at ?? {};
     const problems: Partial<Record<SiteTab, number>> = {
         deployments: Number(deploy),
         environment: Number(site.environment_status === 'failed'),
         backups: Number(backup) + Number(restore_test),
         queue: Number(worker),
+        protection: Number(protection),
     };
     return order
         .filter((tab) => tab !== 'php' || site.runtime === 'php')
+        .filter((tab) => tab !== 'protection' || Boolean(site.protection))
         .map((tab) => {
             const value = problems[tab];
             return {

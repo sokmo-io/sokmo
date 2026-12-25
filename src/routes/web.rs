@@ -24,6 +24,7 @@ use crate::http::handlers::{notification_channel_tests, notification_channels, n
 use crate::http::handlers::{outage_reactions, panel_heartbeats, restore_tests, restores};
 use crate::http::handlers::{
     site_arrivals, site_branches, site_domains, site_health_paths, site_main_domain, site_php, site_php_leftovers,
+    site_protections,
 };
 use crate::http::middleware::require_confirmation;
 
@@ -243,6 +244,8 @@ pub fn routes(route: &mut Router) {
         route.get("/sites/create/source", site_sources::show);
         route.get("/sites/create/dns", site_sources::records::show);
         route.post("/sites", sites::store);
+        // Before the page of one site, whose address could be any word. No site has a word as its ID.
+        route.get("/sites/protection", site_protections::index);
         route.get("/sites/{site}/{tab?}", sites::show);
         route
             .get("/sites/{site}/favicon", site_favicons::show)
@@ -264,6 +267,19 @@ pub fn routes(route: &mut Router) {
                 route.put("/sites/{site}/health-path", site_health_paths::update);
             });
         route.put("/sites/{site}/arrival", site_arrivals::update);
+        route
+            .get("/sites/{site}/protection/seen", site_protections::show)
+            .middleware(Throttle::per_minute(30).bucket("site-protection-seen"));
+        route
+            .middleware(Throttle::per_minute(10).bucket("site-protection"))
+            .group(|route| {
+                route.put("/sites/{site}/protection", site_protections::update);
+                route.post("/sites/{site}/protection/allowed", site_protections::allowed::store);
+                route.delete(
+                    "/sites/{site}/protection/allowed/{site_protection_allowance}",
+                    site_protections::allowed::destroy,
+                );
+            });
         route.post("/sites/{site}/domains", site_domains::store);
         route.put("/sites/{site}/domains/{name}", site_domains::update);
         route.delete("/sites/{site}/domains/{name}", site_domains::destroy);

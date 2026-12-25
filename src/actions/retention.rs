@@ -4,8 +4,11 @@ use laravel::db;
 use laravel::time::{Dates, Timestamp, ToSpan};
 
 use crate::actions::incidents::INCIDENT_DAYS;
+use crate::actions::protection_sums;
 use crate::actions::server_changes::KEPT_YEARS as SERVER_CHANGES_KEPT_YEARS;
-use crate::models::{Backup, BackupStatus, GitHubDelivery, RememberedDevice, ServerChange, SiteIncident};
+use crate::models::{
+    Backup, BackupStatus, GitHubDelivery, RememberedDevice, ServerChange, SiteIncident, SiteProtectionDay,
+};
 
 /// A year of the Diary answers who changed what, and when.
 pub const AUDIT_LOGS_KEPT_YEARS: i64 = 1;
@@ -52,6 +55,7 @@ pub async fn delete_old_history() -> laravel::Result<()> {
     log("remembered_devices", delete_expired_devices(now.timestamp()).await);
     let old_incidents = now.minus(INCIDENT_DAYS.days()).timestamp();
     log("site_incidents", delete_old_incidents(old_incidents).await);
+    log("site_protection_days", delete_protection_days().await);
     Ok(())
 }
 
@@ -254,6 +258,22 @@ async fn delete_expired_devices(now: Timestamp) -> laravel::Result<u64> {
     loop {
         let deleted = RememberedDevice::query()
             .filter(RememberedDevice::expires_at.le(now))
+            .limit(BATCH)
+            .delete()
+            .await?;
+        total += deleted;
+        if deleted < BATCH {
+            return Ok(total);
+        }
+    }
+}
+
+async fn delete_protection_days() -> laravel::Result<u64> {
+    let first = protection_sums::first_day(protection_sums::DAYS_KEPT)?;
+    let mut total = 0;
+    loop {
+        let deleted = SiteProtectionDay::query()
+            .filter(SiteProtectionDay::day.lt(first))
             .limit(BATCH)
             .delete()
             .await?;

@@ -261,6 +261,13 @@ export const Shield = glyph(
         <path d="m5.5 7.5 1.75 1.75 3.5-3.5" />
     </>,
 );
+export const ShieldX = glyph(
+    'ShieldX',
+    <>
+        <path d="M8 1.5 14 4v3q0 5-6 7.5Q2 12 2 7V4Z" {...tint} />
+        <path d="m6 5.75 4 4m0-4-4 4" />
+    </>,
+);
 export const Firewall = glyph(
     'Firewall',
     <>

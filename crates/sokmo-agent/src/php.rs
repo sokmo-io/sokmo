@@ -80,7 +80,8 @@ pub fn execute(args: &[&str], data: &[u8]) -> Result<()> {
             if let Err(error) = crate::change::share_left(&System) {
                 eprintln!("Cannot share the memory between the PHP sites: {error:#}");
             }
-            counted.map(drop)
+            let refused = crate::protection::count(&System);
+            counted.map(drop).and(refused)
         }
         ["usage"] => crate::say(&crate::usage::read(&System)?),
         ["terminal", version] => php.choose(version.parse()?),

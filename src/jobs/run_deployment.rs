@@ -278,6 +278,8 @@ impl RunDeployment {
             if let Err(error) = reading.dispatch().await {
                 tracing::warn!(site_id = site.id, %error, "could not queue the reading of the release");
             }
+        } else if let Err(error) = actions::site_protection::read_code(&site).await {
+            tracing::warn!(site_id = site.id, %error, "could not queue the reading of the live release");
         }
         if ending.status == DeploymentStatus::Succeeded {
             let site_id = site.id;

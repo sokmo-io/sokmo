@@ -7,13 +7,15 @@ use laravel::str::Uuid;
 use laravel::time::Timestamp;
 use sokmo_engine::ProvisionOutcome;
 use sokmo_engine::database::DatabaseKind;
+use sokmo_engine::protection::Check;
 
 use crate::actions::deployments::{DEPLOY_STEPS, ROLLBACK_STEPS};
 use crate::actions::server_changes;
+use crate::actions::site_protection::thousands;
 use crate::actions::what_changed::WhatChanged;
 use crate::models::{
-    DatabaseMonitor, Deployment, DeploymentStatus, LostService, PROVISION_STEPS, Release, Server, ServerChange, Site,
-    SiteStatus, Trigger,
+    DatabaseMonitor, Deployment, DeploymentStatus, LostService, PROVISION_STEPS, ProtectionAlert, Release, Server,
+    ServerChange, Site, SiteStatus, Trigger,
 };
 use crate::notifications::{EventType, Fact, Message, Notice, Severity, notify, notify_quietly, panel_url, truncate};
 use crate::support::redact::Redactor;
@@ -59,6 +61,66 @@ pub fn site_removal_failure(site: &Site, reason: &str) -> Notice {
             text: reason.to_owned(),
             severity: Severity::Danger,
             url: Some(panel_url(&format!("/sites/{}", site.public_id))),
+            facts: vec![Fact::new("Site", &site.domain)],
+        },
+    }
+}
+
+/// The limit stays on: only the owner knows whether these are visitors.
+pub(crate) fn limit_refuses_much(site: &Site, alert: &ProtectionAlert) -> Notice {
+    let limit = match alert.check {
+        Check::SignIn => "sign-in limit",
+        _ => "limit of the whole site",
+    };
+    let what = if alert.check == Check::SignIn {
+        "tries"
+    } else {
+        "requests"
+    };
+    let from = match alert.addresses {
+        1 => "1 address".to_owned(),
+        many => format!("{} addresses", thousands(many)),
+    };
+    let before = match alert.before_days {
+        0 => String::new(),
+        1 => format!(" In the day before it was {}.", thousands(alert.before)),
+        days => format!(" In the {days} days before it was {}.", thousands(alert.before)),
+    };
+    let refused = thousands(alert.refused);
+    let since = clock(alert.since);
+    protection_notice(
+        site,
+        format!("The {limit} of {} refuses far more than usual", site.domain),
+        format!("{refused} {what} since {since}, from {from}.{before} The limit stays on."),
+        Severity::Warning,
+    )
+}
+
+/// It goes on counting and refuses nobody until somebody decides.
+pub(crate) fn watch_over(site: &Site, refused: u64) -> Notice {
+    let found = match refused {
+        0 => "It would have refused nobody.".to_owned(),
+        1 => "It would have refused 1 request.".to_owned(),
+        many => format!("It would have refused {} requests.", thousands(many)),
+    };
+    protection_notice(
+        site,
+        format!("Watch of {} is over", site.domain),
+        format!("{found} Look at them and turn Protection on."),
+        Severity::Info,
+    )
+}
+
+fn protection_notice(site: &Site, title: String, text: String, severity: Severity) -> Notice {
+    Notice {
+        team_id: site.team_id,
+        event: EventType::SiteProtection,
+        also: None,
+        message: Message {
+            title,
+            text,
+            severity,
+            url: Some(panel_url(&format!("/sites/{}/protection", site.public_id))),
             facts: vec![Fact::new("Site", &site.domain)],
         },
     }

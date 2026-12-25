@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import {
     bytesColumn,
     calendarDay,
+    calendarDayIn,
+    calendarWeekday,
     dayHeading,
     exactBytes,
     formatAbsolute,
@@ -255,9 +257,16 @@ describe('dates', () => {
     });
 });
 
+it('knows the calendar day of a moment in a zone, and takes UTC for a zone it does not know', () => {
+    expect(calendarDayIn('Asia/Kuala_Lumpur', '2026-12-24T17:00:00Z')).toBe('2026-12-25');
+    expect(calendarDayIn('Nowhere/None', '2026-12-24T17:00:00Z')).toBe('2026-12-24');
+    expect(calendarWeekday('2026-12-25')).toBe('Fri');
+});
+
 it('is the only place that formats', () => {
     const sources = import.meta.glob<string>('../**/*.{ts,tsx}', { query: '?raw', import: 'default', eager: true });
-    const own = /\.to(Fixed|Precision|Locale\w*)\(|new Intl\.|\? ''\s*:\s*'s'|=== 1 \? '\w+' : '\w+s'/;
+    const own =
+        /\.to(Fixed|Precision|Locale\w*)\(|new Intl\.|\? ''\s*:\s*'s'|=== 1 \? '\w+' : '\w+s'|\$\{\w+\.\w+\} (server|site|deploy|backup|worker|domain)\b/;
     const strays = Object.entries(sources)
         .filter(([file, source]) => !/(^\.\/format|\.test)\.tsx?$/.test(file) && own.test(source))
         .map(([file]) => file);

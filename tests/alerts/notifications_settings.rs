@@ -84,7 +84,7 @@ async fn the_page_lists_channels_event_types_and_recent_deliveries(app: Applicat
                         .has("created_at")
                 })
         })
-        .has_count("event_types", 25)
+        .has_count("event_types", 26)
         .equals("event_types.10.value", "server_down")
         .equals("event_types.10.default", true)
         .equals("event_types.11.value", "server_recovered")

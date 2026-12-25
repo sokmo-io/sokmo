@@ -10,11 +10,13 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 
 use crate::arrival::CloudflareNetworks;
+use crate::protection::Protection;
 use crate::target::SiteTarget;
 use crate::visitors::{Question, Reply, VisitorsError};
 
 mod caddy;
 mod nginx;
+mod protection;
 
 /// The web servers that a server can run. The panel, the agent and the database use the same names.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -159,6 +161,42 @@ impl WebServer {
             "# Managed by Sokmo: the networks that Cloudflare visits this server from. Edits are overwritten.\n\
              # Only sites behind Cloudflare take this in.\n{lines}"
         )
+    }
+
+    /// Whether it can limit how often a visitor comes. Caddy has nothing for that built in.
+    pub fn has_limits(self) -> bool {
+        match self {
+            Self::Caddy => false,
+            Self::Nginx => true,
+        }
+    }
+
+    /// The file that all protected sites share, for a web server that needs one.
+    pub fn protection_path(self) -> Option<&'static str> {
+        match self {
+            Self::Caddy => None,
+            Self::Nginx => Some(protection::NGINX_SHARED),
+        }
+    }
+
+    /// That file. `None` when no site needs it.
+    pub fn protection<'a>(
+        self,
+        sites: impl IntoIterator<Item = &'a Protection>,
+        cloudflare: &CloudflareNetworks,
+    ) -> Option<String> {
+        match self {
+            Self::Caddy => None,
+            Self::Nginx => protection::nginx_shared(sites, cloudflare),
+        }
+    }
+
+    /// Where it writes the requests that it refused.
+    pub fn refused_path(self) -> &'static str {
+        match self {
+            Self::Caddy => protection::CADDY_LOG,
+            Self::Nginx => protection::NGINX_LOG,
+        }
     }
 
     /// The values that only this web server's site templates have.

@@ -4,8 +4,8 @@ use std::net::IpAddr;
 use crate::actions::found_programs::Found;
 use crate::actions::php_versions::today;
 use crate::models::{
-    ConnectToken, MetricAlerts, Project, Runtime, ServerDatabase, ServerMetric, Site, SiteSshKey, StepStatus, Team,
-    TeamRole, User, team_access,
+    ConnectToken, MetricAlerts, Project, ProtectionMode, Runtime, ServerDatabase, ServerMetric, Site, SiteSshKey,
+    StepStatus, Team, TeamRole, User, team_access,
 };
 use crate::services::dns::Addresses;
 use laravel::auth::{Access, policy};
@@ -303,6 +303,13 @@ impl Server {
         let behind = Site::server_id.eq(self.id) & told;
         if Site::query().filter(behind).exists().await? {
             version = version.max(ARRIVAL_AGENT);
+        }
+        // Off counts too, until the server has it.
+        let sent = Site::protection_sent.is_not_null() & Site::protection_sent.ne(Some(Json(Box::default())));
+        let told = Site::protection_mode.ne(ProtectionMode::Off) | sent | Site::protection_unsure.eq(true);
+        let protected = Site::server_id.eq(self.id) & told;
+        if self.role.can_create_site() && Site::query().filter(protected).exists().await? {
+            return Ok(version.max(sokmo_engine::protection::PROTECTION_AGENT));
         }
         let php = Site::server_id.eq(self.id) & Site::runtime.eq(Runtime::Php);
         if self.role.can_create_site() && Site::query().filter(php).exists().await? {

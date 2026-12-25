@@ -4,10 +4,11 @@ use laravel::queue::{Attempt, Queueable, job};
 use laravel::{cache, db, prelude::*};
 use serde_json::json;
 use sokmo_engine::database::DatabaseKind;
-use sokmo_engine::{SitePlan, SiteSetupOutcome, SiteTemplates, StepEvent, run_site_setup};
+use sokmo_engine::{SitePlan, SiteSetupOutcome, SiteTarget, SiteTemplates, StepEvent, run_site_setup};
 
 use crate::actions::database_programs::{self, Standing};
 use crate::actions::log_sources::agent_version;
+use crate::actions::site_protection::{self, ForSetup};
 use crate::actions::{environments, kept_databases, php_versions, restore_tests};
 use crate::models::{
     ActorType, AuditLog, Deployment, DeploymentStatus, Server, ServerStatus, SetupStatus, Site, SiteDatabase,
@@ -279,26 +280,10 @@ async fn set_up(remote: &dyn Remote, site: &mut Site) -> laravel::Result<()> {
     progress(site, "account").await;
 
     if connection.agent() {
-        let apply = sokmo_engine::agent::apply(
-            site.shared_with.map(|id| id.to_string()),
-            site.public_id.to_string(),
-            &target,
-            connection.target.web_server,
-            agent_version(&server),
-        )?;
-        // The 0.7.5 helper on app-only hosts refuses site operations until upgraded.
-        let result = commands::require(&connection, &apply).await;
-        if server.role == crate::models::ServerRole::App
-            && result.as_ref().is_err_and(|error| {
-                error
-                    .to_string()
-                    .contains("Site operations need an App + database server")
-            })
-        {
-            commands::require(&connection, &sokmo_engine::agent::update()).await?;
-            commands::require(&connection, &apply).await?;
+        if site_protection::in_setup(&connection, &server, site) {
+            Box::pin(apply_protected(&connection, &server, site, &target)).await?;
         } else {
-            result?;
+            Box::pin(apply(&connection, &server, site, &target, None)).await?;
         }
     } else {
         let account = sokmo_engine::site::root_account(
@@ -361,6 +346,64 @@ async fn set_up(remote: &dyn Remote, site: &mut Site) -> laravel::Result<()> {
     // The plan writes `.env` only when the server has none; writing it again keeps the server in
     // step with the panel when the setup runs a second time.
     Box::pin(environments::push(&connection, site)).await
+}
+
+/// Together with its protection. The visit of the server can be sending that now, so this waits for its turn.
+async fn apply_protected(
+    connection: &Connection,
+    server: &Server,
+    site: &mut Site,
+    target: &SiteTarget,
+) -> laravel::Result<()> {
+    let turn = &site_protection::turn(site)?;
+    let work = turn.block(5.minutes()).get(async || {
+        let protection = Box::pin(ForSetup::of(turn, server, site)).await?;
+        Box::pin(protection.before(connection, site)).await?;
+        Box::pin(apply(connection, server, site, target, Some(&protection))).await?;
+        Box::pin(protection.after(connection, site)).await
+    });
+    Box::pin(work).await.map_err(|error| {
+        if error.is::<cache::LockTimeout>() {
+            return laravel::Error::msg("Sokmo is still working on the protection of this site. Try the setup again.");
+        }
+        error
+    })
+}
+
+async fn apply(
+    connection: &Connection,
+    server: &Server,
+    site: &mut Site,
+    target: &SiteTarget,
+    protection: Option<&ForSetup<'_>>,
+) -> laravel::Result<()> {
+    let apply = sokmo_engine::agent::apply(
+        site.shared_with.map(|id| id.to_string()),
+        site.public_id.to_string(),
+        target,
+        connection.target.web_server,
+        agent_version(server),
+    )?;
+    // The 0.7.5 helper on app-only hosts refuses site operations until upgraded.
+    let mut result = commands::require(connection, &apply).await;
+    if let (Some(protection), Err(error)) = (protection, &result)
+        && Box::pin(protection.put_back(connection, site, &error.to_string())).await?
+    {
+        result = commands::require(connection, &apply).await;
+    }
+    if server.role == crate::models::ServerRole::App
+        && result.as_ref().is_err_and(|error| {
+            error
+                .to_string()
+                .contains("Site operations need an App + database server")
+        })
+    {
+        commands::require(connection, &sokmo_engine::agent::update()).await?;
+        commands::require(connection, &apply).await?;
+    } else {
+        result?;
+    }
+    Ok(())
 }
 
 async fn agent_files(connection: &Connection, site: &mut Site) -> laravel::Result<()> {

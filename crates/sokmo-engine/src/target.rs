@@ -16,6 +16,7 @@ use crate::error::ValidationError;
 use crate::php::PhpVersion;
 use crate::php::extensions::{self, PhpExtensions};
 use crate::php::settings::PhpSettings;
+use crate::protection::Protection;
 use crate::web_server::WebServer;
 
 /// The server Sokmo connects to over SSH.
@@ -146,6 +147,9 @@ pub struct SiteTarget {
     pub redirects: Vec<String>,
     /// Who the web server believes when it says who the visitor is.
     pub arrival: Arrival,
+    /// What the web server refuses. The agent keeps it in a file of its own, see
+    /// `docs/decisions/0033-protection.md`.
+    pub protection: Protection,
     /// The queue workers.
     pub workers: Workers,
 }
@@ -272,6 +276,7 @@ impl SiteTarget {
             }
         }
         self.arrival.validate()?;
+        self.protection.validate()?;
         self.workers.validate()
     }
 
@@ -778,6 +783,7 @@ mod tests {
             www_redirect: false,
             redirects: Vec::new(),
             arrival: Default::default(),
+            protection: Default::default(),
             workers: Workers::default(),
         }
     }

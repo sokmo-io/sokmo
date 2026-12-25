@@ -23,6 +23,16 @@ it('has a page for PHP only for a site that runs it', () => {
     expect(tabs('rust')).not.toContain('php');
 });
 
+it('has a page for Protection only when the server knows it, and asks for it only there', () => {
+    const tabs = (protection: SiteDetail['protection']) => siteParts({ ...site, protection }).map((part) => part.tab);
+    expect(tabs('off')).toContain('protection');
+    expect(tabs(null)).not.toContain('protection');
+    const to_look_at = { deploy: false, backup: false, restore_test: false, worker: false, protection: true };
+    expect(marks({ protection: 'on', to_look_at })).toEqual(['Protection 1']);
+    expect(siteTabVisit('protection').only).toContain('protection');
+    expect(siteTabVisit('settings').only).not.toContain('protection');
+});
+
 it('marks a part only when somebody has to look at it', () => {
     const fine = { deploy: false, backup: false, restore_test: false, worker: false };
     expect(marks({})).toEqual([]);

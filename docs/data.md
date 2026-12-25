@@ -20,6 +20,8 @@ years as on the first day, so every kind of data has a limit, or a reason not to
 | Risks that somebody accepted, with the reason and the name | No limit, also after their end. A person writes each one, so there are few. They go with the server |
 | Size of each PostgreSQL database | The newest reading only, one every hour |
 | Checks of a site | The last 60, then one row for each hour for 30 days and one for each day for 90 days |
+| What a protected site refused | Sums for each hour, for 90 days, without addresses. The server keeps the addresses for 14 days, at most 1,000 lines for a site. The log of the web server is emptied every 5 minutes |
+| Addresses and pages that somebody allowed, with the name | Until somebody takes it back, at most 50 for a site. They go with the site |
 | Outages | 30 days after they ended |
 | Incidents on status pages | 90 days after they ended |
 | Icons of sites | The newest one |

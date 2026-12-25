@@ -1,6 +1,6 @@
 //! Caddy gets, renews and serves the certificates by itself, so nothing here is about them.
 
-use super::Tuned;
+use super::{Tuned, protection};
 use crate::arrival::{Arrival, CloudflareNetworks, MAX_HOPS};
 use crate::target::SiteTarget;
 use crate::visitors::{PAGES, Question, Reply, SECURITY_POLICY, SiteAnswer, VisitorsError};
@@ -57,6 +57,7 @@ pub(super) fn site_values(site: &SiteTarget) -> Vec<(&'static str, String)> {
         ("arrival", arrival),
         ("arrival_headers", headers),
         ("arrival_variables", variables),
+        ("protection", protection::caddy_site(site)),
     ]
 }
 
@@ -249,7 +250,14 @@ fn site_lines(answer: &SiteAnswer<'_>) -> Result<Vec<String>, VisitorsError> {
     let (_, body) = answer.file.split_once(" {\n").ok_or(VisitorsError::SiteFile)?;
     let (body, _) = body.split_once("\n}\n").ok_or(VisitorsError::SiteFile)?;
     let mut lines = vec![format!("request_header Host {}", answer.site.domain)];
+    let mut log = false;
     for line in body.lines() {
+        // Only a site can have a log.
+        log |= line == "\tlog {";
+        if log {
+            log = line != "\t}";
+            continue;
+        }
         // The file explains itself where the site is. And a stranger's name must not be bound to
         // https:// for a year, which a proxy in front of it could do.
         let text = line.trim_start();
