@@ -3,14 +3,14 @@ use crate::support;
 use crate::support::SignsIn as _;
 use app::jobs::{PushEnvironment, RemoveSite, SetUpSite};
 use app::models::{
-    AuditLog, DeploymentStatus, KeptDatabase, Server, ServerRole, ServerStatus, SetupStatus, Site, SiteDatabase, Team,
-    User,
+    AuditLog, DeploymentStatus, KeptDatabase, Runtime, Server, ServerRole, ServerStatus, SetupStatus, Site,
+    SiteDatabase, Team, User,
 };
 use laravel::model::{create, update};
 use laravel::queue::Job;
 use laravel::testing::prelude::*;
 use laravel::time::ToSpan;
-use sokmo_engine::{FakeResponse, RemoteCommand};
+use sokmo_engine::{FakeResponse, FakeRunner, RemoteCommand};
 
 const CA: &str = "-----BEGIN CERTIFICATE-----\nU29rbW8=\n-----END CERTIFICATE-----\n";
 
@@ -106,6 +106,97 @@ async fn setting_up_a_site_creates_its_database_units_caddy_block_and_env(app: A
     app.assert_database_has("audit_logs", json!({ "action": "site.setup", "result": "succeeded" }))
         .await;
 
+    Ok(())
+}
+
+/// A new site on a server with an agent, whose PostgreSQL answers `said` to the site's own user.
+async fn set_up_beside_postgresql(
+    app: &Application,
+    said: FakeResponse,
+    database: &str,
+    runtime: Runtime,
+) -> laravel::Result<(FakeRunner, Site)> {
+    let runner = support::FakeRemote::new().install(app);
+    runner.on_key(
+        "agent.version",
+        FakeResponse::ok().stdout("sokmo-agent 0.15.0 protocol 1 configured"),
+    );
+    runner.on_key("site.database.sign_in", said);
+    let mut site = Site::factory().create().await?;
+    let mut server = Server::find_or_fail(site.server_id).await?;
+    update!(server {
+        ssh_user: "sokmo",
+        agent_private_key: app::services::ssh_keys::generate("sokmo@test")?.private_key,
+        agent_version: Some("0.15.0"),
+    })
+    .await?;
+    update!(site { database, runtime }).await?;
+    Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+        .await
+        .assert_succeeded();
+    let site = Site::find_or_fail(site.id).await?;
+    assert_eq!(site.setup_status, SetupStatus::Ok, "{:?}", site.setup_error);
+    Ok((runner, site))
+}
+
+#[laravel::test]
+async fn a_new_site_reaches_postgresql_on_its_server_over_the_socket(app: Application) -> laravel::Result<()> {
+    for runtime in [Runtime::Rust, Runtime::Go] {
+        // sudo has a remark, and PostgreSQL lets the app in.
+        let said = FakeResponse::ok()
+            .stderr("sudo: unable to resolve host shop")
+            .stdout("1");
+        let (runner, site) = set_up_beside_postgresql(&app, said, "local", runtime).await?;
+        let keys = runner.keys();
+        let at = |key: &str| keys.iter().position(|one| one == key).unwrap();
+        // The Linux user and the role have to be there before the app's way in can be tried.
+        assert!(at("site.database") < at("site.database.sign_in"), "{keys:?}");
+        assert!(at("site.database.sign_in") < at("site.env"), "{keys:?}");
+        let name = site.database_name();
+        let environment = site.environment.as_deref().unwrap();
+        let url = environment
+            .lines()
+            .find_map(|line| line.strip_prefix("DATABASE_URL="))
+            .unwrap();
+        let password = url.split(':').nth(2).unwrap().split('@').next().unwrap();
+        assert_eq!(password.len(), 32);
+        assert_eq!(
+            url,
+            format!("postgres://{name}:{password}@127.0.0.1:5432/{name}?host=/var/run/postgresql")
+        );
+        let tried = &runner.history()[at("site.database.sign_in")];
+        assert_eq!(
+            stdin(tried),
+            format!("/var/run/postgresql\n5432\n{name}\n{name}\n{password}\n\n\n")
+        );
+        assert!(tried.script.starts_with(&format!("exec sudo -n -u site_{} ", site.id)));
+        assert!(!tried.script.contains(password));
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_site_that_cannot_use_the_socket_gets_the_network_address(app: Application) -> laravel::Result<()> {
+    for said in [
+        "psql: error: FATAL:  Peer authentication failed for user \"shop\"",
+        "psql: error: connection to server on socket \"/var/run/postgresql/.s.PGSQL.5432\" failed: No such file or directory",
+        "",
+    ] {
+        let answer = FakeResponse::exit(2).stdout(said);
+        let (_, site) = set_up_beside_postgresql(&app, answer, "local", Runtime::Rust).await?;
+        let (name, environment) = (site.database_name(), site.environment.as_deref().unwrap());
+        assert!(environment.contains(&format!("@127.0.0.1:5432/{name}\n")), "{said}");
+        assert!(!environment.contains("host="), "{said}");
+    }
+    let yes = || FakeResponse::ok().stdout("1");
+    for database in ["sqlite", "none"] {
+        let (runner, site) = set_up_beside_postgresql(&app, yes(), database, Runtime::Rust).await?;
+        assert!(
+            !runner.keys().contains(&"site.database.sign_in".to_owned()),
+            "{database}"
+        );
+        assert!(!site.environment.as_deref().unwrap().contains("host="), "{database}");
+    }
     Ok(())
 }
 

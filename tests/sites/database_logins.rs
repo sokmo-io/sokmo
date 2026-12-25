@@ -9,9 +9,13 @@ use laravel::testing::prelude::*;
 const URL: &str = "postgres://shop_2:sensitive-word@127.0.0.1:5432/shop_2";
 
 async fn site_with_login(team: &app::models::Team) -> laravel::Result<Site> {
+    site_with(team, URL).await
+}
+
+async fn site_with(team: &app::models::Team, url: &str) -> laravel::Result<Site> {
     let mut site = Site::factory().recycle(team).create().await?;
     update!(site {
-        environment: format!("APP_ENV=production\nDATABASE_URL={URL}\n")
+        environment: format!("APP_ENV=production\nDATABASE_URL={url}\n")
     })
     .await?;
     Ok(site)
@@ -19,8 +23,18 @@ async fn site_with_login(team: &app::models::Team) -> laravel::Result<Site> {
 
 #[laravel::test]
 async fn a_manager_sees_or_copies_the_login_and_the_diary_says_which(app: Application) -> laravel::Result<()> {
+    assert_login_is_shown(&app, URL).await
+}
+
+/// The app comes over the socket. A person's computer still comes through the tunnel, with the password.
+#[laravel::test]
+async fn an_app_on_the_socket_has_the_same_login_for_a_person(app: Application) -> laravel::Result<()> {
+    assert_login_is_shown(&app, &format!("{URL}?host=/var/run/postgresql")).await
+}
+
+async fn assert_login_is_shown(app: &Application, address: &str) -> laravel::Result<()> {
     let (user, team) = support::owner().await?;
-    let site = site_with_login(&team).await?;
+    let site = site_with(&team, address).await?;
     let path = format!("/sites/{}/database/login", site.public_id);
     for (purpose, how, sentence) in [
         (

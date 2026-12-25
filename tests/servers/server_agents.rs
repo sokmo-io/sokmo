@@ -159,6 +159,7 @@ async fn agent_setup_registers_before_creating_the_database(app: Application) ->
         [
             "site.apply",
             "site.database",
+            "site.database.sign_in",
             "site.directories",
             "site.app_key",
             "site.env"

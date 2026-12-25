@@ -11,6 +11,10 @@ use anyhow::{Context, Result};
 /// Nobody else gets an answer.
 pub fn hand_over(address: IpAddr, port: u16, source: IpAddr, word: &str, limit: Duration) -> Result<bool> {
     let listener = TcpListener::bind(SocketAddr::new(address, port)).context("Could not wait for the app server")?;
+    hand_over_on(&listener, source, word, limit)
+}
+
+fn hand_over_on(listener: &TcpListener, source: IpAddr, word: &str, limit: Duration) -> Result<bool> {
     listener.set_nonblocking(true)?;
     let end = Instant::now() + limit;
     while Instant::now() < end {
@@ -39,37 +43,26 @@ mod tests {
 
     use super::*;
 
-    fn free_port() -> u16 {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.local_addr().unwrap().port()
-    }
-
-    fn call(port: u16) -> std::thread::JoinHandle<String> {
+    fn call(address: SocketAddr) -> std::thread::JoinHandle<String> {
         std::thread::spawn(move || {
-            for _ in 0..100 {
-                if let Ok(mut stream) = TcpStream::connect(("127.0.0.1", port)) {
-                    let mut heard = String::new();
-                    let _ = stream.read_to_string(&mut heard);
-                    return heard;
-                }
-                sleep(Duration::from_millis(20));
-            }
-            "nobody".into()
+            let mut heard = String::new();
+            let _ = TcpStream::connect(address).unwrap().read_to_string(&mut heard);
+            heard
         })
     }
 
     #[test]
     fn only_the_app_server_hears_the_word() {
         let here: IpAddr = "127.0.0.1".parse().unwrap();
-        let port = free_port();
-        let caller = call(port);
-        assert!(hand_over(here, port, here, "word", Duration::from_secs(5)).unwrap());
+        // It stays open from here on, or another test could take its port.
+        let listener = TcpListener::bind((here, 0)).unwrap();
+        let caller = call(listener.local_addr().unwrap());
+        assert!(hand_over_on(&listener, here, "word", Duration::from_secs(5)).unwrap());
         assert_eq!(caller.join().unwrap(), "word\n");
 
-        let port = free_port();
-        let caller = call(port);
+        let caller = call(listener.local_addr().unwrap());
         let other = "127.0.0.9".parse().unwrap();
-        assert!(!hand_over(here, port, other, "word", Duration::from_millis(600)).unwrap());
+        assert!(!hand_over_on(&listener, other, "word", Duration::from_millis(600)).unwrap());
         assert_eq!(caller.join().unwrap(), "");
     }
 }

@@ -6,10 +6,11 @@ use laravel::str::Uuid;
 use laravel::time::{Dates, Timestamp, ToSpan};
 use serde::{Deserialize, Serialize};
 use sokmo_engine::WebServer;
-use sokmo_engine::agent::{self, SITE_LOOK_AGENT};
+use sokmo_engine::agent::{self, SITE_LOOK_AGENT, SOCKET_LOOK_AGENT};
 use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::look::{LoginLook, SiteLook, UnitLook, UnitState};
 
+use super::database_logins;
 use super::log_sources::has_agent;
 use crate::models::{HealthCheck, Server, ServerMetric, Site, SiteStatus};
 use crate::notifications::SiteMonitor;
@@ -275,6 +276,12 @@ async fn answer(site: &Site, server: &Server, since: Timestamp) -> laravel::Resu
         )));
     }
     let mut look: SiteLook = serde_json::from_str(&result.lines.concat())?;
+    if let Some(login) = &mut look.login
+        && !has_agent(server, SOCKET_LOOK_AGENT)
+        && database_logins::has_socket_address(site)
+    {
+        *login = LoginLook::Unknown;
+    }
     if let Some(error) = &mut look.error {
         // Cut after the secrets are gone: half of one would not be found.
         error.line = Redactor::for_site(site).redact(&error.line);
@@ -461,7 +468,7 @@ impl Known<'_> {
                 part.line = State::Ok;
                 None
             }
-            Some(LoginLook::RefusedPassword) => Some("Password refused"),
+            Some(LoginLook::RefusedPassword) => Some("Login refused"),
             Some(LoginLook::DoesNotExist) => Some("Not found"),
             Some(LoginLook::NotReachable) if part.state != State::Bad => Some("No connection"),
             _ => None,
@@ -520,7 +527,7 @@ impl Known<'_> {
             return Some(format!("{name} does not run on its server."));
         }
         let text = match self.login()? {
-            LoginLook::RefusedPassword => "The database refuses the password of the app.",
+            LoginLook::RefusedPassword => "The database refuses the login of the app.",
             LoginLook::DoesNotExist => {
                 return Some(format!("{name} does not know the database or the login of the app."));
             }

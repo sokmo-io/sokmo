@@ -4,12 +4,13 @@ use laravel::queue::{Attempt, Queueable, job};
 use laravel::{cache, db, prelude::*};
 use serde_json::json;
 use sokmo_engine::database::DatabaseKind;
+use sokmo_engine::look::LoginLook;
 use sokmo_engine::{SitePlan, SiteSetupOutcome, SiteTarget, SiteTemplates, StepEvent, run_site_setup};
 
 use crate::actions::database_programs::{self, Standing};
 use crate::actions::log_sources::agent_version;
 use crate::actions::site_protection::{self, ForSetup};
-use crate::actions::{environments, kept_databases, php_versions, restore_tests};
+use crate::actions::{databases, environments, kept_databases, php_versions, restore_tests};
 use crate::models::{
     ActorType, AuditLog, Deployment, DeploymentStatus, Server, ServerStatus, SetupStatus, Site, SiteDatabase,
 };
@@ -430,6 +431,9 @@ async fn lost_database_url(site: &Site) -> laravel::Result<bool> {
 
 /// The site's role and database, once. The password goes into `DATABASE_URL` and nowhere else. A second
 /// run gives the role a new password.
+///
+/// The app comes over the socket of PostgreSQL when its own Linux user really gets in there. The agent sets
+/// that up, so a server without one keeps the network address.
 async fn create_database(connection: &Connection, server: &mut Server, site: &mut Site) -> laravel::Result<()> {
     let kind = site.database_program();
     if !connection.agent() && kind != DatabaseKind::Postgresql {
@@ -457,7 +461,15 @@ async fn create_database(connection: &Connection, server: &mut Server, site: &mu
         )));
     }
 
-    let url = crate::actions::databases::url(kind, &name, &password, std::net::Ipv4Addr::LOCALHOST.into());
+    let socket = kind == DatabaseKind::Postgresql
+        && connection.agent()
+        && databases::sign_in(connection, &site.target()?, databases::SOCKET_FOLDERS[0], &password).await
+            == LoginLook::Ok;
+    let url = if socket {
+        databases::socket_url(&name, &password)
+    } else {
+        databases::url(kind, &name, &password, std::net::Ipv4Addr::LOCALHOST.into())
+    };
     Box::pin(db::transaction(async |_| {
         Box::pin(environments::set_database_url(site, &url)).await?;
         if !site.databases().exists().await? {

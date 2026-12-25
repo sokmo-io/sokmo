@@ -21,6 +21,8 @@ use sokmo_engine::{FakeHealth, FakeHealthChecker, FakeResponse, FakeRunner, Remo
 
 const OLD: &str = "OldOldOldOldOldOldOldOldOldOld12";
 const SWITCH: &str = "site.database.password";
+const SIGN_IN: &str = "site.database.sign_in";
+const SOCKET: &str = "?host=/var/run/postgresql";
 
 fn switched() -> FakeResponse {
     FakeResponse::ok()
@@ -37,6 +39,12 @@ fn agent(runner: &FakeRunner, version: &str) {
         "agent.version",
         FakeResponse::ok().stdout(format!("sokmo-agent {version} protocol 1 configured")),
     );
+}
+
+/// PostgreSQL gets the password, the app restarts, and the login works at the network address.
+fn takes_it(runner: &FakeRunner) {
+    runner.on_key(SWITCH, switched());
+    runner.on_key(SIGN_IN, FakeResponse::ok().stdout("1"));
 }
 
 /// Another answer for only the `nth` command with this key.
@@ -72,6 +80,18 @@ async fn live_in(team: &Team) -> laravel::Result<Site> {
     })
     .await?;
     Ok(site)
+}
+
+/// The same site, with an app that comes over the socket of PostgreSQL.
+async fn live_on_the_socket() -> laravel::Result<(User, Site)> {
+    let (owner, mut site) = live().await?;
+    let name = site.database_name();
+    let url = format!("postgres://{name}:{OLD}@127.0.0.1:5432/{name}{SOCKET}");
+    update!(site {
+        environment: format!("APP_KEY=kept\nDATABASE_URL={url}\nREAD_URL={url}&pool=2\nOTHER=1\n"),
+    })
+    .await?;
+    Ok((owner, site))
 }
 
 async fn press(app: &Application, user: &User, site: &Site) -> laravel::testing::TestResponse {
@@ -150,7 +170,7 @@ async fn the_app_gets_a_new_password_everywhere_and_nobody_reads_it(app: Applica
     let queue = queue::fake();
     let runner = support::FakeRemote::new().install(&app);
     agent(&runner, "0.15.0");
-    runner.on_key(SWITCH, switched());
+    takes_it(&runner);
     let (owner, site) = live().await?;
     let (first, new) = asked(&app, &owner, &site).await?;
     assert!(new.len() == 32 && new.bytes().all(|b| b.is_ascii_alphanumeric()) && new != OLD);
@@ -172,6 +192,7 @@ async fn the_app_gets_a_new_password_everywhere_and_nobody_reads_it(app: Applica
             "site.env",
             SWITCH,
             "site.status",
+            SIGN_IN,
             "site.command"
         ]
     );
@@ -223,6 +244,185 @@ async fn the_app_gets_a_new_password_everywhere_and_nobody_reads_it(app: Applica
     Ok(())
 }
 
+/// Over the socket PostgreSQL does not look at the password, so the app would work with a wrong one.
+#[laravel::test]
+async fn a_new_password_is_tried_over_the_network_when_the_app_uses_the_socket(
+    app: Application,
+) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let runner = support::FakeRemote::new().install(&app);
+    agent(&runner, "0.15.0");
+    let full = FakeResponse::exit(2).stdout("FATAL:  sorry, too many clients already");
+    at_time(&runner, SIGN_IN, 1, full);
+    takes_it(&runner);
+    let (owner, site) = live_on_the_socket().await?;
+    let (first, new) = asked(&app, &owner, &site).await?;
+    run(&app, &first).await;
+    assert_eq!(change(&site).await?.state, PasswordChangeState::Done);
+    let tried: Vec<_> = runner
+        .history()
+        .iter()
+        .filter(|c| c.key == SIGN_IN)
+        .map(stdin)
+        .collect();
+    let name = site.database_name();
+    let network = format!("127.0.0.1\n5432\n{name}\n{name}\n{new}\n\n\n");
+    assert_eq!(tried, [network.clone(), network]);
+    assert_places(&runner, &new);
+    let site = Site::find_or_fail(site.id).await?;
+    let environment = site.environment.as_deref().unwrap();
+    assert_eq!(
+        (environment.matches(&new).count(), environment.matches(SOCKET).count()),
+        (2, 2)
+    );
+    assert!(!environment.contains(OLD));
+    Ok(())
+}
+
+/// The app itself may notice nothing: it is on the socket, or its health page asks no database.
+#[laravel::test]
+async fn a_password_that_postgresql_refuses_goes_back(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let refused = "FATAL:  password authentication failed for user \"shop\"";
+    for (socket, said, tries) in [(true, refused, 1), (false, refused, 1), (true, "", 3)] {
+        let runner = support::FakeRemote::new().install(&app);
+        agent(&runner, "0.15.0");
+        runner.on_key(SIGN_IN, FakeResponse::exit(2).stdout(said));
+        takes_it(&runner);
+        let (owner, site) = if socket {
+            live_on_the_socket().await?
+        } else {
+            live().await?
+        };
+        let (first, _) = asked(&app, &owner, &site).await?;
+        run(&app, &first).await;
+        let tried = runner.keys().iter().filter(|key| *key == SIGN_IN).count();
+        assert_eq!(tried, tries, "{said}");
+        assert_places(&runner, OLD);
+        assert_kept(
+            &site,
+            "PostgreSQL did not take the new password. The old password is back",
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// sudo and ssh write their own remarks on the error stream.
+#[laravel::test]
+async fn a_remark_beside_the_answer_does_not_undo_a_good_password(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let remark = "sudo: unable to resolve host shop: Name or service not known";
+    for (answer, state, tries) in [
+        (FakeResponse::ok().stderr(remark), PasswordChangeState::Done, 1),
+        (FakeResponse::exit(1).stderr(remark), PasswordChangeState::Kept, 3),
+        (FakeResponse::exit(1), PasswordChangeState::Kept, 3),
+    ] {
+        let runner = support::FakeRemote::new().install(&app);
+        agent(&runner, "0.15.0");
+        runner.on_key(SIGN_IN, answer.stdout("1"));
+        takes_it(&runner);
+        let (owner, site) = live_on_the_socket().await?;
+        let (first, _) = asked(&app, &owner, &site).await?;
+        run(&app, &first).await;
+        assert_eq!(change(&site).await?.state, state);
+        assert_eq!(runner.keys().iter().filter(|key| *key == SIGN_IN).count(), tries);
+    }
+    Ok(())
+}
+
+/// PostgreSQL would get the new password, and the address would keep the old one.
+#[laravel::test]
+async fn a_password_that_sokmo_cannot_write_is_refused_with_the_reason(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let runner = support::FakeRemote::new().install(&app);
+    let (owner, mut site) = live().await?;
+    let name = site.database_name();
+    let encoded = OLD.replacen('O', "%4F", 1);
+    let network = "127.0.0.1:5432";
+    let socket = "%2Fvar%2Frun%2Fpostgresql";
+    let signs = "is written with % signs";
+    let options = "names a user or a password after the question mark";
+    let good = format!("postgres://{name}:{OLD}@{network}/{name}{SOCKET}");
+    for (php, environment, words) in [
+        (
+            false,
+            format!("DATABASE_URL=postgres://{name}:{encoded}@{network}/{name}"),
+            signs,
+        ),
+        (
+            false,
+            format!("DATABASE_URL=postgres://{name}:{encoded}@{socket}/{name}"),
+            signs,
+        ),
+        (false, format!("DATABASE_URL={good}&password={OLD}"), options),
+        (false, format!("DATABASE_URL={good}&password=my-own"), options),
+        (false, format!("DATABASE_URL={good}&user={name}"), options),
+        // The login itself cannot be told from these two.
+        (false, format!("DATABASE_URL={good}&password=a+b"), options),
+        (false, format!("DATABASE_URL={good}&user="), options),
+        (true, format!("DATABASE_URL={good}&username={name}"), options),
+        // Written without the sign it would still be a password that a person chose.
+        (
+            false,
+            format!("DATABASE_URL=postgres://{name}:my%40own@{network}/{name}"),
+            "does not use the login that Sokmo made",
+        ),
+        // PHP can have an address of its own there.
+        (
+            true,
+            format!("DATABASE_URL={good}\nDB_URL={good}&password={OLD}"),
+            options,
+        ),
+        (
+            true,
+            format!("DATABASE_URL={good}\nDB_URL=postgres://{name}:{encoded}@{network}/{name}{SOCKET}"),
+            signs,
+        ),
+        (
+            true,
+            format!("DATABASE_URL={good}\nDB_URL=pgsql://{name}:{encoded}@{network}/{name}"),
+            signs,
+        ),
+    ] {
+        update!(site {
+            runtime: if php { Runtime::Php } else { Runtime::Rust },
+            environment: environment.as_str(),
+        })
+        .await?;
+        let refused = app
+            .post(format!("/sites/{}/database/password", site.public_id))
+            .signed_in_as(&owner)
+            .json(json!({}))
+            .await;
+        refused.assert_status(422);
+        assert!(refused.text().contains(words), "{environment}: {}", refused.text());
+        app.travel(1.minute());
+    }
+    queue.assert_nothing_pushed();
+    assert!(runner.keys().is_empty());
+    // An option that this language does not know, and another database in the other key.
+    for (php, environment) in [
+        (false, format!("DATABASE_URL={good}&username=web")),
+        (
+            true,
+            format!("DATABASE_URL={good}\nDB_URL=postgres://a:{encoded}@db.example.com/a?password=b"),
+        ),
+        (true, format!("DATABASE_URL={good}\nDB_URL=\"${{DATABASE_URL}}\"")),
+    ] {
+        let (owner, mut site) = live().await?;
+        let environment = environment.replace(&name, &site.database_name());
+        update!(site {
+            runtime: if php { Runtime::Php } else { Runtime::Rust },
+            environment: environment.as_str(),
+        })
+        .await?;
+        press(&app, &owner, &site).await.assert_valid(&["password"]);
+        assert!(SitePasswordChange::latest(site.id).await?.is_some(), "{environment}");
+    }
+    Ok(())
+}
+
 #[laravel::test(app = support::single_health_attempt)]
 async fn an_app_that_does_not_answer_gets_its_old_password_back(app: Application) -> laravel::Result<()> {
     let _queue = queue::fake();
@@ -232,7 +432,7 @@ async fn an_app_that_does_not_answer_gets_its_old_password_back(app: Application
         .with_health(FakeHealthChecker::new(answers))
         .install(&app);
     agent(&runner, "0.15.0");
-    runner.on_key(SWITCH, switched());
+    takes_it(&runner);
     let (owner, site) = live().await?;
     let (first, new) = asked(&app, &owner, &site).await?;
     run(&app, &first).await;
@@ -260,7 +460,7 @@ async fn an_app_that_stays_down_is_said_to_have_its_old_password(app: Applicatio
         .with_health(FakeHealthChecker::new(answers))
         .install(&app);
     agent(&runner, "0.15.0");
-    runner.on_key(SWITCH, switched());
+    takes_it(&runner);
     let (owner, site) = live().await?;
     let (first, _) = asked(&app, &owner, &site).await?;
     run(&app, &first).await;
@@ -273,7 +473,7 @@ async fn an_app_that_cannot_open_its_database_goes_back(app: Application) -> lar
     let _queue = queue::fake();
     let runner = support::FakeRemote::new().install(&app);
     agent(&runner, "0.15.0");
-    runner.on_key(SWITCH, switched());
+    takes_it(&runner);
     // The health page answers, but `migrate:status` fails once the new password is there.
     at_time(&runner, "site.command", 2, FakeResponse::exit(1));
     let (owner, site) = live().await?;
@@ -336,7 +536,7 @@ async fn a_failure_at_any_step_puts_the_old_password_back(app: Application) -> l
         let runner = support::FakeRemote::new().install(&app);
         agent(&runner, "0.15.0");
         at_time(&runner, key, 1, answer);
-        runner.on_key(SWITCH, switched());
+        takes_it(&runner);
         let (first, _) = asked(&app, &owner, &site).await?;
         run(&app, &first).await;
         assert_places(&runner, OLD);
@@ -376,7 +576,7 @@ async fn a_server_that_goes_away_gets_the_old_password_later(app: Application) -
     queue.assert_pushed_times::<ChangeDatabasePassword>(2);
     let runner = support::FakeRemote::new().install(&app);
     agent(&runner, "0.15.0");
-    runner.on_key(SWITCH, switched());
+    takes_it(&runner);
     run(&app, &first).await;
     assert_places(&runner, OLD);
     assert_kept(&site, "The old password is back, and the app works with it.").await?;
@@ -441,7 +641,7 @@ async fn an_alert_that_could_not_be_written_is_written_later_without_touching_th
         .with_health(FakeHealthChecker::always(500))
         .install(&app);
     agent(&runner, "0.15.0");
-    runner.on_key(SWITCH, switched());
+    takes_it(&runner);
     app.travel(1.minute());
     refused(&first).await?;
     assert!(change(&site).await?.finished_at.is_some() && free().await?);
@@ -468,7 +668,7 @@ async fn a_run_that_died_is_taken_up_and_goes_back(app: Application) -> laravel:
     let (owner, site) = live().await?;
     let runner = support::FakeRemote::new().install(&app);
     agent(&runner, "0.15.0");
-    runner.on_key(SWITCH, switched());
+    takes_it(&runner);
     let (mut first, _) = asked(&app, &owner, &site).await?;
     let died = laravel::str::uuid();
     update!(first {
@@ -501,7 +701,7 @@ async fn a_change_that_waits_long_for_a_worker_keeps_its_site(app: Application) 
     let (owner, site) = live().await?;
     let runner = support::FakeRemote::new().install(&app);
     agent(&runner, "0.15.0");
-    runner.on_key(SWITCH, switched());
+    takes_it(&runner);
     let (first, new) = asked(&app, &owner, &site).await?;
     app.travel((recovery::ENVIRONMENT_LOST_AFTER_MINUTES + 5).minutes());
     recovery::recover_lost_runs().await?;
@@ -762,7 +962,7 @@ async fn php_reads_the_password_at_a_reload_and_workers_come_last(app: Applicati
         if !cached {
             at_time(&runner, "site.optimize", 1, FakeResponse::exit(1));
         }
-        runner.on_key(SWITCH, switched());
+        takes_it(&runner);
         // The last round put another password there.
         update!(site {
             environment: format!(
@@ -832,7 +1032,7 @@ async fn a_run_that_was_taken_over_never_sets_the_new_password(app: Application)
     let paused = remote.pause("site.env");
     let runner = remote.install(&app);
     agent(&runner, "0.15.0");
-    runner.on_key(SWITCH, switched());
+    takes_it(&runner);
     let (first, new) = asked(&app, &owner, &site).await?;
     let other = laravel::str::uuid();
     let taken = async {

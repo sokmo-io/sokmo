@@ -154,7 +154,7 @@ describe('the banner of a site', () => {
     });
 
     it('says where it stops, and only once that the app does not run', () => {
-        const refused = { part: 'database', text: 'The database refuses the password of the app.' } as const;
+        const refused = { part: 'database', text: 'The database refuses the login of the app.' } as const;
         const stopped = { part: 'app', text: 'The app stopped by itself.' } as const;
         const daemons = [daemon('web', 'failed')];
         expect(story({ site: down, reason: refused })?.facts).toEqual([refused.text]);

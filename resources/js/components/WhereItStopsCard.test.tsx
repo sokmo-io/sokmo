@@ -65,7 +65,7 @@ describe('the picture of where a site stops', () => {
                         part('visitors'),
                         part('web_server'),
                         part('app', { state: 'bad', fact: 'It answers with error 500' }),
-                        part('database', { line: 'bad', cut: 'Password refused' }),
+                        part('database', { line: 'bad', cut: 'Login refused' }),
                     ],
                 })}
                 site={site}
@@ -73,7 +73,7 @@ describe('the picture of where a site stops', () => {
             />,
         );
         expect(text).toContain('Problem: It answers with error 500.');
-        expect(text).toContain('It stops here: Password refused');
+        expect(text).toContain('It stops here: Login refused');
         expect(text).toContain('CPU 18% · memory 61%');
         expect(text).not.toContain('disk');
         expect(box.querySelectorAll('[data-cross]')).toHaveLength(1);

@@ -17,6 +17,8 @@ use laravel::time::Timestamp;
 use laravel::validation::invalid;
 use serde_json::json;
 use sokmo_engine::agent::{DATABASE_PASSWORD_AGENT, DATABASE_TLS_AGENT, ENVIRONMENT_AGENT, RemoteDatabase};
+use sokmo_engine::database::DatabaseKind;
+use sokmo_engine::look::LoginLook;
 use sokmo_engine::{DeployOptions, HealthChecker, SiteTarget};
 use sokmo_mcp::AppCommand;
 
@@ -35,6 +37,8 @@ const PASSWORD_LENGTH: usize = 32;
 /// How often a run says that it is alive, and how long a silent one keeps its claim.
 const SIGN_OF_LIFE: Duration = Duration::from_secs(10);
 const SILENT_SECONDS: i64 = 45;
+
+const SIGN_IN_TRIES: usize = 3;
 
 const UNCHANGED: &str = "Nothing was changed.";
 const STOPPED: &str = "Sokmo stopped before the new password was in use.";
@@ -66,7 +70,12 @@ async fn refusal(site: &Site, server: &Server, host: Option<&Server>) -> laravel
             "Deploy the site first. Its app must run to try the new password.".into(),
         ));
     }
-    if managed_password(site).is_none() {
+    let managed = managed_password(site);
+    let not_writable = database_logins::not_writable(site, managed.as_deref());
+    if not_writable.is_some() {
+        return Ok(not_writable);
+    }
+    if managed.is_none() {
         return Ok(Some(
             "This app does not use the login that Sokmo made, so Sokmo cannot change its password.".into(),
         ));
@@ -609,6 +618,9 @@ impl Run {
             Switched::NotRestarted => return Err("The app did not restart with the new password.".into()),
             Switched::Unknown => return Err("The new password could not be set.".into()),
         }
+        if !Box::pin(self.opens(places, new, options)).await {
+            return Err("PostgreSQL did not take the new password.".into());
+        }
         if !comes_up(&*remote.health(), options, &places.target).await {
             return Err(format!(
                 "With the new password, {} did not answer with 200.",
@@ -619,6 +631,23 @@ impl Run {
             return Err("With the new password, the app could not open its database.".into());
         }
         Ok(())
+    }
+
+    /// Whether PostgreSQL on the app's own server takes the password at its network address, where people
+    /// arrive through the SSH tunnel. An app that comes over the socket works with a wrong one too.
+    async fn opens(&self, places: &Places, password: &str, options: &DeployOptions) -> bool {
+        if !matches!(places.place, Place::Local) || self.site.database_program() != DatabaseKind::Postgresql {
+            return true;
+        }
+        for _ in 0..SIGN_IN_TRIES {
+            match databases::sign_in(&places.app, &places.target, "127.0.0.1", password).await {
+                LoginLook::Ok => return true,
+                LoginLook::RefusedPassword | LoginLook::DoesNotExist => return false,
+                // Every connection may be in use for a moment.
+                _ => tokio::time::sleep(options.health_interval).await,
+            }
+        }
+        false
     }
 
     /// The database gets the password and the app restarts, with as little as possible in between.

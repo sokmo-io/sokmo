@@ -90,6 +90,36 @@ async fn the_preview_names_what_changes_and_never_a_value(app: Application) -> l
 }
 
 #[laravel::test]
+async fn the_address_of_the_sites_own_database_is_the_same_in_each_form(app: Application) -> laravel::Result<()> {
+    let (user, mut site) = live(TeamRole::Admin).await?;
+    let network = "postgres://shop:one@127.0.0.1:5432/shop";
+    let socket = format!("{network}?host=/var/run/postgresql");
+    for (saved, pasted, state) in [
+        (network, network, "same"),
+        (&socket, &socket, "same"),
+        // Both lead to it. Sokmo still suggests to keep what the site has.
+        (&socket, network, "changed"),
+        (network, &socket, "changed"),
+    ] {
+        for written in [saved.to_owned(), format!("\"{saved}\"")] {
+            update!(site {
+                environment: format!("DATABASE_URL={written}\n")
+            })
+            .await?;
+            let response = app
+                .post(url(&site, "import/preview"))
+                .acting_as(&user)
+                .json(json!({"entries": [entry("DATABASE_URL", pasted)]}))
+                .await;
+            let key = response.assert_ok().json()["keys"][0].clone();
+            assert_eq!(key["state"], state, "{written} {pasted}");
+            assert_eq!(key["hold"].is_string(), state == "changed", "{written} {pasted}");
+        }
+    }
+    Ok(())
+}
+
+#[laravel::test]
 async fn only_people_who_manage_the_site_may_compare_or_save(app: Application) -> laravel::Result<()> {
     let queue = queue::fake();
     let (deployer, site) = live(TeamRole::Deployer).await?;

@@ -2149,6 +2149,30 @@ async fn an_old_agent_or_invalid_json_cannot_stop_rollback() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_release_that_misses_the_socket_goes_back_while_postgresql_answers() {
+    let counts = r#""max_connections":100,"backends":25"#;
+    let silent = HEALTHY.replace(counts, r#""max_connections":null,"backends":null"#);
+    assert_ne!(silent, HEALTHY);
+    for (report, folder, goes_back) in [
+        (HEALTHY, "/tmp", true),
+        (HEALTHY, "/var/run/postgresql", true),
+        (&silent, "/tmp", true),
+        (&silent, "/var/run/postgresql", false),
+    ] {
+        let line = format!(r#"["dial unix {folder}/.s.PGSQL.5432: connect: no such file or directory"]"#);
+        let runner = fake_server();
+        runner.on_key("site.diagnose", FakeResponse::ok().stdout(report.replace("[]", &line)));
+        let outcome = run_deploy(&agent_plan(), &runner, &FakeHealthChecker::always(503), &mut |_| {}).await;
+        let as_expected = if goes_back {
+            matches!(outcome, DeployOutcome::RolledBack { .. })
+        } else {
+            matches!(outcome, DeployOutcome::ServerProblem { .. })
+        };
+        assert!(as_expected, "{folder}: {outcome:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_manual_rollback_checks_and_diagnoses_the_chosen_release() {
     let runner = fake_server();
     runner.on_key(
