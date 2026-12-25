@@ -4,8 +4,8 @@ use app::actions::deployments::{deploy_target, rollback_target};
 use app::actions::retention::delete_old_history;
 use app::http::resources::AuditTarget;
 use app::models::{
-    ActorType, AuditLog, Backup, BackupStatus, Deployment, DeploymentStatus, GitHubDelivery, Release, Site,
-    SiteIncident, Team,
+    ActorType, AuditLog, Backup, BackupStatus, Deployment, DeploymentStatus, DeploymentStep, GitHubDelivery, Release,
+    Site, SiteIncident, StepStatus, Team,
 };
 use app::seeders;
 use laravel::db;
@@ -219,6 +219,49 @@ async fn deploy_and_rollback_targets_survive(_app: Application) -> laravel::Resu
     assert_eq!(left(&site).await?.len(), 2 + recent.len());
     assert_eq!(left(&site).await?[..2], [healthy_ids[1], failed_ids[1]]);
     assert_eq!(targets(&site).await?, (Some(current.id), Some(healthy.id)));
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_rollback_that_never_began_keeps_the_deploy_before_it(_app: Application) -> laravel::Result<()> {
+    let (_, team) = support::owner().await?;
+    let (mut site, releases) = support::site_with_releases(&team, 2).await?;
+    let [healthy, current] = &releases[..] else {
+        unreachable!()
+    };
+    update!(site {
+        current_release: current
+    })
+    .await?;
+    let old = laravel::now().minus(3.years()).timestamp();
+    let ids = deployments(&site, healthy, 3, old).await?;
+    let never_began = async |id: u64| {
+        mark(id, DeploymentStatus::Failed).await?;
+        create!(DeploymentStep {
+            deployment_id: id,
+            position: 1,
+            key: "switch",
+            label: "Switch",
+            command: "",
+            status: StepStatus::Failed,
+            duration_ms: 0
+        })
+        .await
+    };
+    never_began(ids[2]).await?;
+    deployments(&site, current, 50, laravel::now().timestamp()).await?;
+    assert_eq!(targets(&site).await?, (Some(current.id), Some(healthy.id)));
+
+    delete_old_history().await?;
+
+    assert_eq!(left(&site).await?[..2], ids[1..]);
+    assert_eq!(targets(&site).await?, (Some(current.id), Some(healthy.id)));
+
+    // Without any run that began, the last one stays, and what is old still goes.
+    never_began(ids[1]).await?;
+    delete_old_history().await?;
+    assert_eq!(left(&site).await?[..1], ids[2..]);
+    assert_eq!(left(&site).await?.len(), 51);
     Ok(())
 }
 

@@ -575,6 +575,7 @@ async fn rolling_back_runs_the_engines_rollback_plan(app: Application) -> larave
     assert_eq!(
         runner.keys(),
         [
+            "deploy.cached",
             "deploy.switch",
             "deploy.restart",
             "deploy.schedule_interrupt",
@@ -594,6 +595,76 @@ async fn rolling_back_runs_the_engines_rollback_plan(app: Application) -> larave
     assert_eq!(after.current_release_id, Some(releases[0].id));
 
     queue.assert_pushed_where::<FetchFavicon>(|job| job.site.id == site.id);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_rollback_that_never_began_can_be_tried_again(app: Application) -> laravel::Result<()> {
+    // SSH says only with the first command that the server is not there.
+    let runner = support::FakeRemote::new().install(&app);
+    runner.on_key(
+        "deploy.cached",
+        FakeResponse::exit(255).stderr("ssh: connect to host 203.0.113.10 port 22: Connection timed out"),
+    );
+    let _queue = queue::fake();
+    let (user, team) = support::owner().await?;
+    let (site, releases) = support::site_with_releases(&team, 2).await?;
+    laravel::model::create!(Deployment {
+        team_id: site.team_id,
+        site: &site,
+        release: &releases[0],
+        actor: "Test",
+        trigger: Trigger::Manual,
+        status: DeploymentStatus::Succeeded
+    })
+    .await?;
+    let first = actions::deployments::rollback(&site, &releases[0], Actor::User(&user)).await?;
+    app.job(RunDeployment {
+        deployment: first.clone(),
+    })
+    .await
+    .assert_succeeded();
+    let first = Deployment::find_or_fail(first.id).await?;
+    assert_eq!(first.status, DeploymentStatus::Failed);
+    assert_eq!(runner.keys(), ["deploy.cached"]);
+    let left = steps(&first).await?;
+    assert!(left.iter().all(|step| step.started_at.is_none()));
+    assert_eq!(
+        left[0].output,
+        "The server did not answer, so nothing was changed. \
+         ssh: connect to host 203.0.113.10 port 22: Connection timed out\n"
+    );
+
+    let choices = actions::deployments::rollback_choices(&site).await?;
+    assert_eq!(choices.iter().map(|r| r.id).collect::<Vec<_>>(), [releases[0].id]);
+    let again = actions::deployments::rollback(&site, &releases[0], Actor::User(&user)).await?;
+
+    // Once a command of it ran, its end counts.
+    for mut step in steps(&again).await? {
+        let first = step.position == 1;
+        update!(step {
+            status: if first { StepStatus::Failed } else { StepStatus::Skipped },
+            started_at: first.then(laravel::now),
+            duration_ms: 0
+        })
+        .await?;
+    }
+    assert!(actions::deployments::rollback_choices(&site).await?.is_empty());
+
+    // An old row of a worker that was lost has neither a start nor a duration.
+    let mut lost = steps(&again).await?.remove(0);
+    update!(lost {
+        started_at: None::<laravel::time::Timestamp>,
+        duration_ms: None::<i32>
+    })
+    .await?;
+    let mut again = again;
+    update!(again {
+        status: DeploymentStatus::Failed,
+        started_at: laravel::now()
+    })
+    .await?;
+    assert!(actions::deployments::rollback_choices(&site).await?.is_empty());
     Ok(())
 }
 
@@ -1009,7 +1080,9 @@ async fn a_deploy_and_rollback_record_the_servers_exact_folders_in_marker_order(
     app.job(RunDeployment { deployment }).await.assert_succeeded();
     let site = Site::find_or_fail(site.id).await?;
     assert_eq!(site.current_release_id, Some(first.id));
-    assert!(runner.history()[0].script.contains(&first.folder()));
+    let history = runner.history();
+    let switch = history.iter().find(|command| command.key == "deploy.switch").unwrap();
+    assert!(switch.script.contains(&first.folder()));
     assert_eq!(actions::releases::kept(&site).await?.len(), 2);
     // A second rollback must not return to the release the first one left.
     assert!(actions::deployments::rollback_target(&site).await?.is_none());

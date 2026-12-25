@@ -76,6 +76,9 @@ const order = Object.keys(parts) as SiteTab[];
 
 export const siteTabHref = (id: string, tab: SiteTab) => `/sites/${id}${tab === 'overview' ? '' : `/${tab}`}`;
 
+/** What the page has to ask for again when a setup has changed the site. */
+export const siteTabAsks = (tab: SiteTab): string[] => parts[tab].asks ?? [];
+
 export const siteTabLabel = (tab: SiteTab) => parts[tab].label;
 
 /** The part that an address of this site opens, or null for another page. */
