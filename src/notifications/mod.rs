@@ -13,6 +13,7 @@ mod channel;
 mod config;
 mod delivery;
 mod digest;
+mod email;
 mod escalation;
 mod events;
 mod heartbeat;
@@ -34,6 +35,8 @@ pub use config::NotificationSettings;
 pub(crate) use delivery::retry_unqueued;
 pub use delivery::{DeliverNotification, Delivery, DeliveryStatus, MAX_ATTEMPTS, backoff};
 pub use digest::send_digests;
+pub(crate) use email::framed;
+pub use email::{AlertEmail, Check, DayPicture, Need, OutagePicture, Picture, Row, Step};
 pub use escalation::{OutageEscalation, escalate_outages};
 pub(crate) use events::{
     FailedBackups, backups_failed, backups_missing, backups_recovered, check_refuses_much, database_down,
@@ -51,7 +54,7 @@ pub use outages::{Outage, OutagePolicy, prune_outages};
 pub(crate) use outages::{Subject, ended as outage_ended, failed as outage_failed, lasted as outage_lasted};
 pub use rules::{ChannelRules, MinSeverity};
 pub(crate) use transport::is_local_name;
-pub use transport::{AlertEmail, NO_MAIL_SERVER, is_public_ip, signature};
+pub use transport::{NO_MAIL_SERVER, is_public_ip, signature};
 
 /// What a channel can subscribe to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Enum)]
@@ -232,6 +235,9 @@ pub struct Message {
     pub url: Option<String>,
     /// Short labelled values, such as the site and the release.
     pub facts: Vec<Fact>,
+    /// What an email draws. The other channels say it in words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<Picture>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

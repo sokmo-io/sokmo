@@ -1,0 +1,20 @@
+{% extends "mail.layout" %}
+{% import "mail.parts" as mail %}
+{% block content %}
+<table role="presentation" cellpadding="0" cellspacing="0" style="margin-bottom:18px"><tr>
+<td class="person ink" bgcolor="#e4e7eb" width="46" height="46" align="center" style="width:46px;height:46px;border-radius:23px;background:#e4e7eb;font-size:16px;font-weight:650;color:#15171a">{{ inviter_mark }}</td>
+<td style="padding:0 10px"><div style="width:32px;border-top:2px dashed #98a1b0;font-size:1px;line-height:1px">&nbsp;</div></td>
+<td bgcolor="#04806f" width="46" height="46" align="center" style="width:46px;height:46px;border-radius:12px;background:#04806f;font-size:16px;font-weight:650;color:#ffffff">{{ team_mark }}</td>
+</tr></table>
+{{ mail.title(inviter ~ " invited you to " ~ name, name ~ " looks after its sites and servers with Sokmo.") }}
+{{ mail.heading("As " ~ role ~ " you can") }}
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+{% for line in can %}<tr>
+<td width="26" style="width:26px;padding:0 0 10px;vertical-align:top;font-size:15px;line-height:21px;font-weight:700;color:#12a594">✓</td>
+<td class="ink" style="padding:0 0 10px;font-size:14.5px;line-height:21px;color:#15171a">{{ line }}</td>
+</tr>{% endfor %}
+</table>
+{{ mail.button("Accept the invitation", link) }}
+{{ mail.small("For " ~ email ~ ", until " ~ until ~ ".") }}
+{% endblock %}
+{% block foot %}The link works once. If you did not expect this invitation, ignore this email: nothing happens.{% endblock %}

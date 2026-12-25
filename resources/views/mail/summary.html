@@ -1,0 +1,30 @@
+{% extends "mail.layout" %}
+{% import "mail.parts" as mail %}
+{% block content %}
+<div class="mut" style="font-size:13px;line-height:18px;color:#667085">{{ day }}</div>
+{{ mail.title(title, line) }}
+{% if rows %}
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:20px;table-layout:fixed">
+{% for row in rows %}<tr>
+<td class="ink" width="112" style="width:112px;padding:6px 12px 6px 0;font-size:13.5px;line-height:18px;font-weight:600;color:#15171a;word-break:break-word">{{ row.name }}</td>
+<td style="padding:6px 0">{{ mail.bars(row.bars, 18, 1) }}</td>
+</tr>{% endfor %}
+<tr><td></td><td>{{ mail.ends(from, "Now") }}</td></tr>
+</table>
+{% if more_rows %}{{ mail.small(more_rows) }}{% endif %}
+{% if gap %}{{ mail.small("Grey: not known, because some checks did not run.") }}{% endif %}
+{% endif %}
+{% if needs %}
+{{ mail.heading("Needs a look") }}
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+{% for need in needs %}<tr>
+<td class="ink" style="padding:9px 12px 9px 0;vertical-align:top;font-size:14.5px;line-height:20px;font-weight:600;color:#15171a;word-break:break-word"><span style="display:inline-block;width:8px;height:8px;margin-right:10px;border-radius:4px;background:{{ need.color }};vertical-align:1px"></span>{{ need.name }}</td>
+<td class="mut" align="right" style="padding:9px 0;vertical-align:top;font-size:14px;line-height:20px;color:#667085">{{ need.what }}</td>
+</tr>{% endfor %}
+</table>
+{% if more %}{{ mail.small(more) }}{% endif %}
+{% endif %}
+{% if button %}{{ mail.button(button.text, button.url) }}{% endif %}
+{% if also %}{{ mail.small(also) }}{% endif %}
+{% endblock %}
+{% block foot %}“{{ channel }}” sends this every day{% if daily %} at {{ daily }}{% endif %}. <a class="mut" href="{{ settings }}" style="color:#667085;text-decoration:underline">Choose what it sends</a>{% endblock %}

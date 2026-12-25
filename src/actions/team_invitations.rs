@@ -10,12 +10,14 @@ use laravel::hash::Password;
 use laravel::mail::{self, Mailable, Message};
 use laravel::model::{create, joined, update};
 use laravel::prelude::*;
+use laravel::time::Dates;
 use laravel::validation::invalid;
 use serde_json::json;
 
 use super::oauth::issuer;
 use super::team_members::{refused, role_of};
 use crate::models::{AuditLog, Membership, Team, TeamInvitation, TeamRole, User};
+use crate::notifications::framed;
 use crate::support::mail::mail_is_set_up;
 
 pub struct Issued {
@@ -244,6 +246,13 @@ pub async fn send(issued: &Issued, team: &Team, inviter: &User) -> Emailed {
         inviter: one_line(&inviter.name),
         role: issued.invitation.role,
         link: issued.link(),
+        email: issued.invitation.email.clone(),
+        until: issued
+            .invitation
+            .expires_at
+            .to_zoned_datetime(laravel::now().time_zone().clone())
+            .strftime("%H:%M %Z on %-d %B")
+            .to_string(),
     };
     match mail::to(issued.invitation.email.as_str()).send(email).await {
         Ok(_) => Emailed::Sent,
@@ -264,19 +273,62 @@ pub struct InvitationEmail {
     pub inviter: String,
     pub role: TeamRole,
     pub link: String,
+    pub email: String,
+    /// "09:00 UTC on 1 January".
+    pub until: String,
 }
 
 impl Mailable for InvitationEmail {
     fn build(&self) -> laravel::Result<Message> {
-        Ok(Message::new()
+        let can: &[&str] = match self.role {
+            TeamRole::Owner => &["Do everything an admin can", "Manage owners and admins"],
+            TeamRole::Admin => &[
+                "Manage sites and servers",
+                "Manage tokens and alerts",
+                "Invite deployers and viewers",
+            ],
+            TeamRole::Deployer => &[
+                "See every site, server and deploy",
+                "Deploy and roll back",
+                "Restart processes",
+            ],
+            TeamRole::Viewer => &["See every site, server and deploy"],
+        };
+        let values = json!({
+            "subject": format!("Join {} on Sokmo", self.team),
+            "team": "",
+            "inviter": self.inviter,
+            "inviter_mark": initials(&self.inviter),
+            "name": self.team,
+            "team_mark": initials(&self.team),
+            "role": self.role.with_article(),
+            "can": can,
+            "link": self.link,
+            "email": self.email,
+            "until": self.until,
+        });
+        Ok(framed("mail.invitation", &values)
             .subject(format!("Join {} on Sokmo", self.team))
             .text(format!(
-                "{} invited you to join {} on Sokmo as {}.\n\nOpen this link to join:\n{}\n\nIt works once and for {} days. If you did not expect this, ignore this email.\n",
+                "{} invited you to join {} on Sokmo as {}.\n\nAs {} you can:\n- {}\n\nOpen this link to join:\n{}\n\nIt is for {}, works once, and ends at {}. If you did not expect this, ignore this email.\n",
                 self.inviter,
                 self.team,
                 self.role.with_article(),
+                self.role.with_article(),
+                can.join("\n- "),
                 self.link,
-                TeamInvitation::VALID_DAYS,
+                self.email,
+                self.until,
             )))
     }
+}
+
+/// "GL" for Grace Lee, and "A" for a name of one word.
+fn initials(name: &str) -> String {
+    let mut words = name
+        .split_whitespace()
+        .filter_map(|word| word.chars().find(|letter| letter.is_alphanumeric()));
+    let first = words.next();
+    let last = words.next_back();
+    first.into_iter().chain(last).flat_map(char::to_uppercase).collect()
 }

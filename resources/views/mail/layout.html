@@ -1,0 +1,49 @@
+{#- The frame of every email. One light surface that stays readable when a program turns the colours over;
+    Apple Mail gets its own dark colours. Colours stand inline, because Gmail drops much of <style>.
+    Nothing is loaded from the internet: the mark is a part of the email. -#}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="supported-color-schemes" content="light dark">
+<title>{{ subject }}</title>
+<style>
+body { margin: 0; padding: 0; -webkit-text-size-adjust: 100%; }
+@media (max-width: 520px) {
+    .out { padding: 0 !important; }
+    .card { padding: 24px 22px 32px !important; border: 0 !important; border-radius: 0 !important; }
+    .big { font-size: 26px !important; line-height: 32px !important; }
+    .button { width: 100% !important; }
+    .foot { padding: 18px 22px 28px !important; }
+}
+@media (prefers-color-scheme: dark) {
+    .page { background: #0b0c0e !important; }
+    .card { background: #15171b !important; border-color: #2a2e35 !important; }
+    .ink { color: #f2f4f7 !important; }
+    .txt { color: #b9c0cc !important; }
+    .mut { color: #98a1b0 !important; }
+    .line { border-color: #2a2e35 !important; }
+    .rail { background: #2a2e35 !important; }
+    .person { background: #2a2e35 !important; }
+    .calm { background: #1f4d46 !important; }
+}
+</style>
+</head>
+<body class="page" style="margin:0;padding:0;background:#f2f4f6">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" class="page" bgcolor="#f2f4f6" style="background:#f2f4f6;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;-webkit-font-smoothing:antialiased"><tr><td class="out" align="center" style="padding:32px 20px 40px">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;text-align:left">
+<tr><td class="card" bgcolor="#ffffff" style="padding:28px 36px 36px;background:#ffffff;border:1px solid #e4e7eb;border-radius:16px">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:30px"><tr>
+<td width="33" style="width:33px"><img src="cid:mark" width="24" height="24" alt="" style="display:block;border:0"></td>
+<td class="ink" style="font-size:18px;line-height:24px;font-weight:700;letter-spacing:-.02em;color:#15171a">sokmo</td>
+<td class="mut" align="right" style="font-size:13px;line-height:18px;color:#667085;word-break:break-word">{{ team }}</td>
+</tr></table>
+{% block content %}{% endblock %}
+</td></tr>
+<tr><td class="foot mut" style="padding:18px 6px 0;font-size:12px;line-height:19px;color:#667085;word-break:break-word">{% block foot %}{% endblock %}</td></tr>
+</table>
+</td></tr></table>
+</body>
+</html>

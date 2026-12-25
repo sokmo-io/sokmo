@@ -114,5 +114,6 @@ fn still_down(outages: &[Outage]) -> Message {
             .iter()
             .map(|outage| Fact::new(&outage.name(), down_for(outage)))
             .collect(),
+        picture: None,
     }
 }

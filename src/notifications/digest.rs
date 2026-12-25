@@ -1,17 +1,27 @@
 //! One message a day about how things stand, at the time the channel's owner picked.
 
+use std::collections::HashSet;
+
 use laravel::db;
 use laravel::model::update;
-use laravel::time::{Dates, ToSpan, ZonedDateTime};
+use laravel::time::{Dates, Timestamp, ToSpan, ZonedDateTime};
 
-use crate::models::Server;
+use crate::models::{Server, Site, SiteIncident};
 use crate::notifications::outages::Outage;
-use crate::notifications::{Channel, ChannelRules, EventType, Fact, Message, Severity, deliver, panel_url, truncate};
+use crate::notifications::{
+    Channel, ChannelKind, ChannelRules, DayPicture, EventType, Fact, Message, Need, Picture, Row, Severity, deliver,
+    panel_url, truncate,
+};
+use crate::support::counted;
+
+use sokmo_engine::database::DatabaseKind;
 
 /// How far back a summary looks when the last one is longer ago, because the panel was off.
 const LONGEST_DAYS: i64 = 7;
 /// How many names one line lists.
 const LISTED: usize = 8;
+/// How many lines the email draws or lists.
+const DRAWN: usize = 6;
 
 /// Runs every minute. After the panel was off for days, a channel gets one summary, not one per day.
 pub async fn send_digests() -> laravel::Result<()> {
@@ -79,21 +89,38 @@ async fn digest(channel: &Channel, now: &ZonedDateTime) -> laravel::Result<Messa
     let deploys = db::query!(
         "SELECT COUNT(*) FILTER (WHERE status = 'succeeded') AS done,
             COUNT(*) FILTER (WHERE status IN ('failed', 'rolled_back')) AS failed
-         FROM deployments WHERE team_id = {team_id} AND finished_at > {since}"
+         FROM deployments WHERE team_id = {team_id} AND finished_at > {since} AND finished_at <= {now}"
     )
     .select_one_as::<Deploys>()
     .await?
     .unwrap_or_default();
 
-    let alerts: Vec<String> = Server::query()
+    let servers = Server::query()
         .filter(Server::team_id.eq(channel.team_id))
         .order_by(Server::name)
         .get()
-        .await?
+        .await?;
+    let alerts: Vec<(&Server, String)> = servers
         .iter()
         .filter(|server| !server.metric_alerts.open().is_empty())
-        .map(|server| format!("{} ({})", server.name, server.metric_alerts.open().join(", ")))
+        .map(|server| (server, server.metric_alerts.open().join(", ")))
         .collect();
+
+    // They also hold what the checks of a site saw while its server or database got the alert, or before the team
+    // heard of it.
+    let incidents: Vec<SiteIncident> = SiteIncident::query()
+        .filter(SiteIncident::automatic.eq(true) & SiteIncident::last_failed_at.gt(since))
+        .filter(
+            SiteIncident::site_id.is_in(
+                Site::query()
+                    .filter(Site::team_id.eq(channel.team_id))
+                    .select_column(Site::id),
+            ),
+        )
+        .order_by(SiteIncident::started_at)
+        .get()
+        .await?;
+    let failing = failing(&incidents, &down, now).await?;
 
     let mut facts = Vec::new();
     let mut parts = Vec::new();
@@ -101,13 +128,23 @@ async fn digest(channel: &Channel, now: &ZonedDateTime) -> laravel::Result<Messa
         parts.push(format!("{} down now", down.len()));
         facts.push(Fact::new("Down now", list(down.iter().map(lasted))));
     }
+    if !failing.is_empty() {
+        parts.push(format!("{} failing now", counted(failing.len() as u64, "site")));
+        facts.push(Fact::new(
+            "Failing now",
+            list(failing.iter().map(|(_, name)| name.clone())),
+        ));
+    }
     if !over.is_empty() {
         parts.push(count(over.len(), "outage"));
         facts.push(Fact::new("Was down", list(over.iter().map(lasted))));
     }
     if !alerts.is_empty() {
         parts.push(count(alerts.len(), "server alert"));
-        facts.push(Fact::new("Needs a look", list(alerts.into_iter())));
+        facts.push(Fact::new(
+            "Needs a look",
+            list(alerts.iter().map(|(server, what)| format!("{} ({what})", server.name))),
+        ));
     }
     if deploys.failed > 0 {
         parts.push(count(usize::try_from(deploys.failed)?, "failed deploy"));
@@ -120,6 +157,20 @@ async fn digest(channel: &Channel, now: &ZonedDateTime) -> laravel::Result<Messa
         ));
     }
 
+    // The other channels draw nothing.
+    let picture = match channel.kind {
+        ChannelKind::Email => {
+            let seen = Seen {
+                outages: &outages,
+                incidents: &incidents,
+                failing: &failing,
+                alerts: &alerts,
+                deploys: &deploys,
+            };
+            Some(Picture::Day(day(channel, seen, since, now).await?))
+        }
+        _ => None,
+    };
     let since = since
         .to_zoned_datetime(channel.zone())
         .strftime("%H:%M on %-d %B")
@@ -133,7 +184,7 @@ async fn digest(channel: &Channel, now: &ZonedDateTime) -> laravel::Result<Messa
     Ok(Message {
         title: truncate(&format!("Daily summary: {title}"), 250),
         text,
-        severity: if !down.is_empty() {
+        severity: if !down.is_empty() || !failing.is_empty() {
             Severity::Danger
         } else if trouble {
             Severity::Warning
@@ -142,7 +193,264 @@ async fn digest(channel: &Channel, now: &ZonedDateTime) -> laravel::Result<Messa
         },
         url: Some(panel_url("/")),
         facts,
+        picture,
     })
+}
+
+/// The sites whose checks fail while nobody was told, because Sokmo still looks for the reason. Not when a server or
+/// a database is down: that is the reason.
+async fn failing(incidents: &[SiteIncident], down: &[&Outage], now: Timestamp) -> laravel::Result<Vec<(u64, String)>> {
+    if down.iter().any(|outage| outage.site_id.is_none()) {
+        return Ok(Vec::new());
+    }
+    let told: HashSet<u64> = down.iter().filter_map(|outage| outage.site_id).collect();
+    let ids: Vec<u64> = incidents
+        .iter()
+        .filter(|incident| incident.ended_by(now).is_none() && !told.contains(&incident.site_id))
+        .map(|incident| incident.site_id)
+        .collect();
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let sites = Site::query()
+        .filter(Site::id.is_in(ids))
+        .order_by(Site::name)
+        .get()
+        .await?;
+    Ok(sites.into_iter().map(|site| (site.id, site.name)).collect())
+}
+
+/// What the summary found in its time.
+struct Seen<'a> {
+    outages: &'a [Outage],
+    incidents: &'a [SiteIncident],
+    failing: &'a [(u64, String)],
+    alerts: &'a [(&'a Server, String)],
+    deploys: &'a Deploys,
+}
+
+/// The same day for the email: what was down as lines, and what needs somebody.
+async fn day(channel: &Channel, seen: Seen<'_>, since: Timestamp, now: Timestamp) -> laravel::Result<DayPicture> {
+    let Seen {
+        outages,
+        incidents,
+        failing,
+        alerts,
+        deploys,
+    } = seen;
+    // Those that are down now stand first.
+    let (down, over): (Vec<&Outage>, Vec<&Outage>) = outages.iter().partition(|outage| outage.ended_at.is_none());
+    // Only the lines that are drawn are worked out: a large team can have thousands of outages.
+    let mut drawn: Vec<(About, Row)> = Vec::new();
+    let mut known: HashSet<About> = HashSet::new();
+    for outage in down.iter().chain(&over) {
+        let about = About::outage(outage);
+        if known.insert(about) && drawn.len() < DRAWN {
+            drawn.push((
+                about,
+                Row {
+                    name: outage.name(),
+                    down: Vec::new(),
+                    unknown: Vec::new(),
+                },
+            ));
+        }
+    }
+    for (id, name) in failing {
+        if known.insert(About::Site(*id)) && drawn.len() < DRAWN {
+            drawn.push((
+                About::Site(*id),
+                Row {
+                    name: name.clone(),
+                    down: Vec::new(),
+                    unknown: Vec::new(),
+                },
+            ));
+        }
+    }
+    let more_rows = known.len() - drawn.len();
+    for (about, row) in &mut drawn {
+        let its_outages: Vec<&&Outage> = down
+            .iter()
+            .chain(&over)
+            .filter(|outage| About::outage(outage) == *about)
+            .collect();
+        for outage in &its_outages {
+            let end = outage.ended_at.unwrap_or(now);
+            let (began, seen) = outage.seen(end);
+            row.down.push((began, seen));
+            if began > outage.started_at {
+                row.down.push((outage.started_at, outage.started_at));
+                row.unknown.push((outage.started_at, began));
+            }
+            if seen < end {
+                row.unknown.push((seen, end));
+            }
+        }
+        let About::Site(id) = *about else { continue };
+        let is_failing = failing.iter().any(|(site, _)| *site == id);
+        // From the outages' first start to their last end, so each incident is looked at once.
+        let from = its_outages.iter().map(|outage| outage.started_at).min();
+        let until = its_outages.iter().map(|outage| outage.ended_at.unwrap_or(now)).max();
+        row.down.extend(
+            incidents
+                .iter()
+                .filter(|incident| incident.site_id == id)
+                .filter_map(|incident| {
+                    let last = incident.ended_at.or(incident.last_failed_at)?;
+                    let belongs = is_failing
+                        || from.is_some_and(|from| last >= from)
+                            && until.is_some_and(|until| incident.started_at <= until);
+                    belongs.then_some((incident.started_at, last))
+                }),
+        );
+    }
+    let mut rows = drawn;
+
+    let mut needs: Vec<(About, Need)> = Vec::new();
+    for outage in &down {
+        needs.push((
+            About::outage(outage),
+            Need {
+                name: outage.name(),
+                what: format!("Down for {}", outage.length(now)),
+                bad: true,
+            },
+        ));
+    }
+    for (id, name) in failing {
+        needs.push((
+            About::Site(*id),
+            Need {
+                name: name.clone(),
+                what: "Its checks fail now".to_owned(),
+                bad: true,
+            },
+        ));
+    }
+    for (server, what) in alerts {
+        needs.push((
+            About::Server(server.id),
+            Need {
+                name: server.name.clone(),
+                what: format!("{what} alert"),
+                bad: false,
+            },
+        ));
+    }
+    if deploys.failed > 0 {
+        let team_id = i64::try_from(channel.team_id)?;
+        let failed = db::query!(
+            "SELECT sites.id, sites.name, COUNT(*) FROM deployments JOIN sites ON sites.id = deployments.site_id
+             WHERE deployments.team_id = {team_id} AND deployments.finished_at > {since} AND deployments.finished_at <= {now}
+                AND deployments.status IN ('failed', 'rolled_back')
+             GROUP BY sites.id, sites.name ORDER BY sites.name"
+        )
+        .select_as::<(i64, String, i64)>()
+        .await?;
+        for (id, name, times) in failed {
+            let about = About::Site(id.unsigned_abs());
+            let what = counted(times.unsigned_abs(), "failed deploy");
+            // One line for each site.
+            match needs.iter_mut().find(|(other, _)| *other == about) {
+                Some((_, need)) => need.what.push_str(&format!(", {what}")),
+                None => needs.push((about, Need { name, what, bad: false })),
+            }
+        }
+    }
+    // A site and a server may have the same name.
+    let sites_named: HashSet<String> = Site::query()
+        .filter(Site::team_id.eq(channel.team_id))
+        .filter(Site::name.is_in(names_of_servers(&rows, &needs)))
+        .pluck(Site::name)
+        .await?
+        .into_iter()
+        .collect();
+    let named = |about: About, name: &mut String| {
+        if matches!(about, About::Server(_)) && sites_named.contains(name) {
+            name.push_str(" (server)");
+        }
+    };
+    rows.iter_mut().for_each(|(about, row)| named(*about, &mut row.name));
+    needs.iter_mut().for_each(|(about, need)| named(*about, &mut need.name));
+
+    let only_sites = needs.iter().all(|(about, _)| matches!(about, About::Site(_)));
+    let title = match needs.len() {
+        0 if outages.is_empty() && incidents.is_empty() => "All quiet".to_owned(),
+        0 => "All is up again".to_owned(),
+        1 if only_sites => "1 site needs you".to_owned(),
+        1 => "1 thing needs you".to_owned(),
+        many if only_sites => format!("{many} sites need you"),
+        many => format!("{many} things need you"),
+    };
+
+    let sites = Site::query().filter(Site::team_id.eq(channel.team_id)).count().await?;
+    let own = outages.iter().filter_map(|outage| outage.site_id);
+    let troubled: HashSet<u64> = own.chain(incidents.iter().map(|incident| incident.site_id)).collect();
+    let line = match troubled.len() {
+        0 if sites == 0 && needs.is_empty() && outages.is_empty() => Some("Nothing went wrong.".to_owned()),
+        _ if sites == 0 => None,
+        0 if sites == 1 => Some("Your site had no outage.".to_owned()),
+        0 => Some(format!("None of your {sites} sites had an outage.")),
+        many => Some(format!("{many} of {} had an outage.", counted(sites, "site"))),
+    };
+
+    let team_id = i64::try_from(channel.team_id)?;
+    let backups = db::query!(
+        "SELECT COUNT(*) FROM backups
+         WHERE team_id = {team_id} AND finished_at > {since} AND finished_at <= {now} AND status = 'succeeded'"
+    )
+    .scalar::<i64>()
+    .await?
+    .unwrap_or_default();
+    let mut also = Vec::new();
+    if deploys.done > 0 {
+        also.push(format!("{} went live", counted(deploys.done.unsigned_abs(), "deploy")));
+    }
+    if backups > 0 {
+        let were = if backups == 1 { "was" } else { "were" };
+        also.push(format!("{} {were} made", counted(backups.unsigned_abs(), "backup")));
+    }
+
+    let more_needs = needs.len().saturating_sub(DRAWN);
+    Ok(DayPicture {
+        title,
+        since,
+        now,
+        line,
+        rows: rows.into_iter().map(|(_, row)| row).collect(),
+        more_rows,
+        needs: needs.into_iter().take(DRAWN).map(|(_, need)| need).collect(),
+        more_needs,
+        also: (!also.is_empty()).then(|| format!("In the same time, {}.", also.join(" and "))),
+    })
+}
+
+/// What a line is about. Two things may have the same name.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum About {
+    Site(u64),
+    Server(u64),
+    Database(u64, Option<DatabaseKind>),
+}
+
+impl About {
+    fn outage(outage: &Outage) -> Self {
+        match (outage.site_id, outage.database_kind.is_some()) {
+            (Some(id), _) => Self::Site(id),
+            (None, true) => Self::Database(outage.server_id.unwrap_or_default(), outage.database()),
+            (None, false) => Self::Server(outage.server_id.unwrap_or_default()),
+        }
+    }
+}
+
+fn names_of_servers(rows: &[(About, Row)], needs: &[(About, Need)]) -> Vec<String> {
+    let rows = rows.iter().map(|(about, row)| (about, &row.name));
+    let needs = needs.iter().map(|(about, need)| (about, &need.name));
+    rows.chain(needs)
+        .filter(|(about, _)| matches!(about, About::Server(_)))
+        .map(|(_, name)| name.clone())
+        .collect()
 }
 
 fn list(names: impl ExactSizeIterator<Item = String>) -> String {

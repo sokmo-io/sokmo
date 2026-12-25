@@ -94,5 +94,6 @@ fn together(channel: &Channel, held: &[Delivery]) -> Message {
         severity,
         url: Some(panel_url("/notifications")),
         facts: Vec::new(),
+        picture: None,
     }
 }

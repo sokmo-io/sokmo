@@ -3,18 +3,23 @@
 
 use laravel::db;
 use laravel::model::{BelongsTo, create, model, update};
-use laravel::time::Timestamp;
+use laravel::time::{Dates, Timestamp, ToSpan};
 
 use crate::actions::incidents::silent_since;
 use crate::actions::server_changes::{self, Near};
-use crate::actions::what_changed::WhatChanged;
+use crate::actions::what_changed::{ChangeKind, WhatChanged};
 use crate::actions::{database_answers, server_alerts};
-use crate::models::Site;
+use crate::models::{HealthCheck, Site};
+use crate::notifications::email::status;
+use crate::notifications::events::{NEAR_MINUTES, minutes};
 use crate::notifications::{
-    NotificationSettings, SeenOutage, Subject, notify, notify_with, outage_ended, outage_failed, site_down,
-    site_recovered,
+    Check, NotificationSettings, OutagePicture, Picture, SeenOutage, Step, Subject, notify, notify_with, outage_ended,
+    outage_failed, site_down, site_recovered,
 };
 use crate::support::writes::once;
+
+/// How many checks the email draws.
+const DRAWN_CHECKS: u64 = 30;
 
 /// A site's run of failed checks, and whether the team has been told it is down.
 #[model(table = "site_monitors")]
@@ -148,6 +153,16 @@ async fn record(site: &Site, status_code: i32) -> laravel::Result<()> {
         .await
         .inspect_err(|error| tracing::warn!(%error, site.id = site.id, "could not read what changed on the site"))
         .ok();
+    let picture = Box::pin(outage_picture(
+        site,
+        failing_since,
+        failures,
+        status_code,
+        changed.as_ref(),
+    ))
+    .await
+    .inspect_err(|error| tracing::warn!(%error, site.id = site.id, "could not read the checks for the email"))
+    .ok();
     db::transaction(async |_| {
         keep(site).await?;
         let opened = update!(this_site
@@ -159,11 +174,95 @@ async fn record(site: &Site, status_code: i32) -> laravel::Result<()> {
         if opened == 1 {
             outage_failed(Subject::Site(site), failing_since).await?;
             let failures = u32::try_from(failures).unwrap_or(u32::MAX);
-            Box::pin(notify(site_down(site, failures, status_code, changed.as_ref()))).await?;
+            let mut notice = site_down(site, failures, status_code, changed.as_ref());
+            notice.message.picture = picture;
+            Box::pin(notify(notice)).await?;
         }
         Ok(())
     })
     .await
+}
+
+/// The last checks and what happened around the first that failed, for the email.
+async fn outage_picture(
+    site: &Site,
+    since: Timestamp,
+    failures: i32,
+    status_code: i32,
+    changed: Option<&WhatChanged>,
+) -> laravel::Result<Picture> {
+    let mut checks = HealthCheck::query()
+        .filter(HealthCheck::site_id.eq(site.id))
+        .order_by(HealthCheck::checked_at.desc())
+        .order_by(HealthCheck::id.desc())
+        .limit(DRAWN_CHECKS)
+        .get()
+        .await?;
+    // The monitor notes its time right after the check. An old check may be gone, and then the email says no answer
+    // instead of a wrong one.
+    let first = HealthCheck::query()
+        .filter(HealthCheck::site_id.eq(site.id))
+        .filter(HealthCheck::checked_at.le(since) & HealthCheck::checked_at.gt(since.minus(1.minute())))
+        .order_by(HealthCheck::checked_at.desc())
+        .order_by(HealthCheck::id.desc())
+        .first()
+        .await?
+        .filter(|check| check.status_code != 200);
+    checks.reverse();
+    let change = changed.and_then(|changed| changed.nearest(NEAR_MINUTES));
+    // It went live, failed, and the release before it is back.
+    let undone = change.is_some_and(|change| change.kind == ChangeKind::Deploy && change.note.is_some());
+    let mut steps = Vec::new();
+    if let Some(change) = change {
+        // "4f2c9ab went live: Fix checkout totals"
+        let (title, note) = change
+            .what
+            .split_once(": ")
+            .map_or((change.what.as_str(), None), |(title, note)| (title, Some(note)));
+        let text = [change.by.as_deref(), note].into_iter().flatten().collect::<Vec<_>>();
+        let text = [(!text.is_empty()).then(|| text.join(": ")), change.note.clone()];
+        let text = text.into_iter().flatten().collect::<Vec<_>>();
+        steps.push(Step {
+            at: change.at,
+            bad: undone,
+            title: title.to_owned(),
+            text: (!text.is_empty()).then(|| text.join(". ")),
+        });
+    }
+    steps.push(Step {
+        at: since,
+        bad: true,
+        title: "First failed check".to_owned(),
+        text: first.map(|check| match check.status_code {
+            0 => "No answer".to_owned(),
+            code => status(code),
+        }),
+    });
+    steps.push(Step {
+        at: laravel::now().timestamp(),
+        bad: true,
+        title: format!("{failures} checks failed in a row"),
+        text: Some("Sokmo checks every minute and tells you when it is back.".to_owned()),
+    });
+    Ok(Picture::Outage(OutagePicture {
+        site: site.name.clone(),
+        line: match status_code {
+            0 => format!("{} does not answer.", site.domain),
+            code => format!("{} answers {}.", site.domain, status(code)),
+        },
+        since,
+        checks: checks
+            .iter()
+            .map(|check| Check {
+                at: check.checked_at,
+                passed: check.status_code == 200,
+            })
+            .collect(),
+        steps,
+        after_deploy: change
+            .filter(|change| change.kind == ChangeKind::Deploy && !undone)
+            .map(|change| minutes(since.duration_since(change.at).unsigned_abs())),
+    }))
 }
 
 /// Takes the site before its monitor, as a removal does, so the two cannot wait for each other.
