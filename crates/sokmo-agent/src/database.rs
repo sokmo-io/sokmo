@@ -245,11 +245,9 @@ fn binds(host: &impl Host, servers: &[(String, bool)]) -> Result<bool> {
     Ok(!(host.exists(UNFINISHED)? && servers.is_empty()))
 }
 
-/// An installation that is not complete, and that keeps every other program and version away.
+/// An installation that keeps every other program and version away. Only for a server where nothing is
+/// [`ready`].
 fn unfinished(host: &impl Host) -> Result<Option<UnfinishedProgram>> {
-    if ready(host)?.is_some() {
-        return Ok(None);
-    }
     let Some(there) = state(host)? else {
         return Ok(None);
     };
@@ -734,15 +732,16 @@ enum Told {
 /// The whole answer to `database status`. It fails when nobody can say what is unfinished: the panel then
 /// keeps what it knew.
 fn told(host: &impl Host) -> Result<Vec<Told>> {
-    let programs = status(host).into_iter().map(Told::Program);
-    let unfinished = unfinished(host)?.map(Told::Unfinished);
-    Ok(programs.chain(unfinished).collect())
+    // One look for both kinds of entry: an installation can end while the programs are asked.
+    let ready = ready(host)?;
+    let unfinished = if ready.is_none() { unfinished(host)? } else { None };
+    let programs = status(host, ready).into_iter().map(Told::Program);
+    Ok(programs.chain(unfinished.map(Told::Unfinished)).collect())
 }
 
-/// The programs that Sokmo looks after. What one of them does not tell stays empty.
-fn status(host: &impl Host) -> Vec<DatabaseProgram> {
+/// PostgreSQL and the `other` one. What one of them does not tell stays empty.
+fn status(host: &impl Host, other: Option<Installed>) -> Vec<DatabaseProgram> {
     let postgres = role(host).is_ok_and(|role| role.needs("postgresql"));
-    let other = ready(host).ok().flatten();
     let memory = Tuning::memory(host).unwrap_or(0);
     postgres
         .then(|| postgres_status(host, memory).ok())

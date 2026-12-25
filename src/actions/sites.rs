@@ -636,6 +636,12 @@ async fn give_program(
     kind: DatabaseKind,
     version: Option<&str>,
 ) -> laravel::Result<(bool, Option<u64>)> {
+    // An installation that ends now has to see the site that waits for it.
+    ServerDatabase::query()
+        .filter(ServerDatabase::server_id.eq(server.id))
+        .lock_for_update()
+        .first()
+        .await?;
     let programs = server.programs().await?;
     let there = programs
         .iter()

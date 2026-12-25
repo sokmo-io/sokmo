@@ -525,6 +525,8 @@ pub enum JobProblem {
     NoPackagesForProcessor,
     /// The server has too little memory for one more database program. Nothing was changed.
     ServerTooSmall,
+    /// PostgreSQL refused the settings that leave memory for the program beside it.
+    PostgresRefused,
     /// Something uses the PHP version, so it stays as it is.
     PhpInUse,
     /// `php` in the server's terminal is this version, and there is another one to choose instead.
@@ -696,6 +698,10 @@ impl JobProblem {
                 "MySQL has no packages for this server's processor. MariaDB and PostgreSQL work here."
             }
             Self::ServerTooSmall => "The server has too little memory for one more database. Nothing was changed.",
+            Self::PostgresRefused => {
+                "PostgreSQL did not take its new settings, which leave memory for the new program. Look at its log, then \
+                 try again."
+            }
             Self::PhpInUse => "A service or a running process on the server uses this PHP version.",
             Self::PhpInTerminal => {
                 "This PHP version is the one chosen for the terminal. Choose another one there first."
@@ -1037,6 +1043,18 @@ pub fn start(request: &JobRequest) -> Result<RemoteCommand, ValidationError> {
 /// Reads a job's status.
 pub fn status(id: &str) -> Result<RemoteCommand, ValidationError> {
     about("status", id, 30)
+}
+
+/// Asks systemd whether the unit of a job still works, for a job whose record nobody can read.
+pub fn unit(id: &str) -> Result<RemoteCommand, ValidationError> {
+    job_id_time(id).ok_or(ValidationError::Job)?;
+    Ok(RemoteCommand {
+        key: "job.unit".into(),
+        script: format!("systemctl show --property=ActiveState --value sokmo-job-{id}.service"),
+        display: "Look whether the job still runs".into(),
+        stdin: None,
+        timeout: Duration::from_secs(15),
+    })
 }
 
 /// Stops a job and waits until it ended. A job that already ended keeps its result, and one that

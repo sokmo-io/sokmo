@@ -298,19 +298,13 @@ pub async fn retry(user: &User, pair: &ServerPair) -> laravel::Result<()> {
     if pair.problem == Some(PairProblem::Database) {
         let server = Server::find_or_fail(pair.database_server_id).await?;
         let added = ServerDatabase::on(server.id).await?;
-        let other = added.as_ref().filter(|added| added.state != ProgramState::Failed);
+        let other = added.as_ref().filter(|added| !added.failed());
         if let Some(other) = other.filter(|added| added.program() != pair.program()) {
             invalid!(pair => database_programs::other_program(other.program()));
         }
         // Someone may have installed it from the server's page.
-        if added.is_none_or(|added| added.state == ProgramState::Failed)
-            && let Err(error) = Box::pin(database_programs::install(
-                user,
-                &server,
-                &pair.database_kind,
-                &pair.database_version,
-            ))
-            .await
+        if added.is_none_or(|added| added.failed())
+            && let Err(error) = install_for(user, pair, &server).await
         {
             invalid!(pair => words(error)?);
         }
@@ -385,7 +379,7 @@ pub async fn advance(remote: &dyn Remote, id: u64) -> laravel::Result<Option<Spa
         match ServerDatabase::on(database.id).await? {
             None => return Box::pin(install(&pair, &database)).await,
             Some(added) if added.program() != pair.program() => {
-                if added.state == ProgramState::Failed {
+                if added.failed() {
                     return Box::pin(install(&pair, &database)).await;
                 }
                 let reason = database_programs::other_program(added.program());
@@ -393,7 +387,7 @@ pub async fn advance(remote: &dyn Remote, id: u64) -> laravel::Result<Option<Spa
             }
             Some(added) if added.installing() => return Ok(Some(5.seconds())),
             // The care of the server finds out how it ended, and the minute's check comes again.
-            Some(added) if added.unclear() => return Ok(None),
+            Some(added) if added.state == ProgramState::Unclear => return Ok(None),
             Some(added) if added.state == ProgramState::Failed => {
                 return fail(&pair, &database, PairProblem::Database, added.error).await;
             }
@@ -420,6 +414,13 @@ pub async fn advance(remote: &dyn Remote, id: u64) -> laravel::Result<Option<Spa
     result
 }
 
+/// Asks for the program of the pair, in the version that the server can get.
+async fn install_for(user: &User, pair: &ServerPair, server: &Server) -> laravel::Result<()> {
+    let last = Some(pair.database_version.clone());
+    let version = database_programs::usual_version(server.id, pair.program(), last).await?;
+    Box::pin(database_programs::install(user, server, &pair.database_kind, &version)).await
+}
+
 /// Asks for the program in the name of whoever made the pair.
 async fn install(pair: &ServerPair, server: &Server) -> laravel::Result<Option<Span>> {
     let user = match pair.user_id {
@@ -432,14 +433,7 @@ async fn install(pair: &ServerPair, server: &Server) -> laravel::Result<Option<S
     if !user.can(ServerPolicy::provision, server).await? {
         return fail(pair, server, PairProblem::Panel, None).await;
     }
-    match Box::pin(database_programs::install(
-        &user,
-        server,
-        &pair.database_kind,
-        &pair.database_version,
-    ))
-    .await
-    {
+    match install_for(&user, pair, server).await {
         Ok(()) => Ok(Some(5.seconds())),
         Err(error) => fail(pair, server, PairProblem::Database, Some(words(error)?)).await,
     }

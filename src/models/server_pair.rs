@@ -72,7 +72,7 @@ pub enum PairProblem {
     Database,
     /// The agent of the database server does not know the question yet.
     Agent,
-    /// The agent of the app server does not know the database program yet.
+    /// The agent of the app server does not know the database program yet, or did not say its version.
     AppAgent,
     /// One of the two servers did not let Sokmo in.
     Server,

@@ -40,7 +40,7 @@ use crate::support::writes::won;
 /// How long a server may say that it does not know a job that was just sent.
 const ARRIVAL_MINUTES: i64 = 3;
 /// Longer than the job itself may take. After so long without an answer the panel no longer waits for one.
-const GIVE_UP_MINUTES: i64 = 120;
+pub(super) const GIVE_UP_MINUTES: i64 = 120;
 
 /// How long a change waits for the last deploy of the site. The agent keeps others away for up to two
 /// minutes after a command of a deploy, also when the panel knows that it is over.
@@ -1033,13 +1033,15 @@ pub(super) async fn ask(
             if silent.is_some_and(|since| since <= ago(GIVE_UP_MINUTES)) {
                 News::Lost
             } else {
-                News::Silent(format!(
-                    "Sokmo cannot reach {name} right now. The work goes on there, and Sokmo keeps asking."
-                ))
+                News::Silent(silent_note(name))
             }
         }
     };
     (connection, news)
+}
+
+pub(super) fn silent_note(server: &str) -> String {
+    format!("Sokmo cannot reach {server} right now. The work goes on there, and Sokmo keeps asking.")
 }
 
 fn running(change: &SitePhpChange) -> db::Builder<SitePhpChange> {

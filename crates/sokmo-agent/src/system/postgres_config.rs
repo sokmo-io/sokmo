@@ -134,6 +134,16 @@ esac"#;
 }
 
 pub fn configure(host: &impl Host, t: &Tuning) -> Result<()> {
+    ensure!(write(host, t, false)?, OVERRIDDEN);
+    if pending(host)? {
+        println!("PostgreSQL restart pending");
+    }
+    Ok(())
+}
+
+/// Gives PostgreSQL its settings, or the old ones again when it refuses them. Says whether it loads
+/// `pg_stat_statements`. With `again` it has to read them also when the file has them already.
+pub(super) fn write(host: &impl Host, t: &Tuning, again: bool) -> Result<bool> {
     let v = version(host)?;
     let old = file(host, &v, TUNING, "read", "")?;
     let previous = old.strip_prefix('+');
@@ -147,26 +157,21 @@ pub fn configure(host: &impl Host, t: &Tuning) -> Result<()> {
         file(host, &v, TUNING, "write", &desired)?;
     }
     let result = check(host, &v).and_then(|loaded| {
-        if changed {
+        if changed || again {
             host.exec("/usr/bin/pg_ctlcluster", &[&v, "main", "reload"])?;
         }
         Ok(loaded)
     });
-    let loaded = match result {
+    match result {
         Err(error) if changed => {
             match previous {
                 Some(text) => file(host, &v, TUNING, "write", text)?,
                 None => file(host, &v, TUNING, "remove", "")?,
             };
-            return Err(error.context("PostgreSQL rejected the configuration, previous file restored"));
+            Err(error.context("PostgreSQL rejected the configuration, previous file restored"))
         }
-        result => result?,
-    };
-    ensure!(loaded, OVERRIDDEN);
-    if pending(host)? {
-        println!("PostgreSQL restart pending");
+        result => result,
     }
-    Ok(())
 }
 
 /// Settings that wait, or an address that the server got after the last start. PostgreSQL starts

@@ -316,8 +316,8 @@ impl From<ServerDatabase> for Installation {
         Self {
             kind: added.program(),
             started_at: added.log.first().map_or(added.created_at, |line| line.at),
+            state: added.shown(),
             version: added.version,
-            state: added.state,
             error: added.error,
             log: added.log.0,
             finished_at: added.finished_at,

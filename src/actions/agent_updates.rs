@@ -145,10 +145,17 @@ pub async fn ready_for(connection: &Connection, server: &mut Server, site: &Site
     ))
 }
 
-/// Somebody else can have installed or updated the agent since the panel last looked.
+/// Somebody else can have installed or updated the agent since the panel last looked. Without an answer the
+/// panel keeps what it knew: only its own database makes this an error.
 pub async fn note_version(connection: &Connection, server: &mut Server) -> laravel::Result<()> {
-    if connection.agent()
-        && let Some(found) = read(connection).await?
+    if !connection.agent() {
+        return Ok(());
+    }
+    let found = read(connection).await.unwrap_or_else(|error| {
+        tracing::warn!(server_id = server.id, %error, "could not read the version of the agent");
+        None
+    });
+    if let Some(found) = found
         && server.agent_version.as_deref() != Some(label(found.version).as_str())
     {
         update!(server {
