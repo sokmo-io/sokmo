@@ -36,7 +36,7 @@ The same is true for the sources on the [Security](security-checks.md) page: `ub
 | Discord: `discord.com`, `discordapp.com`, `ptb.discord.com`, `canary.discord.com` | The same | Remove the channel |
 | Telegram: `api.telegram.org` | The same, with the token of your bot and the number of the chat | Remove the channel |
 | Your own webhook | The same as JSON, signed | Remove the channel |
-| Mail: `api.resend.com` | Alerts for an email channel, and invitations: the address, who invites, the team, the role and a link that works for 7 days | `MAIL_MAILER=log`, as in a new panel. See [Mail](mail.md) |
+| Mail: `api.resend.com` | Alerts for an email channel, and invitations: the address, who invites, the team, the role and a link that works for 7 days. Someone new also gets a code that works for 10 minutes | `MAIL_MAILER=log`, as in a new panel. See [Mail](mail.md) |
 | The address for the [sign of life](notifications.md#sign-of-life) | An empty request every minute. When it stops, the service at that address warns you | Remove the address |
 | The website of an app that asks to connect over [MCP](mcp.md), such as `claude.ai`, `anthropic.com`, `chatgpt.com` or `openai.com` | A question for the app's name and return address. Nothing about you | Do not connect the app |
 

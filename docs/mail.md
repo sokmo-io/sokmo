@@ -1,7 +1,7 @@
 # Mail for the panel
 
-A new panel cannot send email. Until you set it up, invitations show you a link to pass on, and an email channel on the
-**Notifications** page says **needs a mail server** and gets nothing. Slack, Discord, Telegram and webhooks work without
+A new panel cannot send email. Until you set it up, invitations show you a link to pass on, the new account is made without
+a code by email, and an email channel on the **Notifications** page says **needs a mail server** and gets nothing. Slack, Discord, Telegram and webhooks work without
 it, so start with one of those if you only want alerts.
 
 Sokmo sends through [Resend](https://resend.com), a mail service with an API. There is no SMTP setting yet, so another

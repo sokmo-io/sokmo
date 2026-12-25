@@ -16,9 +16,11 @@ interface CodeInputProps {
     invalid?: boolean;
     describedBy?: string;
     readOnly?: boolean;
+    /** Which code it is, for screen readers. */
+    label?: string;
 }
 
-/** Six boxes for the code from an authenticator app. */
+/** Six boxes for the code from an authenticator app or an email. */
 export function CodeInput({
     id,
     digits,
@@ -28,6 +30,7 @@ export function CodeInput({
     invalid = false,
     describedBy,
     readOnly = false,
+    label = 'Authenticator code',
 }: CodeInputProps) {
     function enter(index: number, value: string) {
         if (readOnly) return;
@@ -47,7 +50,7 @@ export function CodeInput({
     return (
         <div
             role="group"
-            aria-label="Authenticator code"
+            aria-label={label}
             data-tall
             className={cn('flex items-center gap-1.5 sm:gap-2', invalid && 'otp-error')}
         >

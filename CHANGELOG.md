@@ -7,6 +7,11 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+**Invitations** have a new page. It shows who invites you, to which team, and what you may do there. Someone new types a
+name and a password, then the six-digit code that Sokmo sends to the invited address. The code works for 10 minutes and
+five tries. The page says nothing about whether an address has an account until the code is right. Without a mail server
+there is no code, and the link alone makes the account, as before.
+
 Emails have a design now. An alert about a site shows its last checks and what happened around the first one that failed,
 the daily summary draws when something was down, and an invitation says what you may do in the team. They stay readable when
 a mail program turns them dark, load nothing from the internet, and carry the same words as plain text.

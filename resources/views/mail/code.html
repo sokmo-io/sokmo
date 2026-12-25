@@ -1,0 +1,8 @@
+{% extends "mail.layout" %}
+{% import "mail.parts" as mail %}
+{% block content %}
+{{ mail.title("Your code to join " ~ name, "Type it on the page where you made your account.") }}
+<div class="ink" style="margin-top:26px;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:44px;line-height:52px;font-weight:600;letter-spacing:.12em;color:#15171a">{{ code }}</div>
+{{ mail.small("It works for " ~ minutes ~ " minutes.") }}
+{% endblock %}
+{% block foot %}Nobody from Sokmo or your team will ask you for this code. If you did not ask for it, ignore this email.{% endblock %}

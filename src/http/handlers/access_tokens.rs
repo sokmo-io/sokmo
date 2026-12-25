@@ -34,6 +34,7 @@ pub async fn store(
         _ => Some(laravel::now().plus(90.days()).timestamp()),
     };
     let issued = laravel::db::transaction(async |_| {
+        user.lock_for_security().await?;
         let mut issued = AccessToken::issue_until(&user, &input.name, input.scope, expires_at).await?;
         if let Some(sites) = &sites {
             let ids: Vec<u64> = sites.iter().map(|site| site.id).collect();

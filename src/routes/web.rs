@@ -61,6 +61,10 @@ pub fn routes(route: &mut Router) {
             route.post("/invitation", invitations::store);
             route.post("/invitation/link", invitations::links::store);
             route.post("/invitation/account", invitations::accounts::store);
+            route.put("/invitation/account", invitations::accounts::update);
+            route.delete("/invitation/account", invitations::accounts::destroy);
+            route.post("/invitation/code", invitations::codes::store);
+            route.post("/invitation/replacement", invitations::replacements::store);
             route.delete("/invitation/session", invitations::sessions::destroy);
         });
 

@@ -1,16 +1,21 @@
 use crate::support;
 
 use crate::support::SignsIn as _;
-use app::actions::{team_invitations, team_members};
-use app::models::{AuditLog, Membership, Team, TeamInvitation, TeamRole, User};
+use app::actions::invitation_codes::{self, CodeEmail};
+use app::actions::team_invitations::{self, Registered};
+use app::actions::team_members;
+use app::models::{AuditLog, ClaimedKey, Membership, Server, SshKey, Team, TeamInvitation, TeamRole, User};
 use laravel::mail;
 use laravel::model::{create, joined, update};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
+use serde_json::Value;
 
 const TEAM: &str = "/settings/team";
 const INVITATIONS: &str = "/settings/team/invitations";
 const INVITATION: &str = "/invitation";
+const ACCOUNT: &str = "/invitation/account";
+const CODE: &str = "/invitation/code";
 const EMAIL: &str = "anna@example.com";
 const PASSWORD: &str = "a-long-password";
 
@@ -146,11 +151,7 @@ async fn only_a_hash_is_kept_and_the_link_shows_once(app: Application) -> larave
         }
     }
     let browser = open(&app, None, &token).await;
-    app.post("/invitation/account")
-        .with_cookies_from(&browser)
-        .json(json!({ "name": "Anna", "password": PASSWORD, "password_confirmation": PASSWORD }))
-        .await
-        .assert_redirect_to("/");
+    asks(&app, &browser, "Anna").await.assert_redirect_to("/");
     let diary = serde_json::to_string(&AuditLog::query().get().await?)?;
     assert!(!diary.contains(&token) && !diary.contains(&saved.token_hash));
     Ok(())
@@ -205,7 +206,7 @@ async fn inviting_again_replaces_the_link(app: Application) -> laravel::Result<(
         .equals("invitation.role", "deployer")
         .equals("invitation.invited_by", owner.name.as_str())
         .equals("invitation.email", EMAIL)
-        .equals("invitation.next", "register");
+        .equals("invitation.next", "account");
     Ok(())
 }
 
@@ -318,10 +319,16 @@ async fn the_wrong_account_never_joins_and_can_sign_out(app: Application) -> lar
         .with_cookies_from(&browser)
         .await
         .assert_redirect_to(INVITATION);
+    let invitation = TeamInvitation::query().value(TeamInvitation::public_id).await?;
     app.post("/invitation/account")
         .acting_as(&other)
         .with_cookies_from(&browser)
-        .json(json!({ "name": "Anna", "password": PASSWORD, "password_confirmation": PASSWORD }))
+        .json(json!({
+            "invitation": invitation,
+            "name": "Anna",
+            "password": PASSWORD,
+            "password_confirmation": PASSWORD,
+        }))
         .await
         .assert_redirect_to(INVITATION);
     assert_eq!(members(&team).await?, 1);
@@ -336,7 +343,7 @@ async fn the_wrong_account_never_joins_and_can_sign_out(app: Application) -> lar
     visit(&app, &signed_out)
         .await
         .assert_inertia()
-        .equals("invitation.next", "register");
+        .equals("invitation.next", "account");
     Ok(())
 }
 
@@ -349,17 +356,14 @@ async fn an_existing_account_signs_in_first_and_comes_back(app: Application) -> 
 
     let browser = open(&app, None, &link).await;
     let page = visit(&app, &browser).await;
-    page.assert_inertia().equals("invitation.next", "sign_in");
+    // The page does not say that the address has an account.
+    page.assert_inertia().equals("invitation.next", "account");
     // A signed-out browser can neither join nor take the address over.
     app.post(INVITATION)
         .with_cookies_from(&page)
         .await
         .assert_redirect_to(INVITATION);
-    app.post("/invitation/account")
-        .with_cookies_from(&page)
-        .json(json!({ "name": "Mallory", "password": PASSWORD, "password_confirmation": PASSWORD }))
-        .await
-        .assert_redirect_to(INVITATION);
+    asks(&app, &page, "Mallory").await.assert_redirect_to("/login");
     assert_eq!(members(&team).await?, 1);
     assert_eq!(User::find_or_fail(guest.id).await?.name, guest.name);
 
@@ -387,7 +391,11 @@ async fn someone_new_creates_an_account_and_is_in(app: Application) -> laravel::
     let (owner, team) = support::owner().await?;
     let link = token(&app, &owner, EMAIL, "viewer").await;
     let browser = open(&app, None, &link).await;
-    let send = |body: serde_json::Value| app.post("/invitation/account").with_cookies_from(&browser).json(body);
+    let invitation = TeamInvitation::query().value(TeamInvitation::public_id).await?;
+    let send = |mut body: Value| {
+        body["invitation"] = json!(invitation);
+        app.post("/invitation/account").with_cookies_from(&browser).json(body)
+    };
 
     send(json!({ "name": "", "password": "short", "password_confirmation": "short" }))
         .await
@@ -401,7 +409,8 @@ async fn someone_new_creates_an_account_and_is_in(app: Application) -> laravel::
     created.assert_redirect_to("/");
     let user = User::first_where(User::email.eq(EMAIL)).await?.or_abort(404)?;
     created.assert_authenticated_as(&user);
-    assert!(user.email_verified_at.is_some());
+    // Without a mail server nobody has proved the address.
+    assert!(user.email_verified_at.is_none());
     assert_eq!(user.current_team_id, team.id);
     assert_eq!(team_role(&user, &team).await?, Some(TeamRole::Viewer));
     app.assert_database_missing("users", json!({ "email": "mallory@example.com" }))
@@ -421,12 +430,14 @@ async fn someone_new_creates_an_account_and_is_in(app: Application) -> laravel::
 async fn a_link_works_once_when_two_requests_arrive_together(app: Application) -> laravel::Result<()> {
     let (owner, team) = support::owner().await?;
     let digest = TeamInvitation::digest(&token(&app, &owner, EMAIL, "viewer").await);
-    let password = laravel::hash::Password::from(PASSWORD);
+    let password = || async { laravel::hash::make(&laravel::hash::Password::from(PASSWORD)).await };
+    let (one, two) = (password().await?, password().await?);
     let (first, second) = tokio::join!(
-        team_invitations::register(&digest, "Anna", &password),
-        team_invitations::register(&digest, "Anna", &password),
+        team_invitations::register(&digest, "Anna", one, true),
+        team_invitations::register(&digest, "Anna", two, true),
     );
-    assert_eq!([first?, second?].iter().flatten().count(), 1);
+    let joined = |made: &Registered| matches!(made, Registered::Joined(_));
+    assert_eq!([first?, second?].iter().filter(|made| joined(made)).count(), 1);
     assert_eq!(members(&team).await?, 2);
 
     let (mut guest, _) = support::owner().await?;
@@ -436,8 +447,8 @@ async fn a_link_works_once_when_two_requests_arrive_together(app: Application) -
     .await?;
     let digest = TeamInvitation::digest(&token(&app, &owner, "ben@example.com", "viewer").await);
     let (first, second) = tokio::join!(
-        team_invitations::accept(&digest, &guest),
-        team_invitations::accept(&digest, &guest),
+        team_invitations::accept(&digest, &guest, false),
+        team_invitations::accept(&digest, &guest, false),
     );
     assert_eq!([first?, second?].iter().flatten().count(), 1);
     assert_eq!(members(&team).await?, 3);
@@ -490,11 +501,7 @@ async fn a_dead_link_shows_the_same_page_whatever_the_reason(app: Application) -
     }
     assert!(pages.windows(2).all(|two| two[0] == two[1]), "{pages:?}");
     for browser in &open_pages {
-        app.post("/invitation/account")
-            .with_cookies_from(browser)
-            .json(json!({ "name": "Anna", "password": PASSWORD, "password_confirmation": PASSWORD }))
-            .await
-            .assert_redirect_to(INVITATION);
+        asks(&app, browser, "Anna").await.assert_redirect_to(INVITATION);
     }
     // The owner and two admins, one of them removed again.
     assert_eq!(members(&team).await?, 2);
@@ -589,6 +596,526 @@ async fn the_diary_tells_it_in_sentences(app: Application) -> laravel::Result<()
         ]
     );
     assert!(!serde_json::to_string(&diary)?.contains(EMAIL));
+    let _ = app;
+    Ok(())
+}
+
+/// A new account, as far as the page with the code.
+async fn asks(app: &Application, browser: &TestResponse, name: &str) -> TestResponse {
+    let page = visit(app, browser).await.assert_inertia().page().props["invitation"].clone();
+    let id = if page.is_null() {
+        json!(laravel::str::uuid())
+    } else {
+        page["id"].clone()
+    };
+    asks_for(app, browser, name, id).await
+}
+
+async fn asks_for(app: &Application, browser: &TestResponse, name: &str, invitation: Value) -> TestResponse {
+    app.post(ACCOUNT)
+        .with_cookies_from(browser)
+        .json(json!({
+            "invitation": invitation,
+            "name": name,
+            "password": PASSWORD,
+            "password_confirmation": PASSWORD,
+        }))
+        .await
+}
+
+/// The account that the page of this browser shows.
+async fn waiting(app: &Application, browser: &TestResponse) -> Value {
+    visit(app, browser).await.assert_inertia().page().props["invitation"]["waiting"].clone()
+}
+
+async fn enters(app: &Application, browser: &TestResponse, code: &str) -> TestResponse {
+    let waiting = waiting(app, browser).await;
+    let id = if waiting.is_null() {
+        json!(laravel::str::uuid())
+    } else {
+        waiting
+    };
+    enters_for(app, browser, code, id).await
+}
+
+async fn enters_for(app: &Application, browser: &TestResponse, code: &str, id: Value) -> TestResponse {
+    app.put(ACCOUNT)
+        .with_cookies_from(browser)
+        .json(json!({ "code": code, "waiting": id }))
+        .await
+}
+
+async fn asks_again(app: &Application, browser: &TestResponse) -> TestResponse {
+    let waiting = waiting(app, browser).await;
+    app.post(CODE)
+        .with_cookies_from(browser)
+        .json(json!({ "waiting": waiting }))
+        .await
+}
+
+/// The codes that went out, oldest first.
+fn codes(mail: &mail::MailFake) -> Vec<String> {
+    let sent = mail.sent::<CodeEmail>();
+    sent.iter().map(|sent| sent.mailable().code.clone()).collect()
+}
+
+fn wrong(code: &str) -> String {
+    let next = (code.parse::<u32>().unwrap() + 1) % 1_000_000;
+    format!("{next:06}")
+}
+
+#[laravel::test(app = with_mailer)]
+async fn a_new_account_needs_the_code_from_the_email(app: Application) -> laravel::Result<()> {
+    let mail = mail::fake();
+    let (owner, team) = support::owner().await?;
+    let link = token(&app, &owner, EMAIL, "viewer").await;
+    let browser = open(&app, None, &link).await;
+    let asked = asks(&app, &browser, "Anna").await;
+    asked.assert_redirect_to(INVITATION).assert_guest();
+    mail.assert_sent_to::<CodeEmail>(EMAIL);
+    let code = codes(&mail).remove(0);
+    assert_eq!(code.len(), 6);
+    app.assert_database_missing("users", json!({ "email": EMAIL })).await;
+
+    let page = visit(&app, &browser).await;
+    page.assert_inertia()
+        .equals("invitation.next", "code")
+        .equals("invitation.sends_code", true);
+    // The code is only in the email. The owner sees neither it nor that somebody asked.
+    for body in [
+        asked.text(),
+        page.text(),
+        app.get(TEAM).acting_as(&owner).await.text(),
+        app.get("/audit").acting_as(&owner).await.text(),
+    ] {
+        assert!(!body.contains(&code));
+    }
+
+    let refused = enters(&app, &browser, &wrong(&code)).await;
+    refused.assert_invalid(&["code"]);
+    app.assert_database_missing("users", json!({ "email": EMAIL })).await;
+
+    let joined = enters(&app, &browser, &format!(" {code} ")).await;
+    joined.assert_redirect_to("/");
+    let user = User::first_where(User::email.eq(EMAIL)).await?.or_abort(404)?;
+    joined.assert_authenticated_as(&user);
+    assert_eq!(user.name, "Anna");
+    assert!(user.email_verified_at.is_some());
+    assert_eq!(team_role(&user, &team).await?, Some(TeamRole::Viewer));
+    app.assert_database_empty("team_invitations").await;
+    let password = laravel::hash::Password::from(PASSWORD);
+    assert!(laravel::hash::check(&password, &user.password).await);
+    Ok(())
+}
+
+#[laravel::test(app = with_mailer)]
+async fn a_code_ends_after_five_wrong_ones_or_ten_minutes(app: Application) -> laravel::Result<()> {
+    let mail = mail::fake();
+    app.freeze_second();
+    let (owner, _) = support::owner().await?;
+    let link = token(&app, &owner, EMAIL, "viewer").await;
+    let browser = open(&app, None, &link).await;
+    asks(&app, &browser, "Anna").await.assert_redirect_to(INVITATION);
+    let first = codes(&mail).remove(0);
+    for _ in 0..invitation_codes::TRIES {
+        enters(&app, &browser, &wrong(&first)).await.assert_invalid(&["code"]);
+    }
+    // The right one comes too late, also with the cookies from before the wrong ones.
+    enters(&app, &browser, &first).await.assert_invalid(&["code"]);
+
+    let again = asks_again(&app, &browser).await;
+    again.assert_redirect_to(INVITATION);
+    let second = codes(&mail).remove(1);
+    if second != first {
+        enters(&app, &browser, &first).await.assert_invalid(&["code"]);
+    }
+    app.travel(invitation_codes::MINUTES.minutes());
+    enters(&app, &browser, &second).await.assert_invalid(&["code"]);
+    app.assert_database_missing("users", json!({ "email": EMAIL })).await;
+
+    asks_again(&app, &browser).await;
+    let third = codes(&mail).remove(2);
+    enters(&app, &browser, &third).await.assert_redirect_to("/");
+    Ok(())
+}
+
+#[laravel::test(app = with_mailer)]
+async fn one_address_gets_ten_codes_a_day(app: Application) -> laravel::Result<()> {
+    let mail = mail::fake();
+    // A slow machine must not get an attempt back.
+    app.freeze_time();
+    let (owner, _) = support::owner().await?;
+    let link = token(&app, &owner, EMAIL, "viewer").await;
+    let browser = open(&app, None, &link).await;
+    asks(&app, &browser, "Anna").await.assert_redirect_to(INVITATION);
+    for _ in 1..10 {
+        asks_again(&app, &browser).await.assert_redirect_to(INVITATION);
+    }
+    mail.assert_sent_times::<CodeEmail>(10);
+    // Another browser with the same link has no count of its own.
+    let other = open(&app, None, &link).await;
+    asks(&app, &other, "Anna").await.assert_invalid(&["email"]);
+    asks_again(&app, &browser).await.assert_invalid(&["email"]);
+    mail.assert_sent_times::<CodeEmail>(10);
+    Ok(())
+}
+
+#[laravel::test(app = with_mailer)]
+async fn the_answer_is_the_same_until_the_code_is_right(app: Application) -> laravel::Result<()> {
+    let mail = mail::fake();
+    let (owner, team) = support::owner().await?;
+    let (mut guest, _) = support::owner().await?;
+    update!(guest { email: EMAIL }).await?;
+    let mut answers = Vec::new();
+    let mut browsers = Vec::new();
+    for email in [EMAIL, "new@example.com"] {
+        let link = token(&app, &owner, email, "viewer").await;
+        let browser = open(&app, None, &link).await;
+        let asked = asks(&app, &browser, "Mallory").await;
+        asked.assert_redirect_to(INVITATION);
+        let mut props = visit(&app, &browser).await.assert_inertia().page().props["invitation"].clone();
+        props["email"] = json!(null);
+        props["expires_at"] = json!(null);
+        assert!(!props["waiting"].is_null());
+        props["waiting"] = json!(null);
+        props["id"] = json!(null);
+        answers.push(props);
+        browsers.push(browser);
+    }
+    assert_eq!(answers[0], answers[1]);
+
+    // The person at the address learns that there is an account, and signs in to it.
+    let known = enters(&app, &browsers[0], &codes(&mail)[0]).await;
+    known.assert_redirect_to("/login").assert_guest();
+    let kept = User::find_or_fail(guest.id).await?;
+    assert_eq!((kept.name, kept.password), (guest.name.clone(), guest.password.clone()));
+    assert_eq!(team_role(&guest, &team).await?, None);
+    let signed_in = app
+        .post("/login")
+        .with_cookies_from(&browsers[0])
+        .json(json!({ "email": EMAIL, "password": "password" }))
+        .await;
+    assert!(signed_in.header("location").unwrap().ends_with(INVITATION));
+    Ok(())
+}
+
+#[laravel::test(app = with_mailer)]
+async fn an_account_whose_address_nobody_proved_goes_to_the_person_who_does(app: Application) -> laravel::Result<()> {
+    let mail = mail::fake();
+    let (owner, team) = support::owner().await?;
+    let (mut early, own) = support::owner().await?;
+    update!(early {
+        email: EMAIL,
+        email_verified_at: None::<laravel::time::Timestamp>,
+    })
+    .await?;
+    create!(SshKey {
+        user_id: early.id,
+        name: "early",
+        public_key: "ssh-ed25519 AAAA early",
+        fingerprint: "SHA256:early",
+    })
+    .await?;
+    let version = early.session_version;
+
+    let link = token(&app, &owner, EMAIL, "deployer").await;
+    let browser = open(&app, None, &link).await;
+    asks(&app, &browser, "Anna").await.assert_redirect_to(INVITATION);
+    // Asking alone changes nothing.
+    assert_eq!(User::find_or_fail(early.id).await?.name, early.name);
+    // The right code alone changes nothing either. The person decides.
+    enters(&app, &browser, &codes(&mail)[0])
+        .await
+        .assert_redirect_to(INVITATION);
+    let page = visit(&app, &browser).await;
+    page.assert_inertia().equals("invitation.next", "has_account");
+    let kept = User::find_or_fail(early.id).await?;
+    assert_eq!((kept.name, kept.email_verified_at), (early.name.clone(), None));
+    app.assert_database_has("ssh_keys", json!({ "user_id": early.id }))
+        .await;
+    // A key on root of a server in their own team, which they said was theirs.
+    let claim = |id| ClaimedKey {
+        user_id: id,
+        fingerprint: format!("SHA256:{id}"),
+    };
+    let server = Server::factory()
+        .state(move |server, _| {
+            server
+                .team_id(own.id)
+                .claimed_root_keys(vec![claim(early.id), claim(owner.id)])
+                .verified_root_keys(vec![format!("SHA256:{}", early.id), format!("SHA256:{}", owner.id)])
+        })
+        .create()
+        .await?;
+    let start_over = json!({ "waiting": waiting(&app, &browser).await });
+    let joined = app
+        .post("/invitation/replacement")
+        .with_cookies_from(&browser)
+        .json(start_over)
+        .await;
+    joined.assert_redirect_to("/");
+
+    let user = User::find_or_fail(early.id).await?;
+    joined.assert_authenticated_as(&user);
+    assert_eq!(user.name, "Anna");
+    assert!(user.email_verified_at.is_some());
+    assert_ne!(user.session_version, version);
+    assert!(laravel::hash::check(&laravel::hash::Password::from(PASSWORD), &user.password).await);
+    assert_eq!(team_role(&user, &team).await?, Some(TeamRole::Deployer));
+    app.assert_database_missing("ssh_keys", json!({ "user_id": user.id }))
+        .await;
+    // The Diary of the team that is joined tells it, not the one from before.
+    let teams = AuditLog::query()
+        .filter(AuditLog::action.eq("password.update"))
+        .pluck(AuditLog::team_id)
+        .await?;
+    assert_eq!(teams, [team.id]);
+    // Only the claim of the other owner is left.
+    let server = Server::find_or_fail(server.id).await?;
+    assert_eq!(server.verified_root_keys.to_vec(), [format!("SHA256:{}", owner.id)]);
+    let left = server.claimed_root_keys;
+    assert_eq!(left.iter().map(|claim| claim.user_id).collect::<Vec<_>>(), [owner.id]);
+    Ok(())
+}
+
+#[laravel::test(app = with_mailer)]
+async fn a_waiting_account_belongs_to_its_invitation(app: Application) -> laravel::Result<()> {
+    let mail = mail::fake();
+    let (owner, _) = support::owner().await?;
+    let link = token(&app, &owner, EMAIL, "viewer").await;
+    let browser = open(&app, None, &link).await;
+    asks(&app, &browser, "Anna").await.assert_redirect_to(INVITATION);
+    let code = codes(&mail).remove(0);
+    let first = waiting(&app, &browser).await;
+
+    // Another invitation in the same browser starts at its own form.
+    let other = token(&app, &owner, "ben@example.com", "admin").await;
+    app.post("/invitation/link")
+        .with_cookies_from(&browser)
+        .json(json!({ "token": other }))
+        .await;
+    visit(&app, &browser)
+        .await
+        .assert_inertia()
+        .equals("invitation.next", "account");
+    // The page of the first one is still open.
+    enters_for(&app, &browser, &code, first)
+        .await
+        .assert_redirect_to(INVITATION);
+    for email in [EMAIL, "ben@example.com"] {
+        app.assert_database_missing("users", json!({ "email": email })).await;
+    }
+
+    // Back to the form, for another name.
+    asks(&app, &browser, "Anna").await.assert_redirect_to(INVITATION);
+    let shown = waiting(&app, &browser).await;
+    // A page from before is of another account, and changes nothing.
+    let older = json!({ "waiting": laravel::str::uuid() });
+    app.delete(ACCOUNT).with_cookies_from(&browser).json(older).await;
+    assert_eq!(waiting(&app, &browser).await, shown);
+    app.delete(ACCOUNT)
+        .with_cookies_from(&browser)
+        .json(json!({ "waiting": shown }))
+        .await;
+    visit(&app, &browser)
+        .await
+        .assert_inertia()
+        .equals("invitation.next", "account");
+
+    // A cancelled invitation ends the code too.
+    asks(&app, &browser, "Anna").await.assert_redirect_to(INVITATION);
+    let code = codes(&mail).remove(2);
+    let shown = waiting(&app, &browser).await;
+    TeamInvitation::query()
+        .filter(TeamInvitation::email.eq("ben@example.com"))
+        .delete()
+        .await?;
+    // The page is still open, with the account it showed.
+    assert!(shown.is_string());
+    enters_for(&app, &browser, &code, shown)
+        .await
+        .assert_redirect_to(INVITATION);
+    for email in [EMAIL, "ben@example.com"] {
+        app.assert_database_missing("users", json!({ "email": email })).await;
+    }
+    Ok(())
+}
+
+/// An account without a proved address, whose invitation waits behind the right code.
+async fn proved(app: &Application, mail: &mail::MailFake) -> laravel::Result<(User, Team, TestResponse)> {
+    let (owner, team) = support::owner().await?;
+    let (mut early, _) = support::owner().await?;
+    update!(early {
+        email: EMAIL,
+        email_verified_at: None::<laravel::time::Timestamp>,
+    })
+    .await?;
+    let link = token(app, &owner, EMAIL, "viewer").await;
+    let browser = open(app, None, &link).await;
+    asks(app, &browser, "Anna").await.assert_redirect_to(INVITATION);
+    enters(app, &browser, &codes(mail)[0]).await;
+    Ok((early, team, browser))
+}
+
+#[laravel::test(app = with_mailer)]
+async fn starting_over_happens_completely_or_not_at_all(app: Application) -> laravel::Result<()> {
+    let mail = mail::fake();
+    app.freeze_second();
+    let (early, team, browser) = proved(&app, &mail).await?;
+    let on = json!({ "waiting": waiting(&app, &browser).await });
+    assert!(on["waiting"].is_string());
+    let start_over = async || {
+        app.post("/invitation/replacement")
+            .with_cookies_from(&browser)
+            .json(on.clone())
+            .await
+    };
+    let is_as_before = async || -> laravel::Result<bool> {
+        let now = User::find_or_fail(early.id).await?;
+        Ok((now.name, now.password, now.session_version)
+            == (early.name.clone(), early.password.clone(), early.session_version))
+    };
+    let digest = TeamInvitation::query()
+        .value(TeamInvitation::token_hash)
+        .await?
+        .unwrap();
+    let password = || async { laravel::hash::make(&laravel::hash::Password::from(PASSWORD)).await };
+
+    // Somebody proves the address elsewhere first: this one has to sign in.
+    update!(User::query().filter(User::id.eq(early.id)) { email_verified_at: laravel::now() }).await?;
+    let made = team_invitations::start_over(&digest, "Anna", &password().await?).await?;
+    assert!(matches!(made, Registered::HasAccount));
+    assert!(is_as_before().await?);
+
+    // Joining fails after everything else was written.
+    update!(User::query().filter(User::id.eq(early.id)) {
+        email_verified_at: None::<laravel::time::Timestamp>
+    })
+    .await?;
+    create!(SshKey {
+        user_id: early.id,
+        name: "Laptop",
+        public_key: "ssh-ed25519 AAAA laptop",
+        fingerprint: "SHA256:laptop",
+    })
+    .await?;
+    let refuse = "ALTER TABLE audit_logs ADD CONSTRAINT refused CHECK (action <> 'password.update') NOT VALID";
+    laravel::db::default_connection()?.query(refuse).statement().await?;
+    assert!(
+        team_invitations::start_over(&digest, "Anna", &password().await?)
+            .await
+            .is_err()
+    );
+    assert!(is_as_before().await?);
+    assert_eq!(team_role(&early, &team).await?, None);
+    assert!(TeamInvitation::query().exists().await?);
+    app.assert_database_has("ssh_keys", json!({ "user_id": early.id }))
+        .await;
+
+    // The invitation is cancelled while the page is open.
+    TeamInvitation::query().delete().await?;
+    let made = team_invitations::start_over(&digest, "Anna", &password().await?).await?;
+    assert!(matches!(made, Registered::Gone));
+    start_over().await.assert_redirect_to(INVITATION);
+    assert!(is_as_before().await?);
+    assert_eq!(team_role(&early, &team).await?, None);
+    Ok(())
+}
+
+#[laravel::test(app = with_mailer)]
+async fn a_right_code_waits_ten_minutes_for_the_decision(app: Application) -> laravel::Result<()> {
+    let mail = mail::fake();
+    app.freeze_second();
+    let (early, _, browser) = proved(&app, &mail).await?;
+    let on = json!({ "waiting": waiting(&app, &browser).await });
+    app.travel(invitation_codes::MINUTES.minutes());
+    visit(&app, &browser)
+        .await
+        .assert_inertia()
+        .equals("invitation.next", "account");
+    app.post("/invitation/replacement")
+        .with_cookies_from(&browser)
+        .json(on)
+        .await
+        .assert_redirect_to(INVITATION);
+    assert_eq!(User::find_or_fail(early.id).await?.name, early.name);
+    visit(&app, &browser)
+        .await
+        .assert_inertia()
+        .equals("invitation.next", "account");
+    Ok(())
+}
+
+#[laravel::test(app = with_mailer)]
+async fn a_waiting_account_is_kept_encrypted(app: Application) -> laravel::Result<()> {
+    let _mail = mail::fake();
+    let (owner, _) = support::owner().await?;
+    let link = token(&app, &owner, EMAIL, "viewer").await;
+    let browser = open(&app, None, &link).await;
+    let asked = asks(&app, &browser, "Anna Example").await;
+    let kept = asked.session("team_invitation_account").unwrap();
+    assert!(kept.is_string() && !kept.to_string().contains("Anna Example"));
+    Ok(())
+}
+
+#[laravel::test(app = with_mailer)]
+async fn an_email_that_cannot_be_sent_does_not_count(app: Application) -> laravel::Result<()> {
+    let http = laravel::http::client::fake().with("*", 403);
+    let (owner, _) = support::owner().await?;
+    let link = token(&app, &owner, EMAIL, "viewer").await;
+    let browser = open(&app, None, &link).await;
+    for _ in 0..12 {
+        let refused = asks(&app, &browser, "Anna").await;
+        refused.assert_invalid(&["email"]);
+        assert!(refused.text().contains("could not be sent"), "{}", refused.text());
+    }
+    assert!(!http.sent().is_empty());
+    Ok(())
+}
+
+#[laravel::test(app = with_mailer)]
+async fn signing_in_after_the_right_code_proves_the_address(app: Application) -> laravel::Result<()> {
+    let mail = mail::fake();
+    app.freeze_second();
+    let (early, team, browser) = proved(&app, &mail).await?;
+    let password = laravel::hash::make(&laravel::hash::Password::from(PASSWORD)).await?;
+    update!(User::query().filter(User::id.eq(early.id)) { password }).await?;
+    let signed_in = app
+        .post("/login")
+        .with_cookies_from(&browser)
+        .json(json!({ "email": EMAIL, "password": PASSWORD }))
+        .await;
+    signed_in.assert_redirect_to(INVITATION);
+    app.post(INVITATION)
+        .with_cookies_from(&signed_in)
+        .await
+        .assert_redirect_to("/");
+    let now = User::find_or_fail(early.id).await?;
+    assert!(now.email_verified_at.is_some() && now.name == early.name);
+    assert_eq!(team_role(&early, &team).await?, Some(TeamRole::Viewer));
+    Ok(())
+}
+
+#[laravel::test(app = with_mailer)]
+async fn a_form_of_another_invitation_sends_no_code(app: Application) -> laravel::Result<()> {
+    let mail = mail::fake();
+    let (owner, _) = support::owner().await?;
+    let link = token(&app, &owner, EMAIL, "viewer").await;
+    let browser = open(&app, None, &link).await;
+    let other = asks_for(&app, &browser, "Anna", json!(laravel::str::uuid())).await;
+    other.assert_redirect_to(INVITATION);
+    assert!(codes(&mail).is_empty());
+    asks(&app, &browser, "Anna").await.assert_redirect_to(INVITATION);
+    assert_eq!(codes(&mail).len(), 1);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_change_that_began_before_a_sign_out_changes_nothing(app: Application) -> laravel::Result<()> {
+    let (user, _) = support::owner().await?;
+    assert_eq!(user.lock_for_security().await?.id, user.id);
+    update!(User::query().filter(User::id.eq(user.id)) { session_version += 1 }).await?;
+    assert!(user.lock_for_security().await.is_err());
     let _ = app;
     Ok(())
 }

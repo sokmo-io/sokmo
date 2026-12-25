@@ -37,6 +37,7 @@ export function AuthFrame({
     aside = true,
     features = aside,
     panel = true,
+    beside,
 }: {
     children: ReactNode;
     /** Account page: narrow form column with full-width actions. False for error pages. */
@@ -45,6 +46,8 @@ export function AuthFrame({
     features?: boolean;
     /** Put the content on a card. */
     panel?: boolean;
+    /** Stands beside the form on wide screens, in place of what Sokmo does. */
+    beside?: ReactNode;
 }) {
     return (
         <div className={cn('app-height grid grid-cols-1 bg-canvas text-fg', features && 'lg:grid-cols-2')}>
@@ -64,7 +67,15 @@ export function AuthFrame({
                     {panel ? <div className="plane flex flex-col p-6 sm:p-7">{children}</div> : children}
                 </main>
             </div>
-            {features && (
+            {features && beside && (
+                <aside
+                    aria-label="The invitation"
+                    className="hidden flex-col justify-center border-l border-line bg-sunken px-14 py-16 lg:flex xl:px-20"
+                >
+                    {beside}
+                </aside>
+            )}
+            {features && !beside && (
                 <aside
                     aria-label="What Sokmo does"
                     className="hidden flex-col justify-center border-l border-line bg-sunken px-14 py-16 lg:flex xl:px-20"
