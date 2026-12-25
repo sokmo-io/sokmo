@@ -128,12 +128,12 @@ async fn only_people_who_manage_the_site_may_compare_or_save(app: Application) -
     for path in ["import/preview", "import"] {
         let body = json!({"entries": [entry("API_TOKEN", PASTED)]});
         app.post(url(&site, path))
-            .acting_as(&deployer)
+            .signed_in_as(&deployer)
             .json(body.clone())
             .await
             .assert_forbidden();
         app.post(url(&site, path))
-            .acting_as(&stranger)
+            .signed_in_as(&stranger)
             .json(body)
             .await
             .assert_not_found();
@@ -167,6 +167,39 @@ async fn nobody_can_try_many_values_against_a_secret(app: Application) -> larave
     Ok(())
 }
 
+/// Looking and saving share one count, and a key that stands there twice is no second try.
+#[laravel::test]
+async fn many_values_count_and_not_only_requests(app: Application) -> laravel::Result<()> {
+    app.freeze_second();
+    let (user, site) = live(TeamRole::Admin).await?;
+    let send = |path: &str, entries: Vec<Value>| {
+        app.post(url(&site, path))
+            .signed_in_as(&user)
+            .json(json!({"entries": entries}))
+    };
+    let twice = vec![entry("API_TOKEN", "one"), entry("API_TOKEN", "two")];
+    for path in ["import/preview", "import"] {
+        let answer = send(path, twice.clone()).await;
+        answer.assert_unprocessable();
+        assert!(answer.json()["keys"].is_null());
+        assert!(answer.json().to_string().contains("API_TOKEN is in the list twice."));
+    }
+    let largest: Vec<_> = (0..200).map(|n| entry(&format!("KEY_{n}"), "x")).collect();
+    for n in 0..10 {
+        app.travel(1.minute());
+        let path = if n % 2 == 0 { "import/preview" } else { "import" };
+        let answer = send(path, largest.clone()).await;
+        assert!([200, 302, 422].contains(&answer.status().as_u16()), "{n}");
+    }
+    app.travel(1.minute());
+    for path in ["import/preview", "import"] {
+        send(path, vec![entry("API_TOKEN", "x")]).await.assert_status(429);
+    }
+    app.travel(1.hour());
+    send("import/preview", vec![entry("API_TOKEN", "x")]).await.assert_ok();
+    Ok(())
+}
+
 #[laravel::test]
 async fn a_paste_is_one_save_and_one_restart_and_new_keys_are_secret(app: Application) -> laravel::Result<()> {
     let queue = queue::fake();
@@ -174,7 +207,7 @@ async fn a_paste_is_one_save_and_one_restart_and_new_keys_are_secret(app: Applic
     let page = format!("/sites/{}", site.public_id);
     let response = app
         .post(url(&site, "import"))
-        .acting_as(&user)
+        .signed_in_as(&user)
         .from(&page)
         .json(json!({"restart": true, "entries": [
             entry("API_TOKEN", PASTED),
@@ -234,13 +267,13 @@ async fn a_refused_paste_changes_nothing_and_repeats_no_value(app: Application) 
     ] {
         let answer = app
             .post(url(&site, "import"))
-            .acting_as(&user)
+            .signed_in_as(&user)
             .json(json!({"entries": entries}))
             .await;
         answer.assert_unprocessable().assert_dont_see(PASTED);
         let refused = app
             .post(url(&site, "import"))
-            .acting_as(&user)
+            .signed_in_as(&user)
             .from(&page)
             .header("X-Inertia", "true")
             .json(json!({"entries": entries}))
@@ -268,7 +301,7 @@ async fn before_the_setup_a_paste_only_waits_for_it(app: Application) -> laravel
     })
     .await?;
     app.post(url(&site, "import"))
-        .acting_as(&user)
+        .signed_in_as(&user)
         .json(json!({"entries": [entry("API_TOKEN", PASTED)]}))
         .await
         .assert_redirect();

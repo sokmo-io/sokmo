@@ -2,6 +2,7 @@
 //! to a site.
 
 use crate::support;
+use crate::support::SignsIn as _;
 use crate::support::backups::World;
 
 use std::net::IpAddr;
@@ -984,12 +985,12 @@ async fn no_change_of_the_env_brings_the_storage_of_the_backups(app: Application
     let url = format!("/sites/{}/environment", site.public_id);
     let set = async |key: &str, value: &str| {
         let body = json!({ "key": key, "value": value });
-        world.app.post(&url).acting_as(&world.owner).json(body).await
+        world.app.post(&url).signed_in_as(&world.owner).json(body).await
     };
     let import = async |entries: serde_json::Value| {
         let url = format!("{url}/import");
         let body = json!({ "entries": entries });
-        world.app.post(url).acting_as(&world.owner).json(body).await
+        world.app.post(url).signed_in_as(&world.owner).json(body).await
     };
     let key = "AWS_ACCESS_KEY_ID has the key of your backups. Use a bucket with a key of its own for this site.";
     let bucket = "AWS_BUCKET is the bucket of your backups. Choose another bucket for this site.";
@@ -1056,7 +1057,7 @@ async fn a_change_from_before_the_update_has_to_be_in_use_first(app: Application
         world
             .app
             .post(format!("/sites/{}/environment", site.public_id))
-            .acting_as(&world.owner)
+            .signed_in_as(&world.owner)
             .json(json!({ "key": "APP_NAME", "value": value, "restart": true }))
             .await
             .assert_redirect();

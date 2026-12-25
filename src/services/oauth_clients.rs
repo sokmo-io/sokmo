@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use laravel::container::singleton;
+use laravel::db;
 use laravel::http::client::reqwest;
 use laravel::model::{create, row};
 use laravel::prelude::*;
@@ -14,9 +15,15 @@ use url::{Host, Url};
 use crate::models::OAuthClient;
 use crate::notifications::{is_local_name, is_public_ip};
 use crate::services::dns::Resolver;
-use crate::support::writes::once;
 
 const DOCUMENT_LIMIT: usize = 64 * 1024;
+
+/// The longest address of an app that registers now. Real ones have about a hundred characters.
+const ADDRESS_LIMIT: usize = 2048;
+
+/// Registrations that no person allowed yet, for the whole panel. Apps register once and are allowed
+/// within minutes, so honest ones stay far below this.
+pub const MOST_UNUSED: u64 = 5_000;
 
 #[derive(Deserialize)]
 pub struct Metadata {
@@ -35,8 +42,12 @@ impl Metadata {
         {
             return Err("invalid_client_metadata");
         }
+        let too_long = |uri: &String| !cimd && uri.len() > ADDRESS_LIMIT;
         if !(1..=10).contains(&self.redirect_uris.len())
-            || self.redirect_uris.iter().any(|uri| redirect_url(uri).is_none())
+            || self
+                .redirect_uris
+                .iter()
+                .any(|uri| too_long(uri) || redirect_url(uri).is_none())
         {
             return Err("invalid_redirect_uri");
         }
@@ -59,19 +70,43 @@ impl Metadata {
         Ok(name.to_owned())
     }
 
-    pub async fn register(self) -> laravel::Result<Result<OAuthClient, &'static str>> {
+    pub async fn register(self, most_unused: u64) -> laravel::Result<Result<OAuthClient, &'static str>> {
         let name = match self.validate(false) {
             Ok(name) => name,
             Err(error) => return Ok(Err(error)),
         };
-        let client = once(create!(OAuthClient {
-            client_id: format!("dcr_{}", laravel::str::random(40)),
-            kind: "dcr",
-            name,
-            redirect_uris: json!(self.redirect_uris),
-        }))
-        .await?;
-        Ok(Ok(client))
+        let unused = || OAuthClient::query().filter(OAuthClient::kind.eq("dcr") & OAuthClient::last_used_at.is_null());
+        db::transaction(async |_| {
+            // One after the other, or two would both take the last place.
+            db::query!("SELECT pg_advisory_xact_lock(hashtextextended('oauth registrations', 572))")
+                .statement()
+                .await?;
+            let too_many = (unused().count().await? + 1).saturating_sub(most_unused);
+            if too_many > 0 {
+                // Somebody may still be on the page of a younger one.
+                let an_hour_ago = laravel::now().minus(1.hour()).timestamp();
+                let old = || unused().filter(OAuthClient::created_at.le(an_hour_ago));
+                if old().count().await? < too_many {
+                    return Ok(Err("temporarily_unavailable"));
+                }
+                // One statement for all of them: a panel from before can have more than fit in a list of ids.
+                let oldest = old()
+                    .order_by(OAuthClient::created_at)
+                    .order_by(OAuthClient::id)
+                    .limit(too_many)
+                    .select_column(OAuthClient::id);
+                unused().filter(OAuthClient::id.is_in(oldest)).delete().await?;
+            }
+            let client = create!(OAuthClient {
+                client_id: format!("dcr_{}", laravel::str::random(40)),
+                kind: "dcr",
+                name,
+                redirect_uris: json!(self.redirect_uris),
+            })
+            .await?;
+            Ok(Ok(client))
+        })
+        .await
     }
 }
 
@@ -101,6 +136,11 @@ fn loopback(raw: &str) -> Option<(&str, &str)> {
         .filter(|(_, port)| port.parse::<u16>().is_ok())
         .map_or(authority, |(host, _)| host);
     matches!(host, "localhost" | "127.0.0.1" | "[::1]").then_some((host, suffix))
+}
+
+/// Whether an address leads to an app on the person's own computer.
+pub fn is_loopback(raw: &str) -> bool {
+    loopback(raw).is_some()
 }
 
 fn redirect_url(raw: &str) -> Option<Url> {
@@ -250,7 +290,7 @@ pub async fn resolve(
     dns: &dyn Resolver,
     fetcher: &dyn MetadataFetcher,
 ) -> laravel::Result<Option<OAuthClient>> {
-    if id.len() > 2048 || id.chars().any(char::is_control) {
+    if id.len() > ADDRESS_LIMIT || id.chars().any(char::is_control) {
         return Ok(None);
     }
     if let Some(client) = OAuthClient::first_where(OAuthClient::client_id.eq(id)).await?

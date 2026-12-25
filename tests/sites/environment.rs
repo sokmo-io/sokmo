@@ -1,4 +1,5 @@
 use crate::support;
+use crate::support::SignsIn as _;
 
 use app::actions::{
     deployments::{self, Actor},
@@ -26,7 +27,7 @@ async fn live() -> laravel::Result<(User, Site)> {
 
 async fn save(app: &Application, owner: &User, site: &Site, restart: bool) -> laravel::Result<PushEnvironment> {
     app.post(format!("/sites/{}/environment", site.public_id))
-        .acting_as(owner)
+        .signed_in_as(owner)
         .json(json!({"key":"API_TOKEN","value":support::SECRET,"restart":restart}))
         .await
         .assert_redirect();
@@ -112,7 +113,7 @@ async fn plain_save_supersedes_a_queued_restart_and_can_be_applied_later(app: Ap
     let old = save(&app, &owner, &site, true).await?;
     let path = format!("/sites/{}/environment", site.public_id);
     app.post(&path)
-        .acting_as(&owner)
+        .signed_in_as(&owner)
         .form([("key", "REGION"), ("value", "west")])
         .await
         .assert_redirect();
@@ -183,7 +184,7 @@ async fn restart_failure_never_exposes_output_and_blocks_competing_writes(app: A
     }
     app.job(support::environment_job(&site).await?).await.assert_succeeded();
     app.post(format!("/sites/{}/environment", site.public_id))
-        .acting_as(&owner)
+        .signed_in_as(&owner)
         .json(json!({"key":"COLOR","value":"blue"}))
         .await
         .assert_status(422)
@@ -211,7 +212,7 @@ async fn queued_and_running_deployments_prevent_environment_saves(app: Applicati
     for status in [DeploymentStatus::Queued, DeploymentStatus::Running] {
         update!(deploy { status }).await?;
         app.post(format!("/sites/{}/environment", site.public_id))
-            .acting_as(&owner)
+            .signed_in_as(&owner)
             .json(json!({"key":"COLOR","value":"blue","restart":true}))
             .await
             .assert_status(422)
@@ -261,7 +262,7 @@ async fn setup_and_removal_refuse_saves_and_retries(app: Application) -> laravel
         .await?;
         for url in [path.clone(), format!("{path}/apply")] {
             app.post(url)
-                .acting_as(&owner)
+                .signed_in_as(&owner)
                 .json(json!({"key":"TOKEN","value":support::SECRET,"restart":true}))
                 .await
                 .assert_status(422)

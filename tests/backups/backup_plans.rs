@@ -2,6 +2,7 @@
 
 use crate::support;
 
+use crate::support::SignsIn as _;
 use crate::support::backups::*;
 use crate::support::s3::{self, Mode, local_storage};
 use app::actions::backup_coverage::{Of, SiteCoverage};
@@ -113,6 +114,10 @@ async fn plan(site: &Site) -> laravel::Result<BackupPlan> {
 }
 
 async fn set(world: &World, user: &User, sites: &[Uuid], every: &str, keep: i16) -> laravel::testing::TestResponse {
+    put(world, user, sites, every, keep).signed_in_as(user).await
+}
+
+fn put(world: &World, user: &User, sites: &[Uuid], every: &str, keep: i16) -> laravel::testing::TestRequest {
     world
         .app
         .put("/backup-plans")
@@ -121,7 +126,6 @@ async fn set(world: &World, user: &User, sites: &[Uuid], every: &str, keep: i16)
         .json(json!({
             "sites": sites, "every": every, "keep_days": keep, "storage": world.connection.public_id,
         }))
-        .await
 }
 
 /// These tests are about the nights. The copy that comes at once has its own: `first_copies`.
@@ -1063,6 +1067,62 @@ async fn each_role_plans_what_it_may(app: Application) -> laravel::Result<()> {
         .has_count("sites", 1)
         .has_count("storage", 0);
     assert_eq!(plan(&world.site).await?.every, BackupEvery::Daily);
+    Ok(())
+}
+
+/// Older backups go when the time gets shorter, as when somebody deletes one. The rest of a plan deletes nothing.
+#[laravel::test(app = local_storage)]
+async fn only_a_shorter_time_asks_who_you_are(app: Application) -> laravel::Result<()> {
+    let world = World::ready(app).await?;
+    let (owner, ids) = (&world.owner, [world.site.public_id]);
+    for (every, keep) in [
+        ("daily", 30),
+        ("six_hours", 30),
+        ("daily", 90),
+        ("off", 7),
+        ("daily", 90),
+    ] {
+        put(&world, owner, &ids, every, keep).await.assert_redirect();
+    }
+    for every in ["daily", "six_hours"] {
+        put(&world, owner, &ids, every, 30)
+            .await
+            .assert_status(423)
+            .assert_header("x-sokmo-confirm", "password");
+    }
+    let kept = plan(&world.site).await?;
+    assert_eq!((kept.keep_days, kept.every), (90, BackupEvery::Daily));
+    set(&world, owner, &ids, "daily", 30).await.assert_redirect();
+    assert_eq!(plan(&world.site).await?.keep_days, 30);
+    Ok(())
+}
+
+/// A site that is being removed keeps its plan as it is, so nothing gets shorter.
+#[laravel::test(app = local_storage)]
+async fn a_site_that_is_being_removed_does_not_ask_who_you_are(app: Application) -> laravel::Result<()> {
+    let world = World::ready(app).await?;
+    let mut going = site(&world.team).await?;
+    set(&world, &world.owner, &[going.public_id], "daily", 90)
+        .await
+        .assert_redirect();
+    set(&world, &world.owner, &[world.site.public_id], "daily", 14)
+        .await
+        .assert_redirect();
+    update!(going {
+        removing_at: laravel::now()
+    })
+    .await?;
+    put(
+        &world,
+        &world.owner,
+        &[going.public_id, world.site.public_id],
+        "daily",
+        30,
+    )
+    .await
+    .assert_redirect();
+    assert_eq!(plan(&going).await?.keep_days, 90);
+    assert_eq!(plan(&world.site).await?.keep_days, 30);
     Ok(())
 }
 

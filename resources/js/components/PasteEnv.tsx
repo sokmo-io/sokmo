@@ -74,6 +74,8 @@ export function PasteEnv({ open, ...props }: PasteEnvProps) {
     );
 }
 
+const LIMITED = 'That was a lot of checks. Try again later.';
+
 function Body({
     siteId,
     initial = '',
@@ -128,7 +130,7 @@ function Body({
             const status = responseStatus(failure);
             setError(
                 status === 429
-                    ? 'That was a lot of checks. Try again in a minute.'
+                    ? LIMITED
                     : status === 422
                       ? 'Sokmo can’t save one of these keys. Check the text.'
                       : 'Couldn’t compare the keys. Try again.',
@@ -150,6 +152,11 @@ function Body({
                 },
                 onSuccess: onClose,
                 onError: (errors) => setError(Object.values(errors)[0] ?? 'Couldn’t save the keys.'),
+                onHttpException: ({ status }) => {
+                    if (status !== 429) return;
+                    setError(LIMITED);
+                    return false;
+                },
                 onFinish: () => setBusy(false),
             },
         );

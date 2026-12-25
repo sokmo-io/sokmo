@@ -72,7 +72,7 @@ pub mod everywhere {
         db::transaction(async |_| {
             let mut user = user.lock_for_security().await?;
             trusted_devices::sign_out_everywhere(&mut user).await?;
-            AuditLog::user(&user, "sessions.revoke", &user.email, "succeeded", None).await?;
+            AuditLog::user(&user, "sessions.revoke", "", "succeeded", None).await?;
             Ok(())
         })
         .await?;

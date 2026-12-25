@@ -7,6 +7,7 @@ pub mod dns;
 pub mod github;
 pub mod health_report;
 pub mod jobs;
+pub mod known_browsers;
 pub mod live_logs;
 pub mod oauth_clients;
 pub mod object_storage;

@@ -12,6 +12,8 @@ type Rule = [method: string, address: RegExp, icon: IconSource, text: string];
 
 /** What a person is about to do, for the question before it. The first rule that fits counts. */
 const RULES: Rule[] = [
+    ['post', /^\/sites\/[^/]+\/environment(\/import)?$/, 'env', 'Change what the app’s .env holds'],
+    ['put', /^\/backup-plans$/, Trash, 'Keep backups for a shorter time'],
     ['post', /^\/sites\/[^/]+\/environment\/reveal$/, 'env', 'Show a hidden value'],
     ['post', /^\/sites\/[^/]+\/environment\/settings$/, 'env', 'Change sensitive settings of the app'],
     ['post', /^\/sites\/[^/]+\/database\/password$/, 'database', 'Give the app a new database password'],

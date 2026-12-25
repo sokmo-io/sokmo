@@ -1,7 +1,7 @@
 use crate::support;
 
 use app::jobs::ProvisionServer;
-use app::models::{ProvisionStep, Server, ServerRole, ServerStatus, StepStatus, WebServer};
+use app::models::{AuditLog, ProvisionStep, Server, ServerRole, ServerStatus, StepStatus, TeamRole, User, WebServer};
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
 use sokmo_engine::FakeResponse;
@@ -276,6 +276,51 @@ async fn the_page_counts_the_time_of_the_running_step_only(app: Application) -> 
         .has("steps.1.started_at")
         .equals("steps.1.output", "Get:1 curl\n");
 
+    Ok(())
+}
+
+/// What a step printed can name programs, addresses and settings of the server.
+#[laravel::test]
+async fn only_who_manages_servers_reads_what_a_step_printed(app: Application) -> laravel::Result<()> {
+    let (admin, team) = support::member(TeamRole::Admin).await?;
+    let mut server = Server::factory().provisioning(1).recycle(&team).create().await?;
+    create!(ProvisionStep {
+        server_id: server.id,
+        position: 1,
+        key: "packages",
+        label: "Install base packages",
+        command: "bash",
+        status: StepStatus::Failed,
+        output: "a line of the server",
+        started_at: laravel::now(),
+    })
+    .await?;
+    update!(server {
+        status: ServerStatus::Failed,
+        provision_error: Some("a reason with a line of the server"),
+    })
+    .await?;
+    let meta = json!({ "step": "packages", "reason": "a reason with a line of the server" });
+    AuditLog::user(&admin, "server.provision", &server.name, "failed", Some(meta)).await?;
+    let pages = [
+        (format!("/servers/{}", server.public_id), "a line of the server"),
+        ("/audit".to_owned(), "a reason with a line of the server"),
+    ];
+    for role in [TeamRole::Deployer, TeamRole::Viewer] {
+        let member = User::factory().recycle(&team).with_role(role).create().await?;
+        for (page, line) in &pages {
+            app.get(page).acting_as(&admin).await.assert_ok().assert_see(line);
+            app.get(page).acting_as(&member).await.assert_ok().assert_dont_see(line);
+        }
+        app.get(&pages[0].0)
+            .acting_as(&member)
+            .await
+            .assert_inertia()
+            .equals("steps.0.label", "Install base packages")
+            .equals("steps.0.status", "failed")
+            .missing("steps.0.output")
+            .equals("server.provision_error", "An owner or admin can see why.");
+    }
     Ok(())
 }
 

@@ -6,11 +6,12 @@ use std::sync::Arc;
 
 use app::jobs::{InstallDatabase, SetUpSite};
 use app::models::{
-    AccessToken, Runtime, Server, ServerMetric, ServerRole, ServerStatus, Site, Team, TeamRole, TokenScope, User,
+    AccessToken, AuditLog, Membership, Runtime, Server, ServerMetric, ServerRole, ServerStatus, Site, Team, TeamRole,
+    TokenScope, User,
 };
 use app::services::github::GitHub;
 use app::services::ssh_keys;
-use laravel::model::{create, update};
+use laravel::model::{create, joined, update};
 use laravel::queue;
 use laravel::testing::prelude::*;
 use serde_json::Value;
@@ -436,5 +437,39 @@ async fn who_may_not_create_a_site_asks_github_nothing(app: Application) -> lara
             .await;
     }
     assert!(http.requests().is_empty());
+    Ok(())
+}
+
+/// The pages ask for the role of now, and so does a token that was made before the role changed.
+#[laravel::test]
+async fn repositories_and_dns_need_the_role_of_today(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::member(TeamRole::Admin).await?;
+    let agent = Agent::new(app, &user, &team, TokenScope::Read).await?;
+    let machine = server(&team, "alpha").await?;
+    agent.answer("list_repositories", json!({})).await;
+    let before = agent.http.requests().len();
+    for role in [TeamRole::Deployer, TeamRole::Viewer] {
+        user.teams()
+            .update_join_row(&team, joined!(Membership { role: role }))
+            .await?;
+        for (tool, arguments) in [
+            ("list_repositories", json!({})),
+            ("list_branches", json!({"repository":"acme/shop"})),
+            ("inspect_repository", json!({"repository":"acme/shop"})),
+            (
+                "dns_status",
+                json!({"server_id":machine.id,"domain":"shop.example.com"}),
+            ),
+        ] {
+            assert_eq!(
+                agent.refusal(tool, arguments).await,
+                "Only an owner or admin of the team may do this.",
+                "{tool}"
+            );
+            let last = AuditLog::query().order_by(AuditLog::id.desc()).first_or_fail().await?;
+            assert_eq!((last.action.as_str(), last.result.as_str()), (tool, "denied"));
+        }
+    }
+    assert_eq!(agent.http.requests().len(), before);
     Ok(())
 }

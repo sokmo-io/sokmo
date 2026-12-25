@@ -9,11 +9,11 @@ use url::Url;
 use super::allowed::{self, Allowed};
 use crate::actions::oauth;
 use crate::config::sokmo::Sokmo;
-use crate::models::{AccessTokenPolicy, Team, TokenScope, User};
+use crate::models::{AccessTokenPolicy, OAuthClient, Team, TokenScope, User};
 use crate::services::{
     confirmation,
     dns::Resolver,
-    oauth_clients::{self, MetadataFetcher},
+    oauth_clients::{self, MetadataFetcher, is_loopback},
 };
 
 const PENDING: &str = "oauth.consent";
@@ -55,15 +55,38 @@ impl Authorization {
     fn send(&self, url: Url, key: &str, value: &str) -> laravel::Result<Response> {
         send_back(url, self.state.as_deref(), key, value)
     }
+
+    /// The app asked for something that Sokmo does not do. Nobody has seen a page of ours yet, and anybody
+    /// can register an address, so one that Sokmo does not know is named first.
+    fn refuse(&self, client: &OAuthClient, url: Url, error: &str) -> laravel::Result<Response> {
+        if client.verified() || is_loopback(&self.redirect_uri) {
+            return self.send(url, "error", error);
+        }
+        head::merge(Head::new().title("Couldn’t connect"));
+        Ok(inertia::render(
+            "OAuth/Refused",
+            props! {
+                client_name => &client.name,
+                redirect_host => host(&url).to_owned(),
+                back => answer(url, self.state.as_deref(), "error", error).to_string(),
+            },
+        )
+        .into_response())
+    }
 }
 
-/// Leaves the panel for the app's own address, with the answer it waits for.
-pub(super) fn send_back(mut url: Url, state: Option<&str>, key: &str, value: &str) -> laravel::Result<Response> {
+/// The app's own address with the answer it waits for.
+fn answer(mut url: Url, state: Option<&str>, key: &str, value: &str) -> Url {
     url.query_pairs_mut().append_pair(key, value);
     if let Some(state) = state {
         url.query_pairs_mut().append_pair("state", state);
     }
-    Ok(inertia::location(url.as_str())?.into_response())
+    url
+}
+
+/// Leaves the panel for the app's own address.
+pub(super) fn send_back(url: Url, state: Option<&str>, key: &str, value: &str) -> laravel::Result<Response> {
+    Ok(inertia::location(answer(url, state, key, value).as_str())?.into_response())
 }
 
 // Only this session can redeem the consent page, and its posted fields cannot
@@ -94,7 +117,7 @@ pub async fn create(
     let url = client.callback(&params.redirect_uri).or_abort(400)?;
     let max_scope = match params.requested_scope() {
         Ok(scope) => scope,
-        Err(error) => return params.send(url, "error", error),
+        Err(error) => return params.refuse(&client, url, error),
     };
     let nonce = laravel::str::random(40);
     request.session()?.put(

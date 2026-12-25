@@ -837,7 +837,10 @@ export default function ServersShow(page: ServerShowPageProps) {
                                         : 'This takes a few minutes. You can leave this page; setup keeps going and every step is logged.'}
                             </p>
                             <SetupBar total={items.length} done={done} failed={failed} waits={server.setup_waits} />
-                            {failed && server.provision_error && (
+                            {failed && server.provision_error && !canManage && (
+                                <p className="text-[12.5px] leading-relaxed text-fg-2">{server.provision_error}</p>
+                            )}
+                            {failed && server.provision_error && canManage && (
                                 <pre className="rounded-md border border-danger-line bg-danger-muted px-3 py-2.5 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap text-danger-fg [overflow-wrap:anywhere]">
                                     {server.provision_error}
                                 </pre>
@@ -1027,18 +1030,16 @@ function RootKeyAccess({
         <>
             {found && found.length > 0 && (
                 <div className="mb-2">
-                    <p className="mb-1">Keys already on root. Pick yours so setup knows you can log in:</p>
+                    <p className="mb-1">
+                        The server says these keys are on root. Pick yours only if the fingerprint is the same as on
+                        your computer:
+                    </p>
                     <ul className="flex flex-col gap-1.5">
                         {found.map((key) => (
-                            <li
-                                key={key.fingerprint}
-                                className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1"
-                            >
+                            <li key={key.fingerprint} className="flex items-center justify-between gap-3">
                                 <span className="min-w-0 [overflow-wrap:anywhere]">
                                     <bdi className="font-medium">{key.comment || key.kind}</bdi>{' '}
-                                    <code className="font-mono text-[11px] opacity-75" title={key.fingerprint}>
-                                        {key.fingerprint.slice(7, 19)}…
-                                    </code>
+                                    <code className="block font-mono text-[11px] opacity-75">{key.fingerprint}</code>
                                 </span>
                                 <Button
                                     size="sm"
@@ -1097,12 +1098,10 @@ function RootKeyAccess({
                     {keys.length > 0 && (
                         <ul className="divide-y divide-line-muted border-y border-line">
                             {keys.map((key) => (
-                                <li key={key.id} className="flex items-center justify-between gap-3 py-2.5">
+                                <li key={key.fingerprint} className="flex items-center justify-between gap-3 py-2.5">
                                     <div className="min-w-0 [overflow-wrap:anywhere]">
                                         <div className="text-[13px]">{key.name}</div>
-                                        <code className="font-mono text-[11px] text-fg-muted" title={key.fingerprint}>
-                                            {key.fingerprint.slice(0, 19)}…
-                                        </code>
+                                        <code className="font-mono text-[11px] text-fg-muted">{key.fingerprint}</code>
                                     </div>
                                     {key.on_root ? (
                                         <span className="shrink-0 text-[12px] text-success-fg">On root</span>

@@ -2,6 +2,7 @@
 //! database cannot be read without it.
 
 use crate::support;
+use crate::support::SignsIn as _;
 
 use app::jobs::{RunDeployment, ServerUpkeep};
 use app::models::{AuditLog, Deployment, DeploymentStatus, SetupStatus, Site, TeamRole, User};
@@ -148,7 +149,7 @@ async fn a_new_app_key_after_a_failed_setup_is_not_on_the_server_yet(app: Applic
     };
     let change = async |key: &str, value: &str| {
         app.post(format!("/sites/{}/environment", site.public_id))
-            .acting_as(&owner)
+            .signed_in_as(&owner)
             .json(json!({"key": key, "value": value, "restart": false}))
             .await
             .assert_redirect();
@@ -195,7 +196,7 @@ async fn a_new_app_key_counts_as_saved_only_when_the_server_has_it(app: Applicat
 
     let new = "base64:bmV3LW5ldy1uZXctbmV3LW5ldy1uZXctbmV3LW5ldzE=";
     app.post(format!("/sites/{}/environment", site.public_id))
-        .acting_as(&owner)
+        .signed_in_as(&owner)
         .json(json!({"key": "APP_KEY", "value": new, "restart": false}))
         .await
         .assert_redirect();
@@ -206,7 +207,7 @@ async fn a_new_app_key_counts_as_saved_only_when_the_server_has_it(app: Applicat
 
     support::FakeRemote::new().install(&app);
     app.post(format!("/sites/{}/environment", site.public_id))
-        .acting_as(&owner)
+        .signed_in_as(&owner)
         .json(json!({"key": "APP_NAME", "value": "Shop", "restart": false}))
         .await
         .assert_redirect();

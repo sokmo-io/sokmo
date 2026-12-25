@@ -7,6 +7,7 @@ mod access_tokens;
 mod auth;
 mod confirmations;
 mod connected_services;
+mod diary;
 mod mcp;
 mod mcp_new_sites;
 mod oauth;

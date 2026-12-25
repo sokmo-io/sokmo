@@ -836,9 +836,7 @@ async fn connected_with_keys(
 }
 
 #[laravel::test(app=panel)]
-async fn claiming_a_reported_key_verifies_access_without_ssh_and_matches_the_next_server(
-    app: Application,
-) -> laravel::Result<()> {
+async fn claiming_a_reported_key_verifies_access_on_this_server_only(app: Application) -> laravel::Result<()> {
     let queue = queue::fake();
     let runner = support::FakeRemote::new().install(&app);
     let (user, _) = support::owner().await?;
@@ -853,32 +851,95 @@ async fn claiming_a_reported_key_verifies_access_without_ssh_and_matches_the_nex
         .json(json!({"fingerprint":OWNER_FP}))
         .await
         .assert_redirect_to(&path);
-    let key = SshKey::first_where(SshKey::user_id.eq(user.id)).await?.unwrap();
-    assert_eq!(key.name, "dev@laptop");
-    assert_eq!(key.public_key, OWNER_KEY);
-    assert_eq!(key.fingerprint, OWNER_FP);
+    // The server says whose key it is. The account of the person gets no key from a server.
+    assert!(!SshKey::query().exists().await?);
     assert_eq!(
         Server::find_or_fail(server.id).await?.verified_root_keys.as_slice(),
         [OWNER_FP]
     );
-    app.assert_database_missing("audit_logs", json!({"action":"ssh_key.claim"}))
-        .await;
+    let row = AuditLog::first_where(AuditLog::action.eq("server.root_key.claim")).await?;
+    let row = row.or_abort(500)?;
+    assert_eq!(
+        (row.target.as_str(), row.actor_name.as_str()),
+        ("node1", user.name.as_str())
+    );
+    assert_eq!(row.meta, Some(json!({"key":"dev@laptop","fingerprint":OWNER_FP})));
     assert!(runner.history().is_empty());
     app.get(&path)
         .acting_as(&user)
         .await
         .assert_inertia()
         .missing("server.connection.found_keys")
-        .equals("server.root_key_choices.0.on_root", true);
+        .equals(
+            "server.root_key_choices",
+            json!([{"name":"dev@laptop","fingerprint":OWNER_FP,"on_root":true,"signed_in":true}]),
+        );
     app.post(format!("{path}/provision"))
         .acting_as(&user)
         .json(json!({}))
         .await
         .assert_redirect_to(&path);
     queue.assert_pushed_where::<ProvisionServer>(|job| job.server.id == server.id && !job.server.console_access);
-    let next = connected(&app, &user, &[OWNER_FP]).await?;
-    assert_eq!(next.status, ServerStatus::Provisioning);
-    queue.assert_pushed_times::<ProvisionServer>(2);
+    let next = connected_with_keys(&app, &user, &[OWNER_FP], &[OWNER_KEY]).await?;
+    assert_eq!(next.status, ServerStatus::Waiting);
+    app.get(format!("/servers/{}", next.public_id))
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("server.connection.found_keys.0.fingerprint", OWNER_FP);
+    queue.assert_pushed_times::<ProvisionServer>(1);
+    Ok(())
+}
+
+/// The person who picked the key has it. It counts while they own the team, and another owner picks their own.
+#[laravel::test(app=panel)]
+async fn a_picked_key_counts_only_while_that_person_is_an_owner(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let _runner = support::FakeRemote::new().install(&app);
+    for leaves in [true, false] {
+        let (sam, team) = support::owner().await?;
+        let kim = User::factory().create().current_team_id(team.id).await?;
+        let role = TeamRole::Owner;
+        kim.teams().attach((team.id, joined!(Membership { role }))).await?;
+        let server = connected_with_keys(&app, &sam, &[OWNER_FP], &[OWNER_KEY]).await?;
+        let path = format!("/servers/{}", server.public_id);
+        let claim = async |user: &User| {
+            app.post(format!("{path}/root-keys/claim"))
+                .signed_in_as(user)
+                .json(json!({"fingerprint":OWNER_FP}))
+                .await
+                .assert_redirect_to(&path);
+        };
+        let on_root_of = async |user: &User| {
+            let team = app.get("/settings/team").acting_as(user).await;
+            let members = team.assert_inertia().page().props["members"].clone();
+            let sam = members.as_array().unwrap().iter().find(|row| row["name"] == sam.name);
+            sam.map(|row| row["root_servers"].clone())
+        };
+        claim(&sam).await;
+        assert_eq!(on_root_of(&kim).await, Some(json!(["node1"])));
+        if leaves {
+            sam.teams().detach(team.id).await?;
+        } else {
+            let role = TeamRole::Admin;
+            sam.teams().update_join_row(&team, joined!(Membership { role })).await?;
+        }
+
+        let server = Server::find_or_fail(server.id).await?;
+        assert!(app::actions::connect::owner_keys(&server).await?.is_empty());
+        let start = || app.post(format!("{path}/provision")).acting_as(&kim).json(json!({}));
+        start().await.assert_invalid(&["server"]);
+        queue.assert_pushed_times::<ProvisionServer>(usize::from(!leaves));
+        app.get(&path)
+            .acting_as(&kim)
+            .await
+            .assert_inertia()
+            .equals("server.root_key_choices", json!([]))
+            .equals("server.connection.found_keys.0.fingerprint", OWNER_FP);
+        claim(&kim).await;
+        start().await.assert_redirect_to(&path);
+        queue.assert_pushed_where::<ProvisionServer>(|job| job.server.id == server.id);
+    }
     Ok(())
 }
 
@@ -892,8 +953,11 @@ async fn a_key_without_a_comment_uses_the_server_name_and_cannot_be_claimed_afte
     let url = format!("/servers/{}/root-keys/claim", server.public_id);
     let claim = || app.post(&url).signed_in_as(&user).json(json!({"fingerprint":OWNER_FP}));
     claim().await.assert_redirect();
-    let key = SshKey::first_where(SshKey::user_id.eq(user.id)).await?.unwrap();
-    assert_eq!(key.name, "Key on node1");
+    app.get(format!("/servers/{}", server.public_id))
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("server.root_key_choices.0.name", "Key on node1");
     update!(server { provision_step: 4 }).await?;
     claim().await.assert_invalid(&["ssh_key_id"]);
     Ok(())
@@ -913,6 +977,13 @@ async fn claiming_an_already_saved_key_keeps_its_name_and_marks_it_once(app: App
     }
     assert_eq!(SshKey::query().filter(SshKey::user_id.eq(user.id)).count().await?, 1);
     assert_eq!(SshKey::find_or_fail(key.id).await?.name, "MacBook");
+    let rows = AuditLog::query().filter(AuditLog::action.eq("server.root_key.claim"));
+    assert_eq!(rows.count().await?, 1);
+    app.get(format!("/servers/{}", server.public_id))
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .has_count("server.root_key_choices", 1);
     assert_eq!(
         Server::find_or_fail(server.id).await?.verified_root_keys.as_slice(),
         [OWNER_FP]

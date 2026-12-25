@@ -455,13 +455,13 @@ async fn environment_values_are_stored_encrypted_and_never_shown(app: Applicatio
     let path = format!("/sites/{}/environment", site.public_id);
 
     app.post(&path)
-        .acting_as(&user)
+        .signed_in_as(&user)
         .from(&path)
         .form([("key", "STRIPE_SECRET"), ("value", "sk_live_do_not_leak")])
         .await
         .assert_redirect_to(&path);
     app.post(&path)
-        .acting_as(&user)
+        .signed_in_as(&user)
         .from(&path)
         .form([("key", "MAIL_FROM_NAME"), ("value", "Sokmo Mailer")])
         .await
@@ -495,7 +495,7 @@ async fn environment_values_are_stored_encrypted_and_never_shown(app: Applicatio
     .equals("env_keys.0.key", "STRIPE_SECRET");
 
     app.post(&path)
-        .acting_as(&user)
+        .signed_in_as(&user)
         .from(&path)
         .form([("key", "STRIPE_SECRET"), ("remove", "1")])
         .await
@@ -504,7 +504,7 @@ async fn environment_values_are_stored_encrypted_and_never_shown(app: Applicatio
     assert_eq!(stored.environment_keys(), ["MAIL_FROM_NAME"]);
 
     app.post(&path)
-        .acting_as(&user)
+        .signed_in_as(&user)
         .from(&path)
         .form([("key", "lower case"), ("value", "x")])
         .await
@@ -614,7 +614,7 @@ async fn reveals_are_explicit_audited_and_never_cached(app: Application) -> lara
     }
     let value = r#"UniqueValue "Live" #1"#;
     app.post(&path)
-        .acting_as(&user)
+        .signed_in_as(&user)
         .from(&path)
         .form([("key", "APP_ENV"), ("value", value)])
         .await
@@ -684,7 +684,7 @@ async fn secrets_require_a_replacement_to_become_config(app: Application) -> lar
         json!({"key":"COLOR","type":"secret"}),
     ] {
         app.post(&path)
-            .acting_as(&user)
+            .signed_in_as(&user)
             .from(&path)
             .json(body)
             .await
@@ -698,7 +698,7 @@ async fn secrets_require_a_replacement_to_become_config(app: Application) -> lar
         json!({"key":"COLOR","type":"config","value":" "}),
         json!({"key":"COLOR","type":"bogus","value":"x"}),
     ] {
-        app.post(&path).acting_as(&user).json(body).await.assert_status(422);
+        app.post(&path).signed_in_as(&user).json(body).await.assert_status(422);
     }
     app.post(format!("{path}/reveal"))
         .signed_in_as(&user)
@@ -706,7 +706,7 @@ async fn secrets_require_a_replacement_to_become_config(app: Application) -> lar
         .await
         .assert_forbidden();
     app.post(&path)
-        .acting_as(&user)
+        .signed_in_as(&user)
         .from(&path)
         .form([("key", "COLOR"), ("type", "config"), ("value", "green")])
         .await
@@ -718,7 +718,7 @@ async fn secrets_require_a_replacement_to_become_config(app: Application) -> lar
         .await;
     assert_eq!(result.json(), json!({"value":"green"}));
     app.post(&path)
-        .acting_as(&user)
+        .signed_in_as(&user)
         .from(&path)
         .form([("key", "COLOR"), ("remove", "1")])
         .await
@@ -753,7 +753,7 @@ async fn environment_values_reject_nul_and_line_separators(app: Application) -> 
     let path = format!("/sites/{}/environment", site.public_id);
     for separator in ['\x0b', '\x0c', '\0', '\u{85}', '\u{2028}', '\u{2029}'] {
         app.post(&path)
-            .acting_as(&owner)
+            .signed_in_as(&owner)
             .json(json!({"key":"REGION","value":format!("north{separator}APP_DEBUG=true")}))
             .await
             .assert_status(422)

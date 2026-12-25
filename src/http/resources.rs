@@ -1495,7 +1495,7 @@ fn target_of(entry: &AuditLog) -> Option<(TargetKind, TargetKey)> {
             return Some((TargetKind::User, TargetKey::Unnamed));
         }
         "team.create" => return Some((TargetKind::Team, TargetKey::Unnamed)),
-        // The target is the member's email address, which other members need not see linked.
+        // The actor is the member. Other members need not read an email address here.
         "two_factor.enable" | "two_factor.disable" | "login" | "sessions.revoke" => {
             return Some((TargetKind::User, TargetKey::Unnamed));
         }
@@ -1772,7 +1772,9 @@ impl AuditDetail {
             installed: text(meta.and_then(|meta| meta.get("installed"))),
             answered: text(meta.and_then(|meta| meta.get("answered"))),
             step: text(meta.and_then(|meta| meta.get("step"))),
-            reason: text(meta.and_then(|meta| meta.get("reason"))),
+            // Why a setup stopped can hold what the server printed.
+            reason: text(meta.and_then(|meta| meta.get("reason")))
+                .filter(|_| may_manage || entry.action != "server.provision"),
             words,
         };
 
@@ -1789,7 +1791,7 @@ fn describe(entry: &AuditLog, may_manage: bool) -> String {
         .and_then(Value::as_str)
         .map(short_sha)
         .unwrap_or("a release");
-    let target = &entry.target;
+    let target = entry.shown_target();
     let over_mcp = if entry.actor_type == ActorType::Agent {
         " over MCP"
     } else {
@@ -1876,7 +1878,7 @@ fn describe(entry: &AuditLog, may_manage: bool) -> String {
             let meta = entry.meta.as_ref();
             let project = meta.and_then(|m| m["project"].as_str()).unwrap_or("another project");
             let what = match (meta.is_some_and(|m| m["names"].is_array()), entry.action.as_str()) {
-                (true, _) => target.clone(),
+                (true, _) => target.to_owned(),
                 (false, "server.moved") => format!("the server {target}"),
                 (false, _) => format!("the site {target}"),
             };
@@ -2247,6 +2249,10 @@ fn phrase(action: &str) -> Option<(&'static str, &'static str)> {
         "server.postgres_restart" => ("restarted PostgreSQL on", "restart PostgreSQL on"),
         "server.reboot_window" => ("changed the reboot window of", "change the reboot window of"),
         "server.root_key.add" => ("added an SSH key to root on", "add an SSH key to root on"),
+        "server.root_key.claim" => (
+            "picked their own SSH key on root of",
+            "pick their own SSH key on root of",
+        ),
         "server.update" => ("changed the settings of", "change the settings of"),
         "server.visitors" | "set_visitors" => (
             "changed what visitors without a site get on",

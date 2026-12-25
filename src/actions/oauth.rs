@@ -63,11 +63,15 @@ pub async fn allow(user: &User, client: &OAuthClient, host: &str, scope: TokenSc
             .update()
             .revoked_at(laravel::now())
             .await?;
-        OAuthClient::query()
+        let known = OAuthClient::query()
             .filter(OAuthClient::id.eq(client.id))
             .update()
             .last_used_at(laravel::now())
             .await?;
+        if known == 0 {
+            // It made room for a newer one while the page was open. The app has to register again.
+            return Err(laravel::abort(400));
+        }
         let grant = create!(OAuthGrant {
             client_id: client.id,
             user_id: user.id,
@@ -503,11 +507,13 @@ pub async fn prune() -> laravel::Result<()> {
         .filter(OAuthToken::expires_at.le(now.timestamp()))
         .delete()
         .await?;
+    // An app that started on a Friday still has its registration on Monday. A document from the web is
+    // only a copy, and is fetched again.
     OAuthClient::query()
+        .filter(OAuthClient::last_used_at.is_null())
         .filter(
-            OAuthClient::kind.eq("dcr")
-                & OAuthClient::last_used_at.is_null()
-                & OAuthClient::created_at.le(now.minus(7.days()).timestamp()),
+            (OAuthClient::kind.eq("dcr") & OAuthClient::created_at.le(now.minus(3.days()).timestamp()))
+                | (OAuthClient::kind.eq("cimd") & OAuthClient::expires_at.le(now.timestamp())),
         )
         .delete()
         .await?;

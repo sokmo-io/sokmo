@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use crate::actions::oauth::{self, Exchange, issuer, resource};
 use crate::http::handlers::agents;
 use crate::models::{AccessTokenPolicy, OAuthGrant, User};
-use crate::services::oauth_clients::Metadata;
+use crate::services::oauth_clients::{MOST_UNUSED, Metadata};
 
 const SCOPES: [&str; 3] = ["read", "deploy", "admin"];
 
@@ -89,16 +89,25 @@ pub mod registrations {
     use super::*;
 
     pub async fn store(request: Request) -> laravel::Result<Response> {
-        if let Some(response) = throttle(&request, "register", Limit::per_minute(10)).await? {
-            return Ok(response);
+        // An app registers once, so an office of 200 people has room for one new app each a day.
+        for (bucket, limit) in [
+            ("register", Limit::per_minute(10)),
+            ("register-day", Limit::per_day(200)),
+        ] {
+            if let Some(response) = throttle(&request, bucket, limit).await? {
+                return Ok(response);
+            }
         }
         let Some(metadata) =
             body(&request, "application/json").and_then(|data| serde_json::from_slice::<Metadata>(data).ok())
         else {
             return Ok(error("invalid_client_metadata"));
         };
-        let client = match metadata.register().await? {
+        let client = match metadata.register(MOST_UNUSED).await? {
             Ok(client) => client,
+            Err(code @ "temporarily_unavailable") => {
+                return Ok((StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error": code}))).into_response());
+            }
             Err(code) => return Ok(error(code)),
         };
         let response = json!({

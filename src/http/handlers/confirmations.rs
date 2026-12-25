@@ -98,7 +98,7 @@ pub mod passkey {
         if assertion.expected != Some(user.id) {
             invalid!(passkey => passkeys::INVALID);
         }
-        passkey_sessions::verify(assertion, false).await?;
+        passkey_sessions::verify(assertion, false, |_| true).await?;
         confirmation::record(&session);
         Ok(StatusCode::NO_CONTENT)
     }

@@ -254,3 +254,86 @@ async fn the_per_email_limit_does_not_reveal_accounts(app: Application) -> larav
 
     Ok(())
 }
+
+/// One network that tries many addresses is slowed down. Signing in does not use the limit up, so many
+/// people can start their day behind one office address.
+#[laravel::test]
+async fn failed_logins_of_one_network_count_together(app: Application) -> laravel::Result<()> {
+    app.freeze_time();
+    let user = User::factory().with_role(TeamRole::Owner).create().await?;
+    let attempt = async |ip: [u8; 4], email: &str, password: &str| {
+        app.post("/login")
+            .with_ip(ip)
+            .form([("email", email), ("password", password)])
+            .await
+    };
+    let office = [198, 51, 100, 7];
+    for person in 0..30 {
+        // One account has 20 tries in an hour.
+        if person < 15 {
+            attempt(office, user.email.as_str(), "password")
+                .await
+                .assert_authenticated_as(&user);
+        }
+        attempt(office, &format!("person-{person}@example.com"), "not-a-real-secret")
+            .await
+            .assert_invalid_messages(&[("email", "do not match our records")]);
+    }
+    attempt(office, "person-31@example.com", "not-a-real-secret")
+        .await
+        .assert_invalid_messages(&[("email", "Too many login attempts")]);
+    attempt([198, 51, 100, 8], "person-31@example.com", "not-a-real-secret")
+        .await
+        .assert_invalid_messages(&[("email", "do not match our records")]);
+    Ok(())
+}
+
+/// Somebody else's guesses do not keep out a person whose browser signed in to the account before.
+#[laravel::test]
+async fn a_browser_that_signed_in_before_has_its_own_limit(app: Application) -> laravel::Result<()> {
+    app.freeze_time();
+    let user = User::factory().with_role(TeamRole::Owner).create().await?;
+    let other = User::factory().with_role(TeamRole::Owner).create().await?;
+    let sign_in = |email: &str, password: &str| app.post("/login").form([("email", email), ("password", password)]);
+    let known = sign_in(&user.email, "password").await;
+    let signed_out = app.post("/logout").with_cookies_from(&known).await;
+    let of_other = sign_in(&other.email, "password").await;
+    let other_out = app.post("/logout").with_cookies_from(&of_other).await;
+
+    for ip in 1..=4 {
+        for _ in 0..5 {
+            sign_in(&user.email, "not-a-real-secret")
+                .with_ip([198, 51, 100, ip])
+                .await
+                .assert_invalid(&["email"]);
+        }
+    }
+    let refused = [("email", "Too many login attempts")];
+    sign_in(&user.email, "password").await.assert_invalid_messages(&refused);
+    // An account of one's own is no way around the limit of another one.
+    sign_in(&user.email, "password")
+        .with_cookies_from(&of_other)
+        .with_cookies_from(&other_out)
+        .await
+        .assert_invalid_messages(&refused);
+    sign_in(&user.email, "password")
+        .with_cookies_from(&known)
+        .with_cookies_from(&signed_out)
+        .await
+        .assert_authenticated_as(&user);
+
+    // It has a limit too.
+    for _ in 0..5 {
+        sign_in(&user.email, "not-a-real-secret")
+            .with_cookies_from(&known)
+            .with_cookies_from(&signed_out)
+            .await
+            .assert_invalid_messages(&[("email", "do not match our records")]);
+    }
+    sign_in(&user.email, "password")
+        .with_cookies_from(&known)
+        .with_cookies_from(&signed_out)
+        .await
+        .assert_invalid_messages(&refused);
+    Ok(())
+}

@@ -4,11 +4,12 @@ use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
 use serde::Serialize;
+use serde_json::json;
 
 use crate::actions::team_members::role_of;
 use crate::http::daily;
 use crate::http::resources::{AuditDetail, AuditTarget};
-use crate::models::{ActorType, AuditLog, Team, User};
+use crate::models::{ABOUT_THE_PERSON, ActorType, AuditLog, Team, User};
 
 #[laravel::query]
 pub struct Filters {
@@ -32,15 +33,41 @@ struct Entry {
     meta: Option<AuditDetail>,
 }
 
-/// An entry keeps the domain of its site, and people search for the name.
-async fn domains_of(team_id: u64, name: &str) -> laravel::Result<Vec<String>> {
+/// What one search may ask: more than anybody types to find an entry, and each word reads the index again.
+const SEARCH_CHARS: usize = 200;
+const SEARCH_WORDS: usize = 10;
+
+/// The words of a search as patterns, each once.
+fn patterns(search: &str) -> Vec<String> {
+    let search: String = search.chars().take(SEARCH_CHARS).collect();
+    let mut words: Vec<String> = vec![];
+    for word in search.split_whitespace().map(str::to_lowercase) {
+        if words.len() < SEARCH_WORDS && !words.contains(&word) {
+            words.push(word);
+        }
+    }
+    let escape = |word: &String| word.replace('\\', r"\\").replace('%', r"\%").replace('_', r"\_");
+    words.iter().map(|word| format!("%{}%", escape(word))).collect()
+}
+
+/// An entry keeps the domain of its site, and people search for the name. Each domain comes with the
+/// pattern that its site matches.
+async fn domains_of(team_id: u64, patterns: &[String]) -> laravel::Result<Vec<(String, String)>> {
+    if patterns.is_empty() {
+        return Ok(vec![]);
+    }
     let team = i64::try_from(team_id)?;
+    let patterns = json!(patterns);
     db::query!(
-        "SELECT domain FROM sites WHERE team_id = {team} AND name ILIKE {name}
+        "WITH found AS (
+             SELECT sites.id, sites.domain, pattern FROM sites
+             JOIN jsonb_array_elements_text({patterns}::jsonb) AS pattern ON sites.name ILIKE pattern
+             WHERE sites.team_id = {team}
+         )
+         SELECT pattern, domain FROM found
          UNION
-         SELECT site_domain_changes.from_domain FROM site_domain_changes
-         JOIN sites ON sites.id = site_domain_changes.site_id
-         WHERE sites.team_id = {team} AND sites.name ILIKE {name}"
+         SELECT pattern, site_domain_changes.from_domain FROM site_domain_changes
+         JOIN found ON found.id = site_domain_changes.site_id"
     )
     .select_as()
     .await
@@ -64,16 +91,17 @@ pub async fn index(
         Some("denied") => logs.filter(AuditLog::result.is_in(["denied", "rejected", "forbidden", "unauthorized"])),
         _ => logs,
     };
-    for word in filters.q.as_deref().unwrap_or_default().split_whitespace() {
-        let pattern = format!(
-            "%{}%",
-            word.replace('\\', r"\\").replace('%', r"\%").replace('_', r"\_")
-        );
-        // The same expression as the index `audit_logs_words`.
-        logs = logs.filter(
-            db::raw!("audit_log_words(actor_name, action, target, result, meta) ILIKE {pattern}")
-                | AuditLog::target.is_in(domains_of(team_id, &pattern).await?),
-        );
+    let patterns = patterns(filters.q.as_deref().unwrap_or_default());
+    let domains = domains_of(team_id, &patterns).await?;
+    let others = || AuditLog::actor_type.ne(ActorType::User) | AuditLog::action.is_not_in(ABOUT_THE_PERSON);
+    for pattern in patterns {
+        let sites = domains.iter().filter(|(of, _)| *of == pattern);
+        let sites: Vec<_> = sites.map(|(_, domain)| domain.clone()).collect();
+        // The first is the same expression as the index `audit_logs_words`. The second leaves out the target
+        // of rows that do not show it.
+        let words = db::raw!("audit_log_words(actor_name, action, target, result, meta) ILIKE {pattern}");
+        let shown = db::raw!("audit_log_words(actor_name, action, '', result, meta) ILIKE {pattern}");
+        logs = logs.filter((words & (others() | shown)) | AuditLog::target.is_in(sites));
     }
 
     let page = logs
@@ -91,11 +119,11 @@ pub async fn index(
         .map(|(entry, link)| Entry {
             id: entry.id,
             meta: AuditDetail::of(&entry, may_manage),
+            target: entry.shown_target().to_owned(),
             link,
             actor_type: entry.actor_type,
             actor_name: entry.actor_name,
             action: entry.action,
-            target: entry.target,
             result: entry.result,
             created_at: entry.created_at,
         })

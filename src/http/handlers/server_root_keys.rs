@@ -5,7 +5,7 @@ use laravel::validation::{ValidRequest, invalid};
 use serde_json::json;
 
 use crate::http::handlers::{servers, ssh_keys};
-use crate::models::{AuditLog, Server, ServerPolicy, ServerStatus, SshKey, User, parse_public_key};
+use crate::models::{AuditLog, ClaimedKey, Server, ServerPolicy, ServerStatus, SshKey, User, parse_public_key};
 use crate::services::{commands, remote::Remote, ssh_keys::fingerprint};
 
 #[laravel::input]
@@ -70,7 +70,7 @@ pub async fn store(
         })
         .await?;
         if verified {
-            mark_verified(&mut current, &key).await?;
+            mark_verified(&mut current, &key.fingerprint).await?;
         }
         AuditLog::user(
             &user,
@@ -108,7 +108,6 @@ pub mod claims {
         Valid(input): Valid<Claim>,
     ) -> laravel::Result<Redirect> {
         laravel::db::transaction(async |_| {
-            connect::lock_user(&user).await?;
             let mut current = lock_server(&user, &server).await?;
             let token = ConnectToken::for_server(current.id).await?;
             let Some(found) = token.as_ref().and_then(|token| {
@@ -118,30 +117,22 @@ pub mod claims {
             }) else {
                 invalid!(fingerprint => "This key isn’t in the latest report. Reload and try again.");
             };
-            let saved = SshKey::query()
-                .filter(SshKey::user_id.eq(user.id) & SshKey::fingerprint.eq(&found.fingerprint))
-                .shared_lock()
-                .first()
+            // The name and the key come from the server. It could name any key, so it stays with this server
+            // and does not go to the keys of the person, which later servers and sites get.
+            if !current.claimed_by(user.id, &found.fingerprint) {
+                let mut claims = current.claimed_root_keys.clone();
+                claims.push(ClaimedKey {
+                    user_id: user.id,
+                    fingerprint: found.fingerprint.clone(),
+                });
+                update!(current {
+                    claimed_root_keys: claims
+                })
                 .await?;
-            let key = match saved {
-                Some(key) => key,
-                None => {
-                    let name = if found.comment.is_empty() {
-                        format!("Key on {}", current.name)
-                    } else {
-                        found.comment
-                    };
-                    ssh_keys::insert(
-                        &user,
-                        ssh_keys::NewSshKey {
-                            name,
-                            public_key: found.line,
-                        },
-                    )
-                    .await?
-                }
-            };
-            mark_verified(&mut current, &key).await?;
+                mark_verified(&mut current, &found.fingerprint).await?;
+                let meta = json!({ "key": found.name(&current), "fingerprint": found.fingerprint });
+                AuditLog::user(&user, "server.root_key.claim", &current.name, "succeeded", Some(meta)).await?;
+            }
             Ok(())
         })
         .await?;
@@ -171,10 +162,10 @@ async fn lock_server(user: &User, server: &Server) -> laravel::Result<Server> {
     Ok(current)
 }
 
-async fn mark_verified(server: &mut Server, key: &SshKey) -> laravel::Result<()> {
-    if !server.verified_root_keys.contains(&key.fingerprint) {
+async fn mark_verified(server: &mut Server, fingerprint: &str) -> laravel::Result<()> {
+    if !server.verified_root_keys.iter().any(|key| key == fingerprint) {
         let mut keys = server.verified_root_keys.clone();
-        keys.push(key.fingerprint.clone());
+        keys.push(fingerprint.to_owned());
         update!(server {
             verified_root_keys: keys
         })

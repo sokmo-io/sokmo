@@ -5,11 +5,16 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::support::SignsIn as _;
+use crate::support::lost_answers::{app_that_loses_answers, ready};
 use app::actions::oauth;
-use app::models::{AccessToken, OAuthClient, OAuthCode, OAuthGrant, OAuthToken, Team, TeamRole, User};
-use app::services::{dns::Resolver, oauth_clients::MetadataFetcher, two_factor};
+use app::models::{AccessToken, OAuthClient, OAuthCode, OAuthGrant, OAuthToken, Team, TeamRole, TokenScope, User};
+use app::services::{
+    dns::Resolver,
+    oauth_clients::{Metadata, MetadataFetcher},
+    two_factor,
+};
 use async_trait::async_trait;
-use laravel::model::update;
+use laravel::model::{create, update};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use serde_json::Value;
@@ -295,6 +300,258 @@ async fn registration_allows_loopback_and_https(app: Application) {
 }
 
 #[laravel::test]
+async fn a_registration_has_a_size(app: Application) -> laravel::Result<()> {
+    let address = |length: usize| format!("https://client.example/{}", "a".repeat(length - 23));
+    let register = async |uris: Vec<String>, more: usize| {
+        app.post("/oauth/register")
+            .json(json!({"redirect_uris": uris, "software_statement": "x".repeat(more)}))
+            .await
+    };
+    register(vec![address(2048)], 0).await.assert_created();
+    register(vec![address(2049)], 0)
+        .await
+        .assert_status(400)
+        .assert_json_path("error", "invalid_redirect_uri");
+    register(vec![address(100)], 16 * 1024).await.assert_status(413);
+    assert_eq!(OAuthClient::query().count().await?, 1);
+    Ok(())
+}
+
+#[laravel::test]
+async fn one_network_registers_200_apps_a_day(app: Application) -> laravel::Result<()> {
+    app.freeze_time();
+    let register = || app.post("/oauth/register").json(json!({"redirect_uris": [CALLBACK]}));
+    // Ten at once, then one every six seconds.
+    for n in 0..200 {
+        if n >= 10 {
+            app.travel(6.seconds());
+        }
+        register().await.assert_created();
+    }
+    // The day gives one back every 432 seconds, so two came back in the 19 minutes.
+    for _ in 0..2 {
+        app.travel(6.seconds());
+        register().await.assert_created();
+    }
+    app.travel(6.seconds());
+    register()
+        .await
+        .assert_status(429)
+        .assert_json_path("error", "temporarily_unavailable");
+    register().with_ip([203, 0, 113, 5]).await.assert_created();
+    Ok(())
+}
+
+/// Registrations that nobody uses make room for new ones, and those in use stay.
+#[laravel::test]
+async fn unused_registrations_have_a_total(app: Application) -> laravel::Result<()> {
+    app.freeze_second();
+    let (user, team) = support::owner().await?;
+    let used = register(&app).await;
+    credentials(&app, &user, &team, &used, "read").await;
+    let add = async || {
+        let metadata: Metadata = serde_json::from_value(json!({"redirect_uris": [CALLBACK]}))?;
+        metadata.register(2).await
+    };
+    let first = add().await?.unwrap();
+    let second = add().await?.unwrap();
+    // Somebody may be on the page of these right now.
+    assert_eq!(add().await?.err(), Some("temporarily_unavailable"));
+    app.travel(61.minutes());
+    let third = add().await?.unwrap();
+    let left = OAuthClient::query()
+        .order_by(OAuthClient::id)
+        .pluck(OAuthClient::client_id)
+        .await?;
+    assert_eq!(left, [used, second.client_id, third.client_id]);
+    assert!(!left.contains(&first.client_id));
+    Ok(())
+}
+
+/// Two at the same moment do not both take the last place. The tests share one connection otherwise, so
+/// this one has a database of its own.
+#[laravel::test(app = app_that_loses_answers)]
+async fn the_total_holds_for_two_at_once(app: Application) -> laravel::Result<()> {
+    ready(&app).await;
+    let add = async || {
+        let metadata: Metadata = serde_json::from_value(json!({"redirect_uris": [CALLBACK]}))?;
+        metadata.register(1).await
+    };
+    let (first_is_in, first) = tokio::sync::oneshot::channel();
+    let second_is_done = std::cell::Cell::new(false);
+    let (one, two) = tokio::join!(
+        laravel::db::transaction(async |_| {
+            let one = add().await?.is_ok();
+            first_is_in.send(()).ok();
+            // The second waits for the first, or it is done without having seen it.
+            while !second_is_done.get() {
+                let waits: Option<i64> = laravel::db::query!(
+                    "SELECT count(*) FROM pg_locks JOIN pg_database ON pg_database.oid = pg_locks.database
+                     WHERE datname = current_database() AND locktype = 'advisory' AND NOT granted"
+                )
+                .scalar()
+                .await?;
+                if waits > Some(0) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            Ok(one)
+        }),
+        async {
+            first.await.ok();
+            let two = add().await;
+            second_is_done.set(true);
+            two
+        }
+    );
+    assert!(one?);
+    assert_eq!(two?.err(), Some("temporarily_unavailable"));
+    assert_eq!(OAuthClient::query().count().await?, 1);
+    Ok(())
+}
+
+/// A panel can hold far more than the total when it gets this version.
+#[laravel::test]
+async fn a_long_list_from_before_makes_room_too(_app: Application) -> laravel::Result<()> {
+    let two_days_ago = laravel::now().minus(2.days()).timestamp();
+    laravel::db::query!(
+        "INSERT INTO oauth_clients (client_id, kind, name, redirect_uris, created_at, updated_at)
+         SELECT 'dcr_' || n, 'dcr', 'App', '[]', {two_days_ago}, {two_days_ago} FROM generate_series(1, 66000) n"
+    )
+    .statement()
+    .await?;
+    let metadata: Metadata = serde_json::from_value(json!({"redirect_uris": [CALLBACK]}))?;
+    metadata.register(3).await?.unwrap();
+    assert_eq!(OAuthClient::query().count().await?, 3);
+    Ok(())
+}
+
+/// The registration can go between opening the page and pressing Allow.
+#[laravel::test]
+async fn allowing_an_app_whose_registration_is_gone_is_refused(app: Application) -> laravel::Result<()> {
+    let (user, _) = support::owner().await?;
+    let id = register(&app).await;
+    let client = OAuthClient::first_where(OAuthClient::client_id.eq(&id))
+        .await?
+        .or_abort(500)?;
+    OAuthClient::query()
+        .filter(OAuthClient::id.eq(client.id))
+        .delete()
+        .await?;
+    let refused = oauth::allow(&user, &client, "localhost", TokenScope::Read)
+        .await
+        .err()
+        .or_abort(500)?;
+    assert_eq!(refused.to_string(), "Bad Request");
+    assert_eq!(OAuthGrant::query().count().await?, 0);
+    Ok(())
+}
+
+/// One too many goes with the next.
+#[laravel::test]
+async fn the_total_comes_back_down(_app: Application) -> laravel::Result<()> {
+    let add = async |most: u64| {
+        let metadata: Metadata = serde_json::from_value(json!({"redirect_uris": [CALLBACK]}))?;
+        metadata.register(most).await
+    };
+    let count = async || OAuthClient::query().count().await;
+    for _ in 0..5 {
+        add(5).await?.unwrap();
+    }
+    assert_eq!(add(5).await?.err(), Some("temporarily_unavailable"));
+
+    // Five are there. Only as many go as the new one needs, and none when that is not enough.
+    let an_hour_ago = laravel::now().minus(61.minutes()).timestamp();
+    let ids = OAuthClient::query()
+        .order_by(OAuthClient::id)
+        .pluck(OAuthClient::id)
+        .await?;
+    let age = async |ids: &[u64]| {
+        update!(OAuthClient::query().filter(OAuthClient::id.is_in(ids.to_vec())) { created_at: an_hour_ago }).await
+    };
+    age(&ids[..2]).await?;
+    assert_eq!(add(3).await?.err(), Some("temporarily_unavailable"));
+    assert_eq!(count().await?, 5);
+    age(&ids[..4]).await?;
+    add(3).await?.unwrap();
+    assert_eq!(count().await?, 3);
+    assert!(OAuthClient::find(ids[4]).await?.is_some());
+    Ok(())
+}
+
+/// The length counts when an app registers. One that did so before keeps its address.
+#[laravel::test]
+async fn a_long_callback_registered_before_still_works(app: Application) -> laravel::Result<()> {
+    let (user, _) = support::owner().await?;
+    let callback = format!("https://client.example/{}", "a".repeat(2_100));
+    create!(OAuthClient {
+        client_id: "dcr_before",
+        kind: "dcr",
+        name: "Before",
+        redirect_uris: json!([callback]),
+    })
+    .await?;
+    app.get(authorize_redirect("dcr_before", &callback))
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("OAuth/Authorize");
+    app.post("/oauth/register")
+        .json(json!({"redirect_uris":[callback]}))
+        .await
+        .assert_status(400)
+        .assert_json_path("error", "invalid_redirect_uri");
+    Ok(())
+}
+
+#[laravel::test]
+async fn unused_apps_go_after_three_days_and_old_documents_too(app: Application) -> laravel::Result<()> {
+    app.freeze_second();
+    app.swap_as(Arc::new(Dns) as Arc<dyn Resolver>);
+    app.swap_as(Arc::new(AnyApp) as Arc<dyn MetadataFetcher>);
+    let (user, _) = support::owner().await?;
+    let visit = async |client: &str| {
+        app.get(authorize_redirect(client, "https://app.example/callback"))
+            .acting_as(&user)
+            .await
+            .assert_ok();
+    };
+    let allowed = "https://app.example/allowed";
+    visit("https://app.example/looked-at").await;
+    visit(allowed).await;
+    update!(OAuthClient::query().filter(OAuthClient::client_id.eq(allowed)) { last_used_at: laravel::now() }).await?;
+    let unused = register(&app).await;
+    app.travel(71.hours());
+    oauth::prune().await?;
+    let left = async || {
+        let clients = OAuthClient::query().order_by(OAuthClient::client_id);
+        clients.pluck(OAuthClient::client_id).await
+    };
+    assert_eq!(left().await?, [unused, allowed.to_owned()]);
+    app.travel(2.hours());
+    oauth::prune().await?;
+    assert_eq!(left().await?, [allowed]);
+    Ok(())
+}
+
+/// A person who connects several apps reaches the page a few times, never 30 times in a minute.
+#[laravel::test]
+async fn the_consent_page_has_a_limit_per_person(app: Application) -> laravel::Result<()> {
+    app.freeze_time();
+    let (user, _) = support::owner().await?;
+    let (other, _) = support::owner().await?;
+    let url = authorize(&register(&app).await);
+    for _ in 0..30 {
+        app.get(&url).acting_as(&user).await.assert_ok();
+    }
+    app.get(&url).acting_as(&user).await.assert_status(429);
+    app.get(&url).acting_as(&other).await.assert_ok();
+    Ok(())
+}
+
+#[laravel::test]
 async fn https_callbacks_must_match_the_registered_uri_exactly(app: Application) -> laravel::Result<()> {
     let (user, _) = support::owner().await?;
     let callback = "https://client.example/callback";
@@ -360,6 +617,31 @@ async fn trusted_callback_required_before_returning_errors(app: Application) -> 
         .acting_as(&user)
         .await
         .assert_redirect_contains("error=invalid_scope");
+    Ok(())
+}
+
+/// The panel sends nobody to an address on the internet before a page of its own has named it.
+#[laravel::test]
+async fn an_unknown_address_is_named_before_anybody_goes_there(app: Application) -> laravel::Result<()> {
+    let (user, _) = support::owner().await?;
+    let callback = "https://client.example/callback?from=panel";
+    let registered = app
+        .post("/oauth/register")
+        .json(json!({"client_name": "Notes", "redirect_uris": [callback]}))
+        .await;
+    let client = registered.json()["client_id"].as_str().unwrap().to_owned();
+    let url = authorize_redirect(&client, callback).replace("S256", "plain");
+    let page = app.get(&url).acting_as(&user).await;
+    page.assert_ok()
+        .assert_header("referrer-policy", "no-referrer")
+        .assert_inertia()
+        .component("OAuth/Refused")
+        .equals("client_name", "Notes")
+        .equals("redirect_host", "client.example")
+        .equals(
+            "back",
+            "https://client.example/callback?from=panel&error=invalid_request&state=a%26b",
+        );
     Ok(())
 }
 
@@ -459,6 +741,17 @@ impl MetadataFetcher for Fetcher {
         let body =
             json!({"client_id":"https://claude.ai/client.json","client_name":"Claude","redirect_uris":[CALLBACK]});
         Some((body.to_string().into_bytes(), "public, max-age=1".into()))
+    }
+}
+
+/// Every address of this host describes an app.
+struct AnyApp;
+#[async_trait]
+impl MetadataFetcher for AnyApp {
+    async fn fetch(&self, url: Url, _: SocketAddr) -> Option<(Vec<u8>, String)> {
+        let body = json!({"client_id": url.as_str(), "client_name": "App",
+            "redirect_uris": ["https://app.example/callback"]});
+        Some((body.to_string().into_bytes(), String::new()))
     }
 }
 

@@ -1,6 +1,7 @@
 //! Which events reach which channels: deploys, provisioning, site incidents and server alerts.
 
 use crate::support;
+use crate::support::SignsIn as _;
 
 use std::sync::Arc;
 
@@ -660,7 +661,7 @@ async fn environment_failure_notifies_subscribers_without_ssh_output(app: Applic
     })
     .await?;
     app.post(format!("/sites/{}/environment", site.public_id))
-        .acting_as(&owner)
+        .signed_in_as(&owner)
         .json(json!({"key":"API_TOKEN","value":support::SECRET,"restart":true}))
         .await
         .assert_redirect();

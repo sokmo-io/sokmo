@@ -1,6 +1,9 @@
 //! A whole `.env`, pasted in one go. The browser reads the text; the panel says what would change
 //! and saves the chosen keys as one update. Neither answer holds a value.
 
+use std::collections::HashSet;
+
+use laravel::prelude::*;
 use laravel::validation::invalid;
 use serde::Serialize;
 use sokmo_engine::database::DatabaseKind;
@@ -47,6 +50,24 @@ const PHP_DATABASE: &[&str] = &[
     "DB_PASSWORD",
     "MYSQL_ATTR_SSL_CA",
 ];
+
+/// Pasted values that one person compares with one site in an hour. The largest paste has 200, so this is
+/// looking at it and saving it five times.
+const VALUES_AN_HOUR: usize = 2_000;
+
+/// Counts the values before anything is compared, because an answer says which ones are the current ones.
+pub async fn admit(user: &User, site: &Site, pasted: &[PastedKey]) -> laravel::Result<()> {
+    let mut keys = HashSet::new();
+    if let Some(twice) = pasted.iter().find(|entry| !keys.insert(entry.key.as_str())) {
+        invalid!(entries => format!("{} is in the list twice.", twice.key));
+    }
+    let count = format!("environment-values:{}:{}", user.id, site.id);
+    let values = laravel::cache::increment_or_add(&count, i64::try_from(pasted.len())?, 1.hours()).await?;
+    if values > i64::try_from(VALUES_AN_HOUR)? {
+        return Err(laravel::abort(429));
+    }
+    Ok(())
+}
 
 pub fn compare(site: &Site, pasted: &[PastedKey]) -> Vec<Comparison> {
     // Setup adds these to a new site, so the paste is compared with what the site will have.
@@ -101,11 +122,9 @@ pub fn compare(site: &Site, pasted: &[PastedKey]) -> Vec<Comparison> {
 
 /// Saves the keys that differ, as one update with one restart. Returns how many there were.
 pub async fn save(user: &User, site: &Site, pasted: &[PastedKey], restart: bool) -> laravel::Result<(Site, usize)> {
+    admit(user, site, pasted).await?;
     let mut changes: Vec<UpdateEnvironment> = Vec::new();
     for (entry, comparison) in pasted.iter().zip(compare(site, pasted)) {
-        if changes.iter().any(|change| change.key == entry.key) {
-            invalid!(entries => format!("{} is in the list twice.", entry.key));
-        }
         // A key that setup only will add is saved too: the person chose it.
         let kept = comparison.state == Difference::Same && site.setup_status == SetupStatus::Ok;
         if !kept {

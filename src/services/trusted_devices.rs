@@ -18,7 +18,7 @@ use subtle::ConstantTimeEq;
 
 use crate::http::handlers::overview;
 use crate::models::{ActorType, AuditLog, RememberedDevice, User};
-use crate::services::confirmation;
+use crate::services::{confirmation, known_browsers};
 use crate::support::user_agent;
 
 pub const REMEMBERED_DAYS: i64 = 30;
@@ -39,7 +39,7 @@ struct SessionDevice {
     generation: i32,
 }
 
-fn is_secure() -> bool {
+pub(super) fn is_secure() -> bool {
     let config = laravel::config();
     config
         .session
@@ -92,7 +92,8 @@ fn matches(stored: &str, presented: &str) -> bool {
     stored.as_bytes().ct_eq(presented.as_bytes()).into()
 }
 
-fn credentials_hash(user: &User) -> String {
+/// Changes with the password and with "Sign out everywhere".
+pub(crate) fn credentials_hash(user: &User) -> String {
     let password = user.auth_password().map(|hash| hash.as_str()).unwrap_or_default();
     hash(&format!("{}:{password}", user.session_version))
 }
@@ -105,7 +106,9 @@ pub async fn sign_in(auth: &Auth<User>, request: &Request, user: &User, remember
     session.forget(DEVICE);
     confirmation::record(session);
 
-    let response = Redirect::intended(overview::show, ()).into_response();
+    let response = Redirect::intended(overview::show, ())
+        .into_response()
+        .with_cookie(known_browsers::remember(request, &user.email)?);
     // A device must not sign in someone who is in no team, so it is not remembered either.
     if !remember || !user.teams().exists().await? {
         return Ok(without_cookie(response));
@@ -408,11 +411,18 @@ async fn forget_devices(user_id: u64) -> laravel::Result<u64> {
         .await
 }
 
-/// Forgets every device and ends every session of the user, this one included. Call it in the
+/// Forgets every device and ends every session of the user, this one included. An authenticator
+/// app that waits for its first code has to be set up again. Call it in the
 /// transaction that changes the credentials, with the user locked. To stay signed in here, call
 /// [`keep_this_session`] after it commits.
 pub async fn sign_out_everywhere(user: &mut User) -> laravel::Result<()> {
     forget_devices(user.id).await?;
+    if !user.has_totp() {
+        update!(user {
+            two_factor_secret: None::<String>
+        })
+        .await?;
+    }
     update!(user { session_version += 1 }).await
 }
 

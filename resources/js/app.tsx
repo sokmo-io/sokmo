@@ -24,6 +24,7 @@ if (typeof window !== 'undefined') {
 const standalonePages = new Set([
     'OAuth/Allowed',
     'OAuth/Authorize',
+    'OAuth/Refused',
     'Auth/Invitation',
     'Auth/Login',
     'Auth/NoTeam',

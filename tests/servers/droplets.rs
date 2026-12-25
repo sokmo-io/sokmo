@@ -392,6 +392,36 @@ async fn a_new_droplet_connects_itself_and_setup_starts(app: Application) -> lar
     Ok(())
 }
 
+/// The droplet reports from its own address. Naming it is not enough, whatever other address the report has.
+#[laravel::test(app=panel)]
+async fn a_report_from_another_address_waits_for_the_owner(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let cloud = DigitalOcean::start();
+    let user = connected().await?;
+    let (server, droplet) = start(&app, &user).await?;
+    let droplet = step(&droplet).await?;
+    cloud.set(|cloud| cloud.active = true);
+    step(&droplet).await?;
+    let mut facts = report(ADDRESS, &[]);
+    facts["ipv6"] = json!("2001:db8::7");
+    let answer = send_report(&app, &connect_path(&cloud.body()), "2001:db8::7", &facts).await;
+    assert_eq!(
+        answer.json(),
+        json!({ "proceed": false, "connected": true, "retryable": false })
+    );
+    let server = Server::find_or_fail(server.id).await?;
+    assert_eq!(server.status, ServerStatus::Waiting);
+    assert!(server.host_key.is_none());
+    queue.assert_not_pushed::<ProvisionServer>();
+    app.get(format!("/servers/{}", server.public_id))
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("server.connection.confirmation.source", "2001:db8::7")
+        .equals("server.connection.confirmation.address", ADDRESS);
+    Ok(())
+}
+
 #[laravel::test(app=panel)]
 async fn the_form_offers_what_can_be_bought_from_every_page(app: Application) -> laravel::Result<()> {
     let cloud = DigitalOcean::start();

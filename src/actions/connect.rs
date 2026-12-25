@@ -2,8 +2,8 @@ use super::droplets::{self, Reporter};
 use super::found_programs::{self, FoundProgram};
 use super::{server_addresses, server_pairs};
 use crate::models::{
-    AccessToken, ActorType, AuditLog, ConnectToken, Droplet, DropletState, POSTGRES_DEFAULT, Project, Provider, Server,
-    ServerPair, ServerRole, ServerStatus, SshKey, Team, TeamRole, User, WebServer, parse_public_key,
+    AccessToken, ActorType, AuditLog, ClaimedKey, ConnectToken, Droplet, DropletState, POSTGRES_DEFAULT, Project,
+    Provider, Server, ServerPair, ServerRole, ServerStatus, SshKey, Team, TeamRole, User, WebServer, parse_public_key,
 };
 use crate::notifications::is_public_ip;
 use crate::services::remote::Remote;
@@ -320,9 +320,12 @@ pub async fn owner_keys(server: &Server) -> laravel::Result<Vec<String>> {
         .map(|m| m.model.id)
         .collect();
     let mut keys = SshKey::query()
-        .filter(SshKey::user_id.is_in(owners))
+        .filter(SshKey::user_id.is_in(owners.clone()))
         .pluck(SshKey::fingerprint)
         .await?;
+    let claims = server.claimed_root_keys.iter();
+    let theirs = claims.filter(|claim| owners.contains(&claim.user_id));
+    keys.extend(theirs.map(|claim| claim.fingerprint.clone()));
     let panel = server.ssh_public_key.as_deref().and_then(ssh_keys::fingerprint);
     keys.retain(|key| panel.as_ref().is_some_and(|own| key != own));
     Ok(keys)
@@ -501,6 +504,14 @@ pub(crate) struct ReportedRootKey {
 }
 
 impl ReportedRootKey {
+    pub fn name(&self, server: &Server) -> String {
+        if self.comment.is_empty() {
+            format!("Key on {}", server.name)
+        } else {
+            self.comment.clone()
+        }
+    }
+
     fn parse(line: &str) -> Option<Self> {
         let (algorithm, rest) = line.trim_start_matches([' ', '\t']).split_once([' ', '\t'])?;
         let kind = match algorithm {
@@ -836,7 +847,8 @@ pub(crate) async fn record(
     }
     let v4 = report.ipv4.map(IpAddr::V4);
     let v6 = report.ipv6.map(IpAddr::V6);
-    let matched = v4 == Some(source) || v6 == Some(source);
+    // DigitalOcean told Sokmo the IPv4 address of a droplet, and nothing about another one.
+    let matched = v4 == Some(source) || (v6 == Some(source) && !made_here(&server).await?);
     let ip = if matched {
         main
     } else {
@@ -891,6 +903,7 @@ pub(crate) async fn record(
         private_ip_address: report.private_ipv4.map(IpAddr::V4),
         ssh_port: port,
         verified_root_keys: Vec::<String>::new(),
+        claimed_root_keys: Vec::<ClaimedKey>::new(),
         size_label: format!(
             "{} MB · {} vCPU · {} GB",
             report.ram_mb,

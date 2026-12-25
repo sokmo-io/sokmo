@@ -73,6 +73,21 @@ it('takes a key that Sokmo held back only by its own box', async () => {
     expect(box('APP_KEY')!.checked).toBe(true);
 });
 
+it('keeps the keys and says why when saving meets the limit', async () => {
+    await compare([{ key: 'MAIL_MAILER', state: 'changed' }]);
+    await press('Save 1 key');
+    const options = mock.post.mock.lastCall![2];
+    let stays: unknown;
+    act(() => {
+        stays = options.onHttpException({ status: 429 });
+        options.onFinish();
+    });
+    expect(stays).toBe(false);
+    expect(text()).toContain('That was a lot of checks. Try again later.');
+    expect(box('MAIL_MAILER')!.checked).toBe(true);
+    expect(options.onHttpException({ status: 500 })).toBeUndefined();
+});
+
 it('has no box for a group in which every key is held back', async () => {
     await compare([{ key: 'MAIL_MAILER', state: 'new' }, appKey]);
     expect(text()).toContain('Changed 1');

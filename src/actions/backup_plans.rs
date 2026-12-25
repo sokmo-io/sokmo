@@ -61,7 +61,7 @@ pub async fn configure(
     mut ids: Vec<Uuid>,
     choice: &Choice,
     zone: &str,
-    can_shorten: bool,
+    may_shorten: &(dyn Fn() -> laravel::Result<()> + Sync),
 ) -> laravel::Result<Changed> {
     ids.sort_unstable();
     ids.dedup();
@@ -108,10 +108,6 @@ pub async fn configure(
             .lock_for_update()
             .get()
             .await?;
-        if on && !can_shorten && plans.iter().any(|plan| plan.keep_days > choice.keep_days) {
-            invalid!(keep_days => "Only an admin can keep backups for a shorter time, because that deletes older ones.");
-        }
-
         let storage_connection_id = storage.as_ref().map(|storage| storage.id);
         let now = laravel::now().timestamp();
         let mut changed = Changed {
@@ -186,6 +182,9 @@ pub async fn configure(
                 changed.sites.push(site.domain.clone());
                 continue;
             };
+            if plan.keep_days > choice.keep_days {
+                may_shorten()?;
+            }
             if turned_on {
                 // A fresh start: what went wrong before it was off is not news any more.
                 update!(plan {
@@ -209,9 +208,17 @@ pub async fn configure(
                 continue;
             }
             if was != choice.every {
-                update!(plan { every: choice.every, next_run_at }).await?;
+                update!(plan {
+                    every: choice.every,
+                    next_run_at
+                })
+                .await?;
             }
-            update!(plan { keep_days: choice.keep_days, storage_connection_id }).await?;
+            update!(plan {
+                keep_days: choice.keep_days,
+                storage_connection_id
+            })
+            .await?;
             changed.sites.push(site.domain.clone());
         }
         if let Some(reason) = changed.not_yet.as_ref().filter(|_| not_ready == sites.len()) {
