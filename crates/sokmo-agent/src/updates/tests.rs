@@ -556,7 +556,19 @@ fn a_process_belongs_to_a_service_a_site_or_nothing() {
         ),
         ("0::/system.slice/docker-1f2e.scope\n", None),
         ("0::/system.slice/run-r1.service\n", None),
-        ("0::/system.slice/sokmo-job-1.service\n", None),
+        (
+            "0::/system.slice/sokmo-job-019b4d3c-7a00-7c3e-9b1a-0123456789ab.service\n",
+            None,
+        ),
+        (
+            "0::/system.slice/sokmo-build-019b4d3c-7a00-7c3e-9b1a-0123456789ab.service\n",
+            None,
+        ),
+        ("0::/system.slice/sokmo-build-step.service\n", None),
+        (
+            "0::/system.slice/sokmo-build-shop-web.service\n",
+            Some(("sokmo-build-shop-web.service", false)),
+        ),
         ("", None),
     ] {
         assert_eq!(unit(group), expected, "{group}");

@@ -36,6 +36,7 @@ use crate::php::{self, Php, extensions};
 use crate::remote_db::query;
 use crate::system::postgres_config::version;
 
+pub mod build;
 mod download;
 mod mysql;
 mod restore;
@@ -54,19 +55,82 @@ const OUTPUT_PAUSE: Duration = Duration::from_secs(1);
 /// Far below the time limit of such a job, so it can still do its work after the wait.
 const APT_WAIT: Duration = Duration::from_secs(10 * 60);
 
+/// Builds wait only for each other, and the other jobs too.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lane {
+    Jobs,
+    Builds,
+}
+
+impl Lane {
+    /// The agent's command.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Jobs => "job",
+            Self::Builds => "build",
+        }
+    }
+
+    /// The IDs come from the panel, and one can come to both.
+    fn unit(self, id: &str) -> String {
+        format!("sokmo-{}-{id}.service", self.name())
+    }
+}
+
+/// Whether this is the unit of a job, or of a step of a build. A site can have a name that begins the same.
+pub fn is_job_unit(unit: &str) -> bool {
+    let id = [Lane::Jobs, Lane::Builds].iter().find_map(|lane| {
+        let rest = unit.strip_prefix(&format!("sokmo-{}-", lane.name()))?;
+        rest.strip_suffix(".service")
+    });
+    unit == build::sandbox::UNIT || id.is_some_and(|id| job_id_time(id).is_some())
+}
+
 /// `finish` is called by units an older version started, so its arguments must not change.
 pub fn execute(args: &[&str], data: &[u8]) -> Result<()> {
     let jobs = Jobs {
         host: &System,
+        lane: Lane::Jobs,
         dir: DIR.into(),
         pipes: PIPES.into(),
         lock: LOCK.into(),
     };
+    execute_in(&jobs, args, data)
+}
+
+/// The commands of [`sokmo_engine::build`].
+pub fn execute_build(args: &[&str], data: &[u8]) -> Result<()> {
+    let root = Path::new(build::DIR);
+    if let [verb @ ("log" | "take" | "drop"), id, more @ ..] = args {
+        ensure!(data.is_empty(), "Unexpected input");
+        job_id_time(id).context("Invalid job ID")?;
+        return match (*verb, more) {
+            ("log", [from]) => crate::say(&build::log::read(&root.join(format!("jobs/{id}.log")), from.parse()?)?),
+            ("take", []) => build::take(root, id),
+            ("drop", []) => build::drop_release(root, id),
+            _ => bail!("Unknown operation"),
+        };
+    }
+    if args == ["start"] {
+        private_dir("/var/lib/sokmo")?;
+        private_dir(build::DIR)?;
+    }
+    let jobs = Jobs {
+        host: &System,
+        lane: Lane::Builds,
+        dir: root.join("jobs"),
+        pipes: "/run/sokmo-builds".into(),
+        lock: "/run/sokmo-builds.lock".into(),
+    };
+    execute_in(&jobs, args, data)
+}
+
+fn execute_in(jobs: &Jobs<'_, System>, args: &[&str], data: &[u8]) -> Result<()> {
     let answer = match args {
         ["start"] => {
             private_dir("/var/lib/sokmo")?;
-            private_dir(DIR)?;
-            private_dir(PIPES)?;
+            private_dir(jobs.dir.to_str().context("Bad path")?)?;
+            private_dir(jobs.pipes.to_str().context("Bad path")?)?;
             jobs.start(data)?
         }
         [verb @ ("status" | "stop" | "run"), id] if data.is_empty() => {
@@ -88,6 +152,7 @@ pub fn execute(args: &[&str], data: &[u8]) -> Result<()> {
 
 struct Jobs<'a, H> {
     host: &'a H,
+    lane: Lane,
     dir: PathBuf,
     pipes: PathBuf,
     lock: PathBuf,
@@ -98,6 +163,10 @@ impl<H: Host> Jobs<'_, H> {
         // serde's own message can quote the request.
         let request: JobRequest = serde_json::from_slice(data).map_err(|_| anyhow::anyhow!("Invalid job request"))?;
         request.validate()?;
+        ensure!(
+            request.work.kind().builds() == (self.lane == Lane::Builds),
+            "Another command starts this"
+        );
         let _lock = host::lock(&self.lock)?;
         if let Some(known) = self.settled(&request.id)? {
             return Ok(JobAnswer::Job(known));
@@ -138,6 +207,8 @@ impl<H: Host> Jobs<'_, H> {
             space: None,
             in_the_way: None,
             output: JobOutput::default(),
+            build: None,
+            composer: None,
         };
         self.write(&mut status)?;
         if self.launch(&request, data).is_err() {
@@ -184,6 +255,8 @@ impl<H: Host> Jobs<'_, H> {
             JobWork::RestoreDatabase { .. } => JobStep::ReadingBackup,
             JobWork::SwitchDatabase { .. } => JobStep::SwitchingDatabase,
             JobWork::RemoveCopy { .. } => JobStep::RemovingDatabase,
+            JobWork::Build(_) => JobStep::GettingCode,
+            JobWork::SetComposer { .. } => JobStep::GettingComposer,
         };
         self.write(&mut status)?;
         let _extensions = match status.kind.changes_packages() {
@@ -208,7 +281,7 @@ impl<H: Host> Jobs<'_, H> {
             JobWork::RemovePhp { version } => self.packages(&mut status, |php| php.remove(*version))?,
             work @ JobWork::ChangePhp { version, .. } => {
                 let wanted = wanted(work).context("Not a change")?;
-                let change = Change::new(self.host, unit(id));
+                let change = Change::new(self.host, self.lane.unit(id));
                 let again = !wanted.again.is_empty();
                 // Somebody can have repaired it since the panel asked.
                 let mut nothing = false;
@@ -242,6 +315,8 @@ impl<H: Host> Jobs<'_, H> {
             work @ (JobWork::RestoreDatabase { .. } | JobWork::SwitchDatabase { .. } | JobWork::RemoveCopy { .. }) => {
                 self.restore(&mut status, work)?
             }
+            JobWork::Build(work) => self.build(&request).run(&mut status, work)?,
+            JobWork::SetComposer { version } => self.build(&request).set_composer(&mut status, version.as_deref())?,
         };
         let problem = self.cause(&status, problem)?;
         let state = if problem.is_some() {
@@ -250,6 +325,22 @@ impl<H: Host> Jobs<'_, H> {
             JobState::Succeeded
         };
         self.end(&mut status, state, problem)
+    }
+
+    /// The folder with everything of builds.
+    fn root(&self) -> &Path {
+        self.dir.parent().unwrap_or(&self.dir)
+    }
+
+    fn build<'b>(&'b self, request: &'b JobRequest) -> build::Build<'b, H> {
+        build::Build {
+            host: self.host,
+            root: self.root(),
+            id: &request.id,
+            unit: self.lane.unit(&request.id),
+            limits: request.limits,
+            jobs: self,
+        }
     }
 
     /// Works with packages, and keeps the last lines that apt said in the status meanwhile.
@@ -439,10 +530,16 @@ impl<H: Host> Jobs<'_, H> {
             return self.end(&mut status, JobState::Failed, Some(JobProblem::PhpNotRestored));
         }
         self.repair(&status);
+        let of_build = match self.lane {
+            Lane::Jobs => None,
+            Lane::Builds => build::out_of_memory(self.host)?,
+        };
         self.cut_off(
             &mut status,
             match result {
                 "timeout" => JobProblem::TimeLimit,
+                _ if of_build == Some(true) => JobProblem::MemoryLimit,
+                _ if of_build == Some(false) => JobProblem::ServerMemory,
                 _ if self.out_of_memory(id)? => JobProblem::MemoryLimit,
                 _ => JobProblem::Interrupted,
             },
@@ -458,7 +555,8 @@ impl<H: Host> Jobs<'_, H> {
             return Ok(Some(JobProblem::MemoryLimit));
         }
         // At a shutdown, systemd ends such a job before PostgreSQL, but not before MySQL.
-        let hurt = status.kind == JobKind::ChangePhp || status.database == DatabaseKind::Mysql;
+        let hurt =
+            status.kind == JobKind::ChangePhp || status.database == DatabaseKind::Mysql || self.lane == Lane::Builds;
         if problem.is_some() && hurt && change::server_stops(self.host) {
             return Ok(Some(JobProblem::Interrupted));
         }
@@ -479,7 +577,7 @@ impl<H: Host> Jobs<'_, H> {
 
     /// Whether the kernel ended a process of this unit because the unit reached its limit.
     fn out_of_memory(&self, id: &str) -> Result<bool> {
-        let path = format!("/sys/fs/cgroup/system.slice/{}/memory.events", unit(id));
+        let path = format!("/sys/fs/cgroup/system.slice/{}/memory.events", self.lane.unit(id));
         let events = self.host.config(&path)?.unwrap_or_default();
         Ok(events
             .lines()
@@ -489,7 +587,10 @@ impl<H: Host> Jobs<'_, H> {
     /// Only the job's own unit has its limits, and only it may write a result.
     fn inside(&self, id: &str) -> Result<()> {
         let group = self.host.config("/proc/self/cgroup")?.unwrap_or_default();
-        ensure!(group.contains(&format!("/{}", unit(id))), "Runs only inside its unit");
+        ensure!(
+            group.contains(&format!("/{}", self.lane.unit(id))),
+            "Runs only inside its unit"
+        );
         Ok(())
     }
 
@@ -511,9 +612,14 @@ impl<H: Host> Jobs<'_, H> {
         let mut remove = Vec::new();
         for entry in fs::read_dir(&self.dir)? {
             let path = entry?.path();
-            let id = path
-                .file_name()
-                .and_then(|name| name.to_str()?.strip_suffix(".json"))
+            let name = path.file_name().and_then(|name| name.to_str());
+            // The log of a build. The panel can still be reading it.
+            let log = name.and_then(|name| job_id_time(name.strip_suffix(".log")?));
+            if log.is_some_and(|made| now.saturating_sub(Duration::from_millis(made)) <= KEEP) {
+                continue;
+            }
+            let id = name
+                .and_then(|name| name.strip_suffix(".json"))
                 .and_then(|id| Some((id, Duration::from_millis(job_id_time(id)?))));
             if let Some((id, made)) = id {
                 // One damaged file must not block every later job.
@@ -550,6 +656,12 @@ impl<H: Host> Jobs<'_, H> {
             work @ JobWork::ChangePhp { .. } => {
                 return change::check(self.host, &wanted(work).context("Not a change")?);
             }
+            JobWork::Build(work) => {
+                build::known(self.host, work)?;
+                build::prepare(self.host, self.root())?;
+                return build::keep(self.host, self.root(), work);
+            }
+            JobWork::SetComposer { .. } => return build::prepare(self.host, self.root()),
         };
         // The same mark that guards a site's database everywhere else.
         if database.kind == DatabaseKind::Mysql {
@@ -578,7 +690,14 @@ impl<H: Host> Jobs<'_, H> {
         if unsafe { libc::mkfifo(name.as_ptr(), 0o600) } != 0 {
             return Err(std::io::Error::last_os_error().into());
         }
-        let args = unit_args(request, &self.dir);
+        let args = unit_args(
+            request,
+            if self.lane == Lane::Builds {
+                self.root()
+            } else {
+                &self.dir
+            },
+        );
         let args: Vec<_> = args.iter().map(String::as_str).collect();
         let result = self
             .host
@@ -601,23 +720,29 @@ impl<H: Host> Jobs<'_, H> {
     }
 
     fn alive(&self, id: &str) -> Result<bool> {
-        let state = self
-            .host
-            .exec(SYSTEMCTL, &["show", "--property=ActiveState", "--value", &unit(id)])?;
+        let state = self.host.exec(
+            SYSTEMCTL,
+            &["show", "--property=ActiveState", "--value", &self.lane.unit(id)],
+        )?;
         Ok(!matches!(state.trim(), "inactive" | "failed"))
     }
 
     fn stop_unit(&self, id: &str) -> Result<()> {
         // 5: the unit is already gone.
-        self.host.run(SYSTEMCTL, &["stop", &unit(id)], &[], &[0, 5])?;
+        self.host.run(SYSTEMCTL, &["stop", &self.lane.unit(id)], &[], &[0, 5])?;
         Ok(())
     }
 
     fn cut_off(&self, status: &mut JobStatus, problem: JobProblem) -> Result<()> {
-        // The databases can have changed names just before the end.
-        let switched = status.kind == JobKind::SwitchDatabase
-            && restore::switch_happened(self.host, &status.id).map_err(|_| anyhow!(SWITCH_NOT_KNOWN))?;
-        if switched {
+        // It can have happened just before the end.
+        let done = match status.kind {
+            JobKind::SwitchDatabase => {
+                restore::switch_happened(self.host, &status.id).map_err(|_| anyhow!(SWITCH_NOT_KNOWN))?
+            }
+            JobKind::SetComposer => build::composer_changed(self.host, self.root(), status),
+            _ => false,
+        };
+        if done {
             self.end(status, JobState::Succeeded, None)
         } else if self.stopping(&status.id).exists() {
             self.end(status, JobState::Stopped, None)
@@ -635,6 +760,20 @@ impl<H: Host> Jobs<'_, H> {
                 // An account that can only read is no reason to keep the result back.
                 (_, DatabaseKind::Mysql) => drop(mysql::clean(self.host)),
                 _ => {}
+            }
+        }
+        if self.lane == Lane::Builds {
+            build::clean(self.host, self.root())?;
+            if state != JobState::Succeeded {
+                build::drop_release(self.root(), &status.id)?;
+            }
+            // No reason to lose what is made. The next build tries it again.
+            if let Err(error) = build::tidy(self.host, self.root()) {
+                build::note(
+                    self.root(),
+                    status,
+                    &format!("Could not clean up the kept packages: {error:#}"),
+                );
             }
         }
         status.state = state;
@@ -703,25 +842,27 @@ fn now() -> Duration {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default()
 }
 
-fn unit(id: &str) -> String {
-    format!("sokmo-job-{id}.service")
-}
-
 fn unit_args(request: &JobRequest, dir: &Path) -> Vec<String> {
     let id = &request.id;
     let limits = request.limits;
+    let builds = request.work.kind().builds();
+    let lane = if builds { Lane::Builds } else { Lane::Jobs };
     let mut args = vec![
         "--quiet".into(),
         "--collect".into(),
-        format!("--unit={}", unit(id)),
+        format!("--unit={}", lane.unit(id)),
         "--description=Sokmo job".into(),
         "--service-type=exec".into(),
     ];
     args.extend(
         [
-            format!("ExecStopPost=/usr/sbin/sokmo-agent job finish {id} ${{SERVICE_RESULT}}"),
+            format!(
+                "ExecStopPost=/usr/sbin/sokmo-agent {} finish {id} ${{SERVICE_RESULT}}",
+                lane.name()
+            ),
             format!("RuntimeMaxSec={}", limits.seconds),
-            format!("MemoryMax={}M", limits.memory_mib),
+            // The steps of a build have that limit, in units of their own.
+            format!("MemoryMax={}M", if builds { 256 } else { limits.memory_mib }),
             "MemorySwapMax=0".into(),
             // The kernel ends the largest process and the job then ends by itself. If systemd ended
             // the rest at once, `job finish` could start before that memory is free, and be killed too.
@@ -750,7 +891,8 @@ fn unit_args(request: &JobRequest, dir: &Path) -> Vec<String> {
             ]
         } else {
             vec![
-                "TimeoutStopSec=20".into(),
+                // A build has a folder with thousands of files to remove.
+                format!("TimeoutStopSec={}", if builds { 60 } else { 20 }),
                 "TasksMax=32".into(),
                 "ProtectSystem=strict".into(),
                 format!("ReadWritePaths={}", dir.display()),
@@ -759,7 +901,7 @@ fn unit_args(request: &JobRequest, dir: &Path) -> Vec<String> {
         })
         .map(|property: String| format!("--property={property}")),
     );
-    args.extend(["/usr/sbin/sokmo-agent", "job", "run", id].map(String::from));
+    args.extend(["/usr/sbin/sokmo-agent", lane.name(), "run", id].map(String::from));
     args
 }
 

@@ -601,6 +601,7 @@ const RESERVED_NAMES: &[&str] = &[
 /// Reserved for new sites only, because an older site may have one of them as its user or its database.
 const RESERVED_FOR_NEW: &[&str] = &[
     "sokmo-sites",
+    "sokmo-build",
     "mysql",
     "mariadb",
     "redis",
@@ -849,6 +850,7 @@ mod tests {
         assert_eq!(suggest_name("site", &["site".into()], "_"), "site2");
         assert_eq!(suggest_name("video", &[], ""), "video2");
         assert_eq!(suggest_name("sokmo-sites", &[], ""), "sokmo-sites2");
+        assert_eq!(suggest_name("sokmo-build", &[], ""), "sokmo-build2");
         assert!(!is_friendly_name("mysql") && is_site_user("mysql"));
         assert_eq!(
             suggest_name(&"a".repeat(50), &["a".repeat(32)], ""),

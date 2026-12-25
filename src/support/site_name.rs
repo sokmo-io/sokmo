@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 const MAX_LENGTH: usize = 40;
-pub const RESERVED: &[&str] = &["panel", "sokmo", "sokmo-panel", "panel-new"];
+pub const RESERVED: &[&str] = &["panel", "sokmo", "sokmo-panel", "panel-new", "sokmo-build"];
 
 pub fn valid_format(name: &str) -> bool {
     (2..=MAX_LENGTH).contains(&name.len())
@@ -118,7 +118,9 @@ mod tests {
                 web_server: Default::default(),
             };
             assert!(valid_format(name));
-            assert_eq!(spec.target().is_ok(), !RESERVED.contains(&name), "{name}");
+            // A site from before builds can have the name of their user, and stays as it is.
+            let refused = RESERVED.contains(&name) && name != "sokmo-build";
+            assert_eq!(spec.target().is_err(), refused, "{name}");
         }
     }
 }

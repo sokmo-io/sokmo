@@ -42,6 +42,7 @@ use crate::{Cause, Finding, diagnosis};
 
 use tokio::time::Instant;
 
+use crate::agent::HELPER;
 use crate::error::{PlanError, ValidationError};
 use crate::health::HealthChecker;
 use crate::laravel_php::ReleaseTask;
@@ -90,6 +91,15 @@ pub struct DeployOptions {
     /// Folders of releases that were deployed and never worked. They are no good ones, also when they went live
     /// for a while or come from before the mark.
     pub never_worked: Vec<String>,
+    /// The ID of the build on this server that packed the release, see [`crate::build`]. The release then
+    /// comes from the server's agent, and [`Release::artifact_url`] has nothing to say. Each build needs a
+    /// [`Release::build_id`] of its own, also of the same commit.
+    pub built_here: Option<String>,
+    /// A command that somebody wrote, to run in the new release after its migrations and before visitors get
+    /// it. When it fails, the switch does not happen. Only for PHP.
+    pub before_live: Option<String>,
+    /// The same for after the release is live and healthy. When it fails, the release stays live.
+    pub after_live: Option<String>,
     /// How long the download may take.
     pub download_timeout: Duration,
     /// How long `migrate --force` may take.
@@ -110,6 +120,9 @@ impl Default for DeployOptions {
             domain_elsewhere: false,
             postgres_here: true,
             never_worked: Vec::new(),
+            built_here: None,
+            before_live: None,
+            after_live: None,
             download_timeout: Duration::from_secs(15 * 60),
             migrate_timeout: Duration::from_secs(15 * 60),
             command_timeout: Duration::from_secs(120),
@@ -125,6 +138,8 @@ pub mod keys {
     pub const LINK_SHARED: &str = "link_shared";
     /// Run `migrate --force`.
     pub const MIGRATE: &str = "migrate";
+    /// Run the command that somebody wrote for before the switch.
+    pub const BEFORE_LIVE: &str = "before_live";
     /// Ask the release beside the live one, without a visitor.
     pub const TRY_RELEASE: &str = "try_release";
     /// Point `current` at the release.
@@ -135,6 +150,8 @@ pub mod keys {
     pub const SCHEDULE_INTERRUPT: &str = "schedule_interrupt";
     /// Poll the health path.
     pub const HEALTH_CHECK: &str = "health_check";
+    /// Run the command that somebody wrote for after the release is live.
+    pub const AFTER_LIVE: &str = "after_live";
     /// Go back to the previous release when a later step failed.
     pub const ROLLBACK: &str = "rollback";
 }
@@ -209,7 +226,8 @@ impl DeployOutcome {
     }
 }
 
-/// The steps that deploy one release of one site: 8, and one more when the release is tried first.
+/// The steps that deploy one release of one site: 8, and one more when the release is tried first and for each
+/// command that somebody wrote.
 #[derive(Debug, Clone)]
 pub struct DeployPlan {
     scripts: Scripts,
@@ -246,13 +264,23 @@ impl DeployPlan {
             validate_sha256(digest)?;
         }
         let scripts = Scripts::new(server, site, &options)?;
+        if let Some(build) = &options.built_here {
+            crate::job::job_id_time(build).ok_or(ValidationError::Job)?;
+            // Without the sum, nobody would notice a release that broke off on its way. Without a number of its
+            // own, a build would find the folder of an earlier one of the same commit and use that.
+            let whole = release.artifact_sha256.is_some() && release.build_id.is_some();
+            if !whole || scripts.site.php.is_none() || !scripts.agent {
+                return Err(ValidationError::Job.into());
+            }
+        }
 
         let folder = release_folder(&release.sha, release.build_id);
         parse_release_folder(&folder)?;
         let mut download = scripts.command(
             keys::DOWNLOAD,
-            scripts.download(&release),
+            scripts.download(&release, options.built_here.as_deref()),
             match &release.artifact_url {
+                _ if options.built_here.is_some() => format!("unpack the build into releases/{folder}"),
                 Some(url) => format!("download {} into releases/{folder}", redact_url(url)),
                 None => format!("check releases/{folder}"),
             },
@@ -263,6 +291,7 @@ impl DeployPlan {
         download.stdin = release
             .artifact_url
             .as_deref()
+            .filter(|_| options.built_here.is_none())
             .map(|url| curl_url_config(url).into_bytes());
         let mut commands = vec![
             download,
@@ -289,6 +318,10 @@ impl DeployPlan {
             (keys::LINK_SHARED, "Link .env and storage"),
             (keys::MIGRATE, migrate),
         ];
+        if let Some(own) = &options.before_live {
+            commands.push(scripts.own_command(keys::BEFORE_LIVE, &folder, own)?);
+            labels.push((keys::BEFORE_LIVE, "Run your command before going live"));
+        }
         if scripts.tries {
             commands.push(scripts.try_command(&folder)?);
             labels.push((keys::TRY_RELEASE, "Try the new release"));
@@ -305,6 +338,16 @@ impl DeployPlan {
         ]);
         let mut steps = planned(&labels, &commands);
         steps.push(scripts.health_step(&steps));
+        if let Some(own) = &options.after_live {
+            let command = scripts.own_command(keys::AFTER_LIVE, &folder, own)?;
+            steps.push(PlannedStep {
+                position: next(&steps),
+                key: keys::AFTER_LIVE,
+                label: "Run your command after going live",
+                command: command.display.clone(),
+            });
+            commands.push(command);
+        }
         steps.push(PlannedStep {
             position: next(&steps),
             key: keys::ROLLBACK,
@@ -447,7 +490,10 @@ where
         {
             observer.on_event(StepEvent::BuiltWith(built_with));
         }
-        if let Err(reason) = run.result {
+        if let Err(mut reason) = run.result {
+            if steps[index].key == keys::BEFORE_LIVE && migrated {
+                reason = format!("{reason}. {NOT_REVERSED}");
+            }
             skip_from(observer, &plan.steps, index + 1, "An earlier step failed.");
             return DeployOutcome::Failed {
                 step: steps[index].key,
@@ -465,6 +511,14 @@ where
     for index in switch..steps.len() {
         let planned = &steps[index];
         let started = step::start(observer, planned);
+        if planned.key == keys::AFTER_LIVE {
+            // The release is live and healthy. What fails now is no reason to take it back.
+            if let Some(command) = plan.command(planned.key) {
+                let run = step::run_command(runner, observer, planned, command).await;
+                step::finish(observer, planned, started, &run.result);
+            }
+            continue;
+        }
         let mut last_status = None;
         let result = if planned.key == keys::HEALTH_CHECK {
             let mut check = health_check(plan.site(), &plan.options, runner, health, observer, planned).await;
@@ -625,6 +679,9 @@ where
     }
 }
 
+/// The agent ends the command after 10 minutes, and has to say so.
+const OWN_COMMAND_TIMEOUT: Duration = Duration::from_secs(11 * 60);
+
 /// A release that did not pass its trial. `current` was not touched.
 struct Tried<'a> {
     folder: &'a str,
@@ -660,6 +717,12 @@ impl Refused {
         }
     }
 }
+
+/// Instead of a download, when a build on this server made the release. It arrives on standard input.
+const FROM_BUILD: &str = r#"echo "Taking the build of this server"
+cat > "$tmp/.artifact"
+[ -s "$tmp/.artifact" ] || fail "The build is no longer on the server. Deploy again to build it once more."
+"#;
 
 const NOT_REVERSED: &str = "Its migrations have already run and were not reversed";
 
@@ -1591,9 +1654,10 @@ impl Scripts {
         )
     }
 
-    fn download(&self, release: &Release) -> String {
+    /// `built_here` is the build on this server that made the release.
+    fn download(&self, release: &Release, built_here: Option<&str>) -> String {
         let folder = release_folder(&release.sha, release.build_id);
-        let Some(url) = &release.artifact_url else {
+        let Some(url) = release.artifact_url.as_deref().or(built_here) else {
             return self.as_app(format!(
                 r#"{}{BUILT_WITH}complete "$folder" || fail "Release $folder is no longer complete."
 echo "Release $folder is already on the server."
@@ -1617,35 +1681,10 @@ chmod 0755 "$tmp/$bin"
         } else {
             ""
         };
-        self.as_app(format!(
-            r#"{header}{BUILT_WITH}{PRUNE_NOT_LIVE}mkdir -p releases shared/storage
-# Partial downloads that a killed deploy left behind.
-find releases -maxdepth 1 -name '.partial-*' -mmin +1440 -exec rm -rf {{}} + 2>/dev/null || true
-# The migration of an earlier deploy can still run, and it needs its release.
-(
-  flock -n 9 && {rests} || exit 0
-  prune_not_live ''
-) 9< releases
-if [ -f "$rel/.sokmo-release" ]; then
-  if complete "$folder"; then
-    echo "Release $folder is already on the server; using it as it is."
-    built_with
-    exit 0
-  fi
-  echo "Release $folder is on the server but incomplete; downloading it again."
-fi
-not_live() {{
-  if [ -L current ] && [ "$(basename "$(readlink current)")" = "$folder" ]; then
-    fail "current points at the incomplete release $folder. Point it at a complete release first."
-  fi
-}}
-not_live
-tmp="releases/.partial-$folder"
-rm -rf -- "$tmp"
-mkdir -- "$tmp"
-trap 'rm -rf -- "$tmp"' EXIT
-trap 'exit 1' HUP INT TERM
-echo "Downloading the artifact"
+        let source = match built_here {
+            Some(_) => FROM_BUILD.to_owned(),
+            None => format!(
+                r#"echo "Downloading the artifact"
 # The signed URL arrives on standard input as curl config. It stays in a file only the app user
 # can read, inside the partial release, and goes once the download is done.
 src="$tmp/.source"
@@ -1685,7 +1724,42 @@ else
   get --output "$tmp/.artifact"
 fi
 rm -f -- "$src"
-echo "Downloaded $(wc -c < "$tmp/.artifact" | tr -d ' ') bytes"
+"#,
+                scheme = quote(scheme),
+                part = DOWNLOAD_PART,
+                parts = DOWNLOAD_PARTS,
+                parallel_from = PARALLEL_DOWNLOAD_FROM,
+            ),
+        };
+        let body = format!(
+            r#"{header}{BUILT_WITH}{PRUNE_NOT_LIVE}mkdir -p releases shared/storage
+# Partial downloads that a killed deploy left behind.
+find releases -maxdepth 1 -name '.partial-*' -mmin +1440 -exec rm -rf {{}} + 2>/dev/null || true
+# The migration of an earlier deploy can still run, and it needs its release.
+(
+  flock -n 9 && {rests} || exit 0
+  prune_not_live ''
+) 9< releases
+if [ -f "$rel/.sokmo-release" ]; then
+  if complete "$folder"; then
+    echo "Release $folder is already on the server; using it as it is."
+    built_with
+    exit 0
+  fi
+  echo "Release $folder is on the server but incomplete; downloading it again."
+fi
+not_live() {{
+  if [ -L current ] && [ "$(basename "$(readlink current)")" = "$folder" ]; then
+    fail "current points at the incomplete release $folder. Point it at a complete release first."
+  fi
+}}
+not_live
+tmp="releases/.partial-$folder"
+rm -rf -- "$tmp"
+mkdir -- "$tmp"
+trap 'rm -rf -- "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
+{source}echo "Downloaded $(wc -c < "$tmp/.artifact" | tr -d ' ') bytes"
 want={sha256}
 if [ -n "$want" ]; then
   if command -v sha256sum >/dev/null 2>&1; then
@@ -1733,12 +1807,16 @@ built_with
             header = self.header(&folder),
             rests = artisan_rests(&self.site),
             lock = lock_releases(5),
-            scheme = quote(scheme),
-            part = DOWNLOAD_PART,
-            parts = DOWNLOAD_PARTS,
             sha256 = quote(release.artifact_sha256.as_deref().unwrap_or_default()),
-            parallel_from = PARALLEL_DOWNLOAD_FROM,
-        ))
+        );
+        match built_here {
+            // The packed release goes when it is unpacked, and with the next build when this is cut off.
+            Some(build) => format!(
+                "set -eu\n{HELPER} build take {build} | {}\n{HELPER} build drop {build}\n",
+                self.app_line(&body)
+            ),
+            None => self.as_app(body),
+        }
     }
 
     fn link_shared(&self, folder: &str) -> String {
@@ -1925,6 +2003,21 @@ prune_not_live "$previous"
         )
     }
 
+    /// What somebody wrote travels on standard input, so no process list has it.
+    fn own_command(&self, key: &str, folder: &str, own: &str) -> Result<RemoteCommand, PlanError> {
+        if self.site.php.is_none() || !self.agent || !crate::build::is_command(own) {
+            return Err(ValidationError::Job.into());
+        }
+        let mut command = self.command(
+            key,
+            format!("{HELPER} site command {} {folder}", self.site.id),
+            "your own command".into(),
+            OWN_COMMAND_TIMEOUT,
+        );
+        command.stdin = Some(own.as_bytes().to_vec());
+        Ok(command)
+    }
+
     fn try_command(&self, folder: &str) -> Result<RemoteCommand, PlanError> {
         Ok(self.command(
             keys::TRY_RELEASE,
@@ -2005,7 +2098,7 @@ echo "sokmo:tried=other"
     }
 
     fn unit(&self, action: &str) -> String {
-        format!("{} unit {} {action}", crate::agent::HELPER, self.site.id)
+        format!("{HELPER} unit {} {action}", self.site.id)
     }
 
     /// PHP workers get the new release. The web server reads it from the next request on, so a

@@ -139,6 +139,7 @@ impl Fixture {
     fn jobs(&self) -> Jobs<'_, Server> {
         Jobs {
             host: &self.server,
+            lane: Lane::Jobs,
             dir: self.dir.path().join("jobs"),
             pipes: self.server.pipes.clone(),
             lock: self.dir.path().join("lock"),
@@ -301,7 +302,7 @@ fn systemd_words_become_reasons_and_never_replace_a_result() {
         fixture
             .server
             .cgroup
-            .replace(format!("0::/system.slice/{}\n", unit(&id)));
+            .replace(format!("0::/system.slice/{}\n", Lane::Jobs.unit(&id)));
         jobs.finish(&id, word).unwrap();
         jobs.finish(&id, "success").unwrap();
         let status = job(jobs.status(&id).unwrap());
@@ -363,7 +364,7 @@ fn a_switch_has_no_result_before_postgresql_says_whether_it_happened() {
         let fixture = Fixture::new();
         let (jobs, id) = (fixture.jobs(), id(NEW, 1));
         jobs.start(&switch(&id)).unwrap();
-        let cgroup = format!("0::/system.slice/{}\n", unit(&id));
+        let cgroup = format!("0::/system.slice/{}\n", Lane::Jobs.unit(&id));
         fixture.server.cgroup.replace(cgroup);
         fs::write(fixture.server.pipes.join(&id), switch(&id)).unwrap();
 
@@ -408,7 +409,7 @@ fn a_switch_that_never_began_is_a_failure_at_once() {
     let fixture = Fixture::new();
     let (jobs, id) = (fixture.jobs(), id(NEW, 1));
     jobs.start(&switch(&id)).unwrap();
-    let cgroup = format!("0::/system.slice/{}\n", unit(&id));
+    let cgroup = format!("0::/system.slice/{}\n", Lane::Jobs.unit(&id));
     fixture.server.cgroup.replace(cgroup);
     fs::write(fixture.server.pipes.join(&id), switch(&id)).unwrap();
     // No cluster is online, and nothing else answers either.
@@ -443,6 +444,8 @@ fn old_files_go_away_and_damaged_ones_do_not_block() {
         &format!("{recent}.json"),
         ".tmpAbC",
         &format!("{old}.stop"),
+        &format!("{old}.log"),
+        &format!("{recent}.log"),
     ] {
         fs::write(folder.join(name), "damaged").unwrap();
     }
@@ -453,7 +456,10 @@ fn old_files_go_away_and_damaged_ones_do_not_block() {
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .collect();
     names.sort();
-    assert_eq!(names, [format!("{recent}.json"), format!("{new}.json")]);
+    assert_eq!(
+        names,
+        [format!("{recent}.json"), format!("{recent}.log"), format!("{new}.json")]
+    );
     const { assert!(KEEP.as_secs() > JOB_ID_VALID.as_secs()) };
 }
 
@@ -480,6 +486,53 @@ fn the_unit_has_every_limit_and_none_of_the_request() {
     )));
     assert!(args.ends_with(&["/usr/sbin/sokmo-agent", "job", "run", &id].map(String::from)));
     assert!(!args.join(" ").contains("planted"));
+}
+
+#[test]
+fn a_build_has_its_own_lane_and_its_unit_may_write_only_there() {
+    let id = id(NEW, 1);
+    let build = JobRequest {
+        id: id.clone(),
+        work: JobWork::Build(sokmo_engine::build::BuildWork {
+            site: 1,
+            owner: "planted-owner".into(),
+            code: "https://codeload.example.com/a?token=planted".into(),
+            sign_in: Some(r#"{"http-basic":{"a.example":{"username":"a","password":"planted"}}}"#.into()),
+            install: Some("planted".into()),
+            used_mib: None,
+        }),
+        limits: JobLimits::BUILD,
+    };
+    let args = unit_args(&build, Path::new(build::DIR));
+    for limit in [
+        "RuntimeMaxSec=900",
+        "MemoryMax=256M",
+        "TimeoutStopSec=60",
+        "ProtectSystem=strict",
+        "ReadWritePaths=/var/lib/sokmo/builds",
+        "ProtectHome=yes",
+        "StandardOutput=null",
+    ] {
+        assert!(args.contains(&format!("--property={limit}")), "{limit}");
+    }
+    assert!(args.contains(&format!(
+        "--property=ExecStopPost=/usr/sbin/sokmo-agent build finish {id} ${{SERVICE_RESULT}}"
+    )));
+    assert!(args.ends_with(&["/usr/sbin/sokmo-agent", "build", "run", &id].map(String::from)));
+    assert!(!args.join(" ").contains("planted"));
+
+    let fixture = Fixture::new();
+    let refused = |jobs: Jobs<'_, _>, request: &JobRequest| {
+        let error = jobs.start(&serde_json::to_vec(request).unwrap()).unwrap_err();
+        assert_eq!(error.to_string(), "Another command starts this");
+    };
+    refused(fixture.jobs(), &build);
+    let builds = Jobs {
+        lane: Lane::Builds,
+        ..fixture.jobs()
+    };
+    refused(builds, &request(&id));
+    assert_eq!(fixture.started(), 0);
 }
 
 fn php_request(id: &str) -> JobRequest {
@@ -524,7 +577,7 @@ fn a_php_job_that_was_cut_off_repairs_apt_before_it_reports() {
     fixture
         .server
         .cgroup
-        .replace(format!("0::/system.slice/{}\n", unit(&id)));
+        .replace(format!("0::/system.slice/{}\n", Lane::Jobs.unit(&id)));
     let repairs = || {
         let calls = fixture.server.calls.borrow();
         calls.iter().filter(|call| call.contains("--configure -a")).count()
@@ -601,7 +654,7 @@ fn a_change_that_was_cut_off_puts_the_site_back_before_it_reports() {
         fixture
             .server
             .cgroup
-            .replace(format!("0::/system.slice/{}\n", unit(&id)));
+            .replace(format!("0::/system.slice/{}\n", Lane::Jobs.unit(&id)));
         fixture.server.damaged.set(damaged);
         jobs.finish(&id, "timeout").unwrap();
         let status = job(jobs.status(&id).unwrap());
@@ -625,7 +678,7 @@ fn a_server_that_shuts_down_is_not_a_site_that_stays_broken() {
     fixture
         .server
         .cgroup
-        .replace(format!("0::/system.slice/{}\n", unit(&id)));
+        .replace(format!("0::/system.slice/{}\n", Lane::Jobs.unit(&id)));
     fixture.server.shuts_down.set(true);
     // Nothing starts any more, so every check of the change fails too.
     for problem in [JobProblem::TrialFailed, JobProblem::PhpNotRestored] {
@@ -754,6 +807,8 @@ fn a_job_never_keeps_or_answers_a_url_a_key_or_data() {
             | JobKind::RestoreDatabase
             | JobKind::SwitchDatabase
             | JobKind::RemoveCopy
+            | JobKind::Build
+            | JobKind::SetComposer
             | JobKind::Unknown,
         state: JobState::Running | JobState::Succeeded | JobState::Failed | JobState::Stopped | JobState::Unknown,
         step:
@@ -772,6 +827,11 @@ fn a_job_never_keeps_or_answers_a_url_a_key_or_data() {
             | JobStep::CountingRows
             | JobStep::SwitchingDatabase
             | JobStep::RemovingDatabase
+            | JobStep::GettingCode
+            | JobStep::InstallingPackages
+            | JobStep::PreparingApp
+            | JobStep::PackingRelease
+            | JobStep::GettingComposer
             | JobStep::Unknown,
         started_at: 0..=u64::MAX,
         updated_at: 0..=u64::MAX,
@@ -796,6 +856,10 @@ fn a_job_never_keeps_or_answers_a_url_a_key_or_data() {
         // Only a PHP job fills it, with lines of apt that `php::said` knows by their shape, at most 100
         // short ones. Without them a person looks at one sentence for a minute.
         output: _,
+        // Numbers, a SHA-256 of the agent, and two versions. The one of PHP comes from the build, which says
+        // it as the first line of a file in the release anyway.
+        build: _,
+        composer: _, // `is_composer_version` lets only three numbers pass
     } = status;
 }
 

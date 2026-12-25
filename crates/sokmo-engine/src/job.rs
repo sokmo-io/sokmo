@@ -14,6 +14,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::agent::{DatabaseIdentity, HELPER};
+use crate::build::{BuildReport, BuildWork, ComposerVersions, is_composer_version};
 use crate::database::DatabaseKind;
 use crate::php::PhpVersion;
 use crate::php::extensions::ExtensionChoice;
@@ -150,6 +151,15 @@ pub enum JobWork {
         /// The copy.
         copy: String,
     },
+    /// Build a release of a PHP site from its code. See [`crate::build`]. Agents before 0.17 refuse it.
+    Build(BuildWork),
+    /// Install or update the Composer that builds, or go back to the one from before.
+    SetComposer {
+        /// The one to have afterwards, so asking twice changes nothing more. Absent, it is the newest one of
+        /// getcomposer.org.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        version: Option<String>,
+    },
 }
 
 /// An upload the panel opened. It lets the server write parts of this one object and nothing else.
@@ -211,6 +221,10 @@ pub enum JobKind {
     SwitchDatabase,
     /// See [`JobWork::RemoveCopy`].
     RemoveCopy,
+    /// See [`JobWork::Build`].
+    Build,
+    /// See [`JobWork::SetComposer`].
+    SetComposer,
     /// A word from a newer agent.
     #[serde(other)]
     Unknown,
@@ -223,6 +237,11 @@ impl JobKind {
             self,
             Self::InstallPhp | Self::InstallDatabase | Self::RemovePhp | Self::ChangePhp
         )
+    }
+
+    /// Whether it goes through the commands of [`crate::build`], beside the other jobs.
+    pub fn builds(self) -> bool {
+        matches!(self, Self::Build | Self::SetComposer)
     }
 }
 
@@ -238,7 +257,9 @@ impl JobWork {
             Self::InstallPhp { .. }
             | Self::InstallDatabase { .. }
             | Self::RemovePhp { .. }
-            | Self::ChangePhp { .. } => None,
+            | Self::ChangePhp { .. }
+            | Self::Build(_)
+            | Self::SetComposer { .. } => None,
         }
     }
 
@@ -254,6 +275,8 @@ impl JobWork {
             Self::RestoreDatabase { .. } => JobKind::RestoreDatabase,
             Self::SwitchDatabase { .. } => JobKind::SwitchDatabase,
             Self::RemoveCopy { .. } => JobKind::RemoveCopy,
+            Self::Build(_) => JobKind::Build,
+            Self::SetComposer { .. } => JobKind::SetComposer,
         }
     }
 }
@@ -291,6 +314,20 @@ impl JobLimits {
         seconds: 10 * 60,
         memory_mib: 256,
         file_mib: 1,
+    };
+
+    /// For a build. The memory is what the build itself may use, and the file its largest one.
+    pub const BUILD: Self = Self {
+        seconds: 15 * 60,
+        memory_mib: crate::build::MEMORY,
+        file_mib: 1024,
+    };
+
+    /// For the download of Composer.
+    pub const COMPOSER: Self = Self {
+        seconds: 5 * 60,
+        memory_mib: 128,
+        file_mib: 32,
     };
 
     /// For apt, which can first wait 10 minutes for another program that uses it.
@@ -360,6 +397,10 @@ impl JobRequest {
             JobWork::RemoveCopy { database, copy } => {
                 postgresql(database) && identity(database) && is_copy_name(copy, &database.name)
             }
+            JobWork::Build(build) => build.valid() && memory_mib >= crate::build::LEAST_MEMORY,
+            JobWork::SetComposer { version } => version
+                .as_deref()
+                .is_none_or(|version| is_composer_version(version) && version.starts_with("2.")),
         };
         // A limit that is reached while dpkg works leaves apt broken.
         let work = work
@@ -441,6 +482,16 @@ pub enum JobStep {
     SwitchingDatabase,
     /// Removing a copy.
     RemovingDatabase,
+    /// Getting the code of a build.
+    GettingCode,
+    /// Getting Composer when it is missing, and the packages of the app. Nothing of the app runs.
+    InstallingPackages,
+    /// Running the app's own scripts.
+    PreparingApp,
+    /// Checking the result and packing it.
+    PackingRelease,
+    /// Getting another Composer.
+    GettingComposer,
     /// A word from a newer agent.
     #[serde(other)]
     Unknown,
@@ -530,6 +581,8 @@ pub enum JobProblem {
     ExtensionsNotAllowed,
     /// See [`JobStatus::space`].
     DiskSpace,
+    /// The disk has room, and cannot take so many more files.
+    DiskFiles,
     /// `pg_restore` or `mysql` ended with an error.
     RestoreFailed,
     /// The new database does not have what the backup lists.
@@ -540,6 +593,42 @@ pub enum JobProblem {
     CopyMissing,
     /// PostgreSQL did not remove the copy.
     RemoveFailed,
+    /// GitHub did not give the code: its address was too old, or the commit is gone.
+    CodeRefused,
+    /// The code did not arrive whole.
+    CodeFailed,
+    /// The code is larger, or has more files, than a build takes.
+    CodeTooLarge,
+    /// A path or a link in the code leads out of its folder.
+    CodeUnsafe,
+    /// Files of the code are in Git LFS, and the copy that GitHub gives has only their pointers.
+    CodeUsesLfs,
+    /// The code uses Git submodules, which the copy that GitHub gives leaves out.
+    CodeUsesSubmodules,
+    /// The code is not a Laravel app with its files at the top.
+    NotLaravel,
+    /// `package.json` has a build script, and the server has no Node.js.
+    NeedsNode,
+    /// The server could not get Composer, or got another file than the published one.
+    ComposerSource,
+    /// It got Composer and could not keep it, as with a full disk.
+    ComposerNotSaved,
+    /// `composer.lock` does not fit `composer.json`.
+    LockMismatch,
+    /// A package, or the app itself, does not work with the PHP version of the site.
+    PackagesNeedOtherPhp,
+    /// A package source wants a sign-in, or another one.
+    PackageSignIn,
+    /// A package source could not be reached.
+    PackagesUnreachable,
+    /// Composer ended with another error.
+    ComposerFailed,
+    /// The command after the packages ended with an error.
+    BuildCommandFailed,
+    /// Something that every release has is not in the result.
+    ReleaseIncomplete,
+    /// The server has too little free memory for the build. See [`JobStatus::build`].
+    ServerMemory,
     /// It reached [`JobLimits::seconds`].
     TimeLimit,
     /// It reached [`JobLimits::memory_mib`].
@@ -560,6 +649,17 @@ impl JobProblem {
                 "The backup comes from a newer MySQL than this server has. Restore it on a newer server."
             }
             (Self::RestoreFailed, DatabaseKind::Mysql) => "MySQL refused a part of the backup.",
+            _ => self.message(),
+        }
+    }
+
+    /// What to tell a person about a build.
+    pub fn message_for_build(self) -> &'static str {
+        match self {
+            Self::DiskSpace => "The server has too little free disk space for a build. Free some, then deploy again.",
+            Self::MissingExtensions => {
+                "The new release needs PHP extensions that this site does not have. The log says which."
+            }
             _ => self.message(),
         }
     }
@@ -648,6 +748,10 @@ impl JobProblem {
                  database first, then try again."
             }
             Self::DiskSpace => "The server does not have enough free disk space for one more database.",
+            Self::DiskFiles => {
+                "The disk of the server cannot take enough new files: it has too few free inodes. Remove files that \
+                 nobody needs, then try again."
+            }
             Self::RestoreFailed => {
                 "PostgreSQL refused a part of the backup. Its log, in /var/log/postgresql on the server, says which."
             }
@@ -657,6 +761,36 @@ impl JobProblem {
             }
             Self::CopyMissing => "This copy of the database is no longer on the server.",
             Self::RemoveFailed => "PostgreSQL could not remove the copy. Try again.",
+            Self::CodeRefused => "GitHub did not give the code. Deploy again.",
+            Self::CodeFailed => "The code did not arrive whole from GitHub. Deploy again.",
+            Self::CodeTooLarge => "The code is too large to build on a server.",
+            Self::CodeUnsafe => "A path or a link in the code leads out of its folder, so it was not unpacked.",
+            Self::CodeUsesLfs => {
+                "The repository keeps files in Git LFS, and GitHub leaves them out of the copy for the server. Build \
+                 with GitHub Actions instead."
+            }
+            Self::CodeUsesSubmodules => {
+                "The repository has Git submodules, and GitHub leaves them out of the copy for the server. Build \
+                 with GitHub Actions instead."
+            }
+            Self::NotLaravel => "The code is not a Laravel app with its files at the top of the repository.",
+            Self::NeedsNode => {
+                "This app builds its frontend with Node.js. A server cannot do that yet, so build with GitHub Actions."
+            }
+            Self::ComposerSource => "The server could not get Composer from getcomposer.org.",
+            Self::ComposerNotSaved => "The server could not save Composer. Check its disk, then try again.",
+            Self::LockMismatch => {
+                "composer.lock does not fit composer.json. Run composer update on your computer and push both files."
+            }
+            Self::PackagesNeedOtherPhp => {
+                "The app or one of its packages does not work with the PHP version of this site. The log says which."
+            }
+            Self::PackageSignIn => "A package needs a sign-in that this site does not have.",
+            Self::PackagesUnreachable => "The server could not reach a source of packages. Deploy again.",
+            Self::ComposerFailed => "Composer could not install the packages. The log says why.",
+            Self::BuildCommandFailed => "A command of the build failed. The log says why.",
+            Self::ReleaseIncomplete => "The build ended, but a part of the release is missing. The log says which.",
+            Self::ServerMemory => "The server has too little free memory for this build.",
             Self::TimeLimit => "It took longer than its time limit.",
             Self::MemoryLimit => "It needed more memory than its limit.",
             Self::Interrupted => "It was cut off, for example by a server restart.",
@@ -733,6 +867,12 @@ pub struct JobStatus {
     /// What apt says, for a person who watches a job with packages. Empty from agents before 0.15.0.
     #[serde(default, skip_serializing_if = "JobOutput::is_empty")]
     pub output: JobOutput,
+    /// What a build did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<BuildReport>,
+    /// After [`JobWork::SetComposer`], also when it failed, and every build that came to Composer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub composer: Option<ComposerVersions>,
 }
 
 /// The last lines a program printed. It never grows beyond [`MAX_OUTPUT_LINES`] short lines, so a
@@ -781,6 +921,25 @@ impl JobOutput {
 /// A line as a person reads it: without escape sequences and control characters, in ASCII, so nothing
 /// in it can hide or turn text around, and at most [`MAX_OUTPUT_LINE`] long.
 pub fn plain_line(line: &str) -> String {
+    let mut plain = without_escapes(line, |char| if matches!(char, ' '..='~') { char } else { '?' });
+    // Every character is one byte now.
+    if plain.len() > MAX_OUTPUT_LINE {
+        plain.truncate(MAX_OUTPUT_LINE - 3);
+        plain.push_str("...");
+    }
+    plain
+}
+
+/// The same for the log of a build, which can be in any language: only what hides or turns text around is
+/// replaced, and nothing is cut.
+pub fn readable_line(line: &str) -> String {
+    without_escapes(line, |char| match char {
+        '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' => '?',
+        char => char,
+    })
+}
+
+fn without_escapes(line: &str, keep: impl Fn(char) -> char) -> String {
     let mut plain = String::new();
     let mut rest = line.chars();
     while let Some(char) = rest.next() {
@@ -803,13 +962,8 @@ pub fn plain_line(line: &str) -> String {
                 _ => {}
             },
             '\t' => plain.push(' '),
-            ' '..='~' => plain.push(char),
             char if char.is_control() => {}
-            _ => plain.push('?'),
-        }
-        if plain.len() > MAX_OUTPUT_LINE {
-            plain.truncate(MAX_OUTPUT_LINE - 3);
-            return plain + "...";
+            char => plain.push(keep(char)),
         }
     }
     plain.truncate(plain.trim_end().len());
@@ -865,9 +1019,10 @@ impl JobAnswer {
 /// safe to send the same request again.
 pub fn start(request: &JobRequest) -> Result<RemoteCommand, ValidationError> {
     request.validate()?;
+    let verb = if request.work.kind().builds() { "build" } else { "job" };
     Ok(RemoteCommand {
-        key: "job.start".into(),
-        script: format!("{HELPER} job start"),
+        key: format!("{verb}.start"),
+        script: format!("{HELPER} {verb} start"),
         display: "Start a job on the server".into(),
         stdin: Some(serde_json::to_vec(request).map_err(|_| ValidationError::Job)?),
         timeout: Duration::from_secs(60),
@@ -1366,6 +1521,19 @@ mod tests {
     }
 
     #[test]
+    fn a_reason_of_a_build_is_about_the_build() {
+        let says = JobProblem::message_for_build;
+        assert_eq!(
+            says(JobProblem::DiskSpace),
+            "The server has too little free disk space for a build. Free some, then deploy again."
+        );
+        assert!(says(JobProblem::DiskFiles).contains("inodes"));
+        assert!(says(JobProblem::MissingExtensions).starts_with("The new release needs PHP extensions"));
+        let same = JobProblem::NeedsNode;
+        assert_eq!(says(same), same.message());
+    }
+
+    #[test]
     fn answers_survive_the_trip_and_other_output_is_refused() {
         let status = JobStatus {
             id: ID.into(),
@@ -1395,6 +1563,18 @@ mod tests {
                 before: 1,
                 lines: vec!["Setting up php8.5-cli (8.5.14-1) ...".into()],
             },
+            build: Some(BuildReport {
+                steps: vec![crate::build::StepTime {
+                    step: JobStep::GettingCode,
+                    ms: 900,
+                }],
+                peak_mib: 120,
+                ..BuildReport::default()
+            }),
+            composer: Some(ComposerVersions {
+                now: "2.11.4".into(),
+                before: None,
+            }),
         };
         for answer in [
             JobAnswer::Job(status),

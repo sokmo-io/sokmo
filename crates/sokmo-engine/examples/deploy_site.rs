@@ -1,7 +1,8 @@
 //! Runs the engine's deploy, rollback and environment commands on the server itself, in place of a
 //! panel that connects over SSH. `scripts/test-agent-php-sites.sh` uses it.
 //!
-//! `deploy_site deploy <site.json> <sha> <url>`, `rollback <site.json> <sha>`, or
+//! `deploy_site deploy <site.json> <sha> <url>`, `built <site.json> <sha>-<number> <build> <sha256>` for a
+//! release that the agent built (with `SOKMO_BEFORE_LIVE` and `SOKMO_AFTER_LIVE`), `rollback <site.json> <sha>`, or
 //! `write-env <site.json>` and `environment <site.json>` with the new `.env` on standard input. The
 //! last one also makes the running site use it. `replace-env <site.json> <old .env>` writes only over that
 //! one, as the page Tuning does. With `SOKMO_TRY_RELEASE=1`, a release is tried beside the
@@ -12,6 +13,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use sokmo_engine::agent::{self, SiteSpec};
+use sokmo_engine::target::parse_release_folder;
 use sokmo_engine::{
     DeployOptions, DeployOutcome, DeployPlan, HttpHealthChecker, LocalRunner, Release, RemoteCommand, RollbackOutcome,
     RollbackPlan, Runner, ServerTarget, StepEvent, env_replace_command, env_write_command, run_deploy, run_rollback,
@@ -38,8 +40,10 @@ async fn main() -> Result<ExitCode, Failure> {
     let runner = LocalRunner::new();
     let health = HttpHealthChecker::new(Duration::from_secs(10))?;
     // Only an agent that can may be asked for it.
-    let options = DeployOptions {
+    let mut options = DeployOptions {
         try_release: std::env::var_os("SOKMO_TRY_RELEASE").is_some(),
+        before_live: std::env::var("SOKMO_BEFORE_LIVE").ok(),
+        after_live: std::env::var("SOKMO_AFTER_LIVE").ok(),
         ..DeployOptions::default()
     };
     let mut show = |event: StepEvent| match event {
@@ -65,6 +69,20 @@ async fn main() -> Result<ExitCode, Failure> {
                 build_id: None,
                 artifact_url: Some((*url).into()),
                 artifact_sha256: None,
+            };
+            let plan = DeployPlan::new(&server, site, release, options)?;
+            let outcome = run_deploy(&plan, &runner, &health, &mut show).await;
+            println!("{outcome:?}");
+            matches!(outcome, DeployOutcome::Succeeded { .. })
+        }
+        ("built", [folder, build, sha256]) => {
+            options.built_here = Some((*build).into());
+            let (sha, build_id) = parse_release_folder(folder)?;
+            let release = Release {
+                sha: sha.into(),
+                build_id,
+                artifact_url: None,
+                artifact_sha256: Some((*sha256).into()),
             };
             let plan = DeployPlan::new(&server, site, release, options)?;
             let outcome = run_deploy(&plan, &runner, &health, &mut show).await;

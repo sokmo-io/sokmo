@@ -23,6 +23,7 @@ use sokmo_engine::updates::{
 use crate::SYSTEMCTL;
 use crate::changes::Changes;
 use crate::host::{self, Host, Lock, System};
+use crate::jobs::is_job_unit;
 use crate::php::{self, Php, dpkg_is_busy};
 use crate::registry::{self, Record};
 use crate::system::timer;
@@ -902,7 +903,7 @@ fn unit(group: &str) -> Option<(&str, bool)> {
         .strip_prefix("system.slice/")?
         .split('/')
         .find(|part| !part.ends_with(".slice"))?;
-    let short = unit.starts_with("sokmo-job-") || unit.starts_with("run-") || unit == "sokmo-updates.service";
+    let short = is_job_unit(unit) || unit.starts_with("run-") || unit == "sokmo-updates.service";
     (unit.ends_with(".service") && !short).then_some((unit, false))
 }
 

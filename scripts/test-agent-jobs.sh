@@ -256,7 +256,9 @@ all() {
     check "nor does the journal" lacks "$(journalctl -u 'sokmo-job-*' -o cat --no-pager)" planted
     # Only a server that Sokmo set up has this file.
     if [[ -e /etc/needrestart/conf.d/50-sokmo.conf ]]; then
-        check "needrestart leaves jobs alone" grep -q 'sokmo-job-' /etc/needrestart/conf.d/50-sokmo.conf
+        check "needrestart leaves jobs and builds alone" left_alone /etc/needrestart/conf.d/50-sokmo.conf \
+            "sokmo-job-$id.service" "sokmo-build-$id.service" sokmo-build-step.service
+        check "and only those" fails left_alone /etc/needrestart/conf.d/50-sokmo.conf fwupd.service
     fi
     clean
     echo
@@ -265,6 +267,18 @@ all() {
         exit 1
     fi
     echo "Every check passed."
+}
+
+# Whether a rule of needrestart keeps it from restarting each of these units.
+left_alone() { # <file> <unit>…
+    perl -e '
+        our %nrconf;
+        my $file = shift;
+        defined(do $file) or die "Could not read $file";
+        my $rules = $nrconf{override_rc};
+        for my $unit (@ARGV) {
+            exit 1 unless grep { !$rules->{$_} && $unit =~ /$_/ } keys %$rules;
+        }' "$@"
 }
 
 # Takes parts like S3 does. The file `mode` says how it behaves.
