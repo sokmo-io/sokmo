@@ -11,8 +11,10 @@ use sokmo_engine::protection::{self, Check, Hour, SEEN_DAYS, Sums};
 
 use super::site_alerts;
 use super::site_protection::{self, Known};
-use crate::models::{ProtectionAlert, ProtectionMode, ProtectionNeed, Server, SetupStatus, Site, SiteProtectionDay};
-use crate::notifications::{limit_refuses_much, watch_over};
+use crate::models::{
+    ProtectionAlert, ProtectionMode, ProtectionNeed, Runtime, Server, SetupStatus, Site, SiteProtectionDay,
+};
+use crate::notifications::{check_refuses_much, watch_over};
 use crate::services::commands::capture_data;
 use crate::services::remote::Connection;
 
@@ -127,6 +129,25 @@ async fn count(connection: &Connection, sites: &[Site]) -> laravel::Result<HashM
         .await?;
     }
 
+    // Almost never: only when a deploy brought such a file or took it away, or the server cannot keep ours.
+    for says in [(false, false), (true, false), (false, true), (true, true)] {
+        let changed = sites.iter().filter(|site| {
+            says != (site.protection_own_prepend, site.protection_no_file)
+                && sums
+                    .sites
+                    .iter()
+                    .any(|sums| sums.site == site.id && says == (sums.own_prepend, sums.no_file))
+        });
+        let changed: Vec<u64> = changed.map(|site| site.id).collect();
+        if !changed.is_empty() {
+            update!(Site::query().filter(Site::id.is_in(changed)) {
+                protection_own_prepend: says.0,
+                protection_no_file: says.1
+            })
+            .await?;
+        }
+    }
+
     let ids: Vec<u64> = sites.iter().map(|site| site.id).collect();
     let first = day(since.min(seconds(now).saturating_sub((BEFORE_DAYS + 1) * DAY)))?;
     let mut days: BTreeMap<(u64, Date), Hours> = SiteProtectionDay::query()
@@ -194,6 +215,13 @@ fn merge(known: &mut Hour, new: Hour) {
         let known = known.visitors.entry(check).or_default();
         *known = (*known).max(count);
     }
+    if let Some(new) = new.files {
+        let known = known.files.get_or_insert_default();
+        known.reached = known.reached.max(new.reached);
+        known.scripts = known.scripts.max(new.scripts);
+        known.unchecked = known.unchecked.max(new.unchecked);
+        known.at_least |= new.at_least;
+    }
 }
 
 /// Saves what a person has to look at, and tells them once.
@@ -225,10 +253,11 @@ async fn notice(site: &Site, hours: &Hours) -> laravel::Result<()> {
             let since = seconds(site.protection_since.unwrap_or(site.created_at)) / HOUR * HOUR;
             let watched = || hours.range(since..).map(|(_, hour)| hour);
             let of = |check: Check| -> u64 { watched().filter_map(|hour| hour.refused.get(&check)).sum() };
-            let all = watched().flat_map(|hour| hour.refused.values()).sum();
-            site_alerts::owe(watch_over(&site, all)).await?;
+            let files = of(Check::Uploads);
+            let all: u64 = watched().flat_map(|hour| hour.refused.values()).sum();
+            site_alerts::owe(watch_over(&site, all - files, files)).await?;
             let asks = of(Check::SignIn) + of(Check::Site) > 0 && !site.protection.sign_in.answered;
-            Some(if asks {
+            Some(if asks || files > 0 {
                 ProtectionNeed::Look
             } else {
                 ProtectionNeed::Ready
@@ -236,7 +265,7 @@ async fn notice(site: &Site, hours: &Hours) -> laravel::Result<()> {
         } else {
             match (&site.protection_alert, &alert) {
                 (None, Some(alert)) => {
-                    site_alerts::owe(limit_refuses_much(&site, alert)).await?;
+                    site_alerts::owe(check_refuses_much(&site, alert)).await?;
                     Some(ProtectionNeed::Alert)
                 }
                 (_, None) => None,
@@ -254,12 +283,13 @@ async fn notice(site: &Site, hours: &Hours) -> laravel::Result<()> {
     .await
 }
 
-/// Whether a limit refuses far more than usual. The one that is known goes on until a whole day was calm.
+/// Whether a limit or the check of files refuses far more than usual. The one that is known goes on until a whole day was calm.
 fn far_more(site: &Site, hours: &Hours, known: Option<&ProtectionAlert>, now: Timestamp) -> Option<ProtectionAlert> {
     let settings = &site.protection.0;
     let refuses = |check: Check| match check {
         Check::SignIn => settings.limits && settings.sign_in.on && !settings.sign_in.only_watches,
         Check::Site => settings.limits && settings.site.on,
+        Check::Uploads => settings.uploads.on && settings.uploads.arrive && site.runtime == Runtime::Php,
         _ => false,
     };
     let from = seconds(site_protection::counted_from(site));
@@ -270,7 +300,7 @@ fn far_more(site: &Site, hours: &Hours, known: Option<&ProtectionAlert>, now: Ti
     };
     let checks = match known {
         Some(alert) => vec![alert.check],
-        None => vec![Check::SignIn, Check::Site],
+        None => vec![Check::SignIn, Check::Site, Check::Uploads],
     };
     checks
         .into_iter()
@@ -352,6 +382,8 @@ pub fn first_day(days: i64) -> laravel::Result<Date> {
 
 #[cfg(test)]
 mod tests {
+    use sokmo_engine::protection::Files;
+
     use super::*;
 
     const NOW: u64 = 1_800_000_000 / HOUR * HOUR + 600;
@@ -364,6 +396,7 @@ mod tests {
                     through: None,
                     refused: BTreeMap::from([(Check::SignIn, *count)]),
                     visitors: BTreeMap::from([(Check::SignIn, 3)]),
+                    files: None,
                 };
                 (NOW / HOUR * HOUR - ago * HOUR, hour)
             })
@@ -443,5 +476,25 @@ mod tests {
         );
         assert_eq!(known.through, Some(9));
         assert_eq!(known.refused, BTreeMap::from([(Check::SignIn, 2), (Check::Site, 40)]));
+
+        let files = |reached, scripts, at_least| Files {
+            reached,
+            scripts,
+            unchecked: 0,
+            at_least,
+        };
+        for (new, all) in [
+            (files(9, 1, false), files(9, 1, false)),
+            (files(4, 2, true), files(9, 2, true)),
+        ] {
+            merge(
+                &mut known,
+                Hour {
+                    files: Some(new),
+                    ..Default::default()
+                },
+            );
+            assert_eq!(known.files, Some(all));
+        }
     }
 }

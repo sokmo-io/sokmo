@@ -154,13 +154,16 @@ in_live() { # <sed expression> <file>: edits the live release, as its user
     as 1 sed -i "$1" "$(base 1)/current/$2"
 }
 
-set_up() {
-    local version id
+empty_server() { # comes before the trap, because the clean-up removes sites
     if compgen -G "$registry/*.json" >/dev/null; then
         echo "This server has sites. Use one you can throw away." >&2
         exit 1
     fi
     [[ -x $deployer ]] || { echo "Copy the deploy_site example to $deployer first." >&2; exit 1; }
+}
+
+set_up() {
+    local version id
     mkdir -p "$work"
     echo "== PHP 8.4, and no other"
     same "8.4 is installed" "$(job install 8.4 | field state)" succeeded
@@ -225,6 +228,7 @@ abandoned() { # <step>
 all() {
     local id='' answer='' before='' pid step
     exec 3>&1
+    empty_server
     trap clean EXIT
     set_up
 
@@ -433,6 +437,7 @@ in_record() { grep -q "$1" "$registry/1.json"; }
 values() {
     local id='' answer='' before='' pid step usual chosen all
     exec 3>&1
+    empty_server
     trap clean EXIT
     set_up
     pack fffffff shows_values
@@ -580,6 +585,7 @@ got_files() { # <how many>: how many of them arrive
 more() {
     local id='' answer='' before='' usual chosen all pid
     exec 3>&1
+    empty_server
     trap clean EXIT
     set_up
     pack abababa powers
@@ -741,6 +747,7 @@ page_needs_gmp() {
 extensions() {
     local id='' answer='' before='' pid step module until state=/var/lib/sokmo/php-extensions.json
     exec 3>&1
+    empty_server
     trap clean EXIT
     set_up
 
@@ -1009,6 +1016,7 @@ between() {
 usage() {
     local id='' answer='' before='' settings='' requests log=/run/acme-web/requests.log MiB=1048576
     exec 3>&1
+    empty_server
     trap clean EXIT
     # Forgets what an earlier run counted for the same two sites. The service does not start without sites.
     rm -f /var/lib/sokmo/php-usage.json
@@ -1098,6 +1106,7 @@ usage() {
 crash() {
     local id='' answer='' before=''
     exec 3>&1
+    empty_server
     set_up
     printf '%s\n' "$before" >/root/sokmo-proof.before
     check "the repair waits for the next start" systemctl is-enabled --quiet sokmo-php-repair.service

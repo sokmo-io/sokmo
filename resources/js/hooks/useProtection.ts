@@ -72,6 +72,7 @@ export interface ProtectionChange {
     limits?: boolean;
     sign_in?: { on?: boolean; per_minute?: number; path?: string };
     site?: { on?: boolean; per_minute?: number };
+    uploads?: { on?: boolean; arrive?: boolean; open?: boolean };
     keep?: ProtectionCheck;
 }
 
@@ -84,6 +85,7 @@ export type ProtectionPlace =
     | 'scanners'
     | 'limits'
     | 'checks'
+    | 'uploads'
     | 'allowed'
     | 'dialog';
 

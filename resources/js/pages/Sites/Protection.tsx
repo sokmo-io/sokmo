@@ -16,10 +16,10 @@ import { formatNumber, plural } from '@/lib/format';
 import {
     countOf,
     countsFrom,
-    limitName,
     MAYBE_COUNTED,
     maybeCounted,
     OFF_WAITS,
+    sayFarMore,
     sumSince,
     WAITS,
 } from '@/lib/protection';
@@ -100,7 +100,7 @@ function Needs({
                 {alert ? (
                     <NeedRow
                         tone="warn"
-                        title={`The ${limitName[alert.check]} of ${alert.site.domain} refuses far more than usual`}
+                        title={sayFarMore(alert.check, alert.site.domain)}
                         about={`${countOf(alert.check, alert.refused)}${alert.before_days > 0 ? `, ${formatNumber(alert.before)} in the ${plural(alert.before_days, 'day')} before` : ''}.`}
                         href={siteTabHref(alert.site.id, 'protection')}
                         button="See why"
@@ -144,7 +144,7 @@ function Group({
         <NeedRow
             tone={tone}
             title={`${first.domain} ${needed[need]}`}
-            about={need === 'ready' ? 'It is ready to turn on.' : 'Only you know whether these are your visitors.'}
+            about={need === 'ready' ? 'It is ready to turn on.' : 'Only you know whether your visitors sent these.'}
             href={siteTabHref(first.id, 'protection')}
             button="Open the site"
         />
@@ -380,7 +380,7 @@ function sayOnly({ mode, watch, alert, limits, needs_agent, off_waits }: SitePro
     if (needs_agent) return needs_agent;
     if (watch?.over) return 'Watch is over. Now you can turn it on.';
     if (watch) return 'Sokmo only counts. Nobody is refused.';
-    if (alert) return `The ${limitName[alert.check]} refuses far more than usual.`;
+    if (alert) return `${sayFarMore(alert.check)}.`;
     if (limits.on && limits.needs === 'real_address') return 'Protection is on. The limits still wait for you.';
     return 'Protection is on. Nothing needs you.';
 }

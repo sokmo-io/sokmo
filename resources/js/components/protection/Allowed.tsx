@@ -14,13 +14,13 @@ import type { ProtectionAllowed } from '@/types/models';
 const SHOWN = 4;
 
 function nameOf({ what, check, value }: ProtectionAllowed): string {
-    if (what !== 'pages') return value;
+    if (what !== 'pages') return value ?? "A visitor's address";
     return check === 'wordpress' ? 'WordPress pages' : 'Database tools';
 }
 
 function effectOf({ what, check }: ProtectionAllowed): string {
     if (what === 'pages') return 'Your app answers them.';
-    if (what === 'path') return 'No limit for this page.';
+    if (what === 'path') return check === 'uploads' ? 'Takes scripts too.' : 'No limit for this page.';
     return check === 'sign_in' ? 'No sign-in limit.' : 'No limit for the whole site.';
 }
 
@@ -43,7 +43,7 @@ export function Allowed({
                 <div className="min-w-0 flex-1">
                     <p
                         className={
-                            one.what === 'pages'
+                            one.what === 'pages' || one.value === null
                                 ? 'text-[13px] leading-5'
                                 : 'font-mono text-[12.5px] leading-5 [overflow-wrap:anywhere]'
                         }

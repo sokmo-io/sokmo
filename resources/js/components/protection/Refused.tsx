@@ -9,14 +9,16 @@ import { Time } from '@/components/Time';
 import { useRoomy } from '@/hooks/useWide';
 import { cn } from '@/lib/cn';
 import { formatNumber, plural } from '@/lib/format';
-import { checkName, reasonFor } from '@/lib/protection';
-import type { ProtectionCheck, ProtectionLine, SiteProtection } from '@/types/models';
+import { checkName, countOf, reasonFor } from '@/lib/protection';
+import type { ProtectionCheck, ProtectionLine, RefusedFile, SiteProtection } from '@/types/models';
 
 export interface StoppedRow {
     check: ProtectionCheck;
     count: number;
     /** Who and where. Missing until the server answered, and for people who may only look. */
     line?: ProtectionLine;
+    /** The refused files one by one. */
+    files?: RefusedFile[];
 }
 
 /** One address stands in the reason. More of them open in a dialog. */
@@ -34,6 +36,7 @@ export function Refused({
     canManage,
     className,
     onAllow,
+    onLook,
 }: {
     title: string;
     when: string;
@@ -48,13 +51,15 @@ export function Refused({
     canManage: boolean;
     className?: string;
     onAllow: (line: ProtectionLine) => void;
+    /** Opens the files of this row. */
+    onLook: (row: StoppedRow) => void;
 }) {
     const roomy = useRoomy();
     const [open, setOpen] = useState<ProtectionCheck>();
     const most = Math.max(1, ...rows.map(({ count }) => count));
     const shown = rows.find(({ check }) => check === open);
     // Without a single button there is no column for them.
-    const buttons = canManage && rows.some(({ line }) => line?.allow);
+    const buttons = canManage && rows.some(({ line, files }) => line?.allow || files?.length);
     const note = seen.silent
         ? 'The server did not answer, so the addresses are missing.'
         : seen.cut && 'There was more than the server can list, so the real numbers are higher.';
@@ -72,8 +77,10 @@ export function Refused({
                     </p>
                 ) : (
                     <ul className="grid auto-rows-[minmax(auto,64px)] grid-cols-1 content-start divide-y divide-line-muted border-t border-line-muted">
-                        {rows.map(({ check, count, line }) => {
-                            const reason = reasonFor(check, protection, line);
+                        {rows.map((row) => {
+                            const { check, count, line, files } = row;
+                            const reason = reasonFor(check, protection, line, files);
+                            const looks = canManage && files !== undefined && files.length > 0;
                             return (
                                 <li key={check} className="flex">
                                     {roomy ? (
@@ -93,7 +100,9 @@ export function Refused({
                                                     {line && <Paths line={line} />}
                                                 </p>
                                                 <p className="text-[12px] leading-4 text-pretty text-fg-muted">
-                                                    {several(line) ? reasonFor(check, protection) : reason}
+                                                    {several(line) && check !== 'uploads'
+                                                        ? reasonFor(check, protection)
+                                                        : reason}
                                                     {line?.always && ' Sokmo always refuses them.'}
                                                     {several(line) && (
                                                         <>
@@ -119,7 +128,18 @@ export function Refused({
                                             <span className="num text-right text-[13px] font-medium">
                                                 {formatNumber(count)}
                                             </span>
-                                            {canManage && line?.allow && (
+                                            {looks && (
+                                                <Button
+                                                    size="sm"
+                                                    variant="default"
+                                                    aria-haspopup="dialog"
+                                                    className="justify-self-end"
+                                                    onClick={() => onLook(row)}
+                                                >
+                                                    Look<span className="sr-only"> at the refused files</span>
+                                                </Button>
+                                            )}
+                                            {canManage && !looks && line?.allow && (
                                                 <Button
                                                     size="sm"
                                                     variant="default"
@@ -136,7 +156,7 @@ export function Refused({
                                         <button
                                             type="button"
                                             aria-haspopup="dialog"
-                                            onClick={() => setOpen(check)}
+                                            onClick={() => (looks ? onLook(row) : setOpen(check))}
                                             className="focus-inset flex min-h-14 w-full items-center gap-3 px-4 py-2.5 text-left active:bg-hover"
                                         >
                                             <span className="min-w-0 flex-1">
@@ -194,7 +214,7 @@ export function Refused({
                 open={shown !== undefined}
                 onClose={() => setOpen(undefined)}
                 title={shown && checkName[shown.check]}
-                description={shown && reasonFor(shown.check, protection, shown.line)}
+                description={shown && reasonFor(shown.check, protection, shown.line, shown.files)}
                 closeButton
             >
                 {shown && (
@@ -227,7 +247,7 @@ function Paths({ line: { paths } }: { line: ProtectionLine }) {
 
 /** All that is known about one row. */
 function Details({
-    row: { count, line },
+    row: { check, count, line },
     silent,
     onAllow,
 }: {
@@ -249,14 +269,14 @@ function Details({
                         />
                     )}
                     <p className="text-fg-muted">
-                        {formatNumber(count)} in all, the last <Time at={line.last} />.
+                        {countOf(check, count)} in all, the last <Time at={line.last} />.
                         {line.always && ' Sokmo always refuses them.'}
                         {line.still?.[0] && ` Sokmo always refuses some of them, such as ${line.still[0]}.`}
                     </p>
                 </>
             ) : (
                 <p className="text-fg-muted">
-                    {formatNumber(count)} in all.
+                    {countOf(check, count)} in all.
                     {silent && ' The server did not answer, so the addresses are missing.'}
                 </p>
             )}

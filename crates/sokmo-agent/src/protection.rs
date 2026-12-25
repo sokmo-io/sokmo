@@ -8,8 +8,10 @@
 //! become rows, and once those are saved the lines go away. Nginx writes into a small file system in memory, so
 //! whoever sends many requests cannot fill the disk.
 
+pub mod files;
+
 use std::collections::{BTreeMap, HashMap};
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{ErrorKind, Read};
 use std::net::IpAddr;
 use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
@@ -19,8 +21,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
 use sokmo_engine::protection::{
-    Check, Hour, MOST_ROWS, Mode, Protection, Row, SEEN_DAYS, SETTINGS_LOST, SIGN_IN_STEPS, SITE_STEPS, Seen,
-    SignInLimit, SiteLimit, SiteSums, Sums, page, shown_path, visitor,
+    Check, Hour, MOST_ROWS, Mode, Protection, RefusedFile, Row, SEEN_DAYS, SETTINGS_LOST, SIGN_IN_STEPS, SITE_STEPS,
+    Seen, SignInLimit, SiteLimit, SiteSums, Sums, Uploads, page, shown_path, visitor,
 };
 use sokmo_engine::{SiteTarget, WebServer};
 
@@ -75,12 +77,27 @@ fn rows_path(id: u64) -> String {
     format!("{DIR}/{id}.refused")
 }
 
-/// What this site has. A file that is damaged, or missing while the web server's file still has the checks,
+/// What a site has of which nobody can read the settings, as far as PHP goes. Its files on the disk stay.
+pub fn unread(host: &impl Host, id: u64, slug: &str) -> Result<Protection> {
+    Ok(match files::belongs(host, id, slug)? {
+        true => Protection {
+            mode: Mode::Watch,
+            uploads: Some(Uploads {
+                arrive: true,
+                ..Uploads::default()
+            }),
+            ..Protection::default()
+        },
+        false => Protection::default(),
+    })
+}
+
+/// What this site has. A file that is damaged, or missing while the files of the site still have the checks,
 /// is an error and never "off": what works stays, until the panel sends the settings again.
 pub fn saved(host: &impl Host, web_server: WebServer, id: u64, slug: &str) -> Result<Result<Protection>> {
     let Some(text) = host.config_lossy(&path(id))? else {
         let file = host.config(&web_server.site_path(slug))?.unwrap_or_default();
-        return Ok(match file.contains(MARK) {
+        return Ok(match file.contains(MARK) || files::belongs(host, id, slug)? {
             true => Err(anyhow!("The {SETTINGS_LOST} {id} are missing")),
             false => Ok(Protection::default()),
         });
@@ -117,8 +134,8 @@ fn all(host: &impl Host, records: &[Record]) -> Result<Sites> {
         .collect()
 }
 
-/// Nobody knows which limits a site with unreadable settings uses, so all of them stay for it.
-fn any_limit() -> impl Iterator<Item = Protection> {
+/// Nobody knows what a site with unreadable settings uses of the shared file, so all of it stays there.
+fn anything() -> impl Iterator<Item = Protection> {
     SIGN_IN_STEPS
         .into_iter()
         .zip(SITE_STEPS)
@@ -135,6 +152,10 @@ fn any_limit() -> impl Iterator<Item = Protection> {
                 allowed: Vec::new(),
                 paths: Vec::new(),
             }),
+            uploads: Some(Uploads {
+                open: true,
+                ..Uploads::default()
+            }),
             ..Protection::default()
         })
 }
@@ -142,7 +163,7 @@ fn any_limit() -> impl Iterator<Item = Protection> {
 fn needed(sites: &Sites) -> bool {
     sites
         .values()
-        .any(|site| site.as_ref().map_or(true, Protection::is_active))
+        .any(|site| site.as_ref().map_or(true, Protection::for_web_server))
 }
 
 /// `protection apply`. When anything fails, the site has what it had before.
@@ -154,7 +175,7 @@ pub fn apply(host: &impl Host, id: u64, next: &Protection, records: &[Record], p
         .context("Unregistered site")?;
     let web_server = system::web_server(host)?;
     let mut sites = all(host, records)?;
-    if next.is_active() {
+    if next.for_web_server() {
         ready(host, web_server);
         // What the site has now stays until its file is another one: Nginx loads both in between.
         share(host, web_server, &sites, Some(next))?;
@@ -217,8 +238,10 @@ pub fn forget(host: &impl Host, id: u64) -> Result<()> {
 }
 
 /// Held by whoever counts, or takes away what is counted.
+const LOCK: &str = "sokmo-refused.lock";
+
 fn lock(host: &impl Host) -> Result<host::Lock> {
-    host::lock(host.lock_dir().join("sokmo-refused.lock"))
+    host::lock(host.lock_dir().join(LOCK))
 }
 
 fn share(host: &impl Host, web_server: WebServer, sites: &Sites, next: Option<&Protection>) -> Result<()> {
@@ -226,7 +249,7 @@ fn share(host: &impl Host, web_server: WebServer, sites: &Sites, next: Option<&P
         return Ok(());
     };
     let unread: Vec<_> = match sites.values().any(Result::is_err) {
-        true => any_limit().collect(),
+        true => anything().collect(),
         false => Vec::new(),
     };
     let read = sites.values().filter_map(|site| site.as_ref().ok());
@@ -336,6 +359,23 @@ enum Then {
     Wipe,
     /// Nobody writes there any more.
     Remove(PathBuf),
+    /// Several programs write there, each for a moment with a lock. The file belongs to the site, whose user can
+    /// keep the lock for ever, so nobody waits for it: [`Kept::counted`] knows these lines the next time.
+    Locked,
+}
+
+impl Part {
+    fn empty(&self) -> Result<()> {
+        if self.full || self.file.metadata()?.len() == self.to {
+            return Ok(self.file.set_len(0)?);
+        }
+        self.wipe()
+    }
+
+    fn wipe(&self) -> Result<()> {
+        let zeros = vec![0; usize::try_from(self.to - self.from)?];
+        Ok(self.file.write_all_at(&zeros, self.from)?)
+    }
 }
 
 impl Lines {
@@ -362,8 +402,9 @@ impl Lines {
         Ok(())
     }
 
-    /// Takes them out of the files. Lines that came since they were read stay.
-    pub fn forget(&self) -> Result<()> {
+    /// Takes them out of the files. Lines that came since they were read stay. Gives whether all of these are gone.
+    pub fn forget(&self) -> Result<bool> {
+        let mut gone = true;
         for part in &self.parts {
             match &part.then {
                 Then::Remove(path) => match fs::remove_file(path) {
@@ -371,14 +412,20 @@ impl Lines {
                     Err(error) if error.kind() == ErrorKind::NotFound => {}
                     removed => removed?,
                 },
-                Then::Empty if part.full || part.file.metadata()?.len() == part.to => part.file.set_len(0)?,
-                Then::Empty | Then::Wipe => {
-                    let zeros = vec![0; usize::try_from(part.to - part.from)?];
-                    part.file.write_all_at(&zeros, part.from)?;
-                }
+                Then::Empty => part.empty()?,
+                Then::Wipe => part.wipe()?,
+                Then::Locked => match part.file.try_lock() {
+                    Ok(()) => {
+                        let done = part.empty();
+                        part.file.unlock()?;
+                        done?;
+                    }
+                    Err(TryLockError::WouldBlock) => gone = false,
+                    Err(TryLockError::Error(error)) => return Err(error.into()),
+                },
             }
         }
-        Ok(())
+        Ok(gone)
     }
 }
 
@@ -552,6 +599,20 @@ struct Kept {
     cut: Option<u64>,
     hours: BTreeMap<u64, Hour>,
     rows: Vec<Row>,
+    files: Vec<RefusedFile>,
+    /// How much of the log of files is in here already, and what it was. Only until the log is emptied, which comes
+    /// after this is saved and can fail.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    counted: Option<(usize, u64)>,
+}
+
+/// Another clock, or a line of long ago, counts as now.
+fn moment(at: u64, now: u64) -> u64 {
+    if at > now || at.saturating_add(DAY) < now {
+        now
+    } else {
+        at
+    }
 }
 
 impl Kept {
@@ -568,6 +629,10 @@ impl Kept {
         self.cut = self.cut.filter(|at| *at >= first);
         self.hours.retain(|at, _| *at + HOUR > first);
         self.rows.retain(|row| row.at + SLOT > first);
+        self.files.retain(|file| file.at >= first);
+        if self.hours.is_empty() {
+            self.counted = None;
+        }
     }
 
     fn add(&mut self, requests: Vec<Request>, now: u64) {
@@ -577,12 +642,7 @@ impl Kept {
             let Some(address) = visitor(request.address) else {
                 continue;
             };
-            // Another clock, or a line of long ago, counts as now.
-            let at = if request.at > now || request.at + DAY < now {
-                now
-            } else {
-                request.at
-            };
+            let at = moment(request.at, now);
             let hour = self.hours.entry(at / HOUR * HOUR).or_default();
             *hour.refused.entry(request.check).or_default() += 1;
             let key = (
@@ -641,7 +701,9 @@ fn now() -> Result<u64> {
 
 /// The timer that counts what PHP uses calls this too.
 pub fn count(host: &impl Host) -> Result<()> {
-    count_at(host, now()?).map(drop)
+    let records = count_at(host, now()?)?;
+    files::look_after(host, &records);
+    Ok(())
 }
 
 /// Reads what is new, and gives the sites that a record says are here.
@@ -655,6 +717,10 @@ fn count_at(host: &impl Host, now: u64) -> Result<Vec<Record>> {
     let mut kept = BTreeMap::new();
     for record in &records {
         let id = record.site.id;
+        // Each by itself: what a site has in its own folder must not stop the others.
+        if let Err(error) = files::keep(host, record, now) {
+            eprintln!("The uploaded files of site {id} are not counted: {error:#}");
+        }
         if host.exists(&path(id))? || host.exists(&rows_path(id))? {
             kept.insert(id, Kept::load(host, id)?);
         }
@@ -723,7 +789,21 @@ fn sums_at(host: &impl Host, since: u64, now: u64) -> Result<Sums> {
     let sites_now = all(host, &records)?;
     for record in &records {
         let id = record.site.id;
-        if !matches!(sites_now.get(&id), Some(Ok(protection)) if protection.is_active()) {
+        let Some(Ok(protection)) = sites_now.get(&id) else {
+            continue;
+        };
+        let own_prepend = || -> Result<bool> {
+            Ok(record.site.php.is_some() && files::has_own(host, record, &record.site.target()?))
+        };
+        if !protection.is_active() {
+            // Nothing is counted. Whether files can be checked is still a question for whoever turns that on.
+            if protection.mode != Mode::Off && record.site.php.is_some() {
+                sites.push(SiteSums {
+                    site: id,
+                    own_prepend: own_prepend()?,
+                    ..SiteSums::default()
+                });
+            }
             continue;
         }
         let mut hours = Kept::load(host, id)?.hours;
@@ -736,7 +816,15 @@ fn sums_at(host: &impl Host, since: u64, now: u64) -> Result<Sums> {
             }
         }
         hours.retain(|at, _| at + HOUR > since);
-        sites.push(SiteSums { site: id, hours });
+        sites.push(SiteSums {
+            site: id,
+            hours,
+            own_prepend: own_prepend()?,
+            no_file: record
+                .installed
+                .contains_key(&sokmo_engine::uploads::file_path(&record.site.slug))
+                && !files::is_named(host, &record.site.slug)?,
+        });
     }
     Ok(Sums { read_at: now, sites })
 }
@@ -751,6 +839,7 @@ pub fn seen(host: &impl Host, id: u64) -> Result<Seen> {
         read_at: now,
         cut: kept.cut.is_some(),
         rows: kept.rows,
+        files: kept.files,
     })
 }
 

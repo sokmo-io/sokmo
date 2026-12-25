@@ -1,0 +1,613 @@
+=== at the end of what the sites share
+# A file that a visitor sent opens without scripts, and as a page of nobody.
+map $uri $sokmo_stored {
+    default "";
+    "~*^/storage/(.*/)?[^/]*\.(svgz?|x?html?|xht|shtml|xml|xslt?)$" page;
+    "~^/storage/(.*/)?[^/]*\.[A-Za-z][A-Za-z0-9]*$" file;
+    "~^/storage/" other;
+}
+map "$sokmo_stored:$status:$sent_http_content_type" $sokmo_sandbox {
+    default "";
+    "~*^(page|file):20[06]:(text/(html|xml|xsl)|application/xml|[^;]*\+xml)" sandbox;
+    "~^[a-z]+:20[06]:$" sandbox;
+    "~^page:304:" sandbox;
+}
+
+##### shop.example.org On
+=== /etc/systemd/system/shop-example-org-web.service
+# Managed by Sokmo: shop.example.org web server. Edits are overwritten when the site changes.
+# Installed as /etc/systemd/system/shop-example-org-web.service
+[Unit]
+Description=shop.example.org web server (Sokmo)
+After=network-online.target postgresql.service shop-example-org-web.socket
+Wants=network-online.target
+Requires=shop-example-org-web.socket
+ConditionPathExists=/home/site_61/shop-example-org/current
+# Keep restarting a crashing server instead of giving up after five tries.
+StartLimitIntervalSec=0
+
+[Service]
+# PHP-FPM tells systemd when it is ready.
+Type=notify
+User=site_61
+Group=site_61
+# Not `current`: a reload keeps the directory, and an old release may be gone.
+WorkingDirectory=/home/site_61/shop-example-org
+# systemd passes the open socket as file descriptor 3.
+Environment=FPM_SOCKETS=/run/shop-example-org-web.sock=3
+RuntimeDirectory=shop-example-org-web
+RuntimeDirectoryMode=0700
+# PHP answers nothing without this file, so whoever starts or reloads it, the agent first repairs it, or
+# takes its name out of the pool. The agent can be missing or an older one, so its answer decides nothing.
+ExecStartPre=-+/usr/bin/timeout -k 5 30 /usr/sbin/sokmo-agent php ready 61
+ExecStartPre=-+/usr/bin/dash -c '! grep -qF /etc/systemd/system/shop-example-org-web.php /etc/systemd/system/shop-example-org-web.conf || test -e /etc/systemd/system/shop-example-org-web.php || { echo "<?php // Managed by Sokmo" > /etc/systemd/system/shop-example-org-web.php; chmod 644 /etc/systemd/system/shop-example-org-web.php; }'
+# The pool file cannot set the size of the OPcache. An app whose code does not fit is 2 to 4 times slower,
+# and memory that it does not use is not taken.
+ExecStart=/usr/sbin/php-fpm8.5 -d opcache.memory_consumption=256 -d opcache.max_accelerated_files=20000 --nodaemonize --force-stderr --fpm-config /etc/systemd/system/shop-example-org-web.conf
+# Only when the agent knows that the file is damaged, and could repair nothing, the reload ends here.
+ExecReload=+/usr/bin/dash -c '/usr/bin/timeout -k 5 30 /usr/sbin/sokmo-agent php ready 61; test $$? -ne 65'
+# The same when the pool names it and the site cannot read it. The PHP that runs goes on.
+ExecReload=/usr/bin/dash -c 'test -r /etc/systemd/system/shop-example-org-web.php || ! grep -qF /etc/systemd/system/shop-example-org-web.php /etc/systemd/system/shop-example-org-web.conf'
+ExecReload=/bin/kill -USR2 $MAINPID
+# What was found is in memory, and goes with the folder of the service.
+ExecStopPost=-+/usr/bin/timeout -k 5 15 /usr/sbin/sokmo-agent php keep 61
+Restart=always
+RestartSec=5
+RestartSteps=5
+RestartMaxDelaySec=60s
+# On SIGQUIT the processes finish their requests for up to 10 s (process_control_timeout).
+KillSignal=SIGQUIT
+KillMode=mixed
+TimeoutStopSec=30
+SyslogIdentifier=shop-example-org-web
+
+# Hardening. Only the site's own home is visible under /home.
+NoNewPrivileges=yes
+UMask=0027
+ProtectSystem=strict
+ReadWritePaths=/home/site_61
+ProtectHome=tmpfs
+BindPaths=/home/site_61
+Slice=sokmo-sites.slice
+MemoryHigh=70%
+MemoryMax=75%
+OOMScoreAdjust=500
+IPAddressDeny=169.254.169.254/32
+LimitNOFILE=65536
+ProtectProc=invisible
+# IPC belongs to the shared site user and must survive other units stopping.
+CPUWeight=100
+IOWeight=100
+TasksMax=512
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+# Nginx would follow a link in public/ to files that only Nginx may read.
+SystemCallFilter=~symlink symlinkat io_uring_setup io_uring_enter io_uring_register
+
+[Install]
+WantedBy=multi-user.target
+
+=== /etc/nginx/sites/shop-example-org.conf
+# Managed by Sokmo: shop.example.org. Edits are overwritten when the site changes.
+# Installed as /etc/nginx/sites/shop-example-org.conf (included by /etc/nginx/nginx.conf, which
+# has what is the same for every site: TLS, compression, timeouts, forwarded headers).
+# sokmo-certificates reads the names here and gets a certificate for each one once its
+# DNS points to this server. Until then only that name has no HTTPS.
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name shop.example.org;
+    root /home/site_61/shop-example-org/current/public;
+    # In bytes. PHP allows a little more.
+    client_max_body_size 64000000;
+
+    # Protection. What all sites share is in /etc/nginx/sites/-protection.conf.
+    set $sokmo_site 61;
+    set $sokmo_part "";
+    set $sokmo_here "";
+    set $sokmo_stop "";
+    set $sokmo_files "";
+    set $sokmo_free_sign_in "";
+    set $sokmo_free_site "";
+    set $sokmo_wait_sign_in 2;
+    set $sokmo_wait_site 2;
+    # Whoever checks the site's health has a count of its own.
+    if ($uri = "/up") {
+        set $sokmo_part up;
+    }
+    limit_req_status 429;
+    error_page 429 /.sokmo-busy$sokmo_json;
+    error_page 400 403 405 408 411 412 413 414 415 416 421 429 494 495 496 497 500 501 502 503 504 505 507
+        /.sokmo-error;
+    error_page 404 /.sokmo-error;
+    add_header Content-Security-Policy $sokmo_sandbox always;
+    access_log /var/lib/sokmo/refused/requests.log sokmo_refused buffer=64k flush=5s if=$sokmo_log;
+
+    # A link that the site made to a file of someone else, such as a certificate, is not
+    # followed.
+    disable_symlinks if_not_owner;
+
+    # The variables are empty when the app sets its own value.
+    add_header Strict-Transport-Security $sokmo_hsts always;
+    add_header Referrer-Policy $sokmo_referrer always;
+    add_header X-Content-Type-Options $sokmo_nosniff always;
+    add_header X-Frame-Options $sokmo_frame always;
+
+    # Never served and never run, also when an app lets visitors upload them.
+    location ~* \.(php\d?|phps|pht|phtml|phar)(/|$) {
+        return 404;
+    }
+    location ~ ^/\.well-known(/[^./][^/]*)*/?$ {
+        js_header_filter sokmo.quiet;
+        try_files $uri @app;
+    }
+    location ~ /\. {
+        return 404;
+    }
+
+    location / {
+        js_header_filter sokmo.quiet;
+        charset utf-8;
+        # A build can leave app.js.gz beside app.js. It is sent as it is.
+        gzip_static on;
+        # Vite gives a file a new name when its content changes.
+        expires $sokmo_expires;
+        try_files $uri @app;
+    }
+
+    location = /.sokmo-gone {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        add_header Strict-Transport-Security $sokmo_hsts always;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Cache-Control no-store always;
+        return 404 '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>This page does not exist.</title><p>This page does not exist.</p></html>';
+    }
+    location = /.sokmo-gone.json {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type application/json;
+        add_header Strict-Transport-Security $sokmo_hsts always;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Cache-Control no-store always;
+        return 404 '{"message":"This page does not exist."}';
+    }
+    location = /.sokmo-busy {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        add_header Strict-Transport-Security $sokmo_hsts always;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Cache-Control no-store always;
+        add_header Retry-After $sokmo_wait always;
+        return 429 '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Too many requests. Try again in $sokmo_wait seconds.</title><p>Too many requests. Try again in $sokmo_wait seconds.</p></html>';
+    }
+    location = /.sokmo-busy.json {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type application/json;
+        add_header Strict-Transport-Security $sokmo_hsts always;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Cache-Control no-store always;
+        add_header Retry-After $sokmo_wait always;
+        return 429 '{"message":"Too many requests. Try again in $sokmo_wait seconds."}';
+    }
+
+    # The app's one entry answers everything else. systemd holds the socket during a
+    # restart, so visitors wait there.
+    location @app {
+        js_header_filter sokmo.quiet;
+        fastcgi_pass unix:/run/shop-example-org-web.sock;
+        # PHP sees the release and not `current`, so a request never mixes two.
+        fastcgi_param SCRIPT_FILENAME $realpath_root/index.php;
+        fastcgi_param DOCUMENT_ROOT $realpath_root;
+        fastcgi_param SCRIPT_NAME /index.php;
+        fastcgi_param DOCUMENT_URI /index.php;
+        fastcgi_param REQUEST_URI $request_uri;
+        fastcgi_param QUERY_STRING $query_string;
+        fastcgi_param REQUEST_METHOD $request_method;
+        fastcgi_param REQUEST_SCHEME $scheme;
+        fastcgi_param CONTENT_TYPE $content_type;
+        fastcgi_param CONTENT_LENGTH $content_length;
+        fastcgi_param SERVER_PROTOCOL $server_protocol;
+        fastcgi_param SERVER_SOFTWARE nginx;
+        fastcgi_param SERVER_NAME $host;
+        fastcgi_param SERVER_ADDR $server_addr;
+        fastcgi_param SERVER_PORT $server_port;
+        fastcgi_param REMOTE_ADDR $remote_addr;
+        fastcgi_param REMOTE_PORT $remote_port;
+        fastcgi_param GATEWAY_INTERFACE CGI/1.1;
+        fastcgi_param REDIRECT_STATUS 200;
+        fastcgi_param HTTPS on;
+        fastcgi_param HTTP_HOST $host;
+        fastcgi_param HTTP_X_FORWARDED_FOR $remote_addr;
+        fastcgi_param HTTP_X_FORWARDED_PROTO $scheme;
+        fastcgi_param HTTP_X_FORWARDED_HOST $host;
+        # Some HTTP clients take a visitor's Proxy header for their own proxy.
+        fastcgi_param HTTP_PROXY "";
+    }
+
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+# Port 80 of every name here.
+server {
+    listen 80;
+    listen [::]:80;
+    server_name shop.example.org;
+
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
+    location / {
+        js_header_filter sokmo.quiet;
+        return 301 https://$host$request_uri;
+    }
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+=== /etc/systemd/system/shop-example-org-web.conf
+; Managed by Sokmo: shop.example.org PHP-FPM. Edits are overwritten when the site changes.
+; Installed as /etc/systemd/system/shop-example-org-web.conf
+[global]
+daemonize = no
+; The service passes --force-stderr, so the log goes to the journal.
+error_log = /dev/null
+process_control_timeout = 10s
+
+[shop-example-org]
+listen = /run/shop-example-org-web.sock
+; With a fixed number, a burst of slow requests never waits for new processes.
+pm = static
+pm.max_children = 8
+; Gives back memory that an app or an extension leaks.
+pm.max_requests = 1000
+; Answers also when every process is busy. Only the site's user can open it.
+pm.status_path = /status
+pm.status_listen = /run/shop-example-org-web/status.sock
+; Seconds, processor, memory and size of each request, in memory. The agent counts and empties it.
+access.log = /run/shop-example-org-web/requests.log
+access.format = "%d %C %M %l"
+
+catch_workers_output = yes
+decorate_workers_output = no
+env[HOME] = /home/site_61
+env[PATH] = /usr/local/bin:/usr/bin:/bin
+
+security.limit_extensions = .php
+php_admin_flag[expose_php] = off
+php_admin_flag[log_errors] = on
+php_admin_value[error_log] = /dev/stderr
+; A release never changes, and each deploy reloads PHP-FPM. So no visit looks for changed files.
+php_admin_value[opcache.validate_timestamps] = 0
+; Nginx refuses larger requests first.
+php_admin_value[post_max_size] = 64M
+php_admin_value[upload_max_filesize] = 64M
+; Looks at uploaded files. Not `php_admin_value`: a file that the app names in its .user.ini wins.
+php_value[auto_prepend_file] = /etc/systemd/system/shop-example-org-web.php
+
+=== /etc/systemd/system/shop-example-org-web.php
+<?php
+
+// Managed by Sokmo. Edits are overwritten when the site changes.
+
+(the library)
+})([
+    'mode' => 'on',
+    'log' => '/run/shop-example-org-web/uploads.log',
+    'address' => true,
+    'allow' => ['/plugins/upload', '/import/*'],
+]);
+
+// PHP loads only one such file, so this one loads what php.ini names for the whole server.
+if (!in_array(get_cfg_var('auto_prepend_file'), [false, '', 'none'], true)) {
+    require get_cfg_var('auto_prepend_file');
+}
+
+##### shop.example.org Watch
+=== /etc/systemd/system/shop-example-org-web.service
+# Managed by Sokmo: shop.example.org web server. Edits are overwritten when the site changes.
+# Installed as /etc/systemd/system/shop-example-org-web.service
+[Unit]
+Description=shop.example.org web server (Sokmo)
+After=network-online.target postgresql.service shop-example-org-web.socket
+Wants=network-online.target
+Requires=shop-example-org-web.socket
+ConditionPathExists=/home/site_61/shop-example-org/current
+# Keep restarting a crashing server instead of giving up after five tries.
+StartLimitIntervalSec=0
+
+[Service]
+# PHP-FPM tells systemd when it is ready.
+Type=notify
+User=site_61
+Group=site_61
+# Not `current`: a reload keeps the directory, and an old release may be gone.
+WorkingDirectory=/home/site_61/shop-example-org
+# systemd passes the open socket as file descriptor 3.
+Environment=FPM_SOCKETS=/run/shop-example-org-web.sock=3
+RuntimeDirectory=shop-example-org-web
+RuntimeDirectoryMode=0700
+# PHP answers nothing without this file, so whoever starts or reloads it, the agent first repairs it, or
+# takes its name out of the pool. The agent can be missing or an older one, so its answer decides nothing.
+ExecStartPre=-+/usr/bin/timeout -k 5 30 /usr/sbin/sokmo-agent php ready 61
+ExecStartPre=-+/usr/bin/dash -c '! grep -qF /etc/systemd/system/shop-example-org-web.php /etc/systemd/system/shop-example-org-web.conf || test -e /etc/systemd/system/shop-example-org-web.php || { echo "<?php // Managed by Sokmo" > /etc/systemd/system/shop-example-org-web.php; chmod 644 /etc/systemd/system/shop-example-org-web.php; }'
+# The pool file cannot set the size of the OPcache. An app whose code does not fit is 2 to 4 times slower,
+# and memory that it does not use is not taken.
+ExecStart=/usr/sbin/php-fpm8.5 -d opcache.memory_consumption=256 -d opcache.max_accelerated_files=20000 --nodaemonize --force-stderr --fpm-config /etc/systemd/system/shop-example-org-web.conf
+# Only when the agent knows that the file is damaged, and could repair nothing, the reload ends here.
+ExecReload=+/usr/bin/dash -c '/usr/bin/timeout -k 5 30 /usr/sbin/sokmo-agent php ready 61; test $$? -ne 65'
+# The same when the pool names it and the site cannot read it. The PHP that runs goes on.
+ExecReload=/usr/bin/dash -c 'test -r /etc/systemd/system/shop-example-org-web.php || ! grep -qF /etc/systemd/system/shop-example-org-web.php /etc/systemd/system/shop-example-org-web.conf'
+ExecReload=/bin/kill -USR2 $MAINPID
+# What was found is in memory, and goes with the folder of the service.
+ExecStopPost=-+/usr/bin/timeout -k 5 15 /usr/sbin/sokmo-agent php keep 61
+Restart=always
+RestartSec=5
+RestartSteps=5
+RestartMaxDelaySec=60s
+# On SIGQUIT the processes finish their requests for up to 10 s (process_control_timeout).
+KillSignal=SIGQUIT
+KillMode=mixed
+TimeoutStopSec=30
+SyslogIdentifier=shop-example-org-web
+
+# Hardening. Only the site's own home is visible under /home.
+NoNewPrivileges=yes
+UMask=0027
+ProtectSystem=strict
+ReadWritePaths=/home/site_61
+ProtectHome=tmpfs
+BindPaths=/home/site_61
+Slice=sokmo-sites.slice
+MemoryHigh=70%
+MemoryMax=75%
+OOMScoreAdjust=500
+IPAddressDeny=169.254.169.254/32
+LimitNOFILE=65536
+ProtectProc=invisible
+# IPC belongs to the shared site user and must survive other units stopping.
+CPUWeight=100
+IOWeight=100
+TasksMax=512
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+# Nginx would follow a link in public/ to files that only Nginx may read.
+SystemCallFilter=~symlink symlinkat io_uring_setup io_uring_enter io_uring_register
+
+[Install]
+WantedBy=multi-user.target
+
+=== /etc/systemd/system/shop-example-org-web.conf
+; Managed by Sokmo: shop.example.org PHP-FPM. Edits are overwritten when the site changes.
+; Installed as /etc/systemd/system/shop-example-org-web.conf
+[global]
+daemonize = no
+; The service passes --force-stderr, so the log goes to the journal.
+error_log = /dev/null
+process_control_timeout = 10s
+
+[shop-example-org]
+listen = /run/shop-example-org-web.sock
+; With a fixed number, a burst of slow requests never waits for new processes.
+pm = static
+pm.max_children = 8
+; Gives back memory that an app or an extension leaks.
+pm.max_requests = 1000
+; Answers also when every process is busy. Only the site's user can open it.
+pm.status_path = /status
+pm.status_listen = /run/shop-example-org-web/status.sock
+; Seconds, processor, memory and size of each request, in memory. The agent counts and empties it.
+access.log = /run/shop-example-org-web/requests.log
+access.format = "%d %C %M %l"
+
+catch_workers_output = yes
+decorate_workers_output = no
+env[HOME] = /home/site_61
+env[PATH] = /usr/local/bin:/usr/bin:/bin
+
+security.limit_extensions = .php
+php_admin_flag[expose_php] = off
+php_admin_flag[log_errors] = on
+php_admin_value[error_log] = /dev/stderr
+; A release never changes, and each deploy reloads PHP-FPM. So no visit looks for changed files.
+php_admin_value[opcache.validate_timestamps] = 0
+; Nginx refuses larger requests first.
+php_admin_value[post_max_size] = 64M
+php_admin_value[upload_max_filesize] = 64M
+; Looks at uploaded files. Not `php_admin_value`: a file that the app names in its .user.ini wins.
+php_value[auto_prepend_file] = /etc/systemd/system/shop-example-org-web.php
+
+=== /etc/systemd/system/shop-example-org-web.php
+<?php
+
+// Managed by Sokmo. Edits are overwritten when the site changes.
+
+(the library)
+})([
+    'mode' => 'watch',
+    'log' => '/run/shop-example-org-web/uploads.log',
+    'address' => true,
+    'allow' => [],
+]);
+
+// PHP loads only one such file, so this one loads what php.ini names for the whole server.
+if (!in_array(get_cfg_var('auto_prepend_file'), [false, '', 'none'], true)) {
+    require get_cfg_var('auto_prepend_file');
+}
+
+##### app.example.org On
+=== /etc/nginx/sites/app-example-org.conf
+# Managed by Sokmo: app.example.org. Edits are overwritten when the site changes.
+# Installed as /etc/nginx/sites/app-example-org.conf (included by /etc/nginx/nginx.conf, which
+# has what is the same for every site: TLS, compression, timeouts, forwarded headers).
+# sokmo-certificates reads the names here and gets a certificate for each one once its
+# DNS points to this server. Until then only that name has no HTTPS.
+upstream sokmo-app-example-org {
+    server 127.0.0.1:8062 max_fails=0;
+
+    # A deploy restarts the app with `systemctl restart`: the old process drains, then
+    # the new one binds the port. While nothing listens, Nginx cannot connect and passes
+    # the request here, where systemd keeps it until the app is back, for up to 10 s. A
+    # request whose connection failed never reached the app. One that did is passed on
+    # only when it is safe to repeat, so a POST never runs twice.
+    server unix:/run/app-example-org-hold.sock max_fails=0 backup;
+
+    keepalive 64;
+    # Well below the app's own idle timeout, so Nginx never reuses a connection that the
+    # app is closing.
+    keepalive_timeout 10s;
+}
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name app.example.org;
+
+    # Protection. What all sites share is in /etc/nginx/sites/-protection.conf.
+    set $sokmo_site 62;
+    set $sokmo_part "";
+    set $sokmo_here "";
+    set $sokmo_stop "";
+    set $sokmo_files $sokmo_asset;
+    set $sokmo_free_sign_in "";
+    set $sokmo_free_site "";
+    set $sokmo_wait_sign_in 2;
+    set $sokmo_wait_site 2;
+    # Whoever checks the site's health has a count of its own.
+    if ($uri = "/up") {
+        set $sokmo_part up;
+    }
+    limit_req_status 429;
+    error_page 429 /.sokmo-busy$sokmo_json;
+    error_page 400 403 405 408 411 412 413 414 415 416 421 429 494 495 496 497 500 501 502 503 504 505 507
+        /.sokmo-error;
+    error_page 404 /.sokmo-error;
+    add_header Content-Security-Policy $sokmo_sandbox always;
+    access_log /var/lib/sokmo/refused/requests.log sokmo_refused buffer=64k flush=5s if=$sokmo_log;
+
+    # The app already sends X-Frame-Options and X-Content-Type-Options, so they are not
+    # repeated here. The variables are empty when the app sets its own value.
+    add_header Strict-Transport-Security $sokmo_hsts always;
+    add_header Referrer-Policy $sokmo_referrer always;
+
+    location / {
+        js_header_filter sokmo.quiet;
+        proxy_pass http://sokmo-app-example-org;
+    }
+
+    location = /.sokmo-gone {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        add_header Strict-Transport-Security $sokmo_hsts always;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Cache-Control no-store always;
+        return 404 '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>This page does not exist.</title><p>This page does not exist.</p></html>';
+    }
+    location = /.sokmo-gone.json {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type application/json;
+        add_header Strict-Transport-Security $sokmo_hsts always;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Cache-Control no-store always;
+        return 404 '{"message":"This page does not exist."}';
+    }
+    location = /.sokmo-busy {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        add_header Strict-Transport-Security $sokmo_hsts always;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Cache-Control no-store always;
+        add_header Retry-After $sokmo_wait always;
+        return 429 '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Too many requests. Try again in $sokmo_wait seconds.</title><p>Too many requests. Try again in $sokmo_wait seconds.</p></html>';
+    }
+    location = /.sokmo-busy.json {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type application/json;
+        add_header Strict-Transport-Security $sokmo_hsts always;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Cache-Control no-store always;
+        add_header Retry-After $sokmo_wait always;
+        return 429 '{"message":"Too many requests. Try again in $sokmo_wait seconds."}';
+    }
+
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+
+# Port 80 of every name here.
+server {
+    listen 80;
+    listen [::]:80;
+    server_name app.example.org;
+
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
+    location / {
+        js_header_filter sokmo.quiet;
+        return 301 https://$host$request_uri;
+    }
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
+    }
+}
+

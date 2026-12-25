@@ -11,10 +11,11 @@ import { useNow } from '@/hooks/useNow';
 import { useProtectionSave, useSeen, type ProtectionSave } from '@/hooks/useProtection';
 import { useRoomy } from '@/hooks/useWide';
 import { cn } from '@/lib/cn';
-import { formatDate, formatNumber, plural } from '@/lib/format';
+import { formatDate, plural } from '@/lib/format';
 import {
+    checks,
+    countOf,
     countsFrom,
-    limitChecks,
     MAYBE_COUNTED,
     maybeCounted,
     OFF_WAITS,
@@ -27,6 +28,7 @@ import {
     type Sums,
 } from '@/lib/protection';
 import { siteTabHref } from '@/lib/siteParts';
+import { checkFails } from '@/lib/uploads';
 import type { ProtectionLimit, ProtectionMode, ProtectionSeen, SiteDetail, SiteProtection } from '@/types/models';
 
 import { FarMore } from './Alert';
@@ -37,8 +39,8 @@ import { Flow } from './Flow';
 import { Modes } from './Modes';
 import { Question, QuestionLoading, StillCounts } from './Question';
 import { Refused, type StoppedRow } from './Refused';
-
-const checks = [...scannerChecks, ...limitChecks];
+import { RefusedFiles, type LookedAt } from './RefusedFiles';
+import { Uploads } from './Uploads';
 
 /** The Protection tab of a site: the picture, the choice, what was stopped, and the limits. */
 export function ProtectionPanel({
@@ -114,7 +116,8 @@ function rowsOf(sums: Sums, seen: ProtectionSeen | undefined, same: boolean): St
     return checks
         .map((check) => {
             const line = seen?.lines.find((one) => one.check === check);
-            return { check, line, count: Math.max(sums[check], same ? (line?.count ?? 0) : 0) };
+            const files = check === 'uploads' ? seen?.files : undefined;
+            return { check, line, files, count: Math.max(sums[check], same ? (line?.count ?? 0) : 0) };
         })
         .filter(({ count }) => count > 0)
         .sort((a, b) => b.count - a.count);
@@ -126,6 +129,7 @@ function Loaded({ site, protection, canManage }: { site: SiteDetail; protection:
     const save = useProtectionSave(site.id);
     const [asked, setAsked] = useState<AskedAllow>();
     const [raise, setRaise] = useState<ProtectionLimit>();
+    const [looked, setLooked] = useState<LookedAt>();
     /** The answer whose question somebody has settled with "No". The server is asked again at once. */
     const [settled, setSettled] = useState<ProtectionSeen>();
     const server = useSeen(
@@ -148,7 +152,10 @@ function Loaded({ site, protection, canManage }: { site: SiteDetail; protection:
     const same = mode === 'watch' || new Date(protection.since).getTime() <= new Date(now).setHours(0, 0, 0, 0);
     const rows = rowsOf(sums, seen, same);
     const watching = onlyWatches(protection);
-    const stopped = rows.reduce((sum, row) => sum + (watching && row.check === 'sign_in' ? 0 : row.count), 0);
+    // Requests, as the picture draws them. The app gets the request of a refused file.
+    const stopped = rows
+        .filter(({ check }) => check !== 'uploads' && !(watching && check === 'sign_in'))
+        .reduce((sum, { count }) => sum + count, 0);
     // While that limit is off, there is nothing to answer: the answer would start it.
     const works = !watching || signInWorks(protection);
     const question = (works && seen !== settled && seen?.question) || null;
@@ -188,7 +195,11 @@ function Loaded({ site, protection, canManage }: { site: SiteDetail; protection:
                         </div>
                     ) : (
                         <>
-                            <Title>Refuses scanners and visitors who send far too many requests.</Title>
+                            <Title>
+                                {site.runtime === 'php'
+                                    ? 'Refuses scanners, visitors who send far too many requests, and scripts in uploaded files.'
+                                    : 'Refuses scanners and visitors who send far too many requests.'}
+                            </Title>
                             {picture}
                         </>
                     )}
@@ -202,28 +213,36 @@ function Loaded({ site, protection, canManage }: { site: SiteDetail; protection:
 
     const said = (line: StoppedRow['line']) =>
         line &&
-        `${formatNumber(line.count)} ${watch ? `since ${formatDate(watch.started_at)}` : 'today'}, from ${plural(line.address_count, 'address', 'addresses')}.`;
+        `${countOf(line.check, line.count)} ${watch ? `since ${formatDate(watch.started_at)}` : 'today'}, from ${plural(line.address_count, 'address', 'addresses')}.`;
     const alertLine = seen?.lines.find((line) => line.check === alert?.check);
     const listed = question ? rows.filter((row) => row.check !== question.check) : rows;
-    const onlyScanners = question !== null && listed.every(({ check }) => check !== 'sign_in' && check !== 'site');
-
+    const onlyScanners = question !== null && listed.every(({ check }) => (scannerChecks as string[]).includes(check));
+    const refusedFiles = rows.find(({ check }) => check === 'uploads');
+    const look = ({ files = [], count }: StoppedRow) => setLooked({ files, count, at: 0 });
+    const when = over && watch ? `in ${plural(watchDay(watch, now).days, 'day')}` : since;
+    const uncounted = hours.length === 0 && !protection.counted_at;
+    const uploads = (
+        <Uploads
+            site={site}
+            protection={protection}
+            files={sums.files}
+            refused={refusedFiles?.count ?? 0}
+            when={when}
+            empty={uncounted ? 'No files are counted yet.' : watch ? 'No files so far.' : 'No files were sent today.'}
+        />
+    );
     const list = (
         <Refused
             title={onlyScanners ? 'Scanners' : watch ? 'Would be refused' : 'Refused'}
-            when={over && watch ? `in ${plural(watchDay(watch, now).days, 'day')}` : since}
-            empty={
-                hours.length === 0 && !protection.counted_at
-                    ? 'Nothing is counted yet. The numbers come every 5 minutes.'
-                    : watch
-                      ? 'Nobody so far.'
-                      : 'Nobody was refused today.'
-            }
+            when={when}
+            empty={uncounted ? NOT_COUNTED : watch ? 'Nobody so far.' : 'Nobody was refused today.'}
             rows={listed}
             protection={protection}
             aside={maybeCounted(hours, from) ? MAYBE_COUNTED : undefined}
             seen={{ silent: server.silent, cut: seen?.cut ?? false, asking: server.asking, again: server.again }}
             canManage={canManage}
             className="flex-1"
+            onLook={look}
             onAllow={(line) =>
                 line.allow &&
                 setAsked({
@@ -245,7 +264,7 @@ function Loaded({ site, protection, canManage }: { site: SiteDetail; protection:
                 onAllow={() =>
                     setAsked({
                         allow: { what: 'address', check: question.check, addresses: [question.address] },
-                        counted: `${formatNumber(question.count)} since ${formatDate(seen.since)}.`,
+                        counted: `${countOf(question.check, question.count)} since ${formatDate(seen.since)}.`,
                     })
                 }
             />
@@ -256,7 +275,7 @@ function Loaded({ site, protection, canManage }: { site: SiteDetail; protection:
         );
     const side = (
         <div className="flex min-w-0 flex-col gap-3.5">
-            <Checks protection={protection} save={save} canManage={canManage} className="flex-1" />
+            <Checks site={site} protection={protection} save={save} canManage={canManage} className="flex-1" />
             {allowed.length > 0 && <Allowed allowed={allowed} save={save} canManage={canManage} />}
             {watch && !over && <Next at={watch.ends_at} />}
         </div>
@@ -277,9 +296,11 @@ function Loaded({ site, protection, canManage }: { site: SiteDetail; protection:
                     now={now}
                     seen={seen}
                     waiting={server.waiting}
+                    opens={protection.uploads.on && protection.uploads.open.on}
                     line={alertLine}
                     save={canManage ? save : undefined}
-                    onRaise={() => setRaise(alert.check)}
+                    onRaise={() => alert.check !== 'uploads' && setRaise(alert.check)}
+                    onLook={refusedFiles?.files?.length ? () => look(refusedFiles) : undefined}
                     onAllow={() =>
                         alertLine?.allow &&
                         setAsked({
@@ -307,6 +328,7 @@ function Loaded({ site, protection, canManage }: { site: SiteDetail; protection:
                     {main(
                         <>
                             {asks}
+                            {uploads}
                             {list}
                         </>,
                     )}
@@ -319,19 +341,40 @@ function Loaded({ site, protection, canManage }: { site: SiteDetail; protection:
                             {!missing && (
                                 <Card as="section" aria-labelledby="protection-title">
                                     <Title beside={watch ? <WatchDays watch={watch} now={now} /> : 'today'}>
-                                        {titleOf(site, protection, stopped, watching && works)}
+                                        {titleOf(
+                                            site,
+                                            protection,
+                                            { ...sums, stopped, uploads: refusedFiles?.count ?? 0 },
+                                            watching && works,
+                                        )}
                                     </Title>
                                     {picture}
                                 </Card>
                             )}
                             {modes}
                             {asks}
+                            {uploads}
                             {list}
                         </>,
                     )}
                 </>
             )}
             {canManage && over && <OverBar save={save} />}
+            <RefusedFiles
+                site={site}
+                protection={protection}
+                looked={looked}
+                onTurn={(at) => setLooked((now) => now && { ...now, at })}
+                onAllow={
+                    canManage
+                        ? (allow) => {
+                              setLooked(undefined);
+                              setAsked({ allow });
+                          }
+                        : undefined
+                }
+                onClose={() => setLooked(undefined)}
+            />
             <AllowDialog
                 site={site}
                 protection={protection}
@@ -350,15 +393,25 @@ function Loaded({ site, protection, canManage }: { site: SiteDetail; protection:
     );
 }
 
+const NOT_COUNTED = 'Nothing is counted yet. The numbers come every 5 minutes.';
+
 /** One sentence that says how it is. It only says what the server has already. */
-function titleOf(site: SiteDetail, { mode, alert }: SiteProtection, stopped: number, watching: boolean): string {
+function titleOf(
+    site: SiteDetail,
+    protection: SiteProtection,
+    { stopped, uploads, files }: Sums,
+    watching: boolean,
+): string {
+    const { mode, alert } = protection;
     if (site.setup_status === 'failed') return 'The server does not have your last change yet.';
     if (site.setup_waiting || (site.setup_status && site.setup_status !== 'ok'))
         return 'Your change is on its way to the server.';
     if (mode === 'watch') return 'Sokmo only counts. Nobody is refused.';
     if (alert) return site.status === 'up' ? 'The site works as usual.' : 'What came to the site.';
     if (watching) return 'It is on. One question is still open.';
-    return stopped > 0 ? 'A normal day. Nothing needs you.' : 'A quiet day. Nothing needs you.';
+    if (checkFails(protection)) return 'It is on. Uploaded files are not checked now.';
+    if (files.unchecked > 0) return 'It is on. Some files were not checked.';
+    return stopped + uploads > 0 ? 'A normal day. Nothing needs you.' : 'A quiet day. Nothing needs you.';
 }
 
 function Title({ children, beside }: { children: ReactNode; beside?: ReactNode }) {

@@ -38,6 +38,7 @@ const on: SiteProtection = {
         sign_in: { on: true, path: '/login', per_minute: 5, steps, only_watches: false, unseen: null },
         site: { on: true, per_minute: 300, steps: [60, 120, 300, 600] },
     },
+    uploads: { on: true, arrive: { on: true, needs: null }, open: { on: true } },
     hours: [{ at: now, through: 8420, wordpress: 121, secret_files: 41, sign_in: 19 }],
     counted_at: now,
     allowed: [{ id: 'a1', what: 'address', value: '203.0.113.80', check: 'sign_in', by: 'Alex', at: now }],
@@ -64,6 +65,7 @@ const answer: ProtectionSeen = {
     bars: null,
     busiest: [],
     question: null,
+    files: [],
 };
 const over = { started_at: ago(7), ends_at: ago(0), over: true };
 const question = {
@@ -426,4 +428,10 @@ it('says when some of the numbers may be from before it was on', async () => {
 it('says how often the numbers come', async () => {
     await show({ hours: [], counted_at: null }, { seen: { lines: [] } });
     expect(text()).toContain('The numbers come every 5 minutes.');
+});
+
+it('says that a visitor is allowed when the server keeps the address back', async () => {
+    await show({ allowed: [{ ...on.allowed[0], value: null }] }, { canManage: false });
+    expect(text()).toContain("A visitor's address");
+    expect(text()).toContain('No sign-in limit. By Alex');
 });

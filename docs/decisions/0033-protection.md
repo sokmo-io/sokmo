@@ -75,7 +75,7 @@ They stand in a file of their own beside the record of the site, `<id>.protectio
 
 ## Not in this part
 
-- **Uploaded files** ([#693](https://github.com/sokmo-io/sokmo/issues/693)). There is room for one more switch.
+- **Uploaded files** have [a decision of their own](0034-uploaded-files.md).
 - **Turning it on for many sites**, server by server, with a stop when a site gets worse. The page of all sites only shows.
 - **"Most visitors need".** Nobody can know it, so the page does not say it.
 - Routes that a package or a module adds are not seen. Somebody then allows that kind of page by hand.

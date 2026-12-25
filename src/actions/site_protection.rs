@@ -18,7 +18,7 @@ use sokmo_engine::Arrival;
 use sokmo_engine::arrival::Network;
 use sokmo_engine::protection::{
     self, Check, Hour, MAX_ALLOWED, Mode, PROTECTION_AGENT, Protection, SIGN_IN_STEPS, SITE_STEPS, SignInLimit,
-    SiteLimit,
+    SiteLimit, Uploads,
 };
 
 use super::log_sources::has_agent;
@@ -29,7 +29,7 @@ use super::site_domains::{self, Domains};
 use crate::jobs::ReadLiveCode;
 use crate::models::{
     AllowedWhat, AuditLog, CloudflareList, LiveCode, ProtectionCheck, ProtectionMode, ProtectionNeed,
-    ProtectionSettings, Server, SetupStatus, Site, SitePolicy, SiteProtectionAllowance, User, WebServer,
+    ProtectionSettings, Runtime, Server, SetupStatus, Site, SitePolicy, SiteProtectionAllowance, User, WebServer,
 };
 use crate::services::commands;
 use crate::services::remote::{Connection, Remote};
@@ -49,6 +49,7 @@ pub struct Wish {
     pub limits: Option<bool>,
     pub sign_in: Option<SignInWish>,
     pub site: Option<SiteWish>,
+    pub uploads: Option<UploadsWish>,
     /// The answer to a question about this limit: it stays as it is.
     pub keep: Option<ProtectionCheck>,
 }
@@ -66,6 +67,17 @@ pub struct SignInWish {
 pub struct SiteWish {
     pub on: Option<bool>,
     pub per_minute: Option<u32>,
+}
+
+#[laravel::input]
+#[derive(Clone, Debug, Default)]
+pub struct UploadsWish {
+    /// The switch over both.
+    pub on: Option<bool>,
+    /// Look at files that arrive.
+    pub arrive: Option<bool>,
+    /// Open files of visitors without scripts.
+    pub open: Option<bool>,
 }
 
 /// Who or what a check should let through.
@@ -100,6 +112,45 @@ pub enum Need {
     /// The web server sees a proxy and not the visitor.
     RealAddress,
     Nginx,
+}
+
+/// Why nobody can look at the files that arrive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FilesNeed {
+    Php,
+    /// The app has a file of its own that PHP loads before each request, and PHP takes one.
+    OwnPrepend,
+    /// The server cannot keep the file of Sokmo. It goes on trying.
+    File,
+}
+
+impl FilesNeed {
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::Php => "This check needs a PHP site.",
+            Self::OwnPrepend => {
+                "Your app loads a file of its own before each request (auto_prepend_file in public/.user.ini). PHP \
+                 takes only one, so files are not checked when they arrive."
+            }
+            Self::File => {
+                "The server cannot write the file that checks them, so files are not checked when they arrive. It \
+                 tries again every 5 minutes. Look at the free space on the server first."
+            }
+        }
+    }
+}
+
+/// The server says it with its numbers, so nobody knows it of a site that is Off.
+pub fn files_need(site: &Site) -> Option<FilesNeed> {
+    if site.runtime != Runtime::Php {
+        return Some(FilesNeed::Php);
+    }
+    match site.protection_mode {
+        ProtectionMode::Off => None,
+        _ if site.protection_own_prepend => Some(FilesNeed::OwnPrepend),
+        _ => site.protection_no_file.then_some(FilesNeed::File),
+    }
 }
 
 /// What is known about a site besides its own row.
@@ -195,6 +246,15 @@ pub fn wanted(site: &Site, server: &Server, known: &Known) -> Protection {
         }));
     }
     let limits = settings.limits && need(site, server).is_none();
+    let uploads = Uploads {
+        // Also when the app has a file of its own: the server sees by itself when that is gone.
+        arrive: settings.uploads.arrive && site.runtime == Runtime::Php,
+        open: settings.uploads.open,
+        paths: known
+            .values(AllowedWhat::Path, Check::Uploads)
+            .map(str::to_owned)
+            .collect(),
+    };
     Protection {
         mode: site.protection_mode.engine(),
         pages,
@@ -213,6 +273,7 @@ pub fn wanted(site: &Site, server: &Server, known: &Known) -> Protection {
                 .map(str::to_owned)
                 .collect(),
         }),
+        uploads: (settings.uploads.on && (uploads.arrive || uploads.open)).then_some(uploads),
     }
 }
 
@@ -390,6 +451,11 @@ fn change(settings: &mut ProtectionSettings, wish: &Wish) -> Result<(), InvalidI
             settings.site.per_minute = limit;
         }
     }
+    if let Some(wish) = &wish.uploads {
+        settings.uploads.on = wish.on.unwrap_or(settings.uploads.on);
+        settings.uploads.arrive = wish.arrive.unwrap_or(settings.uploads.arrive);
+        settings.uploads.open = wish.open.unwrap_or(settings.uploads.open);
+    }
     if errors.is_empty() { Ok(()) } else { Err(errors) }
 }
 
@@ -440,6 +506,16 @@ fn changes(before: &ProtectionSettings, after: &ProtectionSettings) -> Vec<Strin
         let limit = thousands(u64::from(after.site.per_minute));
         list.push(format!("limit of the whole site {limit} a minute"));
     }
+    let (uploads, was) = (&after.uploads, &before.uploads);
+    if uploads.on != was.on {
+        list.push(format!("checks of files {}", switch(uploads.on)));
+    }
+    if uploads.arrive != was.arrive {
+        list.push(format!("check of files that arrive {}", switch(uploads.arrive)));
+    }
+    if uploads.open != was.open {
+        list.push(format!("open files without scripts {}", switch(uploads.open)));
+    }
     list
 }
 
@@ -461,6 +537,14 @@ async fn saved(user: &User, site: &Site, wish: &Wish, question: bool) -> laravel
     {
         invalid!(limits => needs(need, behind));
     }
+    if settings.uploads.arrive
+        && !site.protection.uploads.arrive
+        && let Some(need) = files_need(&site).filter(|need| *need != FilesNeed::File)
+    {
+        let mut errors = InvalidInput::default();
+        errors.add("uploads.arrive", need.text());
+        return Err(errors.into());
+    }
     let from = site.protection_mode;
     // Watch again means seven more days. Every other choice that is there already changes nothing.
     let mode = wish.mode.filter(|mode| *mode != from || *mode == ProtectionMode::Watch);
@@ -468,7 +552,7 @@ async fn saved(user: &User, site: &Site, wish: &Wish, question: bool) -> laravel
     let alert = site.protection_alert.as_ref().map(|alert| alert.check);
     let mut needs = site.protection_needs;
     let now = laravel::now().timestamp();
-    // The question belongs to Watch, and the alert to a limit.
+    // The question belongs to Watch, and the alert to one check.
     if let Some(check) = wish.keep.map(ProtectionCheck::engine) {
         needs = match needs {
             Some(ProtectionNeed::Alert) if alert == Some(check) => None,
@@ -543,14 +627,14 @@ async fn saved(user: &User, site: &Site, wish: &Wish, question: bool) -> laravel
     Box::pin(finish(site, reaches)).await
 }
 
-/// Whether this wish is about one of the limits.
+/// Whether this wish is about the check that an alert names.
 fn touched(wish: &Wish, check: Check) -> bool {
-    wish.limits.is_some()
-        || match check {
-            Check::SignIn => wish.sign_in.is_some(),
-            Check::Site => wish.site.is_some(),
-            _ => false,
-        }
+    match check {
+        Check::SignIn => wish.limits.is_some() || wish.sign_in.is_some(),
+        Check::Site => wish.limits.is_some() || wish.site.is_some(),
+        Check::Uploads => wish.uploads.is_some(),
+        _ => false,
+    }
 }
 
 /// Whether Watch found an address that only the owner can judge. It decides if the sign-in limit refuses
@@ -789,7 +873,12 @@ async fn checked(new: &NewAllowance) -> laravel::Result<(ProtectionCheck, Vec<St
             if !protection::is_allowed_path(path) {
                 invalid!(path => "Write a page such as /invoices, or /invoices/* with everything below it.");
             }
-            Ok((Check::Site, vec![path.to_owned()]))
+            // Without a check it is about the limit of the whole site.
+            let check = new
+                .check
+                .filter(|check| *check == Check::Uploads)
+                .unwrap_or(Check::Site);
+            Ok((check, vec![path.to_owned()]))
         }
         AllowedWhat::Pages => {
             let Some(check) = new

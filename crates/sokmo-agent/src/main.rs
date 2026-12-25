@@ -299,6 +299,9 @@ fn main() -> Result<()> {
         && let Some(record) = records.iter().find(|r| r.site.id == id)
     {
         change::settle(&System, record)?;
+        if loads_php(&args) {
+            protection::files::check(&System, record);
+        }
     }
     let (record, site, files, _) = registered(&System, &records, id)?;
     if let ["site", "release", _, folder, task] = args.as_slice() {
@@ -419,6 +422,14 @@ fn unit_command(host: &impl Host, site: &SiteTarget, verb: &str, kind: &str, loc
         return run();
     }
     change::with_unit(host, site.id, verb, kind, run)
+}
+
+/// Whether PHP starts or reloads now, or at the end of what begins here.
+fn loads_php(args: &[&str]) -> bool {
+    matches!(
+        args,
+        ["site", "release" | "try", ..] | ["unit", _, "start" | "restart" | "reload", "web" | "all" | "environment"]
+    )
 }
 
 fn registered<'a>(
@@ -579,7 +590,7 @@ fn apply(host: &impl Host, mut spec: SiteSpec, records: &[Record]) -> Result<()>
     }
     let import = old.is_none() && registry::import_allowed(&spec)?;
     protection::check(host, &site)?;
-    let files = render(host, &site)?;
+    let files = registry::render_to_write(host, &site, old)?;
     let previous = old.map(|r| r.site.target()).transpose()?;
     let before = previous.as_ref().unwrap_or(&site);
     let access = if import {
@@ -603,10 +614,7 @@ fn apply(host: &impl Host, mut spec: SiteSpec, records: &[Record]) -> Result<()>
     // As it is on disk, without a new name for the database: a record that differs is saved.
     let before = saved.unwrap_or_else(|| record.clone());
     let visible = system::stale(host, &before, front)?;
-    let pool_changed = match &files.php {
-        Some(php) => system::stale(host, &before, &php.pool)?,
-        None => false,
-    };
+    let pool_changed = system::pool_stale(host, &before, &files)?;
     let (units, reloaded, pool_reloaded) = (Cell::new(false), Cell::new(false), Cell::new(false));
     let install = |_| {
         // First, so that a configuration the web server refuses changes nothing else.
@@ -1447,9 +1455,11 @@ fn remove_services(
     if files.hold.is_some() {
         units.push(site.hold_unit());
     }
-    for file in registry::units(files) {
+    let uploads = sokmo_engine::uploads::file_path(site.slug());
+    for file in registry::units(files).into_iter().filter(|file| file.path != uploads) {
         host.install(&file.path, None)?;
     }
+    protection::files::remove(host, record)?;
     host.exec(SYSTEMCTL, &["daemon-reload"])?;
     if !units.is_empty() {
         // systemd remembers a unit that was stopped in the middle of its work as failed, also without its file.
@@ -1555,7 +1565,12 @@ fn systemctl(host: &impl Host, options: &[&str], units: &[String]) -> Result<()>
 
 fn unit(host: &impl Host, site: &SiteTarget, verb: &str, kind: &str) -> Result<()> {
     // The web server can keep sending requests during a reload, and PHP reads the environment again.
-    let reload = |host| systemctl(host, &["reload-or-restart"], &[site.web_unit()]);
+    let reload = |host| {
+        systemctl(host, &["reload-or-restart"], &[site.web_unit()])
+            .map_err(|error| protection::files::why(host, site, error))?;
+        protection::files::reloaded(host, site.id);
+        Ok(())
+    };
     match (verb, kind) {
         ("reload", "web") if site.php.is_some() => return reload(host),
         ("restart", "environment") if site.php.is_some() => {

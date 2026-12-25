@@ -859,3 +859,36 @@ it('shows a waiting GitHub deploy and the reason it gave up in the Diary', () =>
     act(() => document.querySelector<HTMLButtonElement>('[aria-controls="diary-2-details"]')!.click());
     expect(document.body.textContent).toContain('The site stayed busy.');
 });
+
+it('says in the Diary what the server wrote about Protection, and only a main domain is called one', () => {
+    page.url = '/audit';
+    const entry = {
+        actor_type: 'user' as const,
+        actor_name: 'Ada',
+        target: 'shop.test',
+        result: 'succeeded',
+        created_at: '2026-12-22T10:00:00Z',
+    };
+    act(() =>
+        root.render(
+            <Audit
+                entries={[
+                    {
+                        ...entry,
+                        id: 3,
+                        action: 'site.protection.allow',
+                        meta: { words: 'let /profile/photo of shop.test take scripts.' },
+                    },
+                    { ...entry, id: 2, action: 'site.main_domain', meta: { from: 'old.test', to: 'shop.test' } },
+                    { ...entry, id: 1, action: 'site.other', meta: { from: 'watch', to: 'on' } },
+                ]}
+                activity={[]}
+                next_page={null}
+            />,
+        ),
+    );
+    const words = document.body.textContent;
+    expect(words).toContain('let /profile/photo of shop.test take scripts.');
+    expect(words).toContain('changed the main domain from old.test to shop.test.');
+    expect(words).not.toContain('from watch to on');
+});

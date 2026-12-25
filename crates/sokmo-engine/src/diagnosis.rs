@@ -290,6 +290,8 @@ impl Cause {
     }
 }
 
+const FIRST_FILE: &str = "PHP cannot load the file that the app names in public/.user.ini";
+
 /// Prefer server evidence, except that a site's own OOM kill can explain low memory.
 pub fn classify(d: &Diagnosis) -> Cause {
     let mut findings = Vec::new();
@@ -329,6 +331,17 @@ pub fn classify(d: &Diagnosis) -> Cause {
         findings.push(Finding::new(
             "The new release used more memory than allowed",
             "Check for a memory leak and review worker memory use.",
+        ));
+    }
+    // PHP has no file and no line of the app for one that it loads before each request.
+    if lines.iter().any(|line| {
+        line.contains("failed opening required '")
+            && line.contains("in unknown on line 0")
+            && !line.contains("'/etc/systemd/system/")
+    }) {
+        findings.push(Finding::new(
+            FIRST_FILE,
+            "Write its name from public/ on, such as ../first.php. With current/ in it, a new release looks into the live one.",
         ));
     }
     for unit in units.filter(|unit| unit.is_crashing()) {
@@ -487,6 +500,28 @@ mod tests {
 
     fn healthy() -> Diagnosis {
         Diagnosis::parse(include_str!("diagnosis/healthy.json")).unwrap()
+    }
+
+    /// A new release can name it with `current/`, and that is still the live one during its trial.
+    #[test]
+    fn a_file_that_the_app_loads_first_and_that_is_not_there_is_named() {
+        let line = |file: &str| {
+            format!(
+                "PHP Fatal error:  PHP Request Startup: Failed opening required '{file}' \
+                 (include_path='.:/usr/share/php') in Unknown on line 0"
+            )
+        };
+        let mut d = healthy();
+        d.app_log = vec![line("/home/site_1/shop-example-com/current/first.php")];
+        app(&d, FIRST_FILE);
+        // Not the one of Sokmo, and not a file that the app loads later.
+        for other in [
+            line("/etc/systemd/system/shop-example-com-web.php"),
+            line("/home/site_1/a.php").replace("Unknown on line 0", "/home/site_1/index.php on line 3"),
+        ] {
+            d.app_log = vec![other];
+            assert_eq!(classify(&d), Cause::Unknown);
+        }
     }
 
     fn server(d: &Diagnosis, message: &str) {

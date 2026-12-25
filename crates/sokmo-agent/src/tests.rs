@@ -815,7 +815,7 @@ fn ending_sessions_fails_when_a_session_will_not_die() {
 
 #[test]
 fn older_records_default_to_the_sites_numeric_account_and_role() -> Result<()> {
-    let record = Record::decode(&serde_json::json!({"site":spec(7),"uid":1234}).to_string())?;
+    let record = Record::decode(&serde_json::json!({"site":spec(7),"uid":1234}).to_string(), None)?;
     assert_eq!(record.user, "site_7");
     assert_eq!(record.site.target()?.database, "site_7");
     let mut renamed = spec(7);

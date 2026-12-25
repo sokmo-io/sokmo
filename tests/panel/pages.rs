@@ -846,7 +846,7 @@ async fn no_diary_entry_shows_its_internal_action_name(app: Application) -> lara
         }
     }
     let actions: Vec<String> = entries.iter().map(|entry| entry.action.clone()).collect();
-    let diary = DiaryEntry::for_team(team_id, entries).await?;
+    let diary = DiaryEntry::for_team(team_id, entries, true).await?;
     for (entry, action) in diary.iter().zip(&actions) {
         assert!(!entry.text.contains(action.as_str()), "{action}: {}", entry.text);
     }
@@ -861,7 +861,7 @@ async fn no_diary_entry_shows_its_internal_action_name(app: Application) -> lara
         meta: json!({}),
     })
     .await?;
-    let diary = DiaryEntry::for_team(team_id, vec![unknown]).await?;
+    let diary = DiaryEntry::for_team(team_id, vec![unknown], true).await?;
     assert_eq!(diary[0].text, "tried to check an unknown site (#4) over MCP.");
 
     Ok(())
@@ -896,7 +896,7 @@ async fn the_diary_says_what_happened_to_the_extensions_a_site_already_had(app: 
             .await?,
         );
     }
-    let diary = DiaryEntry::for_team(team_id, entries).await?;
+    let diary = DiaryEntry::for_team(team_id, entries, true).await?;
     let said: Vec<&str> = diary.iter().map(|entry| entry.text.as_str()).collect();
     assert_eq!(
         said,

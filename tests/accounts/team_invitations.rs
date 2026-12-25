@@ -571,7 +571,7 @@ async fn the_diary_tells_it_in_sentences(app: Application) -> laravel::Result<()
             .await?,
         );
     }
-    let diary = DiaryEntry::for_team(team.id, entries).await?;
+    let diary = DiaryEntry::for_team(team.id, entries, true).await?;
     let texts: Vec<_> = diary.iter().map(|entry| entry.text.as_str()).collect();
     assert_eq!(
         texts,

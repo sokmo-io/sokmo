@@ -219,9 +219,27 @@ struct Machine {
     refused: RefCell<Vec<u8>>,
     /// The web server refuses the file of the first site when this is in it.
     bad_site: Cell<Option<&'static str>>,
+    /// The folder of the first site in `/run`.
+    run: std::cell::OnceCell<tempfile::TempDir>,
+    /// When the pool of the first site changed last.
+    pool_changed: Cell<Option<u64>>,
+    /// Somebody else took a file away, so it can be missing while PHP loads it.
+    gone: Cell<bool>,
+    /// What an app of the first site has in `public/.user.ini`.
+    user_ini: Cell<&'static str>,
+    /// The site cannot read [`CHECK`]. A new file is right again.
+    unreadable: Cell<bool>,
+    /// Others can write to [`CHECK`], so the agent reads nothing from it. A new file is right again.
+    open: Cell<bool>,
+    /// Nobody can write or remove this file.
+    stuck: Cell<&'static str>,
+    /// This file is written, and then the folder cannot be saved.
+    unsynced: Cell<&'static str>,
 }
 
 const POOL: &str = "/etc/systemd/system/app-1-web.conf";
+/// PHP answers nothing without it when the pool names it.
+const CHECK: &str = "/etc/systemd/system/app-1-web.php";
 
 impl Machine {
     fn step(&self) -> Result<()> {
@@ -239,12 +257,30 @@ impl Machine {
         loaded.extend(read.map(|(path, text)| (path.clone(), text.clone())));
     }
 
+    /// Whether PHP answers every request with an error after its next start.
+    fn no_answer(&self) -> bool {
+        self.names_check() && (self.unreadable.get() || !self.files.borrow().contains_key(CHECK))
+    }
+
+    /// Whether the PHP that runs loads the check of uploaded files.
+    fn names_check(&self) -> bool {
+        self.loaded.borrow().get(POOL).is_some_and(|pool| pool.contains(CHECK))
+    }
+
+    fn uploads_log(&self) -> std::path::PathBuf {
+        let folder = self.run.get_or_init(|| tempfile::tempdir().unwrap());
+        folder.path().join("uploads.log")
+    }
+
     /// The files that a program does not have as they are on the disk.
     fn not_loaded(&self) -> Vec<String> {
         let files = self.files.borrow();
         let loaded = self.loaded.borrow();
         let read = |path: &&String| {
-            path.starts_with("/etc/caddy/") || path.as_str() == POOL || path.ends_with("-sokmo-restart.conf")
+            path.starts_with("/etc/caddy/")
+                || path.as_str() == POOL
+                || (path.as_str() == CHECK && self.names_check())
+                || path.ends_with("-sokmo-restart.conf")
         };
         let paths: BTreeSet<&String> = files.keys().chain(loaded.keys()).filter(read).collect();
         paths
@@ -262,9 +298,9 @@ impl Host for Machine {
         records
             .filter(|_| self.known.get())
             .map(|text| {
-                let record = registry::Record::decode(text)?;
-                let beside = files.get(&registry::arrival_path(record.site.id));
-                record.with_arrival(beside.map(String::as_str))
+                let id = registry::Record::decode(text, None)?.site.id;
+                let beside = files.get(&registry::arrival_path(id));
+                registry::Record::decode(text, beside.map(String::as_str))
             })
             .collect()
     }
@@ -308,15 +344,49 @@ impl Host for Machine {
         lines.text = self.refused.borrow().clone();
         Ok(lines)
     }
+    fn uploads(&self, path: &str, owner: u32) -> Result<crate::protection::Lines> {
+        if path != "/run/app-1-web/uploads.log" {
+            return Ok(Default::default());
+        }
+        assert_eq!(owner, 1236);
+        let log = self.uploads_log();
+        let owner = fs::metadata(log.parent().unwrap())?.uid();
+        crate::protection::files::read(&log, owner)
+    }
+    fn owner(&self, path: &str) -> Result<Option<crate::host::Owner>> {
+        if path == CHECK {
+            return Ok(self.exists(path)?.then_some(crate::host::Owner {
+                uid: 0,
+                gid: 0,
+                mode: if self.unreadable.get() { 0o600 } else { 0o644 },
+                changed: 0,
+            }));
+        }
+        Ok(self
+            .pool_changed
+            .get()
+            .filter(|_| path == POOL)
+            .map(|changed| crate::host::Owner {
+                uid: 0,
+                gid: 0,
+                mode: 0o644,
+                changed: changed.try_into().unwrap(),
+            }))
+    }
+    fn read_from_home(&self, path: &str, _: u32, _: u64) -> Result<Option<String>> {
+        assert!(path.ends_with("/current/public/.user.ini"), "{path}");
+        Ok(Some(self.user_ini.get().into()).filter(|text: &String| !text.is_empty()))
+    }
     fn forget_refused(&self, _: &crate::protection::Lines) -> Result<()> {
         self.refused.take();
         Ok(())
     }
     fn config_lossy(&self, path: &str) -> Result<Option<String>> {
+        ensure!(!(path == CHECK && self.open.get()), "Unsafe file {path}");
         Ok(self.files.borrow().get(path).cloned())
     }
     fn config(&self, path: &str) -> Result<Option<String>> {
-        let text = self.files.borrow().get(path).cloned();
+        let text = self.config_lossy(path)?;
         // Stands for a byte that is no UTF-8.
         ensure!(
             !text.as_ref().is_some_and(|text| text.contains('\u{FFFD}')),
@@ -339,7 +409,12 @@ impl Host for Machine {
                 .set(Some(left.checked_sub(1).context("No space left on device")?));
         }
         self.step()?;
+        ensure!(path != self.stuck.get(), "Operation not permitted");
         self.calls.borrow_mut().push(format!("write {path}"));
+        if path == CHECK {
+            self.unreadable.set(false);
+            self.open.set(false);
+        }
         if let Some((folder, _)) = path
             .rsplit_once('/')
             .filter(|_| path.starts_with('/') && !path.starts_with("/home/"))
@@ -354,6 +429,7 @@ impl Host for Machine {
         } else {
             self.files.borrow_mut().remove(path);
         }
+        ensure!(path != self.unsynced.get(), "Input/output error");
         Ok(())
     }
     fn save(&self, path: &str, data: &[u8]) -> Result<()> {
@@ -401,8 +477,25 @@ impl Host for Machine {
         }
         let starts = ["try-reload-or-restart", "try-restart", "restart"];
         if program == SYSTEMCTL && starts.contains(&args[0]) && args.contains(&"app-1-web.service") {
-            self.load(|path| path == POOL);
+            // As the unit does it, before PHP reads anything.
+            let unit = self
+                .files
+                .borrow()
+                .get("/etc/systemd/system/app-1-web.service")
+                .cloned();
+            if unit.is_some_and(|unit| unit.contains("php ready 1")) {
+                let ready = crate::protection::files::ready(self, 1).unwrap_or(true);
+                ensure!(ready || !args[0].contains("reload"), "the unit refuses the reload");
+            }
+            self.load(|path| path == POOL || path == CHECK);
         }
+        if call == "/usr/bin/systemctl disable --now app-1-web.service" {
+            self.loaded.borrow_mut().remove(POOL);
+        }
+        ensure!(
+            !self.names_check() || self.files.borrow().contains_key(CHECK) || self.gone.get(),
+            "PHP answers nothing"
+        );
         if program == SYSTEMCTL
             && let Some(unit) = args.last().filter(|name| name.starts_with("sokmo-"))
         {
@@ -442,6 +535,13 @@ impl Host for Machine {
                 _ => "inactive",
             },
             ("/usr/sbin/runuser", _) if args[1] == "caddy" => "",
+            ("/usr/sbin/runuser", _) if args.contains(&"/usr/bin/test") => {
+                ensure!(
+                    self.files.borrow().contains_key(args[5]) && !self.unreadable.get(),
+                    "exit 1"
+                );
+                ""
+            }
             ("/usr/sbin/nft", "-c") => {
                 assert_eq!(args, ["-c", "-f", guard::RULES]);
                 ""
@@ -776,6 +876,8 @@ impl Host for Machine {
                     "sokmo-guard.service" => self.guard_enabled.get(),
                     "app-1-scheduler.timer" => self.timer.get(),
                     "app-1-hold.socket" => self.hold.get(),
+                    // A deploy goes on, unless a test ends it.
+                    "app-1-artisan.service" => !self.stopped.borrow().contains(args[1]),
                     name => !name.contains("worker@") || name.ends_with("@1.service") || name.ends_with("@2.service"),
                 };
                 match (args[0], on) {
@@ -1031,7 +1133,7 @@ fn an_older_agent_can_read_the_record_of_a_site_behind_cloudflare() -> Result<()
 
     // It takes the files for its own, and a newer agent after it still knows how visitors arrive.
     let beside = host.config(&registry::arrival_path(1))?;
-    let old = registry::Record::decode(&record.to_string())?;
+    let old = registry::Record::decode(&record.to_string(), None)?;
     let file = registry::render(&host, &old.site.target()?)?.site;
     configure_server(&host, ProvisionRole::AppDatabase, Ok((vec![old], None)));
     assert!(tuning_errors(&host).is_empty(), "{:?}", tuning_errors(&host));
@@ -1283,7 +1385,7 @@ fn edited_files_and_failed_caddy_reloads_leave_the_previous_site_in_place() -> R
             let mut previous = registry::previous(&record.site.target()?)?;
             previous.site.contents.push_str("# Earlier version\n");
             host.install(&previous.site.path, Some(&previous.site.contents))?;
-            record.remember(&previous);
+            record.remember(&previous, &record.clone());
             record.save(&host)?;
             host.reject.set("reload caddy");
         } else {
@@ -1481,7 +1583,7 @@ fn a_previous_recorded_rendering_can_be_refreshed() -> Result<()> {
     let mut old = registry::previous(&record.site.target()?)?;
     old.web.contents.push_str("# Earlier agent release\n");
     host.install(&old.web.path, Some(&old.web.contents))?;
-    record.remember(&old);
+    record.remember(&old, &record.clone());
     reconcile(&host, &record, &[], None)?;
     assert_ne!(host.config(&old.web.path)?.unwrap(), old.web.contents);
     Ok(())
@@ -1638,7 +1740,7 @@ fn registered_access_requires_a_complete_known_rendering() -> Result<()> {
         host.install(&file.path, Some(&file.contents))?;
     }
     assert!(check(&record).is_err());
-    record.remember(&saved);
+    record.remember(&saved, &record.clone());
     assert!(check(&record)?.is_none());
     host.install(&files.web.path, Some(&files.web.contents))?;
     assert!(check(&record).is_err());
@@ -2008,7 +2110,7 @@ fn friendly_sites_share_only_a_verified_account_and_keep_independent_grants() ->
     second.user = first.user.clone();
     second.share_with = Some(first.owner.clone());
     second.database = Some("shop_2".into());
-    let read = |id| registry::Record::decode(&host.config(&registry::path(id))?.unwrap());
+    let read = |id| registry::one(&host, id).map(Option::unwrap);
     host.group.set("shop");
     assert!(
         apply(&host, first.clone(), &[])
@@ -2174,7 +2276,7 @@ fn sharing_a_legacy_account_requires_its_record_and_explicit_selection() -> Resu
     assert!(crate::apply(&host, second.clone(), &records).is_err());
     second.share_with = Some(records[0].site.owner.clone());
     crate::apply(&host, second, &records)?;
-    let saved = registry::Record::decode(&host.config(&registry::path(2))?.unwrap())?;
+    let saved = registry::one(&host, 2)?.unwrap();
     assert_eq!(saved.uid, records[0].uid);
     assert_eq!(saved.site.target()?.base_dir, "/home/site_1/app-2");
     assert_eq!(saved.site.database_name(), "shop_2");
@@ -2253,7 +2355,7 @@ fn changing_a_site_port_revokes_the_old_loopback_exception() -> Result<()> {
     site.user = Some("shop".into());
     site.database = Some("shop".into());
     crate::apply(&host, site.clone(), &[])?;
-    let old = registry::Record::decode(&host.config(&registry::path(1))?.unwrap())?;
+    let old = registry::one(&host, 1)?.unwrap();
     site.port = 8111;
     crate::apply(&host, site, &[old])?;
     assert!(
@@ -2413,7 +2515,7 @@ fn app_only_registration_upgrade_and_removal_skip_postgres() -> Result<()> {
     spec.user = Some("shop".into());
     spec.database = Some("shop".into());
     crate::apply(&host, spec, &[])?;
-    let record = registry::Record::decode(&host.config(&registry::path(1))?.unwrap())?;
+    let record = registry::one(&host, 1)?.unwrap();
     let records = [record];
     reconcile(&host, &records[0], &records, None)?;
     crate::unregister(&host, &records, 1, false)?;
@@ -3129,7 +3231,7 @@ fn removal_drops_only_owned_data_and_resumes_after_userdel_without_the_account()
     spec.database = Some("shop".into());
     let files = registry::render(&host, &spec.target()?)?;
     crate::apply(&host, spec, &[])?;
-    let records = [registry::Record::decode(&host.config(&registry::path(1))?.unwrap())?];
+    let records = [registry::one(&host, 1)?.unwrap()];
     for path in [
         "/home/shop",
         "/home/shop/.ssh/known_hosts",
@@ -3255,7 +3357,7 @@ fn a_php_site_needs_its_version_and_no_removal_may_pass_it() -> Result<()> {
     crate::apply(&host, php_spec(1), &[])?;
     assert!(crate::host::try_lock(host.php_lock())?.is_some());
 
-    let record = registry::Record::decode(&host.config(&registry::path(1))?.unwrap())?;
+    let record = registry::one(&host, 1)?.unwrap();
     assert_eq!(record.installed.len(), 7);
     let calls = host.calls.borrow().join("\n");
     let at = |text: &str| calls.find(text).expect(text);
@@ -3283,7 +3385,7 @@ fn an_upgrade_gives_php_sites_the_new_pool_with_a_reload() -> Result<()> {
     // As an older agent wrote it.
     let old = new.replace("php_admin_value[opcache.validate_timestamps] = 0\n", "");
     assert_ne!(old, new);
-    let mut record = registry::Record::decode(&host.config(&registry::path(1))?.unwrap())?;
+    let mut record = registry::one(&host, 1)?.unwrap();
     host.install(pool, Some(&old))?;
     record.installed.insert(pool.into(), old.clone());
     let reloads = |host: &Machine| {
@@ -3304,7 +3406,7 @@ fn an_upgrade_gives_php_sites_the_new_pool_with_a_reload() -> Result<()> {
     host.full.set(false);
     reconcile(&host, &record, std::slice::from_ref(&record), None)?;
     assert_eq!((host.config(pool)?, reloads(&host)), (Some(new), 1));
-    let record = registry::Record::decode(&host.config(&registry::path(1))?.unwrap())?;
+    let record = registry::one(&host, 1)?.unwrap();
     reconcile(&host, &record, std::slice::from_ref(&record), None)?;
     assert_eq!(reloads(&host), 0);
 
@@ -3314,7 +3416,7 @@ fn an_upgrade_gives_php_sites_the_new_pool_with_a_reload() -> Result<()> {
     let mut limited = record.clone();
     limited.site.php_settings.job_memory = Some(256);
     let files = registry::render(&host, &limited.site.target()?)?;
-    limited.remember(&files);
+    limited.remember(&files, &limited.clone());
     for file in [&files.worker, &files.scheduler] {
         host.install(&file.path, Some(&file.contents))?;
     }
@@ -3334,7 +3436,7 @@ fn a_new_main_domain_reaches_caddy_right_before_the_app_restarts() -> Result<()>
         ..crate::tests::spec(1)
     };
     crate::apply(&host, site(), &[])?;
-    let record = registry::Record::decode(&host.config(&registry::path(1))?.unwrap())?;
+    let record = registry::one(&host, 1)?.unwrap();
     let files = host.files.borrow().clone();
     host.calls.take();
 
@@ -3370,7 +3472,7 @@ fn at(domain: &str) -> sokmo_engine::agent::SiteSpec {
 }
 
 fn saved(host: &Machine) -> Result<registry::Record> {
-    registry::Record::decode(&host.config(&registry::path(1))?.unwrap())
+    registry::one(host, 1).map(Option::unwrap)
 }
 
 #[test]
@@ -3488,10 +3590,8 @@ fn a_site_that_was_cut_off_anywhere_takes_any_domain_and_no_edits() -> Result<()
 /// Ends `change` after each of its steps. Then either the same again or a new agent must bring the
 /// programs to what is on the disk. Only a repeat completes a new account.
 fn cut_off_and_repeat(name: &str, host: &Machine, change: impl Fn(&Machine) -> Result<()>) -> Result<()> {
-    let records = |host: &Machine| -> Result<Vec<registry::Record>> {
-        let record = host.config(&registry::path(1))?;
-        record.iter().map(|text| registry::Record::decode(text)).collect()
-    };
+    let records =
+        |host: &Machine| -> Result<Vec<registry::Record>> { Ok(registry::one(host, 1)?.into_iter().collect()) };
     let before = host.files.borrow().clone();
     let loaded = host.loaded.borrow().clone();
     let user = (host.shop.get(), host.joined.get());
@@ -3640,7 +3740,7 @@ fn removing_a_php_site_ends_its_socket_and_background_tasks() -> Result<()> {
     let host = Machine::default();
     host.php.set(true);
     crate::apply(&host, php_spec(1), &[])?;
-    let read = |id| registry::Record::decode(&host.config(&registry::path(id))?.unwrap());
+    let read = |id| registry::one(&host, id).map(Option::unwrap);
     let one = [read(1)?];
     let mut second = php_spec(2);
     second.share_with = Some("owner-1".into());
@@ -3666,7 +3766,7 @@ fn removing_a_php_site_ends_its_socket_and_background_tasks() -> Result<()> {
 fn cut_off_change(host: &Machine) -> Result<registry::Record> {
     host.php.set(true);
     crate::apply(host, php_spec(1), &[])?;
-    let record = registry::Record::decode(&host.config(&registry::path(1))?.unwrap())?;
+    let record = registry::one(host, 1)?.unwrap();
     host.save(&registry::changing(1), br#"{"php":"8.5"}"#)?;
     let mut next = php_spec(1);
     next.php = Some(sokmo_engine::php::PhpVersion::V8_5);
@@ -3755,7 +3855,7 @@ fn a_cut_after_a_php_site_came_or_went_leaves_word_to_share_the_memory() -> Resu
     crate::apply(&host, php_spec(1), &[])?;
     marked_before(&format!("write {}", registry::path(1)));
     assert!(!host.exists(mark)?, "all is done");
-    let record = registry::Record::decode(&host.config(&registry::path(1))?.unwrap())?;
+    let record = registry::one(&host, 1)?.unwrap();
     crate::apply(&host, php_spec(1), std::slice::from_ref(&record))?;
     assert!(!host.calls.take().iter().any(|call| call.contains(mark)));
     crate::unregister(&host, &[record], 1, false)?;
@@ -3821,7 +3921,7 @@ fn the_commands_and_files_for_caddy_stay_the_same() -> Result<()> {
     app(&host)?;
     configure_server(&host, ProvisionRole::App, Ok((vec![record], None)));
     show("a new agent on a server of 0.4.0", &host);
-    let saved = registry::Record::decode(&host.config(&registry::path(1))?.unwrap())?;
+    let saved = registry::one(&host, 1)?.unwrap();
     configure_server(&host, ProvisionRole::App, Ok((vec![saved], None)));
     show("again", &host);
     let global = host.config(CADDY)?.unwrap();
@@ -3911,7 +4011,7 @@ fn show_sites(out: &mut String, web_server: WebServer) -> Result<()> {
             WebServer::Nginx => nginx_server()?,
         };
         host.calls.take();
-        let site = || registry::Record::decode(&host.config(&registry::path(1))?.unwrap());
+        let site = || registry::one(&host, 1).map(Option::unwrap);
         crate::apply(&host, spec.clone(), &[])?;
         show(&format!("{name}: set up"), &host);
         let mut moved = spec;
@@ -3922,7 +4022,7 @@ fn show_sites(out: &mut String, web_server: WebServer) -> Result<()> {
         second.share_with = Some("owner-1".into());
         crate::apply(&host, second, &[site()?])?;
         host.calls.take();
-        let other = registry::Record::decode(&host.config(&registry::path(2))?.unwrap())?;
+        let other = registry::one(&host, 2)?.unwrap();
         crate::unregister(&host, &[site()?, other], 2, false)?;
         show(&format!("{name}: a PHP site of the same user is removed"), &host);
         crate::unregister(&host, &[site()?], 1, false)?;
@@ -3944,7 +4044,7 @@ fn golden(name: &str, out: &str) -> Result<()> {
 }
 
 mod protected {
-    use sokmo_engine::protection::{Check, Mode, Protection, SETTINGS_LOST, SignInLimit, SiteLimit};
+    use sokmo_engine::protection::{Check, Mode, Protection, Refusal, SETTINGS_LOST, SignInLimit, SiteLimit, Uploads};
     use sokmo_engine::{CloudflareNetworks, Network};
 
     use super::*;
@@ -3972,7 +4072,868 @@ mod protected {
                 allowed: Vec::new(),
                 paths: Vec::new(),
             }),
+            uploads: None,
         }
+    }
+
+    fn files(mode: Mode) -> Protection {
+        Protection {
+            mode,
+            uploads: Some(Uploads {
+                arrive: true,
+                open: false,
+                paths: Vec::new(),
+            }),
+            ..Protection::default()
+        }
+    }
+
+    fn count(host: &Machine) -> Result<()> {
+        crate::protection::count(host)
+    }
+
+    fn position(calls: &[String], text: &str) -> usize {
+        let found = calls.iter().position(|call| call.contains(text));
+        found.unwrap_or_else(|| panic!("no {text} in\n{}", calls.join("\n")))
+    }
+
+    #[test]
+    fn php_never_loads_a_file_that_is_not_there() -> Result<()> {
+        for web_server in [WebServer::Nginx, WebServer::Caddy] {
+            let host = server(web_server)?;
+            configure_server(&host, ProvisionRole::App, Ok((host.records()?, None)));
+            let before = host.files.borrow().clone();
+            host.calls.take();
+            set(&host, &files(Mode::On))?;
+            let calls = host.calls.take();
+            let order = [
+                position(&calls, &format!("write {CHECK}")),
+                position(&calls, &format!("write {POOL}")),
+                position(&calls, "daemon-reload"),
+                position(&calls, "try-reload-or-restart app-1-web.service"),
+            ];
+            assert!(order.is_sorted(), "{}", calls.join("\n"));
+            assert!(host.names_check());
+            // An update of the agent brings nothing for the web server either.
+            configure_server(&host, ProvisionRole::App, Ok((host.records()?, None)));
+            assert!(!host.mounted.get() && !host.exists("/var/lib/sokmo/refused-log")?);
+            host.calls.take();
+            // Nothing restarts, and the web server has no part in it.
+            for calls in [calls, {
+                set(&host, &files(Mode::Watch))?;
+                assert!(host.config(CHECK)?.unwrap().contains("'mode' => 'watch'"));
+                assert_eq!(host.not_loaded(), Vec::<String>::new());
+                host.calls.take()
+            }] {
+                let calls = calls.join("\n");
+                assert!(!calls.contains("systemctl restart"), "{calls}");
+                assert!(!calls.contains("/etc/nginx/sites/"), "{calls}");
+                assert!(!calls.contains("/etc/caddy/sites/"), "{calls}");
+            }
+
+            set(&host, &Protection::default())?;
+            assert!(!host.names_check());
+            // An old process of PHP can still ask for it, so it goes with the next count.
+            assert!(host.exists(CHECK)?);
+            host.pool_changed.set(Some(crate::updates::now()? - 20));
+            count(&host)?;
+            assert!(host.exists(CHECK)?);
+            host.pool_changed.set(Some(crate::updates::now()? - 70));
+            count(&host)?;
+            assert_eq!(names(&host), before.keys().cloned().collect());
+            for (path, text) in before.iter().filter(|(path, _)| **path != registry::path(1)) {
+                assert_eq!(host.files.borrow().get(path), Some(text), "{path}");
+            }
+        }
+        Ok(())
+    }
+
+    /// The test host refuses every command while PHP loads a file that is gone.
+    #[test]
+    fn a_change_that_is_cut_off_anywhere_never_takes_the_file_from_php() -> Result<()> {
+        for (from, to) in [
+            (Protection::default(), files(Mode::On)),
+            (files(Mode::Watch), files(Mode::On)),
+            (files(Mode::On), Protection::default()),
+        ] {
+            for steps in 0.. {
+                let host = server(WebServer::Nginx)?;
+                set(&host, &from)?;
+                host.steps.set(Some(steps));
+                let done = set(&host, &to).is_ok();
+                host.steps.set(None);
+                assert!(!host.names_check() || host.exists(CHECK)?, "after {steps} steps");
+                count(&host)?;
+                assert!(
+                    !host.names_check() || host.exists(CHECK)?,
+                    "the count after {steps} steps"
+                );
+                // The panel sends the same again.
+                set(&host, &to)?;
+                count(&host)?;
+                assert_eq!(host.names_check(), to.checks_uploads(), "after {steps} steps");
+                assert_eq!(host.exists(CHECK)?, to.checks_uploads(), "after {steps} steps");
+                assert_eq!(host.not_loaded(), Vec::<String>::new(), "after {steps} steps");
+                if done {
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_refused_reload_brings_the_site_back_and_the_file_goes_later() -> Result<()> {
+        let host = server(WebServer::Nginx)?;
+        let before = host.files.borrow().clone();
+        host.reject.set("try-reload-or-restart");
+        assert!(set(&host, &files(Mode::On)).is_err());
+        assert_eq!(host.config(POOL)?.as_ref(), before.get(POOL));
+        assert!(host.exists(CHECK)?, "PHP can have read the pool that names it");
+        host.reject.set("");
+        set(&host, &Protection::default())?;
+        count(&host)?;
+        assert_eq!(names(&host), before.keys().cloned().collect());
+        Ok(())
+    }
+
+    /// The unit asks it while the command that reloads PHP has every lock.
+    #[test]
+    fn a_missing_or_another_file_is_put_back_without_a_lock() -> Result<()> {
+        use crate::protection::files::ready;
+        let host = server(WebServer::Nginx)?;
+        ready(&host, 1)?;
+        ready(&host, 99)?;
+        assert!(!host.exists(CHECK)?, "a site without the check gets no file");
+        set(&host, &files(Mode::On))?;
+        let right = host.config(CHECK)?.unwrap();
+        let _own = crate::host::own_lock(&host, 1)?;
+        let _locks = crate::host::site_locks(&host)?;
+        host.calls.take();
+        ready(&host, 1)?;
+        assert_eq!(host.calls.take(), Vec::<String>::new());
+        host.gone.set(true);
+        for other in [None, Some(""), Some("<?php echo 1;"), Some("\u{FFFD}")] {
+            host.install(CHECK, other)?;
+            ready(&host, 1)?;
+            assert_eq!(host.config(CHECK)?.as_ref(), Some(&right));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_count_puts_the_file_back_and_php_loads_it() -> Result<()> {
+        let host = server(WebServer::Nginx)?;
+        set(&host, &files(Mode::On))?;
+        host.gone.set(true);
+        host.install(CHECK, None)?;
+        let own = crate::host::own_lock(&host, 1)?;
+        count(&host)?;
+        assert!(!host.exists(CHECK)?, "another command has the site");
+        drop(own);
+        host.calls.take();
+        count(&host)?;
+        assert!(host.exists(CHECK)?);
+        position(&host.calls.take(), "try-reload-or-restart app-1-web.service");
+        count(&host)?;
+        assert!(!host.calls.take().join("\n").contains("reload"));
+        Ok(())
+    }
+
+    /// The settings were saved, and then the power went. Before the panel sends them again, another site comes and
+    /// every pool is written anew.
+    #[test]
+    fn a_pool_that_is_written_after_a_cut_names_no_file_that_is_not_there() -> Result<()> {
+        let host = server(WebServer::Nginx)?;
+        host.save(SETTINGS, &serde_json::to_vec(&files(Mode::On))?)?;
+        crate::change::share_memory(&host, None)?;
+        assert!(!host.no_answer());
+        // The panel sends them again.
+        set(&host, &files(Mode::On))?;
+        assert!(host.names_check() && !host.no_answer());
+        assert_eq!(host.not_loaded(), Vec::<String>::new());
+        Ok(())
+    }
+
+    #[test]
+    fn a_file_that_the_site_cannot_read_is_made_readable() -> Result<()> {
+        let host = server(WebServer::Nginx)?;
+        set(&host, &files(Mode::On))?;
+        host.gone.set(true);
+        // Every start and reload asks this.
+        host.unreadable.set(true);
+        crate::protection::files::ready(&host, 1)?;
+        assert!(!host.no_answer());
+        // PHP can have started without the agent.
+        host.unreadable.set(true);
+        host.calls.take();
+        count(&host)?;
+        assert!(!host.no_answer());
+        position(&host.calls.take(), "try-reload-or-restart app-1-web.service");
+        Ok(())
+    }
+
+    /// The visitors and the way back are more important than the check.
+    #[test]
+    fn php_goes_without_a_file_that_nobody_can_repair() -> Result<()> {
+        let host = server(WebServer::Nginx)?;
+        set(&host, &files(Mode::On))?;
+        let pool = host.config(POOL)?;
+        host.gone.set(true);
+        host.unreadable.set(true);
+        host.stuck.set(CHECK);
+        host.calls.take();
+        let ask = |host: &Machine| -> Result<()> {
+            crate::protection::files::check(host, &host.records()?.remove(0));
+            Ok(())
+        };
+        ask(&host)?;
+        assert!(
+            !host.names_check(),
+            "PHP has it already, not only after the next deploy"
+        );
+        let says = |host: &Machine| -> Result<bool> { Ok(crate::protection::sums(host, 0)?.sites[0].no_file) };
+        assert!(says(&host)?);
+        // Nothing that writes the pool brings the name back, and the site can still be changed.
+        crate::change::share_memory(&host, None)?;
+        assert!(!host.names_check());
+        let records = host.records()?;
+        crate::registered(&host, &records, 1)?;
+        count(&host)?;
+        assert!(!host.names_check());
+
+        host.stuck.set("");
+        host.calls.take();
+        count(&host)?;
+        assert!(host.names_check() && !host.no_answer(), "the check begins by itself");
+        assert!(!says(&host)?);
+        assert_eq!(host.config(POOL)?, pool);
+        assert_eq!(host.not_loaded(), Vec::<String>::new());
+        Ok(())
+    }
+
+    /// Its text is damaged, and PHP can read it: every request would end with an error.
+    #[test]
+    fn php_goes_without_a_damaged_file_that_nobody_can_replace() -> Result<()> {
+        let host = server(WebServer::Nginx)?;
+        set(&host, &files(Mode::On))?;
+        let pool = host.config(POOL)?;
+        for damaged in ["<?php (static function (", "\u{FFFD}"] {
+            host.install(CHECK, Some(damaged))?;
+            host.stuck.set(CHECK);
+            crate::protection::files::ready(&host, 1)?;
+            assert!(!host.config(POOL)?.unwrap().contains(CHECK), "{damaged}");
+            crate::change::reload(&host, &host.records()?[0].site.target()?)?;
+            assert!(crate::protection::sums(&host, 0)?.sites[0].no_file);
+            // Nothing that writes the pool brings the name back, and the site can still be changed.
+            crate::change::share_memory(&host, None)?;
+            configure_server(&host, ProvisionRole::App, Ok((host.records()?, None)));
+            assert!(tuning_errors(&host).is_empty(), "{:?}", tuning_errors(&host));
+            count(&host)?;
+            assert!(!host.names_check(), "{damaged}");
+            host.stuck.set("");
+            count(&host)?;
+            assert!(host.names_check());
+            assert_eq!(host.config(POOL)?, pool);
+            assert_eq!(host.not_loaded(), Vec::<String>::new());
+        }
+        Ok(())
+    }
+
+    /// The pool goes without the file, and then the file can be written again.
+    fn without_its_file(host: &Machine) -> Result<()> {
+        host.gone.set(true);
+        host.unreadable.set(true);
+        host.stuck.set(CHECK);
+        count(host)?;
+        assert!(!host.names_check());
+        host.stuck.set("");
+        Ok(())
+    }
+
+    #[test]
+    fn the_file_that_comes_back_keeps_how_visitors_arrive() -> Result<()> {
+        let host = server(WebServer::Nginx)?;
+        let own = Arrival::Proxies(vec![network("203.0.113.7")]);
+        crate::apply(&host, spec(WebServer::Nginx, own), &host.records()?)?;
+        set(&host, &files(Mode::On))?;
+        let (site, beside) = (file(&host)?, host.config(&registry::arrival_path(1))?);
+        assert!(beside.is_some());
+        without_its_file(&host)?;
+        count(&host)?;
+        assert!(host.names_check());
+        assert_eq!(host.config(&registry::arrival_path(1))?, beside);
+        configure_server(&host, ProvisionRole::App, Ok((host.records()?, None)));
+        assert_eq!(file(&host)?, site);
+
+        // One that nobody can read is no reason to save that visitors come straight.
+        without_its_file(&host)?;
+        host.install(&registry::arrival_path(1), Some("{"))?;
+        assert!(registry::one(&host, 1).is_err());
+        crate::protection::files::look_after(&host, &[saved(&host, beside.as_deref())?]);
+        assert_eq!(host.config(&registry::arrival_path(1))?.as_deref(), Some("{"));
+        Ok(())
+    }
+
+    fn saved(host: &Machine, beside: Option<&str>) -> Result<registry::Record> {
+        registry::Record::decode(&host.config(&registry::path(1))?.unwrap(), beside)
+    }
+
+    #[test]
+    fn settings_that_are_lost_while_php_goes_without_the_file_are_not_off() -> Result<()> {
+        let host = server(WebServer::Nginx)?;
+        set(&host, &files(Mode::On))?;
+        let check = host.config(CHECK)?;
+        without_its_file(&host)?;
+        host.install(SETTINGS, None)?;
+        configure_server(&host, ProvisionRole::App, Ok((host.records()?, None)));
+        assert!(tuning_errors(&host).iter().any(|error| error.contains(SETTINGS_LOST)));
+        count(&host)?;
+        assert!(host.names_check());
+        assert_eq!(host.config(CHECK)?, check);
+        Ok(())
+    }
+
+    #[test]
+    fn a_reload_that_failed_once_is_tried_again_by_the_count() -> Result<()> {
+        // The last one fails at the record, after PHP has loaded the pool.
+        for steps in [None, Some(3), Some(4), Some(5), Some(6)] {
+            let host = server(WebServer::Nginx)?;
+            set(&host, &files(Mode::On))?;
+            without_its_file(&host)?;
+            match steps {
+                Some(_) => host.steps.set(steps),
+                None => host.reject.set("try-reload-or-restart"),
+            }
+            count(&host)?;
+            host.steps.set(None);
+            host.reject.set("");
+            count(&host)?;
+            assert!(host.names_check() && !host.no_answer(), "{steps:?}");
+            assert_eq!(host.not_loaded(), Vec::<String>::new(), "{steps:?}");
+            assert!(host.records()?[0].coming.is_empty(), "{steps:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_reload_that_failed_while_php_lost_the_file_is_tried_again() -> Result<()> {
+        let host = server(WebServer::Nginx)?;
+        set(&host, &files(Mode::On))?;
+        host.gone.set(true);
+        host.install(CHECK, None)?;
+        host.stuck.set(CHECK);
+        host.reject.set("try-reload-or-restart");
+        count(&host)?;
+        assert!(!host.config(POOL)?.unwrap().contains(CHECK));
+        assert!(host.names_check(), "PHP still has the pool of before");
+        host.reject.set("");
+        count(&host)?;
+        assert!(!host.names_check());
+        host.calls.take();
+        count(&host)?;
+        assert!(!host.calls.take().join("\n").contains("reload"), "once is enough");
+        // The other direction. The disk is right after the first count, and PHP is not.
+        host.stuck.set("");
+        count(&host)?;
+        host.install(CHECK, Some("<?php ("))?;
+        host.load(|path| path == CHECK);
+        host.reject.set("try-reload-or-restart");
+        count(&host)?;
+        assert_eq!(host.not_loaded(), [CHECK]);
+        host.reject.set("");
+        count(&host)?;
+        assert_eq!(host.not_loaded(), Vec::<String>::new());
+        Ok(())
+    }
+
+    /// The new file is there before anybody compares what PHP has with it.
+    #[test]
+    fn a_damaged_file_does_not_keep_php_in_the_mode_of_before() -> Result<()> {
+        let host = server(WebServer::Nginx)?;
+        set(&host, &files(Mode::Watch))?;
+        host.install(CHECK, Some("<?php ("))?;
+        host.gone.set(true);
+        set(&host, &files(Mode::On))?;
+        assert!(host.loaded.borrow()[CHECK].contains("'mode' => 'on'"));
+        assert_eq!(host.not_loaded(), Vec::<String>::new());
+        assert!(host.records()?[0].installed[CHECK].contains("'mode' => 'on'"));
+        Ok(())
+    }
+
+    #[test]
+    fn php_reloads_unless_the_agent_knows_that_nothing_would_answer() -> Result<()> {
+        use crate::protection::files::ready;
+        let host = server(WebServer::Nginx)?;
+        assert!(ready(&host, 99)? && ready(&host, 1)?);
+        set(&host, &files(Mode::On))?;
+        assert!(ready(&host, 1)?);
+        host.install(CHECK, Some("<?php ("))?;
+        // The disk is full: neither the file nor the pool can be written.
+        host.room.set(Some(0));
+        assert!(!ready(&host, 1)?);
+        host.reject.set("reload-or-restart");
+        let site = host.records()?[0].site.target()?;
+        let error = format!("{:#}", crate::unit(&host, &site, "reload", "web").unwrap_err());
+        assert!(error.contains(sokmo_engine::uploads::UNUSABLE), "{error}");
+        host.reject.set("");
+        // The file is damaged, and the pool can lose its name.
+        host.room.set(None);
+        host.stuck.set(CHECK);
+        assert!(ready(&host, 1)?);
+        assert!(!host.config(POOL)?.unwrap().contains(CHECK));
+        Ok(())
+    }
+
+    /// `/var` is full, and `/etc` is not. PHP reads both files right after this.
+    #[test]
+    fn php_starts_well_also_when_the_reload_cannot_be_written_down() -> Result<()> {
+        use crate::protection::files::ready;
+        let host = server(WebServer::Nginx)?;
+        set(&host, &files(Mode::On))?;
+        let right = host.config(CHECK)?;
+        host.reject.set("/var/lib/sokmo/sites/1.unloaded");
+        host.install(CHECK, Some("<?php ("))?;
+        assert!(ready(&host, 1)?);
+        assert_eq!(host.config(CHECK)?, right);
+        host.install(CHECK, Some("<?php ("))?;
+        host.stuck.set(CHECK);
+        assert!(ready(&host, 1)?);
+        assert!(!host.config(POOL)?.unwrap().contains(CHECK));
+        // For anybody else, the reload that is owed comes first.
+        host.stuck.set("");
+        host.gone.set(true);
+        count(&host)?;
+        assert_eq!(host.config(CHECK)?.as_deref(), Some("<?php ("));
+        Ok(())
+    }
+
+    #[test]
+    fn a_pool_that_was_written_in_spite_of_an_error_is_loaded() -> Result<()> {
+        let host = server(WebServer::Nginx)?;
+        set(&host, &files(Mode::On))?;
+        host.gone.set(true);
+        host.install(CHECK, Some("<?php ("))?;
+        host.stuck.set(CHECK);
+        host.unsynced.set(POOL);
+        host.pool_changed.set(Some(crate::updates::now()?));
+        count(&host)?;
+        assert!(!host.config(POOL)?.unwrap().contains(CHECK));
+        assert!(host.names_check(), "PHP still has the pool of before");
+        host.unsynced.set("");
+        count(&host)?;
+        assert!(!host.names_check());
+        // Nothing can be written now, so no count has a reason to reload PHP again.
+        host.calls.take();
+        count(&host)?;
+        assert!(!host.calls.take().join("\n").contains("reload"));
+        Ok(())
+    }
+
+    #[test]
+    fn the_record_of_another_site_repairs_nothing() -> Result<()> {
+        use crate::protection::files::{keep_last, ready};
+        let host = server(WebServer::Nginx)?;
+        set(&host, &files(Mode::On))?;
+        host.install(CHECK, Some("<?php ("))?;
+        let own = host.config(&registry::path(1))?.unwrap();
+        host.install("/var/lib/sokmo/sites/2.json", Some(&own))?;
+        assert!(ready(&host, 2).is_err() && keep_last(&host, 2).is_err());
+        assert_eq!(host.config(CHECK)?.as_deref(), Some("<?php ("));
+        Ok(())
+    }
+
+    /// People see `/import/a/b` for both, and PHP allows only one of them.
+    #[test]
+    fn a_refusal_says_when_its_page_was_written_in_another_way() -> Result<()> {
+        let host = server(WebServer::Nginx)?;
+        set(&host, &files(Mode::On))?;
+        let mut lines = String::new();
+        for path in ["/import/a/b", "/import/a%2Fb", "/import//a/b", "/import/a/b?x=%2F"] {
+            lines += &format!(
+                "{{\"time\":5,\"does\":\"refuse\",\"reason\":\"no-picture\",\"path\":\"{path}\",\"ext\":\"jpg\",\
+                 \"size\":40,\"address\":\"203.0.113.24\"}}\n"
+            );
+        }
+        fs::write(host.uploads_log(), lines)?;
+        count(&host)?;
+        let seen = crate::protection::seen(&host, 1)?;
+        let said: Vec<_> = seen.files.iter().map(|file| (file.path.as_str(), file.never)).collect();
+        assert_eq!(
+            said,
+            [
+                ("/import/a/b", false),
+                ("/import/a/b", true),
+                ("/import/a/b", true),
+                ("/import/a/b", false)
+            ]
+        );
+        Ok(())
+    }
+
+    /// Its rights or its bytes are wrong, so the agent cannot read it. It is ours all the same.
+    #[test]
+    fn a_file_that_the_agent_cannot_read_is_a_damaged_one() -> Result<()> {
+        let host = server(WebServer::Nginx)?;
+        set(&host, &files(Mode::On))?;
+        let right = host.config(CHECK)?;
+        host.gone.set(true);
+        host.open.set(true);
+        crate::protection::files::ready(&host, 1)?;
+        assert_eq!(host.config(CHECK)?, right);
+        host.open.set(true);
+        count(&host)?;
+        assert_eq!(host.config(CHECK)?, right);
+        // Nobody can replace it, and the site can still be changed.
+        host.open.set(true);
+        host.stuck.set(CHECK);
+        set(&host, &files(Mode::Watch))?;
+        assert!(!host.names_check());
+        configure_server(&host, ProvisionRole::App, Ok((host.records()?, None)));
+        assert!(tuning_errors(&host).is_empty(), "{:?}", tuning_errors(&host));
+        host.stuck.set("");
+        count(&host)?;
+        assert!(host.config(CHECK)?.unwrap().contains("'mode' => 'watch'"));
+        assert!(host.names_check());
+        Ok(())
+    }
+
+    #[test]
+    fn a_damaged_file_does_not_stop_the_way_back_of_a_change() -> Result<()> {
+        for (open, stuck) in [(false, ""), (true, ""), (false, CHECK), (true, CHECK)] {
+            let host = server(WebServer::Nginx)?;
+            set(&host, &files(Mode::On))?;
+            host.gone.set(true);
+            host.save(&registry::changing(1), br#"{"php":"8.5"}"#)?;
+            host.install(CHECK, Some("\u{FFFD}"))?;
+            host.open.set(open);
+            host.stuck.set(stuck);
+            host.install("/etc/systemd/system/app-1-web.service", Some("half"))?;
+            crate::change::settle(&host, &host.records()?[0])?;
+            assert!(!host.exists(&registry::changing(1))?);
+            let web = host.config("/etc/systemd/system/app-1-web.service")?;
+            assert_ne!(web.as_deref(), Some("half"));
+            assert_eq!(host.names_check(), stuck.is_empty(), "{open} {stuck}");
+        }
+        Ok(())
+    }
+
+    /// The pool with the file is written and not loaded, and then the settings are gone.
+    #[test]
+    fn settings_that_are_lost_before_php_has_the_file_again_are_not_off() -> Result<()> {
+        let host = server(WebServer::Nginx)?;
+        set(&host, &files(Mode::On))?;
+        without_its_file(&host)?;
+        host.reject.set("try-reload-or-restart");
+        count(&host)?;
+        host.reject.set("");
+        assert!(!host.records()?[0].coming.is_empty());
+        host.install(SETTINGS, None)?;
+        configure_server(&host, ProvisionRole::App, Ok((host.records()?, None)));
+        assert!(tuning_errors(&host).iter().any(|error| error.contains(SETTINGS_LOST)));
+        count(&host)?;
+        assert!(host.names_check());
+        Ok(())
+    }
+
+    /// These two save no record, so they need nothing that stands beside it.
+    #[test]
+    fn php_starts_and_stops_well_while_nobody_can_read_how_visitors_arrive() -> Result<()> {
+        use crate::protection::files::{keep_last, ready};
+        let host = server(WebServer::Nginx)?;
+        set(&host, &files(Mode::On))?;
+        let right = host.config(CHECK)?;
+        host.install(&registry::arrival_path(1), Some("{"))?;
+        host.gone.set(true);
+        host.install(CHECK, None)?;
+        ready(&host, 1)?;
+        assert_eq!(host.config(CHECK)?, right);
+        fs::write(host.uploads_log(), "{\"time\":5,\"does\":\"passed\",\"files\":2}\n")?;
+        keep_last(&host, 1)?;
+        assert!(
+            host.config("/var/lib/sokmo/sites/1.refused")?
+                .unwrap()
+                .contains("\"reached\":2")
+        );
+        assert_eq!(host.config(&registry::arrival_path(1))?.as_deref(), Some("{"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_file_that_nobody_can_write_does_not_stop_another_change() -> Result<()> {
+        let host = server(WebServer::Nginx)?;
+        set(&host, &files(Mode::On))?;
+        host.gone.set(true);
+        host.unreadable.set(true);
+        host.stuck.set(CHECK);
+        set(&host, &files(Mode::Watch))?;
+        assert!(!host.names_check());
+        assert!(host.config(SETTINGS)?.unwrap().contains("watch"));
+        let limits = Protection {
+            uploads: files(Mode::On).uploads,
+            ..all_on()
+        };
+        set(&host, &limits)?;
+        assert!(file(&host)?.contains("limit_req"));
+        assert!(host.records()?[0].coming.is_empty());
+        // The next configuration has nothing to do for this site.
+        configure_server(&host, ProvisionRole::App, Ok((host.records()?, None)));
+        host.calls.take();
+        configure_server(&host, ProvisionRole::App, Ok((host.records()?, None)));
+        assert!(tuning_errors(&host).is_empty(), "{:?}", tuning_errors(&host));
+        let calls = host.calls.take().join("\n");
+        assert!(
+            !calls.contains("reload") && !calls.contains(&registry::path(1)),
+            "{calls}"
+        );
+        host.stuck.set("");
+        set(&host, &files(Mode::Watch))?;
+        without_its_file(&host)?;
+        count(&host)?;
+        assert!(host.names_check());
+        assert!(host.config(CHECK)?.unwrap().contains("'mode' => 'watch'"));
+        Ok(())
+    }
+
+    /// The settings were saved, and then the power went.
+    #[test]
+    fn a_change_that_was_cut_off_gives_nobody_the_file_of_somebody_else() -> Result<()> {
+        let mine = Some("<?php // mine");
+        let host = server(WebServer::Nginx)?;
+        host.save(SETTINGS, &serde_json::to_vec(&files(Mode::On))?)?;
+        host.install(CHECK, mine)?;
+        // A change of PHP that was cut off goes back, and writes every unit.
+        host.save(&registry::changing(1), br#"{"php":"8.5"}"#)?;
+        crate::change::settle(&host, &host.records()?[0])?;
+        assert!(!host.exists(&registry::changing(1))?);
+        assert_eq!(host.config(CHECK)?.as_deref(), mine);
+        crate::unregister(&host, &host.records()?, 1, false)?;
+        assert_eq!(host.config(CHECK)?.as_deref(), mine);
+        Ok(())
+    }
+
+    #[test]
+    fn a_change_that_left_the_file_out_does_not_take_it_as_ours() -> Result<()> {
+        let mine = Some("<?php // mine");
+        let host = server(WebServer::Nginx)?;
+        host.save(SETTINGS, &serde_json::to_vec(&files(Mode::On))?)?;
+        host.install(CHECK, mine)?;
+        host.stopped.borrow_mut().insert("app-1-artisan.service".into());
+        host.calls.take();
+        crate::change::end_temporary(&host, 1)?;
+        position(&host.calls.take(), "try-restart app-1-web.service");
+        assert!(!host.records()?[0].installed.contains_key(CHECK));
+        count(&host)?;
+        assert_eq!(host.config(CHECK)?.as_deref(), mine);
+        crate::unregister(&host, &host.records()?, 1, false)?;
+        assert_eq!(host.config(CHECK)?.as_deref(), mine);
+        Ok(())
+    }
+
+    /// The panel has to hear when an app has no file of its own any more, or nobody could turn the check on.
+    #[test]
+    fn a_site_without_a_check_still_says_whether_its_app_has_a_file() -> Result<()> {
+        let host = server(WebServer::Nginx)?;
+        let nothing = |mode| Protection {
+            mode,
+            ..Protection::default()
+        };
+        assert!(crate::protection::sums(&host, 0)?.sites.is_empty());
+        set(&host, &nothing(Mode::On))?;
+        for (ini, own) in [("auto_prepend_file = first.php\n", true), ("", false)] {
+            host.user_ini.set(ini);
+            let sums = crate::protection::sums(&host, 0)?;
+            assert_eq!(sums.sites.len(), 1);
+            assert_eq!((sums.sites[0].own_prepend, sums.sites[0].hours.len()), (own, 0));
+        }
+        set(&host, &nothing(Mode::Off))?;
+        assert!(crate::protection::sums(&host, 0)?.sites.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn a_reload_that_the_file_stops_says_so() -> Result<()> {
+        let host = server(WebServer::Nginx)?;
+        set(&host, &files(Mode::On))?;
+        host.gone.set(true);
+        // It was right when the agent looked.
+        host.unreadable.set(true);
+        host.reject.set("reload-or-restart");
+        let site = host.records()?[0].site.target()?;
+        for error in [
+            crate::change::reload(&host, &site),
+            crate::unit(&host, &site, "reload", "web"),
+        ] {
+            let error = format!("{:#}", error.unwrap_err());
+            assert!(error.contains(sokmo_engine::uploads::UNUSABLE), "{error}");
+            assert_eq!(error.lines().count(), 1);
+        }
+        host.unreadable.set(false);
+        let other = format!("{:#}", crate::change::reload(&host, &site).unwrap_err());
+        assert!(!other.contains(sokmo_engine::uploads::UNUSABLE), "{other}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_file_of_somebody_else_stays() -> Result<()> {
+        let host = server(WebServer::Nginx)?;
+        host.install(CHECK, Some("<?php // mine"))?;
+        host.pool_changed.set(Some(5));
+        count(&host)?;
+        assert_eq!(host.config(CHECK)?.as_deref(), Some("<?php // mine"));
+        let error = format!("{:#}", set(&host, &files(Mode::On)).unwrap_err());
+        assert!(error.contains(CHECK), "{error}");
+        assert_eq!(host.config(CHECK)?.as_deref(), Some("<?php // mine"));
+        assert!(!host.exists(SETTINGS)? && !host.names_check());
+        crate::unregister(&host, &host.records()?, 1, false)?;
+        assert_eq!(host.config(CHECK)?.as_deref(), Some("<?php // mine"));
+        Ok(())
+    }
+
+    /// Its file on the disk still names them, and Nginx would refuse every site.
+    #[test]
+    fn unreadable_settings_keep_what_opens_files_without_scripts() -> Result<()> {
+        let host = server(WebServer::Nginx)?;
+        let open = Protection {
+            mode: Mode::On,
+            uploads: Some(Uploads {
+                open: true,
+                ..Uploads::default()
+            }),
+            ..Protection::default()
+        };
+        set(&host, &open)?;
+        assert!(host.config(SHARED)?.unwrap().contains("$sokmo_sandbox"));
+        host.install(SETTINGS, Some("{"))?;
+        crate::protection::refresh(&host, &host.records()?)?;
+        assert!(host.config(SHARED)?.unwrap().contains("$sokmo_sandbox"));
+        Ok(())
+    }
+
+    #[test]
+    fn lines_that_could_not_be_taken_away_are_not_counted_again() -> Result<()> {
+        let host = server(WebServer::Nginx)?;
+        set(&host, &files(Mode::On))?;
+        let line = r#"{"time":5,"does":"refuse","reason":"no-picture","path":"/a","ext":"jpg","size":40,"address":"203.0.113.24"}
+{"time":5,"does":"passed","files":2,"refused":1}
+"#;
+        fs::write(host.uploads_log(), line)?;
+        let refused = |host: &Machine| -> Result<(u64, u64)> {
+            let sums = crate::protection::sums(host, 0)?;
+            let hour = sums.sites[0].hours.values().next().context("no hour")?;
+            Ok((hour.refused[&Check::Uploads], hour.files.context("no files")?.reached))
+        };
+        // PHP writes at this moment, or the site's user keeps the lock for ever.
+        let php = fs::File::open(host.uploads_log())?;
+        php.lock()?;
+        assert_eq!(refused(&host)?, (1, 2));
+        assert_eq!(
+            fs::read_to_string(host.uploads_log())?,
+            line,
+            "not while somebody has the lock"
+        );
+        assert_eq!(refused(&host)?, (1, 2));
+        let mut more = fs::OpenOptions::new().append(true).open(host.uploads_log())?;
+        std::io::Write::write_all(&mut more, line.as_bytes())?;
+        assert_eq!(refused(&host)?, (2, 4));
+        drop(php);
+        assert_eq!(refused(&host)?, (2, 4));
+        assert_eq!(fs::read_to_string(host.uploads_log())?, "");
+        // Another visitor sends the same in the same second.
+        fs::write(host.uploads_log(), line)?;
+        assert_eq!(refused(&host)?, (3, 6));
+        Ok(())
+    }
+
+    /// It can be the way back of a deploy, so nothing about the file stops it.
+    #[test]
+    fn a_command_that_starts_php_repairs_the_file_first() -> Result<()> {
+        use crate::protection::files::check;
+        let host = server(WebServer::Nginx)?;
+        let asked = |host: &Machine| -> Result<()> {
+            check(host, &host.records()?.remove(0));
+            Ok(())
+        };
+        asked(&host)?;
+        assert!(host.calls.take().is_empty(), "no check, no question");
+        set(&host, &files(Mode::On))?;
+        asked(&host)?;
+        host.room.set(Some(0));
+        host.install(CHECK, None).unwrap();
+        host.gone.set(true);
+        asked(&host)?;
+        assert!(!host.exists(CHECK)?);
+        host.room.set(None);
+        host.calls.take();
+        asked(&host)?;
+        assert!(host.exists(CHECK)?);
+        position(&host.calls.take(), "try-reload-or-restart app-1-web.service");
+        assert!(crate::loads_php(&["site", "release", "1", "x", "migrate"]));
+        assert!(crate::loads_php(&["unit", "1", "reload", "web"]));
+        assert!(!crate::loads_php(&["unit", "1", "stop", "web"]));
+        assert!(!crate::loads_php(&["unit", "1", "restart", "workers"]));
+        Ok(())
+    }
+
+    #[test]
+    fn lost_settings_keep_the_check_of_files_too() -> Result<()> {
+        for lost in [None, Some("{\"mode\":1}")] {
+            let host = server(WebServer::Nginx)?;
+            set(&host, &files(Mode::On))?;
+            let (pool, check) = (host.config(POOL)?, host.config(CHECK)?);
+            host.install(SETTINGS, lost)?;
+            configure_server(&host, ProvisionRole::App, Ok((host.records()?, None)));
+            assert!(tuning_errors(&host).iter().any(|error| error.contains(SETTINGS_LOST)));
+            count(&host)?;
+            assert_eq!((host.config(POOL)?, host.config(CHECK)?), (pool, check));
+            set(&host, &Protection::default())?;
+            count(&host)?;
+            assert!(!host.exists(CHECK)?);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn files_are_counted_and_only_who_looks_at_the_site_sees_an_address() -> Result<()> {
+        let host = server(WebServer::Nginx)?;
+        set(&host, &files(Mode::On))?;
+        let line = r#"{"time":5,"does":"refuse","reason":"no-picture","path":"/profile/photo","ext":"jpg","size":40,"address":"203.0.113.24"}
+{"time":5,"does":"passed","files":2}
+"#;
+        fs::write(host.uploads_log(), line)?;
+        let sums = crate::protection::sums(&host, 0)?;
+        assert_eq!(fs::read_to_string(host.uploads_log())?, "");
+        assert!(!serde_json::to_string(&sums)?.contains("203.0.113"));
+        assert!(!sums.sites[0].own_prepend);
+        let hour = sums.sites[0].hours.values().next().unwrap();
+        assert_eq!((hour.refused[&Check::Uploads], hour.files.unwrap().reached), (1, 2));
+        // PHP stops, and its folder goes.
+        fs::write(host.uploads_log(), line)?;
+        crate::protection::files::keep_last(&host, 1)?;
+        fs::remove_file(host.uploads_log())?;
+        let seen = crate::protection::seen(&host, 1)?;
+        assert_eq!((seen.rows.len(), seen.rows[0].count, seen.files.len()), (1, 2, 2));
+        assert_eq!(seen.files[0].why, Refusal::NoPicture);
+        assert_eq!(seen.files[0].address.to_string(), "203.0.113.24/32");
+        // The rows of before had no word about it, and the panel can say another mode than the server has.
+        let rows = host.config(ROWS)?.unwrap();
+        assert!(rows.contains(r#","refused":true"#), "{rows}");
+        host.install(ROWS, Some(&rows.replace(r#","refused":true"#, "")))?;
+        fs::write(host.uploads_log(), line.replace("refuse", "would-refuse"))?;
+        let seen = crate::protection::seen(&host, 1)?;
+        let refused: Vec<_> = seen.files.iter().map(|file| file.refused).collect();
+        assert_eq!(refused, [None, None, Some(false)]);
+        fs::remove_file(host.uploads_log())?;
+
+        host.user_ini.set("auto_prepend_file = first.php\n");
+        assert!(crate::protection::sums(&host, 0)?.sites[0].own_prepend);
+        crate::unregister(&host, &host.records()?, 1, false)?;
+        let left: Vec<_> = names(&host)
+            .into_iter()
+            .filter(|path| path.contains("app-1-web"))
+            .collect();
+        assert_eq!(left, Vec::<String>::new());
+        Ok(())
     }
 
     fn spec(web_server: WebServer, arrival: Arrival) -> sokmo_engine::agent::SiteSpec {

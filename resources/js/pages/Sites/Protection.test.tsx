@@ -113,6 +113,7 @@ const off: SiteProtection = {
         sign_in: { ...limit, path: '/login', only_watches: false, unseen: null },
         site: limit,
     },
+    uploads: { on: true, arrive: { on: true, needs: null }, open: { on: true } },
     hours: [],
     counted_at: null,
     allowed: [],

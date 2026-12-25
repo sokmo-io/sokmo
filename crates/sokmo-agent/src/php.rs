@@ -83,6 +83,14 @@ pub fn execute(args: &[&str], data: &[u8]) -> Result<()> {
             let refused = crate::protection::count(&System);
             counted.map(drop).and(refused)
         }
+        // The units of a site ask these two, while another command can hold the locks.
+        ["ready", id] => {
+            if !crate::protection::files::ready(&System, id.parse()?)? {
+                std::process::exit(sokmo_engine::uploads::DAMAGED);
+            }
+            Ok(())
+        }
+        ["keep", id] => crate::protection::files::keep_last(&System, id.parse()?),
         ["usage"] => crate::say(&crate::usage::read(&System)?),
         ["terminal", version] => php.choose(version.parse()?),
         ["repair"] => crate::change::repair_all(&System),

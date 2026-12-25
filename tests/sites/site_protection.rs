@@ -29,11 +29,11 @@ use sokmo_engine::protection::{Check, Hour, PROTECTION_AGENT, Protection, Row, S
 use sokmo_engine::{Arrival, FakeHealth, FakeResponse, RemoteCommand};
 use sokmo_github::FakeHttpClient;
 
-const HOUR: u64 = 3_600;
+pub(crate) const HOUR: u64 = 3_600;
 const OFFICE: &str = "203.0.113.80/32";
 
 /// A site whose code was read and that has none of the pages.
-async fn shop(app: &Application) -> laravel::Result<Shop> {
+pub(crate) async fn shop(app: &Application) -> laravel::Result<Shop> {
     let mut shop = Box::pin(shop_with_agent(app, vec![FakeHealth::Status(200); 9], "0.16.0")).await?;
     let server = &mut shop.server;
     update!(server {
@@ -61,7 +61,7 @@ async fn was_read(shop: &Shop, pages: Option<Vec<Check>>, livewire: bool) -> lar
     Ok(())
 }
 
-async fn put(app: &Application, shop: &Shop, body: Value) -> TestResponse {
+pub(crate) async fn put(app: &Application, shop: &Shop, body: Value) -> TestResponse {
     // Ten changes a minute are allowed.
     app.travel(6.seconds());
     Box::pin(
@@ -73,7 +73,7 @@ async fn put(app: &Application, shop: &Shop, body: Value) -> TestResponse {
     .await
 }
 
-async fn allow(app: &Application, shop: &Shop, body: Value) -> TestResponse {
+pub(crate) async fn allow(app: &Application, shop: &Shop, body: Value) -> TestResponse {
     Box::pin(
         app.post(shop.path("/protection/allowed"))
             .acting_as(&shop.owner)
@@ -83,7 +83,7 @@ async fn allow(app: &Application, shop: &Shop, body: Value) -> TestResponse {
     .await
 }
 
-async fn set_up(app: &Application, shop: &Shop) -> laravel::Result<Site> {
+pub(crate) async fn set_up(app: &Application, shop: &Shop) -> laravel::Result<Site> {
     let site = shop.fresh().await?;
     Box::pin(app.job(SetUpSite { site }).into_future())
         .await
@@ -94,7 +94,7 @@ async fn set_up(app: &Application, shop: &Shop) -> laravel::Result<Site> {
 }
 
 /// Saves it and brings it to the server.
-async fn choose(app: &Application, shop: &Shop, body: Value) -> laravel::Result<Site> {
+pub(crate) async fn choose(app: &Application, shop: &Shop, body: Value) -> laravel::Result<Site> {
     put(app, shop, body)
         .await
         .assert_redirect()
@@ -102,40 +102,48 @@ async fn choose(app: &Application, shop: &Shop, body: Value) -> laravel::Result<
     set_up(app, shop).await
 }
 
-async fn prop(app: &Application, shop: &Shop) -> Value {
+pub(crate) async fn prop(app: &Application, shop: &Shop) -> Value {
     let page = Box::pin(app.get(shop.path("/protection")).acting_as(&shop.owner).into_future()).await;
     page.assert_ok().assert_inertia().page().props["protection"].clone()
 }
 
-async fn site_prop(app: &Application, shop: &Shop) -> Value {
+pub(crate) async fn site_prop(app: &Application, shop: &Shop) -> Value {
     let page = Box::pin(app.get(shop.path("")).acting_as(&shop.owner).into_future()).await;
     page.assert_ok().assert_inertia().page().props["site"].clone()
 }
 
-async fn seen(app: &Application, shop: &Shop, query: &str) -> Value {
+pub(crate) async fn seen(app: &Application, shop: &Shop, query: &str) -> Value {
     let path = shop.path(&format!("/protection/seen{query}"));
     let answer = Box::pin(app.get(path).acting_as(&shop.owner).into_future()).await;
     answer.assert_ok().json()
 }
 
-async fn upkeep(app: &Application, shop: &Shop) {
+pub(crate) async fn upkeep(app: &Application, shop: &Shop) {
     let server_id = shop.server.id;
     Box::pin(app.job(ServerUpkeep { server_id }).into_future())
         .await
         .assert_succeeded();
 }
 
+/// A setup of a PHP site asks which versions are there.
+pub(crate) fn php_versions() -> FakeResponse {
+    let version = json!({ "version": "8.4", "release": "8.4.14", "ready": true, "sites": [], "in_use": false });
+    let status = json!({ "versions": [version], "terminal": null, "suggested": null });
+    FakeResponse::ok().stdout(status.to_string())
+}
+
 /// From now on the server answers so.
-fn answers(shop: &Shop, key: &str, response: FakeResponse) {
+pub(crate) fn answers(shop: &Shop, key: &str, response: FakeResponse) {
     let version = FakeResponse::ok().stdout("sokmo-agent 0.16.0 protocol 1 configured");
     shop.runner
         .forget_answers()
         .on_key("agent.version", version)
+        .on_key("php.status", php_versions())
         .on_key(key, response);
 }
 
 /// What the server got last.
-fn last(shop: &Shop) -> Protection {
+pub(crate) fn last(shop: &Shop) -> Protection {
     let sent = shop.sent("protection.apply");
     serde_json::from_str(sent.last().expect("nothing was sent")).unwrap()
 }
@@ -144,7 +152,7 @@ fn seconds(at: Timestamp) -> u64 {
     u64::try_from(at.as_second()).unwrap()
 }
 
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     seconds(laravel::now().timestamp())
 }
 
@@ -156,6 +164,7 @@ fn counted(shop: &Shop, hours: &[(u64, u64)]) {
             through: Some(900),
             refused: BTreeMap::from([(Check::SignIn, *count)]),
             visitors: BTreeMap::from([(Check::SignIn, 3)]),
+            files: None,
         };
         (start - ago * HOUR, hour)
     });
@@ -165,11 +174,15 @@ fn counted(shop: &Shop, hours: &[(u64, u64)]) {
             SiteSums {
                 site: shop.site.id,
                 hours: hours.collect(),
+                own_prepend: false,
+                no_file: false,
             },
             // A server speaks only about its own sites.
             SiteSums {
                 site: shop.site.id + 999,
                 hours: BTreeMap::from([(start, Hour::default())]),
+                own_prepend: false,
+                no_file: false,
             },
         ],
     };
@@ -177,7 +190,7 @@ fn counted(shop: &Shop, hours: &[(u64, u64)]) {
     answers(shop, "protection.sums", FakeResponse::ok().stdout(sums));
 }
 
-fn row(at: Timestamp, check: Check, path: &str, address: &str, count: u64) -> Row {
+pub(crate) fn row(at: Timestamp, check: Check, path: &str, address: &str, count: u64) -> Row {
     Row {
         at: seconds(at) / 300 * 300,
         check,
@@ -193,6 +206,7 @@ fn rows(shop: &Shop, rows: Vec<Row>) {
         read_at: now(),
         cut: false,
         rows,
+        files: Vec::new(),
     };
     let seen = serde_json::to_string(&seen).unwrap();
     answers(shop, "protection.seen", FakeResponse::ok().stdout(seen));
@@ -339,7 +353,7 @@ async fn wrong_settings_are_refused_and_change_nothing(app: Application) -> lara
 }
 
 /// The field and the words of the only refusal.
-async fn refused(app: &Application, shop: &Shop, body: Value) -> (String, String) {
+pub(crate) async fn refused(app: &Application, shop: &Shop, body: Value) -> (String, String) {
     app.travel(6.seconds());
     let answer = app.put(shop.path("/protection")).acting_as(&shop.owner);
     let answer = Box::pin(answer.header("accept", "application/json").json(body).into_future()).await;
@@ -1049,7 +1063,7 @@ async fn an_office_is_a_question_before_the_limit_refuses_it(app: Application) -
     Ok(())
 }
 
-async fn pager(shop: &Shop) -> laravel::Result<()> {
+pub(crate) async fn pager(shop: &Shop) -> laravel::Result<()> {
     let secrets = ChannelSecrets::Slack {
         url: "https://hooks.slack.com/services/T/B/x".into(),
     };
@@ -1065,7 +1079,7 @@ async fn pager(shop: &Shop) -> laravel::Result<()> {
     Ok(())
 }
 
-async fn told() -> laravel::Result<Vec<(String, String)>> {
+pub(crate) async fn told() -> laravel::Result<Vec<(String, String)>> {
     laravel::db::query!("SELECT message ->> 'title', message ->> 'text' FROM notification_deliveries ORDER BY id")
         .select_as::<(String, String)>()
         .await
@@ -1444,6 +1458,8 @@ async fn a_visit_asks_once_for_all_sites_of_a_server(app: Application) -> larave
             .map(|site| SiteSums {
                 site: site.id,
                 hours: BTreeMap::from([(now() / HOUR * HOUR, Hour::default())]),
+                own_prepend: false,
+                no_file: false,
             })
             .collect(),
     };
@@ -1863,7 +1879,7 @@ async fn some_only_counted(app: &Application, shop: &Shop) -> laravel::Result<Va
 }
 
 /// What an agent hears of the protection.
-async fn agent_reads(app: &Application, shop: &Shop) -> laravel::Result<Value> {
+pub(crate) async fn agent_reads(app: &Application, shop: &Shop) -> laravel::Result<Value> {
     let token = AccessToken::issue(&shop.owner, "reader", TokenScope::Read).await?;
     let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
         "params": { "name": "get_protection", "arguments": { "site_id": shop.site.id } } });

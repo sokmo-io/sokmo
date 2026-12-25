@@ -36,8 +36,8 @@ pub use delivery::{DeliverNotification, Delivery, DeliveryStatus, MAX_ATTEMPTS, 
 pub use digest::send_digests;
 pub use escalation::{OutageEscalation, escalate_outages};
 pub(crate) use events::{
-    FailedBackups, backups_failed, backups_missing, backups_recovered, database_down, database_recovered,
-    limit_refuses_much, metric_notice, restore_tests_failed, restore_tests_passed, scheduler_status, server_down,
+    FailedBackups, backups_failed, backups_missing, backups_recovered, check_refuses_much, database_down,
+    database_recovered, metric_notice, restore_tests_failed, restore_tests_passed, scheduler_status, server_down,
     server_recovered, services_stopped, sites_stopped, watch_over,
 };
 pub use events::{
@@ -197,7 +197,7 @@ impl EventType {
             Self::BackupFailed => "A scheduled backup failed twice in a row, or works again.",
             Self::BackupMissing => "A site with a schedule has no good backup for 2 days, or has one again.",
             Self::RestoreTestFailed => "The weekly test found a backup that does not restore, or one passes again.",
-            Self::SiteProtection => "A limit refuses far more visitors than usual, or Watch is over.",
+            Self::SiteProtection => "Protection refuses far more than usual, or Watch is over.",
             Self::Test => "A test message from the Notifications page.",
             Self::StillDown => "A site, a server or a database stays down and nobody is on it.",
             Self::DailyDigest => "One message a day about how things stand.",

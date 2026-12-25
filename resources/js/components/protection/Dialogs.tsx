@@ -5,11 +5,12 @@ import { Button } from '@/components/Button';
 import { Checkbox } from '@/components/Checkbox';
 import { Dialog } from '@/components/Dialog';
 import { FormAlert } from '@/components/FormAlert';
-import { Check, Key, Rollback, Shield } from '@/components/icons';
+import { Alert, Check, Key, Rollback, Shield } from '@/components/icons';
 import type { ProtectionSave } from '@/hooks/useProtection';
 import { cn } from '@/lib/cn';
 import { formatNumber, plural } from '@/lib/format';
 import { sayLimit, stepFor, wordOf } from '@/lib/protection';
+import { isLivewire } from '@/lib/uploads';
 import type { ProtectionAllow, ProtectionLimit, ProtectionSeen, SiteDetail, SiteProtection } from '@/types/models';
 
 import { SmallWay } from './Flow';
@@ -37,7 +38,17 @@ export interface AskedAllow {
     still?: string;
 }
 
-function words(allow: ProtectionAllow, protection: SiteProtection, chosen: string[]) {
+interface Words {
+    title: ReactNode;
+    now: string;
+    after: string;
+    only: string;
+    risk: string;
+    /** What stays refused there. */
+    never?: string;
+}
+
+function words(allow: ProtectionAllow, protection: SiteProtection, chosen: string[]): Words {
     const { sign_in, site } = protection.limits;
     const refused = protection.mode === 'on' ? 'Refused' : 'Would be refused';
     if (allow.what === 'pages') {
@@ -52,6 +63,21 @@ function words(allow: ProtectionAllow, protection: SiteProtection, chosen: strin
                 : 'Scanners reach the tool too. Use a strong password for it.',
         };
     }
+    if (allow.what === 'path' && allow.check === 'uploads')
+        return {
+            title: (
+                <>
+                    Allow scripts at <Name>{allow.path}</Name>?
+                </>
+            ),
+            now: `${refused}, before your app gets them.`,
+            after: 'Your app gets them too.',
+            only: isLivewire(allow.path)
+                ? 'All forms made with Livewire, because they send their files to this one page.'
+                : 'Only this page. The others go on refusing scripts.',
+            risk: 'Everybody who can use this page can send scripts to your app.',
+            never: 'Files that change how a server works stay refused.',
+        };
     if (allow.what === 'path')
         return {
             title: (
@@ -159,8 +185,14 @@ export function AllowDialog({
                         <Outcome name="After" says={say.after} site={site} passes />
                     </div>
                     <ul className="flex flex-col gap-2.5">
+                        {/* Scripts are the largest thing to give up, so that comes first. */}
+                        {say.never && (
+                            <Fact mark={<Alert size={16} aria-hidden="true" className="text-attention-fg" />}>
+                                {say.risk}
+                            </Fact>
+                        )}
                         <Fact mark={<Shield size={16} aria-hidden="true" />}>
-                            {say.only}
+                            {say.only} {say.never}
                             {asked.still && (
                                 <>
                                     {' '}
@@ -168,7 +200,7 @@ export function AllowDialog({
                                 </>
                             )}
                         </Fact>
-                        <Fact mark={<Key size={16} aria-hidden="true" />}>{say.risk}</Fact>
+                        {!say.never && <Fact mark={<Key size={16} aria-hidden="true" />}>{say.risk}</Fact>}
                         <Fact mark={<Rollback size={16} aria-hidden="true" />}>You can undo it on this page.</Fact>
                     </ul>
                     <FormAlert messages={save.refusedAt('dialog')} />

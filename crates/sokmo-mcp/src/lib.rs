@@ -47,11 +47,11 @@ pub use panel::{
     DeploymentStep, DnsRecord, DnsStatus, EnvKey, EnvList, EnvSaved, EnvType, EnvValue, FailedJob, FailureKind,
     FolderApp, Found, HealthCheck, InstalledProgram, JobRetried, MAX_APP_LOG_LINES, MeasurementStatus, Member,
     MemberList, MemberRole, MetricPoint, MetricsSnapshot, MetricsWindow, NewServer, NewSite, PanelApi, PanelError,
-    Protection, ProtectionLimit, ProtectionMode, Provider, QueueCounts, QueueState, QueueStatus, Release, Repository,
-    RepositoryApp, RepositoryList, Runtime, SecurityAccepted, SecurityThing, Server, ServerDatabase, ServerInstall,
-    ServerList, ServerMetrics, ServerSecurity, ServerStatus, ServerTuning, SetArrival, SetEnv, SetProtection,
-    SetVisitors, Site, SiteChange, SiteCreated, SiteList, SiteSetup, SiteState, SiteStatus, StepStatus,
-    StoppedDatabase, StopsAt, Trigger, TunedSite, TuningChoice, TuningRun, VisitorAnswer, VisitorChoice,
+    Protection, ProtectionFiles, ProtectionLimit, ProtectionMode, Provider, QueueCounts, QueueState, QueueStatus,
+    Release, Repository, RepositoryApp, RepositoryList, Runtime, SecurityAccepted, SecurityThing, Server,
+    ServerDatabase, ServerInstall, ServerList, ServerMetrics, ServerSecurity, ServerStatus, ServerTuning, SetArrival,
+    SetEnv, SetProtection, SetVisitors, Site, SiteChange, SiteCreated, SiteList, SiteSetup, SiteState, SiteStatus,
+    StepStatus, StoppedDatabase, StopsAt, Trigger, TunedSite, TuningChoice, TuningRun, VisitorAnswer, VisitorChoice,
     VisitorQuestion, Visitors, WebServer, WrongDnsRecord,
 };
 pub use scope::{ParseScopeError, Scope, authorize};

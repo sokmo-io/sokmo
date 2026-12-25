@@ -134,7 +134,7 @@ impl Server {
         let mut files = registry::render(&server, &record.site.target().unwrap()).unwrap();
         // As an earlier agent wrote it. Going back must bring exactly this.
         files.web.contents.push_str("# Earlier agent\n");
-        record.remember(&files);
+        record.remember(&files, &record.clone());
         for (path, text) in &record.installed {
             server.set(path, text);
         }
@@ -438,7 +438,7 @@ impl Host for Server {
         files
             .iter()
             .filter(|(path, _)| path.starts_with(registry::DIR) && path.ends_with(".json"))
-            .map(|(_, text)| Record::decode(text))
+            .map(|(_, text)| Record::decode(text, None))
             .collect()
     }
     fn exists(&self, path: &str) -> Result<bool> {
@@ -1348,7 +1348,10 @@ fn a_trial_has_the_sandbox_of_the_site_and_ends_with_the_job() {
     assert!(text.contains("\n--\n/usr/sbin/php-fpm8.5\n-d\nopcache.memory_consumption=256\n-d\n"));
 
     let pool = &files.php.unwrap().pool.contents;
+    let check = "php_value[auto_prepend_file] = /etc/systemd/system/shop-web.php\n";
+    let pool = &format!("{pool}{check}");
     let trial = trial_pool(&site, pool).unwrap();
+    assert!(trial.ends_with(check), "a trial checks files too");
     assert!(trial.contains("\nlisten = /run/app-1_trial/web.sock\n"));
     assert!(trial.contains("\npm.status_listen = /run/app-1_trial/status.sock\n"));
     assert!(trial.contains("\naccess.log = /run/app-1_trial/requests.log\n"));
@@ -1460,7 +1463,7 @@ fn with_sites(count: u64) -> Server {
         };
         // Written while the server had fewer sites.
         let files = registry::render(&server, &record.site.target().unwrap()).unwrap();
-        record.remember(&files);
+        record.remember(&files, &record.clone());
         for (path, text) in &record.installed {
             server.set(path, text);
         }

@@ -70,7 +70,7 @@ async fn assert_login_is_shown(app: &Application, address: &str) -> laravel::Res
         assert_eq!(entry.actor_name, user.name);
         assert_eq!(entry.target, site.domain);
         assert_eq!(entry.meta, Some(json!({"how": how})));
-        let lines = DiaryEntry::for_team(team.id, vec![entry]).await?;
+        let lines = DiaryEntry::for_team(team.id, vec![entry], true).await?;
         assert_eq!(lines[0].text, sentence);
         assert_eq!(
             lines[0].target.target_url.as_deref(),

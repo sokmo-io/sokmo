@@ -13,11 +13,14 @@ import { useRoomy } from '@/hooks/useWide';
 import { cn } from '@/lib/cn';
 import { formatList, formatNumber } from '@/lib/format';
 import { sayLimit } from '@/lib/protection';
-import type { ProtectionLimit, SiteProtection, VisitorLimit } from '@/types/models';
+import { sayUploads } from '@/lib/uploads';
+import type { ProtectionLimit, SiteDetail, SiteProtection, VisitorLimit } from '@/types/models';
 
 import { LimitBar, LimitStepper } from './Limits';
+import { UploadsDialog } from './Uploads';
 
-const row = 'flex flex-col justify-center px-4 py-[13px]';
+/** Beside the numbers they share the height of the column. */
+const row = 'flex flex-col justify-center px-4 py-[13px] xl:grow';
 const about = 'text-[12px] leading-4 text-pretty text-fg-muted';
 const quiet = 'tap-compact text-fg-2 underline decoration-line-strong underline-offset-2 hover:text-fg';
 
@@ -41,13 +44,15 @@ const WAITS: Record<NonNullable<SiteProtection['limits']['needs']>, string> = {
     nginx: 'This limit needs Nginx, and this server has Caddy.',
 };
 
-/** What Protection checks: two switches, and how much one visitor may do. */
+/** What Protection checks: three switches, and how much one visitor may do. */
 export function Checks({
+    site,
     protection,
     save,
     canManage,
     className,
 }: {
+    site: SiteDetail;
     protection: SiteProtection;
     save: ProtectionSave;
     canManage: boolean;
@@ -61,6 +66,11 @@ export function Checks({
     const [draft, setDraft] = useState<Partial<Record<ProtectionLimit, number>>>({});
     const [sheet, setSheet] = useState<ProtectionLimit>();
     const [path, setPath] = useState(false);
+    const [files, setFiles] = useState(false);
+    const uploads = {
+        ...protection.uploads,
+        on: change?.uploads?.on ?? protection.uploads.on,
+    };
     const saved = `${protection.limits.sign_in.per_minute} ${protection.limits.site.per_minute}`;
     useEffect(() => setDraft({}), [saved]);
     const changed = (Object.keys(draft) as ProtectionLimit[]).filter(
@@ -157,6 +167,30 @@ export function Checks({
                             <FormAlert messages={save.refusedAt('checks')} />
                         </div>
                     )}
+                    <SwitchRow
+                        name="Uploaded files"
+                        on={uploads.on}
+                        canManage={canManage}
+                        disabled={save.busy && change?.uploads?.on === undefined}
+                        onChange={(on) => !save.busy && save.put('uploads', { uploads: { on } })}
+                        refused={save.refusedAt('uploads')}
+                        below={
+                            canManage &&
+                            uploads.on && (
+                                <Button
+                                    size="sm"
+                                    variant="default"
+                                    aria-haspopup="dialog"
+                                    disabled={save.busy}
+                                    onClick={() => setFiles(true)}
+                                >
+                                    Choose what it does
+                                </Button>
+                            )
+                        }
+                    >
+                        {sayUploads({ ...protection, uploads })}
+                    </SwitchRow>
                     <p className="mt-auto px-4 pt-[11px] pb-[13px] text-[12px] leading-[17px] text-pretty text-fg-muted">
                         {canManage
                             ? 'It does not repair a weakness in your app. Keep your packages up to date.'
@@ -185,6 +219,16 @@ export function Checks({
                 }
                 path={signIn.path}
             />
+            <UploadsDialog
+                open={files}
+                site={site}
+                protection={protection}
+                save={save}
+                onClose={() => {
+                    setFiles(false);
+                    save.forget();
+                }}
+            />
             <PathDialog
                 open={path}
                 path={signIn.path}
@@ -205,6 +249,7 @@ function SwitchRow({
     disabled,
     onChange,
     refused,
+    below,
     children,
 }: {
     name: string;
@@ -213,6 +258,8 @@ function SwitchRow({
     disabled: boolean;
     onChange: (on: boolean) => void;
     refused: string[];
+    /** A button for more. */
+    below?: ReactNode;
     children?: ReactNode;
 }) {
     const id = useId();
@@ -241,6 +288,7 @@ function SwitchRow({
                     <span className="text-[13px] leading-5 text-fg-2">{on ? 'On' : 'Off'}</span>
                 )}
             </div>
+            {below && <div className="mt-2.5 flex">{below}</div>}
             <FormAlert className="mt-2.5" messages={refused} />
         </div>
     );

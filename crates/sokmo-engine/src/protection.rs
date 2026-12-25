@@ -62,18 +62,21 @@ pub enum Check {
     SignIn,
     /// Too many requests from one visitor.
     Site,
+    /// A file that is something else than it says.
+    Uploads,
 }
 
 impl Check {
     /// The pages that only scanners ask for.
     pub const PAGES: [Self; 3] = [Self::Wordpress, Self::SecretFiles, Self::DatabaseTools];
     /// Every check.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Wordpress,
         Self::SecretFiles,
         Self::DatabaseTools,
         Self::SignIn,
         Self::Site,
+        Self::Uploads,
     ];
 
     /// The stored name.
@@ -84,6 +87,7 @@ impl Check {
             Self::DatabaseTools => "database_tools",
             Self::SignIn => "sign_in",
             Self::Site => "site",
+            Self::Uploads => "uploads",
         }
     }
 
@@ -94,7 +98,7 @@ impl Check {
             Self::Wordpress => Some(r"^/(wp-login\.php|xmlrpc\.php|wp-admin|wp-includes)(/|$)"),
             Self::SecretFiles => Some(r"/\.(env([._-][^/]*)?|git|svn|ssh|aws)(/|$)"),
             Self::DatabaseTools => Some(r"^/(phpmyadmin|adminer|adminer\.php)(/|$)"),
-            Self::SignIn | Self::Site => None,
+            Self::SignIn | Self::Site | Self::Uploads => None,
         }
     }
 }
@@ -155,6 +159,25 @@ pub struct Protection {
     /// The limit for everything that reaches the app.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub site: Option<SiteLimit>,
+    /// The check of files that visitors send, and of those that visitors open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uploads: Option<Uploads>,
+}
+
+/// What is checked about the files of visitors.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Uploads {
+    /// PHP looks at a file before the app gets it. Only a PHP site can.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub arrive: bool,
+    /// The web server lets a browser run no scripts in a file below `/storage`. Only with [`Mode::On`]: there is
+    /// nothing to count.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub open: bool,
+    /// Pages that take scripts. With `/*` at the end, everything below them too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<String>,
 }
 
 /// How often one visitor may try to sign in.
@@ -242,16 +265,37 @@ impl Protection {
             }
             allowed += limit.allowed.len() + limit.paths.len();
         }
+        if let Some(uploads) = &self.uploads {
+            if let Some(path) = uploads.paths.iter().find(|path| !is_allowed_path(path)) {
+                return Err(ProtectionError::Path(path.chars().take(60).collect()));
+            }
+            allowed += uploads.paths.len();
+        }
         if allowed > MAX_ALLOWED {
             return Err(ProtectionError::TooMany);
         }
         Ok(())
     }
 
-    /// Whether the web server has anything to do for it. Without, a site's file is the same as before
-    /// there was protection.
+    /// Whether anything is checked. Without, a site's files are the same as before there was protection.
     pub fn is_active(&self) -> bool {
-        self.mode != Mode::Off && (!self.pages.is_empty() || self.sign_in.is_some() || self.site.is_some())
+        self.for_web_server() || self.checks_uploads()
+    }
+
+    /// Whether the web server has anything to do for it.
+    pub fn for_web_server(&self) -> bool {
+        let refuses = !self.pages.is_empty() || self.sign_in.is_some() || self.site.is_some();
+        (self.mode != Mode::Off && refuses) || self.opens_without_scripts()
+    }
+
+    /// Whether PHP looks at files that arrive.
+    pub fn checks_uploads(&self) -> bool {
+        self.mode != Mode::Off && self.uploads.as_ref().is_some_and(|uploads| uploads.arrive)
+    }
+
+    /// Whether a file of a visitor opens without scripts.
+    pub fn opens_without_scripts(&self) -> bool {
+        self.mode == Mode::On && self.uploads.as_ref().is_some_and(|uploads| uploads.open)
     }
 }
 
@@ -400,6 +444,12 @@ pub struct SiteSums {
     pub site: u64,
     /// By the start of the hour, in seconds since 1970. Only hours with something in them.
     pub hours: BTreeMap<u64, Hour>,
+    /// The app has a file of its own that PHP loads before each request, so nobody looks at what arrives.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own_prepend: bool,
+    /// The server cannot keep the file that looks at what arrives, so PHP goes without it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_file: bool,
 }
 
 /// One hour of a site.
@@ -414,7 +464,65 @@ pub struct Hour {
     /// From how many visitors those came. At least so many, when the list was full.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub visitors: BTreeMap<Check, u64>,
+    /// The files that the app got. Those that it did not get, or would not, are in `refused`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<Files>,
 }
+
+/// Files that visitors sent and the app got. No file is in two of these.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Files {
+    /// Nothing was wrong with them.
+    pub reached: u64,
+    /// SVG, HTML and XML: a browser can run scripts in them.
+    pub scripts: u64,
+    /// The check itself failed.
+    pub unchecked: u64,
+    /// Some lines were lost, so all numbers are at least these.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub at_least: bool,
+}
+
+/// Why a file was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Refusal {
+    /// Its name ends like a script.
+    Script,
+    /// A picture with PHP code in it.
+    CodeInPicture,
+    /// It says that it is a picture, and is none.
+    NoPicture,
+    /// `.htaccess` and others that change how a server works. It is never allowed.
+    ServerFile,
+}
+
+/// One refused file. Its name and what is in it stay unknown.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RefusedFile {
+    /// In seconds since 1970.
+    pub at: u64,
+    /// Why.
+    pub why: Refusal,
+    /// The ending of its name: empty without one, and `other` for one that Sokmo does not know.
+    pub says: String,
+    /// In bytes.
+    pub size: u64,
+    /// Where it was sent to. See [`shown_path`].
+    pub path: String,
+    /// See [`visitor`].
+    pub address: Network,
+    /// Whether it was refused, or only would have been. `None` from before the agent noted it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<bool>,
+    /// The visitor wrote the address in another way than `path` shows it, such as `%2F` for `/`. No allowed page is
+    /// this one then. An older agent does not say it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub never: bool,
+}
+
+/// How many refused files a server keeps one by one. All of them are in the rows.
+pub const MOST_FILES: usize = 20;
 
 /// What `protection seen` answers for one site. The panel shows it and never saves it.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -425,6 +533,9 @@ pub struct Seen {
     pub cut: bool,
     /// The oldest first.
     pub rows: Vec<Row>,
+    /// The newest [`MOST_FILES`] refused files, the oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<RefusedFile>,
 }
 
 /// The same request from the same visitor within five minutes.
@@ -464,6 +575,7 @@ mod tests {
                 allowed: Vec::new(),
                 paths: vec!["/invoices/*".into()],
             }),
+            uploads: None,
         }
     }
 
@@ -579,6 +691,39 @@ mod tests {
             }
             .is_active()
         );
+    }
+
+    #[test]
+    fn files_are_checked_without_the_web_server_and_open_safely_only_when_it_is_on() {
+        let with = |mode, arrive, open| Protection {
+            mode,
+            uploads: Some(Uploads {
+                arrive,
+                open,
+                paths: Vec::new(),
+            }),
+            ..Protection::default()
+        };
+        for (mode, arrive, open, active, web_server, checks) in [
+            (Mode::Off, true, true, false, false, false),
+            (Mode::Watch, true, true, true, false, true),
+            (Mode::Watch, false, true, false, false, false),
+            (Mode::On, true, false, true, false, true),
+            (Mode::On, false, true, true, true, false),
+            (Mode::On, false, false, false, false, false),
+        ] {
+            let found = with(mode, arrive, open);
+            assert_eq!(
+                (found.is_active(), found.for_web_server(), found.checks_uploads()),
+                (active, web_server, checks),
+                "{found:?}"
+            );
+        }
+        let mut bad = with(Mode::On, true, true);
+        bad.uploads.as_mut().unwrap().paths = vec!["/a'b".into()];
+        assert!(matches!(bad.validate(), Err(ProtectionError::Path(_))));
+        bad.uploads.as_mut().unwrap().paths = vec!["/a".into(); MAX_ALLOWED + 1];
+        assert_eq!(bad.validate(), Err(ProtectionError::TooMany));
     }
 
     #[test]

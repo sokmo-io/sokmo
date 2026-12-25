@@ -228,7 +228,7 @@ async fn the_app_gets_a_new_password_everywhere_and_nobody_reads_it(app: Applica
     let entries = diary(&site).await?;
     let raw = serde_json::to_string(&entries)?;
     assert!(!raw.contains(&new) && !raw.contains(OLD));
-    let lines = DiaryEntry::for_team(site.team_id, entries).await?;
+    let lines = DiaryEntry::for_team(site.team_id, entries, true).await?;
     let words: Vec<_> = lines.iter().map(|line| line.text.as_str()).collect();
     assert_eq!(
         words,

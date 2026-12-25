@@ -8,7 +8,7 @@ use laravel::time::civil::Date;
 use laravel::time::tz::{TimeZone, TimeZoneDatabase};
 use serde::Serialize;
 use sokmo_engine::arrival::Network;
-use sokmo_engine::protection::{self, Check, Row, Seen};
+use sokmo_engine::protection::{self, Check, Refusal, RefusedFile, Row, Seen};
 
 use super::site_protection::{self, Known};
 use crate::models::{AllowedWhat, ProtectionMode, ProtectionNeed, Runtime, Server, Site};
@@ -57,6 +57,8 @@ pub struct Answer {
     silence: Option<&'static str>,
     cut: bool,
     lines: Vec<Line>,
+    /// The newest first.
+    files: Vec<File>,
     bars: Option<Bars>,
     busiest: Vec<Busiest>,
     question: Option<Question>,
@@ -79,9 +81,36 @@ struct Line {
 #[derive(Serialize)]
 #[serde(tag = "what", rename_all = "snake_case")]
 enum Allow {
-    Address { check: Check, addresses: Vec<String> },
-    Path { path: String },
-    Pages { check: Check },
+    Address {
+        check: Check,
+        addresses: Vec<String>,
+    },
+    Path {
+        /// Without one it is the limit of the whole site.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        check: Option<Check>,
+        path: String,
+    },
+    Pages {
+        check: Check,
+    },
+}
+
+/// One refused file. Nobody knows its name.
+#[derive(Serialize)]
+struct File {
+    at: Timestamp,
+    why: Refusal,
+    says: String,
+    size: u64,
+    path: String,
+    address: String,
+    /// `None` when the server did not note whether the app got it.
+    refused: Option<bool>,
+    /// Refused files of this visitor, and those that would have been.
+    same_visitor: u64,
+    never: bool,
+    allow: Option<Allow>,
 }
 
 #[derive(Serialize)]
@@ -135,6 +164,7 @@ impl Answer {
             silence: None,
             cut: false,
             lines: Vec::new(),
+            files: Vec::new(),
             bars: None,
             busiest: Vec::new(),
             question: None,
@@ -148,7 +178,9 @@ impl Answer {
         let from = seconds(since);
         // A row stands for five minutes, and only its start is known.
         let rows: Vec<&Row> = seen.rows.iter().filter(|row| row.at + BAR_SECONDS > from).collect();
-        answer.lines = lines(site, &known, &rows);
+        let refused: Vec<&RefusedFile> = seen.files.iter().filter(|file| file.at >= from).collect();
+        answer.lines = lines(site, &known, &rows, &refused);
+        answer.files = refused.iter().rev().map(|one| file(&known, one, &rows)).collect();
         let alert = site.protection_alert.as_ref().map(|alert| alert.check);
         let alert = alert.filter(|_| site.protection_needs == Some(ProtectionNeed::Alert));
         let hits = |check: Check| -> u64 { rows.iter().filter(|row| row.check == check).map(|row| row.count).sum() };
@@ -186,21 +218,22 @@ fn largest<K: Ord + Clone>(counts: &BTreeMap<K, u64>, most: usize) -> Vec<(K, u6
     list
 }
 
-fn lines(site: &Site, known: &Known, rows: &[&Row]) -> Vec<Line> {
+fn lines(site: &Site, known: &Known, rows: &[&Row], files: &[&RefusedFile]) -> Vec<Line> {
     let mut groups: BTreeMap<(Check, bool), Vec<&Row>> = BTreeMap::new();
     for row in rows {
-        let always = site.runtime == Runtime::Php && protection::always_refused(&row.path);
+        let always =
+            site.runtime == Runtime::Php && row.check != Check::Uploads && protection::always_refused(&row.path);
         groups.entry((row.check, always)).or_default().push(row);
     }
     let mut lines: Vec<Line> = groups
         .into_iter()
-        .map(|((check, always), rows)| line(known, check, always, &rows))
+        .map(|((check, always), rows)| line(known, check, always, &rows, files))
         .collect();
     lines.sort_by_key(|line| std::cmp::Reverse(line.count));
     lines
 }
 
-fn line(known: &Known, check: Check, always: bool, rows: &[&Row]) -> Line {
+fn line(known: &Known, check: Check, always: bool, rows: &[&Row], files: &[&RefusedFile]) -> Line {
     let mut paths: BTreeMap<String, u64> = BTreeMap::new();
     let mut addresses: BTreeMap<String, u64> = BTreeMap::new();
     for row in rows {
@@ -216,7 +249,15 @@ fn line(known: &Known, check: Check, always: bool, rows: &[&Row]) -> Line {
     let page = (check == Check::Site).then_some(rows).and_then(one_page);
     let allow = match check {
         _ if always => None,
-        _ if let Some(path) = page => (!page_is_allowed(known, &path)).then_some(Allow::Path { path }),
+        _ if let Some(path) = page => {
+            (!page_is_allowed(known, check, &path)).then_some(Allow::Path { check: None, path })
+        }
+        Check::Uploads => most_asked(rows).and_then(|(path, _)| {
+            let mut here = files.iter().filter(|file| file.path == path).peekable();
+            // Those can never be allowed, so to allow the page would change nothing.
+            let never = here.peek().is_some() && here.all(can_never_be_allowed);
+            if never { None } else { allow_files(known, path) }
+        }),
         Check::SecretFiles => None,
         Check::Wordpress | Check::DatabaseTools => {
             (!is_allowed(AllowedWhat::Pages, check.as_str())).then_some(Allow::Pages { check })
@@ -245,6 +286,14 @@ fn line(known: &Known, check: Check, always: bool, rows: &[&Row]) -> Line {
 /// The page that over half of these requests asked for, such as one that a payment service calls. Not when
 /// over half of those came from one address: to allow that address opens less. Only a page as it can be allowed.
 fn one_page(rows: &[&Row]) -> Option<String> {
+    let (path, visitors) = most_asked(rows)?;
+    let of_page: u64 = visitors.values().sum();
+    let one_visitor = visitors.values().any(|count| count * 2 > of_page);
+    (!one_visitor && protection::is_allowed_path(path)).then(|| path.to_owned())
+}
+
+/// The page of over half of these, and how many came from each visitor.
+fn most_asked<'a>(rows: &[&'a Row]) -> Option<(&'a str, BTreeMap<String, u64>)> {
     let mut pages: BTreeMap<&str, BTreeMap<String, u64>> = BTreeMap::new();
     for row in rows {
         *pages
@@ -254,23 +303,62 @@ fn one_page(rows: &[&Row]) -> Option<String> {
             .or_default() += row.count;
     }
     let all: u64 = rows.iter().map(|row| row.count).sum();
-    let (path, visitors) = pages
+    pages
         .into_iter()
-        .find(|(_, visitors)| visitors.values().sum::<u64>() * 2 > all)?;
-    let of_page: u64 = visitors.values().sum();
-    let one_visitor = visitors.values().any(|count| count * 2 > of_page);
-    (!one_visitor && protection::is_allowed_path(path)).then(|| path.to_owned())
+        .find(|(_, visitors)| visitors.values().sum::<u64>() * 2 > all)
 }
 
-fn page_is_allowed(known: &Known, path: &str) -> bool {
-    let pages = known.allowed.iter().filter(|one| one.what == AllowedWhat::Path);
-    let covers = |value: &str| match value.strip_suffix("/*") {
+/// Lets a page take scripts, when it can be allowed and is not yet.
+fn allow_files(known: &Known, path: &str) -> Option<Allow> {
+    let check = Check::Uploads;
+    (protection::is_allowed_path(path) && !page_is_allowed(known, check, path)).then(|| Allow::Path {
+        check: Some(check),
+        path: path.to_owned(),
+    })
+}
+
+fn can_never_be_allowed(file: &&RefusedFile) -> bool {
+    file.never || file.why == Refusal::ServerFile
+}
+
+fn file(known: &Known, file: &RefusedFile, rows: &[&Row]) -> File {
+    let same = rows
+        .iter()
+        .filter(|row| row.check == Check::Uploads && row.address == file.address);
+    let allow = (!can_never_be_allowed(&file)).then(|| allow_files(known, &file.path));
+    File {
+        at: moment(file.at),
+        why: file.why,
+        says: file.says.clone(),
+        size: file.size,
+        path: file.path.clone(),
+        address: file.address.short(),
+        refused: file.refused,
+        same_visitor: same.map(|row| row.count).sum(),
+        never: file.never,
+        allow: allow.flatten(),
+    }
+}
+
+fn page_is_allowed(known: &Known, check: Check, path: &str) -> bool {
+    let pages = known.allowed.iter();
+    let pages = pages.filter(|one| one.what == AllowedWhat::Path && one.check_name.engine() == check);
+    pages.into_iter().any(|one| covers_page(&one.value, path))
+}
+
+/// The same as `uploads.php` has it: `/import/*` is also `/import`, and a path that can mean another page is never
+/// allowed.
+fn covers_page(allowed: &str, path: &str) -> bool {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b"_/.~!$&'()*+,;=:@-".contains(&b);
+    if !path.bytes().all(plain) || path.split('/').any(|part| matches!(part, "." | "..")) {
+        return false;
+    }
+    match allowed.strip_suffix("/*") {
         Some(page) => path
             .strip_prefix(page)
             .is_some_and(|rest| rest.is_empty() || rest.starts_with('/')),
-        None => path == value,
-    };
-    pages.into_iter().any(|one| covers(&one.value))
+        None => path == allowed,
+    }
 }
 
 fn bars(seen: &Seen, check: Check) -> Bars {
@@ -344,4 +432,25 @@ pub fn question(rows: &[Row], since: Timestamp, zone: &TimeZone) -> Option<Quest
         hours: hours.into_iter().collect(),
         weekend,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_allowed_page_covers_what_php_lets_through() {
+        #[derive(serde::Deserialize)]
+        struct Example {
+            allowed: String,
+            page: String,
+            covers: bool,
+        }
+        let table = include_str!("../../crates/sokmo-engine/tests/uploads/allowed-pages.json");
+        let examples: Vec<Example> = serde_json::from_str(table).unwrap();
+        assert!(examples.len() > 9);
+        for Example { allowed, page, covers } in examples {
+            assert_eq!(covers_page(&allowed, &page), covers, "{allowed} for {page}");
+        }
+    }
 }

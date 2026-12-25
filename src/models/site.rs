@@ -185,6 +185,14 @@ pub struct Site {
     pub protection_code: Option<Json<Box<LiveCode>>>,
     #[serde(skip)]
     pub protection_counted_at: Option<Timestamp>,
+    /// The app has a file of its own that PHP loads before each request, so nobody looks at files that arrive.
+    #[default]
+    #[serde(skip)]
+    pub protection_own_prepend: bool,
+    /// The server cannot keep the file that looks at them.
+    #[default]
+    #[serde(skip)]
+    pub protection_no_file: bool,
     /// Why a person has to look at it, noticed when the numbers come in.
     #[serde(skip)]
     pub protection_needs: Option<ProtectionNeed>,

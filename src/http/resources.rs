@@ -745,7 +745,7 @@ fn protection_words(entry: &AuditLog) -> String {
     let changed = meta.and_then(|meta| meta["changed"].as_array()).into_iter().flatten();
     let changed: Vec<&str> = changed.filter_map(Value::as_str).collect();
     if changed.is_empty() {
-        return format!("kept the limits of {target} as they are.");
+        return format!("kept the protection of {target} as it is.");
     }
     format!("changed the protection of {target}: {}.", changed.join(", "))
 }
@@ -1149,7 +1149,8 @@ pub struct DiaryEntry {
 
 impl DiaryEntry {
     /// The entries as diary lines, each with a link to what it is about.
-    pub async fn for_team(team_id: u64, entries: Vec<AuditLog>) -> laravel::Result<Vec<DiaryEntry>> {
+    /// Only people who `may_manage` the team read the address of a visitor.
+    pub async fn for_team(team_id: u64, entries: Vec<AuditLog>, may_manage: bool) -> laravel::Result<Vec<DiaryEntry>> {
         let targets = AuditTarget::resolve(team_id, &entries).await?;
 
         Ok(entries
@@ -1157,7 +1158,7 @@ impl DiaryEntry {
             .zip(targets)
             .map(|(entry, target)| Self {
                 id: entry.id,
-                text: describe(&entry),
+                text: describe(&entry, may_manage),
                 actor_type: entry.actor_type,
                 actor_name: entry.actor_name,
                 time: entry.created_at,
@@ -1165,17 +1166,19 @@ impl DiaryEntry {
                 meta: entry
                     .meta
                     .filter(|_| !entry.action.starts_with("oauth."))
-                    .map(without_email),
+                    .map(without_people),
                 target,
             })
             .collect())
     }
 }
 
-/// Every member sees the overview, but only owners and admins see whom an invitation is for.
-fn without_email(mut meta: Value) -> Value {
+/// Every member sees the overview, but only owners and admins see whom an invitation is for, and the
+/// addresses of visitors.
+fn without_people(mut meta: Value) -> Value {
     if let Some(meta) = meta.as_object_mut() {
         meta.remove("email");
+        meta.remove("values");
     }
     meta
 }
@@ -1651,7 +1654,7 @@ pub struct AuditDetail {
 
 impl AuditDetail {
     /// The details an entry has, or `None` when it has none. Only people who `may_manage` the team
-    /// see email addresses.
+    /// see email addresses and the addresses of visitors.
     pub fn of(entry: &AuditLog, may_manage: bool) -> Option<Self> {
         let meta = entry.meta.as_ref();
         let about_member = meta.filter(|_| entry.action.starts_with("team."));
@@ -1667,15 +1670,24 @@ impl AuditDetail {
                 "site.main_domain"
                     | "site.branch"
                     | "site.health_path"
-                    | "site.arrival"
-                    | "site.protection"
                     | "site.php"
                     | "site.php_extensions"
                     | "server.address"
             )
         });
         let person = meta.filter(|_| entry.action.starts_with("site.database_login."));
-        let words = matches!(entry.action.as_str(), "site.database_way").then(|| describe(entry));
+        let words = matches!(
+            entry.action.as_str(),
+            "site.arrival"
+                | "set_arrival"
+                | "site.database_way"
+                | "site.protection"
+                | "site.protection.allow"
+                | "site.protection.undo"
+                | "get_protection"
+                | "set_protection"
+        )
+        .then(|| describe(entry, may_manage));
         let extended = |key: &str| {
             let meta = meta.filter(|_| entry.action == "site.php_extensions")?;
             text(meta.get(key))
@@ -1731,7 +1743,8 @@ impl AuditDetail {
             keep_days: meta
                 .filter(|_| entry.action == "backup.plan")
                 .and_then(|meta| meta["keep_days"].as_u64()),
-            changed: list("changed"),
+            // The sentence names them already.
+            changed: if words.is_some() { Vec::new() } else { list("changed") },
             names: list("names"),
             server: meta
                 .filter(|_| entry.action == "database.revoke")
@@ -1768,7 +1781,7 @@ impl AuditDetail {
 }
 
 /// What the actor did, as the words after their name: "Sokmo rolled shop.example.com back..."
-fn describe(entry: &AuditLog) -> String {
+fn describe(entry: &AuditLog, may_manage: bool) -> String {
     let sha = entry
         .meta
         .as_ref()
@@ -1962,10 +1975,21 @@ fn describe(entry: &AuditLog) -> String {
             let what = match values.as_slice() {
                 ["wordpress"] => "WordPress pages".to_owned(),
                 ["database_tools"] => "database tools".to_owned(),
+                [_] if !may_manage && entry.meta.as_ref().is_some_and(|meta| meta["what"] == "address") => {
+                    "a visitor's address".to_owned()
+                }
                 [one] => (*one).to_owned(),
                 more => format!("{} addresses", more.len()),
             };
-            if entry.action == "site.protection.allow" {
+            let allows = entry.action == "site.protection.allow";
+            if entry.meta.as_ref().is_some_and(|meta| meta["check"] == "uploads") {
+                return if allows {
+                    format!("let {what} of {target} take scripts.")
+                } else {
+                    format!("stopped {what} of {target} from taking scripts.")
+                };
+            }
+            if allows {
                 format!("let the protection of {target} allow {what}.")
             } else {
                 format!("stopped the protection of {target} from allowing {what}.")

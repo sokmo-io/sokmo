@@ -1,23 +1,27 @@
 import type {
+    AlertCheck,
     ProtectionAlert,
     ProtectionCheck,
+    ProtectionFiles,
     ProtectionHour,
     ProtectionLimit,
     ProtectionLine,
     ProtectionQuestion,
+    RefusedFile,
     ScannerCheck,
     SiteProtection,
 } from '@/types/models';
 
 import { formatNear, formatNumber, formatTime, plural, pluralWord } from './format';
 import type { StatusLook } from './status';
+import { reasonOf } from './uploads';
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 
 export const scannerChecks: ScannerCheck[] = ['wordpress', 'secret_files', 'database_tools'];
 export const limitChecks: ProtectionLimit[] = ['sign_in', 'site'];
-const checks: ProtectionCheck[] = [...scannerChecks, ...limitChecks];
+export const checks: ProtectionCheck[] = [...scannerChecks, ...limitChecks, 'uploads'];
 
 export const checkName: Record<ProtectionCheck, string> = {
     wordpress: 'WordPress pages',
@@ -25,6 +29,7 @@ export const checkName: Record<ProtectionCheck, string> = {
     database_tools: 'Database tools',
     sign_in: 'Sign-in tries',
     site: 'Too many requests',
+    uploads: 'Uploads',
 };
 
 /** "sign-in limit", "limit of the whole site". */
@@ -33,12 +38,20 @@ export const limitName: Record<ProtectionLimit, string> = {
     site: 'limit of the whole site',
 };
 
-/** What a limit counts: "1 try", "46 tries". */
-export const countOf = (check: ProtectionLimit, count: number) =>
-    check === 'sign_in' ? plural(count, 'try', 'tries') : plural(count, 'request');
+/** "The sign-in limit of shop.example.com refuses far more than usual". On the page of a site without its name. */
+export function sayFarMore(check: AlertCheck, domain?: string): string {
+    const of = domain ? ` of ${domain}` : '';
+    if (check === 'uploads') return `Protection${of} refuses far more files than usual`;
+    return `The ${limitName[check]}${of} refuses far more than usual`;
+}
 
-export const wordOf = (check: ProtectionLimit, count = 2) =>
-    check === 'sign_in' ? pluralWord(count, 'try', 'tries') : pluralWord(count, 'request');
+/** What a check counts: "tries", "requests", "files". */
+export const wordOf = (check: ProtectionCheck, count = 2) =>
+    check === 'sign_in'
+        ? pluralWord(count, 'try', 'tries')
+        : pluralWord(count, check === 'uploads' ? 'file' : 'request');
+
+export const countOf = (check: ProtectionCheck, count: number) => `${formatNumber(count)} ${wordOf(check, count)}`;
 
 /** The first of so many comes at once, the others in this time: "5 at once, then one every 12 seconds". */
 export function sayLimit(perMinute: number): string {
@@ -58,8 +71,9 @@ export function stepFrom(steps: number[], value: number, up: boolean): number {
 export type Sums = Record<ProtectionCheck, number> & {
     /** Null when nobody counts them. */
     through: number | null;
-    /** All checks together. */
+    /** The requests of all checks together. A refused file is no refused request: the app gets the request. */
     stopped: number;
+    files: ProtectionFiles;
 };
 
 /** Adds up the hours from this moment on. A server counts by the hour, so an hour counts from its start. */
@@ -70,6 +84,8 @@ export function sumSince(hours: ProtectionHour[], since: number): Sums {
         database_tools: 0,
         sign_in: 0,
         site: 0,
+        uploads: 0,
+        files: { reached: 0, scripts: 0, unchecked: 0, at_least: false },
         through: hours.length > 0 && hours.every((hour) => hour.through === null) ? null : 0,
         stopped: 0,
     };
@@ -78,7 +94,13 @@ export function sumSince(hours: ProtectionHour[], since: number): Sums {
         if (hour.through !== null) sums.through = (sums.through ?? 0) + hour.through;
         for (const check of checks) {
             sums[check] += hour[check] ?? 0;
-            sums.stopped += hour[check] ?? 0;
+            if (check !== 'uploads') sums.stopped += hour[check] ?? 0;
+        }
+        if (hour.files) {
+            sums.files.reached += hour.files.reached;
+            sums.files.scripts += hour.files.scripts;
+            sums.files.unchecked += hour.files.unchecked;
+            sums.files.at_least ||= hour.files.at_least;
         }
     }
     return sums;
@@ -136,8 +158,18 @@ export function watchDay({ started_at, ends_at }: NonNullable<SiteProtection['wa
     return { day: Math.min(days, Math.max(1, Math.floor((now - start) / DAY) + 1)), days };
 }
 
+/** While it watches: what it calls what passes, and what it would not let pass. */
+export const NORMAL = 'normal';
+export const WOULD_BE_REFUSED = 'would be refused';
+
 export const WAITS = 'Waits for its server';
 export const OFF_WAITS = 'Off has not reached the server yet, so Protection can still work there.';
+
+const needsALook: Record<AlertCheck, string> = {
+    sign_in: 'Sign-in needs a look',
+    site: 'A limit needs a look',
+    uploads: 'Uploads need a look',
+};
 
 /** The state of Protection in a few words, for the head of its page on a phone. */
 export function protectionLook(protection: SiteProtection, now: number): Pick<StatusLook, 'tone' | 'label'> {
@@ -149,7 +181,7 @@ export function protectionLook(protection: SiteProtection, now: number): Pick<St
         const { day, days } = watchDay(watch, now);
         return { tone: 'neutral', label: `Watch, day ${day} of ${days}` };
     }
-    if (alert) return { tone: 'warn', label: `${alert.check === 'sign_in' ? 'Sign-in' : 'A limit'} needs a look` };
+    if (alert) return { tone: 'warn', label: needsALook[alert.check] };
     if (limits.on && limits.needs) return { tone: 'ok', label: 'On, one check waits' };
     return { tone: 'ok', label: 'On' };
 }
@@ -157,12 +189,20 @@ export function protectionLook(protection: SiteProtection, now: number): Pick<St
 /** What Watch found, once it is over. */
 export function watchFound(sums: Sums): string {
     const limited = sums.sign_in + sums.site;
-    const scanned = sums.stopped - limited;
-    if (sums.stopped === 0) return 'Watch is over. It would have refused nobody.';
-    const all = `Watch is over. It would have refused ${plural(sums.stopped, 'request')}`;
-    if (limited === 0) return `${all}, all from scanners.`;
-    if (scanned === 0) return `${all}, all above a limit.`;
-    return `${all}: ${formatNumber(scanned)} from scanners and ${formatNumber(limited)} to look at.`;
+    const { uploads, stopped } = sums;
+    const scanned = stopped - limited;
+    const start = 'Watch is over. It would have refused';
+    const [requests, files] = [plural(stopped, 'request'), plural(uploads, 'file')];
+    if (stopped + uploads === 0) return `${start} nobody.`;
+    if (stopped === 0) return `${start} ${files}.`;
+    if (uploads === 0) {
+        if (scanned === 0) return `${start} ${requests}, all above a limit.`;
+        if (limited === 0) return `${start} ${requests}, all from scanners.`;
+        return `${start} ${requests}: ${formatNumber(scanned)} from scanners and ${formatNumber(limited)} to look at.`;
+    }
+    if (scanned === 0) return `${start} ${requests} and ${files} to look at.`;
+    if (limited === 0) return `${start} ${requests}, all from scanners, and ${files} to look at.`;
+    return `${start} ${requests} and ${files}. Of the requests, ${formatNumber(scanned)} came from scanners and ${formatNumber(limited)} ${limited === 1 ? 'was' : 'were'} above a limit.`;
 }
 
 const today = (at: string, now: number) => new Date(at).getTime() >= startOfToday(now);
@@ -181,9 +221,15 @@ const REASONS: Record<ScannerCheck, string> = {
     database_tools: 'Your site has no such page.',
 };
 
-/** Why a check stops them. Addresses come from the server, so they can be missing. */
-export function reasonFor(check: ProtectionCheck, protection: SiteProtection, line?: ProtectionLine): string {
+/** Why a check stops them. Addresses and files come from the server, so they can be missing. */
+export function reasonFor(
+    check: ProtectionCheck,
+    protection: SiteProtection,
+    line?: ProtectionLine,
+    files: RefusedFile[] = [],
+): string {
     const { limits } = protection;
+    if (check === 'uploads') return reasonOf(files, line?.count ?? 0);
     if (check !== 'sign_in' && check !== 'site') return REASONS[check];
     const from =
         line && line.address_count > 0

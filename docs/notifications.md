@@ -24,7 +24,7 @@ as long as "Site recovered" is ticked.
 
 Channels that hear "Site down" also hear "Backup failed", "No good backup" and "Restore test failed". See [backups](backups.md#alerts).
 
-They also hear "Protection of a site": a limit refuses far more than usual, or the days of Watch are over. Each comes once.
+They also hear "Protection of a site": Protection refuses far more than usual, or the days of Watch are over. Each comes once.
 See [Protection](protection.md).
 
 ## After an update or a restart of a server

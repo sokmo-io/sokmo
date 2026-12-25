@@ -88,7 +88,7 @@ fn sent(runner: &FakeRunner, key: &str) -> Vec<(String, String, Value)> {
 
 async fn diary(team: &Team) -> laravel::Result<Vec<String>> {
     let entries = AuditLog::query().order_by(AuditLog::id).get().await?;
-    let lines = DiaryEntry::for_team(team.id, entries).await?;
+    let lines = DiaryEntry::for_team(team.id, entries, true).await?;
     Ok(lines.into_iter().map(|line| line.text).collect())
 }
 

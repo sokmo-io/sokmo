@@ -6,11 +6,12 @@
 #![allow(clippy::unwrap_used)]
 
 use std::fmt::Write;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use sokmo_engine::php::PhpVersion;
 use sokmo_engine::php::room::PhpPool;
-use sokmo_engine::protection::{Check, Mode, Protection, SignInLimit, SiteLimit};
+use sokmo_engine::protection::{Check, Mode, Protection, SignInLimit, SiteLimit, Uploads};
 use sokmo_engine::provision::ProvisionRole;
 use sokmo_engine::visitors::{self, Answer, OwnPage, SiteAnswer, Visitors};
 use sokmo_engine::{
@@ -266,6 +267,7 @@ fn what_protected_sites_get_stays_the_same() {
                 health_path: Some("/healthz".into()),
                 sign_in: sign_in(30, true, &[]),
                 site: whole(1200, &[]),
+                ..Protection::default()
             },
         ),
         with(
@@ -345,6 +347,193 @@ fn what_protected_sites_get_stays_the_same() {
         );
         let others = files_of(web_server);
         assert!(!others.contains("sokmo_requests") && !others.contains("sokmo_gone"));
+    }
+}
+
+/// What a site has while files are checked: every file that is another one then. Everything else is the file of
+/// before, and so is everything when it is off.
+#[test]
+fn what_a_site_that_checks_files_gets_stays_the_same() {
+    let with = |site: SiteTarget, mode, arrive, open, paths: &[&str]| SiteTarget {
+        protection: Protection {
+            mode,
+            uploads: Some(Uploads {
+                arrive,
+                open,
+                paths: paths.iter().map(|path| (*path).to_owned()).collect(),
+            }),
+            ..Protection::default()
+        },
+        ..site
+    };
+    let php = || site(61, Runtime::Php, "shop.example.org");
+    let sites = [
+        with(php(), Mode::On, true, true, &["/plugins/upload", "/import/*"]),
+        with(php(), Mode::Watch, true, true, &[]),
+        with(site(62, Runtime::Rust, "app.example.org"), Mode::On, false, true, &[]),
+    ];
+    for (web_server, name) in [
+        (WebServer::Caddy, "caddy-uploads.txt"),
+        (WebServer::Nginx, "nginx-uploads.txt"),
+    ] {
+        let render = |site: &SiteTarget| {
+            let pool = site.php.map(|_| PhpPool {
+                processes: 8,
+                ready: true,
+            });
+            let files = templates(web_server).render(site, WORKER_STOP_SECS, pool).unwrap();
+            let php = files.php.map(|php| [Some(php.socket), Some(php.pool), php.uploads]);
+            let all = [files.web, files.worker, files.scheduler, files.timer, files.site];
+            let all = all.into_iter().chain(php.into_iter().flatten().flatten());
+            all.collect::<Vec<_>>()
+        };
+        let mut out = String::new();
+        let shared = web_server.protection(
+            sites.iter().map(|site| &site.protection),
+            &CloudflareNetworks::default(),
+        );
+        if let Some((_, stored)) = shared
+            .as_deref()
+            .and_then(|text| text.split_once("\n# A file that a visitor"))
+        {
+            writeln!(
+                out,
+                "=== at the end of what the sites share\n# A file that a visitor{stored}"
+            )
+            .unwrap();
+        }
+        for site in &sites {
+            let before = render(&SiteTarget {
+                protection: Protection::default(),
+                ..site.clone()
+            });
+            writeln!(out, "##### {} {:?}", site.domain, site.protection.mode).unwrap();
+            for file in render(site) {
+                if before.contains(&file) {
+                    continue;
+                }
+                let library = file
+                    .contents
+                    .split_once("\n/*\n")
+                    .zip(file.contents.split_once("\n})([\n"));
+                let shown = library.map(|((start, _), (_, end))| format!("{start}\n(the library)\n}})([\n{end}"));
+                writeln!(out, "=== {}\n{}", file.path, shown.as_ref().unwrap_or(&file.contents)).unwrap();
+            }
+            let mut off = site.clone();
+            off.protection.mode = Mode::Off;
+            assert_eq!(render(&off), before);
+        }
+        golden(name, &out);
+
+        // Whoever comes without a site and gets this one: a file opens there as it does at the site.
+        let visitors = Visitors {
+            address: Some(Answer::Site { id: 61 }),
+            domain: None,
+        };
+        let file = templates(web_server)
+            .render(
+                &sites[0],
+                WORKER_STOP_SECS,
+                Some(PhpPool {
+                    processes: 8,
+                    ready: true,
+                }),
+            )
+            .unwrap()
+            .site
+            .contents;
+        let answer = |_| {
+            Some(SiteAnswer {
+                site: &sites[0],
+                file: &file,
+            })
+        };
+        let files = visitors::files(web_server, &visitors, answer, None).unwrap();
+        assert!(
+            files
+                .iter()
+                .any(|(_, text)| text.as_ref().is_some_and(|text| text.contains("sandbox")))
+        );
+    }
+}
+
+/// The agent can be missing, older, or hang. The two lines before a start then do as little as they can.
+#[test]
+fn a_start_of_php_waits_for_no_agent_and_leaves_other_files_alone() {
+    let mut shop = site(61, Runtime::Php, "shop.example.org");
+    shop.protection = Protection {
+        mode: Mode::On,
+        uploads: Some(Uploads {
+            arrive: true,
+            ..Uploads::default()
+        }),
+        ..Protection::default()
+    };
+    let pool = PhpPool {
+        processes: 8,
+        ready: true,
+    };
+    let unit = templates(WebServer::Nginx)
+        .render(&shop, WORKER_STOP_SECS, Some(pool))
+        .unwrap();
+    let asks: Vec<_> = unit
+        .web
+        .contents
+        .lines()
+        .filter(|line| line.contains("sokmo-agent php "))
+        .collect();
+    assert_eq!(asks.len(), 3, "{asks:?}");
+    assert!(
+        asks.iter().all(|line| line.contains("/usr/bin/timeout -k 5 ")),
+        "{asks:?}"
+    );
+
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("start-of-php");
+    std::fs::create_dir_all(&folder).unwrap();
+    let (file, conf) = (
+        folder.join("shop-example-org-web.php"),
+        folder.join("shop-example-org-web.conf"),
+    );
+    // From an earlier run.
+    let _ = std::fs::remove_file(&file);
+    let php = unit.php.as_ref().unwrap();
+    assert!(
+        php.pool.path.ends_with("/shop-example-org-web.conf"),
+        "{}",
+        php.pool.path
+    );
+    let line = unit.web.contents.lines().find(|line| line.contains("<?php")).unwrap();
+    let command = line
+        .strip_prefix("ExecStartPre=-+/usr/bin/dash -c '")
+        .unwrap()
+        .strip_suffix('\'')
+        .unwrap();
+    let command = command.replace("/etc/systemd/system", folder.to_str().unwrap());
+    let named = php
+        .pool
+        .contents
+        .replace("/etc/systemd/system", folder.to_str().unwrap());
+    let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    let start = || {
+        let command = format!("umask 027; {command}");
+        let ended = std::process::Command::new("sh").args(["-c", &command]).status();
+        assert!(ended.unwrap().success());
+    };
+    // Nobody asks for it.
+    std::fs::write(&conf, "[site]\n").unwrap();
+    start();
+    assert!(!file.exists());
+    // PHP asks for it, and everybody can read the empty one.
+    std::fs::write(&conf, &named).unwrap();
+    start();
+    assert!(std::fs::read_to_string(&file).unwrap().starts_with("<?php //"));
+    assert_eq!(mode(&file), 0o644);
+    // One that is there stays as it is.
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    for conf_text in [named.as_str(), "[site]\n"] {
+        std::fs::write(&conf, conf_text).unwrap();
+        start();
+        assert_eq!(mode(&file), 0o600);
     }
 }
 
