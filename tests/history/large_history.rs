@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
+use app::actions::backup_coverage::{Of, SiteCoverage};
 use app::models::{
     AccessToken, Backup, BackupStatus, Deployment, DeploymentStatus, DeploymentStep, Project, Release, Server, Site,
     StatusPage, StepStatus, TokenScope, User,
@@ -544,6 +545,19 @@ async fn the_backups_page_reads_one_site_again_and_not_all(app: Application) -> 
     })
     .await?;
 
+    // After five times PostgreSQL takes one plan for any values, when it looks cheaper than those for the values had
+    // been on average. A few expensive questions about the whole team make it win every time.
+    db::query!("SET LOCAL cpu_tuple_cost = 1000").statement().await?;
+    for _ in 0..VISITS {
+        SiteCoverage::load(Of::Team(owner.current_team_id)).await?;
+    }
+    db::query!("SET LOCAL cpu_tuple_cost = 0.01").statement().await?;
+    // That plan is made again after an ANALYZE. Other tests leave empty pages in the tables, which would make reading
+    // a whole table look expensive, so pages cost nothing while it is made.
+    db::query!("ANALYZE backups").statement().await?;
+    db::query!("SET LOCAL seq_page_cost = 0").statement().await?;
+    SiteCoverage::load(Of::Team(owner.current_team_id)).await?;
+    db::query!("SET LOCAL seq_page_cost = 1").statement().await?;
     let mut watch = Watch::start();
     for visit in 1..=VISITS {
         watch.quiet = visit != 1 && visit != VISITS;

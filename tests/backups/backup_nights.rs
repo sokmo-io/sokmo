@@ -350,6 +350,30 @@ async fn again(world: &World, since: Timestamp, zone: &str) -> Value {
 }
 
 #[laravel::test]
+async fn a_backup_of_a_removed_site_does_not_stop_the_open_page(app: Application) -> laravel::Result<()> {
+    app.travel_to(at(23, "10:00"));
+    let world = World::new(app).await?;
+    planned(&world.team, &world.site, at(1, "12:00"), 14).await?;
+    backup(&world.site, at(22, "01:00"), BackupStatus::Succeeded, None).await?;
+    let removed = Site::factory()
+        .recycle(&world.team)
+        .create()
+        .name("removed")
+        .domain("removed.example.com")
+        .await?;
+    let mut left = backup(&removed, at(22, "02:00"), BackupStatus::Failed, None).await?;
+
+    world.app.travel_to(at(23, "11:00"));
+    backup(&world.site, at(23, "11:00"), BackupStatus::Running, None).await?;
+    // Its row stays without a site, and changes when its storage goes.
+    update!(left { site_id: None::<u64> }).await?;
+    let props = &again(&world, at(23, "10:59"), ZONE).await["props"];
+    assert_eq!(props["sites"].as_array().unwrap().len(), 1);
+    assert_eq!(props["sites"][0]["active"], "running");
+    Ok(())
+}
+
+#[laravel::test]
 async fn an_open_page_gets_only_the_sites_with_news(app: Application) -> laravel::Result<()> {
     app.travel_to(at(23, "10:00"));
     let world = World::new(app).await?;
