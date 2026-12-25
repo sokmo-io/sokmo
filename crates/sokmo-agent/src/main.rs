@@ -481,17 +481,18 @@ fn diagnose(
     trial: bool,
 ) -> Result<sokmo_engine::Diagnosis> {
     let (record, site, _, _) = registered(host, records, id)?;
-    let place = if record.site.database_kind != DatabaseKind::Postgresql {
-        DatabasePlace::Mysql
-    } else {
+    let place = match record.site.database_kind {
+        DatabaseKind::Mysql => DatabasePlace::Mysql,
+        DatabaseKind::Mariadb => DatabasePlace::Mariadb,
         // The agent has no record of a database on another server. The app's own address says it.
-        match look::database_address(host, &site) {
-            Ok(Some(address)) if address.kind() != DatabaseKind::Postgresql => DatabasePlace::MysqlElsewhere,
+        DatabaseKind::Postgresql => match look::database_address(host, &site) {
+            Ok(Some(address)) if address.kind() == DatabaseKind::Mysql => DatabasePlace::MysqlElsewhere,
+            Ok(Some(address)) if address.kind() == DatabaseKind::Mariadb => DatabasePlace::MariadbElsewhere,
             _ if !system::role(host)?.needs("postgresql") => DatabasePlace::Elsewhere,
             Ok(Some(address)) if address.is_local() => DatabasePlace::Postgresql,
             Ok(_) => DatabasePlace::Elsewhere,
             Err(_) => DatabasePlace::Postgresql,
-        }
+        },
     };
     let since = since.max(registry::began(host, id)?);
     let script = sokmo_engine::diagnosis::script(&site, place, Some(record.uid), since, trial);

@@ -1,0 +1,65 @@
+== /etc/apt/preferences.d/sokmo-mysql
+Package: mysql-common mysql-client mysql-community-*
+Pin: origin repo.mysql.com
+Pin-Priority: 600
+
+Package: *
+Pin: origin repo.mysql.com
+Pin-Priority: -1
+
+== /etc/apt/sources.list.d/sokmo-mysql.sources
+# Managed by the sokmo-agent package.
+Types: deb
+URIs: https://repo.mysql.com/apt/ubuntu/
+Suites: noble
+Components: mysql-9.7-lts
+Architectures: amd64
+Signed-By: /usr/share/keyrings/sokmo-mysql.asc
+
+== /etc/apt/apt.conf.d/54sokmo-mysql
+// Managed by the sokmo-agent package.
+Unattended-Upgrade::Origins-Pattern { "origin=MySQL,codename=${distro_codename}"; };
+
+== /etc/systemd/system/mysql.service.d/50-sokmo.conf
+# Managed by the sokmo-agent package.
+[Unit]
+ConditionPathExists=!/var/lib/sokmo/database-unfinished
+# At the end of the server the sites stop first.
+Before=sokmo-sites.slice
+StartLimitIntervalSec=10min
+StartLimitBurst=5
+
+[Service]
+RestartSec=2
+RestartSteps=4
+RestartMaxDelaySec=30
+# A stop in order is no crash, so the count begins again.
+ExecStopPost=-+/bin/sh -c '[ "$$SERVICE_RESULT" != success ] || exec systemctl reset-failed %n'
+OOMScoreAdjust=-900
+Environment=MALLOC_ARENA_MAX=2
+
+== /etc/mysql/conf.d/sokmo-listen.cnf
+# Managed by Sokmo. Edits are overwritten by the next agent.
+[mysqld]
+bind_address = 127.0.0.1
+mysqlx = OFF
+skip_name_resolve = ON
+
+== /etc/mysql/mysql.conf.d/sokmo.cnf
+# Managed by Sokmo. Edits are overwritten by the next agent.
+[mysqld]
+innodb_buffer_pool_size = 805306368
+innodb_redo_log_capacity = 805306368
+innodb_log_buffer_size = 16777216
+temptable_max_ram = 100663296
+max_connections = 200
+table_open_cache = 3072
+table_definition_cache = 2000
+performance_schema = OFF
+tmpdir = /var/tmp
+disable_log_bin
+# To the journal.
+skip_log_error
+
+== /var/lib/sokmo/database.json
+{"kind":"mysql","version":"9.7"}

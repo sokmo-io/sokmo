@@ -29,6 +29,23 @@ const FIRST_DATA: &[&str] = &[
     "sys/sys_config.ibd",
     "undo_001",
 ];
+const FIRST_MARIADB: &[&str] = &[
+    "aria_log.00000001",
+    "aria_log_control",
+    "debian-12.3.flag",
+    "ib_logfile0",
+    "ibdata1",
+    "mysql",
+    "mysql/db.opt",
+    "mysql/global_priv.MAD",
+    "mysql/innodb_table_stats.ibd",
+    "performance_schema",
+    "performance_schema/db.opt",
+    "sys",
+    "sys/version.frm",
+    "sys/x@0024statement_analysis.frm",
+    "undo001",
+];
 const LISTEN: &str = "/etc/mysql/conf.d/sokmo-listen.cnf";
 const SETTINGS: &str = "/etc/mysql/mysql.conf.d/sokmo.cnf";
 
@@ -45,8 +62,10 @@ const FOLDERS: &[&str] = &[
     "/var/lib/sokmo/sites",
 ];
 
-/// Stands in for apt, dpkg, systemd, gpg and MySQL itself.
+/// Stands in for apt, dpkg, systemd, gpg and the program itself.
 struct Server {
+    /// The one that its packages have.
+    program: Cell<&'static Program>,
     files: RefCell<HashMap<String, String>>,
     packages: RefCell<BTreeMap<String, &'static str>>,
     data: RefCell<BTreeSet<String>>,
@@ -57,14 +76,27 @@ struct Server {
     free: Cell<u64>,
     listens: Cell<&'static str>,
     fingerprint: Cell<&'static str>,
-    /// Commands with this text fail.
+    /// Commands and changes of files with this text fail.
     broken: Cell<&'static str>,
+    /// The calls that did, as [`step`] names them.
+    broke: RefCell<Vec<String>>,
+    /// Only the call with exactly this name fails, and not each that has the text in it.
+    exactly: Cell<bool>,
+    /// The first failure ends the agent, so nothing after it happens either.
+    dies: Cell<bool>,
+    /// The installer goes on right after somebody looked at one of its marks.
+    passes: Cell<bool>,
     /// The process is killed while the package's script makes the first data.
     cut: Cell<bool>,
+    /// The source with a newer version, which apt would take.
+    elsewhere: Cell<&'static str>,
+    /// Another source with the same version.
+    also: Cell<&'static str>,
     runs: Cell<bool>,
     /// What systemd says while it does not run.
     down: Cell<&'static str>,
     root_has_a_password: Cell<bool>,
+    /// Whether what the agent does right after the first start is done.
     component: Cell<bool>,
     apps: Cell<u32>,
     /// Databases by name, and the accounts of sites: user, address, mark, and whether it is locked.
@@ -86,11 +118,16 @@ struct Server {
 
 impl Server {
     fn new() -> Self {
+        Self::with(&MYSQL)
+    }
+
+    fn with(program: &'static Program) -> Self {
         let files = [
             ("/usr/lib/os-release", "VERSION_CODENAME=noble\n"),
             ("/var/lib/sokmo/role.json", "\"app\""),
         ];
         Self {
+            program: Cell::new(program),
             files: RefCell::new(files.map(|(path, text)| (path.into(), text.into())).into()),
             packages: RefCell::default(),
             data: RefCell::default(),
@@ -99,9 +136,15 @@ impl Server {
             memory: Cell::new(3915),
             free: Cell::new(20 << 30),
             listens: Cell::new(""),
-            fingerprint: Cell::new(MYSQL.fingerprint),
+            fingerprint: Cell::new(program.fingerprint),
             broken: Cell::new(""),
+            broke: RefCell::default(),
+            exactly: Cell::new(false),
+            dies: Cell::new(false),
+            passes: Cell::new(false),
             cut: Cell::new(false),
+            elsewhere: Cell::new(""),
+            also: Cell::new(""),
             runs: Cell::new(false),
             down: Cell::new("inactive\n"),
             root_has_a_password: Cell::new(false),
@@ -122,19 +165,24 @@ impl Server {
 
     fn install(&self, version: &str) -> Result<()> {
         let php = Php::new(self, Duration::ZERO);
-        install(self, &php, DatabaseKind::Mysql, version, &mut None)
+        install(self, &php, self.program.get().kind, version, &mut None)
     }
 
     fn installed() -> Self {
-        let server = Self::new();
-        server.install("9.7").unwrap();
+        Self::installed_with(&MYSQL)
+    }
+
+    fn installed_with(program: &'static Program) -> Self {
+        let server = Self::with(program);
+        server.install(program.kind.suggested()).unwrap();
         server.calls.take();
         server
     }
 
     /// As systemd does it, with the condition of the drop-in.
     fn start(&self) {
-        let text = self.file("/etc/systemd/system/mysql.service.d/50-sokmo.conf").unwrap();
+        let program = self.program.get();
+        let text = self.file(&program.drop_in_path()).unwrap();
         assert!(text.contains(&format!("ConditionPathExists=!{UNFINISHED}\n")));
         if self.file(UNFINISHED).is_some() || self.data.borrow().is_empty() {
             return;
@@ -145,7 +193,7 @@ impl Server {
         }
         let read = |path: &str| self.file(path).expect("its settings are there before its first start");
         let mut live = BTreeMap::new();
-        for line in (read(LISTEN) + &read(SETTINGS)).lines() {
+        for line in (read(program.listen) + &read(program.settings)).lines() {
             if let Some((name, value)) = line.split_once(" = ") {
                 live.insert(name.to_owned(), value.to_owned());
             }
@@ -168,7 +216,12 @@ impl Server {
         let live = self.live.borrow();
         let value = |name: &str| live.get(name).cloned().unwrap_or_default();
         if sql.starts_with("SELECT SUBSTRING_INDEX") {
-            let version = self.file(MYSQL.source_path).unwrap();
+            let version = self.file(self.program.get().source_path).unwrap();
+            if self.mariadb() {
+                let version = if version.contains("/11.8/") { "11.8" } else { "12.3" };
+                let users = if self.component.get() { "1\t1" } else { "0\t2" };
+                return format!("{version}\t{users}\n");
+            }
             let version = if version.contains("mysql-8.4-lts") {
                 "8.4"
             } else {
@@ -179,12 +232,28 @@ impl Server {
         if sql == COMPONENT {
             return format!("{}\n", u8::from(self.component.get()));
         }
+        if sql == ONLY_ROOT {
+            assert!(self.mariadb());
+            self.component.set(true);
+            return String::new();
+        }
         if sql.starts_with("INSTALL COMPONENT") {
             assert!(!self.component.replace(true));
             return String::new();
         }
         if sql.starts_with("SELECT @@performance_schema") {
             let measures = u8::from(value("performance_schema") == "ON");
+            if self.mariadb() {
+                return format!(
+                    "{measures}\t0\t0\t{}\t{}\t{}\t{}\t{}\t{}\t1\n",
+                    value("tmpdir"),
+                    value("aria_pagecache_buffer_size"),
+                    value("bind_address"),
+                    value("ssl_ca"),
+                    value("ssl_cert"),
+                    value("ssl_key")
+                );
+            }
             return format!(
                 "{measures}\t0\tstderr\t{}\t{}\t0\t1\n",
                 value("tmpdir"),
@@ -198,8 +267,13 @@ impl Server {
             return format!("{}\n", self.apps.get());
         }
         if sql.contains("Threads_connected") {
+            let aria = if sql.contains("@@aria_pagecache_buffer_size") {
+                format!("\t{}", value("aria_pagecache_buffer_size"))
+            } else {
+                String::new()
+            };
             return format!(
-                "{}\t{}\nThreads_connected\t4\n",
+                "{}\t{}{aria}\nThreads_connected\t4\n",
                 value("innodb_buffer_pool_size"),
                 value("max_connections")
             );
@@ -209,7 +283,12 @@ impl Server {
             return names.collect::<Vec<_>>().join("\t") + "\n";
         }
         drop(live);
-        for line in sql.lines().filter(|line| *line != "ALTER INSTANCE RELOAD TLS;") {
+        let reload = if self.mariadb() {
+            "FLUSH SSL;"
+        } else {
+            "ALTER INSTANCE RELOAD TLS;"
+        };
+        for line in sql.lines().filter(|line| *line != reload) {
             let set = line.strip_prefix("SET GLOBAL ").and_then(|line| line.strip_suffix(';'));
             let (name, value) = set.and_then(|set| set.split_once(" = ")).expect(sql);
             self.live
@@ -221,7 +300,12 @@ impl Server {
 
     /// What MySQL does with the statements for a site, as far as these tests look at it.
     fn sites(&self, sql: &str) -> Option<String> {
-        if let Some((_, rest)) = sql.split_once("mysql.user WHERE user = '") {
+        let accounts = if self.mariadb() {
+            "mysql.global_priv WHERE user = '"
+        } else {
+            "mysql.user WHERE user = '"
+        };
+        if let Some((_, rest)) = sql.split_once(accounts) {
             let name = rest.split('\'').next().unwrap();
             let database = self
                 .databases
@@ -244,7 +328,12 @@ impl Server {
                 .remove(&id.trim_end_matches(';').parse().unwrap());
             return Some(String::new());
         }
-        if sql.starts_with("SET SESSION information_schema_stats_expiry") {
+        let sizes = if self.mariadb() {
+            "SELECT schema_name, "
+        } else {
+            "SET SESSION information_schema_stats_expiry"
+        };
+        if sql.starts_with(sizes) {
             let names = self.databases.borrow();
             return Some(names.iter().map(|name| format!("{name}\t4096\n")).collect());
         }
@@ -277,12 +366,38 @@ impl Server {
         Some(String::new())
     }
 
+    fn make_data(&self) {
+        let names = if self.mariadb() { FIRST_MARIADB } else { FIRST_DATA };
+        self.data.borrow_mut().extend(names.iter().map(|name| name.to_string()));
+    }
+
+    fn mariadb(&self) -> bool {
+        self.program.get().kind == DatabaseKind::Mariadb
+    }
+
     fn accounts(&self) -> Vec<String> {
         let accounts = self.accounts.borrow();
         let text = |((user, host), (_, locked)): (&(String, String), &(String, bool))| {
             format!("{user}@{host}{}", if *locked { " locked" } else { "" })
         };
         accounts.iter().map(text).collect()
+    }
+
+    /// Writes the call down, and lets it fail when a test wants that.
+    fn call(&self, call: &str) -> Result<()> {
+        self.calls.borrow_mut().push(call.to_owned());
+        let broken = self.broken.get();
+        let hit = if self.exactly.get() {
+            step(call) == broken
+        } else {
+            !broken.is_empty() && call.contains(broken)
+        };
+        if hit {
+            self.broke.borrow_mut().push(step(call).to_owned());
+        } else if !self.dies.get() || self.broke.borrow().is_empty() {
+            return Ok(());
+        }
+        bail!("broken {call}")
     }
 
     fn called(&self, text: &str) -> usize {
@@ -304,10 +419,15 @@ impl Host for Server {
     }
 
     fn exists(&self, path: &str) -> Result<bool> {
-        Ok(match path {
-            MYSQLD => !self.packages.borrow().is_empty(),
+        let there = match path {
+            path if path == self.program.get().server => !self.packages.borrow().is_empty(),
             path => self.files.borrow().contains_key(path),
-        })
+        };
+        if [UNFINISHED, STARTED].contains(&path) && self.passes.replace(false) {
+            self.files.borrow_mut().insert(STARTED.into(), String::new());
+            self.files.borrow_mut().remove(UNFINISHED);
+        }
+        Ok(there)
     }
 
     fn config(&self, path: &str) -> Result<Option<String>> {
@@ -316,11 +436,7 @@ impl Host for Server {
 
     fn hand_over(&self, address: IpAddr, port: u16, source: IpAddr, word: &str, _: Duration) -> Result<bool> {
         let call = format!("hand over {word} to {source} on {address} {port}");
-        self.calls.borrow_mut().push(call.clone());
-        ensure!(
-            self.broken.get().is_empty() || !call.contains(self.broken.get()),
-            "planted"
-        );
+        self.call(&call)?;
         Ok(self.apps.get() == 0)
     }
 
@@ -335,15 +451,19 @@ impl Host for Server {
 
     fn is_plain(&self, path: &str, folder: bool) -> Result<bool> {
         let name = path.strip_prefix(DATA).unwrap().trim_start_matches('/');
-        assert_eq!(folder, name.is_empty() || FIRST_FOLDERS.contains(&name), "{path}");
+        assert_eq!(
+            folder,
+            name.is_empty() || self.program.get().first_data.folders.contains(&name),
+            "{path}"
+        );
         Ok(path != self.linked.get())
     }
 
     fn install(&self, path: &str, content: Option<&str>) -> Result<()> {
         let verb = if content.is_some() { "write" } else { "remove" };
-        self.calls.borrow_mut().push(format!("{verb} {path}"));
+        self.call(&format!("{verb} {path}"))?;
         // The count of every five minutes must not come between these two.
-        if path.ends_with("/php-memory-left") || (path == UNFINISHED && content.is_none()) {
+        if path.ends_with("/php-memory-left") || (path == STARTED && content.is_none()) {
             let lock = crate::host::try_lock(self.locks.path().join("sokmo-agent.lock"))?;
             ensure!(lock.is_none(), "{verb} {path} without the locks for sites");
         }
@@ -365,8 +485,11 @@ impl Host for Server {
 
     fn run(&self, program: &str, args: &[&str], input: &[u8], _: &[i32]) -> Result<String> {
         let call = match program {
-            "/usr/bin/timeout" if args.contains(&"/usr/bin/mysql") => {
+            "/usr/bin/timeout" if args.contains(&self.program.get().client) => {
                 assert!(args.contains(&"--no-defaults") && args.contains(&"--protocol=socket"));
+                for option in ["--skip-print-query-on-error", "--skip-ssl"] {
+                    assert_eq!(args.contains(&option), self.mariadb());
+                }
                 self.limits.borrow_mut().push(args[1].parse()?);
                 format!("sql {}", std::str::from_utf8(input)?)
             }
@@ -374,21 +497,20 @@ impl Host for Server {
             "/usr/bin/dash" => args[2..].join(" "),
             _ => format!("{program} {}", args.join(" ")),
         };
-        self.calls.borrow_mut().push(call.clone());
-        ensure!(
-            self.broken.get().is_empty() || !call.contains(self.broken.get()),
-            "broken {call}"
-        );
+        self.call(&call)?;
         Ok(match (program, args[0]) {
             ("/usr/bin/timeout", _) if call.starts_with("sql ") => {
                 ensure!(self.runs.get(), "MySQL does not run");
                 self.sql(std::str::from_utf8(input)?)
             }
+            ("/usr/bin/timeout", _) if args.contains(&"--version") && self.mariadb() => {
+                "/usr/sbin/mariadbd  Ver 12.3.4-MariaDB-ubu2404 for debian-linux-gnu on x86_64 (mariadb.org binary distribution)\n".into()
+            }
             ("/usr/bin/timeout", _) if args.contains(&"--version") => {
                 "/usr/sbin/mysqld  Ver 9.7.4 for Linux on x86_64 (MySQL Community Server - GPL)\n".into()
             }
             ("/usr/bin/gpg", _) => {
-                assert_eq!(input, MYSQL.key.as_bytes());
+                assert_eq!(input, self.program.get().key.as_bytes());
                 format!("pub:-:4096:1:B7:1:2::-:\nfpr:::::::::{}:\n", self.fingerprint.get())
             }
             ("/usr/bin/dpkg", "--print-architecture") => self.processor.get().into(),
@@ -413,7 +535,25 @@ impl Host for Server {
             ("/usr/bin/ss", _) => self.listens.get().into(),
             ("/usr/bin/cat", "/proc/meminfo") => format!("MemTotal: {} kB\n", self.memory.get() * 1024),
             ("/usr/bin/df", _) => format!("Avail\n{}\n", self.free.get()),
-            ("/usr/bin/apt-cache", "policy") => String::new(),
+            ("/usr/bin/apt-cache", "policy") if args.len() == 1 => String::new(),
+            ("/usr/bin/apt-cache", "policy") => {
+                assert_eq!(args[1..], [self.program.get().package]);
+                let source = self.file(self.program.get().source_path).unwrap();
+                let find = |name: &str| source.lines().find_map(|line| line.strip_prefix(name)).unwrap();
+                let (uri, suite, component) = (find("URIs: "), find("Suites: "), find("Components: "));
+                let uri = uri.trim_end_matches('/');
+                let also = match self.also.get() {
+                    "" => String::new(),
+                    line => format!("        500 {line} amd64 Packages\n"),
+                };
+                let ours = format!("     1:1.0-1 600\n        600 {uri} {suite}/{component} amd64 Packages\n{also}");
+                let (candidate, first) = match self.elsewhere.get() {
+                    "" => ("1:1.0-1", String::new()),
+                    line => ("1:9.9-1", format!("     1:9.9-1 600\n        600 {line} amd64 Packages\n")),
+                };
+                format!("{}:\n  Installed: (none)\n  Candidate: {candidate}\n  Version table:\n{first}{ours}", args[1])
+            }
+            (PROFILES, _) => String::new(),
             ("/usr/bin/install", "-d") => {
                 self.made.borrow_mut().insert(args[args.len() - 1].into());
                 String::new()
@@ -433,9 +573,8 @@ impl Host for Server {
             }
             ("/usr/bin/dash", "-ec") => {
                 assert!(self.data.borrow().is_empty() && !self.runs.get());
-                self.data
-                    .borrow_mut()
-                    .extend(FIRST_DATA.iter().map(|name| name.to_string()));
+                assert_eq!(args[1..], [self.program.get().first_data.script, "first-data", args[3]]);
+                self.make_data();
                 self.root_has_a_password.set(true);
                 String::new()
             }
@@ -474,57 +613,56 @@ impl Host for Server {
             }
             ("/usr/sbin/ufw", "status") => "Status: active\n".into(),
             ("/usr/sbin/ufw", _) => String::new(),
-            (MYSQLD, "--validate-config") => String::new(),
+            (server, _) if server == self.program.get().server => {
+                assert_eq!(args, self.program.get().check);
+                String::new()
+            }
             ("/usr/sbin/nft", _) | (SYSTEMCTL, "daemon-reload" | "disable") => String::new(),
             (SYSTEMCTL, "is-active") => if self.runs.get() { "active\n" } else { self.down.get() }.into(),
             (SYSTEMCTL, "is-enabled") => "enabled\n".into(),
-            (SYSTEMCTL, "enable") if args.contains(&MYSQL_UNIT) => {
+            (SYSTEMCTL, "enable") if args.contains(&self.program.get().unit) => {
                 self.start();
                 String::new()
             }
             (SYSTEMCTL, "enable") if args[1..] == ["--now", "sokmo-openings.timer"] => String::new(),
             (SYSTEMCTL, "reset-failed") => String::new(),
             (SYSTEMCTL, "restart" | "start") => {
-                assert_eq!(args[1], MYSQL_UNIT);
+                assert_eq!(args[1], self.program.get().unit);
                 // One that starts already is only waited for.
                 let waits = args[0] == "start" && !self.runs.get() && self.down.get() == "activating\n";
                 let before = self.calls.borrow().iter().rev().nth(1).cloned();
-                let cleared = before.as_deref() == Some("/usr/bin/systemctl reset-failed mysql.service");
+                let cleared = before == Some(format!("/usr/bin/systemctl reset-failed {}", args[1]));
                 assert!(cleared || waits, "{before:?}");
                 self.restarts.set(self.restarts.get() + 1);
                 self.start();
                 String::new()
             }
-            (SYSTEMCTL, "show") => "/system.slice/mysql.service\n".into(),
+            (SYSTEMCTL, "show") => format!("/system.slice/{}\n", self.program.get().unit),
             _ => bail!("unexpected {call}"),
         })
     }
 
     fn packages(&self, program: &str, args: &[&str], _: Hear) -> Result<(bool, String)> {
         let call = format!("{program} {}", args.join(" "));
-        self.calls.borrow_mut().push(call.clone());
-        if !self.broken.get().is_empty() && call.contains(self.broken.get()) {
+        if self.call(&call).is_err() {
             return Ok((false, "E: planted".into()));
         }
-        let new = args.contains(&MYSQL.package) && !args.contains(&"--download-only");
-        if program == APT_GET && new && !self.packages.borrow().contains_key(MYSQL.package) {
-            self.packages
-                .borrow_mut()
-                .insert(MYSQL.package.into(), "half-configured");
+        let package = self.program.get().package;
+        let new = args.contains(&package) && !args.contains(&"--download-only");
+        if program == APT_GET && new && !self.packages.borrow().contains_key(package) {
+            self.packages.borrow_mut().insert(package.into(), "half-configured");
         }
         // The package's own script, the first time that dpkg comes to it.
-        let waits = self.packages.borrow().get(MYSQL.package) == Some(&"half-configured");
+        let waits = self.packages.borrow().get(package) == Some(&"half-configured");
         if waits && (new || args.contains(&"--configure")) {
             if self.data.borrow().is_empty() {
-                self.data
-                    .borrow_mut()
-                    .extend(FIRST_DATA.iter().map(|name| name.to_string()));
+                self.make_data();
                 if self.cut.replace(false) {
                     bail!("killed");
                 }
                 self.root_has_a_password.set(true);
             }
-            self.packages.borrow_mut().insert(MYSQL.package.into(), "installed");
+            self.packages.borrow_mut().insert(package.into(), "installed");
             self.start();
         }
         Ok((true, String::new()))
@@ -590,10 +728,9 @@ fn a_new_installation_never_starts_without_its_settings() -> Result<()> {
         // The package's own rule has no try after a mistake in the files.
         assert!(!unit.contains("\nRestart=") && !unit.contains("RestartPreventExitStatus"));
         assert!(server.position("reset-failed mysql.service") < server.position("enable --now mysql.service"));
-        assert!(!Program::drop_in_text(7937, false).contains("ARENA"));
+        assert!(!drop_in_text(7937, false).contains("ARENA"));
         assert!(
-            !unit.contains("network-online")
-                && Program::drop_in_text(7937, true).contains("\nAfter=network-online.target\n")
+            !unit.contains("network-online") && drop_in_text(7937, true).contains("\nAfter=network-online.target\n")
         );
     }
     Ok(())
@@ -620,10 +757,7 @@ fn a_cut_right_after_the_installation_leaves_word_to_share_the_memory() {
     let calls = server.calls.borrow();
     let at = |text: String| calls.iter().position(|call| *call == text);
     let first = at(format!("write {mark}"));
-    assert!(
-        first.is_some() && first < at(format!("remove {UNFINISHED}")),
-        "{calls:#?}"
-    );
+    assert!(first.is_some() && first < at(format!("remove {STARTED}")), "{calls:#?}");
     assert_eq!(server.file(mark), None, "all is done");
 }
 
@@ -678,7 +812,8 @@ fn every_refusal_comes_before_the_first_change() {
     }
     // Left by a MySQL that somebody removed.
     package("mysql-server-8.0", "config-files").install("9.7").unwrap();
-    assert!(supported(&Server::new(), DatabaseKind::Mariadb).is_err());
+    assert!(supported(&Server::new(), DatabaseKind::Postgresql).is_err());
+    assert!(supported(&Server::new(), DatabaseKind::Mariadb).is_ok());
     assert!(supported(&Server::new(), DatabaseKind::Mysql).is_ok());
 
     let server = with(&|server| server.free.set(1 << 30));
@@ -706,29 +841,254 @@ fn a_source_that_cannot_be_read_leaves_nothing_behind() {
     assert_eq!(server.file(MYSQL.key_path), None);
 }
 
+/// A call without the folder of the key, which has another name each time.
+fn step(call: &str) -> &str {
+    call.split_once(" --homedir ").map_or(call, |(start, _)| start)
+}
+
 #[test]
 fn an_installation_goes_on_after_a_cut_at_every_step() {
-    let steps = {
-        let server = Server::new();
-        server.install("9.7").unwrap();
-        let calls = server.calls.take();
-        let unique: BTreeSet<String> = calls.into_iter().filter(|call| !call.contains('\n')).collect();
-        unique
-    };
-    assert!(steps.len() > 30, "{steps:#?}");
-    for step in steps {
-        let server = Server::new();
-        server.broken.set(String::leak(step.clone()));
-        let _ = server.install("9.7");
-        // Someone finishes the packages meanwhile, as unattended-upgrades does, or restarts the server.
-        server.broken.set("");
-        Php::new(&server, Duration::ZERO).repair().unwrap();
-        server
-            .install("9.7")
-            .unwrap_or_else(|error| panic!("after {step}: {error:#}"));
-        assert!(server.runs.get() && server.component.get(), "after {step}");
-        assert_eq!(server.file(UNFINISHED), None);
+    for program in [&MYSQL, &MARIADB] {
+        let version = program.kind.suggested();
+        let steps = {
+            let server = Server::with(program);
+            server.install(version).unwrap();
+            let calls = server.calls.take();
+            let unique: BTreeSet<String> = calls
+                .iter()
+                .map(|call| step(call).to_owned())
+                .filter(|call| !call.contains('\n'))
+                .collect();
+            unique
+        };
+        assert!(steps.len() > 30, "{steps:#?}");
+        for mark in [UNFINISHED, STARTED] {
+            for verb in ["write", "remove"] {
+                assert!(steps.contains(&format!("{verb} {mark}")), "{steps:#?}");
+            }
+        }
+        // One step fails and the agent takes back what it can, or the power fails there.
+        for (step, dies) in steps.iter().flat_map(|step| [(step, false), (step, true)]) {
+            let server = Server::with(program);
+            server.exactly.set(true);
+            server.broken.set(String::leak(step.clone()));
+            server.dies.set(dies);
+            let _ = server.install(version);
+            assert_eq!(server.broke.borrow().first(), Some(step));
+            if !(server.runs.get() && server.component.get()) {
+                assert_eq!(other(&server).unwrap(), None, "after {step}");
+            }
+            // Someone finishes the packages meanwhile, as unattended-upgrades does, or restarts the server.
+            server.exactly.set(false);
+            server.broken.set("");
+            server.dies.set(false);
+            Php::new(&server, Duration::ZERO).repair().unwrap();
+            server
+                .install(version)
+                .unwrap_or_else(|error| panic!("after {step}: {error:#}"));
+            assert!(server.runs.get() && server.component.get(), "after {step}");
+            assert_eq!((server.file(UNFINISHED), server.file(STARTED)), (None, None));
+            assert_eq!(other(&server).unwrap(), Some(program.kind), "after {step}");
+        }
     }
+}
+
+/// The power fails after the first start, or the program does not take the last statements.
+#[test]
+fn a_program_is_not_there_for_sites_before_it_is_finished() -> Result<()> {
+    for (program, last) in [
+        (&MARIADB, "DROP USER IF EXISTS 'mysql'"),
+        (&MYSQL, "INSTALL COMPONENT"),
+        (&MYSQL, "enable --now"),
+    ] {
+        let version = program.kind.suggested();
+        let server = Server::with(program);
+        server.broken.set(last);
+        assert!(server.install(version).is_err());
+        assert_eq!(server.runs.get(), last != "enable --now");
+        assert!(!server.component.get());
+        assert_eq!(other(&server)?, None, "{last}");
+        assert!(status(&server).is_empty());
+        assert_eq!(there(&server)?, Some(program.kind));
+
+        // The next run of the agent does the same, and the data stays.
+        let data = server.data.borrow().clone();
+        let _locks = host::site_locks(&server)?;
+        assert!(configure(&server).is_err());
+        assert_eq!(other(&server)?, None);
+        server.broken.set("");
+        configure(&server)?;
+        assert!(server.runs.get() && server.component.get());
+        assert_eq!(other(&server)?, Some(program.kind));
+        assert_eq!(server.file(STARTED), None);
+        assert_eq!(*server.data.borrow(), data);
+        let rules = server.file("/etc/systemd/system/sokmo-sites.slice").unwrap();
+        assert!(
+            rules.contains("MemoryMax=2283M") || program.kind == DatabaseKind::Mariadb,
+            "{rules}"
+        );
+    }
+    Ok(())
+}
+
+/// Two sources of the same maker, such as one that was left from an earlier setup.
+#[test]
+fn a_package_of_another_version_is_never_installed() -> Result<()> {
+    for (program, version, elsewhere) in [
+        (&MARIADB, "11.8", "https://deb.mariadb.org/12.3/ubuntu noble/main"),
+        (&MARIADB, "11.8", "http://archive.ubuntu.com/ubuntu noble/universe"),
+        (&MYSQL, "8.4", "http://repo.mysql.com/apt/ubuntu noble/mysql-9.7-lts"),
+    ] {
+        let server = Server::with(program);
+        server.elsewhere.set(elsewhere);
+        let files = server.files.borrow().clone();
+        assert_eq!(reason(server.install(version)), JobProblem::PackageSource);
+        assert_eq!(*server.files.borrow(), files, "{elsewhere}");
+        assert_eq!(server.called(" install -y"), 0);
+        server.elsewhere.set("");
+        server.install(version)?;
+    }
+    Ok(())
+}
+
+/// Nobody knows from which of the two apt would take it.
+#[test]
+fn a_package_that_another_source_has_too_is_never_installed() -> Result<()> {
+    for (program, also) in [
+        (&MARIADB, "https://mirror.example.com/mariadb/12.3/ubuntu noble/main"),
+        (&MARIADB, "https://deb.mariadb.org/12.3/ubuntu jammy/main"),
+        (&MYSQL, "https://mirror.example.com/apt/ubuntu noble/mysql-9.7-lts"),
+        (&MARIADB, "file:/srv/packages noble/main"),
+        (&MYSQL, "copy:/srv/packages ./"),
+    ] {
+        let version = program.kind.suggested();
+        let server = Server::with(program);
+        server.also.set(also);
+        let files = server.files.borrow().clone();
+        assert_eq!(reason(server.install(version)), JobProblem::PackageSource, "{also}");
+        assert_eq!(*server.files.borrow(), files, "{also}");
+        // The same source twice, as when somebody wrote it down before Sokmo.
+        let ours = server.program.get().source_files(version, "noble")[2].1.clone();
+        let uri = ours.lines().find_map(|line| line.strip_prefix("URIs: ")).unwrap();
+        let component = ours.lines().find_map(|line| line.strip_prefix("Components: ")).unwrap();
+        let twice = format!("{} noble/{component}", uri.trim_end_matches('/'));
+        server.also.set(String::leak(twice));
+        server.install(version)?;
+    }
+    Ok(())
+}
+
+const NIGHTLY: &str = "/etc/apt/apt.conf.d/51-sokmo-keep-database";
+
+/// As the setup of a server writes it.
+fn nightly(families: &[&str]) -> String {
+    let title = "// Managed by Sokmo. The database that was here before Sokmo stays as it is.\n";
+    let line = |family: &&str| format!("Unattended-Upgrade::Package-Blacklist:: \"^{family}\";\n");
+    title.to_owned() + &families.iter().map(line).collect::<String>()
+}
+
+#[test]
+fn a_database_of_sokmo_gets_its_nightly_updates_also_where_an_old_one_got_none() -> Result<()> {
+    for (program, family) in [(&MYSQL, "mysql"), (&MARIADB, "mariadb")] {
+        let version = program.kind.suggested();
+        let with = |server: &Server, families: &[&str]| {
+            server.files.borrow_mut().insert(NIGHTLY.into(), nightly(families));
+        };
+        let server = Server::with(program);
+        with(&server, &[family, "percona", "postgresql"]);
+        // Nothing of Sokmo is there after this, so the old rule stays.
+        for broken in ["apt-cache policy", "--download-only"] {
+            server.broken.set(broken);
+            assert!(server.install(version).is_err());
+            assert_eq!(
+                server.file(NIGHTLY),
+                Some(nightly(&[family, "percona", "postgresql"])),
+                "{broken}"
+            );
+        }
+        server.broken.set("");
+        server.install(version)?;
+        assert_eq!(server.file(NIGHTLY), Some(nightly(&["percona", "postgresql"])));
+
+        // An older agent left it, and the panel asks for the same installation again.
+        with(&server, &[family, "postgresql"]);
+        server.calls.take();
+        server.install(version)?;
+        assert_eq!(server.called("apt-get"), 0);
+        assert_eq!(server.file(NIGHTLY), Some(nightly(&["postgresql"])));
+        with(&server, &[family, "postgresql"]);
+        configure(&server)?;
+        assert_eq!(server.file(NIGHTLY), Some(nightly(&["postgresql"])));
+        with(&server, &[family]);
+        configure(&server)?;
+        assert_eq!(server.file(NIGHTLY), None);
+        configure(&server)?;
+        assert_eq!(server.file(NIGHTLY), None);
+    }
+    Ok(())
+}
+
+/// Agents before 0.17.0 wrote nothing down between the first start and this last step.
+#[test]
+fn a_new_agent_adds_what_an_older_one_left_out() -> Result<()> {
+    let server = Server::installed();
+    server.component.set(false);
+    configure(&server)?;
+    assert!(server.component.get());
+    server.calls.take();
+    configure(&server)?;
+    assert_eq!(server.called("INSTALL COMPONENT"), 0);
+
+    // MySQL 8.4 has the functions itself.
+    let server = Server::new();
+    server.install("8.4")?;
+    server.calls.take();
+    configure(&server)?;
+    assert_eq!((server.called("component"), server.component.get()), (0, false));
+    Ok(())
+}
+
+/// `database status` waits for no lock, so the installer goes on while it reads.
+#[test]
+fn a_look_between_two_steps_finds_no_program_that_is_not_finished() -> Result<()> {
+    for program in [&MYSQL, &MARIADB] {
+        let server = Server::with(program);
+        server.broken.set("--download-only");
+        assert!(server.install(program.kind.suggested()).is_err());
+        assert!(server.file(UNFINISHED).is_some());
+        server.passes.set(true);
+        assert_eq!(other(&server)?, None);
+        assert!(!server.passes.get() && server.file(STARTED).is_some());
+        assert_eq!(other(&server)?, None);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_refused_switch_leaves_the_files_of_the_first_try() -> Result<()> {
+    for (first, second) in [(&MYSQL, &MARIADB), (&MARIADB, &MYSQL)] {
+        let server = Server::with(first);
+        server.broken.set("--download-only");
+        assert!(server.install(first.kind.suggested()).is_err());
+        let files = server.files.borrow().clone();
+        assert!(files.contains_key(&first.drop_in_path()));
+        server.program.set(second);
+        server.fingerprint.set(second.fingerprint);
+        server.broken.set("apt-cache policy");
+        assert_eq!(
+            reason(server.install(second.kind.suggested())),
+            JobProblem::PackageSource
+        );
+        assert_eq!(*server.files.borrow(), files, "{:?}", second.kind);
+
+        // One file can no longer be written, not even as it was. All others come back.
+        let stuck = second.apt_path;
+        server.broken.set(stuck);
+        let error = server.install(second.kind.suggested()).unwrap_err();
+        assert!(format!("{error:#}").contains(stuck), "{error:#}");
+        assert_eq!(*server.files.borrow(), files, "{:?}", second.kind);
+    }
+    Ok(())
 }
 
 #[test]
@@ -807,7 +1167,7 @@ fn half_made_data_with_an_open_root_is_never_used() -> Result<()> {
         assert_eq!(reason(repair(&server)), JobProblem::ForeignDatabase, "{name}");
         assert_eq!(reason(server.install("9.7")), JobProblem::ForeignDatabase, "{name}");
         assert_eq!(*server.data.borrow(), data, "{name}");
-        let path = in_the_way(&server)?.unwrap();
+        let path = in_the_way(&server, server.program.get().kind)?.unwrap();
         assert_eq!(path, format!("/var/lib/mysql/{name}"));
     }
     for name in [
@@ -828,7 +1188,7 @@ fn half_made_data_with_an_open_root_is_never_used() -> Result<()> {
         server.cut.set(true);
         assert!(server.install("9.7").is_err());
         server.data.borrow_mut().insert(name.into());
-        assert_eq!(in_the_way(&server)?, None, "{name}");
+        assert_eq!(in_the_way(&server, server.program.get().kind)?, None, "{name}");
         server.install("9.7")?;
     }
     // Behind a link is something that a person put elsewhere.
@@ -840,7 +1200,7 @@ fn half_made_data_with_an_open_root_is_never_used() -> Result<()> {
         let data = server.data.borrow().clone();
         assert_eq!(reason(server.install("9.7")), JobProblem::ForeignDatabase, "{path}");
         assert_eq!(*server.data.borrow(), data, "{path}");
-        assert_eq!(in_the_way(&server)?.as_deref(), Some(path));
+        assert_eq!(in_the_way(&server, server.program.get().kind)?.as_deref(), Some(path));
     }
     // Nobody can find a file by a name with a `?` in it, or by half of it.
     let long = format!("/var/lib/mysql/{}.sql", "a".repeat(250));
@@ -903,7 +1263,7 @@ fn the_first_data_is_never_removed_through_a_link() {
 #[test]
 fn the_settings_follow_the_memory_and_the_neighbours() {
     let row = |memory, postgres, sites| {
-        let text = mysql_config::Settings::new(memory, postgres, sites).text();
+        let text = mysql_config::Settings::new(DatabaseKind::Mysql, memory, postgres, sites).text();
         let value = |name: &str| {
             let line = text
                 .lines()
@@ -1113,6 +1473,10 @@ fn the_status_never_fails_because_of_one_program() -> Result<()> {
     assert_eq!(status(&server), [down]);
     // It is not there before it is complete.
     server.files.borrow_mut().insert(UNFINISHED.into(), String::new());
+    assert_eq!(status(&server), []);
+    // Nor after its first start, before the rest is done.
+    server.files.borrow_mut().remove(UNFINISHED);
+    server.files.borrow_mut().insert(STARTED.into(), String::new());
     assert_eq!(status(&server), []);
     let answer = serde_json::to_string(&[ready])?;
     assert_eq!(serde_json::from_str::<Known<DatabaseProgram>>(&answer)?.len(), 1);
@@ -1565,5 +1929,383 @@ fn a_site_gets_its_database_on_its_own_server_and_takes_it_along() -> Result<()>
     assert_eq!(error.to_string(), "The site has its database in MySQL");
     sites::revoke(&server, &record(&server).site.database_identity(), true)?;
     assert!(server.accounts().is_empty() && server.databases.borrow().is_empty());
+    Ok(())
+}
+
+/// The files for MySQL on a server with 4 GB, as the agent wrote them before it knew MariaDB.
+#[test]
+fn mysql_gets_the_same_files_as_before() {
+    let server = Server::installed();
+    let mut text = String::new();
+    for path in [
+        MYSQL.pin_path,
+        MYSQL.source_path,
+        MYSQL.apt_path,
+        "/etc/systemd/system/mysql.service.d/50-sokmo.conf",
+        LISTEN,
+        SETTINGS,
+        STATE,
+    ] {
+        text += &format!("== {path}\n{}\n", server.file(path).unwrap());
+    }
+    assert_eq!(text, include_str!("mysql-files.txt"));
+}
+
+#[test]
+fn mariadb_comes_from_its_own_source_with_settings_that_it_knows() {
+    let [key, pin, source, apt] = MARIADB.source_files("12.3", "resolute");
+    assert!(key.1.starts_with("-----BEGIN PGP PUBLIC KEY BLOCK-----\n"));
+    // Ubuntu has packages with these names and sometimes this version too, and the maker has other versions.
+    assert_eq!(
+        pin.1,
+        "Package: libmariadb3 mariadb-* mysql-common\nPin: release o=Ubuntu\nPin-Priority: 500\n\n\
+         Package: libmariadb3 mariadb-* mysql-common\nPin: version 1:12.3.*\nPin-Priority: 600\n\n\
+         Package: galera-4\nPin: origin deb.mariadb.org\nPin-Priority: 600\n\n\
+         Package: *\nPin: origin deb.mariadb.org\nPin-Priority: -1\n"
+    );
+    assert_eq!(
+        source.1,
+        "# Managed by the sokmo-agent package.\nTypes: deb\nURIs: https://deb.mariadb.org/12.3/ubuntu/\n\
+         Suites: resolute\nComponents: main\nSigned-By: /usr/share/keyrings/sokmo-mariadb.asc\n"
+    );
+    assert!(apt.1.contains("\"origin=MariaDB,codename=${distro_codename}\""));
+
+    for version in ["12.3", "11.8"] {
+        let server = Server::with(&MARIADB);
+        // MySQL has nothing for this processor.
+        server.processor.set("arm64\n");
+        server.install(version).unwrap();
+        assert!(server.runs.get() && server.component.get());
+        assert_eq!(other(&server).unwrap(), Some(DatabaseKind::Mariadb));
+        let package = server.position("install -y --no-remove --no-install-recommends mariadb-server");
+        for earlier in [MARIADB.pin_path, UNFINISHED, STATE, MARIADB.listen, MARIADB.settings] {
+            assert!(server.position(earlier) < package, "{earlier}");
+        }
+        assert!(!server.files.borrow().keys().any(|path| path.contains("sokmo-mysql")));
+        assert!(!server.calls.borrow().iter().any(|call| call.contains("COMPONENT")));
+        assert_eq!(
+            server.file(MARIADB.listen).unwrap(),
+            "# Managed by Sokmo. Edits are overwritten by the next agent.\n[mysqld]\n\
+             bind_address = 127.0.0.1\nskip_name_resolve = ON\n"
+        );
+        assert_eq!(
+            server.file(MARIADB.settings).unwrap(),
+            "# Managed by Sokmo. Edits are overwritten by the next agent.\n[mysqld]\n\
+             innodb_buffer_pool_size = 805306368\ninnodb_log_file_size = 805306368\nkey_buffer_size = 8388608\n\
+             max_connections = 200\ntable_open_cache = 3072\ntable_definition_cache = 2000\n\
+             aria_pagecache_buffer_size = 100663296\nperformance_schema = OFF\ntmpdir = /var/tmp\n\
+             local_infile = OFF\nskip_log_bin\n"
+        );
+        // Twice does nothing.
+        server.calls.take();
+        server.install(version).unwrap();
+        assert!(!server.calls.borrow().iter().any(|call| call.contains("apt-get")));
+    }
+}
+
+#[test]
+fn a_profile_of_ubuntu_does_not_stop_mariadb() -> Result<()> {
+    let file = |server: &Server, path: &str| server.files.borrow_mut().insert(path.into(), String::new());
+    // Its package was removed, but not its settings.
+    let server = Server::with(&MARIADB);
+    file(&server, PROFILE);
+    let error = server.install("12.3").unwrap_err();
+    assert_eq!(error.downcast_ref(), Some(&JobProblem::ForeignDatabase));
+    assert_eq!(in_the_way(&server, DatabaseKind::Mariadb)?.as_deref(), Some(PROFILE));
+    assert_eq!(server.file(MARIADB.source_path), None);
+    // MySQL has another one.
+    let mysql = Server::new();
+    file(&mysql, PROFILE);
+    file(&mysql, PROFILES);
+    mysql.install("9.7")?;
+    assert!(!mysql.calls.borrow().iter().any(|call| call.contains(PROFILES)));
+
+    // The file is gone, and the kernel has it still.
+    server.files.borrow_mut().remove(PROFILE);
+    file(&server, PROFILES);
+    server.install("12.3")?;
+    assert!(server.position(&format!("{PROFILES} --remove")) < server.position("install -y --no-remove"));
+
+    // Somebody brings the file back later. MariaDB runs with it, and once it is down nothing takes it away.
+    file(&server, PROFILE);
+    server.calls.take();
+    server.install("12.3")?;
+    server.runs.set(false);
+    assert_eq!(reason(server.install("12.3")), JobProblem::ForeignDatabase);
+    assert_eq!(in_the_way(&server, DatabaseKind::Mariadb)?.as_deref(), Some(PROFILE));
+    assert_eq!((server.called(PROFILES), server.called("apt-get")), (0, 0));
+    Ok(())
+}
+
+#[test]
+fn mysql_and_mariadb_are_never_on_one_server() -> Result<()> {
+    use JobProblem::*;
+    let with = |change: &dyn Fn(&Server)| {
+        let server = Server::with(&MARIADB);
+        change(&server);
+        server
+    };
+    let package = |name: &str| {
+        with(&|server| {
+            server.packages.borrow_mut().insert(name.into(), "installed");
+        })
+    };
+    let there = |kind: &str, version: &str| {
+        with(&|server| {
+            let text = format!(r#"{{"kind":"{kind}","version":"{version}"}}"#);
+            server.files.borrow_mut().insert(STATE.into(), text);
+        })
+    };
+    for (server, problem) in [
+        (there("mysql", "9.7"), OtherDatabaseProgram),
+        (there("mariadb", "11.8"), OtherDatabaseVersion),
+        (package("mysql-community-server"), OtherDatabaseProgram),
+        (package("mysql-server-8.0"), OtherDatabaseProgram),
+        // The one of Ubuntu, or one that a person installed.
+        (package("mariadb-server"), ForeignDatabase),
+        (
+            with(&|server| server.processor.set("riscv64\n")),
+            NoPackagesForProcessor,
+        ),
+    ] {
+        let files = server.files.borrow().clone();
+        assert_eq!(reason(server.install("12.3")), problem);
+        assert_eq!(*server.files.borrow(), files, "{problem:?}");
+    }
+
+    // A try that ended before its first package binds the server to nothing, in both directions. And
+    // nothing of it stays, because its files would be read by the other program.
+    for (first, second) in [(&MYSQL, &MARIADB), (&MARIADB, &MYSQL)] {
+        let server = Server::with(first);
+        server.broken.set("--download-only");
+        assert_eq!(
+            reason(server.install(first.kind.suggested())),
+            JobProblem::PackagesFailed
+        );
+        assert!(server.file(first.settings).is_some());
+        server.broken.set("");
+        server.program.set(second);
+        server.fingerprint.set(second.fingerprint);
+        server.install(second.kind.suggested())?;
+        assert_eq!(other(&server)?, Some(second.kind));
+        let drop_in = first.drop_in_path();
+        for path in [
+            first.key_path,
+            first.source_path,
+            first.pin_path,
+            first.apt_path,
+            first.listen,
+            first.settings,
+            &drop_in,
+        ] {
+            assert_eq!(server.file(path), None, "{path}");
+        }
+    }
+    Ok(())
+}
+
+/// The power can fail after the files of the source are there, and before it is written down whose they are.
+#[test]
+fn a_source_that_nobody_wrote_down_does_not_stay_beside_the_other_program() -> Result<()> {
+    for (first, second) in [(&MYSQL, &MARIADB), (&MARIADB, &MYSQL)] {
+        let server = Server::with(second);
+        let left = first.source_files(first.kind.suggested(), "noble");
+        for (path, text) in &left {
+            server.files.borrow_mut().insert((*path).into(), text.clone());
+        }
+        server.install(second.kind.suggested())?;
+        for (path, _) in &left {
+            assert_eq!(server.file(path), None, "{path}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn half_made_data_of_mariadb_is_made_again_and_nothing_else_is_removed() -> Result<()> {
+    let cut = || {
+        let server = Server::with(&MARIADB);
+        server.cut.set(true);
+        assert!(server.install("12.3").is_err());
+        server
+    };
+    let server = cut();
+    Php::new(&server, Duration::ZERO).repair()?;
+    assert!(!server.runs.get());
+    assert_eq!(other(&server)?, None, "no site may reach it");
+    server.install("12.3")?;
+    assert!(server.runs.get());
+    server.position("first data");
+
+    for name in [
+        "shop",
+        "mysql/shop.frm",
+        "mysql/user.CSV",
+        "sys/shop.frm",
+        "debian-10.11.flag",
+        "auto.cnf",
+    ] {
+        let server = cut();
+        server.data.borrow_mut().insert(name.into());
+        let data = server.data.borrow().clone();
+        assert_eq!(reason(server.install("12.3")), JobProblem::ForeignDatabase, "{name}");
+        assert_eq!(*server.data.borrow(), data, "{name}");
+        assert_eq!(
+            in_the_way(&server, server.program.get().kind)?.unwrap(),
+            format!("/var/lib/mysql/{name}")
+        );
+    }
+    Ok(())
+}
+
+/// Memory for each of its caches, or a server gets more programs than it can hold.
+#[test]
+fn the_memory_of_mariadb_has_room_for_all_its_caches() -> Result<()> {
+    for role in ["app", "app_database", "database"] {
+        for memory in [1963, 3915, 7937, 15990, 64000] {
+            let server = Server::with(&MARIADB);
+            let file = "/var/lib/sokmo/role.json".to_owned();
+            server.files.borrow_mut().insert(file, format!("\"{role}\""));
+            server.memory.set(memory);
+            server.install("12.3")?;
+            let settings = server.file(MARIADB.settings).unwrap();
+            let caches: u64 = [
+                "innodb_buffer_pool_size",
+                "aria_pagecache_buffer_size",
+                "key_buffer_size",
+            ]
+            .map(|name| {
+                let line = settings.lines().find_map(|line| line.strip_prefix(name));
+                line.unwrap().trim_start_matches(" = ").parse::<u64>().unwrap()
+            })
+            .iter()
+            .sum();
+            let most = beside(&server)?.unwrap().memory_limit_bytes.unwrap();
+            // It held 224 MB after a busy time, with caches of 152.
+            assert!(
+                caches + (72 << 20) <= most,
+                "{role} {memory}: {} of {}",
+                caches >> 20,
+                most >> 20
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn mariadb_changes_settings_without_a_restart_where_it_can() -> Result<()> {
+    let server = Server::installed_with(&MARIADB);
+    configure(&server)?;
+    let restarts = || server.restarts.get();
+    assert_eq!((restarts(), pending(&server)?), (0, Some(false)));
+
+    server.apps.set(1);
+    server.memory.set(1963);
+    configure(&server)?;
+    server.position("SET GLOBAL innodb_buffer_pool_size = 268435456;");
+    // It reads the size for temporary tables on the disk only when it starts.
+    assert_eq!((restarts(), pending(&server)?), (0, Some(true)));
+    let most = || Ok::<_, anyhow::Error>(beside(&server)?.unwrap().memory_limit_bytes.unwrap() >> 20);
+    assert_eq!(most()?, 256 + 128 - 16 + 96);
+    restart(&server, DatabaseKind::Mariadb)?;
+    assert_eq!(most()?, 256 + 128 - 16 + 32);
+    assert_eq!((restarts(), pending(&server)?), (1, Some(false)));
+    assert!(restart(&server, DatabaseKind::Mysql).is_err());
+
+    let before = server.file(MARIADB.settings);
+    server.memory.set(3915);
+    server.broken.set("--verbose --help");
+    assert!(configure(&server).is_err());
+    assert_eq!(server.file(MARIADB.settings), before);
+    server.broken.set("");
+
+    let status = beside(&server)?.unwrap();
+    assert_eq!(
+        (status.kind, status.version.as_str()),
+        (DatabaseKind::Mariadb, "12.3.4")
+    );
+    Ok(())
+}
+
+fn in_mariadb(mut body: serde_json::Value) -> serde_json::Value {
+    body["site"]["kind"] = "mariadb".into();
+    body
+}
+
+#[test]
+fn a_database_server_opens_mariadb_for_one_address_and_closes_it_again() -> Result<()> {
+    let server = Server::installed_with(&MARIADB);
+    let role = "/var/lib/sokmo/role.json";
+    server.files.borrow_mut().insert(role.into(), "\"database\"".into());
+    assert!(
+        remote(&server, &grant("shop", NEAR, HERE, false)).is_err(),
+        "it is no MySQL"
+    );
+
+    let body = in_mariadb(grant("shop", NEAR, HERE, false));
+    for _ in 0..2 {
+        remote(&server, &body)?;
+    }
+    assert_eq!(server.restarts.get(), 1);
+    assert_eq!(server.accounts(), ["shop@10.8.1.4", "shop@localhost"]);
+    server.position("ufw allow from 10.8.1.4 to any port 3306 proto tcp comment MariaDB (Sokmo)");
+    // MariaDB could write the statement down, so the password is in none.
+    assert_eq!(server.called(PASSWORD), 0);
+    assert!(
+        server
+            .file(&MARIADB.drop_in_path())
+            .unwrap()
+            .contains("database listen")
+    );
+
+    server.addresses.set("127.0.0.1");
+    listen::refresh(&server)?;
+    let listen = server.file(MARIADB.listen).unwrap();
+    assert!(listen.contains("bind_address = 127.0.0.1\n"));
+    server.addresses.set("127.0.0.1 10.8.2.8 203.0.113.9");
+    remote(&server, &serde_json::json!({ "operation": "sizes" }))?;
+    remote(&server, &in_mariadb(revoke("shop", true)))?;
+    assert!(server.databases.borrow().is_empty() && server.accounts().is_empty());
+    Ok(())
+}
+
+/// MariaDB learns the names of the files with the certificate only when it starts.
+#[test]
+fn public_access_to_mariadb_waits_for_a_start_with_the_certificate() -> Result<()> {
+    let server = Server::installed_with(&MARIADB);
+    let role = "/var/lib/sokmo/role.json";
+    server.files.borrow_mut().insert(role.into(), "\"database\"".into());
+    server.apps.set(1);
+    let body = in_mariadb(grant("shop", "203.0.113.4", "203.0.113.9", true));
+    let error = remote(&server, &body).unwrap_err().to_string();
+    assert!(
+        error.starts_with("Restart MariaDB on the database server to bind its public address"),
+        "{error}"
+    );
+    assert!(server.accounts().is_empty() && server.called("ufw allow") == 0);
+    restart(&server, DatabaseKind::Mariadb)?;
+    remote(&server, &body)?;
+    assert_eq!(
+        server.called("REQUIRE SSL WITH MAX_USER_CONNECTIONS 31 ACCOUNT UNLOCK"),
+        1
+    );
+    assert_eq!((server.restarts.get(), pending(&server)?), (1, Some(false)));
+
+    // A new certificate comes without a restart.
+    let certificate = in_mariadb(serde_json::json!({ "operation": "certificate", "site": site("shop") }));
+    server.files.borrow_mut().remove("/etc/mysql/sokmo-tls/server.pem");
+    remote(&server, &certificate)?;
+    assert!(server.called("sql FLUSH SSL;") > 0);
+    assert_eq!((server.called("RELOAD TLS"), server.restarts.get()), (0, 1));
+
+    // One that listens there already, but began without a certificate, or with a part from somewhere else.
+    for name in ["ssl_cert", "ssl_ca", "ssl_key"] {
+        server.live.borrow_mut().insert(name.into(), "/etc/ssl/own.pem".into());
+        let error = remote(&server, &body).unwrap_err().to_string();
+        assert!(error.starts_with("Restart MariaDB on the database server"), "{error}");
+        restart(&server, DatabaseKind::Mariadb)?;
+        remote(&server, &body)?;
+    }
     Ok(())
 }

@@ -17,7 +17,7 @@ use sokmo_engine::SiteTarget;
 use sokmo_engine::updates::changes::{ProgramChange, SAME_CHANGE, ServerChange, ServerChanges, StoppedService};
 
 use crate::SYSTEMCTL;
-use crate::database::MYSQL_UNIT;
+use crate::database::program::{MARIADB, MYSQL};
 use crate::host::{self, Host};
 use crate::jobs::is_job_unit;
 use crate::php::{dpkg_is_busy, while_dpkg_works};
@@ -421,7 +421,8 @@ impl<'a, H: Host> Changes<'a, H> {
         let web_server = self.web_server();
         let mut services = Vec::new();
         for unit in before {
-            let needed = *unit == web_server || *unit == MYSQL_UNIT || unit.starts_with("postgresql@");
+            let database = [MYSQL.unit, MARIADB.unit].contains(&unit.as_str()) || unit.starts_with("postgresql@");
+            let needed = *unit == web_server || database;
             if !failing.contains(unit) && (!needed || running.contains(unit)) {
                 continue;
             }

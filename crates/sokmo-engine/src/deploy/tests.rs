@@ -2470,6 +2470,50 @@ async fn a_manual_rollback_checks_and_diagnoses_the_chosen_release() {
     ));
 }
 
+/// The words of the clients of MariaDB are also those of other programs.
+#[tokio::test(start_paused = true)]
+async fn a_release_that_misses_its_cache_goes_back_while_the_database_answers() {
+    for database in ["mysql", "mariadb"] {
+        let report = HEALTHY.replacen('{', &format!(r#"{{"database":"{database}","#), 1);
+        for (line, goes_back) in [
+            ("Can't connect to server on 127.0.0.1:6379", true),
+            // The number of the request, not the port.
+            ("Request 3306: Can't connect to server on 127.0.0.1:6379", true),
+            ("Connection refused at 127.0.0.1:6379 after 3306 ms", true),
+            // A part of the address.
+            ("Can't connect to server on [2001:db8:3306::1]:6379", true),
+            ("Can't connect to server on '[2001:db8::1]:3306' (111)", false),
+            (
+                "Can't connect to server on 127.0.0.1:6379, the data is on db:3306",
+                true,
+            ),
+            (
+                "Can't connect to server on 127.0.0.1:6379 (Connection refused), the data is on db:3306",
+                true,
+            ),
+            ("Can't connect to server on db.internal, port 3306 (111)", false),
+            ("Can't connect to server on 'db.internal' port 3306", false),
+            ("Can't connect to server on db.internal, port 6379 after 3306 ms", true),
+            ("Can't connect to server on '127.0.0.1:3306' (111)", false),
+            (
+                "ERROR 2002 (HY000): Can't connect to server on '127.0.0.1' (111)",
+                false,
+            ),
+        ] {
+            let runner = fake_server();
+            let report = report.replace("[]", &format!(r#"["{line}"]"#));
+            runner.on_key("site.diagnose", FakeResponse::ok().stdout(report));
+            let outcome = run_deploy(&agent_plan(), &runner, &FakeHealthChecker::always(503), &mut |_| {}).await;
+            let as_expected = if goes_back {
+                matches!(outcome, DeployOutcome::RolledBack { .. })
+            } else {
+                matches!(outcome, DeployOutcome::ServerProblem { .. })
+            };
+            assert!(as_expected, "{database}, {line}: {outcome:?}");
+        }
+    }
+}
+
 /// The app server of a pair has no PostgreSQL, and that is no reason to keep a broken release.
 #[tokio::test(start_paused = true)]
 async fn a_database_on_another_server_never_keeps_a_broken_release() {

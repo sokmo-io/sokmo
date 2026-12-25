@@ -114,30 +114,31 @@ pub fn kept(sites: bool) -> u64 {
 
 /// What a program gets from the agent on a server with this much memory. `two` is whether it shares the
 /// server with another one: then both get a smaller cache. Measured on servers of 1, 2 and 4 GB: MySQL
-/// 9.7 holds 170 to 224 MB at rest, and 322 MB under work with the smallest cache.
+/// 9.7 holds 170 to 224 MB at rest, and 322 MB under work with the smallest cache. MariaDB 12.3 holds 110 MB
+/// at rest and 224 MB after the same work.
 pub fn need(kind: DatabaseKind, memory: u64, two: bool, sites: bool) -> DatabaseNeed {
-    let beside = database_beside_cache(kind, memory);
     let shared = database_cache(memory, two);
-    let cache = if kind == DatabaseKind::Mysql && !sites {
+    let beside = |cache| database_beside_cache(kind, cache, memory);
+    let cache = if kind != DatabaseKind::Postgresql && !sites {
         // Without sites it takes half of what is left for its cache.
         let postgres = if two {
-            shared + database_beside_cache(DatabaseKind::Postgresql, memory)
+            shared + database_beside_cache(DatabaseKind::Postgresql, shared, memory)
         } else {
             0
         };
-        let left = memory.saturating_sub(kept(sites) + beside + postgres);
+        let left = memory.saturating_sub(kept(sites) + beside(shared) + postgres);
         (left / 2 / 128 * 128).max(shared)
     } else {
         shared
     };
     let now = match kind {
         DatabaseKind::Postgresql => 60,
-        DatabaseKind::Mysql => beside,
+        DatabaseKind::Mysql => beside(cache),
         DatabaseKind::Mariadb => 110,
     };
     DatabaseNeed {
         now,
-        most: cache + beside,
+        most: cache + beside(cache),
     }
 }
 
@@ -145,7 +146,7 @@ pub fn need(kind: DatabaseKind, memory: u64, two: bool, sites: bool) -> Database
 mod tests {
     use super::*;
     use crate::php::room::database_fits;
-    use DatabaseKind::{Mysql, Postgresql};
+    use DatabaseKind::{Mariadb, Mysql, Postgresql};
 
     /// The panel can be older than the agent of a server.
     #[test]
@@ -178,8 +179,10 @@ mod tests {
         // Together they fit wherever the agent lets both in.
         for memory in [1963, 3915, 7937] {
             for sites in [true, false] {
-                let both = need(Postgresql, memory, true, sites).most + need(Mysql, memory, true, sites).most;
-                assert!(kept(sites) + both <= memory, "{memory} {sites}");
+                for other in [Mysql, Mariadb] {
+                    let both = need(Postgresql, memory, true, sites).most + need(other, memory, true, sites).most;
+                    assert!(kept(sites) + both <= memory, "{other:?} {memory} {sites}");
+                }
             }
         }
     }
@@ -194,6 +197,10 @@ mod tests {
         assert_eq!(need(Mysql, 7937, true, true).most, 1280 + 448);
         // A server for databases alone has no sites to leave room for.
         assert_eq!(need(Mysql, 3915, true, false).most, 1280 + 224);
+        // MariaDB has a second cache, which grows with the first. 16 MB of it are in the 128.
+        assert_eq!(need(Mariadb, 1963, true, true).most, 128 + 128);
+        assert_eq!(need(Mariadb, 3915, true, true).most, 512 + 128 + 48);
+        assert_eq!(need(Mariadb, 3915, true, false).most, 1280 + 128 + 144);
     }
 
     #[test]

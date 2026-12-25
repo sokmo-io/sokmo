@@ -38,22 +38,29 @@ pub fn database_cache(memory: u64, two: bool) -> u64 {
 pub const MEASURES_ITSELF: u64 = 7500;
 
 /// What a program holds beside its full cache after a busy time. Measured on 1, 2 and 4 GB. While 40
-/// clients sort and count at once, MySQL takes up to 360.
-pub fn database_beside_cache(kind: DatabaseKind, memory: u64) -> u64 {
+/// clients sort and count at once, MySQL takes up to 360. MariaDB was measured with the smallest
+/// [`temporary_cache`].
+pub fn database_beside_cache(kind: DatabaseKind, cache: u64, memory: u64) -> u64 {
     match kind {
-        DatabaseKind::Postgresql | DatabaseKind::Mariadb => 128,
+        DatabaseKind::Postgresql => 128,
+        DatabaseKind::Mariadb => 128 + temporary_cache(cache) - temporary_cache(0),
         DatabaseKind::Mysql if memory >= MEASURES_ITSELF => 448,
         DatabaseKind::Mysql => 224,
     }
+}
+
+/// For all temporary tables of MySQL or MariaDB together, beside its cache. Larger ones go to the disk.
+pub fn temporary_cache(cache: u64) -> u64 {
+    (cache / 8).clamp(16, 256)
 }
 
 /// Whether `other` fits on a server with this much memory, also when it is busy, beside PostgreSQL if
 /// `postgres`, and beside what Ubuntu and the sites always keep.
 pub fn database_fits(memory: u64, other: DatabaseKind, postgres: bool, sites: bool) -> bool {
     let cache = database_cache(memory, postgres);
-    let mut needed = if sites { 600 } else { 384 } + cache + database_beside_cache(other, memory);
+    let mut needed = if sites { 600 } else { 384 } + cache + database_beside_cache(other, cache, memory);
     if postgres {
-        needed += cache + database_beside_cache(DatabaseKind::Postgresql, memory);
+        needed += cache + database_beside_cache(DatabaseKind::Postgresql, cache, memory);
     }
     needed <= memory
 }
@@ -64,7 +71,8 @@ pub fn sites_memory_beside(memory: u64, other: Option<DatabaseKind>) -> (u64, u6
         return sites_memory(memory);
     };
     // One alone never takes more than two together.
-    let databases = 2 * database_cache(memory, true) + database_beside_cache(other, memory);
+    let cache = database_cache(memory, true);
+    let databases = 2 * cache + database_beside_cache(other, cache, memory);
     let max = memory.saturating_sub(databases + 384).max(256);
     (max * 9 / 10, max)
 }

@@ -274,7 +274,7 @@ impl<H: Host> Jobs<'_, H> {
                 })?;
                 status.space = space;
                 if problem == Some(JobProblem::ForeignDatabase) {
-                    status.in_the_way = database::in_the_way(self.host)?;
+                    status.in_the_way = database::in_the_way(self.host, *program)?;
                 }
                 problem
             }
@@ -378,7 +378,7 @@ impl<H: Host> Jobs<'_, H> {
         database: &DatabaseIdentity,
         upload: Option<&Upload>,
     ) -> Result<Option<JobProblem>> {
-        if database.kind == DatabaseKind::Mysql {
+        if database.kind != DatabaseKind::Postgresql {
             return self.dump_mysql(status, database, upload);
         }
         let Ok(version) = version(self.host) else {
@@ -413,10 +413,10 @@ impl<H: Host> Jobs<'_, H> {
         };
         (status.release, status.unsteady) = (Some(source.release), source.unsteady);
         let result = match upload {
-            Some(upload) => self.back_up(status, mysql.mysqldump(), upload),
+            Some(upload) => self.back_up(status, mysql.dump()?, upload),
             None => {
                 let size = Cell::new(0);
-                let problem = dump_script(mysql.mysqldump(), &mut Counted(&size), |_| {
+                let problem = dump_script(mysql.dump()?, &mut Counted(&size), |_| {
                     status.bytes = size.get();
                     self.write(status)
                 });
@@ -425,7 +425,7 @@ impl<H: Host> Jobs<'_, H> {
             }
         };
         // The account that is left when this fails can only read, and the next job removes it.
-        let _ = mysql::clean(self.host);
+        let _ = mysql::clean(self.host, database.kind);
         result
     }
 
@@ -436,15 +436,15 @@ impl<H: Host> Jobs<'_, H> {
         let encryptor = age::Encryptor::with_recipients(std::iter::once(&recipient as _))?;
         let result = (|| {
             let mut sealed = encryptor.wrap_output(Parts::new(upload, &sent))?;
-            let mysql = status.database == DatabaseKind::Mysql;
+            let postgresql = status.database == DatabaseKind::Postgresql;
             let tell = |_| {
                 status.bytes = sent.bytes.get();
                 self.write(status)
             };
-            let problem = if mysql {
-                dump_script(command, &mut sealed, tell)?
-            } else {
+            let problem = if postgresql {
                 dump(command, &mut sealed, tell)?
+            } else {
+                dump_script(command, &mut sealed, tell)?
             };
             if problem.is_none() {
                 sealed.finish()?.finish()?;
@@ -467,7 +467,7 @@ impl<H: Host> Jobs<'_, H> {
         };
         let id = status.id.clone();
         let tested = match work {
-            JobWork::RestoreDatabase { database, download, .. } if database.kind == DatabaseKind::Mysql => {
+            JobWork::RestoreDatabase { database, download, .. } if database.kind != DatabaseKind::Postgresql => {
                 let mysql = Mysql {
                     host: self.host,
                     bin: "/usr/bin",
@@ -554,9 +554,10 @@ impl<H: Host> Jobs<'_, H> {
             self.repair(status);
             return Ok(Some(JobProblem::MemoryLimit));
         }
-        // At a shutdown, systemd ends such a job before PostgreSQL, but not before MySQL.
-        let hurt =
-            status.kind == JobKind::ChangePhp || status.database == DatabaseKind::Mysql || self.lane == Lane::Builds;
+        // At a shutdown, systemd ends such a job before PostgreSQL, but not before MySQL or MariaDB.
+        let hurt = status.kind == JobKind::ChangePhp
+            || status.database != DatabaseKind::Postgresql
+            || self.lane == Lane::Builds;
         if problem.is_some() && hurt && change::server_stops(self.host) {
             return Ok(Some(JobProblem::Interrupted));
         }
@@ -664,7 +665,7 @@ impl<H: Host> Jobs<'_, H> {
             JobWork::SetComposer { .. } => return build::prepare(self.host, self.root()),
         };
         // The same mark that guards a site's database everywhere else.
-        if database.kind == DatabaseKind::Mysql {
+        if database.kind != DatabaseKind::Postgresql {
             return database::sites::known(self.host, database).context("This server has no such site database");
         }
         let DatabaseIdentity { name, owner, .. } = database;
@@ -755,11 +756,11 @@ impl<H: Host> Jobs<'_, H> {
         // Before the result: without one, this is tried again.
         if state != JobState::Succeeded {
             match (status.kind, status.database) {
-                (JobKind::RestoreDatabase, DatabaseKind::Mysql) => mysql::clean(self.host)?,
-                (JobKind::RestoreDatabase, _) => restore::clean(self.host, &status.id)?,
+                (JobKind::RestoreDatabase, DatabaseKind::Postgresql) => restore::clean(self.host, &status.id)?,
+                (_, DatabaseKind::Postgresql) => {}
+                (JobKind::RestoreDatabase, program) => mysql::clean(self.host, program)?,
                 // An account that can only read is no reason to keep the result back.
-                (_, DatabaseKind::Mysql) => drop(mysql::clean(self.host)),
-                _ => {}
+                (_, program) => drop(mysql::clean(self.host, program)),
             }
         }
         if self.lane == Lane::Builds {

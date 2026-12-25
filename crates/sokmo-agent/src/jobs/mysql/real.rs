@@ -1,10 +1,12 @@
-//! With a real MySQL, which `scripts/test-mysql-versions.sh` starts: its root is the current user, over the
-//! socket that the programs know. `SOKMO_TEST_MYSQL_BIN` has the folder of the programs, and
+//! With a real MySQL or MariaDB, which `scripts/test-mysql-versions.sh` starts: its root is the current
+//! user, over the socket that the programs know. `SOKMO_TEST_MYSQL_BIN` has the folder of the programs, and
 //! `SOKMO_TEST_DUMPS` one for the backups that another version reads.
 
+use std::cell::RefCell;
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::PathBuf;
+use std::process::{Command, Stdio};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use flate2::read::GzDecoder;
@@ -43,19 +45,64 @@ CREATE VIEW asks AS SELECT id, two() AS two FROM accounts;
 CREATE EVENT tick ON SCHEDULE EVERY 1 DAY STARTS '2036-01-01 00:00:00' DO DELETE FROM orders WHERE id = 1;
 ";
 
-/// The programs of one version in the place of those in `/usr/bin`.
-struct Real(String);
+/// Only MariaDB has these: a table that keeps its old rows, and numbers of their own.
+const MORE_OF_MARIADB: &str = r"
+CREATE TABLE prices (id INT PRIMARY KEY, price INT NOT NULL) WITH SYSTEM VERSIONING;
+INSERT INTO prices VALUES (1, 10), (2, 20);
+UPDATE prices SET price = price + 1;
+CREATE SEQUENCE numbers START WITH 7;
+CREATE TABLE places (id UUID PRIMARY KEY DEFAULT UUID(), ip INET6);
+INSERT INTO places (ip) VALUES ('2001:db8::1');
+";
+
+/// The programs of one version in the place of those in `/usr/bin`, and what the last one got.
+struct Real(String, RefCell<Vec<String>>);
+
+/// Runs `timeout` as the agent does, and gives back what the client says about an error.
+fn said(args: &[String], sql: &str) -> String {
+    let mut child = Command::new("/usr/bin/timeout")
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(sql.as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    let error = String::from_utf8(out.stderr).unwrap();
+    assert!(!out.status.success() && error.contains("nowhere"), "{error}");
+    error
+}
+
+impl Real {
+    fn kind(&self) -> DatabaseKind {
+        if PathBuf::from(&self.0).join("mariadb").exists() {
+            DatabaseKind::Mariadb
+        } else {
+            DatabaseKind::Mysql
+        }
+    }
+}
 
 impl Host for Real {
+    fn config(&self, path: &str) -> Result<Option<String>> {
+        assert_eq!(path, "/var/lib/sokmo/database.json");
+        Ok(Some(format!(r#"{{"kind":"{}","version":"1"}}"#, self.kind().key())))
+    }
+
     fn run(&self, program: &str, args: &[&str], input: &[u8], allowed: &[i32]) -> Result<String> {
         match program {
             "/usr/bin/df" => Ok(format!("Avail\n{}\n", u64::MAX / 2)),
             "/usr/bin/timeout" => {
-                let mysql = format!("{}/mysql", self.0);
+                let (usual, client) = (
+                    format!("/usr/bin/{}", self.kind().key()),
+                    format!("{}/{}", self.0, self.kind().key()),
+                );
                 let args: Vec<_> = args
                     .iter()
-                    .map(|arg| if *arg == "/usr/bin/mysql" { &mysql } else { *arg })
+                    .map(|arg| if **arg == usual { &client } else { *arg })
                     .collect();
+                self.1.replace(args.iter().map(|arg| arg.to_string()).collect());
                 System.run(program, &args, input, allowed)
             }
             _ => anyhow::bail!("unexpected {program}"),
@@ -73,16 +120,26 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         static ALONE: Mutex<()> = Mutex::new(());
+        let host = Real(
+            std::env::var("SOKMO_TEST_MYSQL_BIN").expect("SOKMO_TEST_MYSQL_BIN"),
+            RefCell::default(),
+        );
+        let kind = host.kind();
+        let more = if kind == DatabaseKind::Mariadb {
+            MORE_OF_MARIADB
+        } else {
+            ""
+        };
         let fixture = Self {
-            host: Real(std::env::var("SOKMO_TEST_MYSQL_BIN").expect("SOKMO_TEST_MYSQL_BIN")),
+            host,
             site: DatabaseIdentity {
                 name: SHOP.into(),
                 owner: "owner-1".into(),
-                kind: DatabaseKind::Mysql,
+                kind,
             },
             _alone: ALONE.lock().unwrap_or_else(PoisonError::into_inner),
         };
-        clean(&fixture.host).unwrap();
+        clean(&fixture.host, kind).unwrap();
         fixture.sql(&format!(
             "DROP DATABASE IF EXISTS {SHOP};
              DROP DATABASE IF EXISTS {OTHER};
@@ -91,7 +148,7 @@ impl Fixture {
              INSERT INTO {OTHER}.kept VALUES (7);
              CREATE DATABASE {SHOP} CHARACTER SET utf8mb4;
              USE {SHOP};
-             {DATA}"
+             {DATA}{more}"
         ));
         fixture
     }
@@ -110,7 +167,7 @@ impl Fixture {
     }
 
     fn version(&self) -> String {
-        version(&self.sql("SELECT VERSION();")).unwrap()
+        version(self.site.kind, &self.sql("SELECT VERSION();")).unwrap()
     }
 
     /// What a backup job sends, before it is encrypted.
@@ -119,8 +176,11 @@ impl Fixture {
         let source = mysql.prepare().unwrap();
         assert_eq!((source.release, source.unsteady), (self.version(), vec![]));
         let mut packed = Vec::new();
-        assert_eq!(dump_script(mysql.mysqldump(), &mut packed, |_| Ok(())).unwrap(), None);
-        clean(&self.host).unwrap();
+        assert_eq!(
+            dump_script(mysql.dump().unwrap(), &mut packed, |_| Ok(())).unwrap(),
+            None
+        );
+        clean(&self.host, self.site.kind).unwrap();
         packed
     }
 
@@ -140,7 +200,7 @@ impl Fixture {
             })
             .unwrap();
         if problem.is_some() {
-            clean(&self.host).unwrap();
+            clean(&self.host, self.site.kind).unwrap();
         }
         (problem, status, copy)
     }
@@ -166,6 +226,17 @@ impl Fixture {
              ORDER BY 1;"
         ));
         found.extend(others.lines().map(Into::into));
+        if self.site.kind == DatabaseKind::Mariadb {
+            for sql in [
+                format!(
+                    "SELECT id, price, ROW_START, ROW_END FROM {database}.prices FOR SYSTEM_TIME ALL ORDER BY 1, 2;"
+                ),
+                format!("SELECT * FROM {database}.places;"),
+                format!("SELECT next_not_cached_value FROM {database}.numbers;"),
+            ] {
+                found.push(self.sql(&sql));
+            }
+        }
         found
     }
 
@@ -197,7 +268,7 @@ fn bytes(text: &str) -> Vec<u8> {
 }
 
 #[test]
-#[ignore = "needs a local MySQL"]
+#[ignore = "needs a real MySQL or MariaDB"]
 fn a_backup_comes_back_with_every_row() {
     let fixture = Fixture::new();
     let live = fixture.contents(SHOP);
@@ -209,7 +280,11 @@ fn a_backup_comes_back_with_every_row() {
     assert_eq!(problem, None);
     assert_eq!(copy.as_ref(), Some(&live));
     let restored = status.restored.unwrap();
-    assert_eq!((restored.tables, restored.rows), (3, 1802));
+    if fixture.site.kind == DatabaseKind::Mariadb {
+        assert_eq!((restored.tables, restored.rows), (5, 1805));
+    } else {
+        assert_eq!((restored.tables, restored.rows), (3, 1802));
+    }
     assert!(restored.bytes > 0);
     assert_eq!(status.release, Some(fixture.version()));
     assert_eq!(fixture.contents(SHOP), live);
@@ -217,7 +292,7 @@ fn a_backup_comes_back_with_every_row() {
 }
 
 #[test]
-#[ignore = "needs a local MySQL"]
+#[ignore = "needs a real MySQL or MariaDB"]
 fn a_backup_that_reaches_for_another_database_is_refused() {
     let fixture = Fixture::new();
     let live = fixture.contents(SHOP);
@@ -241,7 +316,7 @@ fn a_backup_that_reaches_for_another_database_is_refused() {
 }
 
 #[test]
-#[ignore = "needs a local MySQL"]
+#[ignore = "needs a real MySQL or MariaDB"]
 fn the_account_of_a_backup_reads_one_database_and_changes_nothing() {
     let fixture = Fixture::new();
     fixture.mysql().prepare().unwrap();
@@ -258,29 +333,145 @@ fn the_account_of_a_backup_reads_one_database_and_changes_nothing() {
     ] {
         assert!(ask(sql.clone()).is_err(), "{sql}");
     }
-    clean(&fixture.host).unwrap();
+    clean(&fixture.host, fixture.site.kind).unwrap();
+    assert_eq!(fixture.left(), untouched());
+}
+
+/// MariaDB has a list of files only for the tables of InnoDB.
+#[test]
+#[ignore = "needs a real MySQL or MariaDB"]
+fn the_size_counts_the_tables_of_every_engine() {
+    let fixture = Fixture::new();
+    if fixture.site.kind != DatabaseKind::Mariadb {
+        return;
+    }
+    let (mysql, copy) = (fixture.mysql(), temporary(ID));
+    mysql.make_copy().unwrap();
+    for engine in ["Aria", "MyISAM"] {
+        fixture.sql(&format!(
+            "CREATE OR REPLACE TABLE {copy}.searches (id INT PRIMARY KEY, term TEXT) ENGINE = {engine};
+             INSERT INTO {copy}.searches VALUES (1, REPEAT('a', 60000)), (2, REPEAT('b', 60000));"
+        ));
+        let restored = mysql.count(1).unwrap().unwrap();
+        assert_eq!((restored.tables, restored.rows), (1, 2));
+        assert!(
+            (120_000..1_000_000).contains(&restored.bytes),
+            "{engine}: {}",
+            restored.bytes
+        );
+    }
+    clean(&fixture.host, fixture.site.kind).unwrap();
     assert_eq!(fixture.left(), untouched());
 }
 
 /// Reads the backups that the versions before it left, and leaves its own.
 #[test]
-#[ignore = "needs a local MySQL"]
+#[ignore = "needs a real MySQL or MariaDB"]
 fn a_backup_of_an_older_version_comes_back_and_one_of_a_newer_version_does_not() {
     let fixture = Fixture::new();
     let here = fixture.version();
     let folder = PathBuf::from(std::env::var("SOKMO_TEST_DUMPS").expect("SOKMO_TEST_DUMPS"));
+    // What each database held, because the moments of old rows and made names differ from run to run.
+    let contents = |of: &str| folder.join(format!("{of}.json"));
+    fs::write(contents(&here), serde_json::to_vec(&fixture.contents(SHOP)).unwrap()).unwrap();
     fs::write(folder.join(&here), fixture.back_up()).unwrap();
     for entry in fs::read_dir(&folder).unwrap() {
         let entry = entry.unwrap();
         let of = entry.file_name().into_string().unwrap();
+        if of.ends_with(".json") {
+            continue;
+        }
         let (problem, status, copy) = fixture.read(&fs::read(entry.path()).unwrap());
-        println!("MySQL {here} with a backup of {of}: {problem:?}");
+        println!("{here} with a backup of {of}: {problem:?}");
         if main_version(&of) > main_version(&here) {
             assert_eq!((problem, copy), (Some(JobProblem::OlderPostgres), None));
         } else {
-            assert_eq!((problem, copy), (None, Some(fixture.contents(SHOP))));
+            assert_eq!(problem, None);
+            let held: Vec<String> = serde_json::from_slice(&fs::read(contents(&of)).unwrap()).unwrap();
+            assert_eq!(copy, Some(held), "{of}");
         }
         assert_eq!(status.release, Some(of));
         assert_eq!(fixture.left(), untouched());
     }
+}
+
+/// The statements for the database of a site, and who comes in with them.
+#[test]
+#[ignore = "needs a real MySQL or MariaDB"]
+fn a_site_gets_its_database_and_loses_it_again() {
+    use crate::database::sites;
+
+    const PASSWORD: &str = "OnlyAnExample0123456789abcdefghi";
+    let fixture = Fixture::new();
+    let site = |name: &str, owner: &str| DatabaseIdentity {
+        name: name.into(),
+        owner: owner.into(),
+        kind: fixture.site.kind,
+    };
+    let (own, foreign) = (site("sokmo_test_new", "owner-2"), site("sokmo_test_new", "owner-3"));
+    let source = "203.0.113.7".parse().unwrap();
+    let found = |site: &DatabaseIdentity| {
+        use sokmo_engine::mysql::{Found, find_sql};
+        let answer = fixture.sql(&find_sql(site.kind, &site.name).unwrap());
+        assert!(!answer.contains('*'), "a hash left the server");
+        Found::read(&answer, &site.owner)
+    };
+    use sokmo_engine::mysql::Found;
+    assert_eq!(found(&own), Found::Nothing);
+    let make = |encrypted: bool| {
+        let sql = sokmo_engine::mysql::create_sql(own.kind, &own.name, PASSWORD, &own.owner, source, encrypted, &[]);
+        fixture.sql(&sql.unwrap());
+    };
+    make(false);
+    make(true);
+    assert_eq!(found(&own), Found::Own(vec!["203.0.113.7".into(), "localhost".into()]));
+    assert_eq!(found(&foreign), Found::Foreign);
+    // One with a password that a person made is nobody's.
+    fixture.sql("DROP USER IF EXISTS sokmo_test_person; CREATE USER sokmo_test_person IDENTIFIED BY 'Example1';");
+    assert_eq!(found(&site("sokmo_test_person", "owner-2")), Found::Foreign);
+    fixture.sql("DROP USER sokmo_test_person;");
+
+    // The program that reads for a report cannot change anything.
+    fixture.sql("CREATE TABLE sokmo_test_new.orders (id INT PRIMARY KEY);");
+    let ask = |sql: &str| ask_as(&fixture.host, &own.name, sql, "60", &[]);
+    assert_eq!(ask("SELECT COUNT(*) FROM sokmo_test_new.orders;").unwrap().trim(), "0");
+    for sql in [
+        "INSERT INTO sokmo_test_new.orders VALUES (1);",
+        "SELECT * FROM sokmo_test_other.kept;",
+        "SELECT * FROM mysql.global_priv;",
+    ] {
+        assert!(ask(sql).is_err(), "{sql}");
+    }
+    let sql = sokmo_engine::mysql::facts_sql(own.kind, &own.name).unwrap();
+    let facts = ask_as(&fixture.host, "root", &sql, "60", &["--raw"]).unwrap();
+    assert!(
+        sokmo_engine::mysql::read_facts(&facts)
+            .unwrap()
+            .contains(r#""tables":1"#),
+        "{facts}"
+    );
+    let sizes = sokmo_engine::mysql::sizes_sql(own.kind, &[&own.name]).unwrap();
+    assert!(fixture.sql(&sizes).starts_with("sokmo_test_new\t"));
+
+    // What fails is never repeated with what is in it. The client itself says it, so this looks there.
+    let failing = "SELECT 'planted' FROM nowhere.at_all;";
+    ask_as(&fixture.host, "root", failing, "60", &[]).unwrap_err();
+    let args = fixture.host.1.take();
+    assert!(!said(&args, failing).contains("planted"));
+    let repeats = "--skip-print-query-on-error";
+    if args.iter().any(|arg| arg == repeats) {
+        let loud: Vec<_> = args.into_iter().filter(|arg| arg != repeats).collect();
+        assert!(
+            said(&loud, failing).contains("planted"),
+            "the option is not needed any more"
+        );
+    }
+
+    let hosts = ["203.0.113.7".to_owned(), "localhost".to_owned()];
+    fixture.sql(&sokmo_engine::mysql::lock_sql(&own.name, &hosts).unwrap());
+    assert!(ask("SELECT 1;").is_err());
+    let open = sokmo_engine::mysql::connections_sql(&own.name).unwrap();
+    sites::disconnect(&fixture.host, own.kind, &open).unwrap();
+    fixture.sql(&sokmo_engine::mysql::drop_sql(&own.name, &hosts).unwrap());
+    assert_eq!(found(&own), Found::Nothing);
 }

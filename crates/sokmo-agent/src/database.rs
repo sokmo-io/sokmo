@@ -1,5 +1,5 @@
-//! MySQL beside PostgreSQL or without it, from repo.mysql.com. MariaDB comes later on the same parts:
-//! what differs between the two stands in [`Program`] and in [`mysql_config`].
+//! MySQL or MariaDB beside PostgreSQL or without it, from the repository of its maker. What differs
+//! between the two stands in [`Program`] and in [`mysql_config`].
 //!
 //! Sokmo's settings are on the disk before the package, so the program never listens to the internet.
 //! And while [`UNFINISHED`] exists its service does not start, whoever starts it: a first installation
@@ -11,7 +11,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use sokmo_engine::database::{DatabaseKind, DatabaseProgram};
 use sokmo_engine::job::JobProblem;
-use sokmo_engine::php::room::{MEASURES_ITSELF, database_beside_cache, database_fits};
+use sokmo_engine::php::room::{MEASURES_ITSELF, database_beside_cache, database_fits, temporary_cache};
 use sokmo_engine::restore::Space;
 
 use crate::SYSTEMCTL;
@@ -22,128 +22,49 @@ use crate::system::start_again::{DATABASE_LIMIT, DATABASE_PAUSES, STOP_CLEARS_TR
 use crate::system::{self, Tuning, change_unit, install_files, mysql_config, role};
 
 pub mod answers;
+mod first_data;
 pub mod listen;
+pub mod program;
 pub mod sites;
 
-pub const MYSQL_UNIT: &str = "mysql.service";
+use program::{MARIADB, MYSQL, Program};
 
 /// What Sokmo installed, from before its first package on.
 const STATE: &str = "/var/lib/sokmo/database.json";
 const UNFINISHED: &str = "/var/lib/sokmo/database-unfinished";
+/// From before the first start until [`finish`] is done. The program runs and its data stays, but no site
+/// gets it yet.
+const STARTED: &str = "/var/lib/sokmo/database-started";
 /// Both programs keep their data here.
 pub const DATA: &str = "/var/lib/mysql";
-const MYSQLD: &str = "/usr/sbin/mysqld";
 /// The packages, the first data and the log for changes, with 1 GB left over. Measured: 540 MB and the log.
 const DISK: u64 = 2 * 1024 * 1024 * 1024;
+const MIB: u64 = 1024 * 1024;
 /// How long `database status` waits for one program.
 const PATIENCE: &str = "5";
 
-/// What differs between the programs.
-struct Program {
-    kind: DatabaseKind,
-    /// The maker's key, and its whole fingerprint.
-    key: &'static str,
-    fingerprint: &'static str,
-    key_path: &'static str,
-    source_path: &'static str,
-    pin_path: &'static str,
-    apt_path: &'static str,
-    /// Whose packages unattended-upgrades may install: the `Origin` of the source.
-    origin: &'static str,
-    package: &'static str,
-    unit: &'static str,
-    /// The folder of the unit's own additions.
-    drop_in: &'static str,
-}
-
-const MYSQL: Program = Program {
-    kind: DatabaseKind::Mysql,
-    // From https://repo.mysql.com/RPM-GPG-KEY-mysql-2025. It expires on 23 October 2027.
-    key: include_str!("database/mysql.asc"),
-    fingerprint: "BCA43417C3B485DD128EC6D4B7B3B788A8D3785C",
-    key_path: "/usr/share/keyrings/sokmo-mysql.asc",
-    source_path: "/etc/apt/sources.list.d/sokmo-mysql.sources",
-    pin_path: "/etc/apt/preferences.d/sokmo-mysql",
-    apt_path: "/etc/apt/apt.conf.d/54sokmo-mysql",
-    origin: "MySQL",
-    package: "mysql-community-server",
-    unit: MYSQL_UNIT,
-    drop_in: "/etc/systemd/system/mysql.service.d",
-};
-
-/// Above 500, so Ubuntu's own MySQL never takes turns with this one.
-const MYSQL_PIN: &str = "Package: mysql-common mysql-client mysql-community-*
-Pin: origin repo.mysql.com
-Pin-Priority: 600
-
-Package: *
-Pin: origin repo.mysql.com
-Pin-Priority: -1
-";
-
-impl Program {
-    fn of(kind: DatabaseKind) -> Result<&'static Self> {
-        match kind {
-            DatabaseKind::Mysql => Ok(&MYSQL),
-            DatabaseKind::Mariadb => bail!("This agent cannot install MariaDB yet"),
-            DatabaseKind::Postgresql => bail!("PostgreSQL comes with the setup of the server"),
-        }
-    }
-
-    /// In this order: without the pin, the source could replace other packages. The source has one
-    /// version only, so an update never brings the next one.
-    fn source_files(&self, version: &str, codename: &str) -> [(&'static str, String); 4] {
-        let source = format!(
-            "# Managed by the sokmo-agent package.
-Types: deb
-URIs: https://repo.mysql.com/apt/ubuntu/
-Suites: {codename}
-Components: mysql-{version}-lts
-Architectures: amd64
-Signed-By: {}
-",
-            self.key_path
-        );
-        let apt = format!(
-            "// Managed by the sokmo-agent package.
-Unattended-Upgrade::Origins-Pattern {{ \"origin={},codename=${{distro_codename}}\"; }};
-",
-            self.origin
-        );
-        [
-            (self.key_path, self.key.into()),
-            (self.pin_path, MYSQL_PIN.into()),
-            (self.source_path, source),
-            (self.apt_path, apt),
-        ]
-    }
-
-    fn drop_in_path(&self) -> String {
-        format!("{}/50-sokmo.conf", self.drop_in)
-    }
-
-    /// The kernel ends any other program first when the memory is full, as with PostgreSQL's own unit.
-    /// The package has the rule that starts it again, which gives up in seconds. It makes no try after
-    /// exit 1, a mistake in the files or on the disk, and that stays.
-    fn drop_in_text(memory: u64, network: bool) -> String {
-        // Measured on 2 GB with 40 busy clients: MySQL keeps 347 MB afterwards instead of 520, and is as
-        // fast. With many processors the threads would wait for each other.
-        let arenas = if memory < MEASURES_ITSELF {
-            "Environment=MALLOC_ARENA_MAX=2\n"
-        } else {
-            ""
-        };
-        let (network, addresses) = if network {
-            (
-                "Wants=network-online.target\nAfter=network-online.target\n",
-                "# An address that the server has no more would stop it. Without that one, the other apps go on.
+/// The kernel ends any other program first when the memory is full, as with PostgreSQL's own unit.
+/// The package has the rule that starts it again, which gives up in seconds. It makes no try after
+/// exit 1, a mistake in the files or on the disk, and that stays.
+fn drop_in_text(memory: u64, network: bool) -> String {
+    // Measured on 2 GB with 40 busy clients: MySQL keeps 347 MB afterwards instead of 520, and is as
+    // fast. With many processors the threads would wait for each other.
+    let arenas = if memory < MEASURES_ITSELF {
+        "Environment=MALLOC_ARENA_MAX=2\n"
+    } else {
+        ""
+    };
+    let (network, addresses) = if network {
+        (
+            "Wants=network-online.target\nAfter=network-online.target\n",
+            "# An address that the server has no more would stop it. Without that one, the other apps go on.
 ExecStartPre=-+/usr/sbin/sokmo-agent database listen\n",
-            )
-        } else {
-            ("", "")
-        };
-        format!(
-            "# Managed by the sokmo-agent package.
+        )
+    } else {
+        ("", "")
+    };
+    format!(
+        "# Managed by the sokmo-agent package.
 [Unit]
 ConditionPathExists=!{UNFINISHED}
 # At the end of the server the sites stop first.
@@ -152,8 +73,7 @@ Before=sokmo-sites.slice
 [Service]
 {DATABASE_PAUSES}{STOP_CLEARS_TRIES}OOMScoreAdjust=-900
 {arenas}{addresses}"
-        )
-    }
+    )
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -169,8 +89,22 @@ fn state(host: &impl Host) -> Result<Option<Installed>> {
     Ok(Some(serde_json::from_str(&text).context("Unreadable database.json")?))
 }
 
+/// Reads in the order in which [`add`] writes. The other way round, it could go on between two looks, and
+/// both marks would be missed.
 fn ready(host: &impl Host) -> Result<Option<Installed>> {
-    Ok(if host.exists(UNFINISHED)? { None } else { state(host)? })
+    let installed = begun(host)?;
+    Ok(if host.exists(STARTED)? { None } else { installed })
+}
+
+/// Also while [`STARTED`] is there.
+fn begun(host: &impl Host) -> Result<Option<Installed>> {
+    let installed = state(host)?;
+    Ok(if host.exists(UNFINISHED)? { None } else { installed })
+}
+
+/// What [`configure`] looks after: [`other`], and one that it has to finish.
+pub fn there(host: &impl Host) -> Result<Option<DatabaseKind>> {
+    Ok(begun(host)?.map(|installed| installed.kind))
 }
 
 /// MySQL or MariaDB, when Sokmo installed it on this server.
@@ -224,16 +158,39 @@ pub fn install(
         if !complete(host, program, version)? {
             add(host, php, program, &wanted)?;
         }
+        update_every_night(host, kind)?;
         make_room(host)
     };
     work().map_err(php::with_reason)
 }
 
+/// Ubuntu's own package of MariaDB lets the program do only what that package needs, and the one of the
+/// maker cannot start with it. A removal of the package without a purge leaves the file.
+const PROFILE: &str = "/etc/apparmor.d/mariadbd";
+const PROFILES: &str = "/usr/sbin/apparmor_parser";
+
+fn has_profile(host: &impl Host, kind: DatabaseKind) -> Result<bool> {
+    Ok(kind == DatabaseKind::Mariadb && host.exists(PROFILE)?)
+}
+
+/// The kernel keeps a profile until the server restarts, also when its file is gone. The package of the
+/// maker takes one away too, but only by the name that it had before.
+fn forget_profile(host: &impl Host, kind: DatabaseKind) -> Result<()> {
+    if kind == DatabaseKind::Mariadb && host.exists(PROFILES)? {
+        // 254: there is none.
+        host.run(PROFILES, &["--remove"], b"profile mariadbd { }\n", &[0, 254])?;
+    }
+    Ok(())
+}
+
 /// Every reason not to begin. Nothing is changed before all of them are looked at.
 fn refuse(host: &impl Host, program: &Program, wanted: &Installed, space: &mut Option<Space>) -> Result<()> {
     let processor = host.exec("/usr/bin/dpkg", &["--print-architecture"])?;
-    ensure!(processor.trim() == "amd64", JobProblem::NoPackagesForProcessor);
-    let servers = packages(host, &["mysql*server*", "mariadb*server*", "percona*server*"])?;
+    ensure!(
+        program.processors.contains(&processor.trim()),
+        JobProblem::NoPackagesForProcessor
+    );
+    let servers = packages(host, SERVERS)?;
     match state(host)? {
         Some(there) => {
             // A try that ended before the first package does not bind the server to its version.
@@ -248,9 +205,13 @@ fn refuse(host: &impl Host, program: &Program, wanted: &Installed, space: &mut O
             }
         }
         None => {
-            let is_mariadb = |name: &String| name.starts_with("mariadb");
+            let other = if program.kind == DatabaseKind::Mariadb {
+                "mysql"
+            } else {
+                "mariadb"
+            };
             ensure!(
-                program.kind == DatabaseKind::Mariadb || !servers.iter().any(|(name, _)| is_mariadb(name)),
+                !servers.iter().any(|(name, _)| name.starts_with(other)),
                 JobProblem::OtherDatabaseProgram
             );
             let listens = host.exec("/usr/bin/ss", &["-Hltn", "sport = :3306 or sport = :33060"])?;
@@ -279,6 +240,8 @@ fn refuse(host: &impl Host, program: &Program, wanted: &Installed, space: &mut O
     Ok(())
 }
 
+const SERVERS: &[&str] = &["mysql*server*", "mariadb*server*", "percona*server*"];
+
 /// The packages with these names, and whether each is installed completely.
 fn packages(host: &impl Host, names: &[&str]) -> Result<Vec<(String, bool)>> {
     let mut args = vec!["-W", "-f", "${Package} ${db:Status-Status}\n"];
@@ -303,7 +266,7 @@ fn complete(host: &impl Host, program: &Program, version: &str) -> Result<bool> 
         }
     }
     let found = packages(host, &[program.package])?;
-    Ok(found.iter().any(|(_, finished)| *finished) && is_active(host, program)? && prepared(host, version)?)
+    Ok(found.iter().any(|(_, finished)| *finished) && is_active(host, program)? && prepared(host, program, version)?)
 }
 
 fn unit_state(host: &impl Host, program: &Program) -> Result<String> {
@@ -317,10 +280,32 @@ fn is_active(host: &impl Host, program: &Program) -> Result<bool> {
 
 fn add(host: &impl Host, php: &Php<'_, impl Host>, program: &Program, wanted: &Installed) -> Result<()> {
     let version = &wanted.version;
+    // Also when the program is there already and only stopped.
+    ensure!(!has_profile(host, program.kind)?, JobProblem::ForeignDatabase);
     php::check_key(host, program.key, program.fingerprint).context(JobProblem::WrongKey)?;
-    let files = program.source_files(version, php::codename(host)?);
+    let codename = php::codename(host)?;
+    let files = program.source_files(version, codename);
     let files = files.iter().map(|(path, content)| (*path, Some(content.as_str())));
-    install_files(host, files, |_| php.read_source(program.source_path))?;
+    // An installation of the other program ended before its first package. Its source would take turns with
+    // the new one, and its settings can stop the new program. Not only when STATE names it: the power can
+    // fail before that is written.
+    let other = if program.kind == DatabaseKind::Mariadb {
+        &MYSQL
+    } else {
+        &MARIADB
+    };
+    let drop_in_path = other.drop_in_path();
+    let forgotten = other.files().into_iter().chain([drop_in_path.as_str()]);
+    install_files(host, forgotten.map(|path| (path, None)).chain(files), |_| {
+        php.read_source(program.source_path)?;
+        // The other sources have what the package depends on. A broken one of them must not stop this.
+        php.apt_get(&["update"])?;
+        ensure!(
+            comes_from_us(host, program, version, codename)?,
+            JobProblem::PackageSource
+        );
+        Ok(())
+    })?;
 
     let begun = host.exists(UNFINISHED)?;
     if state(host)?.as_ref() != Some(wanted) {
@@ -329,20 +314,19 @@ fn add(host: &impl Host, php: &Php<'_, impl Host>, program: &Program, wanted: &I
         host.save(STATE, &serde_json::to_vec(wanted)?)?;
     }
 
-    for folder in [mysql_config::LISTEN_FOLDER, mysql_config::FOLDER, program.drop_in] {
+    for folder in program.folders() {
         host.exec("/usr/bin/install", &["-d", "-m", "0755", folder])?;
     }
-    let addresses = listen::addresses(host)?;
+    let addresses = listen::addresses(host, program)?;
     drop_in(host, program, &addresses)?;
-    mysql_config::write(host, &settings(host)?, &addresses)?;
+    mysql_config::write(host, program, &settings(host, program)?, &addresses)?;
     if begun {
         // An empty folder makes the package begin again.
         empty(host)?;
     }
 
-    // The other sources have what the package depends on. A broken one of them must not stop this.
-    php.apt_get(&["update"])?;
     php.repair()?;
+    forget_profile(host, program.kind)?;
     php.put_in(&[program.package])?;
     ensure!(
         packages(host, &[program.package])?
@@ -350,34 +334,109 @@ fn add(host: &impl Host, php: &Php<'_, impl Host>, program: &Program, wanted: &I
             .any(|(_, finished)| *finished),
         JobProblem::PackagesFailed
     );
-    mysql_config::check(host)?;
+    mysql_config::check(host, program)?;
     if host.exists(UNFINISHED)? {
         if host.names(DATA)?.is_empty() {
             // The package prepares it only the first time.
-            let script = include_str!("database/first-data.sh");
-            host.exec("/usr/bin/dash", &["-ec", script, "first-data"])?;
+            host.exec(
+                "/usr/bin/dash",
+                &["-ec", program.first_data.script, "first-data", version],
+            )?;
         }
-        // Together, or a count between them finds nothing to share yet and takes the mark away.
-        let _locks = host::site_locks(host)?;
-        crate::change::will_share(host)?;
+        host.save(STARTED, b"")?;
         host.install(UNFINISHED, None)?;
     }
     clear_tries(host, program.unit)?;
     host.exec(SYSTEMCTL, &["enable", "--now", program.unit])?;
     ensure!(is_active(host, program)?, JobProblem::PackagesFailed);
+    let _locks = host::site_locks(host)?;
+    finish(host, program, version)
+}
+
+/// What only a program that runs can do. The caller has the lock of [`configure`].
+fn finish(host: &impl Host, program: &Program, version: &str) -> Result<()> {
+    if program.kind == DatabaseKind::Mariadb {
+        ask(host, ONLY_ROOT)?;
+    } else {
+        add_component(host, version)?;
+    }
+    ensure!(
+        prepared(host, program, version)?,
+        "{} is not as Sokmo sets it up",
+        program.kind.name()
+    );
+    if host.exists(STARTED)? {
+        // Together, or a count between them finds nothing to share yet and takes the mark away.
+        crate::change::will_share(host)?;
+        host.install(STARTED, None)?;
+    }
+    Ok(())
+}
+
+fn add_component(host: &impl Host, version: &str) -> Result<()> {
     if version != "8.4" && ask(host, COMPONENT)?.trim() == "0" {
         ask(host, "INSTALL COMPONENT 'file://component_classic_hashing';")?;
     }
-    ensure!(prepared(host, version)?, "MySQL is not as Sokmo sets it up");
     Ok(())
 }
+
+/// Whether apt can take the package only from the source with this version. Another source on the server can
+/// have a newer one, or the same.
+fn comes_from_us(host: &impl Host, program: &Program, version: &str, codename: &str) -> Result<bool> {
+    let output = host.exec("/usr/bin/apt-cache", &["policy", program.package])?;
+    let candidate = output.lines().find_map(|line| line.strip_prefix("  Candidate: "));
+    // A version and its priority, then one line for each source that has it, further to the right.
+    let mut lines = output.lines().skip_while(|line| {
+        let mut words = line.trim_start_matches(" ***").split_whitespace();
+        !line.starts_with(' ') || words.next() != candidate || words.count() != 1
+    });
+    lines.next();
+    // The last one is no source: it says what is installed.
+    let mut sources = lines
+        .take_while(|line| line.starts_with("        "))
+        .filter(|line| !line.ends_with(" /var/lib/dpkg/status"))
+        .peekable();
+    Ok(sources.peek().is_some() && sources.all(|line| program.is_source(version, codename, line)))
+}
+
+/// The setup of a server writes it where the nightly updates were off: a database that was there before Sokmo
+/// stays as it is.
+const KEPT_FROM_UPDATES: &str = "/etc/apt/apt.conf.d/51-sokmo-keep-database";
+
+/// Takes the program out of it once its package comes from Sokmo, which updates it every night.
+fn update_every_night(host: &impl Host, kind: DatabaseKind) -> Result<()> {
+    const RULE: &str = "Unattended-Upgrade::Package-Blacklist:: ";
+    let text = host.config(KEPT_FROM_UPDATES)?.unwrap_or_default();
+    let own = format!("{RULE}\"^{}\";\n", kind.key());
+    let rest = text.replace(&own, "");
+    if rest != text {
+        host.install(KEPT_FROM_UPDATES, rest.contains(RULE).then_some(rest.as_str()))?;
+    }
+    Ok(())
+}
+
+/// The package also lets the Unix user `mysql` do everything, and leaves root a password that is no hash.
+const ONLY_ROOT: &str = "DROP USER IF EXISTS 'mysql'@'localhost';
+ALTER USER 'root'@'localhost' IDENTIFIED VIA unix_socket;";
 
 /// MD5() and SHA1() are no longer a part of MySQL itself, and many apps use them.
 const COMPONENT: &str =
     "SELECT COUNT(*) FROM mysql.component WHERE component_urn = 'file://component_classic_hashing';";
 
-/// The right version, a root that only root of the server is, nobody without a name, and [`COMPONENT`].
-fn prepared(host: &impl Host, version: &str) -> Result<bool> {
+/// The right version, a root that only root of the server is, nobody without a name, and what
+/// [`ONLY_ROOT`] and [`COMPONENT`] are for.
+fn prepared(host: &impl Host, program: &Program, version: &str) -> Result<bool> {
+    if program.kind == DatabaseKind::Mariadb {
+        let answer = ask(
+            host,
+            "SELECT SUBSTRING_INDEX(VERSION(), '.', 2),
+            (SELECT COUNT(*) FROM mysql.global_priv WHERE user = 'root' AND host = 'localhost'
+                AND JSON_VALUE(Priv, '$.plugin') = 'unix_socket'
+                    AND COALESCE(JSON_EXTRACT(Priv, '$.auth_or'), '[{}]') = '[{}]'),
+            (SELECT COUNT(*) FROM mysql.global_priv WHERE user IN ('', 'root', 'mysql'));",
+        )?;
+        return Ok(answer.split_whitespace().collect::<Vec<_>>() == [version, "1", "1"]);
+    }
     let answer = ask(
         host,
         "SELECT SUBSTRING_INDEX(VERSION(), '.', 2),
@@ -389,104 +448,23 @@ fn prepared(host: &impl Host, version: &str) -> Result<bool> {
     Ok(answer.split_whitespace().collect::<Vec<_>>() == [version, "1", "1", component])
 }
 
-/// Everything that MySQL 8.4 and 9.7 and their packages make in a new folder with Sokmo's settings, also
-/// what is there only for a moment. Read from installations that were cut off, on Ubuntu 24.04 and 26.04.
-const FIRST_DATA: [&str; 32] = [
-    "#ib_16384_0.dblwr",
-    "#ib_16384_1.dblwr",
-    "#innodb_redo",
-    "#innodb_temp",
-    "auto.cnf",
-    "ca-key.pem",
-    "ca.pem",
-    "check_sector_size",
-    "client-cert.pem",
-    "client-key.pem",
-    "ib_buffer_pool",
-    "ib_buffer_pool.incomplete",
-    "ibdata1",
-    "ibtmp1",
-    "is_writable",
-    "mysql",
-    "mysql.ibd",
-    "mysql_upgrade_history",
-    "mysqld_tmp_file_case_insensitive_test.lower-test",
-    "o_direct_test",
-    "performance_schema",
-    "private_key.pem",
-    "private_key.pem.temp",
-    "public_key.pem",
-    "public_key.pem.temp",
-    "server-cert.pem",
-    "server-key.pem",
-    "sys",
-    "undo_001",
-    "undo_002",
-    "undo_1_trunc.log",
-    "undo_2_trunc.log",
-];
-
-/// The folders of [`FIRST_DATA`]. They have only files.
-const FIRST_FOLDERS: [&str; 5] = ["#innodb_redo", "#innodb_temp", "mysql", "performance_schema", "sys"];
-
-/// The tables of `performance_schema` in MySQL 8.4 and 9.7, as MySQL names their files: after 16 characters
-/// a name is cut.
-const MEASURES: &str = "\
-    accounts binary_log_trans cond_instances data_lock_waits data_locks error_log events_errors_su \
-    events_stages_cu events_stages_hi events_stages_su events_statement events_transacti events_waits_cur \
-    events_waits_his events_waits_sum file_instances file_summary_by_ global_status global_variable_ \
-    global_variables host_cache hosts keyring_componen keyring_keys log_status memory_summary_b memory_summary_g \
-    metadata_locks mutex_instances objects_summary_ performance_time persisted_variab prepared_stateme \
-    processlist replication_appl replication_asyn replication_conn replication_grou rwlock_instances \
-    session_account_ session_connect_ session_status session_variable setup_actors setup_consumers \
-    setup_instrument setup_loggers setup_meters setup_metrics setup_objects setup_threads socket_instances \
-    socket_summary_b status_by_accoun status_by_host status_by_thread status_by_user table_handles \
-    table_io_waits_s table_lock_waits temporary_accoun threads tls_channel_stat user_defined_fun \
-    user_variables_b users variables_by_thr variables_info variables_metada";
-
-/// Whether MySQL makes this file in one of [`FIRST_FOLDERS`]. Many of the names have a number. A name that is
-/// only like one of them is a person's.
-fn is_first_file(folder: &str, name: &str) -> bool {
-    let number = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
-    // `general_log_213.sdi` describes the table `general_log`.
-    let described = name
-        .strip_suffix(".sdi")
-        .and_then(|name| name.rsplit_once('_'))
-        .filter(|(_, id)| number(id))
-        .map(|(table, _)| table);
-    match folder {
-        "#innodb_redo" => name
-            .strip_prefix("#ib_redo")
-            .is_some_and(|rest| number(rest.strip_suffix("_tmp").unwrap_or(rest))),
-        "#innodb_temp" => name
-            .strip_prefix("temp_")
-            .and_then(|rest| rest.strip_suffix(".ibt"))
-            .is_some_and(number),
-        "mysql" => {
-            ["general_log.CSM", "general_log.CSV", "slow_log.CSM", "slow_log.CSV"].contains(&name)
-                || described.is_some_and(|table| ["general_log", "slow_log"].contains(&table))
-        }
-        "performance_schema" => described.is_some_and(|table| MEASURES.split(' ').any(|name| name == table)),
-        "sys" => name == "sys_config.ibd",
-        _ => false,
-    }
-}
-
-/// All that is in the data. Or else the first path that is not from MySQL, which makes no links.
+/// All that is in the data. Or else the first path that is not from the program, which makes no links.
 fn first_data(host: &impl Host) -> Result<Result<Vec<String>, String>> {
     if !host.is_plain(DATA, true)? {
         return Ok(Err(DATA.to_owned()));
     }
+    // Without a program there is no data either.
+    let first = &Program::here(host)?.unwrap_or(&MYSQL).first_data;
     let mut paths = Vec::new();
     for name in host.names(DATA)? {
         let path = format!("{DATA}/{name}");
-        let folder = FIRST_FOLDERS.contains(&name.as_str());
-        if !FIRST_DATA.contains(&name.as_str()) || !host.is_plain(&path, folder)? {
+        let folder = first.folders.contains(&name.as_str());
+        if !first.names.contains(&name.as_str()) || !host.is_plain(&path, folder)? {
             return Ok(Err(path));
         }
         for file in if folder { host.names(&path)? } else { Vec::new() } {
             let file_path = format!("{path}/{file}");
-            if !is_first_file(&name, &file) || !host.is_plain(&file_path, false)? {
+            if !(first.is_file)(&name, &file) || !host.is_plain(&file_path, false)? {
                 return Ok(Err(file_path));
             }
             paths.push(file_path);
@@ -520,12 +498,20 @@ fn removal<'a>(data: &'a str, paths: &'a [String]) -> Vec<&'a str> {
     args
 }
 
-/// The first file that keeps [`empty`] from its work.
-pub fn in_the_way(host: &impl Host) -> Result<Option<String>> {
-    if !host.exists(UNFINISHED)? {
+/// The first file that keeps [`empty`] from its work, or else [`PROFILE`] when that is all.
+pub fn in_the_way(host: &impl Host, kind: DatabaseKind) -> Result<Option<String>> {
+    let data = if host.exists(UNFINISHED)? {
+        first_data(host)?.err()
+    } else if state(host)?.is_some() || (packages(host, SERVERS)?.is_empty() && host.names(DATA)?.is_empty()) {
+        None
+    } else {
         return Ok(None);
-    }
-    Ok(first_data(host)?.err().map(|path| shown(&path)))
+    };
+    let path = match data {
+        None if has_profile(host, kind)? => Some(PROFILE.to_owned()),
+        data => data,
+    };
+    Ok(path.map(|path| shown(&path)))
 }
 
 /// A path as a person has to type it. Only characters that could hide or turn text around are written out.
@@ -540,13 +526,14 @@ fn shown(path: &str) -> String {
 fn drop_in(host: &impl Host, program: &Program, addresses: &[IpAddr]) -> Result<()> {
     // Also while the server misses an address: it can be back at the next start.
     let network = addresses.len() > 1 || !remote_db::addresses(host, program.kind)?.is_empty();
-    let text = Program::drop_in_text(Tuning::memory(host)?, network);
+    let text = drop_in_text(Tuning::memory(host)?, network);
     change_unit(host, &program.drop_in_path(), &text)
 }
 
-fn settings(host: &impl Host) -> Result<mysql_config::Settings> {
+fn settings(host: &impl Host, program: &Program) -> Result<mysql_config::Settings> {
     let role = role(host)?;
     Ok(mysql_config::Settings::new(
+        program.kind,
         Tuning::memory(host)?,
         role.needs("postgresql"),
         role.has_sites(),
@@ -567,7 +554,7 @@ fn make_room(host: &impl Host) -> Result<()> {
 /// Brings everything of an installed program up to date. The package's postinst comes here while dpkg
 /// runs, so this never calls apt. It restarts the program only when nobody uses it.
 pub fn configure(host: &impl Host) -> Result<()> {
-    let Some(installed) = ready(host)? else {
+    let Some(installed) = begun(host)? else {
         return Ok(());
     };
     let program = Program::of(installed.kind)?;
@@ -575,17 +562,18 @@ pub fn configure(host: &impl Host) -> Result<()> {
     let files = program.source_files(&installed.version, php::codename(host)?);
     let files = files.iter().map(|(path, content)| (*path, Some(content.as_str())));
     install_files(host, files, |_| Ok(()))?;
-    let addresses = listen::addresses(host)?;
-    let own = [
-        program.drop_in_path(),
-        mysql_config::LISTEN.into(),
-        mysql_config::SETTINGS.into(),
-    ];
+    let addresses = listen::addresses(host, program)?;
+    let own = [program.drop_in_path(), program.listen.into(), program.settings.into()];
     let on_disk = || -> Result<Vec<_>> { own.iter().map(|path| host.config(path)).collect() };
     let before = on_disk()?;
     drop_in(host, program, &addresses)?;
-    let settings = settings(host)?;
-    mysql_config::write(host, &settings, &addresses)?;
+    let settings = settings(host, program)?;
+    mysql_config::write(host, program, &settings, &addresses)?;
+    let first = host.exists(STARTED)?;
+    if first {
+        clear_tries(host, program.unit)?;
+        host.exec(SYSTEMCTL, &["enable", "--now", program.unit])?;
+    }
     let (state, repaired) = (unit_state(host, program)?, on_disk()? != before);
     // Broken files can be the reason, and they are right again. Without that, only a person gives it new
     // tries: this runs by itself, also before a deploy. One that starts slowly is waited for.
@@ -596,8 +584,16 @@ pub fn configure(host: &impl Host) -> Result<()> {
         host.exec(SYSTEMCTL, &["start", program.unit])?;
     }
     ensure!(is_active(host, program)?, "{} is not running", program.kind.name());
+    update_every_night(host, program.kind)?;
+    if first {
+        finish(host, program, &installed.version)?;
+        system::share_with_databases(host)?;
+    } else if program.kind == DatabaseKind::Mysql {
+        // Agents before 0.17.0 could be cut off right before it, and wrote nothing down.
+        add_component(host, &installed.version)?;
+    }
     settings.apply(host)?;
-    if mysql_config::pending(host)? {
+    if mysql_config::pending(host, program)? {
         if mysql_config::unused(host).unwrap_or(false) {
             clear_tries(host, program.unit)?;
             host.exec(SYSTEMCTL, &["restart", program.unit])?;
@@ -606,22 +602,21 @@ pub fn configure(host: &impl Host) -> Result<()> {
             println!("{} restart pending", program.kind.name());
         }
     }
-    listen::configure(host, &addresses)
+    listen::configure(host, program, &addresses)
 }
 
 /// Whether settings wait for a restart. `None` without a program beside PostgreSQL.
 pub fn pending(host: &impl Host) -> Result<Option<bool>> {
     match ready(host)? {
-        Some(_) => Ok(Some(mysql_config::pending(host)?)),
+        Some(installed) => Ok(Some(mysql_config::pending(host, Program::of(installed.kind)?)?)),
         None => Ok(None),
     }
 }
 
 /// Where the sites on other servers do not reach a program that runs.
 pub fn unreachable(host: &impl Host) -> Vec<(DatabaseKind, IpAddr)> {
-    let kinds = [DatabaseKind::Postgresql, DatabaseKind::Mysql];
     let missing = |kind| listen::missing(host, kind).unwrap_or_default().into_iter();
-    kinds
+    DatabaseKind::ALL
         .into_iter()
         .flat_map(|kind| missing(kind).map(move |address| (kind, address)))
         .collect()
@@ -638,16 +633,16 @@ fn restart(host: &impl Host, kind: DatabaseKind) -> Result<()> {
     // One that is down cannot be asked, and only a start helps it.
     let down = !is_active(host, program)?;
     ensure!(
-        down || old || mysql_config::pending(host)?,
+        down || old || mysql_config::pending(host, program)?,
         "No {} restart pending",
         kind.name()
     );
     // It would not start again with a mistake in its files.
-    mysql_config::check(host)?;
+    mysql_config::check(host, program)?;
     clear_tries(host, program.unit)?;
     host.exec(SYSTEMCTL, &["restart", program.unit])?;
     ensure!(
-        !mysql_config::pending(host)?,
+        !mysql_config::pending(host, program)?,
         "{} still requires a restart",
         kind.name()
     );
@@ -681,11 +676,12 @@ pub fn ask_for(host: &impl Host, sql: &str, seconds: &str) -> Result<String> {
 
 /// As an account that only root of the server can be.
 pub fn ask_as(host: &impl Host, user: &str, sql: &str, seconds: &str, options: &[&str]) -> Result<String> {
+    let program = Program::here(host)?.unwrap_or(&MYSQL);
     let user = format!("--user={user}");
     let mut args = vec![
         "--kill-after=2",
         seconds,
-        "/usr/bin/mysql",
+        program.client,
         // Must come first. Without it, files of root could change what this does.
         "--no-defaults",
         "--protocol=socket",
@@ -694,6 +690,8 @@ pub fn ask_as(host: &impl Host, user: &str, sql: &str, seconds: &str, options: &
         "--skip-column-names",
         "--default-character-set=utf8mb4",
     ];
+    args.extend(program.client_options);
+    args.extend(program.socket_options);
     args.extend(options);
     host.run("/usr/bin/timeout", &args, sql.as_bytes(), &[0])
 }
@@ -722,25 +720,30 @@ fn other_status(host: &impl Host, installed: &Installed, memory: u64) -> Result<
     let program = Program::of(installed.kind)?;
     let running = is_active(host, program).unwrap_or(false);
     // `/usr/sbin/mysqld  Ver 9.7.4 for Linux on x86_64 (MySQL Community Server - GPL)`
+    // `/usr/sbin/mariadbd  Ver 12.3.4-MariaDB-ubu2404 for debian-linux-gnu on x86_64 (mariadb.org …)`
     // As its own user: AppArmor writes a refusal to the kernel's log each time that root starts it.
     let ask = [
         "/usr/sbin/runuser",
         "-u",
         "mysql",
         "--",
-        MYSQLD,
+        program.server,
         "--no-defaults",
         "--version",
     ];
     let version = host.exec("/usr/bin/timeout", &[&[PATIENCE], &ask[..]].concat());
     let version = version.ok().and_then(|text| {
         let mut words = text.split_whitespace().skip_while(|word| *word != "Ver");
-        Some(words.nth(1)?.to_owned())
+        Some(words.nth(1)?.split('-').next()?.to_owned())
     });
+    let mariadb = installed.kind == DatabaseKind::Mariadb;
     let numbers = if running {
+        let aria = if mariadb { ", @@aria_pagecache_buffer_size" } else { "" };
         look(
             host,
-            "SELECT @@innodb_buffer_pool_size, @@max_connections; SHOW GLOBAL STATUS LIKE 'Threads_connected';",
+            &format!(
+                "SELECT @@innodb_buffer_pool_size, @@max_connections{aria}; SHOW GLOBAL STATUS LIKE 'Threads_connected';"
+            ),
         )
         .unwrap_or_default()
     } else {
@@ -753,9 +756,13 @@ fn other_status(host: &impl Host, installed: &Installed, memory: u64) -> Result<
         version: version.unwrap_or_else(|| installed.version.clone()),
         running,
         memory_bytes: if running { held(host, program.unit) } else { None },
-        memory_limit_bytes: number(0).map(|cache| most(cache, installed.kind, memory)),
+        memory_limit_bytes: number(0).map(|cache| match number(2).filter(|_| mariadb) {
+            // Until its next start it keeps the one it has, whatever the other cache is now.
+            Some(aria) => cache + most(0, installed.kind, memory) - temporary_cache(0) * MIB + aria,
+            None => most(cache, installed.kind, memory),
+        }),
         // Without the one that asks.
-        connections: number(3).and_then(|open| u32::try_from(open.saturating_sub(1)).ok()),
+        connections: number(if mariadb { 4 } else { 3 }).and_then(|open| u32::try_from(open.saturating_sub(1)).ok()),
         max_connections: number(1).and_then(|most| u32::try_from(most).ok()),
     })
 }
@@ -808,7 +815,7 @@ fn postgres_status(host: &impl Host, memory: u64) -> Result<DatabaseProgram> {
 
 /// What a program takes with a full cache and many connections.
 fn most(cache: u64, kind: DatabaseKind, memory: u64) -> u64 {
-    cache + database_beside_cache(kind, memory) * 1024 * 1024
+    cache + database_beside_cache(kind, cache / MIB, memory) * MIB
 }
 
 /// The memory of all processes of a unit, without the files that the kernel can drop at any time.

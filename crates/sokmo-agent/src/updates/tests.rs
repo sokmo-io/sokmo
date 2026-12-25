@@ -516,7 +516,7 @@ fn only_code_from_replaced_files_under_usr_counts() {
 }
 
 #[test]
-fn an_installed_mysql_needs_its_source() -> Result<()> {
+fn an_installed_mysql_or_mariadb_needs_its_source() -> Result<()> {
     let fixture = Fixture::new();
     let mysql = (SourceKind::Mysql, "repo.mysql.com");
     assert!(!fixture.updates().expected()?.contains(&mysql));
@@ -532,6 +532,21 @@ fn an_installed_mysql_needs_its_source() -> Result<()> {
         .set("installed 9.7.4.1-1ubuntu24.04 mysql-community-server\n");
     assert!(fixture.updates().expected()?.contains(&mysql));
     assert_eq!(service_kind("mysql.service"), OldFilesKind::Mysql);
+    let mariadb = (SourceKind::Mariadb, "deb.mariadb.org");
+    assert!(!fixture.updates().expected()?.contains(&mariadb));
+    // The one of Ubuntu comes from Ubuntu.
+    fixture
+        .server
+        .installed
+        .set("installed 1:10.11.14-0ubuntu0.24.04.1 mariadb-server\n");
+    assert!(!fixture.updates().expected()?.contains(&mariadb));
+    fixture
+        .server
+        .installed
+        .set("installed 1:12.3.4+maria~ubu2404 mariadb-server\n");
+    assert!(fixture.updates().expected()?.contains(&mariadb));
+    // Every panel knows this word, and tells the two by the name of the unit.
+    assert_eq!(service_kind("mariadb.service"), OldFilesKind::Mysql);
     Ok(())
 }
 

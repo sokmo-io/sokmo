@@ -393,10 +393,17 @@ pub(crate) fn install_files<'a>(
         apply(!before.is_empty())
     })();
     if let Err(error) = result {
-        for (path, old) in before.into_iter().rev() {
-            host.install(path, old.as_deref())
-                .with_context(|| format!("Failed to restore {path} after {error}"))?;
-        }
+        // One that cannot go back must not keep the others from it.
+        let restore = |(path, old): (&str, Option<String>)| {
+            let failed = host.install(path, old.as_deref()).err()?;
+            Some(format!("{path} ({failed:#})"))
+        };
+        let failed: Vec<_> = before.into_iter().rev().filter_map(restore).collect();
+        ensure!(
+            failed.is_empty(),
+            "Failed to restore {} after {error:#}",
+            failed.join(", ")
+        );
         return Err(error);
     }
     Ok(())
@@ -739,7 +746,7 @@ fn configure_server(host: &impl Host, role: ProvisionRole, sites: Result<(Vec<re
         report.step("PostgreSQL network", postgres_network(host));
         report.step("PostgreSQL TLS", crate::remote_db::configure(host));
     }
-    match crate::database::other(host) {
+    match crate::database::there(host) {
         Ok(None) => {}
         Ok(Some(kind)) => report.step(kind.name(), crate::database::configure(host)),
         Err(error) => report.step("database", Err(error)),

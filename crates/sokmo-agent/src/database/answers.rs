@@ -63,20 +63,22 @@ impl Asked {
 
     /// `mysqladmin ping` ends with 0 for every answer of the server, also "too many connections".
     fn other(kind: DatabaseKind) -> Result<Self> {
-        let question = [
+        let program = Program::of(kind)?;
+        let mut question = vec![
             PATIENCE,
-            "/usr/bin/mysqladmin",
+            program.admin,
             // Must come first. Without it, files of root could change what this does.
             "--no-defaults",
             "--protocol=socket",
             "--user=root",
             "--connect-timeout=4",
-            "ping",
         ];
+        question.extend(program.socket_options);
+        question.push("ping");
         Ok(Self {
             kind,
-            unit: Program::of(kind)?.unit.to_owned(),
-            question: question.map(str::to_owned).into(),
+            unit: program.unit.to_owned(),
+            question: question.into_iter().map(str::to_owned).collect(),
         })
     }
 
@@ -241,7 +243,8 @@ fn queued(host: &impl Host, unit: &str) -> Result<bool> {
 fn last_words(host: &impl Host, kind: DatabaseKind, since: u64) -> Result<Vec<String>> {
     let log = match kind {
         DatabaseKind::Postgresql => ServerLog::Postgresql,
-        _ => ServerLog::Mysql,
+        DatabaseKind::Mysql => ServerLog::Mysql,
+        DatabaseKind::Mariadb => ServerLog::Mariadb,
     };
     let source = logs::source(host, log)?;
     let since = format!("--since=@{since}");

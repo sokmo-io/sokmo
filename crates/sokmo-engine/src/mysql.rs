@@ -1,6 +1,6 @@
-//! What a site has in MySQL: one database, the account of its app, and one that only reads.
+//! What a site has in MySQL or MariaDB: one database, the account of its app, and one that only reads.
 //!
-//! MySQL has no owner of a database and no rollback for these statements. So the mark that says whose
+//! Neither has an owner of a database and no rollback for these statements. So the mark that says whose
 //! they are stands on the accounts, which are made first and removed last. Whatever is cut off halfway,
 //! the next run finds the mark and goes on.
 //!
@@ -9,13 +9,18 @@
 //! password, and can only read: root of the server, and a Unix user of the same name, which is the site
 //! itself. It is what `SET SESSION AUTHORIZATION` is for PostgreSQL: a site can put a view in the place
 //! of a table, and what that does must happen with the rights of the site.
+//!
+//! MySQL keeps the mark in the comment of an account. MariaDB has no such comment, and one of a database
+//! can be changed by the site. There the mark is a second way in that nobody can use: the Unix user
+//! `sokmo:…`, a name that Unix does not allow.
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
 
 use serde::{Deserialize, Serialize};
+use sha1::{Digest, Sha1};
 
-use crate::database::{is_identifier, valid_owner};
+use crate::database::{DatabaseKind, is_identifier, valid_owner};
 
 /// The connections of one app, as with PostgreSQL.
 const CONNECTIONS: u8 = 31;
@@ -24,6 +29,8 @@ const SOCKET: &str = "localhost";
 
 /// The first sokmo-agent that makes databases for sites in MySQL.
 pub const MYSQL_SITES_AGENT: (u64, u64, u64) = (0, 15, 0);
+/// The first sokmo-agent that knows MariaDB: it installs it, makes databases in it and backs them up.
+pub const MARIADB_AGENT: (u64, u64, u64) = (0, 17, 0);
 
 /// `9.7` as numbers. A dump of one main version reads into the same and into newer ones.
 pub fn main_version(version: &str) -> Option<(u16, u16)> {
@@ -46,21 +53,38 @@ pub fn all_tables(name: &str) -> String {
     format!("`{}`.*", name.replace('_', "\\_"))
 }
 
-/// Asks what MySQL has under a site's name. [`Found::read`] reads the answer.
-pub fn find_sql(name: &str) -> Result<String, &'static str> {
+/// Asks what the program has under a site's name. [`Found::read`] reads the answer.
+pub fn find_sql(program: DatabaseKind, name: &str) -> Result<String, &'static str> {
     if !is_identifier(name) {
         return Err("Invalid database name.");
     }
+    let accounts = if program == DatabaseKind::Mariadb {
+        // Of two ways in with the same plugin, MariaDB keeps the last one outside the list. Anything
+        // else that stands there can be the hash of a password, so it does not leave the server.
+        format!(
+            "SELECT 'account', host, CASE
+        WHEN JSON_VALUE(Priv, '$.auth_or[1].authentication_string') LIKE 'sokmo:%'
+            THEN JSON_VALUE(Priv, '$.auth_or[1].authentication_string')
+        WHEN JSON_VALUE(Priv, '$.authentication_string') LIKE 'sokmo:%'
+            THEN JSON_VALUE(Priv, '$.authentication_string')
+        ELSE '' END
+    FROM mysql.global_priv WHERE user = '{name}';"
+        )
+    } else {
+        format!(
+            "SELECT 'account', host, COALESCE(JSON_UNQUOTE(JSON_EXTRACT(user_attributes, '$.metadata.comment')), '')
+    FROM mysql.user WHERE user = '{name}';"
+        )
+    };
     Ok(format!(
         "SELECT 'database', '', '' FROM information_schema.schemata WHERE schema_name = '{name}'
 UNION ALL
-SELECT 'account', host, COALESCE(JSON_UNQUOTE(JSON_EXTRACT(user_attributes, '$.metadata.comment')), '')
-    FROM mysql.user WHERE user = '{name}';
+{accounts}
 "
     ))
 }
 
-/// What MySQL has under a site's name.
+/// What the program has under a site's name.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Found {
     /// Nothing at all.
@@ -72,7 +96,7 @@ pub enum Found {
 }
 
 impl Found {
-    /// Reads what `mysql --batch --skip-column-names` printed for [`find_sql`].
+    /// Reads what the client printed with `--batch --skip-column-names` for [`find_sql`].
     pub fn read(answer: &str, owner: &str) -> Self {
         let mark = format!("sokmo:{owner}");
         let (mut database, mut hosts) = (false, Vec::new());
@@ -99,8 +123,10 @@ fn valid_host(host: &str) -> bool {
 /// Makes the database and its accounts, or gives the app's account another password and address. `hosts`
 /// are the addresses from [`Found::Own`]. Ask for them first: these statements check nothing.
 ///
-/// MySQL replaces the password before it writes such a statement into any log.
+/// MySQL replaces the password before it writes such a statement into any log. MariaDB does not, and its
+/// client repeats a statement that failed. So MariaDB only gets the hash.
 pub fn create_sql(
+    program: DatabaseKind,
     name: &str,
     password: &str,
     owner: &str,
@@ -117,7 +143,6 @@ pub fn create_sql(
     }
     let app = format!("'{name}'@'{source}'");
     let reader = format!("'{name}'@'{SOCKET}'");
-    let login = format!("{app} IDENTIFIED WITH caching_sha2_password BY '{password}'");
     let require = if encrypted { "SSL" } else { "NONE" };
     let tables = all_tables(name);
     let source = source.to_string();
@@ -126,6 +151,24 @@ pub fn create_sql(
         .filter(|host| *host != SOCKET && **host != source)
         .map(|host| format!("DROP USER IF EXISTS '{name}'@'{host}';\n"))
         .collect();
+    if program == DatabaseKind::Mariadb {
+        let mark = format!("OR unix_socket AS 'sokmo:{owner}'");
+        let login = format!(
+            "{app} IDENTIFIED VIA mysql_native_password USING '{}' {mark} REQUIRE {require} WITH MAX_USER_CONNECTIONS {CONNECTIONS}",
+            native_hash(password)
+        );
+        return Ok(format!(
+            "CREATE USER IF NOT EXISTS {login} ACCOUNT LOCK;
+CREATE USER IF NOT EXISTS {reader} IDENTIFIED VIA unix_socket AS 'root' {mark} ACCOUNT LOCK;
+{old}CREATE DATABASE IF NOT EXISTS `{name}` CHARACTER SET utf8mb4;
+GRANT ALL ON {tables} TO {app};
+GRANT SELECT, SHOW VIEW ON {tables} TO {reader};
+ALTER USER {reader} ACCOUNT UNLOCK;
+ALTER USER {login} ACCOUNT UNLOCK;
+"
+        ));
+    }
+    let login = format!("{app} IDENTIFIED WITH caching_sha2_password BY '{password}'");
     Ok(format!(
         "CREATE USER IF NOT EXISTS {login} REQUIRE {require} ACCOUNT LOCK COMMENT 'sokmo:{owner}';
 CREATE USER IF NOT EXISTS {reader} IDENTIFIED WITH auth_socket AS 'root' ACCOUNT LOCK COMMENT 'sokmo:{owner}';
@@ -136,6 +179,13 @@ ALTER USER {reader} ACCOUNT UNLOCK;
 ALTER USER {login} REQUIRE {require} WITH MAX_USER_CONNECTIONS {CONNECTIONS} ACCOUNT UNLOCK;
 "
     ))
+}
+
+/// What MariaDB's `PASSWORD()` gives.
+fn native_hash(password: &str) -> String {
+    let hash = Sha1::digest(Sha1::digest(password));
+    hash.iter()
+        .fold(String::from("*"), |text, byte| format!("{text}{byte:02X}"))
 }
 
 /// Lets nobody in any more. The data stays.
@@ -155,7 +205,7 @@ pub fn connections_sql(name: &str) -> Result<String, &'static str> {
     ))
 }
 
-/// Removes the data, and then the accounts with their mark. Close the connections first: MySQL waits
+/// Removes the data, and then the accounts with their mark. Close the connections first: the drop waits
 /// for each one that is in the middle of something.
 pub fn drop_sql(name: &str, hosts: &[String]) -> Result<String, &'static str> {
     let accounts = each_account(name, hosts, |account| format!("DROP USER IF EXISTS {account};\n"))?;
@@ -176,7 +226,7 @@ fn each_account(name: &str, hosts: &[String], statement: impl Fn(String) -> Stri
 }
 
 /// The size of every database, as `name`, a tab and the bytes.
-pub fn sizes_sql(names: &[&str]) -> Result<String, &'static str> {
+pub fn sizes_sql(program: DatabaseKind, names: &[&str]) -> Result<String, &'static str> {
     if names.is_empty() || !names.iter().all(|name| is_identifier(name)) {
         return Err("Invalid database name.");
     }
@@ -186,24 +236,47 @@ pub fn sizes_sql(names: &[&str]) -> Result<String, &'static str> {
         .collect::<Vec<_>>()
         .join(", ");
     Ok(format!(
-        "SET SESSION information_schema_stats_expiry = 0;
-SELECT schema_name, (SELECT CAST(COALESCE(SUM(data_length + index_length), 0) AS UNSIGNED)
+        "{}SELECT schema_name, (SELECT CAST(COALESCE(SUM(data_length + index_length), 0) AS UNSIGNED)
     FROM information_schema.tables t WHERE t.table_schema = s.schema_name)
     FROM information_schema.schemata s WHERE schema_name IN ({names});
-"
+",
+        fresh_sizes(program)
     ))
+}
+
+/// MySQL remembers sizes for a day. MariaDB never does, and does not know the setting.
+fn fresh_sizes(program: DatabaseKind) -> &'static str {
+    if program == DatabaseKind::Mariadb {
+        ""
+    } else {
+        "SET SESSION information_schema_stats_expiry = 0;\n"
+    }
+}
+
+/// Stops a question after ten seconds.
+fn time_limit(program: DatabaseKind) -> &'static str {
+    if program == DatabaseKind::Mariadb {
+        "SET SESSION max_statement_time = 10;"
+    } else {
+        "SET SESSION max_execution_time = 10000;"
+    }
 }
 
 /// Asks for the numbers of the Database page, as root: only root sees the connections of others. It
 /// reads the names and sizes of tables and nothing that is in them, so no view of the site runs.
-pub fn facts_sql(name: &str) -> Result<String, &'static str> {
+pub fn facts_sql(program: DatabaseKind, name: &str) -> Result<String, &'static str> {
     if !is_identifier(name) {
         return Err("Invalid database name.");
     }
-    let tables = format!("information_schema.tables WHERE table_schema = '{name}' AND table_type = 'BASE TABLE'");
+    // MariaDB has a word of its own for tables that keep what was in them before.
+    let kinds = if program == DatabaseKind::Mariadb {
+        "IN ('BASE TABLE', 'SYSTEM VERSIONED')"
+    } else {
+        "= 'BASE TABLE'"
+    };
+    let tables = format!("information_schema.tables WHERE table_schema = '{name}' AND table_type {kinds}");
     Ok(format!(
-        "SET SESSION information_schema_stats_expiry = 0;
-SET SESSION max_execution_time = 10000;
+        "{}{}
 SELECT JSON_OBJECT(
     'version', CAST(SUBSTRING_INDEX(VERSION(), '.', 1) AS UNSIGNED),
     'release', SUBSTRING_INDEX(VERSION(), '.', 2),
@@ -213,7 +286,9 @@ SELECT JSON_OBJECT(
     'tables', COUNT(*)) FROM {tables};
 SELECT JSON_OBJECT('name', table_name, 'bytes', CAST(COALESCE(data_length + index_length, 0) AS UNSIGNED))
     FROM {tables} ORDER BY COALESCE(data_length + index_length, 0) DESC, table_name LIMIT 5;
-"
+",
+        fresh_sizes(program),
+        time_limit(program)
     ))
 }
 
@@ -261,7 +336,7 @@ pub fn columns_sql(name: &str) -> Result<String, &'static str> {
 
 /// What to ask about the queue, from the answer to [`columns_sql`]. `None` when there are no such
 /// tables. Run it as the account that only reads.
-pub fn queue_sql(name: &str, columns: &str) -> Result<Option<String>, &'static str> {
+pub fn queue_sql(program: DatabaseKind, name: &str, columns: &str) -> Result<Option<String>, &'static str> {
     if !is_identifier(name) {
         return Err("Invalid database name.");
     }
@@ -297,7 +372,7 @@ pub fn queue_sql(name: &str, columns: &str) -> Result<Option<String>, &'static s
     let title = ["displayName", "display_name", "job"].map(text).join(",\n        ");
     Ok(Some(format!(
         "SET SESSION time_zone = '+00:00';
-SET SESSION max_execution_time = 10000;
+{}
 START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY;
 SELECT JSON_OBJECT('queue', queue, 'pending', COUNT(*) - COUNT(reserved_at), 'reserved', COUNT(reserved_at),
     'oldest_seconds', GREATEST(0, {oldest})) FROM `{name}`.`jobs` GROUP BY queue;
@@ -308,7 +383,8 @@ SELECT JSON_OBJECT('job_id', {id}, 'queue', queue,
         {title}) END, 'Unknown job'), 512))
     FROM `{name}`.`failed_jobs` ORDER BY failed_at DESC, id DESC LIMIT 50;
 COMMIT;
-"
+",
+        time_limit(program)
     )))
 }
 
@@ -386,6 +462,8 @@ mod tests {
     use super::*;
 
     const OWNER: &str = "0193f2a1-7c4d";
+    const MYSQL: DatabaseKind = DatabaseKind::Mysql;
+    const MARIADB: DatabaseKind = DatabaseKind::Mariadb;
 
     fn local() -> IpAddr {
         "127.0.0.1".parse().unwrap()
@@ -393,7 +471,7 @@ mod tests {
 
     #[test]
     fn a_grant_opens_one_database_and_not_its_neighbours() {
-        let sql = create_sql("shop_2", "Secret1", OWNER, local(), false, &[]).unwrap();
+        let sql = create_sql(MYSQL, "shop_2", "Secret1", OWNER, local(), false, &[]).unwrap();
         assert!(sql.contains(r"GRANT ALL ON `shop\_2`.* TO 'shop_2'@'127.0.0.1';"));
         assert!(sql.contains(r"GRANT SELECT, SHOW VIEW ON `shop\_2`.* TO 'shop_2'@'localhost';"));
         // The name itself has no backslash.
@@ -404,7 +482,7 @@ mod tests {
 
     #[test]
     fn the_mark_is_there_before_the_data_and_goes_after_it() {
-        let sql = create_sql("shop", "Secret1", OWNER, local(), false, &[]).unwrap();
+        let sql = create_sql(MYSQL, "shop", "Secret1", OWNER, local(), false, &[]).unwrap();
         let at = |sql: &str, text: &str| sql.find(text).unwrap_or_else(|| panic!("no {text}"));
         assert!(at(&sql, "COMMENT 'sokmo:0193f2a1-7c4d'") < at(&sql, "CREATE DATABASE"));
         // Nobody gets in before everything is there.
@@ -419,11 +497,65 @@ mod tests {
     fn an_app_on_another_server_comes_from_one_address_and_encrypts_on_the_internet() {
         let hosts = ["203.0.113.7".to_owned(), "localhost".to_owned()];
         let source = "2001:db8::5".parse().unwrap();
-        let sql = create_sql("shop", "Secret1", OWNER, source, true, &hosts).unwrap();
+        let sql = create_sql(MYSQL, "shop", "Secret1", OWNER, source, true, &hosts).unwrap();
         assert_eq!(sql.matches("REQUIRE SSL").count(), 2);
         assert!(sql.contains("GRANT ALL ON `shop`.* TO 'shop'@'2001:db8::5';"));
         assert!(sql.contains("DROP USER IF EXISTS 'shop'@'203.0.113.7';"));
         assert!(!sql.contains("DROP USER IF EXISTS 'shop'@'localhost'"));
+    }
+
+    #[test]
+    fn mysql_gets_the_same_statements_as_before() {
+        let sql = create_sql(MYSQL, "shop", "Secret1", OWNER, local(), false, &[]).unwrap()
+            + &find_sql(MYSQL, "shop").unwrap()
+            + &sizes_sql(MYSQL, &["shop"]).unwrap()
+            + &facts_sql(MYSQL, "shop").unwrap()
+            + &queue_sql(MYSQL, "shop", "jobs\tcreated_at\tint\nfailed_jobs\tpayload\tlongtext\n")
+                .unwrap()
+                .unwrap();
+        assert_eq!(sql, include_str!("mysql/site.sql"));
+    }
+
+    #[test]
+    fn mariadb_has_the_mark_in_the_accounts_and_never_the_password() {
+        let hosts = ["203.0.113.7".to_owned(), "localhost".to_owned()];
+        let sql = create_sql(
+            MARIADB,
+            "shop_2",
+            "Secret1234567890abcdef",
+            OWNER,
+            local(),
+            true,
+            &hosts,
+        )
+        .unwrap();
+        assert!(!sql.contains("Secret1234567890abcdef"));
+        // What PASSWORD() gave on MariaDB 12.3.4 and 11.8.10.
+        assert_eq!(
+            native_hash("Secret1234567890abcdef"),
+            "*856EAD2CF7052C422AB60AD5E34A8ED07BAADC2B"
+        );
+        assert_eq!(sql.matches("OR unix_socket AS 'sokmo:0193f2a1-7c4d'").count(), 3);
+        assert_eq!(sql.matches("REQUIRE SSL WITH MAX_USER_CONNECTIONS 31").count(), 2);
+        assert!(sql.contains(r"GRANT ALL ON `shop\_2`.* TO 'shop_2'@'127.0.0.1';"));
+        assert!(sql.contains("DROP USER IF EXISTS 'shop_2'@'203.0.113.7';"));
+        assert!(sql.find("CREATE USER") < sql.find("CREATE DATABASE"));
+        assert!(sql.find("GRANT ALL") < sql.find("ACCOUNT UNLOCK"));
+        for word in ["COMMENT", "caching_sha2_password", "auth_socket"] {
+            assert!(!sql.contains(word), "{word}");
+        }
+    }
+
+    #[test]
+    fn mariadb_gets_no_setting_that_only_mysql_knows() {
+        let columns = "jobs\tcreated_at\tint\nfailed_jobs\tpayload\tlongtext\n";
+        let sql = sizes_sql(MARIADB, &["shop"]).unwrap()
+            + &facts_sql(MARIADB, "shop").unwrap()
+            + &queue_sql(MARIADB, "shop", columns).unwrap().unwrap()
+            + &find_sql(MARIADB, "shop").unwrap();
+        assert!(!sql.contains("information_schema_stats_expiry") && !sql.contains("max_execution_time"));
+        assert!(!sql.contains("user_attributes"));
+        assert_eq!(sql.matches("SET SESSION max_statement_time = 10;").count(), 2);
     }
 
     #[test]
@@ -438,18 +570,22 @@ mod tests {
             ("shop", "Secret1", ""),
         ] {
             assert!(
-                create_sql(name, password, owner, host, false, &[]).is_err(),
+                create_sql(MYSQL, name, password, owner, host, false, &[]).is_err(),
                 "{name} {owner}"
             );
         }
         for host in ["%", "10.%", "x' OR", ""] {
             let hosts = [host.to_owned()];
-            assert!(create_sql("shop", "Secret1", OWNER, local(), false, &hosts).is_err());
+            assert!(create_sql(MYSQL, "shop", "Secret1", OWNER, local(), false, &hosts).is_err());
             assert!(lock_sql("shop", &hosts).is_err() && drop_sql("shop", &hosts).is_err());
         }
         for name in ["", "a'b", "shop`"] {
-            assert!(find_sql(name).is_err() && facts_sql(name).is_err() && queue_sql(name, "").is_err());
-            assert!(connections_sql(name).is_err() && sizes_sql(&[name]).is_err() && columns_sql(name).is_err());
+            assert!(
+                find_sql(MYSQL, name).is_err()
+                    && facts_sql(MYSQL, name).is_err()
+                    && queue_sql(MYSQL, name, "").is_err()
+            );
+            assert!(connections_sql(name).is_err() && sizes_sql(MYSQL, &[name]).is_err() && columns_sql(name).is_err());
         }
     }
 
@@ -491,16 +627,16 @@ mod tests {
     fn a_queue_is_read_with_the_columns_of_its_framework() {
         let php = "jobs\tid\tbigint\njobs\tcreated_at\tint\nfailed_jobs\tid\tbigint\nfailed_jobs\tuuid\tvarchar\n\
                    failed_jobs\tpayload\tlongtext\nfailed_jobs\texception\tlongtext\n";
-        let sql = queue_sql("shop", php).unwrap().unwrap();
+        let sql = queue_sql(MYSQL, "shop", php).unwrap().unwrap();
         assert!(sql.contains("UNIX_TIMESTAMP() - MIN(") && sql.contains("COALESCE(uuid, CAST(id AS CHAR))"));
         assert!(sql.contains("LEFT(exception, 8192)"));
         let rust = "jobs\tcreated_at\tdatetime\nfailed_jobs\tjob_id\tvarchar\nfailed_jobs\tpayload\tlongtext\n\
                     failed_jobs\terror\tlongtext\n";
-        let sql = queue_sql("shop", rust).unwrap().unwrap();
+        let sql = queue_sql(MYSQL, "shop", rust).unwrap().unwrap();
         assert!(sql.contains("TIMESTAMPDIFF(SECOND, MIN(") && sql.contains("CAST(job_id AS CHAR)"));
         assert!(sql.contains("LEFT(error, 8192)"));
-        assert_eq!(queue_sql("shop", "").unwrap(), None);
-        assert_eq!(queue_sql("shop", "jobs\tcreated_at\tint\n").unwrap(), None);
+        assert_eq!(queue_sql(MYSQL, "shop", "").unwrap(), None);
+        assert_eq!(queue_sql(MYSQL, "shop", "jobs\tcreated_at\tint\n").unwrap(), None);
     }
 
     #[test]

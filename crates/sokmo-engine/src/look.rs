@@ -98,7 +98,7 @@ pub struct DatabaseLook {
 pub enum LoginLook {
     /// It let the app in.
     Ok,
-    /// The login itself. PostgreSQL and MySQL say the same for one that does not exist.
+    /// The login itself. Every program says the same for one that does not exist.
     RefusedPassword,
     /// The database or its login is not there.
     DoesNotExist,
@@ -148,11 +148,15 @@ impl LoginLook {
         }
     }
 
-    /// Reads what `mysql` printed.
+    /// Reads what `mysql` or `mariadb` printed.
     pub fn from_mysql(output: &str) -> Self {
         // `ERROR 1045 (28000): Access denied for user 'shop'@'127.0.0.1' (using password: YES)`
         let number = output.lines().find_map(|line| {
-            let (number, _) = line.strip_prefix("ERROR ")?.split_once([' ', ':'])?;
+            // `ERROR 2002 (HY000): Received error packet before completion of TLS handshake. The authenticity of
+            // the following error cannot be verified: 1040 - Too many connections`, from `mariadb`
+            let said = line.strip_prefix("ERROR ")?;
+            let said = said.split_once("cannot be verified: ").map_or(said, |(_, said)| said);
+            let (number, _) = said.split_once([' ', ':'])?;
             number.parse::<u16>().ok()
         });
         match number {
@@ -344,14 +348,26 @@ fi
 if [ $? = 124 ]; then echo 'Connection timed out'; fi
 "#;
 
-/// The same for MySQL. The password is in the environment of the client, which only the site's user can
-/// read. `--get-server-public-key` is what PHP does by itself on a connection without TLS.
+/// The same for MySQL and MariaDB. The password is in the environment of the client, which only the site's user can
+/// read. `--get-server-public-key` is what PHP does by itself on a connection without TLS. The client of
+/// MariaDB has other words, and without `--skip-ssl` it asks for TLS where the app does not.
 pub const TRY_MYSQL_LOGIN: &str = r#"for name in host port database user password mode authority; do
     IFS= read -r value || exit 0
     export "$name=$value"
 done
 export LC_ALL=C MYSQL_PWD="$password"
 exec </dev/null 2>&1
+if [ -x /usr/bin/mariadb ]; then
+    set -- --no-defaults --protocol=tcp --connect-timeout=2 --batch --skip-column-names \
+        "--host=$host" "--port=$port" "--user=$user" "--database=$database"
+    case "$mode" in
+        '' | DISABLED) set -- "$@" --skip-ssl ;;
+        REQUIRED) set -- "$@" --ssl --skip-ssl-verify-server-cert ;;
+        *) set -- "$@" --ssl --ssl-verify-server-cert ;;
+    esac
+    if [ -n "$authority" ]; then set -- "$@" "--ssl-ca=$authority"; fi
+    exec /usr/bin/timeout 3 /usr/bin/mariadb "$@" --execute='SELECT 1'
+fi
 if [ -x /usr/bin/mysql ]; then
     set -- --no-defaults --protocol=tcp --connect-timeout=2 --get-server-public-key --batch --skip-column-names \
         "--host=$host" "--port=$port" "--user=$user" "--database=$database"
@@ -669,6 +685,10 @@ mod tests {
                 "ERROR 1045 (28000): Access denied for user 'shop'@'127.0.0.1' (using password: YES)",
                 LoginLook::RefusedPassword,
             ),
+            (
+                "ERROR 1698 (28000): Access denied for user 'shop'@'127.0.0.1'",
+                LoginLook::RefusedPassword,
+            ),
             ("ERROR 1049 (42000): Unknown database 'shop'", LoginLook::DoesNotExist),
             (
                 "ERROR 1130 (HY000): Host '10.0.0.7' is not allowed to connect to this MySQL server",
@@ -676,6 +696,10 @@ mod tests {
             ),
             (
                 "ERROR 1040 (08004): Too many connections",
+                LoginLook::TooManyConnections,
+            ),
+            (
+                "ERROR 2002 (HY000): Received error packet before completion of TLS handshake. The authenticity of the following error cannot be verified: 1040 - Too many connections",
                 LoginLook::TooManyConnections,
             ),
             (

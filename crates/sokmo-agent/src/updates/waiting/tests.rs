@@ -50,6 +50,87 @@ fn waits(kind: WaitingKind, program: Option<&str>, release: Option<&str>, packag
     }
 }
 
+struct Apt {
+    plan: String,
+    policy: String,
+    state: &'static str,
+}
+
+impl Host for Apt {
+    fn exists(&self, _: &str) -> Result<bool> {
+        Ok(false)
+    }
+
+    fn config(&self, path: &str) -> Result<Option<String>> {
+        Ok((path == "/var/lib/sokmo/database.json" && !self.state.is_empty()).then(|| self.state.into()))
+    }
+
+    fn run(&self, program: &str, _: &[&str], _: &[u8], _: &[i32]) -> Result<String> {
+        Ok(if program == APT_GET {
+            self.plan.clone()
+        } else {
+            self.policy.clone()
+        })
+    }
+}
+
+/// The nightly updates leave a database alone that was there before Sokmo.
+#[test]
+fn only_a_database_of_sokmo_gets_its_updates_by_itself() {
+    let mariadb = "Inst mariadb-server [1:12.3.3+maria~ubu2404] (1:12.3.4+maria~ubu2404 MariaDB:noble [amd64])";
+    let kinds = |line: &str, state| {
+        let plan = output(
+            &[line],
+            "1 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.",
+        );
+        let policy = String::new();
+        let waiting = count(&Apt { plan, policy, state }).unwrap();
+        waiting.into_iter().map(|update| update.kind).collect::<Vec<_>>()
+    };
+    let of_mariadb = r#"{"kind":"mariadb","version":"12.3"}"#;
+    assert_eq!(kinds(mariadb, of_mariadb), [WaitingKind::Mariadb]);
+    assert_eq!(kinds(mariadb, ""), [WaitingKind::Other]);
+    assert_eq!(
+        kinds(MYSQL, r#"{"kind":"mysql","version":"9.7"}"#),
+        [WaitingKind::Mysql]
+    );
+    assert_eq!(kinds(MYSQL, of_mariadb), [WaitingKind::Other]);
+}
+
+/// Ubuntu fixes its own MariaDB, and the source of the maker has a newer version.
+#[test]
+fn a_security_fix_for_the_database_of_a_person_is_never_hidden() {
+    let policy = "mariadb-server:
+  Installed: 1:10.11.13-0ubuntu0.24.04.1
+  Candidate: 1:12.3.4+maria~ubu2404
+  Version table:
+     1:12.3.4+maria~ubu2404 500
+        500 https://deb.mariadb.org/12.3/ubuntu noble/main amd64 Packages
+     1:10.11.14-0ubuntu0.24.04.1 500
+        500 http://security.ubuntu.com/ubuntu noble-security/universe amd64 Packages
+ *** 1:10.11.13-0ubuntu0.24.04.1 500
+        500 http://archive.ubuntu.com/ubuntu noble-updates/universe amd64 Packages
+        100 /var/lib/dpkg/status
+";
+    let planned = output(
+        &["Inst mariadb-server [1:10.11.13-0ubuntu0.24.04.1] (1:12.3.4+maria~ubu2404 MariaDB:noble [amd64])"],
+        "1 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.",
+    );
+    let kept_back = output(
+        &["The following packages have been kept back:", "  mariadb-server"],
+        "0 upgraded, 0 newly installed, 0 to remove and 1 not upgraded.",
+    );
+    for plan in [planned, kept_back] {
+        let kinds = |state| {
+            let (plan, policy) = (plan.clone(), policy.to_owned());
+            let waiting = count(&Apt { plan, policy, state }).unwrap();
+            waiting.into_iter().map(|update| update.kind).collect::<Vec<_>>()
+        };
+        assert_eq!(kinds(""), [WaitingKind::UbuntuSecurity], "{plan}");
+        assert_eq!(kinds(r#"{"kind":"mariadb","version":"12.3"}"#), [WaitingKind::Mariadb]);
+    }
+}
+
 #[test]
 fn each_origin_has_its_kind() {
     use WaitingKind::{Kernel, Mysql, Other, Php, Postgresql, UbuntuSecurity};
@@ -132,11 +213,11 @@ php8.5-cli:
         500 http://sgp1.clouds.archive.ubuntu.com/ubuntu resolute/main amd64 Packages
         100 /var/lib/dpkg/status
 ";
-    let redis = candidate(policy, "php8.5-redis").unwrap();
+    let redis = candidate(policy, "php8.5-redis", None).unwrap();
     assert_eq!((redis.kind, redis.release.as_str()), (WaitingKind::Php, "6.3.0"));
-    let cli = candidate(policy, "php8.5-cli").unwrap();
+    let cli = candidate(policy, "php8.5-cli", None).unwrap();
     assert_eq!((cli.kind, cli.release.as_str()), (WaitingKind::UbuntuSecurity, "8.5.4"));
-    assert!(candidate(policy, "linux-generic").is_err());
+    assert!(candidate(policy, "linux-generic", None).is_err());
 }
 
 #[test]
@@ -155,7 +236,7 @@ fn a_security_fix_behind_a_newer_ordinary_version_still_counts() {
         500 http://mirrors.digitalocean.com/ubuntu noble/main amd64 Packages
 ";
     assert!(!security_waits(current, "linux-image-virtual"));
-    let ordinary = candidate(current, "linux-image-virtual").unwrap();
+    let ordinary = candidate(current, "linux-image-virtual", None).unwrap();
     assert_eq!(ordinary.kind, WaitingKind::Other);
     // The same server, one security fix later.
     let behind = current.replace(
@@ -164,7 +245,7 @@ fn a_security_fix_behind_a_newer_ordinary_version_still_counts() {
     );
     assert!(security_waits(&behind, "linux-image-virtual"));
     assert_eq!(
-        candidate(&behind, "linux-image-virtual").unwrap().kind,
+        candidate(&behind, "linux-image-virtual", None).unwrap().kind,
         WaitingKind::Kernel
     );
     // A new package has no installed version, so its archive decides.
@@ -187,12 +268,15 @@ fn packages_of_one_program_are_one_update() {
         "Inst postgresql-client-18 [18.7-1.pgdg24.04+1] (18.8-1.pgdg24.04+1 PostgreSQL for Debian/Ubuntu repository:noble-pgdg [amd64])",
         MYSQL,
         "Inst mysql-common [9.7.3-1ubuntu24.04] (9.7.4.1-1ubuntu24.04 MySQL:repo.mysql.com [amd64])",
+        "Inst mariadb-server [1:12.3.3+maria~ubu2404] (1:12.3.4+maria~ubu2404 MariaDB:noble [amd64])",
+        "Inst libmariadb3 [1:12.3.3+maria~ubu2404] (1:12.3.4+maria~ubu2404 MariaDB:noble [amd64])",
+        "Inst galera-4 [26.4.24-ubu2404] (26.4.25-ubu2404 MariaDB:noble [amd64])",
         UBUNTU_24,
         ORDINARY_24,
     ];
     let plan = plan(&output(
         &text,
-        "9 upgraded, 2 newly installed, 0 to remove and 0 not upgraded.",
+        "12 upgraded, 2 newly installed, 0 to remove and 0 not upgraded.",
     ))
     .unwrap();
     assert_eq!(
@@ -202,6 +286,8 @@ fn packages_of_one_program_are_one_update() {
             waits(WaitingKind::Php, Some("8.5"), Some("8.5.14"), 1),
             waits(WaitingKind::Postgresql, Some("18"), Some("18.8"), 2),
             waits(WaitingKind::Mysql, Some("9.7"), Some("9.7.4.1"), 2),
+            waits(WaitingKind::Mariadb, None, None, 1),
+            waits(WaitingKind::Mariadb, Some("12.3"), Some("12.3.4"), 2),
             waits(WaitingKind::UbuntuSecurity, None, None, 1),
             waits(WaitingKind::Other, None, None, 1),
         ]

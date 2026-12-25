@@ -1,4 +1,4 @@
-//! The databases of sites in MySQL, with the statements of `sokmo_engine::mysql`. Every operation asks
+//! The databases of sites in MySQL and MariaDB, with the statements of `sokmo_engine::mysql`. Every operation asks
 //! first whose the name is. The callers hold the lock for sites, so nothing changes between the two.
 
 use anyhow::{Context, Result, bail, ensure};
@@ -24,7 +24,7 @@ fn find(host: &impl Host, site: &DatabaseIdentity) -> Result<Found> {
         other(host)? == Some(site.kind),
         "This server has no {program} from Sokmo"
     );
-    let sql = find_sql(&site.name).map_err(anyhow::Error::msg)?;
+    let sql = find_sql(site.kind, &site.name).map_err(anyhow::Error::msg)?;
     let answer = ask(host, &sql).with_context(|| format!("{program} does not answer"))?;
     Ok(Found::read(&answer, &site.owner))
 }
@@ -66,7 +66,8 @@ pub fn create(
     encrypted: bool,
 ) -> Result<()> {
     let hosts = own(host, site)?;
-    let sql = create_sql(&site.name, password, &site.owner, source, encrypted, &hosts).map_err(anyhow::Error::msg)?;
+    let sql = create_sql(site.kind, &site.name, password, &site.owner, source, encrypted, &hosts)
+        .map_err(anyhow::Error::msg)?;
     ask(host, &sql).with_context(|| format!("{} did not make the database", site.kind.name()))?;
     Ok(())
 }
@@ -120,13 +121,13 @@ pub fn report(host: &impl Host, site: &DatabaseIdentity, queue: bool) -> Result<
     let report = if queue {
         let columns = run("root", columns_sql(&site.name))?;
         // What is in the tables is read with the rights of the site.
-        let answer = match queue_sql(&site.name, &columns).map_err(anyhow::Error::msg)? {
+        let answer = match queue_sql(site.kind, &site.name, &columns).map_err(anyhow::Error::msg)? {
             Some(sql) => Some(run(&site.name, Ok(sql))?),
             None => None,
         };
         read_queue(answer.as_deref())
     } else {
-        read_facts(&run("root", facts_sql(&site.name))?)
+        read_facts(&run("root", facts_sql(site.kind, &site.name))?)
     };
     let report = report.with_context(|| format!("Unexpected answer of {}", site.kind.name()))?;
     Ok(in_lines(&report))
@@ -147,6 +148,7 @@ fn in_lines(report: &str) -> String {
 
 /// The size of every database, one on each line, in the words of PostgreSQL's answer.
 pub fn sizes(host: &impl Host, names: &[&str]) -> Result<String> {
-    let sql = sizes_sql(names).map_err(anyhow::Error::msg)?;
+    let program = other(host)?.context("This server has no such program")?;
+    let sql = sizes_sql(program, names).map_err(anyhow::Error::msg)?;
     Ok(ask_for(host, &sql, SIZES)?.replace('\t', "|"))
 }

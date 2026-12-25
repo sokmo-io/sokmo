@@ -10,7 +10,7 @@ use sokmo_engine::WebServer;
 use sokmo_engine::agent::{ServerLog, USER};
 use sokmo_engine::database::POSTGRES_VERSIONS;
 
-use crate::database::MYSQL_UNIT;
+use crate::database::program::{MARIADB, MYSQL};
 use crate::follow::Hide;
 use crate::host::Host;
 use crate::{Source, follow, journal, system};
@@ -67,7 +67,11 @@ pub fn source(host: &impl Host, log: ServerLog) -> Result<Source> {
         }
         ServerLog::Mysql => {
             hide = Some(without_secrets);
-            (units(&[MYSQL_UNIT]), Some(MYSQL_UNIT))
+            (units(&[MYSQL.unit]), Some(MYSQL.unit))
+        }
+        ServerLog::Mariadb => {
+            hide = Some(without_secrets);
+            (units(&[MARIADB.unit]), Some(MARIADB.unit))
         }
     };
     Ok(Source {
@@ -79,17 +83,25 @@ pub fn source(host: &impl Host, log: ServerLog) -> Result<Source> {
     })
 }
 
-/// MySQL writes its own errors without data, each behind the time. But when it crashes, it also writes
-/// the statement that it worked on, as somebody sent it, over any number of lines without a time.
+/// MySQL and MariaDB write their own errors without data, each behind the time. But in a crash they also write
+/// the statement that they worked on, as somebody sent it, over any number of lines without a time.
 fn without_secrets(entry: &str) -> Option<String> {
     let mut entry: serde_json::Value = serde_json::from_str(entry).ok()?;
     // journalctl gives a message with strange bytes as a list of numbers.
     let message = entry["MESSAGE"].as_str()?;
+    let digits = |text: &str, others: &[char]| text.chars().all(|c| c.is_ascii_digit() || others.contains(&c));
     if entry["SYSLOG_IDENTIFIER"] == "mysqld" {
         // `2026-12-24T03:38:39.123456Z`
         let (date, time) = message.split_whitespace().next()?.split_once('T')?;
-        let digits = |text: &str, others: &[char]| text.chars().all(|c| c.is_ascii_digit() || others.contains(&c));
         if date.len() != 10 || !digits(date, &['-']) || time.len() < 9 || !digits(time, &[':', '.', 'Z', '+', '-']) {
+            return None;
+        }
+    } else if entry["SYSLOG_IDENTIFIER"] == "mariadbd" {
+        // `2026-12-24  3:38:39 0 [Note] …`
+        let mut words = message.split_whitespace();
+        let (date, time, thread, level) = (words.next()?, words.next()?, words.next()?, words.next()?);
+        let timed = date.len() == 10 && digits(date, &['-']) && time.len() >= 7 && digits(time, &[':']);
+        if !timed || !digits(thread, &[]) || !["[Note]", "[Warning]", "[ERROR]"].contains(&level) {
             return None;
         }
     }
@@ -281,6 +293,42 @@ mod tests {
         let started = entry("Started mysql.service.").replace("mysqld", "systemd");
         assert_eq!(hide(&started), Some(started));
         assert_eq!(hide(r#"{"__CURSOR":"s=1","MESSAGE":[112,108]}"#), None);
+    }
+
+    #[test]
+    fn the_log_of_mariadb_never_shows_a_password() {
+        let server = Server::default();
+        assert_eq!(
+            filters(&server, ServerLog::Mariadb),
+            "_SYSTEMD_UNIT=mariadb.service + _PID=1 UNIT=mariadb.service"
+        );
+        let hide = source(&server, ServerLog::Mariadb).unwrap().hide.unwrap();
+        let entry = |message: &str| {
+            let message = serde_json::to_string(message).unwrap();
+            format!(r#"{{"MESSAGE":{message},"SYSLOG_IDENTIFIER":"mariadbd","__CURSOR":"s=1"}}"#)
+        };
+        for line in [
+            "2026-12-25  8:01:42 0 [Note] /usr/sbin/mariadbd: ready for connections.",
+            "2026-12-25 18:01:42 0 [ERROR] mariadbd: Table './shop/users' is marked as crashed",
+            "2026-12-25  8:01:42 31 [Warning] Access denied for user 'shop'@'127.0.0.1'",
+        ] {
+            assert_eq!(hide(&entry(line)).unwrap(), entry(line));
+        }
+        assert_eq!(
+            hide(&entry("2026-12-25  8:01:42 0 [Note] identified by 'planted'")).unwrap(),
+            entry("2026-12-25  8:01:42 0 [Note] identified by [hidden]")
+        );
+        for line in [
+            "Query (0x7f31): INSERT INTO users VALUES (1,",
+            "'planted')",
+            "2026-12-25 08:01:42 planted",
+            "2026-12-25 planted",
+            "",
+        ] {
+            assert_eq!(hide(&entry(line)), None, "{line}");
+        }
+        let started = entry("Started mariadb.service.").replace("mariadbd", "systemd");
+        assert_eq!(hide(&started), Some(started));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Proves on a real server what the unit tests cannot about services that start again by themselves: that
-# the web server, PostgreSQL and MySQL come back after a crash and after the memory was full, how long
+# the web server, PostgreSQL, MySQL and MariaDB come back after a crash and after the memory was full, how long
 # they are away, that a database program ends after five tries and a web server never, and that what a
 # person, a package or a mask stopped stays stopped. One line for each case, with the seconds in which
 # nobody got an answer. It kills and stops these services many times, so run it only on a server you can
@@ -73,7 +73,9 @@ find_services() {
         if systemctl is-enabled --quiet "$found.service" 2>/dev/null; then services+=("$found"); fi
     done
     if [[ -n $version ]]; then services+=(postgresql); fi
-    if [[ -e /var/lib/sokmo/database.json ]]; then services+=(mysql); fi
+    if [[ -e /var/lib/sokmo/database.json ]]; then
+        services+=("$(grep -oE 'mysql|mariadb' /var/lib/sokmo/database.json)")
+    fi
     ((${#services[@]})) || { echo "Sokmo has set up no service on this server." >&2; exit 1; }
 }
 has() { [[ " ${services[*]} " == *" $1 "* ]]; }
@@ -81,6 +83,7 @@ choose() { # <service>
     service=$1
     unit=$1.service
     folder=/etc/systemd/system/$1.service.d
+    restarts=on-failure
     case $1 in
     caddy) name=Caddy package=caddy mistake=/etc/caddy/sites/zz-sokmo-test.caddy ;;
     nginx) name=Nginx package=nginx mistake=/etc/nginx/sites/zz-sokmo-test.conf ;;
@@ -92,6 +95,8 @@ choose() { # <service>
         mistake=/etc/postgresql/$version/main/conf.d/zz-sokmo-test.conf
         ;;
     mysql) name=MySQL package=mysql-community-server mistake= ;;
+    # Its own unit makes no try after exit 1 either, as the one of MySQL.
+    mariadb) name=MariaDB package=mariadb-server mistake='' restarts=on-abnormal ;;
     esac
 }
 answers() {
@@ -101,6 +106,7 @@ answers() {
     nginx) curl -s -o /dev/null --max-time 1 http://127.0.0.1/ ;;
     postgresql) "/usr/lib/postgresql/$version/bin/pg_isready" -q -h /var/run/postgresql -p 5432 -t 1 ;;
     mysql) mysqladmin --no-defaults --protocol=socket --user=root --connect-timeout=1 ping ;;
+    mariadb) mariadb-admin --no-defaults --protocol=socket --user=root --connect-timeout=1 ping ;;
     esac >/dev/null 2>&1
 }
 property() { systemctl show -p "$1" --value "$unit"; }
@@ -132,11 +138,11 @@ refuse_a_server_in_use() {
             WHERE datname NOT IN ('postgres', 'template0', 'template1')") ||
             found="PostgreSQL, which gives no answer"
     fi
-    if [[ -z $found ]] && has mysql; then
-        found=$(mysql --no-defaults --protocol=socket --user=root -BNe "SELECT CONCAT('the database ', schema_name)
+    if [[ -z $found ]] && { has mysql || has mariadb; }; then
+        found=$("$(has mysql && echo mysql || echo mariadb)" --no-defaults --protocol=socket --user=root -BNe "SELECT CONCAT('the database ', schema_name)
             FROM information_schema.schemata
             WHERE schema_name NOT IN ('mysql', 'sys', 'information_schema', 'performance_schema')") ||
-            found="MySQL, which gives no answer"
+            found="MySQL or MariaDB, which gives no answer"
     fi
     if [[ -n $found ]]; then
         echo "This server is in use, so nothing was touched. It has: $found" >&2
@@ -269,7 +275,7 @@ rules() {
         choose "$service"
         limit=5
         if [[ $service == caddy || $service == nginx ]]; then limit=0s; fi
-        check "$name starts again after a crash" is "$(property Restart)" on-failure
+        check "$name starts again after a crash" is "$(property Restart)" "$restarts"
         check "$name waits longer each time" is "$(property RestartSteps)" "$([[ $limit == 0s ]] && echo 5 || echo 4)"
         if [[ $limit == 0s ]]; then
             check "$name never ends its tries" is "$(property StartLimitIntervalUSec)" 0
@@ -526,7 +532,7 @@ stopped() {
                     "/usr/lib/postgresql/$version/bin/pg_ctl" stop -D "$(sql 'SHOW data_directory')" -m "$mode"
             done
         fi
-        if [[ $service == postgresql || $service == mysql ]]; then
+        if [[ $service != caddy && $service != nginx ]]; then
             ready
             restart_7_times
             check "$name, restarted 7 times by hand: it runs" wait_for 30 answers
@@ -547,7 +553,7 @@ package() {
         end_to_watch 40
         check "$name, $package installed again: away for $away s" answers
         check "       the rule did not start it in the middle" is "$(tries)" ""
-        check "       and is still there" is "$(property Restart)" on-failure
+        check "       and is still there" is "$(property Restart)" "$restarts"
     done
 }
 
@@ -576,7 +582,7 @@ update() {
     end_to_watch 40
     check "$name, from $old to $now: away for $away s" is "$(sql 'SHOW server_version_num')" "$(number "$now")"
     check "       the rule did not start it in the middle" is "$(tries)" ""
-    check "       and is still there" is "$(property Restart)" on-failure
+    check "       and is still there" is "$(property Restart)" "$restarts"
     rm -f "$work/newest"
 }
 number() { awk -F '[.-]' '{ printf "%d%04d\n", $1, $2 }' <<<"$1"; }
@@ -589,7 +595,7 @@ configure_agent() {
     for service in "${services[@]}"; do
         choose "$service"
         ready
-        [[ $service == mysql ]] || rm -f "$folder/$rule" "/run${folder#/etc}/$rule"
+        [[ $service == mysql || $service == mariadb ]] || rm -f "$folder/$rule" "/run${folder#/etc}/$rule"
         before+=("$(property MainPID)")
     done
     systemctl daemon-reload
@@ -597,11 +603,11 @@ configure_agent() {
     for service in "${services[@]}"; do
         choose "$service"
         after+=("$(property MainPID)")
-        check "$name has its rule again" is "$(property Restart)" on-failure
+        check "$name has its rule again" is "$(property Restart)" "$restarts"
     done
     check "and nothing was restarted" is "${after[*]}" "${before[*]}"
     for service in "${services[@]}"; do
-        # Without MySQL and PostgreSQL the agent cannot finish, which is another matter.
+        # Without its databases the agent cannot finish, which is another matter.
         [[ $service == caddy || $service == nginx ]] || continue
         choose "$service"
         systemctl disable --now --quiet "$unit"

@@ -68,6 +68,8 @@ pub enum SourceKind {
     Postgresql,
     /// repo.mysql.com.
     Mysql,
+    /// deb.mariadb.org.
+    Mariadb,
     /// apt.sokmo.io.
     Sokmo,
     /// Any other source, also one with a word from a newer agent.
@@ -99,10 +101,10 @@ pub enum SourceProblem {
 pub struct WaitingUpdate {
     /// Where they come from.
     pub kind: WaitingKind,
-    /// The version of PHP, PostgreSQL or MySQL, such as `8.4` or `18`.
+    /// The version of PHP or of a database program, such as `8.4` or `18`.
     #[serde(default)]
     pub program: Option<String>,
-    /// The new release, such as `8.4.29`. Only for PHP, PostgreSQL and MySQL.
+    /// The new release, such as `8.4.29`. Only for PHP and database programs.
     #[serde(default)]
     pub release: Option<String>,
     /// How many packages.
@@ -119,6 +121,8 @@ pub enum WaitingKind {
     Postgresql,
     /// The MySQL source, which has only the version that the server has.
     Mysql,
+    /// The MariaDB source, in the same way.
+    Mariadb,
     /// Ubuntu's security archive.
     UbuntuSecurity,
     /// A kernel from Ubuntu's security archive. It works after a restart.
@@ -156,7 +160,7 @@ pub enum OldFilesKind {
     Site,
     /// PostgreSQL. Its restart cuts every connection, so a person decides.
     Postgresql,
-    /// MySQL, for the same reason.
+    /// MySQL or MariaDB, for the same reason. The name of the unit says which one.
     Mysql,
     /// A service that can restart at any time.
     Service,

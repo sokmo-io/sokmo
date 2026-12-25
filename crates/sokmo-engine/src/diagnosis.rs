@@ -75,10 +75,10 @@ struct Disk {
     used_percent: u64,
 }
 
-/// The name is from before there was MySQL.
+/// The name is from before there were other programs.
 #[derive(Serialize, Deserialize)]
 struct Postgres {
-    /// Also true for MySQL on another server, which this server knows nothing about.
+    /// Also true for MySQL and MariaDB on another server, which this server knows nothing about.
     active: bool,
     max_connections: Option<u64>,
     /// The clients. For PostgreSQL an agent before 0.15.0 adds up to 9 more: its own question and the
@@ -101,6 +101,10 @@ pub enum DatabasePlace {
     Mysql,
     /// In MySQL on another server.
     MysqlElsewhere,
+    /// In MariaDB on the same server.
+    Mariadb,
+    /// In MariaDB on another server.
+    MariadbElsewhere,
 }
 
 /// The same fixed probes run on both paths. The agent supplies the verified UID. With `trial` they are
@@ -123,6 +127,8 @@ pub fn script(site: &SiteTarget, database: DatabasePlace, uid: Option<u32>, sinc
             DatabasePlace::Mysql => "mysql",
             DatabasePlace::Elsewhere => "no-postgresql",
             DatabasePlace::MysqlElsewhere => "elsewhere",
+            DatabasePlace::Mariadb => "mariadb",
+            DatabasePlace::MariadbElsewhere => "mariadb-elsewhere",
         },
         include_str!("diagnose.sh")
     )
@@ -136,13 +142,17 @@ impl Diagnosis {
 
     /// Decode the fixed probe output before presenting it as JSON.
     pub fn from_report(report: &str) -> Option<Self> {
+        // First of all: what the app wrote can have lines like the titles of the other parts.
+        let (report, journal) = report.split_once("\n[journal]\n")?;
         let (units, rest) = report.split_once("\n[memory]\n")?;
-        let (database, (memory, rest)) = match rest.split_once("\n[postgres]\n") {
-            Some(parts) => (DatabaseKind::Postgresql, parts),
-            None => (DatabaseKind::Mysql, rest.split_once("\n[mysql]\n")?),
-        };
-        let (postgres, rest) = rest.split_once("\n[disks]\n")?;
-        let (disks, journal) = rest.split_once("\n[journal]\n")?;
+        let (database, (memory, rest)) = [
+            ("\n[postgres]\n", DatabaseKind::Postgresql),
+            ("\n[mysql]\n", DatabaseKind::Mysql),
+            ("\n[mariadb]\n", DatabaseKind::Mariadb),
+        ]
+        .into_iter()
+        .find_map(|(title, kind)| Some((kind, rest.split_once(title)?)))?;
+        let (postgres, disks) = rest.split_once("\n[disks]\n")?;
 
         let mut units = units.trim().split("\n\n").map(|block| {
             let field = |key: &str| block.lines().find_map(|line| line.strip_prefix(key));
@@ -410,20 +420,56 @@ fn postgres_findings(d: &Diagnosis, lines: &[String], findings: &mut Vec<Finding
     }
 }
 
-/// The words are those of MySQL itself, which PHP, Rust and Go all repeat.
+/// Whether a text names 3306 as a port, as in `127.0.0.1:3306`, `[::1]:3306` and `port 3306`. In a line of
+/// an app the number can be anything, also a part of an IPv6 address.
+fn names_mysql_port(text: &str) -> bool {
+    let ends_host = |c: char| c.is_whitespace() || "'\"`()<>{},;=@/".contains(c);
+    text.match_indices("3306").any(|(at, number)| {
+        let (before, after) = (&text[..at], &text[at + number.len()..]);
+        let after_colon = after.strip_prefix(':');
+        if after.starts_with(|c: char| c.is_alphanumeric() || c == ']')
+            || after_colon.is_some_and(|rest| rest.starts_with(|c: char| !c.is_whitespace()))
+        {
+            return false;
+        }
+        if before.trim_end_matches([' ', ':', '=', '"']).ends_with("port") {
+            return true;
+        }
+        let host = before.strip_suffix(':').and_then(|host| host.rsplit(ends_host).next());
+        host.is_some_and(|host| match host.strip_prefix('[') {
+            Some(address) => address.ends_with(']'),
+            None => !host.contains([':', ']']),
+        })
+    })
+}
+
+/// The words are those of MySQL and MariaDB, which PHP, Rust and Go all repeat.
 fn mysql_findings(d: &Diagnosis, lines: &[String], findings: &mut Vec<Finding>) {
     let mentions = |pattern: &str| lines.iter().any(|line| line.contains(pattern));
+    // The clients of MariaDB leave its name out, and other programs say the same about their own server.
+    let unreachable = |line: &String| {
+        let Some((_, place)) = line.split_once("can't connect to server on") else {
+            return line.contains("connection refused") && names_mysql_port(line);
+        };
+        // What follows the address can be about another program.
+        let mut words = place.split_whitespace();
+        let address = words.next().unwrap_or_default();
+        let port = words.next().filter(|word| *word == "port").and(words.next());
+        names_mysql_port(address)
+            || port.is_some_and(|port| port.trim_end_matches(|c: char| !c.is_alphanumeric()) == "3306")
+            || ["2002", "2003"]
+                .iter()
+                .any(|code| line.contains(&format!("{code} (hy000)")) || line.contains(&format!("({code},")))
+    };
+    let name = d.database.name();
     if !d.postgres.active
         || mentions("sqlstate[hy000] [2002]")
         || mentions("can't connect to mysql server")
-        || lines.iter().any(|line| {
-            line.split_once("connection refused")
-                .is_some_and(|(before, after)| before.contains(":3306") || after.contains("3306"))
-        })
+        || lines.iter().any(unreachable)
     {
         findings.push(Finding::new(
-            "MySQL is not running",
-            "Start MySQL or restart it from the server page.",
+            format!("{name} is not running"),
+            &format!("Start {name} or restart it from the server page."),
         ));
     }
     if d.postgres
@@ -434,19 +480,19 @@ fn mysql_findings(d: &Diagnosis, lines: &[String], findings: &mut Vec<Finding>) 
         || mentions("max_user_connections")
     {
         findings.push(Finding::new(
-            "MySQL has no free connection for the app",
+            format!("{name} has no free connection for the app"),
             "Reduce queue workers or lower the database connection pool size.",
         ));
     }
     if mentions("access denied for user") {
         findings.push(Finding::new(
-            "MySQL refuses the login of the app",
+            format!("{name} refuses the login of the app"),
             "Check the user and the password in DATABASE_URL.",
         ));
     }
     if mentions("unknown database") {
         findings.push(Finding::new(
-            "MySQL does not have the database of the app",
+            format!("{name} does not have the database of the app"),
             "Check the name of the database in DATABASE_URL.",
         ));
     }
@@ -466,7 +512,7 @@ pub(crate) async fn inspect(
 ) -> Option<Cause> {
     let mut command = crate::agent::site_diagnose(site.id, since, trial);
     if root {
-        // Only the agent puts a site into MySQL.
+        // Only the agent puts a site into MySQL or MariaDB.
         let place = if postgres_here {
             DatabasePlace::Postgresql
         } else {
@@ -654,6 +700,36 @@ mod tests {
     }
 
     #[test]
+    fn only_the_port_of_an_address_is_a_port() {
+        for text in [
+            "127.0.0.1:3306",
+            "dial tcp [2001:db8::1]:3306: connect: connection refused",
+            "dial tcp [fe80::1%eth0]:3306: i/o timeout",
+            "mysql://shop:secret@db.internal:3306/shop",
+            "tcp(db:3306)/shop",
+            "'db.internal:3306' (111)",
+            "db.internal, port 3306",
+            "host=db port=3306 user=shop",
+            r#"{"port":3306}"#,
+        ] {
+            assert!(names_mysql_port(text), "{text}");
+        }
+        for text in [
+            "[2001:db8:3306::1]:6379",
+            "[2001:db8::3306]:6379",
+            "[fd00:3306::1]:6379",
+            "2001:db8:3306::1",
+            "fd00:3306::1",
+            "2001:db8::3306",
+            "127.0.0.1:33060",
+            "127.0.0.1:6379 after 3306 ms",
+            "request 3306",
+        ] {
+            assert!(!names_mysql_port(text), "{text}");
+        }
+    }
+
+    #[test]
     fn a_site_in_mysql_is_never_told_about_postgresql() {
         let mut d = healthy();
         d.database = DatabaseKind::Mysql;
@@ -684,8 +760,23 @@ mod tests {
             d.app_log = vec![line.into()];
             server(&d, expected);
         }
-        d.app_log = vec!["Connection refused at localhost:5432".into()];
-        assert_eq!(classify(&d), Cause::Unknown);
+        for line in [
+            "ERROR 2002 (HY000): Can't connect to server on '127.0.0.1' (111)",
+            "OperationalError: (2003, \"Can't connect to server on 'db.internal' (115)\")",
+            "Can't connect to server on 127.0.0.1:3306",
+        ] {
+            d.app_log = vec![line.into()];
+            server(&d, "MySQL is not running");
+        }
+        for line in [
+            "Connection refused at localhost:5432",
+            // Another program that the release looks for at a wrong place.
+            "Can't connect to server on 127.0.0.1:6379",
+            "cache: can't connect to server on 'cache.internal' (111)",
+        ] {
+            d.app_log = vec![line.into()];
+            assert_eq!(classify(&d), Cause::Unknown, "{line}");
+        }
         // MySQL keeps one more for root, so all of them are for apps.
         d.postgres.backends = Some(99);
         assert_eq!(classify(&d), Cause::Unknown);
@@ -694,6 +785,8 @@ mod tests {
         d.postgres.backends = None;
         d.postgres.active = false;
         server(&d, "MySQL is not running");
+        d.database = DatabaseKind::Mariadb;
+        server(&d, "MariaDB is not running");
     }
 
     #[test]
@@ -716,6 +809,22 @@ mod tests {
         assert!(!read("[mysql]\nfailed").postgres.active);
         // Nobody asked the other server, so this says nothing against it.
         assert_eq!(classify(&read("[mysql]\nelsewhere")), Cause::Unknown);
+        let mariadb = read("[mariadb]\nactive\n100|7|3");
+        assert_eq!(
+            (mariadb.database, mariadb.postgres.backends),
+            (DatabaseKind::Mariadb, Some(7))
+        );
+        assert_eq!(classify(&read("[mariadb]\nelsewhere")), Cause::Unknown);
+        // The app printed a file with settings, or a report like this one.
+        for printed in ["[mysql]", "[postgres]\nactive\n[disks]\n[journal]"] {
+            let text = report("[mariadb]\nfailed") + "started\n" + printed + "\nuser=shop\n";
+            let stopped = Diagnosis::from_report(&text).unwrap();
+            assert_eq!(
+                (stopped.database, stopped.postgres.active),
+                (DatabaseKind::Mariadb, false)
+            );
+            assert_eq!(stopped.app_log.first().map(String::as_str), Some("started"));
+        }
         let postgres = read("[postgres]\nactive\n100|7|3");
         assert!(!serde_json::to_string(&postgres).unwrap().contains(r#""database""#));
     }
