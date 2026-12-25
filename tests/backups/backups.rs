@@ -816,6 +816,31 @@ async fn trouble_with_an_old_upload_is_asked_about_once(app: Application) -> lar
 }
 
 #[laravel::test(app = local_storage)]
+async fn a_running_backup_keeps_no_worker_between_two_looks(app: Application) -> laravel::Result<()> {
+    let world = World::ready(app).await?;
+    let (mut backup, _) = world.sent().await?;
+    let runner = FakeRemote::new().install(&world.app);
+    runner.on_key("job.status", job(&backup, "running", 5, "null"));
+    let backup_id = backup.id;
+    let look = |number| world.app.job(FollowBackup { backup_id }).attempt(number).into_future();
+    for number in [1, 8] {
+        look(number).await.assert_released_after(4.seconds());
+    }
+    // The next minute goes on.
+    look(9).await.assert_succeeded();
+
+    // Nobody waits for one of the schedule.
+    update!(backup {
+        trigger: BackupTrigger::Schedule
+    })
+    .await?;
+    look(1).await.assert_released_after(4.seconds());
+    look(2).await.assert_succeeded();
+    assert_eq!(Backup::find_or_fail(backup_id).await?.status, BackupStatus::Running);
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
 async fn a_try_that_is_cut_off_keeps_the_end_of_a_refusal(app: Application) -> laravel::Result<()> {
     let world = World::ready(app).await?;
     let (mut backup, file) = world.sent().await?;
@@ -839,6 +864,42 @@ async fn a_try_that_is_cut_off_keeps_the_end_of_a_refusal(app: Application) -> l
     world.s3.behave(Mode::Works);
     let next = row.store_after.unwrap();
     assert!(next > now.timestamp() && next <= refused.plus(5.minutes()), "{next}");
+    Ok(())
+}
+
+/// A job that waited long for a worker, and the one of the next minute.
+#[laravel::test(app = local_storage)]
+async fn two_jobs_never_look_at_the_same_backup_together(app: Application) -> laravel::Result<()> {
+    app.freeze_second();
+    let world = World::ready(app).await?;
+    let (mut backup, file) = world.sent().await?;
+    let long_ago = laravel::now().minus(1.hour()).timestamp();
+    update!(backup {
+        started_at: Some(long_ago),
+        job_ended_at: Some(long_ago),
+        bytes: Some(i64::try_from(file.len())?),
+    })
+    .await?;
+    world.s3.behave(Mode::Holds("GET"));
+    FakeRemote::new().install(&world.app);
+    let id = backup.id;
+    let look = || world.app.job(FollowBackup { backup_id: id }).into_future();
+    let second = async {
+        let mut row = until(id, |backup| backup.store_after.is_some()).await?;
+        update!(row {
+            store_after: Some(long_ago)
+        })
+        .await?;
+        let second = tokio::time::timeout(Duration::from_secs(5), look()).await;
+        second.expect("it does not wait for storage").assert_succeeded();
+        laravel::Result::Ok(())
+    };
+    let result: laravel::Result<()> = tokio::select! {
+        _ = look() => panic!("storage does not answer"),
+        result = second => result,
+    };
+    result?;
+    assert_eq!(Backup::find_or_fail(id).await?.store_after, Some(long_ago));
     Ok(())
 }
 

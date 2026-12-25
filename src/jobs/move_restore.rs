@@ -1,7 +1,6 @@
-use std::time::Duration;
-
 use laravel::container::Inject;
-use laravel::queue::{Queueable, job};
+use laravel::queue::{Attempt, Queueable, job};
+use laravel::time::ToSpan;
 
 use crate::actions::{restore_tests, restores};
 use crate::services::{public_http::Resolver, remote::Remote};
@@ -18,14 +17,14 @@ impl MoveRestore {
     pub const TIMEOUT_MINUTES: i64 = 30;
 }
 
-/// Someone watches a restore, so it looks often, up to the next minute.
-const LOOKS: usize = 19;
-const PAUSE: Duration = Duration::from_secs(3);
+/// Someone watches a restore, so it looks often, up to the next minute. The same number as `tries`.
+pub(super) const LOOKS: u32 = 19;
 
 #[job(
     name = "restores.move",
     queue = "background",
-    tries = 1,
+    tries = 19,
+    max_errors = 1,
     timeout = MoveRestore::TIMEOUT_MINUTES.minutes(),
     unique_for = (MoveRestore::TIMEOUT_MINUTES + 1).minutes()
 )]
@@ -34,14 +33,17 @@ impl MoveRestore {
         self.restore_id
     }
 
-    async fn handle(self, remote: Inject<dyn Remote>, resolver: Inject<Resolver>) -> laravel::Result<()> {
-        for look in 0..LOOKS {
-            if look > 0 {
-                tokio::time::sleep(PAUSE).await;
-            }
-            if !Box::pin(restores::advance(&*remote, &resolver, self.restore_id)).await? {
-                break;
-            }
+    async fn handle(
+        self,
+        remote: Inject<dyn Remote>,
+        resolver: Inject<Resolver>,
+        attempt: &Attempt,
+    ) -> laravel::Result<()> {
+        let goes_on = Box::pin(restores::advance(&*remote, &resolver, self.restore_id)).await?;
+        if goes_on && attempt.number() < LOOKS {
+            // The worker is free for others in between.
+            attempt.release(2.seconds());
+            return Ok(());
         }
         restore_tests::after_job(self.restore_id).await
     }

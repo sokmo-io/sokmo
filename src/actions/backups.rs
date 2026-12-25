@@ -675,7 +675,7 @@ fn folder(domain: &str) -> String {
 
 /// How often to look before the next minute. Nobody waits for a scheduled backup, and the workers
 /// have other things to do at night. Somebody can be watching a first one.
-pub async fn looks(id: u64, most: usize) -> laravel::Result<usize> {
+pub async fn looks(id: u64, most: u32) -> laravel::Result<u32> {
     let backup = Backup::query().find(id).await?;
     let quiet = match backup {
         Some(backup) if backup.trigger == BackupTrigger::Schedule => !backup.first || !few_at_work().await?,
@@ -684,7 +684,7 @@ pub async fn looks(id: u64, most: usize) -> laravel::Result<usize> {
     Ok(if quiet { most.min(2) } else { most })
 }
 
-/// Each watched job keeps one worker of eight, and deploys need some too.
+/// Each look is a connection to the server, and the checks of all sites share the same workers.
 const WATCHED: u64 = 4;
 
 /// Whether so few servers make or open a first copy that each can be watched closely.

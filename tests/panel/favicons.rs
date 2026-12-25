@@ -353,6 +353,26 @@ async fn daily_refresh_queues_only_live_sites_due_for_a_check(app: Application) 
 }
 
 #[laravel::test]
+async fn many_sites_do_not_ask_for_their_icons_at_once(app: Application) -> laravel::Result<()> {
+    app.freeze_second();
+    let (_, team) = support::owner().await?;
+    for _ in 0..25 {
+        support::site_with_releases(&team, 1).await?;
+    }
+    let mut asked = std::collections::BTreeSet::new();
+    for new in [20, 5, 0] {
+        let queue = queue::fake();
+        favicons::refresh_due().await?;
+        queue.assert_pushed_times::<FetchFavicon>(new);
+        for job in queue.pushed::<FetchFavicon>() {
+            assert!(asked.insert(job.site.id));
+        }
+    }
+    assert_eq!(asked.len(), 25);
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_successful_deploy_queues_a_refresh(app: Application) -> laravel::Result<()> {
     let runner = support::FakeRemote::new().install(&app);
     let (site, releases, deployment, _) = support::queued_deploy(&app).await?;

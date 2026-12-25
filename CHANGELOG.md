@@ -7,6 +7,11 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+**Watching a backup or a restore** keeps no worker of the panel busy any more. Sokmo looks at it for a moment, does other
+work, and looks again after two to four seconds. So eight backups at once no longer hold up the checks of your sites.
+Icons of sites are looked up over the day, and not all at midnight
+([#730](https://github.com/sokmo-io/sokmo/issues/730)).
+
 **Builds:** a site gets only builds whose commit is on its own branch now. A tag with the name of the branch, or a commit
 that was taken off the branch, no longer goes live, and the skipped deploy says why. The search for missed builds looks at
 the branch of each site, so many builds of other branches no longer hide one
