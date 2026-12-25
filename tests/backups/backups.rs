@@ -676,6 +676,8 @@ async fn storage_that_does_not_answer_keeps_few_workers(app: Application) -> lar
     let (remote, resolver) = (remote(&nobody), Resolver::default());
     let follow = |backup: &Backup| backups::follow(&remote, &resolver, backup.id);
     world.s3.behave(Mode::Holds("POST"));
+    // The database keeps microseconds, and the clock of Linux has nanoseconds.
+    world.app.freeze_second();
     let now = laravel::now().timestamp();
     let last = async {
         for backup in &waiting[..2] {
