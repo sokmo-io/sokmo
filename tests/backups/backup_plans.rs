@@ -9,8 +9,8 @@ use app::actions::backup_coverage::{Of, SiteCoverage};
 use app::actions::{backup_plans, backups};
 use app::jobs::StartBackup;
 use app::models::{
-    Backup, BackupDefault, BackupEvery, BackupPlan, BackupStatus, BackupTrigger, Deployment, DeploymentStatus, Project,
-    Release, Runtime, Server, ServerRole, Site, TeamRole, Trigger, User,
+    Backup, BackupDefault, BackupEvery, BackupPlan, BackupRestore, BackupStatus, BackupTrigger, Deployment,
+    DeploymentStatus, Project, Release, Runtime, Server, ServerRole, Site, TeamRole, Trigger, User,
 };
 use app::notifications::{Channel, ChannelKind, ChannelSecrets, Delivery, EventType, MinSeverity};
 use app::services::public_http::Resolver;
@@ -915,11 +915,18 @@ async fn a_copy_in_another_bucket_leaves_the_schedule_its_second_try(app: Applic
         if works {
             succeed(&world, &own).await?;
         } else {
-            fail(&world, &own).await?;
+            world.start(&own).await?;
+            let own = Backup::find_or_fail(own.id).await?;
+            world.app.travel(20.minutes());
+            world.follow(&own, job(&own, "failed", 1, "\"dump_failed\"")).await?;
         }
         assert!(plan(&world.site).await?.failing_since.is_none(), "it says nothing");
 
         let again = world.latest().await?;
+        assert_eq!(
+            again.worked_before, waits.worked_before,
+            "the other copy is no try of it"
+        );
         assert_eq!(
             (again.trigger, again.status, again.attempt, again.storage_connection_id),
             (BackupTrigger::Schedule, BackupStatus::Queued, 2, Some(place))
@@ -954,6 +961,109 @@ async fn a_person_who_does_not_wait_takes_the_second_try_over(app: Application) 
     fail(&world, &own).await?;
     assert_eq!(count().await?, rows);
     assert!(plan(&world.site).await?.failing_since.is_some());
+    Ok(())
+}
+
+/// The first try went to the old bucket and the second one to the new one, which then becomes that of the schedule.
+/// There it was the first failure, whether the schedule just moved or was turned off and on.
+#[laravel::test(app = local_storage)]
+async fn two_failures_count_only_in_the_same_bucket(app: Application) -> laravel::Result<()> {
+    let mut world = planned(app).await?;
+    channel(&world, "pager", vec![EventType::BackupFailed]).await?;
+    for again in [false, true] {
+        let good = next_night(&world).await?;
+        succeed(&world, &good).await?;
+        // Opening that one goes before the next first copy, and is not what this is about.
+        BackupRestore::query().delete().await?;
+        let first = next_night(&world).await?;
+        fail(&world, &first).await?;
+        chosen_elsewhere(&mut world).await?;
+        let own = world.request().await?;
+        assert_eq!((own.trigger, own.attempt), (BackupTrigger::Manual, 2));
+        world.start(&own).await?;
+        let sites = [world.site.public_id];
+        if again {
+            set(&world, &world.owner, &sites, "off", 14).await.assert_redirect();
+            world.app.travel(1.minute());
+        }
+        set(&world, &world.owner, &sites, "daily", 14).await.assert_redirect();
+
+        let own = Backup::find_or_fail(own.id).await?;
+        world.app.travel(20.minutes());
+        world.follow(&own, job(&own, "failed", 1, "\"dump_failed\"")).await?;
+        assert!(plan(&world.site).await?.failing_since.is_none(), "again: {again}");
+        backup_plans::tell().await?;
+        assert!(messages().await?.is_empty());
+        let second = world.latest().await?;
+        assert_eq!(
+            (
+                second.trigger,
+                second.status,
+                second.attempt,
+                second.storage_connection_id
+            ),
+            (
+                BackupTrigger::Schedule,
+                BackupStatus::Queued,
+                2,
+                Some(world.connection.id)
+            ),
+            "again: {again}"
+        );
+        assert!(second.start_after.unwrap() > laravel::now().plus(9.minutes()).timestamp());
+        assert!(second.worked_before >= 20 * 60, "the first try over there was work too");
+
+        world.app.travel(11.minutes());
+        let rows = count().await?;
+        fail(&world, &second).await?;
+        assert!(plan(&world.site).await?.failing_since.is_some());
+        assert_eq!(count().await?, rows, "there is no third try");
+        // The next round begins without this failure.
+        update!(BackupPlan::query().filter(BackupPlan::site_id.eq(world.site.id)) {
+            failing_since: None::<Timestamp>
+        })
+        .await?;
+    }
+    Ok(())
+}
+
+/// The dialog says that only the entry in the list goes away.
+#[laravel::test(app = local_storage)]
+async fn a_failed_entry_that_is_removed_leaves_the_second_try(app: Application) -> laravel::Result<()> {
+    app.travel_to(at("2026-12-22T12:00:00Z"));
+    let mut world = World::ready(app).await?;
+    let own = world.request().await?;
+    succeed(&world, &own).await?;
+    // The copy from a moment ago counts as the first one, so the schedule has none of its own yet.
+    set(&world, &world.owner, &[world.site.public_id], "daily", 14)
+        .await
+        .assert_redirect();
+    assert_eq!(count().await?, 1);
+    let place = world.connection.id;
+
+    let first = next_night(&world).await?;
+    let mut failed = fail(&world, &first).await?;
+    chosen_elsewhere(&mut world).await?;
+    let own = world.request().await?;
+    world.start(&own).await?;
+    failed.load(Backup::storage_connection).await?;
+    let removed = backups::remove(&world.owner, &Resolver::default(), &failed, false).await?;
+    assert!(removed.is_ok());
+    let own = Backup::find_or_fail(own.id).await?;
+    world.follow(&own, job(&own, "failed", 1, "\"dump_failed\"")).await?;
+
+    let second = world.latest().await?;
+    assert_eq!(
+        (
+            second.trigger,
+            second.status,
+            second.attempt,
+            second.storage_connection_id
+        ),
+        (BackupTrigger::Schedule, BackupStatus::Queued, 2, Some(place))
+    );
+    assert!(second.start_after.unwrap() > laravel::now().plus(9.minutes()).timestamp());
+    assert!(!second.first, "there is a good copy in that bucket");
     Ok(())
 }
 

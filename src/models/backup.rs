@@ -99,6 +99,9 @@ pub struct Backup {
     /// 2 for the second try of a scheduled backup.
     #[default]
     pub attempt: i16,
+    /// Only on a second try, also when a person took that over.
+    #[serde(skip)]
+    pub first_try: Option<Json<FirstTry>>,
     /// How often in a row a deploy stopped this site's backup.
     #[default]
     pub deploy_stops: i16,
@@ -153,10 +156,32 @@ pub enum BackupTrigger {
     Schedule,
 }
 
+/// What a second try has to know about the first one, whose entry can be gone from the list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FirstTry {
+    /// Where it went.
+    pub storage_connection_id: Option<u64>,
+    pub database_kind: String,
+    /// Why it failed, in words safe to show.
+    pub error: Option<String>,
+    pub stopped_at: Option<BackupPart>,
+}
+
+/// The places a backup passes on its way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackupPart {
+    /// It never began to read the database.
+    Server,
+    Database,
+    Bucket,
+}
+
+/// Who stops a backup, or a restore test.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
 #[serde(rename_all = "snake_case")]
 pub enum StopCause {
-    /// It runs again after the deploy.
+    /// It runs again after the deploy, or after whatever else a test makes way for.
     Deploy,
     /// A person, or the removal of the site.
     Person,

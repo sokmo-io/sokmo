@@ -1492,6 +1492,8 @@ export interface Backup {
     sent: boolean;
     /** 2 for the second try of a scheduled backup. */
     attempt: number;
+    /** Why the first one failed. Only on a second try. */
+    first_try: Pick<Backup, 'error' | 'stopped_at'> | null;
     /** How often in a row a deploy stopped it. After two it waits for a quiet moment. */
     deploy_stops: number;
     /** It waits at least until then. */

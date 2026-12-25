@@ -13,7 +13,6 @@ use serde_json::Value;
 use sokmo_engine::database::DatabaseKind;
 use sokmo_mcp::ToolName;
 
-use crate::actions::backups::BackupPart;
 use crate::actions::diary_reasons::hide_secrets;
 use crate::actions::health::Unchecked;
 use crate::actions::site_protection;
@@ -23,10 +22,10 @@ use crate::http::handlers::{
 };
 use crate::http::server_marks::ServerMarks;
 use crate::models::{
-    ActorType, AuditLog, Backup, BackupEvery, BackupRestore, BackupStatus, BackupTrigger, BuildsOn, ConnectToken,
-    Deployment, DeploymentStatus, Droplet, DropletState, GitHubApp, HealthCheck, METRICS_KEPT_DAYS, Project,
-    ProtectionMode, Provider, RestoreLine, RestoreStatus, Runtime, Server, ServerMetric, ServerRole, ServerStatus,
-    SetupStatus, Site, SiteStatus, TeamRole, VisitorAnswer, VisitorQuestion, short_sha,
+    ActorType, AuditLog, Backup, BackupEvery, BackupPart, BackupRestore, BackupStatus, BackupTrigger, BuildsOn,
+    ConnectToken, Deployment, DeploymentStatus, Droplet, DropletState, GitHubApp, HealthCheck, METRICS_KEPT_DAYS,
+    Project, ProtectionMode, Provider, RestoreLine, RestoreStatus, Runtime, Server, ServerMetric, ServerRole,
+    ServerStatus, SetupStatus, Site, SiteStatus, TeamRole, VisitorAnswer, VisitorQuestion, short_sha,
 };
 use crate::support::counted;
 
@@ -73,6 +72,8 @@ pub struct BackupRow {
     pub sent: bool,
     /// 2 for the second try.
     pub attempt: i16,
+    /// Why the first one failed. Only on a second try.
+    pub first_try: Option<FirstTryRow>,
     /// How often in a row a deploy stopped it.
     pub deploy_stops: i16,
     pub start_after: Option<Timestamp>,
@@ -87,6 +88,12 @@ pub struct BackupRow {
     pub stopped_at: Option<BackupPart>,
     /// About how much disk a restore needs. Only on the site's own page.
     pub room_needed: Option<i64>,
+}
+
+#[derive(Serialize)]
+pub struct FirstTryRow {
+    pub error: Option<String>,
+    pub stopped_at: Option<BackupPart>,
 }
 
 impl BackupRow {
@@ -146,6 +153,10 @@ impl BackupRow {
             first: backup.first,
             sent: backup.job_ended_at.is_some(),
             attempt: backup.attempt,
+            first_try: backup.first_try.as_ref().map(|first_try| FirstTryRow {
+                error: first_try.0.error.clone(),
+                stopped_at: first_try.0.stopped_at,
+            }),
             deploy_stops: backup.deploy_stops,
             start_after: backup.start_after,
             created_at: backup.created_at,

@@ -44,6 +44,7 @@ const saved: Backup = {
     first: false,
     sent: false,
     attempt: 1,
+    first_try: null,
     deploy_stops: 0,
     start_after: null,
     created_at: '2026-12-22T01:00:00Z',
@@ -408,10 +409,13 @@ it('says what went wrong with the first copy, and lets a person try again at onc
         status: 'queued',
         attempt: 2,
         start_after: '2026-12-25T18:00:00Z',
+        first_try: { error: failed.error, stopped_at: 'bucket' },
     };
-    showTab({ plan: planOn, rows: [retry, failed], storage: tab.storage.slice(0, 1) });
+    const own: Backup = { ...failed, id: 'own', first: false, error: 'Could not find it.', stopped_at: 'server' };
+    showTab({ plan: planOn, rows: [retry, own, failed], storage: tab.storage.slice(0, 1) });
     const card = document.querySelector('[aria-labelledby="first-failed-title"]')!;
     expect(card.textContent).toContain('The bucket refused the key.');
+    expect(card.textContent).not.toContain('Could not find it.');
     expect(card.textContent).toContain('Your site and its database are untouched, but there is no copy yet.');
     expect(card.textContent).toContain('Test the connection in Storage');
     expect(card.textContent).toContain('Sokmo tries again by itself');

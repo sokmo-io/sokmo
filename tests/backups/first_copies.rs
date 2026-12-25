@@ -1170,6 +1170,52 @@ async fn a_second_try_into_another_bucket_is_not_the_first_one(app: Application)
     Ok(())
 }
 
+/// A deploy stops the test of a first copy, and its answer gets lost. The copy is still opened after the deploy.
+#[laravel::test(app = local_storage)]
+async fn a_first_copy_is_tested_after_the_deploy_that_stopped_its_test(app: Application) -> laravel::Result<()> {
+    let world = world(app).await?;
+    on(&world, &[&world.site]).await?;
+    let copy = succeed(&world, &world.latest().await?).await?;
+    let test = tests().await?.remove(0);
+    let job = Box::pin(send(&world, &test)).await?.expect("the test was sent");
+    let runner = FakeRunner::new();
+    runner.on_key("job.stop", FakeResponse::exit(255));
+    restore_tests::make_way_for(&remote(&runner), &world.site).await;
+    let runner = FakeRunner::new();
+    knows_only(&runner, &job, answer("stopped", "restoring_data", r#","problem":null"#));
+    remote(&runner).install(&world.app);
+    Box::pin(restores::advance(&remote(&runner), &Resolver::default(), test.id)).await?;
+
+    let passed = ends(&world, &test, every_table()).await?;
+    assert_eq!(passed.status, RestoreStatus::Passed);
+    assert_eq!(tests().await?.len(), 1);
+    assert!(Backup::find_or_fail(copy.id).await?.restore_tested_at.is_some());
+    Ok(())
+}
+
+/// The second try says why the first one failed, and not why a person's copy to another bucket did.
+#[laravel::test(app = local_storage)]
+async fn the_second_try_of_a_first_copy_knows_why_the_first_one_failed(app: Application) -> laravel::Result<()> {
+    let mut world = world(app).await?;
+    on(&world, &[&world.site]).await?;
+    let failed = fail(&world, &world.latest().await?).await?;
+    let reason = json!(failed.error);
+    let first_try = tab(&world).await["rows"][0]["first_try"].clone();
+    assert_eq!(first_try, json!({ "error": reason, "stopped_at": "database" }));
+
+    another_bucket(&mut world).await?;
+    let own = Box::pin(world.request()).await?;
+    Box::pin(world.start(&own)).await?;
+    let own = Backup::find_or_fail(own.id).await?;
+    let (own, _) = Box::pin(world.follow(&own, job(&own, "failed", 1, "\"upload_refused\""))).await?;
+    assert_ne!(json!(own.error), reason);
+    let rows = tab(&world).await["rows"].clone();
+    assert_eq!((&rows[0]["status"], &rows[0]["attempt"]), (&json!("queued"), &json!(2)));
+    assert_eq!(rows[0]["first_try"], first_try);
+    assert!(rows[2]["first_try"].is_null(), "that was the first one");
+    Ok(())
+}
+
 /// The first copy failed once, and a copy to another bucket went in between. What follows is still the second try.
 #[laravel::test(app = local_storage)]
 async fn a_first_copy_has_two_tries_also_with_a_copy_to_another_bucket_between(

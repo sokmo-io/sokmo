@@ -7,6 +7,14 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+**Restore tests and second tries survive an interruption.** A restore test that Sokmo stops for a deploy, an
+installation or your own restore goes back in line, also when the server's answer gets lost. It has four hours again to
+start, for up to a day. A test that you stop stays stopped
+([#830](https://github.com/sokmo-io/sokmo/issues/830)). A scheduled backup counts as failed twice only when both
+tries went to the bucket that the schedule uses now, and a new bucket gets a second try of its own. When you remove a
+failed backup from the list, the second try still comes. The card **The first copy failed** shows why the schedule's own
+copy failed, not one that you sent to another bucket ([#835](https://github.com/sokmo-io/sokmo/issues/835)).
+
 **Sokmo knows better which code was live.** A release whose deploy failed because of the server, after the switch, was
 live too. Sokmo forgot that as soon as another release went live, so a late message could bring its code back after a
 rollback. A deploy that never began, that failed before the switch, or whose build you stopped, no longer counts as one

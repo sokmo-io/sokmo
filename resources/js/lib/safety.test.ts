@@ -14,6 +14,7 @@ const copy = (more: Partial<Backup>): Backup =>
         first: true,
         sent: true,
         start_after: null,
+        first_try: null,
         tested_at: null,
         ...more,
     }) as Backup;
@@ -59,14 +60,21 @@ it('follows the first copy until it was opened, and not longer', () => {
 });
 
 it('says that the first copy failed also while the second try waits', () => {
-    const failed = copy({ id: 'failed', status: 'failed' });
-    const retry = copy({ id: 'retry', status: 'queued', start_after: '2026-12-25T10:10:00Z' });
+    const first_try = { error: 'The bucket refused the key.', stopped_at: 'bucket' } as const;
+    const failed = copy({ id: 'failed', status: 'failed', ...first_try });
+    const retry = copy({ id: 'retry', status: 'queued', start_after: '2026-12-25T10:10:00Z', first_try });
     expect(firstRunOf(tab([failed]))).toMatchObject({ state: 'failed', retry: null });
-    expect(firstRunOf(tab([retry, failed]))).toMatchObject({
+    const waits = {
         state: 'failed',
-        copy: { id: 'failed' },
-        retry: { id: 'retry' },
-    });
+        copy: { status: 'failed', storage: 'Offsite', ...first_try },
+        retry: { id: 'retry', status: 'queued' },
+    };
+    expect(firstRunOf(tab([retry, failed]))).toMatchObject(waits);
+    // A person sent one to another bucket in between, and that says nothing about the schedule's own.
+    const own = copy({ status: 'failed', storage: 'Elsewhere', error: 'Could not find it.', stopped_at: 'server' });
+    expect(firstRunOf(tab([retry, own, failed]))).toMatchObject(waits);
+    // Somebody removed the failed one from the list.
+    expect(firstRunOf(tab([retry]))).toMatchObject(waits);
     // Somebody pressed Try again.
     expect(firstRunOf(tab([{ ...retry, start_after: null }, failed]))?.state).toBe('making');
     expect(firstRunOf(tab([copy({ status: 'stopped' })]))?.state).toBe('stopped');

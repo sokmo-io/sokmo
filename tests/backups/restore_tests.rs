@@ -4,7 +4,7 @@
 use crate::support;
 
 use std::collections::HashSet;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use crate::support::backups::*;
@@ -20,6 +20,7 @@ use app::models::{
 use app::notifications::{Channel, ChannelKind, ChannelSecrets, Delivery, EventType};
 use app::services::public_http::Resolver;
 use laravel::model::{create, update};
+use laravel::str::Uuid;
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
 use laravel::time::tz::TimeZone;
@@ -608,6 +609,299 @@ async fn a_build_on_another_server_does_not_hold_up_a_test(app: Application) -> 
     })
     .await?;
     Box::pin(it.sent()).await?;
+    Ok(())
+}
+
+/// The server stopped the test, and its answer never came. Whoever asks next hears that it stopped.
+#[laravel::test(app = local_storage)]
+async fn a_test_that_made_way_runs_again_when_the_answer_got_lost(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Tests::new(app)).await?;
+    let test = Box::pin(it.due()).await?;
+    let stopped = || answer("stopped", "restoring_data", RUNNING);
+    let silent = || FakeResponse::exit(255);
+    let waits = async || {
+        Box::pin(it.told(stopped())).await.map(|test| {
+            assert_eq!(
+                (test.status, test.attempt, test.job_id, test.finished_at),
+                (RestoreStatus::Queued, 1, None, None),
+                "{:?}",
+                test.error
+            );
+        })
+    };
+    Box::pin(it.sent()).await?;
+    let runner = FakeRunner::new();
+    runner.on_key("job.stop", silent());
+    restore_tests::make_way_for(&remote(&runner), &it.world.site).await;
+    waits().await?;
+
+    Box::pin(it.sent()).await?;
+    let mut added = installs(&it).await?;
+    let runner = server(AGENT);
+    runner.on_key("job.stop", silent());
+    runner.on_key("job.start", answer("running", "starting", RUNNING));
+    Box::pin(database_programs::advance(&remote(&runner), added.id)).await?;
+    waits().await?;
+    update!(added {
+        state: ProgramState::Ready
+    })
+    .await?;
+
+    // Nothing is in its way now, and what the server says about this one counts again.
+    Box::pin(it.sent()).await?;
+    let ended = Box::pin(it.told(stopped())).await?;
+    assert_eq!((ended.id, ended.status), (test.id, RestoreStatus::Stopped));
+    assert_eq!(it.count().await?, 1);
+    Ok(())
+}
+
+/// The worker that follows the test asks between the stop and its answer.
+#[laravel::test(app = local_storage)]
+async fn a_test_that_made_way_runs_once_more_when_its_worker_is_faster(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Tests::new(app)).await?;
+    let test = Box::pin(it.due()).await?;
+    Box::pin(it.sent()).await?;
+    let stopped = || answer("stopped", "restoring_data", RUNNING);
+    let mut deploys = remote(&FakeRunner::new());
+    deploys.runner.on_key("job.stop", stopped());
+    let paused = deploys.pause("job.stop");
+    let stopping = Box::pin(restore_tests::make_way_for(&deploys, &it.world.site));
+    let asked = async {
+        paused.started.notified().await;
+        let heard = Box::pin(it.told(stopped())).await;
+        paused.resume.notify_one();
+        heard
+    };
+    let both = async { tokio::join!(stopping, Box::pin(asked)) };
+    let ((), heard) = tokio::time::timeout(Duration::from_secs(20), Box::pin(both))
+        .await
+        .expect("the deploy goes on");
+    assert_eq!(heard?.status, RestoreStatus::Queued);
+    let waits = it.latest().await?;
+    assert_eq!((waits.id, waits.status), (test.id, RestoreStatus::Queued));
+
+    Box::pin(it.sent()).await?;
+    let passed = Box::pin(it.told(answer("succeeded", "counting_rows", RESTORED))).await?;
+    assert_eq!(passed.status, RestoreStatus::Passed);
+    assert_eq!(it.count().await?, 1, "once more, not twice");
+    Ok(())
+}
+
+/// It ended by itself just before the stop came, whether the answer to that arrived or not.
+#[laravel::test(app = local_storage)]
+async fn a_test_that_passed_before_the_stop_keeps_its_result(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Tests::new(app)).await?;
+    let passed = || answer("succeeded", "counting_rows", RESTORED);
+    for reply in [passed(), FakeResponse::exit(255)] {
+        Box::pin(it.due()).await?;
+        Box::pin(it.sent()).await?;
+        let runner = FakeRunner::new();
+        runner.on_key("job.stop", reply);
+        restore_tests::make_way_for(&remote(&runner), &it.world.site).await;
+        let test = Box::pin(it.told(passed())).await?;
+        assert_eq!((test.status, test.rows), (RestoreStatus::Passed, Some(3400)));
+    }
+    Ok(())
+}
+
+/// A person's stop is final, also when a deploy asked first or asks later, and when no answer came.
+#[laravel::test(app = local_storage)]
+async fn a_test_that_a_person_stops_does_not_run_again_after_a_deploy(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Tests::new(app)).await?;
+    let stopped = || answer("stopped", "restoring_data", RUNNING);
+    let answers = |reply: FakeResponse| {
+        let runner = FakeRunner::new();
+        runner.on_key("job.stop", reply);
+        runner
+    };
+    let owner = &it.world.owner;
+
+    Box::pin(it.due()).await?;
+    Box::pin(it.sent()).await?;
+    let silent = answers(FakeResponse::exit(255));
+    restore_tests::make_way_for(&remote(&silent), &it.world.site).await;
+    let test = it.latest().await?;
+    Box::pin(restores::stop(owner, &remote(&answers(stopped())), &test)).await?;
+    assert_eq!(it.latest().await?.status, RestoreStatus::Stopped);
+
+    Box::pin(it.due()).await?;
+    Box::pin(it.sent()).await?;
+    let test = it.latest().await?;
+    assert!(
+        Box::pin(restores::stop(owner, &remote(&silent), &test)).await.is_err(),
+        "nobody knows yet whether it stopped"
+    );
+    restore_tests::make_way_for(&remote(&answers(stopped())), &it.world.site).await;
+    let test = Box::pin(it.told(stopped())).await?;
+    assert_eq!(test.status, RestoreStatus::Stopped);
+    Ok(())
+}
+
+/// The answer to a person's stop got lost, or the job is still on its way. What gives a test another try by itself
+/// does not take that back.
+#[laravel::test(app = local_storage)]
+async fn no_automatic_try_takes_back_a_persons_stop(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Tests::new(app)).await?;
+    let stops = async |test: &BackupRestore| {
+        let silent = FakeRunner::new();
+        silent.on_key("job.stop", FakeResponse::exit(255));
+        let asked = Box::pin(restores::stop(&it.world.owner, &remote(&silent), test)).await;
+        assert!(asked.is_err(), "nobody knows yet whether it stopped");
+    };
+
+    // PostgreSQL refuses it, which would give it a second try.
+    Box::pin(it.due()).await?;
+    Box::pin(it.sent()).await?;
+    let stopped = it.latest().await?;
+    Box::pin(stops(&stopped)).await;
+    let test = Box::pin(it.told(failed("restoring_data", "restore_failed"))).await?;
+    assert_eq!(
+        (test.id, test.status),
+        (stopped.id, RestoreStatus::Stopped),
+        "{:?}",
+        test.error
+    );
+    assert!(test.finished_at.is_some());
+
+    // The server is busy, which would put it back in line.
+    Box::pin(it.due()).await?;
+    it.world.app.travel(1.minute());
+    let runner = server(AGENT);
+    runner.on_key(
+        "job.start",
+        FakeResponse::ok().stdout(r#"{"answer":"busy","running":"other"}"#),
+    );
+    remote(&runner).install(&it.world.app);
+    let mut sends = remote(&runner);
+    let paused = sends.pause("job.start");
+    let resolver = Resolver::default();
+    let id = it.latest().await?.id;
+    let sent = Box::pin(restores::advance(&sends, &resolver, id));
+    let asked = async {
+        paused.started.notified().await;
+        let test = it.latest().await.expect("the test");
+        Box::pin(stops(&test)).await;
+        paused.resume.notify_one();
+    };
+    let both = async { tokio::join!(sent, Box::pin(asked)) };
+    let (sent, ()) = tokio::time::timeout(Duration::from_secs(20), Box::pin(both))
+        .await
+        .unwrap_or_else(|_| panic!("the test was not sent: {:?}", runner.keys()));
+    sent?;
+    let test = BackupRestore::find_or_fail(id).await?;
+    assert_eq!(test.status, RestoreStatus::Stopped, "{:?}", test.error);
+    Ok(())
+}
+
+/// It began in time, late in its four hours. From the moment it makes way it has as long again, but not for ever.
+#[laravel::test(app = local_storage)]
+async fn a_test_that_made_way_gets_its_time_again(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Tests::new(app)).await?;
+    let runs_and_makes_way = async || {
+        Box::pin(it.sent()).await?;
+        let runner = FakeRunner::new();
+        runner.on_key("job.stop", answer("stopped", "restoring_data", RUNNING));
+        restore_tests::make_way_for(&remote(&runner), &it.world.site).await;
+        it.latest().await.map(|test| {
+            assert_eq!(test.status, RestoreStatus::Queued, "{:?}", test.error);
+        })
+    };
+    let looks = async || {
+        Box::pin(move_restores_along()).await?;
+        it.latest().await
+    };
+    let says_so = |test: &BackupRestore| {
+        assert_eq!(test.status, RestoreStatus::NotRun);
+        let why = test.error.as_deref().unwrap_or_default();
+        assert!(why.starts_with("It made way for other work"), "{why}");
+    };
+
+    Box::pin(it.due()).await?;
+    it.world.app.travel(235.minutes());
+    Box::pin(runs_and_makes_way()).await?;
+    it.world.app.travel(3.hours());
+    let test = Box::pin(looks()).await?;
+    assert_eq!(test.status, RestoreStatus::Queued, "{:?}", test.error);
+    it.world.app.travel(61.minutes());
+    says_so(&Box::pin(looks()).await?);
+
+    // Something goes first every three hours. After a day it is over, and the next night has its own test.
+    let test = Box::pin(it.due()).await?;
+    for _ in 0..8 {
+        Box::pin(runs_and_makes_way()).await?;
+        it.world.app.travel(3.hours());
+    }
+    let late = Box::pin(looks()).await?;
+    assert_eq!(late.id, test.id);
+    says_so(&late);
+    assert!(it.plan().await?.next_test_at.unwrap() < laravel::now().plus(25.hours()).timestamp());
+    Ok(())
+}
+
+/// One server gives no answer. The test on the other one still makes way.
+#[laravel::test(app = local_storage)]
+async fn one_test_that_cannot_be_stopped_does_not_keep_the_others(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Tests::new(app)).await?;
+    Box::pin(it.due()).await?;
+    Box::pin(it.sent()).await?;
+    let first = it.latest().await?;
+    let job = laravel::str::uuid7();
+    // A site has one test at a time.
+    let neighbour = site(&it.world.team).await?;
+    let other = create!(BackupRestore {
+        team_id: first.team_id,
+        backup_id: first.backup_id,
+        site_id: Some(neighbour.id),
+        server_id: first.server_id,
+        site_name: &first.site_name,
+        domain: &first.domain,
+        database_name: &first.database_name,
+        actor: "The schedule",
+        purpose: RestorePurpose::WeeklyTest,
+        status: RestoreStatus::Restoring,
+        backup_at: first.backup_at,
+        backup_bytes: first.backup_bytes,
+        restored_name: "",
+        job_id: Some(job),
+        sent_at: first.sent_at,
+    })
+    .await?;
+    let runner = FakeRunner::new();
+    // The one that is asked first gives no answer, whichever that is.
+    let silent = OnceLock::new();
+    runner.on(
+        move |command| command.key == "job.stop" && *silent.get_or_init(|| command.script.clone()) == command.script,
+        FakeResponse::exit(255),
+    );
+    for job in [first.job_id.unwrap(), job].map(|job| job.to_string()) {
+        let mut stopped = answer("stopped", "restoring_data", RUNNING);
+        for line in &mut stopped.output {
+            line.text = line.text.replace("JOB", &job);
+        }
+        runner.on(
+            move |command| command.key == "job.stop" && command.script.contains(&job),
+            stopped,
+        );
+    }
+    let made_way = restore_tests::make_way(&remote(&runner), &[it.world.site.server_id]).await;
+    assert!(made_way.is_err(), "whoever asked hears of the first one");
+    let history = runner.history();
+    let asked = |job: Uuid| {
+        let job = job.to_string();
+        history
+            .iter()
+            .position(|command| command.key == "job.stop" && command.script.contains(&job))
+            .expect("both were asked")
+    };
+    let first_asked = asked(first.job_id.unwrap()) < asked(job);
+    let status = async |id: u64| BackupRestore::find_or_fail(id).await.map(|test| test.status);
+    let (silent, stopped) = if first_asked {
+        (first.id, other.id)
+    } else {
+        (other.id, first.id)
+    };
+    assert_eq!(status(silent).await?, RestoreStatus::Restoring);
+    assert_eq!(status(stopped).await?, RestoreStatus::Queued);
     Ok(())
 }
 

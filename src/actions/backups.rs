@@ -14,7 +14,6 @@ use laravel::prelude::*;
 use laravel::str::Uuid;
 use laravel::time::Timestamp;
 use laravel::validation::invalid;
-use serde::Serialize;
 use serde_json::{Value, json};
 use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::job::{BACKUP_AGENT, JobAnswer, JobProblem, JobState, MAX_PARTS, Upload, plain_line};
@@ -29,8 +28,8 @@ use super::{
 };
 use crate::jobs::{FollowBackup, StartBackup};
 use crate::models::{
-    ActorType, AuditLog, Backup, BackupKey, BackupKind, BackupStatus, BackupTrigger, Deployment, Server, ServerStatus,
-    SetupStatus, Site, StopCause, StorageConnection, User, ending,
+    ActorType, AuditLog, Backup, BackupKey, BackupKind, BackupPart, BackupStatus, BackupTrigger, Deployment, FirstTry,
+    Server, ServerStatus, SetupStatus, Site, StopCause, StorageConnection, User, ending,
 };
 use crate::services::jobs;
 use crate::services::object_storage::{Bucket, StorageError};
@@ -98,16 +97,6 @@ impl Parts {
             count: count.clamp(64, MAX_PARTS),
         }
     }
-}
-
-/// The places a backup passes on its way.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum BackupPart {
-    /// It never began to read the database.
-    Server,
-    Database,
-    Bucket,
 }
 
 impl BackupPart {
@@ -309,6 +298,16 @@ pub(super) async fn enqueue_scheduled(
 /// When a second try begins that is put in line now.
 pub(super) fn second_try_at() -> Timestamp {
     laravel::now().plus(RETRY_MINUTES.minutes()).timestamp()
+}
+
+/// What the second try keeps of the first one, which failed.
+pub(super) fn first_try(failed: &Backup) -> FirstTry {
+    FirstTry {
+        storage_connection_id: failed.storage_connection_id,
+        database_kind: failed.database_kind.clone(),
+        error: failed.error.clone(),
+        stopped_at: BackupPart::reached(failed),
+    }
 }
 
 /// [`go_on`] for servers whose sites just got a first copy to make. The minute's check does it too, so
@@ -1105,6 +1104,11 @@ async fn run_again(ended: &Backup) -> laravel::Result<Option<String>> {
         trigger: ended.trigger,
         first: ended.first,
         attempt: ended.attempt + i16::from(second_try),
+        first_try: if second_try {
+            Some(Json(first_try(ended)))
+        } else {
+            ended.first_try.clone()
+        },
         deploy_stops: ended.deploy_stops + i16::from(after_deploy),
         start_after: second_try.then(second_try_at),
         worked_before: i32::try_from(ended.worked()).unwrap_or(i32::MAX),
