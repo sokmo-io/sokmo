@@ -465,9 +465,9 @@ pub(super) fn release_lock(site: &Site) -> laravel::Result<cache::Lock> {
     cache::lock(&format!("site:release:{}", site.public_id), 2.minutes())
 }
 
-/// The same lock, for as long as a restart may take.
+/// The same lock, for as long as the restarts of the web server and the workers may take.
 pub(crate) fn restart_lock(site: &Site) -> laravel::Result<cache::Lock> {
-    cache::lock(&format!("site:release:{}", site.public_id), 4.minutes())
+    cache::lock(&format!("site:release:{}", site.public_id), 7.minutes())
 }
 
 pub(crate) async fn active(site: &Site) -> laravel::Result<bool> {

@@ -85,35 +85,45 @@ impl CheckLiveRelease {
             .await
     }
 
-    /// Restarts what still runs another release, once, and looks again. Later checks only look.
+    /// Restarts what still runs another release, once, and looks again. Later checks only look. `None`
+    /// while another restart runs: a later check does it then.
     async fn finish_switch(
         &self,
         remote: &dyn Remote,
         site: &Site,
         seen: releases::Live,
-    ) -> laravel::Result<releases::Live> {
+    ) -> laravel::Result<Option<releases::Live>> {
         if seen.behind.is_empty() {
-            return Ok(seen);
+            return Ok(Some(seen));
         }
-        for (kind, _) in &seen.behind {
-            // No deploy starts in the meantime: this would stop its new processes.
-            let lock = deployments::restart_lock(site)?;
-            let restart = lock.block(10.seconds()).get(async || {
-                let fresh = Site::find_or_fail(site.id).await?;
-                if !fresh.release_unknown() || !self.pending(&fresh).await? {
-                    return Ok(false);
-                }
-                sites::restart(remote, site, *kind).await.map(|_| true)
-            });
-            match Box::pin(restart).await {
-                Ok(true) => {}
-                Ok(false) => return Ok(seen),
-                Err(error) => {
+        let kinds: Vec<_> = seen.behind.iter().map(|(kind, _)| *kind).collect();
+        // No deploy starts in the meantime: this would stop its new processes.
+        let lock = deployments::restart_lock(site)?;
+        let restart = lock.block(10.seconds()).get(async || {
+            let fresh = Site::find_or_fail(site.id).await?;
+            if !fresh.release_unknown() || !self.pending(&fresh).await? {
+                return Ok(Vec::new());
+            }
+            sites::restart_alone(remote, site, &kinds, true).await
+        });
+        let busy = |error: &laravel::Error| error.is::<sites::RestartBusy>();
+        match Box::pin(restart).await {
+            Ok(done) if done.is_empty() => return Ok(Some(seen)),
+            Ok(done) => {
+                let errors: Vec<_> = done.into_iter().filter_map(|(_, state)| state.err()).collect();
+                for error in &errors {
                     tracing::warn!(site_id = site.id, %error, "could not restart what runs an old release");
                 }
+                if errors.iter().any(busy) {
+                    return Ok(None);
+                }
+            }
+            Err(error) if busy(&error) => return Ok(None),
+            Err(error) => {
+                tracing::warn!(site_id = site.id, %error, "could not restart what runs an old release");
             }
         }
-        Ok(releases::live(remote, site).await?.unwrap_or(seen))
+        Ok(Some(releases::live(remote, site).await?.unwrap_or(seen)))
     }
 }
 
@@ -146,7 +156,9 @@ impl CheckLiveRelease {
         let Some(seen) = Box::pin(releases::live(&*remote, &site)).await? else {
             return Ok(());
         };
-        let seen = Box::pin(self.finish_switch(&*remote, &site, seen)).await?;
+        let Some(seen) = Box::pin(self.finish_switch(&*remote, &site, seen)).await? else {
+            return Ok(());
+        };
         if seen.says_nothing() {
             return Ok(());
         }

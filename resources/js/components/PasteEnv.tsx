@@ -43,7 +43,7 @@ export function MovesDatabase({ live, healthPath, php }: { live: boolean; health
     return (
         <p className="text-ui text-attention-fg">
             {live
-                ? `Sokmo restarts the app and ends the access to the old database when ${healthPath} answers with the new setting. If it does not, the old setting comes back.`
+                ? `Sokmo restarts the app and ends the access to the old database when ${healthPath} answers with the new setting. If it does not, the old setting comes back. If the connection to the server ends meanwhile, this page says which setting is saved.`
                 : 'The access to the old database ends when you save this.'}{' '}
             {php && 'The app keeps that access while DB_URL or another DB_ key still leads there. '}
             The old database keeps its data.

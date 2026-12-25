@@ -1550,8 +1550,10 @@ impl PanelApi for Panel {
                     ));
                 }
                 let remote = laravel::resolve::<dyn Remote>().await.map_err(internal)?;
-                let state = actions::sites::restart(&*remote, &site, kind(daemon))
-                    .await
+                let user = token_user(&self.call, site.team_id).await?;
+                let done = actions::sites::restart_for(&user, &*remote, &site, &[kind(daemon)]).await;
+                let state = done
+                    .and_then(|done| done.into_iter().map(|(_, state)| state).collect::<laravel::Result<String>>())
                     .map_err(|error| PanelError::Conflict(format!("Sokmo could not restart the unit: {error}")))?;
 
                 Ok(DaemonRestarted {

@@ -7,6 +7,14 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+**Restart** of a site runs once at a time. Before, a second press, an agent that asked at the same moment, or the restart on
+the Environment tab sent a second restart into the first. A restart now says that another one may still run, also when the
+browser stopped waiting or the connection to the server ended, and an update of the environment waits for it. If the
+connection ends while a site changes its database, Sokmo no longer puts the old address back: the app may have saved data in
+the new database already. Each person can restart 20 times a minute, in the panel and through agents together. In the
+panel, test messages, deploys, SSH keys of a site, and the forms that ask GitHub or the name servers have a limit too.
+Normal use does not reach them.
+
 **Invitations** have a new page. It shows who invites you, to which team, and what you may do there. Someone new types a
 name and a password, then the six-digit code that Sokmo sends to the invited address. The code works for 10 minutes and
 five tries. The page says nothing about whether an address has an account until the code is right. Without a mail server

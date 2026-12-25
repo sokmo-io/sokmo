@@ -250,6 +250,77 @@ async fn lost_updates_fail_once_and_late_delivery_cannot_claim_a_retry(app: Appl
 }
 
 #[laravel::test]
+async fn an_update_restarts_the_app_after_the_restart_that_runs(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let runner = support::FakeRemote::new().install(&app);
+    let (owner, site) = live().await?;
+    let job = save(&app, &owner, &site, true).await?;
+    let turn = laravel::cache::lock(&format!("site:restart:{}", site.id), 4.minutes())?;
+    assert!(turn.acquire().await?);
+    let other = async {
+        // Long enough to meet the other restart.
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        assert!(runner.keys().is_empty(), "what restarts now must not read the new file");
+        turn.release().await.unwrap();
+    };
+    let (done, ()) = tokio::join!(app.job(job), other);
+    done.assert_succeeded();
+    assert_eq!(runner.keys(), ["site.env", "site.restart", "site.status"]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_update_says_when_nobody_knows_whether_the_app_restarted(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let runner = support::FakeRemote::new().install(&app);
+    runner.on_key("site.restart", FakeResponse::exit(255));
+    let (owner, site) = live().await?;
+    app.job(save(&app, &owner, &site, true).await?).await.assert_succeeded();
+    let saved = Site::find_or_fail(site.id).await?;
+    let error = saved.environment_error.unwrap();
+    assert!(error.contains("did not answer while the app restarted"), "{error}");
+    let turn = laravel::cache::lock(&format!("site:restart:{}", site.id), 4.minutes())?;
+    assert!(!turn.acquire().await?, "that restart may still run");
+    Ok(())
+}
+
+#[laravel::test]
+async fn restarts_of_both_tabs_count_together(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let runner = support::FakeRemote::new().install(&app);
+    runner.on_key("site.restart", FakeResponse::ok().stdout("active"));
+    let (owner, site) = live().await?;
+    let post = async |part: &str| {
+        app.post(format!("/sites/{}/{part}", site.public_id))
+            .acting_as(&owner)
+            .json(json!({ "daemon": "web" }))
+            .await
+    };
+    for _ in 0..20 {
+        post("restart").await.assert_redirect();
+    }
+    post("environment/apply").await.assert_invalid(&["key"]);
+    let save = async |restart: bool| {
+        app.post(format!("/sites/{}/environment", site.public_id))
+            .signed_in_as(&owner)
+            .json(json!({ "key": "TOKEN", "value": support::SECRET, "restart": restart }))
+            .await
+    };
+    save(true).await.assert_invalid(&["key"]);
+    queue.assert_not_pushed::<PushEnvironment>();
+    save(false).await.assert_redirect();
+    let mut saved = Site::find_or_fail(site.id).await?;
+    update!(saved {
+        environment_pending_at: None::<laravel::time::Timestamp>
+    })
+    .await?;
+    app.travel(2.minutes());
+    post("environment/apply").await.assert_redirect();
+    queue.assert_pushed::<PushEnvironment>();
+    Ok(())
+}
+
+#[laravel::test]
 async fn setup_and_removal_refuse_saves_and_retries(app: Application) -> laravel::Result<()> {
     let queue = queue::fake();
     let (owner, mut site) = live().await?;

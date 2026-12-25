@@ -462,6 +462,9 @@ async fn save_checked(
         if latest.pending_database_url.is_some() && latest.release_unknown() {
             invalid!(key => "Sokmo does not know which release is live. Deploy the site before changing DATABASE_URL.");
         }
+        if restart && !super::sites::may_restart(user).await? {
+            invalid!(key => "Too many restarts. Try again in a minute.");
+        }
         update!(latest {
             environment_id,
             environment_pending_at: laravel::now(),

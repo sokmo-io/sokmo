@@ -1,8 +1,8 @@
 use laravel::auth::{Authenticate, RedirectIfAuthenticated};
-use laravel::http::middleware::LimitUploads;
-use laravel::http::middleware::Throttle;
+use laravel::http::middleware::{LimitUploads, Throttle, Timeout};
 use laravel::prelude::*;
 use laravel::rate_limit::Limit;
+use laravel::time::ToSpan;
 
 use crate::http::handlers::{
     access_tokens, agents, audit_logs, backup_downloads, backup_keys, backup_plans, backup_runs, backups,
@@ -101,7 +101,9 @@ pub fn routes(route: &mut Router) {
                 .post("/servers/{server}/root-keys/claim", server_root_keys::claims::store)
                 .middleware(Throttle::per_minute(10).bucket("server-root-keys"));
             route.delete("/sites/{site}", sites::destroy);
-            route.post("/sites/{site}/ssh-keys", site_ssh_keys::store);
+            route
+                .post("/sites/{site}/ssh-keys", site_ssh_keys::store)
+                .middleware(Throttle::per_minute(30).bucket("site-ssh-keys"));
             route.post("/sites/{site}/environment", site_environments::update);
             route
                 .post("/sites/{site}/environment/import", site_environments::imports::store)
@@ -228,7 +230,9 @@ pub fn routes(route: &mut Router) {
             .middleware(Throttle::per_minute(20).bucket("server-visitor-logos"));
         route.get("/servers/{server}/visitors/logos/{file}", server_visitors::logos::show);
         route.post("/servers/{server}/agent", server_agents::store);
-        route.post("/servers/{server}/maintenance", server_maintenance::store);
+        route
+            .post("/servers/{server}/maintenance", server_maintenance::store)
+            .middleware(Throttle::per_minute(20).bucket("server-maintenance"));
         route
             .post("/servers/{server}/databases", server_databases::store)
             .middleware(Throttle::per_minute(10).bucket("server-databases"));
@@ -259,12 +263,19 @@ pub fn routes(route: &mut Router) {
 
         route.get("/sites", sites::index);
         route.get("/sites/create", sites::create);
-        route.get("/sites/create/repositories", site_sources::index);
-        route.get("/sites/create/branches", site_sources::branches::index);
+        // Each asks GitHub or the name servers. The form asks again while somebody types.
+        route
+            .get("/sites/create/repositories", site_sources::index)
+            .middleware(Throttle::per_minute(60).bucket("repositories"));
+        route
+            .get("/sites/create/branches", site_sources::branches::index)
+            .middleware(Throttle::per_minute(60).bucket("repository-branches"));
         route
             .get("/sites/create/source", site_sources::show)
             .middleware(Throttle::per_minute(30).bucket("repository-files"));
-        route.get("/sites/create/dns", site_sources::records::show);
+        route
+            .get("/sites/create/dns", site_sources::records::show)
+            .middleware(Throttle::per_minute(60).bucket("dns-records"));
         route.post("/sites", sites::store);
         // Before the page of one site, whose address could be any word. No site has a word as its ID.
         route.get("/sites/protection", site_protections::index);
@@ -322,16 +333,27 @@ pub fn routes(route: &mut Router) {
                 site_database_people::destroy,
             )
             .middleware(Throttle::per_minute(10).bucket("site-database-people"));
-        route.get("/sites/{site}/branch", site_branches::show);
+        route
+            .get("/sites/{site}/branch", site_branches::show)
+            .middleware(Throttle::per_minute(60).bucket("repository-branches"));
         route.put("/sites/{site}/branch", site_branches::update);
-        route.get("/sites/{site}/deploy", site_deployments::show);
-        route.post("/sites/{site}/deploy", site_deployments::store);
+        route
+            .get("/sites/{site}/deploy", site_deployments::show)
+            .middleware(Throttle::per_minute(60).bucket("deploy-previews"));
+        route
+            .post("/sites/{site}/deploy", site_deployments::store)
+            .middleware(Throttle::per_minute(60).bucket("site-deploys"));
         route.get("/sites/{site}/rollback", site_rollbacks::show);
         route.post("/sites/{site}/rollback", site_rollbacks::store);
         route.post("/sites/{site}/queue", site_queue::store);
-        route.post("/sites/{site}/restart", site_restarts::store);
+        route
+            .post("/sites/{site}/restart", site_restarts::store)
+            // A worker finishes its job first, and there can be two programs.
+            .middleware(Timeout::after(7.minutes()));
         route.post("/sites/{site}/setup", site_setups::store);
-        route.delete("/sites/{site}/ssh-keys/{ssh_key}", site_ssh_keys::destroy);
+        route
+            .delete("/sites/{site}/ssh-keys/{ssh_key}", site_ssh_keys::destroy)
+            .middleware(Throttle::per_minute(30).bucket("site-ssh-keys"));
         route.post(
             "/sites/{site}/environment/apply",
             site_environments::applications::store,
@@ -343,7 +365,9 @@ pub fn routes(route: &mut Router) {
             )
             .middleware(few_imports());
         route.post("/sites/{site}/storage", site_storage::store);
-        route.post("/sites/{site}/app-key", site_app_keys::store);
+        route
+            .post("/sites/{site}/app-key", site_app_keys::store)
+            .middleware(Throttle::per_minute(10).bucket("site-app-keys"));
 
         route
             .post("/sites/{site}/backups", site_backups::store)
@@ -454,10 +478,12 @@ pub fn routes(route: &mut Router) {
         route.post("/notifications/channels", notification_channels::store);
         route.patch("/notifications/channels/{channel}", notification_channels::update);
         route.delete("/notifications/channels/{channel}", notification_channels::destroy);
-        route.post(
-            "/notifications/channels/{channel}/test",
-            notification_channel_tests::store,
-        );
+        route
+            .post(
+                "/notifications/channels/{channel}/test",
+                notification_channel_tests::store,
+            )
+            .middleware(Throttle::per_minute(10).bucket("notification-tests"));
         route.put("/notifications/sign-of-life", panel_heartbeats::update);
         route.delete("/notifications/sign-of-life", panel_heartbeats::destroy);
         route.post("/outages/{outage}/reaction", outage_reactions::store);

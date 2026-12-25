@@ -1,15 +1,17 @@
 //! Site creation, unit restarts and journals.
 
 use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
-use laravel::db;
 use laravel::model::{create, update};
 use laravel::prelude::*;
+use laravel::rate_limit::{self, Limit};
 use laravel::str::Uuid;
 use laravel::validation::{InvalidInput, Rule, Rules, invalid};
+use laravel::{cache, db};
 use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::php::{PhpState, PhpVersion};
-use sokmo_engine::www_counterpart;
+use sokmo_engine::{RemoteCommand, Runner, RunnerError, www_counterpart};
 
 use crate::actions::database_programs::{self, Asked, Standing};
 use crate::actions::server_removal::LoginElsewhere;
@@ -20,16 +22,151 @@ use crate::models::{
     AuditLog, Daemon, DaemonKind, DaemonStatus, PHP_PROGRAM, ProgramState, Project, Runtime, Server, ServerDatabase,
     ServerStatus, SetupStatus, Site, SitePolicy, StatusPage, Team, User, VisitorAnswer,
 };
-use crate::services::commands;
+use crate::services::commands::{self, Captured};
 use crate::services::dns::Resolver;
 use crate::services::remote::Connection;
 use crate::services::remote::Remote;
 use crate::support::redact::Redactor;
 use crate::support::site_name;
 
+/// Restarts a person may ask for in a minute, in the panel and through an agent together.
+const RESTARTS_PER_MINUTE: u32 = 20;
+
+/// A program of a site, and its state after the restart or why it failed.
+type Restarted = (DaemonKind, laravel::Result<String>);
+
+/// Counts a restart that a person asks for, or says that there were too many.
+pub async fn may_restart(user: &User) -> laravel::Result<bool> {
+    let limit = Limit::per_minute(RESTARTS_PER_MINUTE);
+    Ok(rate_limit::attempt(&format!("site:restarts:{}", user.id), limit)
+        .await?
+        .is_ok())
+}
+
+/// The restarts that a person or an agent asks for, in this order. The first that fails is the last.
+pub async fn restart_for(
+    user: &User,
+    remote: &dyn Remote,
+    site: &Site,
+    kinds: &[DaemonKind],
+) -> laravel::Result<Vec<Restarted>> {
+    if !may_restart(user).await? {
+        return Err(laravel::Error::msg("too many restarts. Try again in a minute."));
+    }
+    restart_alone(remote, site, kinds, false).await
+}
+
+/// Another restart holds the turn of this site, or one whose end nobody saw.
+#[derive(Debug, thiserror::Error)]
+#[error("another restart of this site may still run. Try again in a few minutes.")]
+pub(crate) struct RestartBusy;
+
+/// The connection ended first, and the server goes on with what it was told.
+#[derive(Debug, thiserror::Error)]
+#[error("the connection to the server ended before it answered. The restart may still run.")]
+struct NoAnswer;
+
+/// The turn to restart a site. While one restart runs, no other is sent into it.
+pub(crate) struct Turn {
+    lock: cache::Lock,
+    lost: bool,
+}
+
+impl Turn {
+    /// Longer than the longest command, and the time a worker then still has to stop.
+    const MINUTES: i64 = 8;
+    /// What a job waits for the restart of somebody else.
+    const WAIT: Duration = Duration::from_secs(4 * 60);
+
+    // Not `Lock::get`: it gives the lock back when the request ends early, and the server is still busy then.
+    async fn take(site: &Site) -> laravel::Result<Self> {
+        let lock = cache::lock(&format!("site:restart:{}", site.id), Self::MINUTES.minutes())?;
+        if !lock.acquire().await? {
+            return Err(RestartBusy.into());
+        }
+        Ok(Self { lock, lost: false })
+    }
+
+    /// For a job, which has the time to wait.
+    pub(crate) async fn wait(site: &Site) -> laravel::Result<Self> {
+        let started = Instant::now();
+        loop {
+            match Self::take(site).await {
+                Err(error) if error.is::<RestartBusy>() && started.elapsed() < Self::WAIT => {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+                taken => return taken,
+            }
+        }
+    }
+
+    /// Before each further restart in the same turn. `false`: it is over, and may be with somebody else.
+    pub(crate) async fn keep(&self) -> bool {
+        self.lock.refresh_for(Self::MINUTES.minutes()).await.unwrap_or(false)
+    }
+
+    pub(crate) async fn run(&mut self, runner: &dyn Runner, command: &RemoteCommand) -> laravel::Result<Captured> {
+        match commands::capture(runner, command).await {
+            Ok(answer) if !answer.disconnected && !answer.timed_out => Ok(answer),
+            Err(error)
+                if matches!(
+                    error.downcast_ref::<RunnerError>(),
+                    Some(RunnerError::Spawn { .. } | RunnerError::Invalid(_) | RunnerError::HostKeyMismatch { .. })
+                ) =>
+            {
+                Err(error)
+            }
+            _ => {
+                self.lost = true;
+                Err(NoAnswer.into())
+            }
+        }
+    }
+
+    /// The last restart ended without an answer, or an earlier one of this turn did.
+    pub(crate) fn lost(&self) -> bool {
+        self.lost
+    }
+
+    /// Without an answer, the turn ends by itself. What was done counts, also when the lock stays.
+    pub(crate) async fn give_back(self) {
+        if self.lost {
+            return;
+        }
+        if let Err(error) = self.lock.release().await {
+            tracing::warn!(lock = self.lock.name(), %error, "could not give back the turn to restart a site");
+        }
+    }
+}
+
+/// `go_on`: also after one that failed.
+pub(crate) async fn restart_alone(
+    remote: &dyn Remote,
+    site: &Site,
+    kinds: &[DaemonKind],
+    go_on: bool,
+) -> laravel::Result<Vec<Restarted>> {
+    let mut turn = Turn::take(site).await?;
+    let mut done = Vec::new();
+    for kind in kinds {
+        let state = if done.is_empty() || turn.keep().await {
+            Box::pin(restart(remote, site, *kind, &mut turn)).await
+        } else {
+            Err(RestartBusy.into())
+        };
+        let failed = state.is_err();
+        done.push((*kind, state));
+        if failed && !go_on {
+            break;
+        }
+    }
+    turn.give_back().await;
+    Ok(done)
+}
+
 /// Restarts one of the site's systemd units and returns its state afterwards, as `systemctl
 /// is-active` prints it. The unit's daemon row keeps that state.
-pub async fn restart(remote: &dyn Remote, site: &Site, kind: DaemonKind) -> laravel::Result<String> {
+async fn restart(remote: &dyn Remote, site: &Site, kind: DaemonKind, turn: &mut Turn) -> laravel::Result<String> {
     // After a deploy that was cut off, a release can be there without the panel knowing which.
     if site.current_release_id.is_none() && site.running_release.is_none() && !site.release_unknown() {
         return Err(laravel::Error::msg(
@@ -44,7 +181,7 @@ pub async fn restart(remote: &dyn Remote, site: &Site, kind: DaemonKind) -> lara
     let connection = remote.connect(&server).await?;
 
     let command = commands::restart_unit(&target, kind, connection.agent())?;
-    let restarted = commands::capture(&*connection.runner, &command).await?;
+    let restarted = turn.run(&*connection.runner, &command).await?;
     let state = restarted.last_line().trim().to_owned();
     if !restarted.succeeded {
         return Err(laravel::Error::msg(format!(

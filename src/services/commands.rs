@@ -21,6 +21,8 @@ pub struct Captured {
     pub exit: String,
     /// ssh ended itself, not the command: it could not connect, or the connection broke.
     pub disconnected: bool,
+    /// The time was over on the server. What it began there can go on.
+    pub timed_out: bool,
 }
 
 impl Captured {
@@ -72,7 +74,9 @@ async fn capture_output(runner: &dyn Runner, command: &RemoteCommand, data: bool
             .map(|line| line.text)
             .collect(),
         exit: exit.describe(),
-        disconnected: exit.code == Some(255),
+        // 255 is ssh's own error. Without a code, a signal ended ssh, and the server goes on.
+        disconnected: matches!(exit.code, None | Some(255)),
+        timed_out: exit.code == Some(124),
     })
 }
 
