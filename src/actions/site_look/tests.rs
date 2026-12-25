@@ -83,8 +83,8 @@ fn it_stops_between_the_app_and_a_database_that_refuses_its_login() {
     for (login, cut, reason) in [
         (
             LoginLook::RefusedPassword,
-            "Password refused",
-            "The database refuses the password of the app.",
+            "Login refused",
+            "The database refuses the login of the app.",
         ),
         (
             LoginLook::DoesNotExist,
@@ -155,7 +155,7 @@ fn mysql_is_named_and_postgresql_beside_it_says_nothing() {
             look(true, Some((3, 200)), LoginLook::RefusedPassword),
             "o-o-Bxo",
             "MySQL 9.7 runs. 3 of 200 connections are used",
-            "The database refuses the password of the app.",
+            "The database refuses the login of the app.",
         ),
         (
             look(true, Some((200, 200)), LoginLook::TooManyConnections),

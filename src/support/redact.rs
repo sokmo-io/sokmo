@@ -339,6 +339,20 @@ mod tests {
     }
 
     #[test]
+    fn the_password_is_hidden_in_an_address_that_leads_to_a_socket() {
+        for address in ["127.0.0.1:5432/shop", "%2Fvar%2Frun%2Fpostgresql/shop"] {
+            let url = format!("postgres://shop:pa%2Fss-w0rd@{address}?host=/var/run/postgresql");
+            for written in [url.clone(), format!("\"{url}\"")] {
+                let redactor = Redactor::for_environment(&format!("DATABASE_URL={written}\n"));
+                assert_eq!(
+                    redactor.redact(&format!("{url} pa/ss-w0rd pa%2Fss-w0rd")),
+                    "[redacted] [redacted] [redacted]"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn config_values_stay_readable_but_url_passwords_never_do() {
         let config = vec!["BUCKET".to_owned(), "CACHE_URL".to_owned()];
         let redactor = Redactor::for_environment_with_config(

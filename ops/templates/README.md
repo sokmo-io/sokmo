@@ -115,7 +115,7 @@ APP_DEBUG=false
 APP_KEY=base64:...                      # from `./{{binary}} key:generate --show` on the first deploy
 APP_URL=https://{{domain}}              # https: session cookies become Secure, and TrustHosts uses this host
 LOG_CHANNEL=stderr                      # logs go to the journal: journalctl -u {{site}}-web
-DATABASE_URL=postgres://<user>:<password>@127.0.0.1:5432/<db>
+DATABASE_URL=postgres://<user>:<password>@127.0.0.1:5432/<db>?host=/var/run/postgresql   # over the socket of PostgreSQL on the same server
 CACHE_STORE=database                    # queue:restart and schedule:interrupt signal through the cache
 QUEUE_CONNECTION=database
 SESSION_DRIVER=database

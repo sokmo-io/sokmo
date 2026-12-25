@@ -1783,6 +1783,16 @@ fn diagnosis_asks_postgresql_only_for_a_site_that_has_its_data_there() -> Result
     let url = |host: &str| format!("DATABASE_URL=postgres://shop:secret@{host}:5432/shop\n");
     for (role, environment, asked) in [
         ("app_database", url("127.0.0.1"), true),
+        (
+            "app_database",
+            url("127.0.0.1").replace("/shop\n", "/shop?host=/var/run/postgresql\n"),
+            true,
+        ),
+        (
+            "app_database",
+            url("127.0.0.1").replace("/shop\n", "/shop?host=10.0.0.2\n"),
+            false,
+        ),
         ("app_database", url("10.0.0.2"), false),
         ("app_database", "DB_CONNECTION=sqlite\n".to_owned(), false),
         ("app", url("10.0.0.2"), false),

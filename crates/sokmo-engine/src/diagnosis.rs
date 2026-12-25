@@ -346,19 +346,38 @@ pub fn classify(d: &Diagnosis) -> Cause {
     }
 }
 
+/// Whether a line, in small letters, names exactly the socket of the server's own PostgreSQL.
+fn names_own_socket(line: &str) -> bool {
+    line.split(|c: char| !(c.is_ascii_alphanumeric() || "/._-".contains(c)))
+        .any(|word| {
+            matches!(
+                word.trim_end_matches('.'),
+                "/var/run/postgresql/.s.pgsql.5432" | "/run/postgresql/.s.pgsql.5432"
+            )
+        })
+}
+
 /// Other services fail with the same words, so a line counts only with a sign of PostgreSQL.
 fn postgres_findings(d: &Diagnosis, lines: &[String], findings: &mut Vec<Finding>) {
+    let missing = |line: &String| line.contains("no such file or directory");
     let refused = |line: &String| {
-        (line.contains("connection refused") || line.contains("could not connect to server"))
+        !missing(line)
+            && !line.contains(".s.pgsql.")
+            && (line.contains("connection refused") || line.contains("could not connect to server"))
             && (line.split(|c: char| !c.is_ascii_digit()).any(|number| number == "5432")
                 || line.contains("sqlstate[08006]"))
     };
+    // A broken release can look for a socket at a wrong place. So only the one of the server's own PostgreSQL
+    // counts, and only while PostgreSQL gave this server no answer.
+    let answers = d.postgres.max_connections.is_some();
+    let no_socket =
+        |line: &String| !answers && names_own_socket(line) && (missing(line) || line.contains("connection refused"));
     let full = |line: &String| {
         line.contains("too many clients already")
             || line.contains("remaining connection slots")
             || (line.contains("too many connections") && (line.contains("fatal:") || line.contains("sqlstate[")))
     };
-    if !d.postgres.active || lines.iter().any(refused) {
+    if !d.postgres.active || lines.iter().any(|line| refused(line) || no_socket(line)) {
         findings.push(Finding::new(
             "PostgreSQL is not running",
             "Start PostgreSQL or restart it from the server page.",
@@ -525,6 +544,8 @@ mod tests {
             "421 Too many connections from your address",
             "dial tcp 127.0.0.1:15432: connect: connection refused",
             "dial tcp 127.0.0.1:54321: connect: connection refused",
+            "open /var/run/postgresql/notes.txt: no such file or directory",
+            "couldn't acquire a connection to database `postgres`: permission denied for database \"shop\"",
         ] {
             d.app_log = vec![line.into()];
             assert_eq!(classify(&d), Cause::Unknown, "{line}");
@@ -542,6 +563,42 @@ mod tests {
         // The server runs: only the password is wrong.
         d.app_log = vec!["SQLSTATE[08006] [7] FATAL:  password authentication failed for user \"shop\"".into()];
         assert_eq!(classify(&d), Cause::Unknown);
+    }
+
+    /// A release that looks for the socket at a wrong place is broken itself, and has to go back.
+    #[test]
+    fn a_missing_socket_counts_only_while_postgresql_gives_no_answer() {
+        let managed = [
+            "SQLSTATE[08006] [7] connection to server on socket \"/var/run/postgresql/.s.PGSQL.5432\" failed: \
+             No such file or directory",
+            "dial error: dial unix /run/postgresql/.s.PGSQL.5432: connect: no such file or directory",
+            "dial error: dial unix /var/run/postgresql/.s.PGSQL.5432: connect: connection refused",
+        ];
+        let others = [
+            "dial error: dial unix /tmp/.s.PGSQL.5432: connect: no such file or directory",
+            "dial error: dial unix /tmp/.s.PGSQL.5432: connect: connection refused",
+            "dial error: dial unix /var/run/postgresql/.s.PGSQL.5433: connect: no such file or directory",
+            "dial error: dial unix /var/run/postgresql/.s.PGSQL.54320: connect: no such file or directory",
+            "dial error: dial unix /srv/run/postgresql/.s.PGSQL.5432: connect: no such file or directory",
+            "SQLSTATE[08006] [7] could not connect to server: No such file or directory",
+            "couldn't acquire a connection to database `postgres`: No such file or directory (os error 2)",
+        ];
+        let mut d = healthy();
+        for line in managed.iter().chain(&others) {
+            d.app_log = vec![(*line).into()];
+            assert_eq!(classify(&d), Cause::Unknown, "{line}");
+        }
+        // systemd says that it runs, but the question got no answer.
+        d.postgres.max_connections = None;
+        d.postgres.backends = None;
+        for line in managed {
+            d.app_log = vec![line.into()];
+            server(&d, "PostgreSQL is not running");
+        }
+        for line in others {
+            d.app_log = vec![line.into()];
+            assert_eq!(classify(&d), Cause::Unknown, "{line}");
+        }
     }
 
     /// Agents before 0.15.0 count the processes of PostgreSQL and their own question too: up to 9.

@@ -33,6 +33,18 @@ domain leads to Cloudflare, suggests the right choice and says "Live, behind Clo
 wrong. Cloudflare hides which server a domain leads to. To make such a domain the main one, set its record there to "DNS
 only" until the change is done. Agents change the setting with `set_arrival`. It needs sokmo-agent 0.16.0.
 
+The app of a new site reaches PostgreSQL on the same server over its socket, which is a shorter way than the network
+address: `DATABASE_URL` ends with `?host=/var/run/postgresql`. Laravel for PHP, Rust and Go all read it. PostgreSQL lets each
+site only into its own database there, as before. Sokmo tries it during the setup, and keeps the network address when it does
+not work. Sites that you have, databases on another server and MySQL stay as they are.
+
+Sokmo understands such an address everywhere: the login for your computer, **Change password** and the check that a backup
+is of the database that the app uses. When the address names another host or database in its options, the login for your
+computer now shows that one. Before, it offered the SSH tunnel to the site's own database. **Change password** also signs in
+with the new password at the network address, because PostgreSQL does not look at it over the socket. It says no, with
+the reason, when `DATABASE_URL` has the password with `%` signs or names a user or a password after the question mark: Sokmo
+could not replace it there. The login for your computer uses such a user and password, as the app does.
+
 The first backup no longer waits for the night. When you turn backups on, for one site or for all, the first copy starts at
 once, and Sokmo restores it right after that to see that it works. The page shows each step while it happens, and you can
 close it. It then says whether the database is safe, what is not in the copy, and what to do when something is missing.
@@ -663,7 +675,7 @@ cross on the part or on the line between two parts that does not work. The frame
 this the panel asks the server when somebody opens the page: whether the web server and the app run, what the app answers there,
 and whether the app's own login gets into the database. What Sokmo could not find out is grey and says "Not known". **What the
 app says** shows the newest error of the app's log, how often it came and since when, with secrets taken out. The sentence at the
-top names the reason when a fact shows it, such as "The database refuses the password of the app", and AI agents get it from
+top names the reason when a fact shows it, such as "The database refuses the login of the app", and AI agents get it from
 `site_status`. The server needs agent 0.15.0 for this. With an older one the page shows what the last health check says.
 
 The page of a deploy that went live says what was in it: the commits since the release before, the migrations that ran, the
@@ -1542,6 +1554,10 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 - A new limit for background work leaves the web part of a PHP site alone, also when its pool still has to follow the number
   of PHP sites.
 - An update of packages no longer starts a worker that somebody stopped at that moment.
+- `site look` and `site diagnose` read the options `host` and `port` of a PostgreSQL address, so they try the socket when the
+  app uses it. When PostgreSQL does not let the Linux user of the app in there, `site look` says `refused_password`.
+- A release that looks for the socket of PostgreSQL at a wrong place goes back. A line about a missing socket is a problem of
+  the server only when it names the server's own one, and PostgreSQL does not answer the agent.
 
 ### 0.15.0 — 2026-12-25
 - An update of the agent no longer fails on Ubuntu 24.04 when nobody has connected with SSH since the server started.

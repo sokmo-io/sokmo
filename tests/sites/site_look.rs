@@ -128,7 +128,7 @@ async fn the_page_shows_the_part_and_the_reason_after_it_has_loaded(app: Applica
     assert_eq!(stops["silence"], Value::Null);
     assert_eq!(
         stops["reason"],
-        json!({ "part": "database", "text": "The database refuses the password of the app." })
+        json!({ "part": "database", "text": "The database refuses the login of the app." })
     );
     let states: Vec<_> = stops["parts"]
         .as_array()
@@ -137,7 +137,7 @@ async fn the_page_shows_the_part_and_the_reason_after_it_has_loaded(app: Applica
         .map(|part| part["state"].clone())
         .collect();
     assert_eq!(states, ["ok", "ok", "bad", "ok"]);
-    assert_eq!(stops["parts"][3]["cut"], "Password refused");
+    assert_eq!(stops["parts"][3]["cut"], "Login refused");
     assert_eq!(stops["room"]["cpu_percent"], 18.0);
     assert_eq!(stops["room"]["mem_used_percent"], 61);
     assert_eq!(stops["said"]["count"], 38);
@@ -154,6 +154,41 @@ async fn the_page_shows_the_part_and_the_reason_after_it_has_loaded(app: Applica
         commands[0].script,
         format!("sudo -n /usr/sbin/sokmo-agent site look {} '/up' {from}", shop.site.id)
     );
+    Ok(())
+}
+
+/// It tries the network address, where another password can be right than the one that the app uses.
+#[laravel::test]
+async fn an_older_agent_cannot_say_whether_the_socket_lets_the_app_in(app: Application) -> laravel::Result<()> {
+    let network = format!("postgres://shop:{SECRET}@127.0.0.1:5432/shop");
+    let socket = format!("{network}?host=/var/run/postgresql");
+    let encoded = format!("postgres://shop:{SECRET}@%2Fvar%2Frun%2Fpostgresql/shop");
+    let parts = "DB_CONNECTION=pgsql\nDB_HOST=/var/run/postgresql\nDB_DATABASE=shop\nDB_USERNAME=shop";
+    for (agent, environment, known) in [
+        ("0.15.0", format!("DATABASE_URL={socket}"), false),
+        ("0.15.0", format!("DATABASE_URL={encoded}"), false),
+        ("0.15.0", format!("DATABASE_URL={network}\nDB_URL={socket}"), false),
+        ("0.15.0", format!("DATABASE_URL={network}"), true),
+        // Without an address the agent takes the folder as it is.
+        ("0.15.0", parts.to_owned(), true),
+        ("0.16.0", format!("DATABASE_URL={socket}"), true),
+    ] {
+        let mut shop = Shop::down().await?;
+        shop.agent(agent).await?;
+        let environment = format!("{environment}\nTOKEN={SECRET}\n");
+        update!(shop.site { environment: environment.as_str() }).await?;
+        let runner = FakeRemote::new().install(&app);
+        runner.on_key("site.look", refused(shop.since));
+
+        let stops = shop.stops(&app).await;
+
+        let database = &stops["parts"][3];
+        assert_eq!(database["cut"] == "Login refused", known, "{agent} {environment}");
+        assert_eq!(stops["reason"]["part"] == "database", known, "{agent} {environment}");
+        // The other facts stay.
+        assert_eq!(database["fact"], "PostgreSQL 18 runs. 3 of 100 connections are used");
+        assert_eq!(stops["said"]["count"], 38);
+    }
     Ok(())
 }
 

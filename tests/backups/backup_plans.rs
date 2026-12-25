@@ -1278,10 +1278,11 @@ async fn a_database_that_sokmo_does_not_back_up_is_named(app: Application) -> la
         "",
         "DATABASE_URL=postgres://shop:secret@127.0.0.1:5432/NAME",
         "DATABASE_URL=\"postgres://shop:secret@localhost/NAME?sslmode=disable\"",
+        "DATABASE_URL=postgres://shop:secret@127.0.0.1:5432/NAME?host=/var/run/postgresql",
         // Nobody can say where these lead.
         "DATABASE_URL=${OTHER_URL}",
         "DATABASE_URL=nonsense",
-        "DATABASE_URL=postgres:///NAME?host=/var/run/postgresql",
+        "DATABASE_URL=postgres:///NAME?host=/tmp",
         // Only PHP reads this one.
         "DATABASE_URL=postgres://shop:secret@localhost/NAME\nDB_URL=postgres://shop:secret@db.example.com/NAME",
     ];
@@ -1297,6 +1298,7 @@ async fn a_database_that_sokmo_does_not_back_up_is_named(app: Application) -> la
         "DATABASE_URL=postgres://shop:secret@db.example.com:5432/NAME",
         "DATABASE_URL=postgres://shop:secret@localhost:6432/NAME",
         "DATABASE_URL=postgres://shop:secret@localhost/other",
+        "DATABASE_URL=postgres://shop:secret@127.0.0.1:5432/other?host=/var/run/postgresql",
         "DATABASE_URL=mysql://shop:secret@localhost/NAME",
         "DATABASE_URL=sqlite://database.sqlite",
     ];
@@ -1390,15 +1392,13 @@ async fn a_database_on_its_own_server_is_known_by_its_address(app: Application) 
     })
     .await?;
     for (address, state) in [
-        ("203.0.113.40", "good"),
-        ("203.0.113.41", "problem"),
-        ("localhost", "problem"),
+        ("203.0.113.40:5432/NAME", "good"),
+        ("203.0.113.41:5432/NAME", "problem"),
+        ("localhost:5432/NAME", "problem"),
+        // The socket leads to PostgreSQL on the app's own server.
+        ("203.0.113.40:5432/NAME?host=/var/run/postgresql", "problem"),
     ] {
-        let (row, _) = told(
-            &world,
-            &format!("DATABASE_URL=postgres://shop:secret@{address}:5432/NAME"),
-        )
-        .await?;
+        let (row, _) = told(&world, &format!("DATABASE_URL=postgres://shop:secret@{address}")).await?;
         assert_eq!(row["state"], state, "{address}");
     }
     Ok(())

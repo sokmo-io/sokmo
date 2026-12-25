@@ -319,6 +319,9 @@ pub fn site_diagnose(id: u64, since: u64) -> RemoteCommand {
 /// Say which part of the way to a site's app works.
 pub const SITE_LOOK_AGENT: (u64, u64, u64) = (0, 15, 0);
 
+/// Try the login over the socket when the address of the app has one in it. Older ones try the network.
+pub const SOCKET_LOOK_AGENT: (u64, u64, u64) = (0, 16, 0);
+
 /// Asks for a [`crate::look::SiteLook`]. It counts the errors in the app's log since `since`, in Unix
 /// seconds.
 pub fn site_look(id: u64, health_path: &str, since: i64) -> Result<RemoteCommand, ValidationError> {

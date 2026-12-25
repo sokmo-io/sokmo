@@ -7,6 +7,7 @@ use sokmo_engine::{
     agent::{HELPER, site_database_report},
     database::{DATABASE, DatabaseKind, QUEUE},
     deploy::as_user_prefix,
+    look::TRY_LOGIN,
     shell::quote,
 };
 
@@ -41,6 +42,20 @@ impl Report {
             // PostgreSQL itself ends a question after 12 seconds.
             timeout: Duration::from_secs(15),
         }
+    }
+}
+
+/// Signs in to PostgreSQL on the site's own server, as the app would. `host` is an address, or the folder
+/// of its socket. [`sokmo_engine::look::LoginLook::from_psql`] reads the answer.
+pub fn sign_in(site: &SiteTarget, agent: bool, host: &str, password: &str) -> RemoteCommand {
+    let (name, port) = (&site.database, DatabaseKind::Postgresql.port());
+    RemoteCommand {
+        key: "site.database.sign_in".into(),
+        script: as_site_user(site, agent, &format!("cd /\n{TRY_LOGIN}")),
+        display: "Sign in to the database as the app".into(),
+        // TRY_LOGIN reads seven lines. The last two are about TLS.
+        stdin: Some(format!("{host}\n{port}\n{name}\n{name}\n{password}\n\n\n").into_bytes()),
+        timeout: Duration::from_secs(10),
     }
 }
 
@@ -234,6 +249,23 @@ mod tests {
             let root = report.command(&site, DatabaseKind::Postgresql, false);
             assert!(root.script.starts_with("exec runuser -u store -- sh -c "));
             assert_eq!(root.stdin.unwrap(), sql.as_bytes());
+        }
+    }
+
+    #[test]
+    fn a_login_is_tried_as_the_site_and_its_password_is_in_no_argument() {
+        let site = target();
+        for (agent, start) in [
+            (true, "exec sudo -n -u store /usr/bin/dash -c "),
+            (false, "exec runuser -u store -- sh -c "),
+        ] {
+            let command = sign_in(&site, agent, "/var/run/postgresql", "secret-word");
+            assert!(command.script.starts_with(start));
+            assert!(!command.script.contains("secret-word") && !command.display.contains("secret-word"));
+            assert_eq!(
+                command.stdin.unwrap(),
+                b"/var/run/postgresql\n5432\nstore_2\nstore_2\nsecret-word\n\n\n"
+            );
         }
     }
 

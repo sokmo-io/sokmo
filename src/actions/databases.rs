@@ -9,6 +9,7 @@ use sokmo_engine::{
     RemoteCommand,
     agent::{self, RemoteDatabase},
     database::DatabaseKind,
+    look::LoginLook,
     mysql::MYSQL_SITES_AGENT,
 };
 
@@ -22,6 +23,7 @@ use crate::models::{
 use crate::services::{
     commands,
     remote::{Connection, Remote},
+    site_data,
 };
 
 /// Only a managed placement can enable forwarding. User-supplied URLs never select a destination.
@@ -54,6 +56,38 @@ fn scheme(kind: DatabaseKind) -> &'static str {
 pub fn url(kind: DatabaseKind, name: &str, password: &str, address: IpAddr) -> String {
     let address = SocketAddr::new(address, kind.port());
     format!("{}://{name}:{password}@{address}/{name}", scheme(kind))
+}
+
+/// Where the socket of the server's own PostgreSQL is. The second is the same folder: `/var/run` is a link.
+pub const SOCKET_FOLDERS: [&str; 2] = ["/var/run/postgresql", "/run/postgresql"];
+
+/// The same for PostgreSQL on the app's own server, over its socket. Laravel for PHP, Rust and Go let the
+/// option decide over the host. What does not know the option still comes in, over the network address.
+pub fn socket_url(name: &str, password: &str) -> String {
+    let url = url(
+        DatabaseKind::Postgresql,
+        name,
+        password,
+        std::net::Ipv4Addr::LOCALHOST.into(),
+    );
+    format!("{url}?host={}", SOCKET_FOLDERS[0])
+}
+
+/// What PostgreSQL on the site's own server says to this password, at an address or at its socket.
+pub async fn sign_in(
+    connection: &Connection,
+    site: &sokmo_engine::SiteTarget,
+    host: &str,
+    password: &str,
+) -> LoginLook {
+    let command = site_data::sign_in(site, connection.agent(), host, password);
+    let Ok(said) = commands::capture_data(&*connection.runner, &command).await else {
+        return LoginLook::Unknown;
+    };
+    match LoginLook::from_psql(&said.lines.join("\n")) {
+        LoginLook::Ok if !said.succeeded => LoginLook::Unknown,
+        look => look,
+    }
 }
 
 /// Why this has to wait, for a site whose database is not in PostgreSQL. `what` is what Sokmo cannot

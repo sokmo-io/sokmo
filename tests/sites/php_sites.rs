@@ -250,6 +250,7 @@ async fn the_setup_installs_the_php_version_first_and_shows_it(app: Application)
     );
     runner.on_key("php.status", versions(&["8.4", "8.5"], None));
     runner.on_key("job.start", job("install_php", "succeeded", "installing", json!({})));
+    runner.on_key("site.database.sign_in", FakeResponse::ok().stdout("1"));
 
     Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
         .await
@@ -269,6 +270,8 @@ async fn the_setup_installs_the_php_version_first_and_shows_it(app: Application)
     let line = |name: &str| environment.lines().position(|line| line.starts_with(name));
     assert!(environment.contains("\nDB_CONNECTION=pgsql\n") && environment.contains("DB_URL=\"${DATABASE_URL}\"\n"));
     assert!(line("DATABASE_URL=") < line("DB_URL="), "{environment}");
+    let address = format!("@127.0.0.1:5432/{}?host=/var/run/postgresql\n", site.database_name());
+    assert!(environment.contains(&address), "{environment}");
     // The site works now, so the page shows no output of the setup.
     assert!(php_versions::install_output(&site).await.is_empty());
     support::assert_page_hides(&app, &user, &format!("/sites/{}", site.public_id), &["postgres://"]).await;

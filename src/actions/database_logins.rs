@@ -6,10 +6,12 @@ use laravel::rate_limit::{self, Limit};
 use serde::Serialize;
 use serde_json::json;
 use sokmo_engine::database::DatabaseKind;
+use sokmo_engine::look::DatabaseAddress;
 use url::Url;
 
+use super::databases::SOCKET_FOLDERS;
 use super::environments;
-use crate::models::{AuditLog, Site, User};
+use crate::models::{AuditLog, Runtime, Site, User};
 use crate::support::redact::urlencoding_decode;
 
 /// The port on a person's own computer that the SSH tunnel opens.
@@ -66,35 +68,106 @@ pub(super) fn read(site: &Site) -> Option<AppLogin> {
     if !site.uses_program() {
         return None;
     }
-    let raw = super::environments::contents(site)
+    login_at(site, &address(site)?)
+}
+
+fn address(site: &Site) -> Option<String> {
+    environments::contents(site)
         .lines()
-        .find_map(|line| line.strip_prefix("DATABASE_URL="))?;
+        .find_map(|line| line.strip_prefix("DATABASE_URL="))
+        .map(environments::unquote)
+}
+
+fn login_at(site: &Site, raw: &str) -> Option<AppLogin> {
     parse(
-        &super::environments::unquote(raw),
+        raw,
+        site.runtime == Runtime::Php,
         super::databases::tunnel_address(site),
         site.database_network.as_deref() == Some("public"),
     )
 }
 
+/// Why Sokmo cannot put a new password into the addresses of the site's own database. It replaces the old
+/// one, `managed`, as text where it stands before the `@`.
+pub(super) fn not_writable(site: &Site, managed: Option<&str>) -> Option<String> {
+    let php = site.runtime == Runtime::Php;
+    // PHP can have an address of its own in the second one.
+    let second = php.then(|| environments::last_value(environments::contents(site), "DB_URL").flatten());
+    for (key, raw) in [("DATABASE_URL", address(site)), ("DB_URL", second.flatten())] {
+        let Some(url) = raw.as_deref().and_then(|raw| Url::parse(raw).ok()) else {
+            continue;
+        };
+        let login = login_at(site, url.as_str());
+        if login.as_ref().is_some_and(|login| !login.tunnel) {
+            continue;
+        }
+        if Goal::of(&url, php).is_some_and(|goal| goal.user.is_some() || goal.password.is_some()) {
+            return Some(format!(
+                "{key} names a user or a password after the question mark. Put them before the @ on the Environment tab first."
+            ));
+        }
+        if login.is_some_and(|login| managed == Some(login.password.as_str())) && url.password() != managed {
+            return Some(format!(
+                "The password in {key} is written with % signs, so Sokmo cannot replace it. Write it without them on the Environment tab first."
+            ));
+        }
+    }
+    None
+}
+
+/// Whether the app comes over a socket that stands in its address, and not in `DB_HOST`.
+pub(super) fn has_socket_address(site: &Site) -> bool {
+    let environment = environments::contents(site);
+    let given = |key| environments::last_value(environment, key).is_some_and(|value| value.as_deref() != Some(""));
+    (given("DB_URL") || given("DATABASE_URL"))
+        && DatabaseAddress::from_environment(environment).is_some_and(|address| address.is_socket())
+}
+
 /// `managed` is the address of the database that Sokmo made. Somebody may have put another one in the
 /// environment, and the tunnel does not lead there.
-fn parse(raw: &str, managed: Option<IpAddr>, encrypted: bool) -> Option<AppLogin> {
+fn parse(raw: &str, php: bool, managed: Option<IpAddr>, encrypted: bool) -> Option<AppLogin> {
     let mut url = Url::parse(raw).ok()?;
-    let kind = match url.scheme() {
-        "postgres" | "postgresql" => DatabaseKind::Postgresql,
-        "mysql" => DatabaseKind::Mysql,
+    match url.scheme() {
+        "postgres" | "postgresql" | "mysql" => {}
+        // Only PHP reads this one, and no database app on a person's computer does.
+        "pgsql" if php => url.set_scheme("postgres").ok()?,
         _ => return None,
+    }
+    let Goal {
+        kind,
+        host,
+        port,
+        name,
+        user,
+        password,
+    } = Goal::of(&url, php)?;
+    let here = managed.is_some_and(|address| address.is_loopback());
+    let ours = port == kind.port()
+        && match &host {
+            Host::Socket => here,
+            Host::Network(host) => {
+                host.parse().is_ok_and(|address| managed == Some(address))
+                    || (here && matches!(host.as_str(), "localhost" | "::1"))
+            }
+        };
+    let host = match host {
+        _ if ours => "127.0.0.1".to_owned(),
+        Host::Network(host) => host,
+        // No other computer can use the socket of a server.
+        Host::Socket => return None,
     };
-    let decoded = |text: &str| urlencoding_decode(text).ok();
-    let host = url.host_str()?.trim_matches(['[', ']']).to_owned();
-    let port = url.port().unwrap_or(kind.port());
-    let tunnel = managed.is_some_and(|address| {
-        port == kind.port()
-            && (host.parse() == Ok(address) || (address.is_loopback() && matches!(host.as_str(), "localhost" | "::1")))
-    });
-    if tunnel {
-        url.set_host(Some("127.0.0.1")).ok()?;
+    if ours {
+        url.set_host(Some(&host)).ok()?;
         url.set_port(Some(tunnel_port(kind))).ok()?;
+        if decoded(url.path().trim_start_matches('/'))? != name {
+            url.set_path(&encoded(&name));
+        }
+        if let Some(user) = &user {
+            url.set_username(&encoded(user)).ok()?;
+        }
+        if let Some(password) = &password {
+            url.set_password(Some(&encoded(password))).ok()?;
+        }
         // The certificate the app checks is on the server, not on this person's computer.
         let require = match kind {
             DatabaseKind::Postgresql => "sslmode=require",
@@ -102,15 +175,111 @@ fn parse(raw: &str, managed: Option<IpAddr>, encrypted: bool) -> Option<AppLogin
         };
         url.set_query(encrypted.then_some(require));
     }
+    // Go reads a plus in an option as it is, and Rust as a space.
+    if !php && [&user, &password].into_iter().flatten().any(|text| text.contains(' ')) {
+        return None;
+    }
+    let user = match user {
+        Some(user) if user.is_empty() => return None,
+        Some(user) => user,
+        None => decoded(url.username())?,
+    };
+    let password = match password {
+        Some(password) => password,
+        None => decoded(url.password()?)?,
+    };
     Some(AppLogin {
-        host: if tunnel { "127.0.0.1".to_owned() } else { host },
-        port: if tunnel { tunnel_port(kind) } else { port },
-        database: decoded(url.path().trim_start_matches('/'))?,
-        user: decoded(url.username())?,
-        password: decoded(url.password()?)?,
+        host,
+        port: if ours { tunnel_port(kind) } else { port },
+        database: name,
+        user,
+        password,
         url: url.into(),
-        tunnel,
+        tunnel: ours,
     })
+}
+
+fn decoded(text: &str) -> Option<String> {
+    urlencoding_decode(text).ok()
+}
+
+/// For one part of an address. The setters of `Url` leave a `%` as it is.
+fn encoded(text: &str) -> String {
+    url::form_urlencoded::byte_serialize(text.as_bytes())
+        .collect::<String>()
+        .replace('+', "%20")
+}
+
+/// Where an address leads, after its options.
+struct Goal {
+    kind: DatabaseKind,
+    host: Host,
+    port: u16,
+    name: String,
+    /// Only when an option names them. Then they count, and not those before the `@`.
+    user: Option<String>,
+    password: Option<String>,
+}
+
+enum Host {
+    /// A name or an IP address.
+    Network(String),
+    /// The socket of PostgreSQL on the app's own server.
+    Socket,
+}
+
+impl Host {
+    /// `None` for another socket, which leads nowhere that Sokmo knows.
+    fn of(host: &str, kind: DatabaseKind) -> Option<Self> {
+        if kind == DatabaseKind::Postgresql && SOCKET_FOLDERS.contains(&host.trim_end_matches('/')) {
+            return Some(Self::Socket);
+        }
+        (!host.contains(['%', '/'])).then(|| Self::Network(host.to_owned()))
+    }
+}
+
+impl Goal {
+    /// `None` when it cannot be told.
+    fn of(url: &Url, php: bool) -> Option<Self> {
+        let kind = program(url.scheme())?;
+        let mut host = match url.host_str().filter(|host| !host.is_empty()) {
+            Some(host) => Some(urlencoding_decode(host.trim_matches(['[', ']'])).ok()?),
+            None => None,
+        };
+        // PHP cannot read an address without a host. The driver of the others can have it in the options.
+        if php && host.is_none() {
+            return None;
+        }
+        let mut port = url.port().unwrap_or(kind.port());
+        let mut name = urlencoding_decode(url.path().trim_start_matches('/')).ok()?;
+        // Laravel takes each option after the `?` for a setting of the connection. The driver of the others
+        // does so for PostgreSQL.
+        let options = php || kind == DatabaseKind::Postgresql;
+        let (mut user, mut password) = (None, None);
+        for (key, value) in url.query_pairs() {
+            match &*key {
+                "host" if options && !value.is_empty() => host = Some(value.into_owned()),
+                "port" if options => port = value.parse().ok()?,
+                "database" if php => name = value.into_owned(),
+                "dbname" if options && !php => name = value.into_owned(),
+                "username" if php => user = Some(value.into_owned()),
+                "user" if options && !php => user = Some(value.into_owned()),
+                "password" if options => password = Some(value.into_owned()),
+                "socket" if !php && kind != DatabaseKind::Postgresql => return None,
+                "unix_socket" if php && kind != DatabaseKind::Postgresql => return None,
+                _ => {}
+            }
+        }
+        let host = Host::of(&host?, kind)?;
+        Some(Self {
+            kind,
+            host,
+            port,
+            name,
+            user,
+            password,
+        })
+    }
 }
 
 /// The database that Sokmo made for a site, and backs up.
@@ -125,37 +294,11 @@ impl OwnDatabase {
     /// Whether an address leads to it. `None` when it cannot be told.
     fn is_at(&self, raw: &str, php: bool) -> Option<bool> {
         let url = Url::parse(raw).ok()?;
-        let kind = match url.scheme() {
-            "sqlite" => return Some(false),
-            scheme => program(scheme)?,
-        };
-        let mut host = url
-            .host_str()
-            .filter(|host| !host.is_empty())
-            .map(|host| host.trim_matches(['[', ']']).to_owned());
-        // PHP cannot read an address without a host. The driver of the others can have it in the options.
-        if php && host.is_none() {
-            return None;
+        if url.scheme() == "sqlite" {
+            return Some(false);
         }
-        let mut port = url.port().unwrap_or(kind.port());
-        let mut name = urlencoding_decode(url.path().trim_start_matches('/')).ok()?;
-        // Laravel takes each option after the `?` for a setting of the connection. The driver of the others
-        // does so for PostgreSQL.
-        let options = php || kind == DatabaseKind::Postgresql;
-        for (key, value) in url.query_pairs() {
-            match &*key {
-                "host" if options && !value.is_empty() => host = Some(value.into_owned()),
-                "port" if options => port = value.parse().ok()?,
-                "database" if php => name = value.into_owned(),
-                "dbname" if options && !php => name = value.into_owned(),
-                "socket" if !php && kind != DatabaseKind::Postgresql => return None,
-                "unix_socket" if php && kind != DatabaseKind::Postgresql => return None,
-                _ => {}
-            }
-        }
-        // The path of a socket leads nowhere that Sokmo knows.
-        let host = host.filter(|host| !host.contains(['%', '/']))?;
-        Some(self.is(kind, &host, port, &name))
+        let goal = Goal::of(&url, php)?;
+        Some(self.is(goal.kind, &goal.host, goal.port, &goal.name))
     }
 
     /// Whether the address in one key leads to it. `None` when it cannot be told.
@@ -183,14 +326,19 @@ impl OwnDatabase {
         };
         let host = value("DB_HOST").unwrap_or_else(|| Some("localhost".to_owned()))?;
         let port = value("DB_PORT").map_or(Some(kind.port()), |port| port?.parse().ok())?;
-        Some(self.is(kind, &host, port, &value("DB_DATABASE")??))
+        let name = value("DB_DATABASE")??;
+        let host = Host::of(&host, kind);
+        Some(host.is_some_and(|host| self.is(kind, &host, port, &name)))
     }
 
-    fn is(&self, kind: DatabaseKind, host: &str, port: u16, name: &str) -> bool {
+    fn is(&self, kind: DatabaseKind, host: &Host, port: u16, name: &str) -> bool {
         let here = self.addresses.iter().any(IpAddr::is_loopback);
-        let reached = match host.parse::<IpAddr>() {
-            Ok(address) => self.addresses.contains(&address) || (address.is_loopback() && here),
-            Err(_) => host == "localhost" && here,
+        let reached = match host {
+            Host::Socket => here,
+            Host::Network(host) => match host.parse::<IpAddr>() {
+                Ok(address) => self.addresses.contains(&address) || (address.is_loopback() && here),
+                Err(_) => host == "localhost" && here,
+            },
         };
         reached && kind.port() == self.kind.port() && port == kind.port() && name == self.name
     }
@@ -213,7 +361,7 @@ mod tests {
     fn a_managed_database_is_reached_through_the_tunnel() {
         let local = Some("127.0.0.1".parse().unwrap());
         for host in ["127.0.0.1:5432", "localhost", "[::1]:5432"] {
-            let login = parse(&format!("postgres://shop:p%2Fss@{host}/shop_2"), local, false).unwrap();
+            let login = parse(&format!("postgres://shop:p%2Fss@{host}/shop_2"), false, local, false).unwrap();
             assert!(login.tunnel, "{host}");
             assert_eq!((login.host.as_str(), login.port), ("127.0.0.1", 5433));
             assert_eq!((login.user.as_str(), login.database.as_str()), ("shop", "shop_2"));
@@ -223,16 +371,127 @@ mod tests {
     }
 
     #[test]
+    fn the_socket_of_the_server_is_the_managed_database_too() {
+        let local = Some("127.0.0.1".parse().unwrap());
+        for address in [
+            "127.0.0.1:5432/shop_2?host=/var/run/postgresql",
+            "127.0.0.1/shop_2?host=/run/postgresql/&port=5432",
+            "localhost/shop_2?sslmode=prefer&host=%2Fvar%2Frun%2Fpostgresql",
+            "%2Fvar%2Frun%2Fpostgresql/shop_2",
+        ] {
+            for php in [false, true] {
+                let login = parse(&format!("postgres://shop:p%2Fss@{address}"), php, local, false).unwrap();
+                assert!(login.tunnel, "{address}");
+                assert_eq!((login.host.as_str(), login.port), ("127.0.0.1", 5433));
+                assert_eq!((login.user.as_str(), login.database.as_str()), ("shop", "shop_2"));
+                assert_eq!(login.password, "p/ss");
+                assert_eq!(login.url, "postgres://shop:p%2Fss@127.0.0.1:5433/shop_2");
+            }
+        }
+        let raw = "postgres://shop:secret@127.0.0.1:5432/shop?host=/var/run/postgresql";
+        // Another database, or one that Sokmo does not know: nobody can open it from outside.
+        for managed in [None, Some("203.0.113.9".parse().unwrap())] {
+            assert_eq!(parse(raw, false, managed, false), None);
+        }
+        for options in ["host=/tmp", "host=/var/run/postgresql&port=5433"] {
+            let raw = format!("postgres://shop:secret@127.0.0.1:5432/shop?{options}");
+            assert_eq!(parse(&raw, false, local, false), None, "{options}");
+        }
+    }
+
+    #[test]
+    fn the_login_leads_where_the_options_say() {
+        let local = Some("127.0.0.1".parse().unwrap());
+        let raw = "postgres://shop:secret@127.0.0.1:5432/shop?host=db.example.com&port=6432";
+        let login = parse(raw, false, local, false).unwrap();
+        assert!(!login.tunnel);
+        assert_eq!((login.host.as_str(), login.port), ("db.example.com", 6432));
+        assert_eq!(login.url, raw);
+        let raw = "postgres://shop:secret@127.0.0.1:5432/shop?dbname=orders";
+        let login = parse(raw, false, local, false).unwrap();
+        assert_eq!(login.database, "orders");
+        assert_eq!(login.url, "postgres://shop:secret@127.0.0.1:5433/orders");
+    }
+
+    #[test]
+    fn the_login_has_the_user_and_the_password_that_the_app_uses() {
+        let local = Some("127.0.0.1".parse().unwrap());
+        let login = |options: &str, php| {
+            let raw = format!("postgres://shop:old@127.0.0.1:5432/shop?host=/var/run/postgresql&{options}");
+            parse(&raw, php, local, false).map(|login| (login.user, login.password, login.url))
+        };
+        let expected = |user: &str, password: &str, written: &str| {
+            let url = format!("postgres://{written}@127.0.0.1:5433/shop");
+            Some((user.to_owned(), password.to_owned(), url))
+        };
+        // Laravel for PHP calls the user another name than the drivers of Rust and Go.
+        let options = "user=web&password=first&password=p%2Fss%2525";
+        assert_eq!(login(options, false), expected("web", "p/ss%25", "web:p%2Fss%2525"));
+        assert_eq!(login(options, true), expected("shop", "p/ss%25", "shop:p%2Fss%2525"));
+        assert_eq!(login("username=web", true), expected("web", "old", "web:old"));
+        assert_eq!(login("username=web", false), expected("shop", "old", "shop:old"));
+        // Rust reads a space and Go a plus.
+        assert_eq!(login("password=a+b", true), expected("shop", "a b", "shop:a%20b"));
+        assert_eq!(login("password=a+b", false), None);
+        assert_eq!(login("user=", false), None);
+
+        let raw = "postgres://shop:old@db.example.com/shop?password=new";
+        let login = parse(raw, false, local, false).unwrap();
+        assert_eq!((login.password.as_str(), login.url.as_str()), ("new", raw));
+        // The driver for MySQL knows no such option.
+        let raw = "mysql://shop:old@127.0.0.1/shop?user=web&password=new";
+        let login = parse(raw, false, local, false).unwrap();
+        assert_eq!((login.user.as_str(), login.password.as_str()), ("shop", "old"));
+    }
+
+    #[test]
+    fn the_name_of_the_database_survives_the_way_into_the_new_address() {
+        let local = Some("127.0.0.1".parse().unwrap());
+        for (place, name, written) in [
+            ("orders%2520archive", "orders%20archive", "orders%2520archive"),
+            ("shop?dbname=orders%2520a%2Fb", "orders%20a/b", "orders%2520a%2Fb"),
+            ("shop?dbname=shop", "shop", "shop"),
+        ] {
+            let raw = format!("postgres://shop:secret@127.0.0.1:5432/{place}");
+            let login = parse(&raw, false, local, false).unwrap();
+            assert_eq!(login.database, name, "{place}");
+            assert_eq!(login.url, format!("postgres://shop:secret@127.0.0.1:5433/{written}"));
+        }
+    }
+
+    #[test]
+    fn a_database_on_another_server_is_not_behind_the_socket() {
+        let own = |address: &str| OwnDatabase {
+            kind: DatabaseKind::Postgresql,
+            name: "shop".into(),
+            addresses: vec![address.parse().unwrap()],
+        };
+        let rust = "DATABASE_URL=postgres://shop:secret@127.0.0.1:5432/shop?host=/var/run/postgresql";
+        let parts = "DB_CONNECTION=pgsql\nDB_HOST=/var/run/postgresql\nDB_DATABASE=shop";
+        let follows = format!("{rust}\nDB_URL=\"${{DATABASE_URL}}\"");
+        for (environment, php) in [(rust, false), (parts, true), (&follows, true)] {
+            assert_eq!(own("127.0.0.1").is_used(environment, php), Some(true), "{environment}");
+            assert_eq!(
+                own("203.0.113.9").is_used(environment, php),
+                Some(false),
+                "{environment}"
+            );
+        }
+        let elsewhere = parts.replace("/var/run/postgresql", "/tmp");
+        assert_eq!(own("127.0.0.1").is_used(&elsewhere, true), Some(false));
+    }
+
+    #[test]
     fn a_database_server_over_the_internet_keeps_the_encryption() {
         let raw = "postgres://shop:secret@203.0.113.9:5432/shop?sslmode=verify-full&sslrootcert=/etc/ca.pem";
-        let login = parse(raw, Some("203.0.113.9".parse().unwrap()), true).unwrap();
+        let login = parse(raw, false, Some("203.0.113.9".parse().unwrap()), true).unwrap();
         assert_eq!(login.url, "postgres://shop:secret@127.0.0.1:5433/shop?sslmode=require");
     }
 
     #[test]
     fn another_database_keeps_its_own_address() {
         let raw = "postgresql://shop:secret@db.example.com:6432/shop?sslmode=require";
-        let login = parse(raw, Some("127.0.0.1".parse().unwrap()), false).unwrap();
+        let login = parse(raw, false, Some("127.0.0.1".parse().unwrap()), false).unwrap();
         assert!(!login.tunnel);
         assert_eq!((login.host.as_str(), login.port), ("db.example.com", 6432));
         assert_eq!(login.url, raw);
@@ -241,11 +500,11 @@ mod tests {
     #[test]
     fn a_mysql_login_has_its_own_ports() {
         let raw = "mysql://shop:secret@127.0.0.1:3306/shop";
-        let login = parse(raw, Some("127.0.0.1".parse().unwrap()), false).unwrap();
+        let login = parse(raw, false, Some("127.0.0.1".parse().unwrap()), false).unwrap();
         assert!(login.tunnel);
         assert_eq!(login.url, "mysql://shop:secret@127.0.0.1:3307/shop");
         let raw = "mysql://shop:secret@203.0.113.9/shop?ssl-ca=/etc/ca.pem";
-        let login = parse(raw, Some("203.0.113.9".parse().unwrap()), true).unwrap();
+        let login = parse(raw, false, Some("203.0.113.9".parse().unwrap()), true).unwrap();
         assert_eq!(login.url, "mysql://shop:secret@127.0.0.1:3307/shop?ssl-mode=REQUIRED");
     }
 
@@ -270,7 +529,18 @@ mod tests {
             ("host=db.example.com", Some(false), Some(false)),
             ("host=127.0.0.1&port=5432", Some(true), Some(true)),
             ("port=6432", Some(false), Some(false)),
-            ("host=/run/postgresql", None, None),
+            ("port=6432&port=5432", Some(true), Some(true)),
+            ("port=5432&port=6432", Some(false), Some(false)),
+            (
+                "host=/tmp&host=db.example.com&host=127.0.0.1&host=",
+                Some(true),
+                Some(true),
+            ),
+            ("host=/var/run/postgresql", Some(true), Some(true)),
+            ("host=/run/postgresql/", Some(true), Some(true)),
+            ("host=%2Fvar%2Frun%2Fpostgresql&sslmode=disable", Some(true), Some(true)),
+            ("host=/var/run/postgresql&port=5433", Some(false), Some(false)),
+            ("host=/tmp", None, None),
             ("host=", Some(true), Some(true)),
             ("port=x", None, None),
         ] {
@@ -282,6 +552,7 @@ mod tests {
         let without = |options: &str| own.is_used(&format!("DATABASE_URL=postgres:///shop?{options}"), false);
         assert_eq!(without("host=127.0.0.1&user=shop&password=secret"), Some(true));
         assert_eq!(without("host=db.example.com"), Some(false));
+        assert_eq!(without("host=/var/run/postgresql"), Some(true));
         assert_eq!(without("sslmode=disable"), None);
 
         let own = OwnDatabase {
@@ -319,7 +590,7 @@ mod tests {
             "postgres://shop@127.0.0.1/shop",
             "shop",
         ] {
-            assert_eq!(parse(raw, None, false), None, "{raw}");
+            assert_eq!(parse(raw, false, None, false), None, "{raw}");
         }
     }
 }

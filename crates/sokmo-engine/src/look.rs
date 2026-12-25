@@ -98,7 +98,7 @@ pub struct DatabaseLook {
 pub enum LoginLook {
     /// It let the app in.
     Ok,
-    /// PostgreSQL and MySQL say the same for a login that does not exist.
+    /// The login itself. PostgreSQL and MySQL say the same for one that does not exist.
     RefusedPassword,
     /// The database or its login is not there.
     DoesNotExist,
@@ -116,7 +116,12 @@ impl LoginLook {
         let says = |parts: &[&str]| parts.iter().any(|part| output.contains(part));
         if output.trim() == "1" {
             Self::Ok
-        } else if says(&["password authentication failed", "no password supplied"]) {
+        } else if says(&[
+            "password authentication failed",
+            "no password supplied",
+            // Over the socket the Linux user counts, and not the password.
+            "Peer authentication failed",
+        ]) {
             Self::RefusedPassword
         } else if says(&[
             "too many connections",
@@ -249,17 +254,22 @@ impl DatabaseAddress {
             DatabaseKind::Postgresql => ("sslmode", "sslrootcert"),
             DatabaseKind::Mysql | DatabaseKind::Mariadb => ("ssl-mode", "ssl-ca"),
         };
+        // The last of several counts, as in the drivers.
         let option = |name: &str| {
-            let found = options.split('&').find_map(|option| {
-                let (key, value) = option.split_once('=')?;
-                (key == name).then_some(value)
-            });
-            decoded(found.unwrap_or_default())
+            let mut given = options.split('&').rev().filter_map(|option| option.split_once('='));
+            let found = given.find(|(key, value)| *key == name && !value.is_empty());
+            decoded(found.map_or("", |(_, value)| value))
         };
+        let (mut host, mut port) = (decoded(host.trim_matches(['[', ']']))?, port.to_owned());
+        if kind == DatabaseKind::Postgresql {
+            // Laravel for PHP, Rust and Go all let these two decide, and a socket comes this way.
+            host = Some(option("host")?).filter(|given| !given.is_empty()).unwrap_or(host);
+            port = Some(option("port")?).filter(|given| !given.is_empty()).unwrap_or(port);
+        }
         Some(Self {
             kind,
-            host: host.trim_matches(['[', ']']).to_owned(),
-            port: port.to_owned(),
+            host,
+            port,
             database: decoded(database)?,
             user: decoded(user)?,
             password: decoded(password)?,
@@ -270,7 +280,12 @@ impl DatabaseAddress {
 
     /// Whether the program runs on the app's own server.
     pub fn is_local(&self) -> bool {
-        matches!(self.host.as_str(), "127.0.0.1" | "localhost" | "::1") || self.host.starts_with('/')
+        matches!(self.host.as_str(), "127.0.0.1" | "localhost" | "::1") || self.is_socket()
+    }
+
+    /// Whether the app comes over a socket of PostgreSQL.
+    pub fn is_socket(&self) -> bool {
+        self.host.starts_with('/')
     }
 
     /// The program that the app talks to.
@@ -521,6 +536,24 @@ mod tests {
                 "10.0.0.4\n5432\nshop\nshop\none\nverify-full\n/home/a/pg-ca.pem\n",
             ),
             (
+                "DATABASE_URL=postgres://shop:one@127.0.0.1:5432/shop?host=/var/run/postgresql\n\
+                 DB_URL=\"${DATABASE_URL}\"",
+                "/var/run/postgresql\n5432\nshop\nshop\none\n\n\n",
+            ),
+            (
+                "DATABASE_URL=postgres://shop:one@%2Fvar%2Frun%2Fpostgresql/shop",
+                "/var/run/postgresql\n5432\nshop\nshop\none\n\n\n",
+            ),
+            (
+                "DATABASE_URL=postgres://shop:one@127.0.0.1/shop?host=db.example.com&port=6432",
+                "db.example.com\n6432\nshop\nshop\none\n\n\n",
+            ),
+            // The last of several counts.
+            (
+                "DATABASE_URL=postgres://shop:one@127.0.0.1/shop?port=6432&host=/tmp&port=5432&host=db.example.com&host=",
+                "db.example.com\n5432\nshop\nshop\none\n\n\n",
+            ),
+            (
                 "DATABASE_URL=postgresql://shop:one@[fd00::4]:6432/shop",
                 "fd00::4\n6432\nshop\nshop\none\n\n\n",
             ),
@@ -562,6 +595,25 @@ mod tests {
     }
 
     #[test]
+    fn a_socket_is_on_the_server_itself() {
+        let local = |url: &str| {
+            DatabaseAddress::from_environment(&format!("DATABASE_URL={url}"))
+                .unwrap()
+                .is_local()
+        };
+        for url in [
+            "postgres://shop:one@127.0.0.1:5432/shop",
+            "postgres://shop:one@127.0.0.1:5432/shop?host=/var/run/postgresql",
+            "postgres://shop:one@db.example.com/shop?host=/var/run/postgresql",
+            "postgres://shop:one@%2Fvar%2Frun%2Fpostgresql/shop",
+        ] {
+            assert!(local(url), "{url}");
+        }
+        assert!(!local("postgres://shop:one@127.0.0.1:5432/shop?host=db.example.com"));
+        assert!(!local("postgres://shop:one@db.example.com/shop?host="));
+    }
+
+    #[test]
     fn what_the_database_said_becomes_one_of_a_few_answers() {
         let failed = "psql: error: connection to server at \"127.0.0.1\", port 5432 failed: ";
         for (said, expected) in [
@@ -571,6 +623,14 @@ mod tests {
                 LoginLook::RefusedPassword,
             ),
             ("fe_sendauth: no password supplied", LoginLook::RefusedPassword),
+            (
+                "FATAL:  Peer authentication failed for user \"shop\"",
+                LoginLook::RefusedPassword,
+            ),
+            (
+                "No such file or directory\n\tIs the server running locally and accepting connections on that socket?",
+                LoginLook::NotReachable,
+            ),
             ("FATAL:  database \"shop\" does not exist", LoginLook::DoesNotExist),
             ("FATAL:  sorry, too many clients already", LoginLook::TooManyConnections),
             (
