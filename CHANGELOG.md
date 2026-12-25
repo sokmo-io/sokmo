@@ -64,6 +64,26 @@ for some days, and then some things waited for ever or said something wrong:
   database login then. For a database on another server it cannot look yet
   ([#818](https://github.com/sokmo-io/sokmo/issues/818)).
 
+**Five places where two features met** and one of them lost:
+
+- **Restore by hand** makes the new database and reads the backup into it with one command. If there is a database with
+  that name already, the command stops and changes nothing. Before, a second command went on, and for MySQL and MariaDB it
+  replaced the tables that were there. If you wrote down the old commands, use the new ones
+  ([#821](https://github.com/sokmo-io/sokmo/issues/821)).
+- **A rollback or a deploy** first lets the pages of that release through. An app with an admin page such as `/adminer`
+  could answer 404 there for some minutes, because the protection still went by the release before
+  ([#825](https://github.com/sokmo-io/sokmo/issues/825)).
+- **A backup that you send to another bucket** no longer ends the alert of a schedule whose own bucket fails. The schedule
+  makes its own copy, also its second try, and Sokmo deletes no old ones until that works. This holds for old copies too
+  that were about to be deleted ([#822](https://github.com/sokmo-io/sokmo/issues/822)).
+- **MySQL and MariaDB** are installed also while a restore test runs. The test stops and runs again later. When the server
+  is installing a PHP version, the installation waits up to 30 minutes for it, not only that of a new site. During a
+  backup, your own restore, the removal of a PHP version or a change of a site's PHP, Sokmo still says at once that you have
+  to try again later ([#823](https://github.com/sokmo-io/sokmo/issues/823)).
+- **A build on a web server** no longer holds up the restore tests, and with them the first backups, of every site on its
+  database server
+  ([#824](https://github.com/sokmo-io/sokmo/issues/824)).
+
 **A server knows the panel's address by itself.** Setup turns on a guard that blocks an address after failed SSH logins,
 and it must never block the panel. Until now the owner had to write the address into the panel's `.env` and restart it.
 Now each new server takes the address that the panel comes from. `SOKMO_PANEL_IP` stays for a panel with several addresses

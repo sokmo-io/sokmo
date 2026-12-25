@@ -38,7 +38,7 @@
 - It is the same agent job as a restore, without a name to keep, so the agent did not change. The agent removes the temporary database at the end, after a stop, and after a lost process or a reboot when it looks at its jobs again.
 - **Only an answer about the backup is a failure:** a damaged file, another key, a file that is gone, a missing extension, a newer PostgreSQL or tables that did not come back. Too little disk is "skipped". All else, such as a server that is away, a limit of time or a job that was cut off, is "could not run". These two never alert.
 - "PostgreSQL refused a part" is also what the agent says when PostgreSQL restarts in the middle. So such a test runs a second time before it counts, and it does not count at all while nothing of the backup was given to PostgreSQL yet.
-- A test makes way: a deploy, a rollback, the setup of a site and a person's restore stop it, and it goes back in line. A backup waits for it instead, because a test ends soon and a backup would start at zero again.
+- A test makes way: a deploy, a rollback, the setup of a site, a person's restore and the installation of a database program stop it, and it goes back in line. A build is no deploy yet, so it holds up only the tests of the server that builds. A backup waits for it instead, because a test ends soon and a backup would start at zero again.
 - A test starts within 4 hours of its time or not at all, so none runs in the day after a night when the panel was off. Sokmo looks at the time and the schedule again right before it sends the job. It works for at most 3 hours.
 - After a failure or a test that could not run, the next one is a night later. Two failures in a row go on weekly.
 - A person's restore of the newest backup, up to 3 days before the test, is the test of that week.
@@ -56,7 +56,9 @@
 **Settled while building slice 3:**
 
 - Retention deletes only what the schedule made. A backup that a person started stays until a person deletes it.
-- It deletes nothing for a site while its backups fail, while its restore tests fail, while its last good one is older than 2 days, or while its schedule is off.
+- It deletes nothing for a site while its backups fail, while its restore tests fail, while the last good one in the place of its schedule is older than 2 days, or while its schedule is off.
+- **Marked is not deleted.** Days can pass between the two, when storage does not answer. So the worker asks the same rules again before it deletes a file that Sokmo marked. One that has to stay is a good backup again, unless storage was asked to delete it before: then its file may be gone, so it waits and nobody can restore it. `deletion_sent_at` says that storage was asked and did not clearly refuse. What a person deletes has `deletion_asked_at` and always goes on. When storage refuses that, the mark is what it was before.
+- **Only the schedule's own place says that the schedule works.** A person can send a copy to another bucket while the one of the schedule refuses everything. Such a copy settles no run, does not end a failure and sends no "works again". It is a good copy all the same, so "No good backup" counts it.
 - The second try follows every failure of a scheduled backup, not only a run without a result, 10 minutes later. A backup that a person started is not tried again: they see the reason.
 - Deployers may change a schedule, but only admins and the owner may shorten how long backups stay, because that deletes some.
 - Each site has its own row, because its minute, its last choice and its state are its own. `backup_defaults` holds the plan that a team's new sites get.
@@ -70,7 +72,7 @@
 - **The first copy is made at once** ([#675](https://github.com/sokmo-io/sokmo/issues/675)). A person who turns backups on should not have to wait a night to know that they work. The copy is marked as `first`, also its second try, and its restore test is made in the same transaction that calls it good. Such a test does not wait for the first copies of other sites, so each site is done as early as it can be. What a server does next is started when a job ends, not with the next minute. The order holds where a backup is claimed, under the lock of its server: while a test that a first copy needs waits there, no other first copy starts. That is its own test, or the one of an older copy of the same site that is in front of it. Any other backup goes before that test, so it does not wait for it.
 - **What counts as the first copy** goes to the chosen bucket and holds the site's database of today. A site has one backup and one test at a time, so when another one is on its way, the first copy or its test is put in line in the transaction that ends that one. A first copy somewhere else does not count: after the schedule went to another bucket, the next copy is the first one again. A copy that was on its way when the schedule was turned off and on belongs to the new one, so it has its second try.
 - **Servers, sites, and then what belongs to a site.** A new row for a backup or a restore holds its server until the transaction ends. So whoever makes one locks the server before the site, as a deploy does. In the other order the two waited for each other, and PostgreSQL ended one of them.
-- **A person who does not wait for the second try takes it over.** From then on it is their backup, and retention leaves it alone.
+- **A person who does not wait for the second try takes it over.** From then on it is their backup, and retention leaves it alone. In another place than that of the schedule it is no second try: the schedule gets its own after it, also for its first copy, and a failure over there is not its second one. Neither is a failure of a schedule that was turned off since then.
 - **"Safe" needs three facts:** the copy is outside the server, a copy was restored and counted, and the owner downloaded the key. The panel cannot know that the file was kept, so the page says "downloaded", never "saved". The page never says safe with one missing, and names that one. A copy that did not restore counts until the copies open again: a test passes, or a person restores the newest copy. A test that could not run says nothing, and neither does an older copy that a person restores. The plan and the page go by one rule (`opens` in `restore_tests.rs`). A site in MySQL can be safe too: its copies are tested, only bringing one back is by hand.
 - **The server is free when its job has ended well** ([#525](https://github.com/sokmo-io/sokmo/issues/525)). What is left is between the panel and storage: tried for 24 hours, but only for 5 minutes when storage refuses the key. Storage that answers slowly is asked less and less often, at least once an hour, and two backups of a team, or four of all teams, wait for such an answer at the same time, to be finished or cleaned up.
 
@@ -84,9 +86,11 @@
 
 ```sh
 age --decrypt -i sokmo-backup-key.txt -o restore.dump shop.dump.age
-createdb -T template0 shop_restored
-pg_restore --no-owner --no-privileges --exit-on-error -d shop_restored restore.dump
+createdb -T template0 shop_restored &&
+  pg_restore --no-owner --no-privileges --exit-on-error -d shop_restored restore.dump
 ```
+
+Making the database and reading into it is one command. A dump of MySQL or MariaDB drops the tables that it brings, so it may never reach a database that was there before.
 
 **Settled while building slice 4:**
 
@@ -119,7 +123,7 @@ Settled 2026-12-24, with sokmo-agent 0.15.0 ([#50](https://github.com/sokmo-io/s
 
 ## 6. Alerts
 
-Three events on the existing channels: **Backup failed** (after the second try), **No good backup** for 2 days, and **Restore test failed**. One message follows when it works again. "No good backup" looks only at the date of the last good one, so it also covers a stopped queue or an unreachable server. Backups never pause after failures; this replaces the pause in the December plan. A panel that is down cannot send alerts.
+Three events on the existing channels: **Backup failed** (after the second try), **No good backup** for 2 days, and **Restore test failed**. One message follows when a copy in the place of the schedule works again. "No good backup" looks only at the date of the last good one, so it also covers a stopped queue or an unreachable server. Backups never pause after failures; this replaces the pause in the December plan. A panel that is down cannot send alerts.
 
 ## 7. Later
 

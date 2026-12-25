@@ -9,7 +9,7 @@ use super::backups::KeyState;
 use super::restore_tests::RestoreTests;
 use crate::actions::backup_coverage::{Coverage, Of, OldServer, SiteCoverage};
 use crate::actions::backup_retention::WaitsFor;
-use crate::actions::{backup_retention, backups, environments, restores};
+use crate::actions::{backup_plans, backup_retention, backups, environments, restores};
 use crate::http::resources::{BackupRow, METRICS_FRESH_SECONDS, RestoreState};
 use crate::models::{
     Backup, BackupEvery, BackupPlan, BackupRestore, BackupStatus, Server, Site, SitePolicy, StorageConnection,
@@ -140,6 +140,10 @@ impl SiteBackups {
             .pop()
             .filter(|coverage| coverage.other_database)
             .and_then(|coverage| coverage.reason);
+        let last_planned_at = match &plan {
+            Some(plan) => backup_plans::last_good_of(site, plan, &recent).await?,
+            None => None,
+        };
         let plan = plan.map(|plan| {
             let connection = storage
                 .iter()
@@ -151,7 +155,7 @@ impl SiteBackups {
                     Coverage::of(plan.every, plan.failing_since, plan.turned_on_at, last_good_at)
                 },
                 failing: plan.failing_since.is_some(),
-                keeps_old: backup_retention::paused(&plan, last_good_at),
+                keeps_old: backup_retention::paused(&plan, last_planned_at),
                 every: plan.every,
                 keep_days: plan.keep_days,
                 storage: connection.map(|connection| connection.id),

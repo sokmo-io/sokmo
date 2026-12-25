@@ -843,6 +843,213 @@ async fn no_good_backup_looks_only_at_the_last_good_one(app: Application) -> lar
     Ok(())
 }
 
+/// From now on a person's backup goes to another bucket than the one of the schedule.
+async fn chosen_elsewhere(world: &mut World) -> laravel::Result<()> {
+    world.connection = s3::connection(&world.team, &world.s3.endpoint).await?;
+    Ok(())
+}
+
+/// The schedule cannot reach its own bucket, and a copy somewhere else says nothing about that.
+#[laravel::test(app = local_storage)]
+async fn a_copy_in_another_bucket_does_not_hide_a_broken_schedule(app: Application) -> laravel::Result<()> {
+    let mut world = planned(app).await?;
+    let planned = world.connection.id;
+    channel(&world, "pager", vec![EventType::BackupFailed]).await?;
+    let good = next_night(&world).await?;
+    succeed(&world, &good).await?;
+    bad_night(&world).await?;
+    backup_plans::tell().await?;
+    let failed = format!("Backup of {} failed", world.site.name);
+    assert_eq!(messages().await?, std::slice::from_ref(&failed));
+    let since = plan(&world.site).await?.failing_since;
+    assert!(since.is_some());
+
+    let due = plan(&world.site).await?.next_run_at.unwrap();
+    world.app.travel_to(due.minus(15.minutes()));
+    chosen_elsewhere(&mut world).await?;
+    let own = world.request().await?;
+    let own = succeed(&world, &own).await?;
+    assert_ne!(own.storage_connection_id, Some(planned));
+    assert_eq!(
+        plan(&world.site).await?.failing_since,
+        since,
+        "its own bucket still fails"
+    );
+    world.app.travel(1.hour());
+    backup_plans::tell().await?;
+    assert_eq!(messages().await?.len(), 1, "nothing works again");
+
+    let next = next_night(&world).await?;
+    assert_eq!(
+        (next.trigger, next.status, next.storage_connection_id),
+        (BackupTrigger::Schedule, BackupStatus::Queued, Some(planned))
+    );
+    succeed(&world, &next).await?;
+    assert!(plan(&world.site).await?.failing_since.is_none());
+    backup_plans::tell().await?;
+    let works = format!("Backups of {} work again", world.site.name);
+    assert_eq!(messages().await?, [failed, works]);
+    Ok(())
+}
+
+/// Somebody sends a copy to another bucket while the second try of the schedule waits. The schedule still gets
+/// that try in its own bucket, however the other copy ends, and hears nothing of a failure over there.
+#[laravel::test(app = local_storage)]
+async fn a_copy_in_another_bucket_leaves_the_schedule_its_second_try(app: Application) -> laravel::Result<()> {
+    let mut world = planned(app).await?;
+    let place = world.connection.id;
+    channel(&world, "pager", vec![EventType::BackupFailed]).await?;
+    let good = next_night(&world).await?;
+    succeed(&world, &good).await?;
+    let home = world.connection.clone();
+    for works in [true, false] {
+        world.connection = home.clone();
+        let first = next_night(&world).await?;
+        fail(&world, &first).await?;
+        let waits = world.latest().await?;
+        assert_eq!((waits.attempt, waits.storage_connection_id), (2, Some(place)));
+
+        chosen_elsewhere(&mut world).await?;
+        let own = world.request().await?;
+        assert_eq!(own.trigger, BackupTrigger::Manual);
+        if works {
+            succeed(&world, &own).await?;
+        } else {
+            fail(&world, &own).await?;
+        }
+        assert!(plan(&world.site).await?.failing_since.is_none(), "it says nothing");
+
+        let again = world.latest().await?;
+        assert_eq!(
+            (again.trigger, again.status, again.attempt, again.storage_connection_id),
+            (BackupTrigger::Schedule, BackupStatus::Queued, 2, Some(place))
+        );
+        assert_eq!(again.actor, "The schedule");
+        world.app.travel(11.minutes());
+        let rows = count().await?;
+        if works {
+            succeed(&world, &again).await?;
+        } else {
+            fail(&world, &again).await?;
+            assert!(plan(&world.site).await?.failing_since.is_some());
+        }
+        assert_eq!(count().await?, rows, "there is no third try");
+    }
+    backup_plans::tell().await?;
+    assert_eq!(messages().await?, [format!("Backup of {} failed", world.site.name)]);
+    Ok(())
+}
+
+/// In the same bucket it is the second try, as before.
+#[laravel::test(app = local_storage)]
+async fn a_person_who_does_not_wait_takes_the_second_try_over(app: Application) -> laravel::Result<()> {
+    let world = planned(app).await?;
+    let good = next_night(&world).await?;
+    succeed(&world, &good).await?;
+    let first = next_night(&world).await?;
+    fail(&world, &first).await?;
+    let rows = count().await?;
+    let own = world.request().await?;
+    assert_eq!((own.trigger, own.attempt), (BackupTrigger::Manual, 2));
+    fail(&world, &own).await?;
+    assert_eq!(count().await?, rows);
+    assert!(plan(&world.site).await?.failing_since.is_some());
+    Ok(())
+}
+
+/// The second try of a schedule that somebody turned off still runs, and there is a new schedule for another bucket.
+/// Its failure says nothing about the new one.
+#[laravel::test(app = local_storage)]
+async fn a_failure_of_the_schedule_before_is_none_of_the_new_one(app: Application) -> laravel::Result<()> {
+    let mut world = planned(app).await?;
+    channel(&world, "pager", vec![EventType::BackupFailed]).await?;
+    let first = next_night(&world).await?;
+    fail(&world, &first).await?;
+    world.app.travel(11.minutes());
+    let second = world.latest().await?;
+    assert_eq!(second.attempt, 2);
+    world.start(&second).await?;
+
+    world.app.travel(1.minute());
+    set(&world, &world.owner, &[world.site.public_id], "off", 14)
+        .await
+        .assert_redirect();
+    chosen_elsewhere(&mut world).await?;
+    set(&world, &world.owner, &[world.site.public_id], "daily", 14)
+        .await
+        .assert_redirect();
+    let second = Backup::find_or_fail(second.id).await?;
+    world
+        .follow(&second, job(&second, "failed", 1, "\"dump_failed\""))
+        .await?;
+    assert!(plan(&world.site).await?.failing_since.is_none());
+    backup_plans::tell().await?;
+    assert!(messages().await?.is_empty());
+
+    // The new one makes its own beginning, and its own second failure counts.
+    let next = world.latest().await?;
+    assert_eq!(
+        (next.first, next.attempt, next.storage_connection_id),
+        (true, 1, Some(world.connection.id))
+    );
+    fail(&world, &next).await?;
+    world.app.travel(11.minutes());
+    fail(&world, &world.latest().await?).await?;
+    assert!(plan(&world.site).await?.failing_since.is_some());
+    Ok(())
+}
+
+/// Nobody waits for the second try of a schedule that is off by then.
+#[laravel::test(app = local_storage)]
+async fn a_copy_in_another_bucket_brings_no_try_back_that_was_called_off(app: Application) -> laravel::Result<()> {
+    let mut world = planned(app).await?;
+    let good = next_night(&world).await?;
+    succeed(&world, &good).await?;
+    let first = next_night(&world).await?;
+    fail(&world, &first).await?;
+    let home = world.connection.clone();
+    chosen_elsewhere(&mut world).await?;
+    let own = world.request().await?;
+    let rows = count().await?;
+    let elsewhere = std::mem::replace(&mut world.connection, home);
+    set(&world, &world.owner, &[world.site.public_id], "off", 14)
+        .await
+        .assert_redirect();
+    world.connection = elsewhere;
+    succeed(&world, &own).await?;
+    assert_eq!(count().await?, rows);
+    Ok(())
+}
+
+/// Nothing fails when the queue is dead. A person's copy ends "no good backup", but the schedule does not work
+/// again before one of its own bucket is good.
+#[laravel::test(app = local_storage)]
+async fn a_copy_in_another_bucket_does_not_say_that_the_schedule_works_again(app: Application) -> laravel::Result<()> {
+    let mut world = planned(app).await?;
+    channel(&world, "pager", vec![EventType::BackupMissing]).await?;
+    let good = next_night(&world).await?;
+    let good = succeed(&world, &good).await?;
+    world.app.travel_to(good.finished_at.unwrap().plus(49.hours()));
+    backup_plans::tell().await?;
+    let missing = format!("No good backup of {}", world.site.name);
+    assert_eq!(messages().await?, std::slice::from_ref(&missing));
+
+    let planned = world.connection.clone();
+    chosen_elsewhere(&mut world).await?;
+    let own = world.request().await?;
+    succeed(&world, &own).await?;
+    backup_plans::tell().await?;
+    assert_eq!(messages().await?.len(), 1);
+
+    world.connection = planned;
+    let own = world.request().await?;
+    succeed(&world, &own).await?;
+    backup_plans::tell().await?;
+    let works = format!("Backups of {} work again", world.site.name);
+    assert_eq!(messages().await?, [missing, works]);
+    Ok(())
+}
+
 #[laravel::test(app = local_storage)]
 async fn a_late_backup_does_not_put_off_the_alert(app: Application) -> laravel::Result<()> {
     let world = planned(app).await?;

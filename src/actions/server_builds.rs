@@ -545,25 +545,25 @@ pub async fn again(
 
 /// Holds the site like every other deploy does until its row is there.
 async fn under_lock<T>(site: &Site, work: impl AsyncFnOnce(Server, Site) -> laravel::Result<T>) -> laravel::Result<T> {
-    // Boxed: the lock and the transaction together overflow a worker's stack in debug builds.
+    // Boxed: the lock and the transaction together overflow a worker's stack in debug builds. The rows too, or
+    // each layer of the transaction holds a copy of them.
     let lock = deployments::release_lock(site)?;
-    let locked = lock.get(async || {
-        Box::pin(db::transaction(async |_| {
-            let server = Server::query()
-                .filter(Server::id.eq(site.server_id))
-                .lock_for_update()
-                .first_or_fail()
-                .await?;
-            let site = Site::query()
-                .filter(Site::id.eq(site.id))
-                .lock_for_update()
-                .first_or_fail()
-                .await?;
-            Box::pin(work(server, site)).await
-        }))
-        .await
-    });
+    let locked = lock.get(async || Box::pin(db::transaction(async |_| Box::pin(with_rows(site, work)).await)).await);
     Box::pin(locked).await?.ok_or_else(|| SiteBusy::Work.into())
+}
+
+async fn with_rows<T>(site: &Site, work: impl AsyncFnOnce(Server, Site) -> laravel::Result<T>) -> laravel::Result<T> {
+    let server = Server::query()
+        .filter(Server::id.eq(site.server_id))
+        .lock_for_update()
+        .first_or_fail()
+        .await?;
+    let site = Site::query()
+        .filter(Site::id.eq(site.id))
+        .lock_for_update()
+        .first_or_fail()
+        .await?;
+    Box::pin(work(server, site)).await
 }
 
 async fn place(server: &Server, mut site: Site, want: Want<'_>) -> laravel::Result<Deployment> {

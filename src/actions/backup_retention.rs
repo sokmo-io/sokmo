@@ -56,44 +56,15 @@ pub async fn delete_old() -> laravel::Result<()> {
 /// - Only backups that the schedule made, of a site that still exists and has its schedule on.
 /// - Older than the plan keeps them.
 /// - Never the last three good ones, nor the last one that passed a restore test.
-/// - Nothing at all while backups or their restore tests fail, or when the newest good one is older
-///   than two days: then the old ones may soon be all there is.
+/// - Nothing at all while backups or their restore tests fail, or when the newest good one where the
+///   schedule sends them is older than two days: then the old ones may soon be all there is.
 /// - Never one that a restore is reading.
+///
+/// [`claim`] asks the first statement again before a file goes.
 async fn mark() -> laravel::Result<u64> {
-    let now = laravel::now();
-    let recent = now.minus(MISSING_AFTER_DAYS.days()).timestamp();
-    let now = now.timestamp();
-    let kept = ALWAYS_KEPT;
+    let now = laravel::now().timestamp();
     db::transaction(async |_| {
-        let past: Vec<(i64,)> = db::query!(
-            "WITH live AS (
-            SELECT plans.site_id, plans.keep_days FROM backup_plans plans
-            JOIN sites ON sites.id = plans.site_id
-            WHERE plans.every <> 'off' AND plans.failing_since IS NULL AND plans.test_failing_since IS NULL
-                AND sites.removing_at IS NULL
-            ORDER BY plans.id
-            FOR SHARE OF plans
-         ), good AS (
-            SELECT backups.id, live.keep_days,
-                row_number() OVER (PARTITION BY backups.site_id ORDER BY started_at DESC, id DESC) AS place,
-                row_number() OVER (PARTITION BY backups.site_id ORDER BY restore_tested_at DESC NULLS LAST, id DESC)
-                    AS tested_place,
-                max(started_at) OVER (PARTITION BY backups.site_id) AS newest
-            FROM backups JOIN live ON live.site_id = backups.site_id
-            WHERE backups.status = 'succeeded'
-         )
-         SELECT backups.id FROM backups JOIN good ON good.id = backups.id
-         WHERE backups.trigger = 'schedule'
-            AND backups.started_at < {now}::timestamptz - good.keep_days * interval '1 day'
-            AND good.place > {kept}
-            AND NOT (backups.restore_tested_at IS NOT NULL AND good.tested_place = 1)
-            AND good.newest > {recent}
-            AND backups.status = 'succeeded'
-         ORDER BY backups.id
-         FOR UPDATE OF backups"
-        )
-        .select_as()
-        .await?;
+        let past = past(None).await?;
         let ids = past.iter().map(|(id,)| id.to_string()).collect::<Vec<_>>().join(",");
         let ids = format!("{{{ids}}}");
         db::query!(
@@ -105,6 +76,49 @@ async fn mark() -> laravel::Result<u64> {
         .update()
         .await
     })
+    .await
+}
+
+/// The backups that are past their time by the rules of [`mark`], or only this one if it is.
+async fn past(only: Option<i64>) -> laravel::Result<Vec<(i64,)>> {
+    let now = laravel::now();
+    let recent = now.minus(MISSING_AFTER_DAYS.days()).timestamp();
+    let now = now.timestamp();
+    let kept = ALWAYS_KEPT;
+    db::query!(
+        "WITH live AS (
+            SELECT plans.site_id, plans.keep_days, plans.storage_connection_id, sites.database_kind
+            FROM backup_plans plans
+            JOIN sites ON sites.id = plans.site_id
+            WHERE plans.every <> 'off' AND plans.failing_since IS NULL AND plans.test_failing_since IS NULL
+                AND sites.removing_at IS NULL
+                AND ({only}::bigint IS NULL OR plans.site_id = (SELECT site_id FROM backups WHERE id = {only}))
+            ORDER BY plans.id
+            FOR SHARE OF plans
+         ), good AS (
+            SELECT backups.id, live.keep_days,
+                row_number() OVER (PARTITION BY backups.site_id ORDER BY started_at DESC, id DESC) AS place,
+                row_number() OVER (PARTITION BY backups.site_id ORDER BY restore_tested_at DESC NULLS LAST, id DESC)
+                    AS tested_place,
+                max(started_at) FILTER (
+                    WHERE backups.storage_connection_id = live.storage_connection_id
+                        AND backups.database_kind = live.database_kind
+                ) OVER (PARTITION BY backups.site_id) AS newest
+            FROM backups JOIN live ON live.site_id = backups.site_id
+            WHERE backups.status = 'succeeded'
+         )
+         SELECT backups.id FROM backups JOIN good ON good.id = backups.id
+         WHERE backups.trigger = 'schedule'
+            AND backups.started_at < {now}::timestamptz - good.keep_days * interval '1 day'
+            AND good.place > {kept}
+            AND NOT (backups.restore_tested_at IS NOT NULL AND good.tested_place = 1)
+            AND good.newest > {recent}
+            AND backups.status = 'succeeded'
+            AND ({only}::bigint IS NULL OR backups.id = {only})
+         ORDER BY backups.id
+         FOR UPDATE OF backups"
+    )
+    .select_as()
     .await
 }
 
@@ -140,7 +154,7 @@ pub async fn delete_from(resolver: &Resolver, connection_id: u64) -> laravel::Re
             if !claim(&backup).await? {
                 continue;
             }
-            match Box::pin(delete_file(&connection, resolver, &backup)).await {
+            match Box::pin(delete_file(&connection, resolver, &backup)).await? {
                 Ok(()) => {
                     failures = 0;
                     this(&backup).delete().await?;
@@ -149,6 +163,13 @@ pub async fn delete_from(resolver: &Resolver, connection_id: u64) -> laravel::Re
                 Err(error) => {
                     tracing::warn!(backup_id = backup.id, %error, "could not delete an old backup");
                     failures += 1;
+                    if !error.unsure {
+                        // Storage was not asked, or said no: this try did nothing to the file.
+                        update!(this(&backup) {
+                            deletion_sent_at: backup.deletion_sent_at
+                        })
+                        .await?;
+                    }
                     update!(this(&backup) {
                         error: Some(error.to_string()),
                         clean_up_at: Some(laravel::now().plus(RETRY_HOURS.hours()).timestamp()),
@@ -166,21 +187,62 @@ fn this(backup: &Backup) -> db::Builder<Backup> {
 }
 
 /// Takes one file for this worker. The time in the condition is what a second worker loses on.
+///
+/// Between the mark and this, days can pass: storage did not answer, or the backups stopped working. So one
+/// that Sokmo marked has to be past its time still. If it is not, it is a good backup again, unless storage was
+/// asked to delete it before: then its file may be gone, and it waits.
 async fn claim(backup: &Backup) -> laravel::Result<bool> {
     let now = laravel::now();
-    let taken = update!(this(backup).filter(Backup::clean_up_at.le(now.timestamp())) {
-        clean_up_at: Some(now.plus(CLAIM_MINUTES.minutes()).timestamp())
+    let after = |span| Some(now.plus(span).timestamp());
+    db::transaction(async |_| {
+        let due = this(backup).filter(Backup::clean_up_at.le(now.timestamp()));
+        let Some(mut backup) = due.lock_for_update().first().await? else {
+            return Ok(false);
+        };
+        let goes = backup.deletion_asked_at.is_some() || {
+            // For the rules it is what it was before the mark.
+            update!(backup {
+                status: BackupStatus::Succeeded
+            })
+            .await?;
+            !past(Some(i64::try_from(backup.id)?)).await?.is_empty()
+        };
+        let (status, clean_up_at) = match (goes, backup.deletion_sent_at) {
+            (true, _) => (BackupStatus::Expired, after(CLAIM_MINUTES.minutes())),
+            (false, None) => (BackupStatus::Succeeded, None),
+            (false, Some(_)) => (BackupStatus::Expired, after(RETRY_HOURS.hours())),
+        };
+        // Why it could not be deleted says nothing about a good backup.
+        let error = backup.error.clone().filter(|_| status == BackupStatus::Expired);
+        update!(backup {
+            status,
+            clean_up_at,
+            error
+        })
+        .await?;
+        Ok(goes)
     })
-    .await?;
-    Ok(taken == 1)
+    .await
 }
 
-async fn delete_file(connection: &StorageConnection, resolver: &Resolver, backup: &Backup) -> Result<(), StorageError> {
+async fn delete_file(
+    connection: &StorageConnection,
+    resolver: &Resolver,
+    backup: &Backup,
+) -> laravel::Result<Result<(), StorageError>> {
     let Some(key) = &backup.object_key else {
-        return Ok(());
+        return Ok(Ok(()));
     };
-    let bucket: Bucket<'_> = storage::open(connection, resolver).await?;
-    bucket.delete(key).await
+    let bucket: Bucket<'_> = match storage::open(connection, resolver).await {
+        Ok(bucket) => bucket,
+        Err(error) => return Ok(Err(error)),
+    };
+    // From here on the file may be gone, also when no answer comes.
+    update!(this(backup).filter(Backup::deletion_sent_at.is_null()) {
+        deletion_sent_at: Some(laravel::now().timestamp())
+    })
+    .await?;
+    Ok(bucket.delete(key).await)
 }
 
 /// One line in the Diary for one round, with the sites it was about.
@@ -212,7 +274,7 @@ pub enum WaitsFor {
     RestoreTest,
 }
 
-/// Why nothing is deleted for a site, as the page shows it.
+/// Why nothing is deleted for a site, as the page shows it. `last_good_at` is that of its schedule.
 pub fn paused(plan: &BackupPlan, last_good_at: Option<Timestamp>) -> Option<WaitsFor> {
     let recent = laravel::now().minus(MISSING_AFTER_DAYS.days()).timestamp();
     if plan.every == BackupEvery::Off {

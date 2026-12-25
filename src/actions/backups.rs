@@ -259,7 +259,8 @@ fn only_waits(backup: &Backup) -> bool {
 }
 
 /// A person does not have to wait for the second try. It is their backup from then on, so it stays until a
-/// person deletes it. In another place than that of the schedule it is not the first one any more.
+/// person deletes it. In another place than that of the schedule it is not the first one any more, and the
+/// schedule gets its try after it, see [`backup_plans::try_again_at_home`].
 async fn take_over(mut retry: Backup, user: &User, connection_id: u64) -> laravel::Result<Backup> {
     let place = backup_plans::place_of(retry.site_id.unwrap_or_default()).await?;
     update!(retry {
@@ -285,7 +286,7 @@ pub(super) async fn enqueue_scheduled(
     connection_id: u64,
     key: &BackupKey,
     first: bool,
-) -> laravel::Result<()> {
+) -> laravel::Result<Backup> {
     create!(Backup {
         team_id: site.team_id,
         site_id: Some(site.id),
@@ -302,8 +303,12 @@ pub(super) async fn enqueue_scheduled(
         trigger: BackupTrigger::Schedule,
         first,
     })
-    .await?;
-    Ok(())
+    .await
+}
+
+/// When a second try begins that is put in line now.
+pub(super) fn second_try_at() -> Timestamp {
+    laravel::now().plus(RETRY_MINUTES.minutes()).timestamp()
 }
 
 /// [`go_on`] for servers whose sites just got a first copy to make. The minute's check does it too, so
@@ -1030,8 +1035,8 @@ async fn end(id: u64, status: BackupStatus, reason: Option<&str>) -> laravel::Re
         })
         .await?;
 
+        let given_up = Box::pin(backup_plans::after(&backup, site.as_ref())).await?;
         let site = site.filter(|site| !site.removing());
-        let given_up = Box::pin(backup_plans::after(&backup)).await?;
         if let Some(site) = &site {
             if succeeded && backup.first {
                 Box::pin(restore_tests::after_first(site, &backup)).await?;
@@ -1043,6 +1048,7 @@ async fn end(id: u64, status: BackupStatus, reason: Option<&str>) -> laravel::Re
                 let reason = format!("A deploy stopped it, and it does not run again. {reason}");
                 update!(backup { error: Some(reason) }).await?;
             }
+            Box::pin(backup_plans::try_again_at_home(site, &backup)).await?;
             Box::pin(backup_plans::make_room_for_first(site, &backup)).await?;
         }
         // Every night's good news would hide what people did.
@@ -1100,7 +1106,7 @@ async fn run_again(ended: &Backup) -> laravel::Result<Option<String>> {
         first: ended.first,
         attempt: ended.attempt + i16::from(second_try),
         deploy_stops: ended.deploy_stops + i16::from(after_deploy),
-        start_after: second_try.then(|| laravel::now().plus(RETRY_MINUTES.minutes()).timestamp()),
+        start_after: second_try.then(second_try_at),
         worked_before: i32::try_from(ended.worked()).unwrap_or(i32::MAX),
     })
     .await?;
@@ -1417,6 +1423,7 @@ pub async fn remove(
             update!(backup {
                 status: BackupStatus::Expired,
                 clean_up_at: Some(until),
+                deletion_asked_at: Some(laravel::now().timestamp()),
             })
             .await?;
         }
@@ -1461,6 +1468,7 @@ pub async fn remove(
             update!(marked {
                 status: backup.status,
                 clean_up_at: backup.clean_up_at,
+                deletion_asked_at: backup.deletion_asked_at,
             })
             .await?;
             return Ok(Err(error));

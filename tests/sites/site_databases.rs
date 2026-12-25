@@ -465,7 +465,7 @@ async fn a_setup_that_ended_meanwhile_is_not_sent_again(app: Application) -> lar
 }
 
 #[laravel::test]
-async fn an_installation_waits_for_another_job_only_for_a_new_site(app: Application) -> laravel::Result<()> {
+async fn an_installation_for_a_new_site_waits_for_another_job(app: Application) -> laravel::Result<()> {
     let _queue = queue::fake();
     let (owner, team) = support::owner().await?;
     let server = server(&team, "app-1", ServerRole::AppDatabase, 4 * GIB).await?;

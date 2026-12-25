@@ -143,6 +143,10 @@ impl RunDeployment {
             Err(error) => Err(error),
             Ok(connection) if is_rollback => {
                 Box::pin(actions::restore_tests::make_way_for(&*remote, &site)).await;
+                Box::pin(actions::site_protection::let_through(
+                    connection, &server, &site, &release,
+                ))
+                .await;
                 Box::pin(rollback(connection, &*remote, options, &site, &release, &mut sink)).await
             }
             Ok(connection) => match Box::pin(actions::backups::give_way(&*remote, &resolver, &site)).await? {
@@ -151,6 +155,10 @@ impl RunDeployment {
                 )),
                 None => {
                     Box::pin(actions::restore_tests::make_way_for(&*remote, &site)).await;
+                    Box::pin(actions::site_protection::let_through(
+                        connection, &server, &site, &release,
+                    ))
+                    .await;
                     Box::pin(deploy(
                         connection,
                         &*remote,

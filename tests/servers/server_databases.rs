@@ -497,6 +497,46 @@ async fn one_job_at_a_time_runs_on_a_server(app: Application) -> laravel::Result
     Ok(())
 }
 
+/// Also when no site waits for it: whoever pressed the button on the page of the server waits just the same.
+#[laravel::test]
+async fn an_installation_from_the_page_of_the_server_waits_for_another_job(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let server = server(&team, ServerRole::AppDatabase, 4 * GIB).await?;
+    add(&app, &owner, &server, "9.7").await.assert_redirect();
+    let busy = async || {
+        let runner = support::backups::server("0.15.0");
+        let answer = json!({ "answer": "busy", "running": "y" });
+        runner.on_key("job.start", FakeResponse::ok().stdout(answer.to_string()));
+        step(&the_one().await?, &runner).await
+    };
+    let (added, again) = busy().await?;
+    assert!(!again, "the minute's check goes on");
+    assert_eq!((added.state, added.job_id), (ProgramState::Installing, None));
+    assert_eq!(
+        added.error.as_deref(),
+        Some("sg-prod-1 finishes another job first. This goes on by itself.")
+    );
+
+    let runner = support::backups::server("0.15.0");
+    runner.on_key("job.start", job("running", "starting", json!({})));
+    let (added, again) = step(&added, &runner).await?;
+    assert!(again && added.job_id.is_some());
+
+    // Not for ever.
+    let mut waits = added;
+    update!(waits {
+        job_id: None::<laravel::str::Uuid>,
+        sent_at: None::<laravel::time::Timestamp>,
+    })
+    .await?;
+    app.travel(31.minutes());
+    let (added, _) = busy().await?;
+    assert_eq!(added.state, ProgramState::Failed);
+    assert!(added.error.unwrap_or_default().contains("busy with another job"));
+    Ok(())
+}
+
 #[laravel::test]
 async fn a_backup_waits_until_the_installation_is_over(app: Application) -> laravel::Result<()> {
     let world = support::backups::World::ready(app).await?;

@@ -9,8 +9,8 @@ use laravel::time::civil::Date;
 use laravel::time::{Dates, Timestamp, ToSpan};
 use sokmo_engine::protection::{self, Check, Hour, SEEN_DAYS, Sums};
 
-use super::site_alerts;
 use super::site_protection::{self, Known};
+use super::{server_builds, site_alerts};
 use crate::models::{
     ProtectionAlert, ProtectionMode, ProtectionNeed, Runtime, Server, SetupStatus, Site, SiteProtectionDay,
 };
@@ -40,7 +40,11 @@ pub async fn refresh(connection: &Connection, server: &Server) -> laravel::Resul
     }
     let mut sites = Site::query()
         .filter(Site::server_id.eq(server.id) & Site::protection_since.is_not_null())
-        .filter(Site::removing_at.is_null() & Site::setup_status.eq(SetupStatus::Ok))
+        .filter(Site::removing_at.is_null())
+        .filter(
+            Site::setup_status.eq(SetupStatus::Ok)
+                | (Site::setup_status.eq(SetupStatus::Failed) & Site::protection_freed.is_not_null()),
+        )
         .order_by(Site::id)
         .get()
         .await?;
@@ -48,6 +52,7 @@ pub async fn refresh(connection: &Connection, server: &Server) -> laravel::Resul
         return Ok(());
     }
     bring(connection, server, &mut sites).await?;
+    sites.retain(|site| site.setup_status == SetupStatus::Ok);
     sites.retain(|site| site.protection_mode != ProtectionMode::Off);
     if sites.is_empty() {
         return Ok(());
@@ -65,27 +70,39 @@ pub async fn refresh(connection: &Connection, server: &Server) -> laravel::Resul
 }
 
 /// Sends what a server does not have yet: the code of an app was read, a domain moved behind a proxy, the
-/// health path changed, or an older panel or agent was here in between.
+/// health path changed, or an older panel or agent was here in between. Not while a deploy works on the site:
+/// the pages of its release were let through, see [`site_protection::let_through`]. After a setup that failed only
+/// those come back.
 async fn bring(connection: &Connection, server: &Server, sites: &mut [Site]) -> laravel::Result<()> {
     let mut known = Known::of(sites.iter().map(|site| site.id).collect()).await?;
     for site in sites {
         let known = known.remove(&site.id).unwrap_or_default();
-        if site_protection::in_step(site, &site_protection::wanted(site, server, &known)) {
+        let ok = site.setup_status == SetupStatus::Ok;
+        if ok && site_protection::in_step(site, &site_protection::wanted(site, server, &known)) {
             continue;
         }
         let id = site.id;
         let turn = &site_protection::turn(site)?;
         // A setup that has the turn brings it too.
         let sent = turn.get(async || {
+            // First this: a deploy that begins now waits for the turn, and one that ended has saved its release.
+            if !server_builds::only_building(site).await? {
+                return Ok(());
+            }
             // All of it again: a setup can have brought something since. One that still waits brings the newest.
             let Some(mut now) = Site::find(id).await? else {
                 return Ok(());
             };
-            if now.setup_waiting_at.is_none() && now.setup_status == SetupStatus::Ok {
-                let wanted = site_protection::wanted(&now, server, &Known::load(id).await?);
-                if !site_protection::in_step(&now, &wanted) {
-                    Box::pin(site_protection::send(turn, connection, &mut now, &wanted)).await?;
+            match now.setup_status {
+                _ if now.setup_waiting_at.is_some() => {}
+                SetupStatus::Ok => {
+                    let wanted = site_protection::wanted(&now, server, &Known::load(id).await?);
+                    if !site_protection::in_step(&now, &wanted) {
+                        Box::pin(site_protection::send(turn, connection, &mut now, &wanted)).await?;
+                    }
                 }
+                SetupStatus::Failed => Box::pin(site_protection::refuse_again(turn, connection, &mut now)).await?,
+                _ => {}
             }
             *site = now;
             Ok(())

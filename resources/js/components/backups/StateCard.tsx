@@ -207,8 +207,11 @@ export function StateCard({
     const keeps =
         plan?.keeps_old === 'restore_test'
             ? 'Until a restore test works, Sokmo deletes no old copies.'
-            : plan?.keeps_old === 'backup' && plan.state === 'problem'
-              ? 'Until a new copy works, Sokmo deletes no old ones.'
+            : plan?.keeps_old === 'backup'
+              ? plan.state === 'good' && plan.storage_name
+                  ? // The newest copy is in another place, and the schedule brings none.
+                    `Until a new copy reaches ${plan.storage_name}, Sokmo deletes no old ones.`
+                  : 'Until a new copy works, Sokmo deletes no old ones.'
               : null;
     return (
         <Card

@@ -785,12 +785,12 @@ function RestoreDialog({ backup, onClose }: { backup: Backup | null; onClose: ()
                     <CommandBox label="Copy the open command" value={steps.open} />
                 </li>
                 <li>
-                    <p>Make an empty database.</p>
-                    <CommandBox label="Copy the create command" value={steps.create} />
-                </li>
-                <li>
-                    <p>Restore into it.</p>
-                    <CommandBox label="Copy the restore command" value={steps.read} />
+                    <p>Make a new database and restore into it.</p>
+                    <CommandBox label="Copy the restore command" value={steps.restore} />
+                    <p>
+                        If there is a database with this name already, the command stops and changes nothing. Write
+                        another name in both places and run it again.
+                    </p>
                 </li>
                 <li>
                     <p>

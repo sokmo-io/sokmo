@@ -12,7 +12,7 @@ use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::php::PhpVersion;
 use sokmo_engine::php::extensions::PhpExtensions;
 use sokmo_engine::php::settings::PhpSettings;
-use sokmo_engine::protection::Protection;
+use sokmo_engine::protection::{Check, Protection};
 use sokmo_engine::{Arrival, SiteTarget, ValidationError, Workers};
 
 use crate::actions::site_arrival::BehindOf;
@@ -204,6 +204,10 @@ pub struct Site {
     /// What its server took last. Boxed, like the alert: every step of a change carries copies of a site.
     #[serde(skip)]
     pub protection_sent: Option<Json<Box<Protection>>>,
+    /// The kinds of pages that the server refused until a deploy let them through for its release. Empty again
+    /// once the server has everything it should have.
+    #[serde(skip)]
+    pub protection_freed: Option<Json<Vec<Check>>>,
     /// Nobody knows what the server has: it did not answer yet, or it lost what it had.
     #[default]
     #[serde(skip)]
