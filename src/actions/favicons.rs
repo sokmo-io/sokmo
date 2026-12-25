@@ -17,18 +17,28 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 const HTML_LIMIT: usize = 256 * 1024;
 const IMAGE_LIMIT: usize = 100 * 1024;
 
+/// Every five minutes. A site that does not answer holds its worker for some seconds, and the checks of
+/// all sites need the same workers.
+const AT_ONCE: u64 = 20;
+
 pub async fn refresh_due() -> laravel::Result<()> {
-    let cutoff = laravel::now().minus(23.hours()).timestamp();
-    let mut sites = Site::query()
+    let now = laravel::now();
+    let cutoff = now.minus(23.hours()).timestamp();
+    let sites = Site::query()
         .filter(Site::status.is_in([SiteStatus::Up, SiteStatus::Down]))
         .filter(Site::current_release_id.is_not_null() & Site::removing_at.is_null())
         .doesnt_have_where(Site::favicon, SiteFavicon::checked_at.ge(cutoff))
-        .chunk_by_id(100);
-
-    while let Some(batch) = sites.try_next().await? {
-        for site in batch {
-            FetchFavicon { site }.dispatch().await?;
-        }
+        .limit(AT_ONCE)
+        .get()
+        .await?;
+    for site in sites {
+        // Before the job, so that no copies of it pile up while the workers are away.
+        let rows = row!([SiteFavicon {
+            site_id: site.id,
+            checked_at: now.timestamp()
+        }]);
+        SiteFavicon::upsert(rows, [SiteFavicon::site_id], [SiteFavicon::checked_at]).await?;
+        FetchFavicon { site }.dispatch().await?;
     }
     Ok(())
 }

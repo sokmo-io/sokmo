@@ -91,6 +91,16 @@ mod tests {
     }
 
     #[test]
+    fn jobs_that_look_again_have_a_try_for_each_look_and_none_after_an_error() {
+        for (job, looks) in [
+            (FollowBackup::options(), follow_backup::LOOKS),
+            (MoveRestore::options(), move_restore::LOOKS),
+        ] {
+            assert_eq!((job.tries, job.max_errors), (Some(looks), Some(1)));
+        }
+    }
+
+    #[test]
     fn site_actions_server_maintenance_and_polling_have_dedicated_queues() {
         for job in [
             ChangeDatabasePassword::options(),

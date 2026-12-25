@@ -195,6 +195,31 @@ fn download(request: &JobRequest) -> (&Download, &str) {
 }
 
 #[laravel::test(app = local_storage)]
+async fn a_running_restore_keeps_no_worker_between_two_looks(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Restores::new(app)).await?;
+    let restore_id = Box::pin(it.requested()).await?.id;
+    Box::pin(it.sent()).await?;
+    let runner = FakeRunner::new();
+    let job = it.job.lock().unwrap().clone();
+    knows_only(&runner, &job, answer("running", "preparing", r#","problem":null"#));
+    remote(&runner).install(&it.world.app);
+    let look = |number| {
+        it.world
+            .app
+            .job(MoveRestore { restore_id })
+            .attempt(number)
+            .into_future()
+    };
+    for number in [1, 18] {
+        look(number).await.assert_released_after(2.seconds());
+    }
+    // The next minute goes on.
+    look(19).await.assert_succeeded();
+    assert_eq!(it.latest().await?.job_id.map(|id| id.to_string()), Some(job));
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
 async fn a_restore_makes_a_second_database_and_a_person_switches(app: Application) -> laravel::Result<()> {
     let it = Box::pin(Restores::new(app)).await?;
     let restore = Box::pin(it.requested()).await?;

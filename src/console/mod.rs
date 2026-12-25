@@ -22,7 +22,7 @@ fn schedule(schedule: &mut Schedule) {
     schedule
         .call(favicons::refresh_due)
         .name("sites.refresh-favicons")
-        .daily()
+        .every_five_minutes()
         .without_overlapping_for(5.minutes());
 
     schedule
