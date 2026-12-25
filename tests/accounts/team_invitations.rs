@@ -148,7 +148,7 @@ async fn only_a_hash_is_kept_and_the_link_shows_once(app: Application) -> larave
     let browser = open(&app, None, &token).await;
     app.post("/invitation/account")
         .with_cookies_from(&browser)
-        .json(json!({ "name": "Anna", "password": PASSWORD }))
+        .json(json!({ "name": "Anna", "password": PASSWORD, "password_confirmation": PASSWORD }))
         .await
         .assert_redirect_to("/");
     let diary = serde_json::to_string(&AuditLog::query().get().await?)?;
@@ -321,7 +321,7 @@ async fn the_wrong_account_never_joins_and_can_sign_out(app: Application) -> lar
     app.post("/invitation/account")
         .acting_as(&other)
         .with_cookies_from(&browser)
-        .json(json!({ "name": "Anna", "password": PASSWORD }))
+        .json(json!({ "name": "Anna", "password": PASSWORD, "password_confirmation": PASSWORD }))
         .await
         .assert_redirect_to(INVITATION);
     assert_eq!(members(&team).await?, 1);
@@ -357,7 +357,7 @@ async fn an_existing_account_signs_in_first_and_comes_back(app: Application) -> 
         .assert_redirect_to(INVITATION);
     app.post("/invitation/account")
         .with_cookies_from(&page)
-        .json(json!({ "name": "Mallory", "password": PASSWORD }))
+        .json(json!({ "name": "Mallory", "password": PASSWORD, "password_confirmation": PASSWORD }))
         .await
         .assert_redirect_to(INVITATION);
     assert_eq!(members(&team).await?, 1);
@@ -389,11 +389,15 @@ async fn someone_new_creates_an_account_and_is_in(app: Application) -> laravel::
     let browser = open(&app, None, &link).await;
     let send = |body: serde_json::Value| app.post("/invitation/account").with_cookies_from(&browser).json(body);
 
-    send(json!({ "name": "", "password": "short" }))
+    send(json!({ "name": "", "password": "short", "password_confirmation": "short" }))
         .await
         .assert_invalid(&["name", "password"]);
+    send(json!({ "name": "Anna", "password": PASSWORD, "password_confirmation": "mistyped" }))
+        .await
+        .assert_invalid(&["password"]);
+    app.assert_database_missing("users", json!({ "email": EMAIL })).await;
     // The address is the invitation's, whatever the form says.
-    let created = send(json!({ "name": "Anna", "password": PASSWORD, "email": "mallory@example.com" })).await;
+    let created = send(json!({ "name": "Anna", "password": PASSWORD, "password_confirmation": PASSWORD, "email": "mallory@example.com" })).await;
     created.assert_redirect_to("/");
     let user = User::first_where(User::email.eq(EMAIL)).await?.or_abort(404)?;
     created.assert_authenticated_as(&user);
@@ -488,7 +492,7 @@ async fn a_dead_link_shows_the_same_page_whatever_the_reason(app: Application) -
     for browser in &open_pages {
         app.post("/invitation/account")
             .with_cookies_from(browser)
-            .json(json!({ "name": "Anna", "password": PASSWORD }))
+            .json(json!({ "name": "Anna", "password": PASSWORD, "password_confirmation": PASSWORD }))
             .await
             .assert_redirect_to(INVITATION);
     }

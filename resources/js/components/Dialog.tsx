@@ -1,10 +1,11 @@
-import { useEffect, useId, useRef, type ReactNode } from 'react';
+import { createContext, use, useCallback, useEffect, useId, useRef, useSyncExternalStore, type ReactNode } from 'react';
 
 import { useSurface } from '@/hooks/useSurface';
 import { cn } from '@/lib/cn';
+import { enterDialog, isNextStep, leaveDialog, subscribeDialogs } from '@/lib/dialogStack';
 import { returnFocus, trapTab } from '@/lib/focus';
 import type { IconSource } from './Icon';
-import { X } from './icons';
+import { ArrowLeft, X } from './icons';
 
 interface DialogProps {
     open: boolean;
@@ -17,10 +18,18 @@ interface DialogProps {
     children?: ReactNode;
     /** While true, Escape and the backdrop do nothing (a request is running). */
     locked?: boolean;
-    /** Shows a close button in the corner, for a dialog without a Cancel button. */
+    /**
+     * Shows a close button in the corner, for a dialog without a Cancel button. In the next step of another
+     * dialog it is a Back button before the title.
+     */
     closeButton?: boolean;
     className?: string;
 }
+
+const NextStep = createContext(false);
+
+/** Inside a dialog: whether it opened from another one, and closing it goes back there. */
+export const useNextStep = () => use(NextStep);
 
 /** Whether something between the finger and the sheet is scrolled down. A pull scrolls that first. */
 function scrolled(from: Element, sheet: Element): boolean {
@@ -32,6 +41,8 @@ function scrolled(from: Element, sheet: Element): boolean {
  * A modal on the native <dialog> element. showModal() makes the rest of the
  * page inert, so focus stays inside; Escape closes it; focus goes back to
  * whatever opened it, or near it when that is gone. The first element marked data-autofocus gets focus.
+ *
+ * Two dialogs are never on top of each other: one that opens from another takes its place (dialogStack.ts).
  */
 export function Dialog({
     open,
@@ -49,6 +60,11 @@ export function Dialog({
     const heading = useRef<HTMLHeadingElement>(null);
     const titleId = useId();
     const descriptionId = useId();
+    const next = useSyncExternalStore(
+        subscribeDialogs,
+        useCallback(() => isNextStep(ref.current), []),
+        () => false,
+    );
 
     useEffect(() => {
         const dialog = ref.current;
@@ -57,6 +73,7 @@ export function Dialog({
         }
         if (open && !dialog.open) {
             returnTo.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+            enterDialog(dialog);
             dialog.showModal();
             dialog.scrollTop = 0;
             // Without a field to begin with, the browser would mark the close button.
@@ -64,6 +81,7 @@ export function Dialog({
                 dialog.querySelector<HTMLElement>('[data-autofocus]') ?? (closeButton ? heading.current : null);
             first?.focus({ preventScroll: true });
         } else if (!open && dialog.open) {
+            leaveDialog(dialog);
             dialog.close();
             returnFocus(returnTo.current);
         }
@@ -72,12 +90,13 @@ export function Dialog({
     // A dialog that is removed while open never closes, so the browser does not give focus back.
     const wasOpen = useRef(open);
     wasOpen.current = open;
-    useEffect(
-        () => () => {
+    useEffect(() => {
+        const dialog = ref.current;
+        return () => {
+            if (dialog) leaveDialog(dialog);
             if (wasOpen.current) returnFocus(returnTo.current);
-        },
-        [],
-    );
+        };
+    }, []);
 
     // After the effect above: the native dialog closes and gives focus back first, then this lets it leave.
     const content = useSurface(
@@ -88,6 +107,17 @@ export function Dialog({
                     <span className="h-1 w-9 rounded-full bg-line-strong" />
                 </div>
                 <div className="flex items-start gap-3">
+                    {closeButton && next && (
+                        <button
+                            type="button"
+                            aria-label="Back"
+                            disabled={locked}
+                            onClick={onClose}
+                            className="ui-press grid size-9 shrink-0 place-items-center rounded-md border border-line-strong bg-control text-fg-2 hover:bg-hover hover:text-fg disabled:opacity-45 pointer-coarse:size-10"
+                        >
+                            <ArrowLeft size={16} aria-hidden="true" />
+                        </button>
+                    )}
                     <div className="flex min-w-0 flex-1 flex-col gap-1">
                         <h2
                             ref={heading}
@@ -103,7 +133,7 @@ export function Dialog({
                             </div>
                         )}
                     </div>
-                    {closeButton && (
+                    {closeButton && !next && (
                         <button
                             type="button"
                             aria-label="Close"
@@ -194,7 +224,7 @@ export function Dialog({
                 className,
             )}
         >
-            {content}
+            <NextStep value={next}>{content}</NextStep>
         </dialog>
     );
 }

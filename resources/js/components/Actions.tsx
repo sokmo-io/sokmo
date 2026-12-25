@@ -1,3 +1,4 @@
+import { cancelledQuestions } from '@/lib/confirmIdentity';
 import { ActionBar } from '@/components/ActionBar';
 import { useEffect, useRef, useState, type HTMLAttributes, type ReactNode } from 'react';
 
@@ -77,6 +78,7 @@ export function ConfirmButton({
     const [open, setOpen] = useState(false);
     const confirmed = useRef(false);
     const sawBusy = useRef(false);
+    const cancelled = useRef(0);
 
     useEffect(() => {
         if (!confirmed.current) {
@@ -87,11 +89,13 @@ export function ConfirmButton({
         } else if (sawBusy.current) {
             confirmed.current = false;
             sawBusy.current = false;
-            setOpen(false);
+            // Back from "Confirm it's you" returns to this question.
+            if (cancelled.current === cancelledQuestions()) setOpen(false);
         }
     }, [busy]);
 
     function confirm() {
+        cancelled.current = cancelledQuestions();
         onConfirm();
         if (busy === undefined) {
             setOpen(false);

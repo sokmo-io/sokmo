@@ -12,6 +12,8 @@ interface Question {
     methods: string[];
     /** What the person is about to do. */
     reason: Reason;
+    /** Other things that wait for the same answer. */
+    also: string[];
 }
 
 /*
@@ -22,6 +24,7 @@ let question: Question | null = null;
 let answered: Promise<boolean> | null = null;
 let resolve: ((confirmed: boolean) => void) | null = null;
 let nextId = 1;
+let cancelled = 0;
 const listeners = new Set<() => void>();
 
 function emit(): void {
@@ -39,20 +42,27 @@ export function subscribe(listener: () => void): () => void {
 
 export const currentQuestion = () => question;
 
+/** Goes up with each question that somebody left without confirming. */
+export const cancelledQuestions = () => cancelled;
+
 export function answer(id: number, confirmed: boolean): void {
     if (question?.id !== id) return;
     const settle = resolve;
     question = answered = resolve = null;
+    if (!confirmed) cancelled++;
     emit();
     settle?.(confirmed);
 }
 
 function ask(methods: string[], reason: Reason, signal?: AbortSignal): Promise<boolean> {
     if (!answered) {
-        question = { id: nextId++, methods, reason };
+        question = { id: nextId++, methods, reason, also: [] };
         answered = new Promise((settle) => {
             resolve = settle;
         });
+        emit();
+    } else if (question && ![question.reason.text, ...question.also].includes(reason.text)) {
+        question = { ...question, also: [...question.also, reason.text] };
         emit();
     }
     const { id } = question!;

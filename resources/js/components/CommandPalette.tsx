@@ -33,6 +33,7 @@ import { useFleetCounts } from '@/hooks/useFleetCounts';
 import { usePermissions } from '@/hooks/usePermissions';
 import { useTheme } from '@/hooks/useTheme';
 import { cn } from '@/lib/cn';
+import { enterDialog, leaveDialog } from '@/lib/dialogStack';
 import { returnFocus, trapTab } from '@/lib/focus';
 import { plural, shortSha } from '@/lib/format';
 import {
@@ -565,13 +566,21 @@ export function CommandPalette() {
             setWaiting(null);
             // The current page is not a "recent" place to go.
             setRecents(readRecents().filter((item) => item.href !== page.url.split('?')[0]));
+            enterDialog(dialog);
             dialog.showModal();
             inputRef.current?.focus();
         } else if (!open && dialog.open) {
+            leaveDialog(dialog);
             dialog.close();
             returnFocus(returnTo.current);
         }
     }, [open, page.url]);
+
+    // Another team replaces the open palette without closing it.
+    useEffect(() => {
+        const dialog = dialogRef.current;
+        return () => void (dialog && leaveDialog(dialog));
+    }, []);
 
     // Close when a visit starts somewhere else (a link outside, the back button), not when the page polls.
     useEffect(() => router.on('start', ({ detail: { visit } }) => void (isOpen && !visit.async && setOpen(false))), []);

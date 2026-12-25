@@ -4,8 +4,9 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Button } from '@/components/Button';
 import { Dialog } from '@/components/Dialog';
 import { FormAlert } from '@/components/FormAlert';
+import { Icon, type IconSource } from '@/components/Icon';
 import { PartMark, partName } from '@/components/icons/Chips';
-import { Key, X, Check } from '@/components/icons';
+import { Key, X, Check, Rollback } from '@/components/icons';
 import { SiteMark } from '@/components/SiteMark';
 import { Spinner } from '@/components/Spinner';
 import { StatusMark } from '@/components/StatusLed';
@@ -148,22 +149,17 @@ function Ask({ site, open, onClose }: { site: Site; open: boolean; onClose: () =
             className="w-[min(520px,calc(100vw-2rem))]"
         >
             <Picture site={site} />
-            <ol className="grid gap-2 text-[12.5px] leading-[18px] text-fg-2">
-                <Step number={1}>
-                    The old password stops. {partName(site.database_kind ?? 'postgresql')} takes only the new one.
-                </Step>
-                <Step number={2}>The new one goes to the app, in its environment.</Step>
-                <Step number={3}>
-                    The app restarts, with its workers and scheduler. A page may fail in that second.
-                </Step>
-            </ol>
-            <div className="flex flex-col gap-1.5 border-t border-line-muted pt-3.5 text-[12.5px] leading-[18px] text-fg-2">
-                <p>
-                    <b className="font-medium text-fg">Did somebody copy the old password?</b> They need the new one,
-                    from “Show password” on this page.
-                </p>
-                <p>When the app does not answer with the new password, the old one comes back by itself.</p>
-            </div>
+            <ul className="grid gap-3 text-[12.5px] leading-[18px] text-fg-muted">
+                <Point icon={X} title="The old password stops">
+                    Whoever copied it needs the new one, from “Show password” on this page.
+                </Point>
+                <Point icon="refresh" title="The app restarts with the new one">
+                    Its workers and scheduler too. A page may fail in that second.
+                </Point>
+                <Point icon={Rollback} title="It goes back by itself">
+                    When the app does not answer with the new password, the old one comes back.
+                </Point>
+            </ul>
             <FormAlert messages={[error]} />
             <div className="flex flex-wrap justify-end gap-2">
                 <Button variant="default" onClick={onClose} disabled={busy}>
@@ -177,16 +173,19 @@ function Ask({ site, open, onClose }: { site: Site; open: boolean; onClose: () =
     );
 }
 
-function Step({ number, children }: { number: number; children: ReactNode }) {
+function Point({ icon, title, children }: { icon: IconSource; title: string; children: ReactNode }) {
     return (
-        <li className="grid grid-cols-[20px_minmax(0,1fr)] gap-x-2.5">
+        <li className="grid grid-cols-[28px_minmax(0,1fr)] gap-x-3">
             <span
                 aria-hidden="true"
-                className="num grid size-5 place-items-center rounded-full bg-raised text-[11px] font-semibold text-fg"
+                className="grid size-7 place-items-center rounded-md border border-line bg-raised text-fg-2"
             >
-                {number}
+                <Icon name={icon} size={14} />
             </span>
-            <span className="pt-px">{children}</span>
+            <div>
+                <p className="font-medium text-fg">{title}</p>
+                <p className="text-pretty">{children}</p>
+            </div>
         </li>
     );
 }

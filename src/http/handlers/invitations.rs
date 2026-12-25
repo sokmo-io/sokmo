@@ -117,7 +117,7 @@ pub mod accounts {
     pub struct NewAccount {
         #[validate(required, max_length(255))]
         name: String,
-        #[validate(required, min_length(12))]
+        #[validate(required, min_length(12), confirmed)]
         password: Password,
     }
 

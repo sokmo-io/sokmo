@@ -46,10 +46,9 @@ it('says what happens before anything starts, and who needs the new password', (
     act(() => button('New password')!.click());
     for (const part of [
         'The old password stops',
-        'The new one goes to the app',
-        'The app restarts',
-        'They need the new one',
-        'the old one comes back by itself',
+        'The app restarts with the new one',
+        'Whoever copied it needs the new one',
+        'the old one comes back',
     ])
         expect(dialog()?.textContent).toContain(part);
     expect(mock.post).not.toHaveBeenCalled();

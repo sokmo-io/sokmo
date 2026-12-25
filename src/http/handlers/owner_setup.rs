@@ -44,7 +44,7 @@ pub struct NewOwner {
     #[transform(lowercase)]
     #[validate(required, email, max_length(255))]
     email: String,
-    #[validate(required, min_length(12))]
+    #[validate(required, min_length(12), confirmed)]
     password: Password,
     #[validate(required, max_length(100))]
     team: String,

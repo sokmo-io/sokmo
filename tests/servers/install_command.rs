@@ -13,6 +13,7 @@ async fn install_creates_the_team_and_its_owner(app: Application) -> laravel::Re
         "Personal",
     ])
     .expects_password("Choose a password (12 characters or more)", "correct horse battery")
+    .expects_password("Type the password again", "correct horse battery")
     .await
     .assert_successful();
 
@@ -48,6 +49,28 @@ async fn install_refuses_a_short_password(app: Application) -> laravel::Result<(
     .expects_password("Choose a password (12 characters or more)", "short")
     .await
     .assert_failed();
+
+    app.assert_database_empty("users").await;
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn install_refuses_a_mistyped_password(app: Application) -> laravel::Result<()> {
+    app.command_args([
+        "sokmo:install",
+        "--name",
+        "Asyraf",
+        "--email",
+        "owner@example.com",
+        "--team",
+        "Personal",
+    ])
+    .expects_password("Choose a password (12 characters or more)", "correct horse battery")
+    .expects_password("Type the password again", "correct horse batery")
+    .await
+    .assert_exit_code(1)
+    .assert_error_output_contains("not the same");
 
     app.assert_database_empty("users").await;
 
@@ -92,7 +115,16 @@ async fn setup_requires_the_current_link_and_consumes_it(app: Application) -> la
         ("email", "owner@example.test"),
         ("team", "Personal"),
         ("password", "correct horse battery"),
+        ("password_confirmation", "correct horse battery"),
     ];
+    let mut mistyped = owner;
+    mistyped[4].1 = "correct horse batery";
+    app.post("/setup")
+        .with_session(grant.clone())
+        .form(mistyped)
+        .await
+        .assert_invalid(&["password"]);
+    app.assert_database_empty("users").await;
     app.post("/setup").form(owner).await.assert_not_found();
     app.post("/setup")
         .with_session(grant.clone())

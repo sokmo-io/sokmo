@@ -1,13 +1,15 @@
 // @vitest-environment happy-dom
 import { HttpCancelledError, HttpResponseError, type HttpRequestConfig, type HttpResponse } from '@inertiajs/core';
 import { http } from '@inertiajs/react';
-import { act } from 'react';
+import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
 import { confirmingClient } from '@/lib/confirmIdentity';
 import * as passkeys from '@/lib/passkeys';
 import { ConfirmIdentity } from './ConfirmIdentity';
+import { ConfirmButton } from './Actions';
+import { Dialog } from './Dialog';
 
 vi.mock('@inertiajs/react', async (original) => ({
     ...(await original<typeof import('@inertiajs/react')>()),
@@ -73,6 +75,9 @@ async function start(config = REVEAL) {
     return { sent };
 }
 
+const others = () =>
+    Array.from(dialog().querySelectorAll('[aria-label="Other ways to confirm"] li'), (way) => way.textContent);
+
 async function answerWith(value: string) {
     const input = dialog().querySelector<HTMLInputElement>('input:not([hidden])')!;
     act(() => {
@@ -118,8 +123,6 @@ it('calls the action off on cancel, and asks again the next time', async () => {
 it('takes a code when the account has an authenticator app', async () => {
     methods = 'password code passkey';
     const { sent } = await start();
-    expect(button('Passkey')).toBeUndefined();
-    act(() => button('2FA code')!.click());
     await answerWith('12');
     expect(dialog().textContent).toContain('Enter the six-digit code');
     await answerWith('123 456');
@@ -168,20 +171,15 @@ it('leaves every other refusal alone', async () => {
 it('begins with the passkey, and next time with the way that worked', async () => {
     methods = 'password code passkey';
     vi.spyOn(passkeys, 'usePasskeySupport').mockReturnValue(true);
-    const pressed = () => dialog().querySelector('[aria-pressed=true]')?.textContent;
     await start();
-    expect(Array.from(dialog().querySelectorAll('[aria-pressed]'), (way) => way.textContent)).toEqual([
-        'Passkey',
-        '2FA code',
-        'Password',
-    ]);
-    expect(pressed()).toBe('Passkey');
-    act(() => button('Password')!.click());
+    expect(button('Continue with passkey')).toBeDefined();
+    expect(others()).toEqual(['Use a 2FA code', 'Use your password']);
+    act(() => button('Use your password')!.click());
     await answerWith('right');
 
     confirmed = false;
     await start();
-    expect(pressed()).toBe('Password');
+    expect(others()).toEqual(['Use a passkey', 'Use a 2FA code']);
 });
 
 it('stops waiting for the device when another way is chosen', async () => {
@@ -190,13 +188,117 @@ it('stops waiting for the device when another way is chosen', async () => {
     const get = vi.spyOn(passkeys, 'getPasskey').mockReturnValue(new Promise(() => {}));
     await start();
     await act(async () => button('Continue with passkey')!.click());
-    act(() => button('Password')!.click());
+    act(() => button('Use your password')!.click());
     expect(get.mock.calls[0][0].aborted).toBe(true);
     expect(dialog().querySelector('input[type=password]')).not.toBeNull();
 });
 
-it('says what the question is for, and offers no choice with one way', async () => {
+it('says what the question is for', async () => {
     await start({ method: 'post', url: '/sites/1/database/login', data: { purpose: 'show' } });
     expect(dialog().textContent).toContain('Show the database password');
-    expect(dialog().querySelector('[aria-pressed]')).toBeNull();
+});
+
+it('shows one way, and offers to set up the ones this account does not have', async () => {
+    vi.spyOn(passkeys, 'usePasskeySupport').mockReturnValue(true);
+    const { sent } = await start();
+    expect(dialog().querySelector('input[type=password]')).not.toBeNull();
+    expect(others()).toEqual([
+        'PasskeyNext time one touch, nothing to typeSet up, opens a new tab',
+        '2FA codeA stolen password is not enough thenSet up, opens a new tab',
+    ]);
+    // What was filled in stays where it is.
+    const link = dialog().querySelector<HTMLAnchorElement>('ul a')!;
+    expect([link.getAttribute('href'), link.target]).toEqual(['/settings/security', '_blank']);
+    await act(async () => dialog().querySelector<HTMLButtonElement>('[aria-label=Close]')!.click());
+    await expect(sent).rejects.toBeInstanceOf(HttpCancelledError);
+});
+
+it('offers no passkey in a browser that cannot use one', async () => {
+    vi.spyOn(passkeys, 'usePasskeySupport').mockReturnValue(false);
+    await start();
+    expect(others()).toEqual(['2FA codeA stolen password is not enough thenSet up, opens a new tab']);
+    await act(async () => dialog().querySelector<HTMLButtonElement>('[aria-label=Close]')!.click());
+
+    methods = 'password code passkey';
+    await start();
+    expect(others()).toEqual(['Use your password']);
+});
+
+it('does not offer to set up a way while one is being set up', async () => {
+    vi.spyOn(passkeys, 'usePasskeySupport').mockReturnValue(true);
+    await start({ method: 'post', url: '/settings/security/passkeys/options' });
+    expect(others()).toEqual([]);
+});
+
+it('is the next step of the dialog that asked, with a way back', async () => {
+    const page = document.body.appendChild(document.createElement('div'));
+    const other = createRoot(page);
+    act(() =>
+        other.render(
+            <Dialog open onClose={() => {}} title="Give the app a new password?">
+                <input name="note" defaultValue="typed" />
+            </Dialog>,
+        ),
+    );
+    const first = page.querySelector('dialog')!;
+    expect(first.hasAttribute('data-behind')).toBe(false);
+
+    const { sent } = await start();
+    expect(first.hasAttribute('data-behind')).toBe(true);
+    const step = document.querySelector('dialog[data-next-step]')!;
+    expect(step.textContent).toContain('Confirm it’s you');
+    expect(step.textContent).toContain('the last step');
+    expect(step.querySelector('[aria-label=Close]')).toBeNull();
+
+    await act(async () => step.querySelector<HTMLButtonElement>('[aria-label=Back]')!.click());
+    await expect(sent).rejects.toBeInstanceOf(HttpCancelledError);
+    expect(first.hasAttribute('data-behind')).toBe(false);
+    expect(first.open).toBe(true);
+    expect(page.querySelector('input')!.value).toBe('typed');
+    act(() => other.unmount());
+});
+
+it('returns to the question of a button, and closes that one once the work is done', async () => {
+    function Remove() {
+        const [busy, setBusy] = useState(false);
+        return (
+            <ConfirmButton
+                question="Remove Anna from the team?"
+                confirmLabel="Remove Anna"
+                busy={busy}
+                onConfirm={() => {
+                    setBusy(true);
+                    http.getClient()
+                        .request({ method: 'delete', url: '/settings/team/members/2' })
+                        .catch(() => {})
+                        .finally(() => setBusy(false));
+                }}
+            >
+                Remove
+            </ConfirmButton>
+        );
+    }
+    const page = document.body.appendChild(document.createElement('div'));
+    const other = createRoot(page);
+    act(() => other.render(<Remove />));
+    act(() => page.querySelector('button')!.click());
+    const asked = page.querySelector('dialog')!;
+    const remove = () => act(async () => button('Remove Anna')!.click());
+
+    await remove();
+    const step = document.querySelector('dialog[data-next-step]')!;
+    await act(async () => step.querySelector<HTMLButtonElement>('[aria-label=Back]')!.click());
+    expect(asked.open).toBe(true);
+
+    await remove();
+    await answerWith('right');
+    expect(asked.open).toBe(false);
+    act(() => other.unmount());
+});
+
+it('names everything that waits for the answer', async () => {
+    await start();
+    await start({ method: 'post', url: '/sites/1/database/password' });
+    await start();
+    expect(dialog().textContent).toContain('Show a hidden valueGive the app a new database password');
 });
