@@ -41,7 +41,8 @@ const failed: DeploymentRow = {
 };
 const steps: DeploymentStep[] = [
     { position: 1, key: 'download', label: 'Download the release', status: 'ok' },
-    { position: 2, key: 'health_check', label: 'Check the site is up', status: 'failed' },
+    { position: 2, key: 'switch', label: 'Switch to the new release', status: 'ok' },
+    { position: 3, key: 'health_check', label: 'Check the site is up', status: 'failed' },
 ];
 const daemon = (kind: Daemon['kind'], status: string): Daemon => ({
     kind,
@@ -134,6 +135,26 @@ describe('the banner of a site', () => {
         expect(stuck?.facts.at(-1)).toBe('There is no earlier healthy release to go back to.');
     });
 
+    it('says that a deploy went live only when it came to the switch', () => {
+        const live = { ...down, release_id: 2, release_sha: 'e19c3f4' };
+        const early: DeploymentStep[] = [
+            { position: 1, key: 'download', label: 'Download the release', status: 'failed' },
+            { position: 2, key: 'switch', label: 'Switch to the new release', status: 'skipped' },
+        ];
+        const told = story({ site: live, latest: failed, steps: early, rollbackSha: 'b7e21d0' });
+        expect(told?.facts).toEqual(['e19c3f4 failed at “Download”.']);
+        expect(kinds(told)).toEqual(['rollback', 'deploy-log']);
+        const waits = early.map((step) => ({ ...step, status: step.key === 'switch' ? 'pending' : step.status }));
+        expect(story({ site: live, latest: failed, steps: waits as DeploymentStep[] })?.facts[0]).not.toContain(
+            'went live',
+        );
+        const refused: DeploymentStep[] = [
+            { position: 1, key: 'download', label: 'Download the release', status: 'ok' },
+            { position: 2, key: 'switch', label: 'Switch to the new release', status: 'failed' },
+        ];
+        expect(story({ site: live, latest: failed, steps: refused })?.facts[0]).toBe('e19c3f4 failed at “Switch”.');
+    });
+
     it('does not blame a deploy that never went live', () => {
         const told = story({ site: down, latest: failed, rollbackSha: 'c0ffee0' });
         expect(told?.facts[0]).toBe('Its health check gets no good answer.');
@@ -164,6 +185,32 @@ describe('the banner of a site', () => {
             'The web process does not run.',
             refused.text,
         ]);
+    });
+
+    it('says that a release was only tried, and never talks about a rollback then', () => {
+        const trial: DeploymentStep[] = [
+            { position: 4, key: 'try_release', label: 'Try the new release', status: 'failed' },
+        ];
+        const app = story({ site: down, latest: failed, steps: trial });
+        expect(app?.facts.join(' ')).toContain('e19c3f4 failed at “Trial”, so Sokmo did not switch to it.');
+        const server = story({ site: down, latest: { ...failed, cause: 'server' }, steps: trial });
+        expect(server?.facts[0]).toBe(
+            'e19c3f4 failed at “Trial”. The server has a problem, so Sokmo did not switch to it.',
+        );
+    });
+
+    it('never says that a release went live when its trial failed, also when it is the live one', () => {
+        const trial: DeploymentStep[] = [
+            { position: 4, key: 'try_release', label: 'Try the new release', status: 'failed' },
+        ];
+        const again = { ...failed, release_id: 1, sha: 'b7e21d0' };
+        const said = 'b7e21d0 failed at “Trial”. It is the live release, and its cached settings may have changed.';
+        const told = story({ site: down, latest: again, steps: trial, rollbackSha: 'c0ffee0' });
+        expect(told?.facts[0]).toBe(said);
+        expect(kinds(told)).toEqual(['rollback', 'deploy-log']);
+        expect(story({ latest: again, steps: trial })?.facts[0]).toBe(said);
+        const server = story({ latest: { ...again, cause: 'server' }, steps: trial });
+        expect(server?.facts[0]).toBe(`${said} The server has a problem.`);
     });
 
     it('offers a restart only when the web process stopped and this person may restart it', () => {
@@ -298,6 +345,16 @@ describe('the banner of a deploy', () => {
         expect(kinds(told)).toEqual(['rollback', 'environment', 'log-line']);
         expect(kinds(tell({ site: live, rollbackSha: 'b7e21d0', canDeploy: false }))).toEqual(['log-line']);
         expect(tell({ site: live })?.facts.at(-1)).toBe('There is no earlier healthy release to go back to.');
+    });
+
+    it('says that the release of a failed trial is live only when it is', () => {
+        const trial: DeploymentStep[] = [
+            { position: 4, key: 'try_release', label: 'Try the new release', status: 'failed' },
+        ];
+        expect(tell({ steps: trial })?.facts[0]).toContain('so Sokmo did not switch to it.');
+        expect(tell({ steps: trial, site: live })?.facts[0]).toContain('It is the live release');
+        // It went live later.
+        expect(tell({ steps: trial, site: live, newest: false })?.facts[0]).not.toContain('live release');
     });
 
     it('follows a missing key until it is set, then offers the deploy again', () => {

@@ -10,7 +10,8 @@ use app::actions::health;
 use app::actions::metric_alerts::observe;
 use app::jobs::{FetchFavicon, ProvisionServer, RunDeployment};
 use app::models::{
-    ActorType, AuditLog, Deployment, DeploymentStatus, Release, Server, Site, Team, TeamRole, Trigger, User,
+    ActorType, AuditLog, Deployment, DeploymentStatus, Release, Runtime, Server, Site, SiteStatus, Team, TeamRole,
+    Trigger, User,
 };
 use app::notifications::{Channel, ChannelKind, ChannelSecrets, Delivery, DeliveryStatus, EventType, Severity};
 use app::services::github::GitHub;
@@ -459,6 +460,56 @@ async fn the_threshold_comes_from_config(app: Application) -> laravel::Result<()
     );
     app.assert_database_count("site_monitors", 1).await;
 
+    Ok(())
+}
+
+/// A release that did not pass its trial was never live, so there was nothing to roll back.
+#[laravel::test]
+async fn a_failed_trial_is_told_without_a_word_about_a_rollback(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    let (_, team, mut site, releases, deployment) = queued_deploy(&app, Trigger::Push).await?;
+    update!(site {
+        runtime: Runtime::Php,
+        php_version: "8.5",
+        current_release: &releases[0],
+        status: SiteStatus::Up,
+    })
+    .await?;
+    let mut server = Server::find_or_fail(site.server_id).await?;
+    let keys = app::services::ssh_keys::generate("agent@test")?;
+    update!(server {
+        ssh_user: "sokmo",
+        agent_private_key: keys.private_key,
+        agent_version: "0.16.0",
+    })
+    .await?;
+    runner.on_key(
+        "agent.version",
+        FakeResponse::ok().stdout("sokmo-agent 0.16.0 protocol 1 configured"),
+    );
+    let broken = r#"{"trial":"asked","since":5,"pages":[{"path":"/up","status":500,"passed":false}]}"#;
+    runner.on_key("deploy.try_release", FakeResponse::ok().stdout(broken));
+    runner.on_key("deploy.after_trial", FakeResponse::ok().stdout("sokmo:tried=other"));
+    let report = include_str!("../../crates/sokmo-engine/src/diagnosis/healthy.json").replace("true", "false");
+    runner.on_key("site.diagnose", FakeResponse::ok().stdout(report));
+    let channel = slack_channel(&team, "failures", vec![EventType::DeployFailed]).await?;
+    let _http = slack_fake();
+
+    app.job(RunDeployment { deployment }).await.assert_succeeded();
+
+    let sent = deliveries(&channel).await?;
+    assert_eq!(sent.len(), 1);
+    let text = &sent[0].message.text;
+    assert!(
+        text.starts_with("It stopped at Try the new release: /up answered 500"),
+        "{text}"
+    );
+    assert!(text.contains("Visitors did not see this"), "{text}");
+    assert!(text.contains("The release that was live still is."), "{text}");
+    assert!(
+        !text.contains("olled back") && text.contains("Start PostgreSQL"),
+        "{text}"
+    );
     Ok(())
 }
 

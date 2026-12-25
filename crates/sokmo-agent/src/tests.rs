@@ -235,6 +235,19 @@ fn derives_commands_from_registered_units_and_filters_by_uid() {
     );
 }
 
+/// A release that never went live says why in the log of its site.
+#[test]
+fn the_log_of_a_php_site_has_the_trials_too() {
+    let mut php = spec(1);
+    php.runtime = Some(sokmo_engine::Runtime::Php);
+    php.php = Some(sokmo_engine::php::PhpVersion::V8_5);
+    for (spec, trials) in [(spec(1), 0), (php, 1)] {
+        let source = journal_source(&spec.target().unwrap(), 1234, "web", None).unwrap();
+        let trial = "_SYSTEMD_UNIT=app-1_trial.service";
+        assert_eq!(source.filters.iter().filter(|filter| *filter == trial).count(), trials);
+    }
+}
+
 #[test]
 fn an_existing_account_cannot_be_claimed_or_rebound() {
     struct Existing;

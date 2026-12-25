@@ -244,7 +244,10 @@ struct Entry {
 
 /// The error, and whether there was more to search than [`ERRORS`] lines.
 fn newest_error(host: &impl Host, site: &SiteTarget, uid: u32, since: i64) -> Result<(Option<ErrorLook>, bool)> {
-    let source = journal_source(site, uid, "web", None)?;
+    let mut source = journal_source(site, uid, "web", None)?;
+    // A release that never went live is not why the site is down.
+    let trial = format!("_SYSTEMD_UNIT={}", site.trial_unit());
+    source.filters.retain(|filter| *filter != trial);
     let since = match registry::began(host, site.id)? {
         Some(began) => since.max(began.try_into()?),
         None => since,

@@ -9,23 +9,27 @@
 //! 2. `link_shared`: link `shared/.env` and `shared/storage/` into the release. When `.env` has no
 //!    `APP_KEY`, generate one on the server with the app's own `key:generate --show`.
 //! 3. `migrate`: `./<bin> migrate --force`, from the new release.
-//! 4. `switch`: point `current` at the release with `ln -sfn` plus `mv -T` (one atomic rename),
+//! 4. `try_release`: only for Laravel PHP, and only when the agent can. A second PHP-FPM on the server
+//!    answers the health path from the new release, before any visitor gets it. A release that does not
+//!    answer stops here: there is nothing to take back. When the server cannot run a second one now, the
+//!    log says so and step 8 decides, as for every other site.
+//! 5. `switch`: point `current` at the release with `ln -sfn` plus `mv -T` (one atomic rename),
 //!    A release has the mark `.sokmo-not-live` from its download until its switch, and again after
-//!    step 8. Only the newest marked one stays.
+//!    step 4 or 9 failed it. Only the newest marked one stays.
 //!    Just before it, the release gets the hashed scripts and styles of the releases that were live
 //!    before, for pages that are still open.
-//! 5. `restart`: for Go, `./<bin> queue:restart` first, once (a warning if it fails), then
+//! 6. `restart`: for Go, `./<bin> queue:restart` first, once (a warning if it fails), then
 //!    `systemctl restart <slug>-web.service <slug>-worker@1.service ...`, every worker instance.
-//! 6. `schedule_interrupt`: `./<bin> schedule:interrupt` (a warning if it fails).
-//! 7. `health_check`: the agent asks the app on its own server until it answers `200` 3 times in a row
+//! 7. `schedule_interrupt`: `./<bin> schedule:interrupt` (a warning if it fails).
+//! 8. `health_check`: the agent asks the app on its own server until it answers `200` 3 times in a row
 //!    (2 s apart), for up to 30 s. Then `GET https://<domain><health_path>` has to answer `200` once, for
 //!    up to 30 s more. Without an agent that can ask, the public address has to do it 3 times.
 //!    Only then releases beyond the newest 5 go (never the new or the previous one). Marked ones do
 //!    not count.
-//! 8. `rollback`: only when step 5, 6 or 7 failed, or the switch was cut off after it read
+//! 9. `rollback`: only when step 6, 7 or 8 failed, or the switch was cut off after it read
 //!    `current`: diagnose, then restore and check the previous release unless the server failed.
 //!
-//! For Laravel PHP the agent runs the app's part of steps 2, 3 and 6, in the sandbox of the site's
+//! For Laravel PHP the agent runs the app's part of steps 2, 3 and 7, in the sandbox of the site's
 //! services: a check of the PHP version and its extensions, `migrate`, `optimize`, `storage:link` and
 //! `schedule:interrupt`. The web server is not restarted but reloaded, once the release is healthy.
 //!
@@ -49,6 +53,7 @@ use crate::target::{
     Release, Runtime, ServerTarget, SiteTarget, parse_built_with, parse_release_folder, redact_url, release_folder,
     validate_artifact_url, validate_sha, validate_sha256,
 };
+use crate::trial::{self, Trial};
 use crate::web_server::WebServer;
 
 /// The most byte ranges an artifact downloads in at once.
@@ -74,6 +79,9 @@ pub struct DeployOptions {
     pub health_passes: u32,
     /// Whether the agent can ask the app on its own server, see [`SITE_ANSWER_AGENT`](crate::agent::SITE_ANSWER_AGENT).
     pub ask_app: bool,
+    /// Whether the agent can try a release before visitors get it, see
+    /// [`TRY_RELEASE_AGENT`](crate::trial::TRY_RELEASE_AGENT). Only for Laravel PHP.
+    pub try_release: bool,
     /// The domain leads to another address than the server's own, so another server can answer for it.
     pub domain_elsewhere: bool,
     /// The site keeps its data in PostgreSQL on its own server. For all others a stopped PostgreSQL is no
@@ -98,6 +106,7 @@ impl Default for DeployOptions {
             health_interval: Duration::from_secs(2),
             health_passes: 3,
             ask_app: false,
+            try_release: false,
             domain_elsewhere: false,
             postgres_here: true,
             never_worked: Vec::new(),
@@ -116,6 +125,8 @@ pub mod keys {
     pub const LINK_SHARED: &str = "link_shared";
     /// Run `migrate --force`.
     pub const MIGRATE: &str = "migrate";
+    /// Ask the release beside the live one, without a visitor.
+    pub const TRY_RELEASE: &str = "try_release";
     /// Point `current` at the release.
     pub const SWITCH: &str = "switch";
     /// Restart the web and worker units.
@@ -198,7 +209,7 @@ impl DeployOutcome {
     }
 }
 
-/// The 8 steps that deploy one release of one site.
+/// The steps that deploy one release of one site: 8, and one more when the release is tried first.
 #[derive(Debug, Clone)]
 pub struct DeployPlan {
     scripts: Scripts,
@@ -253,7 +264,7 @@ impl DeployPlan {
             .artifact_url
             .as_deref()
             .map(|url| curl_url_config(url).into_bytes());
-        let commands = vec![
+        let mut commands = vec![
             download,
             scripts.command(
                 keys::LINK_SHARED,
@@ -267,36 +278,35 @@ impl DeployPlan {
                 scripts.migrate_display(),
                 options.migrate_timeout,
             ),
-            scripts.switch_command(&folder),
-            scripts.restart_command(false),
-            scripts.interrupt_command(),
         ];
         let migrate = if scripts.site.php.is_some() {
             "Run migrations and optimize"
         } else {
             "Run migrations"
         };
-        let mut steps: Vec<PlannedStep> = [
+        let mut labels = vec![
             (keys::DOWNLOAD, "Download the release"),
             (keys::LINK_SHARED, "Link .env and storage"),
             (keys::MIGRATE, migrate),
+        ];
+        if scripts.tries {
+            commands.push(scripts.try_command(&folder)?);
+            labels.push((keys::TRY_RELEASE, "Try the new release"));
+        }
+        commands.extend([
+            scripts.switch_command(&folder),
+            scripts.restart_command(false),
+            scripts.interrupt_command(),
+        ]);
+        labels.extend([
             (keys::SWITCH, "Switch to the new release"),
             (keys::RESTART, "Restart the app and workers"),
             (keys::SCHEDULE_INTERRUPT, "Interrupt the scheduler"),
-        ]
-        .into_iter()
-        .zip(&commands)
-        .zip(1u8..)
-        .map(|(((key, label), command), position)| PlannedStep {
-            position,
-            key,
-            label,
-            command: command.display.clone(),
-        })
-        .collect();
-        steps.push(scripts.health_step(7));
+        ]);
+        let mut steps = planned(&labels, &commands);
+        steps.push(scripts.health_step(&steps));
         steps.push(PlannedStep {
-            position: 8,
+            position: next(&steps),
             key: keys::ROLLBACK,
             label: "Roll back if anything failed",
             command: "point current back at the previous release, then restart".to_owned(),
@@ -311,7 +321,7 @@ impl DeployPlan {
         })
     }
 
-    /// The 8 steps, for storing as `pending` rows before the deploy starts.
+    /// The steps, for storing as `pending` rows before the deploy starts.
     pub fn steps(&self) -> &[PlannedStep] {
         &self.steps
     }
@@ -361,9 +371,28 @@ impl DeployPlan {
     }
 }
 
+fn next(steps: &[PlannedStep]) -> u8 {
+    steps.last().map_or(1, |step| step.position + 1)
+}
+
+/// Steps that run one command each, from position 1.
+fn planned(labels: &[(&'static str, &'static str)], commands: &[RemoteCommand]) -> Vec<PlannedStep> {
+    labels
+        .iter()
+        .zip(commands)
+        .zip(1u8..)
+        .map(|((&(key, label), command), position)| PlannedStep {
+            position,
+            key,
+            label,
+            command: command.display.clone(),
+        })
+        .collect()
+}
+
 /// Runs a deploy, reporting each step to `observer`.
 ///
-/// Steps 1 to 3 do not touch `current`, so a failure there leaves the live release serving. A
+/// Nothing before the switch touches `current`, so a failure there leaves the live release serving. A
 /// failure after the switch triggers diagnosis before any rollback.
 pub async fn run_deploy<R, H, O>(plan: &DeployPlan, runner: &R, health: &H, observer: &mut O) -> DeployOutcome
 where
@@ -371,19 +400,53 @@ where
     H: HealthChecker + ?Sized,
     O: Observer + ?Sized,
 {
-    let steps = &plan.steps;
+    let (steps, rollback_step) = plan.steps.split_at(plan.steps.len() - 1);
+    let rollback_step = &rollback_step[0];
     let commands = &plan.commands;
+    let switch = steps
+        .iter()
+        .position(|step| step.key == keys::SWITCH)
+        .unwrap_or(steps.len());
 
-    // Steps 1-3: before the switch, a failure leaves `current` alone.
-    for index in 0..3 {
-        let run = run_command_step(runner, observer, &steps[index], &commands[index]).await;
+    // Before the switch, a failure leaves `current` alone.
+    let mut migrated = false;
+    for index in 0..switch {
+        if steps[index].key == keys::TRY_RELEASE {
+            let (planned, command) = (&steps[index], &commands[index]);
+            let folder = release_folder(&plan.release.sha, plan.release.build_id);
+            let tried = Tried {
+                folder: &folder,
+                migrated,
+                kept: false,
+            };
+            let Err(refused) = plan
+                .scripts
+                .try_release(runner, observer, planned, command, tried)
+                .await
+            else {
+                continue;
+            };
+            step::finish(observer, planned, refused.started, &Err(refused.reason.clone()));
+            skip_from(observer, steps, index + 1, "An earlier step failed.");
+            step::skip(
+                observer,
+                rollback_step,
+                "Nothing was switched, so there is nothing to take back.",
+            );
+            return refused.outcome(planned.key);
+        }
+        let mut watched = |event: StepEvent| {
+            migrated |= ran_migrations(&event);
+            observer.on_event(event);
+        };
+        let run = run_command_step(runner, &mut watched, &steps[index], &commands[index]).await;
         if steps[index].key == keys::DOWNLOAD
             && let Some(built_with) = built_with(&run.control)
         {
             observer.on_event(StepEvent::BuiltWith(built_with));
         }
         if let Err(reason) = run.result {
-            skip_from(observer, steps, index + 1, "An earlier step failed.");
+            skip_from(observer, &plan.steps, index + 1, "An earlier step failed.");
             return DeployOutcome::Failed {
                 step: steps[index].key,
                 reason,
@@ -397,7 +460,7 @@ where
     let mut previous = None;
     let mut new_or_unknown = LiveRelease::New;
     let mut failure = None;
-    for index in 3..7 {
+    for index in switch..steps.len() {
         let planned = &steps[index];
         let started = step::start(observer, planned);
         let mut last_status = None;
@@ -435,6 +498,10 @@ where
             }
             run.result
         };
+        let result = result.map_err(|reason| match migrated {
+            true => format!("{reason}. {NOT_REVERSED}"),
+            false => reason,
+        });
         let Err(reason) = &result else {
             step::finish(observer, planned, started, &result);
             continue;
@@ -442,17 +509,17 @@ where
         let cause = if new_or_unknown == LiveRelease::Unchanged {
             Cause::Unknown
         } else {
+            let answered = last_status.map(|status| (plan.site().health_path.as_str(), status));
             plan.scripts
-                .diagnose(runner, observer, planned, since, last_status, false)
+                .diagnose(runner, observer, planned, since, answered, false)
                 .await
         };
         step::finish(observer, planned, started, &result);
         failure = Some((planned.key, reason.clone(), cause));
-        skip_from(observer, &steps[..7], index + 1, "An earlier step failed.");
+        skip_from(observer, steps, index + 1, "An earlier step failed.");
         break;
     }
 
-    let rollback_step = &steps[7];
     let Some((step, reason, cause)) = failure else {
         step::skip(observer, rollback_step, "The new release is healthy.");
         return DeployOutcome::Succeeded {
@@ -547,6 +614,50 @@ where
     }
 }
 
+/// A release that did not pass its trial. `current` was not touched.
+struct Tried<'a> {
+    folder: &'a str,
+    /// Its migrations ran just before.
+    migrated: bool,
+    /// Somebody goes back to it.
+    kept: bool,
+}
+
+struct Refused {
+    started: Instant,
+    reason: String,
+    cause: Cause,
+}
+
+impl Refused {
+    fn outcome(self, step: &'static str) -> DeployOutcome {
+        let Self { reason, cause, .. } = self;
+        let live = LiveRelease::Unchanged;
+        match cause {
+            Cause::Server(findings) => DeployOutcome::ServerProblem {
+                step,
+                reason,
+                findings,
+                live,
+            },
+            cause => DeployOutcome::Failed {
+                step,
+                reason,
+                live,
+                cause,
+            },
+        }
+    }
+}
+
+const NOT_REVERSED: &str = "Its migrations have already run and were not reversed";
+
+/// Laravel says `Nothing to migrate.` when there was none.
+fn ran_migrations(event: &StepEvent) -> bool {
+    matches!(event, StepEvent::Output { key, line, .. }
+        if *key == keys::MIGRATE && line.text.contains("Running migrations."))
+}
+
 const RESTORED_FAILED: &str = "Rolled back, but the previous release is failing too: the server may be the problem";
 
 // Use the journal host's clock unless the switch was cut short.
@@ -583,7 +694,8 @@ fn has_control(control: &[String], message: &str) -> bool {
     control.iter().any(|line| line == message)
 }
 
-/// The 4 steps that put a kept release back live (US-4). Migrations are not reversed.
+/// The steps that put a kept release back live (US-4): 4, and one more when the release is tried first.
+/// Migrations are not reversed.
 #[derive(Debug, Clone)]
 pub struct RollbackPlan {
     scripts: Scripts,
@@ -632,27 +744,22 @@ impl RollbackPlan {
         server.validate()?;
         let (sha, _) = parse_release_folder(folder)?;
         let scripts = Scripts::new(server, site, &options)?;
-        let commands = vec![
-            scripts.rollback_switch_command(folder),
-            scripts.restart_command(true),
-            scripts.interrupt_command(),
-        ];
-        let mut steps: Vec<PlannedStep> = [
+        let (mut commands, mut labels) = if scripts.tries {
+            (
+                vec![scripts.rollback_try_command(folder)?, scripts.switch_command(folder)],
+                vec![(keys::TRY_RELEASE, "Try the chosen release")],
+            )
+        } else {
+            (vec![scripts.rollback_switch_command(folder)], Vec::new())
+        };
+        commands.extend([scripts.restart_command(true), scripts.interrupt_command()]);
+        labels.extend([
             (keys::SWITCH, "Switch to the chosen release"),
             (keys::RESTART, "Restart the app and workers"),
             (keys::SCHEDULE_INTERRUPT, "Interrupt the scheduler"),
-        ]
-        .into_iter()
-        .zip(&commands)
-        .zip(1u8..)
-        .map(|(((key, label), command), position)| PlannedStep {
-            position,
-            key,
-            label,
-            command: command.display.clone(),
-        })
-        .collect();
-        steps.push(scripts.health_step(4));
+        ]);
+        let mut steps = planned(&labels, &commands);
+        steps.push(scripts.health_step(&steps));
         Ok(Self {
             scripts,
             sha: sha.to_owned(),
@@ -663,13 +770,14 @@ impl RollbackPlan {
         })
     }
 
-    /// The 4 steps.
+    /// The steps, in order.
     pub fn steps(&self) -> &[PlannedStep] {
         &self.steps
     }
 }
 
-/// Puts a kept release back live: switch, restart, `schedule:interrupt`, health check.
+/// Puts a kept release back live: a trial if there is one, switch, restart, `schedule:interrupt`, health
+/// check.
 ///
 /// When the health check fails, `current` stays on the chosen release: the owner asked for it.
 pub async fn run_rollback<R, H, O>(plan: &RollbackPlan, runner: &R, health: &H, observer: &mut O) -> RollbackOutcome
@@ -678,13 +786,38 @@ where
     H: HealthChecker + ?Sized,
     O: Observer + ?Sized,
 {
-    let steps = &plan.steps;
+    let (steps, health_step) = plan.steps.split_at(plan.steps.len() - 1);
+    let health_step = &health_step[0];
     let mut previous = None;
     let mut switched = false;
     let mut interrupted = false;
     let mut since = switch_time();
     let mut failure = None;
     for (index, (planned, command)) in steps.iter().zip(&plan.commands).enumerate() {
+        if planned.key == keys::TRY_RELEASE {
+            let tried = Tried {
+                folder: &plan.folder,
+                migrated: false,
+                kept: true,
+            };
+            let Err(refused) = plan
+                .scripts
+                .try_release(runner, observer, planned, command, tried)
+                .await
+            else {
+                continue;
+            };
+            step::finish(observer, planned, refused.started, &Err(refused.reason.clone()));
+            skip_from(observer, &plan.steps, index + 1, "An earlier step failed.");
+            return RollbackOutcome::Failed {
+                step: planned.key,
+                reason: refused.reason,
+                switched,
+                interrupted,
+                cause: refused.cause,
+                restored_healthy: None,
+            };
+        }
         let run = run_command_step(runner, observer, planned, command).await;
         if planned.key == keys::SWITCH {
             since = switched_at(&run.control).unwrap_or(since);
@@ -694,7 +827,7 @@ where
         interrupted |= planned.key == keys::RESTART && run.lost;
         if let Err(reason) = run.result {
             if !switched {
-                skip_from(observer, steps, index + 1, "An earlier step failed.");
+                skip_from(observer, &plan.steps, index + 1, "An earlier step failed.");
                 return RollbackOutcome::Failed {
                     step: planned.key,
                     reason,
@@ -704,13 +837,13 @@ where
                     restored_healthy: None,
                 };
             }
-            skip_from(observer, &steps[..3], index + 1, "An earlier step failed.");
+            skip_from(observer, steps, index + 1, "An earlier step failed.");
             failure = Some((planned.key, reason));
             break;
         }
     }
 
-    let planned = &steps[3];
+    let planned = health_step;
     let started = step::start(observer, planned);
     if let Err((reason, cause)) = plan
         .scripts
@@ -1173,6 +1306,8 @@ struct Scripts {
     postgres_here: bool,
     never_worked: Vec<String>,
     command_timeout: Duration,
+    /// Whether a release is tried before its switch.
+    tries: bool,
 }
 
 impl Scripts {
@@ -1186,6 +1321,7 @@ impl Scripts {
             return Err(ValidationError::KeepReleases.into());
         }
         Ok(Self {
+            tries: options.try_release && site.php.is_some(),
             site,
             web_server: server.web_server,
             root: !server.needs_sudo(),
@@ -1208,9 +1344,8 @@ impl Scripts {
     ) -> Result<(), (String, Cause)> {
         let check = health_check(&self.site, options, runner, health, observer, planned).await;
         if let Err(error) = check.result {
-            let cause = self
-                .diagnose(runner, observer, planned, since, check.last_status, true)
-                .await;
+            let answered = check.last_status.map(|status| (self.site.health_path.as_str(), status));
+            let cause = self.diagnose(runner, observer, planned, since, answered, true).await;
             return Err((format!("{RESTORED_FAILED}. {error}"), cause));
         }
         step::say(observer, planned, "The previous release is up again.".into());
@@ -1223,17 +1358,26 @@ impl Scripts {
         observer: &mut (impl Observer + ?Sized),
         planned: &PlannedStep,
         since: u64,
-        last_status: Option<u16>,
+        answered: Option<(&str, u16)>,
         restored: bool,
     ) -> Cause {
-        let mut cause = diagnosis::inspect(runner, &self.site, self.agent, self.root, self.postgres_here, since)
-            .await
-            .unwrap_or_else(|| {
-                step::say(observer, planned, "Diagnosis unavailable.".into());
-                Cause::Unknown
-            });
-        if let Some(status) = last_status {
-            cause.add_health_response(&self.site.health_path, status);
+        let trial = planned.key == keys::TRY_RELEASE;
+        let mut cause = diagnosis::inspect(
+            runner,
+            &self.site,
+            self.agent,
+            self.root,
+            self.postgres_here,
+            since,
+            trial,
+        )
+        .await
+        .unwrap_or_else(|| {
+            step::say(observer, planned, "Diagnosis unavailable.".into());
+            Cause::Unknown
+        });
+        if let Some((path, status)) = answered {
+            cause.add_health_response(path, status);
         }
         if restored && let Cause::App(findings) = &mut cause {
             for finding in findings {
@@ -1246,6 +1390,84 @@ impl Scripts {
         cause
     }
 
+    /// Asks the release beside the live one, as a step that is still running when this fails.
+    async fn try_release(
+        &self,
+        runner: &(impl Runner + ?Sized),
+        observer: &mut (impl Observer + ?Sized),
+        planned: &PlannedStep,
+        command: &RemoteCommand,
+        tried: Tried<'_>,
+    ) -> Result<(), Refused> {
+        let started = step::start(observer, planned);
+        let refused = |reason, cause| Refused { started, reason, cause };
+        let (run, answer) = step::run_command_answer(runner, observer, planned, command).await;
+        if let Err(reason) = run.result {
+            let after = self.after_trial(runner, observer, planned, &tried, false).await;
+            if tried.kept {
+                // The check before the trial names missing extensions at its very end, for `missing`.
+                step::say(observer, planned, format!("{after}."));
+                return Err(refused(reason, Cause::Unknown));
+            }
+            return Err(refused(format!("{reason}. {after}"), Cause::Unknown));
+        }
+        let Ok(trial) = serde_json::from_str::<Trial>(&answer) else {
+            let after = self.after_trial(runner, observer, planned, &tried, false).await;
+            let reason = format!("The server gave no answer about the trial. {after}");
+            return Err(refused(reason, Cause::Unknown));
+        };
+        if let Some(why) = trial.left_out() {
+            step::skip(observer, planned, &why);
+            return Ok(());
+        }
+        if let Trial::Asked { pages, .. } = &trial {
+            for page in pages {
+                step::say(observer, planned, format!("Beside the live site, {}", page.said()));
+            }
+        }
+        let (Some(page), Trial::Asked { since, .. }) = (trial.failed(), &trial) else {
+            step::finish(observer, planned, started, &Ok(()));
+            return Ok(());
+        };
+        let answered = page.status.map(|status| (page.path.as_str(), status));
+        let cause = self
+            .diagnose(runner, observer, planned, *since, answered, tried.kept)
+            .await;
+        // A kept release was good once, and a mark lets the next deploy delete it.
+        let bad = !tried.kept && !matches!(cause, Cause::Server(_));
+        let after = self.after_trial(runner, observer, planned, &tried, bad).await;
+        Err(refused(
+            format!("{}. {after}", with_findings(page.said(), &cause)),
+            cause,
+        ))
+    }
+
+    /// Marks a `bad` release, and says what the trial means for visitors.
+    async fn after_trial(
+        &self,
+        runner: &(impl Runner + ?Sized),
+        observer: &mut (impl Observer + ?Sized),
+        planned: &PlannedStep,
+        tried: &Tried<'_>,
+        bad: bool,
+    ) -> String {
+        let command = self.after_trial_command(tried.folder, bad);
+        let run = step::run_command(runner, observer, planned, &command).await;
+        let mut after = if has_control(&run.control, "tried=live") {
+            // `optimize` wrote into the folder that serves.
+            "This is the live release, and its cached settings may have changed"
+        } else if has_control(&run.control, "tried=other") {
+            "Visitors did not see this"
+        } else {
+            "Nothing was switched"
+        }
+        .to_owned();
+        if tried.migrated {
+            after = format!("{after}. {NOT_REVERSED}");
+        }
+        after
+    }
+
     fn command(&self, key: &str, script: String, display: String, timeout: Duration) -> RemoteCommand {
         RemoteCommand {
             key: format!("deploy.{key}"),
@@ -1256,9 +1478,9 @@ impl Scripts {
         }
     }
 
-    fn health_step(&self, position: u8) -> PlannedStep {
+    fn health_step(&self, before: &[PlannedStep]) -> PlannedStep {
         PlannedStep {
-            position,
+            position: next(before),
             key: keys::HEALTH_CHECK,
             label: "Check the site is up",
             command: format!("GET {}", self.site.health_url()),
@@ -1613,6 +1835,35 @@ prune_not_live "$previous"
         )
     }
 
+    fn try_command(&self, folder: &str) -> Result<RemoteCommand, PlanError> {
+        Ok(self.command(
+            keys::TRY_RELEASE,
+            trial::command(self.site.id, folder, &self.site.health_path)?,
+            format!("GET {} from releases/{folder} on this server", self.site.health_path),
+            trial::LONGEST,
+        ))
+    }
+
+    /// Whether the release of a failed trial is the one that serves. Any other gets the mark when it is `bad`.
+    fn after_trial_command(&self, folder: &str, bad: bool) -> RemoteCommand {
+        let mark = if bad {
+            "if [ -d \"$rel\" ]; then : > \"$rel/.sokmo-not-live\"; fi\n"
+        } else {
+            ""
+        };
+        let body = format!(
+            r#"{header}if [ -L current ] && [ "$(basename "$(readlink current)")" = "$folder" ]; then
+  echo "sokmo:tried=live"
+  exit 0
+fi
+echo "sokmo:tried=other"
+{mark}"#,
+            header = self.header(folder),
+        );
+        let display = format!("look whether releases/{folder} is live");
+        self.command("after_trial", self.as_app(body), display, self.command_timeout)
+    }
+
     /// `storage:link` makes the links the app's configuration names, so they are checked again.
     fn links_stay_inside(&self) -> &'static str {
         if self.site.php.is_some() {
@@ -1625,23 +1876,38 @@ prune_not_live "$previous"
     /// Going back to a kept release. For PHP it is prepared again first: the server can have another
     /// PHP by now, and its cached configuration holds an old environment.
     fn rollback_switch_command(&self, folder: &str) -> RemoteCommand {
-        let mut command = self.switch_command(folder);
+        let command = self.switch_command(folder);
         if self.site.php.is_some() {
-            let kept = format!(
-                "{}linked \"$folder\" || fail \"Release $folder is not complete, so current stays where it is.\"\n{}",
-                self.header(folder),
-                self.links_stay_inside(),
-            );
-            // The app's own output must not pass for the lines the switch prints on standard output.
-            command.script = format!(
-                "set -eu\n{}\n{} >&2\n{} >&2\n{}",
-                self.app_line(&kept),
-                self.task(folder, ReleaseTask::Check),
-                self.task(folder, ReleaseTask::Optimize),
-                command.script,
-            );
-            command.timeout += self.optimize_time();
+            return self.prepared_again(folder, command);
         }
+        command
+    }
+
+    /// The same for a release that is tried first, so that the trial sees the caches it will have.
+    fn rollback_try_command(&self, folder: &str) -> Result<RemoteCommand, PlanError> {
+        let mut command = self.prepared_again(folder, self.try_command(folder)?);
+        if let Some(version) = self.site.php {
+            command.display = format!("{}; {}", ReleaseTask::Optimize.display(version), command.display);
+        }
+        Ok(command)
+    }
+
+    /// Checks and caches a kept PHP release before `command`.
+    fn prepared_again(&self, folder: &str, mut command: RemoteCommand) -> RemoteCommand {
+        let kept = format!(
+            "{}linked \"$folder\" || fail \"Release $folder is not complete, so current stays where it is.\"\n{}",
+            self.header(folder),
+            self.links_stay_inside(),
+        );
+        // The app's own output must not pass for what `command` prints on standard output.
+        command.script = format!(
+            "set -eu\n{}\n{} >&2\n{} >&2\n{}",
+            self.app_line(&kept),
+            self.task(folder, ReleaseTask::Check),
+            self.task(folder, ReleaseTask::Optimize),
+            command.script,
+        );
+        command.timeout += self.optimize_time();
         command
     }
 

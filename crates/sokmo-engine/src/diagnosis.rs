@@ -103,14 +103,15 @@ pub enum DatabasePlace {
     MysqlElsewhere,
 }
 
-/// The same fixed probes run on both paths. The agent supplies the verified UID.
-pub fn script(site: &SiteTarget, database: DatabasePlace, uid: Option<u32>, since: Option<u64>) -> String {
-    let units = site
-        .app_units()
-        .iter()
-        .map(|unit| quote(unit))
-        .collect::<Vec<_>>()
-        .join(" ");
+/// The same fixed probes run on both paths. The agent supplies the verified UID. With `trial` they are
+/// about the release that was tried beside the live one, so nothing of the live one counts.
+pub fn script(site: &SiteTarget, database: DatabasePlace, uid: Option<u32>, since: Option<u64>, trial: bool) -> String {
+    let units = if trial {
+        vec![site.trial_unit()]
+    } else {
+        site.app_units()
+    };
+    let units = units.iter().map(|unit| quote(unit)).collect::<Vec<_>>().join(" ");
     format!(
         "set -- {} {} '{}' '{}' {} {units}\n{}",
         quote(&site.user),
@@ -445,8 +446,9 @@ pub(crate) async fn inspect(
     root: bool,
     postgres_here: bool,
     since: u64,
+    trial: bool,
 ) -> Option<Cause> {
-    let mut command = crate::agent::site_diagnose(site.id, since);
+    let mut command = crate::agent::site_diagnose(site.id, since, trial);
     if root {
         // Only the agent puts a site into MySQL.
         let place = if postgres_here {
@@ -454,7 +456,7 @@ pub(crate) async fn inspect(
         } else {
             DatabasePlace::Elsewhere
         };
-        command.script = script(site, place, None, Some(since));
+        command.script = script(site, place, None, Some(since), trial);
     } else if !agent {
         return None;
     }

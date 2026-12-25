@@ -10,6 +10,7 @@ use super::*;
 use crate::registry::Access;
 
 mod extensions;
+mod trial;
 
 const OLD: PhpVersion = PhpVersion::V8_4;
 const NEW: PhpVersion = PhpVersion::V8_5;
@@ -28,6 +29,16 @@ struct Server {
     live: Cell<[u16; 2]>,
     /// The same for the new version in the trial.
     tried: Cell<u16>,
+    /// What the trial answers before `tried`.
+    first: RefCell<Vec<u16>>,
+    /// `/proc/meminfo`, and what the sites may use and use.
+    memory: RefCell<String>,
+    /// What the kernel counts for the trial, and what systemd writes into the journal about it.
+    trial_events: RefCell<String>,
+    /// The starts of the trial with a kill in the journal. This one is `INVOCATION`.
+    kills: RefCell<Vec<&'static str>>,
+    /// A unit with the name of the trial that is not one of ours.
+    foreign: Cell<bool>,
     /// What the live site answers with chosen settings, on any version.
     chosen: Cell<u16>,
     /// The pool that the live PHP-FPM read, and the file that the web server read.
@@ -78,6 +89,11 @@ impl Server {
             trial: Cell::new(None),
             live: Cell::new([200, 200]),
             tried: Cell::new(200),
+            first: RefCell::default(),
+            trial_events: RefCell::default(),
+            kills: RefCell::default(),
+            foreign: Cell::new(false),
+            memory: RefCell::new("MemTotal: 4000000 kB\nMemAvailable: 2000000 kB\n".into()),
             chosen: Cell::new(200),
             pool: RefCell::default(),
             front: RefCell::default(),
@@ -241,6 +257,10 @@ impl Server {
     }
 }
 
+const INVOCATION: &str = "22222222222222222222222222222222";
+/// For `tried`: PHP-FPM says that it is ready, and is gone before the first question.
+const ENDS_AT_ONCE: u16 = 2;
+
 fn wanted() -> Wanted<'static> {
     Wanted {
         site: 1,
@@ -335,6 +355,9 @@ impl Server {
         if self.tried.get() == 0 {
             return (false, String::new());
         }
+        if self.tried.get() == ENDS_AT_ONCE {
+            return (true, String::new());
+        }
         self.trial.set(
             PhpVersion::ALL
                 .into_iter()
@@ -425,6 +448,10 @@ impl Host for Server {
         if path == "/usr/lib/os-release" {
             return Ok(Some(format!("VERSION_CODENAME={}\n", self.codename.get())));
         }
+        if path.ends_with("/app-1_trial.service/memory.events") {
+            let events = self.trial_events.borrow();
+            return Ok((!events.is_empty()).then(|| events.clone()));
+        }
         if let Some(ini) = path.strip_prefix("/etc/php/8.") {
             // PHP 8.5 has no package for soap here.
             return Ok((ini != "5/mods-available/soap.ini").then(|| "; priority=25\nextension=x.so\n".into()));
@@ -451,7 +478,11 @@ impl Host for Server {
     fn page(&self, socket: &str, owner: Option<u32>, page: &Page, _: Duration) -> Result<u16> {
         self.step(format!("ask {socket}"))?;
         assert_eq!((page.domain, page.path), ("app1.example.com", "/up"));
-        assert_eq!(page.release, "/home/site_1/app-1/releases/1111111aaaaaaa-7");
+        let trial = socket == "/run/app-1_trial/web.sock";
+        assert!(
+            page.release == "/home/site_1/app-1/releases/1111111aaaaaaa-7"
+                || trial && page.release == "/home/site_1/app-1/releases/2222222bbbbbbb-8"
+        );
         let status = match socket {
             "/run/app-1-web.sock" => {
                 assert_eq!(owner, None);
@@ -468,7 +499,12 @@ impl Host for Server {
             "/run/app-1_trial/web.sock" => {
                 assert_eq!(owner, Some(1234));
                 assert!(self.trial.get().is_some());
-                self.tried.get()
+                let mut first = self.first.borrow_mut();
+                if first.is_empty() {
+                    self.tried.get()
+                } else {
+                    first.remove(0)
+                }
             }
             _ => bail!("unexpected {socket}"),
         };
@@ -499,14 +535,53 @@ impl Host for Server {
         // Reading needs no crash of its own: a crash there is one at the next change.
         let changes = match (program, args[0]) {
             (SYSTEMD_RUN, _) => true,
-            (SYSTEMCTL, verb) => !["is-active", "is-system-running"].contains(&verb),
+            (SYSTEMCTL, verb) => !["is-active", "is-system-running", "show"].contains(&verb),
             _ => false,
         };
         if changes {
             self.step(format!("{program} {}", args.join(" ")))?;
         }
         Ok(match (program, args[0]) {
-            ("/usr/bin/cat", _) => "MemTotal: 4000000 kB\n".into(),
+            ("/usr/bin/cat", _) => {
+                let gone = args.iter().any(|path| path.contains("_trial"));
+                assert!(!gone, "cat says into the log of the deploy that the file is gone");
+                self.memory.borrow().clone()
+            }
+            ("/usr/bin/timeout", _) => {
+                assert_eq!(args[1], "/usr/bin/journalctl");
+                assert!(args.iter().any(|arg| arg.starts_with("--since=@1")), "{args:?}");
+                if args.contains(&"_PID=1") {
+                    assert!(args.contains(&"MESSAGE_ID=fe6faa94e7774663a0da52717891d8ef"));
+                    let of = args.iter().find_map(|arg| arg.strip_prefix("INVOCATION_ID="));
+                    let kills = self.kills.borrow();
+                    let found = kills.iter().filter(|kill| of.is_none_or(|of| of == **kill));
+                    found.map(|_| "A process was killed.\n").collect()
+                } else {
+                    assert_eq!(
+                        args[args.len() - 2..],
+                        ["_UID=1234", &format!("_SYSTEMD_INVOCATION_ID={INVOCATION}")]
+                    );
+                    self.calls.borrow_mut().push("read the journal of app-1_trial".into());
+                    String::new()
+                }
+            }
+            (SYSTEMCTL, "show") if args[1] == "--property=InvocationID" => {
+                assert_eq!(args[2..], ["--value", "app-1_trial.service"]);
+                if self.trial.get().is_some() {
+                    format!("{INVOCATION}\n")
+                } else {
+                    "\n".into()
+                }
+            }
+            (SYSTEMCTL, "show") => {
+                assert_eq!(args[..args.len() - 1], ["show", "--property=Transient", "--value"]);
+                if self.trial.get().is_some() && !self.foreign.get() {
+                    "yes\n"
+                } else {
+                    "no\n"
+                }
+                .into()
+            }
             ("/usr/bin/install", _) => {
                 assert_eq!(args, ["-d", "-m", "0755", jobs::FOLDER]);
                 String::new()
@@ -1085,7 +1160,7 @@ fn a_trial_that_fails_leaves_nothing_and_the_live_site_alone() {
         let (told, problem) = server.run();
         assert_eq!((problem, health(&told)), (Some(JobProblem::TrialFailed), answer));
         assert_eq!(steps(&told), [JobStep::Checking, JobStep::Trying]);
-        assert_eq!(server.called("stop app-1_trial.service"), 1);
+        assert_eq!(server.called("stop app-1_trial.service"), usize::from(tried != 0));
         server.untouched();
     }
 }
@@ -1242,7 +1317,7 @@ fn a_trial_has_the_sandbox_of_the_site_and_ends_with_the_job() {
     let record = server.record();
     let (next, files) = on(&server, &record, wanted().marker(&record)).unwrap();
     let site = next.site.target().unwrap();
-    let args = trial_args(&site, NEW, &files.web.contents, JOB).unwrap();
+    let args = trial_args(&site, NEW, &files.web.contents, Some(JOB)).unwrap();
     for expected in [
         "--uid=site_1",
         "--service-type=notify",
@@ -1269,6 +1344,8 @@ fn a_trial_has_the_sandbox_of_the_site_and_ends_with_the_job() {
     let text = args.join("\n");
     assert!(!text.contains("[Install]") && !text.contains("FPM_SOCKETS") && !text.contains("WantedBy"));
     assert!(text.ends_with("--fpm-config\n/run/app-1_trial.conf"));
+    // The same program with the same OPcache.
+    assert!(text.contains("\n--\n/usr/sbin/php-fpm8.5\n-d\nopcache.memory_consumption=256\n-d\n"));
 
     let pool = &files.php.unwrap().pool.contents;
     let trial = trial_pool(&site, pool).unwrap();

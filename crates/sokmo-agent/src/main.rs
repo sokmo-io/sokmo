@@ -125,16 +125,17 @@ fn main() -> Result<()> {
         }
         ["site", "diagnose", id, options @ ..] => {
             ensure!(data.is_empty(), "Unexpected input");
-            let since = match options {
-                [] => None,
-                ["--since", time] => Some(time.parse()?),
-                _ => bail!("Expected --since <unix seconds>"),
+            let (since, trial) = match options {
+                [] => (None, false),
+                ["--since", time] => (Some(time.parse()?), false),
+                ["--since", time, "--trial"] => (Some(time.parse()?), true),
+                _ => bail!("Expected --since <unix seconds> [--trial]"),
             };
             // Neither the locks nor the registry directories may be created by this operation.
             System.check_directory("/var/lib/sokmo")?;
             System.check_directory(registry::DIR)?;
             registry::check_parents()?;
-            let report = diagnose(&System, &registry::load()?, id.parse()?, since)?;
+            let report = diagnose(&System, &registry::load()?, id.parse()?, since, trial)?;
             println!("{}", serde_json::to_string_pretty(&report)?);
             return Ok(());
         }
@@ -283,7 +284,7 @@ fn main() -> Result<()> {
         | ["site", "remove", id]
         | ["site", "remove", id, "--drop-database"]
         | ["site", "keys", id]
-        | ["site", "release", id, _, _]
+        | ["site", "release" | "try", id, _, _]
         | ["site", "pg-ca" | "database-ca", id]
         | ["db", "create", id]
         | ["db", "login", id, "add" | "remove"] => id.parse()?,
@@ -293,7 +294,7 @@ fn main() -> Result<()> {
         ensure!(data.is_empty(), "Unexpected input");
         return unregister(&System, &records, id, args.len() == 4);
     }
-    if matches!(args.as_slice(), ["site", "release", ..] | ["unit", ..])
+    if matches!(args.as_slice(), ["site", "release" | "try", ..] | ["unit", ..])
         && !matches!(args.as_slice(), ["unit", _, "is-active", _])
         && let Some(record) = records.iter().find(|r| r.site.id == id)
     {
@@ -324,6 +325,20 @@ fn main() -> Result<()> {
         }
         // No message of its own: the last line is the app's, which says what went wrong.
         std::process::exit(code);
+    }
+    if let ["site", "try", _, folder, path] = args.as_slice() {
+        ensure!(data.is_empty(), "Unexpected input");
+        change::deploy_goes_on(&System, id, change::trial::LONGEST + change::BETWEEN_COMMANDS)?;
+        // The lock of this site stays, and the others go on.
+        drop(locks);
+        let pace = change::trial::Pace::default();
+        let trial = change::trial::try_release(&System, record, &site, &files, folder, &[path], &pace);
+        let silent = match &trial {
+            Ok(trial) if trial.failed().is_none() => change::BETWEEN_COMMANDS,
+            _ => change::LAST_COMMAND,
+        };
+        let _ = change::deploy_goes_on(&System, id, silent);
+        return say(&trial?);
     }
     if let ["site", operation @ ("pg-ca" | "database-ca"), _] = args.as_slice() {
         ensure!(
@@ -388,7 +403,7 @@ fn command_locks(host: &impl Host, args: &[&str], data: &[u8]) -> Result<(Option
         ["site", "apply"] => Some(serde_json::from_slice::<SiteSpec>(data)?.id),
         // It only asks.
         ["unit", _, "is-active", _] => None,
-        ["unit", id, _, _] | ["site", "remove", id, ..] | ["site", "release", id, _, _] => Some(id.parse()?),
+        ["unit", id, _, _] | ["site", "remove", id, ..] | ["site", "release" | "try", id, _, _] => Some(id.parse()?),
         _ => None,
     };
     let own = id.map(|id| host::own_lock(host, id)).transpose()?;
@@ -427,7 +442,14 @@ fn registered<'a>(
     Ok((record, site, files, legacy))
 }
 
-fn diagnose(host: &impl Host, records: &[Record], id: u64, since: Option<u64>) -> Result<sokmo_engine::Diagnosis> {
+/// With `trial`, of the release that was tried beside the live one.
+fn diagnose(
+    host: &impl Host,
+    records: &[Record],
+    id: u64,
+    since: Option<u64>,
+    trial: bool,
+) -> Result<sokmo_engine::Diagnosis> {
     let (record, site, _, _) = registered(host, records, id)?;
     let place = if record.site.database_kind != DatabaseKind::Postgresql {
         DatabasePlace::Mysql
@@ -442,7 +464,7 @@ fn diagnose(host: &impl Host, records: &[Record], id: u64, since: Option<u64>) -
         }
     };
     let since = since.max(registry::began(host, id)?);
-    let script = sokmo_engine::diagnosis::script(&site, place, Some(record.uid), since);
+    let script = sokmo_engine::diagnosis::script(&site, place, Some(record.uid), since, trial);
     let output = host.exec("/usr/bin/dash", &["-c", &script])?;
     sokmo_engine::Diagnosis::from_report(&output).context("Incomplete diagnosis")
 }
@@ -1625,6 +1647,10 @@ fn journal_source(site: &SiteTarget, uid: u32, kind: &str, since: Option<u64>) -
     let unit = match kind {
         "web" => {
             filters.push(format!("_SYSTEMD_UNIT={}", site.web_unit()));
+            // A release that never went live says there why.
+            if site.php.is_some() {
+                filters.push(format!("_SYSTEMD_UNIT={}", site.trial_unit()));
+            }
             site.web_unit()
         }
         "worker" => {

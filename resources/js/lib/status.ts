@@ -287,6 +287,7 @@ const stepNames: Record<string, string> = {
     download: 'Download',
     link_shared: 'Link',
     migrate: 'Migrate',
+    try_release: 'Trial',
     switch: 'Switch',
     restart: 'Restart',
     schedule_interrupt: 'Scheduler',

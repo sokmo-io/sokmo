@@ -799,6 +799,7 @@ impl Host for Machine {
                 ""
             }
             ("/usr/sbin/usermod" | "/usr/bin/pkill", _) => "",
+            (SYSTEMCTL, "show") if args.contains(&"--property=Transient") => "yes\n",
             (SYSTEMCTL, _) | ("/usr/bin/perl", _) | ("/usr/bin/caddy" | "/usr/sbin/nginx", _) => "",
             _ => panic!("Unexpected {call}"),
         };
@@ -1751,12 +1752,14 @@ fn caddy_preserves_other_global_options_and_custom_servers() -> Result<()> {
 fn diagnosis_requires_a_registered_site_and_only_reads_it() -> Result<()> {
     let (host, record) = upgrade();
     host.calls.borrow_mut().clear();
-    assert!(matches!(crate::diagnose(&host, &[], 1, None), Err(error) if error.to_string() == "Unregistered site"));
+    assert!(
+        matches!(crate::diagnose(&host, &[], 1, None, false), Err(error) if error.to_string() == "Unregistered site")
+    );
     assert!(host.calls.borrow().is_empty());
     let file = format!("{}/shared/.env", record.site.target()?.base_dir);
     host.install(&file, Some("DATABASE_URL=postgres://shop:secret@127.0.0.1:5432/shop\n"))?;
     host.calls.borrow_mut().clear();
-    let report = crate::diagnose(&host, &[record], 1, Some(123))?;
+    let report = crate::diagnose(&host, &[record], 1, Some(123), false)?;
     let data = serde_json::to_value(report)?;
     assert_eq!(data["web"]["ActiveState"], "failed");
     assert_eq!(data["web"]["SubState"], "failed");
@@ -1802,7 +1805,7 @@ fn diagnosis_asks_postgresql_only_for_a_site_that_has_its_data_there() -> Result
         host.install("/var/lib/sokmo/role.json", Some(&format!("\"{role}\"")))?;
         let file = format!("{}/shared/.env", record.site.target()?.base_dir);
         host.install(&file, Some(&environment))?;
-        let data = serde_json::to_value(crate::diagnose(&host, &[record], 1, Some(123))?)?;
+        let data = serde_json::to_value(crate::diagnose(&host, &[record], 1, Some(123), false)?)?;
         let counted = data["postgres"]["max_connections"].is_number();
         assert_eq!(counted, asked, "{role} {environment}");
         assert_eq!(data["postgres"]["active"], true);

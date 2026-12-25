@@ -306,10 +306,11 @@ pub fn apply(
 }
 
 /// Inspect a registered site since the release switch.
-pub fn site_diagnose(id: u64, since: u64) -> RemoteCommand {
+pub fn site_diagnose(id: u64, since: u64, trial: bool) -> RemoteCommand {
+    let trial = if trial { " --trial" } else { "" };
     RemoteCommand {
         key: "site.diagnose".into(),
-        script: format!("{HELPER} site diagnose {id} --since {since}"),
+        script: format!("{HELPER} site diagnose {id} --since {since}{trial}"),
         display: format!("Diagnose site {id}"),
         stdin: None,
         timeout: std::time::Duration::from_secs(15),

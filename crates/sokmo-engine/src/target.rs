@@ -321,6 +321,11 @@ impl SiteTarget {
         format!("{}-web.service", self.slug())
     }
 
+    /// The service of a PHP trial. No site can have `_` in its name, so it is never the one of another site.
+    pub fn trial_unit(&self) -> String {
+        format!("{}_trial.service", self.slug())
+    }
+
     /// Where PHP finds the ini files of the site's own extensions. `None` without any.
     pub fn php_ini_folder(&self) -> Option<String> {
         extensions::folder(self.slug(), self.php?, self.php_extensions)

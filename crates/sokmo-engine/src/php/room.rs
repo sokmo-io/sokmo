@@ -71,6 +71,10 @@ pub fn sites_memory(memory: u64) -> (u64, u64) {
 const SITE: u64 = 45;
 const PROCESS: u64 = 6;
 
+/// How much has to be free before a second PHP-FPM tries a release, in MiB. It takes [`SITE`] for a large
+/// app; the example shop took 33 with two processes. The server keeps as much again.
+pub const TRIAL: u64 = 2 * SITE;
+
 /// How a PHP site keeps its processes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PhpPool {

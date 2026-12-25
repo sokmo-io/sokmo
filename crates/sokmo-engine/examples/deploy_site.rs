@@ -3,7 +3,8 @@
 //!
 //! `deploy_site deploy <site.json> <sha> <url>`, `rollback <site.json> <sha>`, or
 //! `write-env <site.json>` and `environment <site.json>` with the new `.env` on standard input. The
-//! last one also makes the running site use it.
+//! last one also makes the running site use it. With `SOKMO_TRY_RELEASE=1`, a release is tried beside the
+//! live one first.
 
 use std::io::Read;
 use std::process::ExitCode;
@@ -35,12 +36,25 @@ async fn main() -> Result<ExitCode, Failure> {
     };
     let runner = LocalRunner::new();
     let health = HttpHealthChecker::new(Duration::from_secs(10))?;
-    let options = DeployOptions::default();
+    // Only an agent that can may be asked for it.
+    let options = DeployOptions {
+        try_release: std::env::var_os("SOKMO_TRY_RELEASE").is_some(),
+        ..DeployOptions::default()
+    };
     let mut show = |event: StepEvent| match event {
         StepEvent::Output { key, line, .. } => println!("{key}: {}", line.text),
         StepEvent::Finished {
-            key, status, duration, ..
-        } => println!("{key}: {status:?} in {} ms", duration.as_millis()),
+            key,
+            status,
+            duration,
+            message,
+            ..
+        } => {
+            if let Some(message) = message {
+                println!("{key}: {message}");
+            }
+            println!("{key}: {status:?} in {} ms", duration.as_millis());
+        }
         _ => {}
     };
     let passed = match (*action, rest) {

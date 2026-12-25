@@ -187,6 +187,8 @@ fn a_site_that_works_says_so_for_every_part() {
         assert!(calls.contains("ask app1.example.com/up"));
         assert!(calls.contains("runuser -u site_1 -- /usr/bin/head -c 262144 -- /home/site_1/app-1/shared/.env"));
         assert!(calls.contains("--since=@1700000000") && calls.contains("_UID=1234 _SYSTEMD_UNIT=app-1-web.service"));
+        // A release that never went live is not why the site is down.
+        assert!(!calls.contains("_trial"));
         for changes in ["restart", "start ", "stop", "reload", "write"] {
             assert!(!calls.contains(changes), "{changes}: {calls}");
         }

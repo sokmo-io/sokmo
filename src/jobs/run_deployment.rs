@@ -1,6 +1,6 @@
 use laravel::config::Section;
 use laravel::container::Inject;
-use laravel::model::update;
+use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::queue::{Queueable, job};
 use sokmo_engine::agent::{MIGRATE_LIVE_AGENT, SITE_ANSWER_AGENT};
@@ -85,6 +85,7 @@ impl RunDeployment {
         let steps = deployment.steps().order_by(DeploymentStep::position).get().await?;
         let is_rollback = !steps.iter().any(|step| step.key == DEPLOY_STEPS[0].0);
         let mut sink = DeploymentSteps {
+            deployment_id: deployment.id,
             release_id: release.id,
             steps,
             redactor: Redactor::for_site(&site),
@@ -392,7 +393,7 @@ async fn deploy(
     };
     let plan =
         DeployPlan::new(&connection.target, target, engine_release, options).map_err(|error| error.to_string())?;
-    let synced = sink.plan(plan.steps()).await;
+    sink.plan(plan.steps()).await?;
 
     let health = remote.health();
     let (observer, events) = step_log::channel();
@@ -440,7 +441,7 @@ async fn deploy(
         },
     };
 
-    Ok((ending, synced.and(stored)))
+    Ok((ending, stored))
 }
 
 async fn rollback(
@@ -454,7 +455,7 @@ async fn rollback(
     let target = site.target().map_err(|error| error.to_string())?;
     let plan =
         RollbackPlan::new(&connection.target, target, &release.folder(), options).map_err(|error| error.to_string())?;
-    let synced = sink.plan(plan.steps()).await;
+    sink.plan(plan.steps()).await?;
 
     let health = remote.health();
     let (observer, events) = step_log::channel();
@@ -486,7 +487,7 @@ async fn rollback(
         }
     };
 
-    Ok((ending, synced.and(stored)))
+    Ok((ending, stored))
 }
 
 /// Lets the engine ask the app itself, so that another server cannot answer for it. An older agent cannot.
@@ -498,6 +499,7 @@ async fn options(config: &Sokmo, server: &Server, site: &Site, dns: &dyn dns::Re
             .is_ok_and(|found| found.status == "elsewhere");
     DeployOptions {
         ask_app,
+        try_release: actions::deployments::tries_first(server, site),
         domain_elsewhere,
         postgres_here: site.database == "local" && site.database_program() == DatabaseKind::Postgresql,
         ..config.deploy_options()
@@ -534,6 +536,7 @@ fn resting_status(site: &Site) -> SiteStatus {
 
 /// The deployment's step rows, updated as the engine reports.
 struct DeploymentSteps {
+    deployment_id: u64,
     release_id: u64,
     steps: Vec<DeploymentStep>,
     redactor: Redactor,
@@ -544,20 +547,62 @@ impl DeploymentSteps {
         self.steps.iter_mut().find(|step| step.position == position)
     }
 
-    /// Copies the engine's labels and commands onto the rows queued for this deployment.
-    async fn plan(&mut self, planned: &[PlannedStep]) -> laravel::Result<()> {
-        for planned in planned {
-            if let Some(step) = self.step(i16::from(planned.position)) {
-                update!(step {
-                    key: planned.key,
-                    label: planned.label,
-                    command: &planned.command,
-                })
-                .await?;
+    /// Copies the engine's labels and commands onto the rows queued for this deployment. The agent can
+    /// have another version by now, and then there is a step more or less. The engine reports to these
+    /// rows, so without them nothing begins.
+    async fn plan(&mut self, planned: &[PlannedStep]) -> Result<(), String> {
+        match self.save_plan(planned).await {
+            Ok(steps) => {
+                self.steps = steps;
+                Ok(())
+            }
+            Err(error) => {
+                tracing::error!(deployment_id = self.deployment_id, %error, "could not save the steps");
+                Err("Sokmo could not save the steps, so it did not begin. Try again.".to_owned())
             }
         }
+    }
 
-        Ok(())
+    async fn save_plan(&self, planned: &[PlannedStep]) -> laravel::Result<Vec<DeploymentStep>> {
+        let deployment_id = self.deployment_id;
+        laravel::db::transaction(async |_| {
+            let mut steps = Vec::with_capacity(planned.len());
+            for planned in planned {
+                let position = i16::from(planned.position);
+                let step = match self.steps.iter().find(|step| step.position == position) {
+                    Some(queued) => {
+                        let mut step = queued.clone();
+                        update!(step {
+                            key: planned.key,
+                            label: planned.label,
+                            command: &planned.command,
+                        })
+                        .await?;
+                        step
+                    }
+                    None => {
+                        create!(DeploymentStep {
+                            deployment_id,
+                            position,
+                            key: planned.key,
+                            label: planned.label,
+                            command: &planned.command,
+                        })
+                        .await?
+                    }
+                };
+                steps.push(step);
+            }
+            DeploymentStep::query()
+                .filter(
+                    DeploymentStep::deployment_id.eq(deployment_id)
+                        & DeploymentStep::position.gt(i16::try_from(planned.len())?),
+                )
+                .delete()
+                .await?;
+            Ok(steps)
+        })
+        .await
     }
 
     /// Fails the first step with `reason` and skips the rest: nothing ran on the server.
