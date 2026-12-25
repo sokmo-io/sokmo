@@ -1,0 +1,52 @@
+# Developer documentation
+
+These pages describe how Sokmo works inside and what it does on your servers. The guide for using the panel is on [sokmo.io/docs](https://sokmo.io/docs/).
+
+## How it is built
+
+| Page | What it covers |
+|---|---|
+| [Architecture](architecture.md) | The panel, the agent, the servers and a deploy |
+| [Server scripts](../ops/README.md) | Every script and template that runs on a server |
+| [Checking the layout](responsive.md) | Finding layout problems on phones, tablets and zoomed pages |
+| [Decisions](decisions/) | The design decisions so far, and why |
+
+## Servers and sites
+
+| Page | What it covers |
+|---|---|
+| [Rust, Go and PHP versions](build-versions.md) | Pinning and raising the version that builds an app |
+| [Connect servers](connect-servers.md) | What a server needs, and what happens to programs that run there already |
+| [The domains of a site](domains.md) | The main domain, redirects, and what to do when `www` and the bare domain change places |
+| [Protection of a site](protection.md) | Turning scanners away, limits for sign-ins and requests, and who is allowed |
+| [The security checks of a server](security-checks.md) | The 14 checks, who recommends them, and what is left out |
+| [Versions that get fixes](supported-versions.md) | Which versions get fixes, and the list of parts in each release |
+
+## Data
+
+| Page | What it covers |
+|---|---|
+| [Backups](backups.md) | Backing up databases on a schedule, what gets deleted, the key that opens a backup, and restoring by hand |
+| [What your panel sends out](connections.md) | Every connection to the outside, why it is made and how to turn it off |
+| [What your panel keeps](data.md) | How long each kind of data stays, and what is left after a site or a person is removed |
+
+## Being told, and telling others
+
+| Page | What it covers |
+|---|---|
+| [Status pages](status-pages.md) | Public pages with uptime and incidents, and what they never show |
+| [MCP](mcp.md) | Connecting agents and the tools they can use |
+| [Notifications](notifications.md) | Channels, quiet hours, the daily summary and the sign of life |
+| [Mail for the panel](mail.md) | Sending invitations and alerts by email |
+
+## Connecting a server to a local panel
+
+Use an empty panel with your own account, not the demo data.
+
+1. Set `APP_URL` in `.env` to a public `https://` address that the server can reach.
+2. Run the scheduler in a second terminal, for health checks and backups: `cargo run -- schedule:work`. `npm run dev` does not start it.
+3. Add the server in the panel. [Connect servers](connect-servers.md) lists what it needs and what happens to programs that already run on it.
+
+Do not run the scheduler with the demo data. Its sites do not exist, so they would be shown as down.
+
+`cargo run -- db:seed fleet` adds a second demo team with 20 servers and 400 sites.
