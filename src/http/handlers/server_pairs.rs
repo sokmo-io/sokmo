@@ -13,6 +13,7 @@ use crate::actions::droplets::STALLED_MINUTES;
 use crate::actions::found_programs::{self, FoundRow};
 use crate::actions::server_pairs::{self, NewHalf, NewPair};
 use crate::actions::{connect, own_pairs};
+use crate::http::handlers::servers::SETUP_REASON_HIDDEN;
 use crate::http::resources::{MetricsSnapshot, ServerReading};
 use crate::models::{
     ConnectToken, DigitaloceanAccountPolicy, Droplet, DropletProblem, DropletState, POSTGRES_DEFAULT, PairNetwork,
@@ -378,7 +379,7 @@ impl PairProblem {
 }
 
 /// The pairs of a project that are not connected yet, or that wait for their first site.
-pub async fn making(project: &Project) -> laravel::Result<Vec<MakingPair>> {
+pub async fn making(project: &Project, may_manage: bool) -> laravel::Result<Vec<MakingPair>> {
     let servers = Server::query()
         .filter(Server::project_id.eq(project.id) & Server::team_id.eq(project.team_id))
         .select_column(Server::id);
@@ -398,17 +399,17 @@ pub async fn making(project: &Project) -> laravel::Result<Vec<MakingPair>> {
         {
             continue;
         }
-        shown.push(MakingPair::of(pair).await?);
+        shown.push(MakingPair::of(pair, may_manage).await?);
     }
     Ok(shown)
 }
 
 impl MakingPair {
-    async fn of(pair: ServerPair) -> laravel::Result<Self> {
+    async fn of(pair: ServerPair, may_manage: bool) -> laravel::Result<Self> {
         let kind = pair.program();
         let added = ServerDatabase::on(pair.database_server_id).await?;
-        let (app, app_network) = MakingServer::of(pair.app_server_id).await?;
-        let (mut database, database_network) = MakingServer::of(pair.database_server_id).await?;
+        let (app, app_network) = MakingServer::of(pair.app_server_id, may_manage).await?;
+        let (mut database, database_network) = MakingServer::of(pair.database_server_id, may_manage).await?;
         let droplets = app.droplet && database.droplet;
         if kind != DatabaseKind::Postgresql {
             let state = added
@@ -455,7 +456,7 @@ fn lasted(from: Option<Timestamp>, to: Option<Timestamp>) -> Option<i64> {
 
 impl MakingServer {
     /// The server, and the private network that its droplet is in.
-    async fn of(id: u64) -> laravel::Result<(Self, Option<String>)> {
+    async fn of(id: u64, may_manage: bool) -> laravel::Result<(Self, Option<String>)> {
         let server = Server::find_or_fail(id).await?;
         let droplet = Droplet::for_server(id).await?;
         let rows = ProvisionStep::query()
@@ -502,7 +503,7 @@ impl MakingServer {
             ssh_port: server.ssh_port,
             size_label: server.size_label.clone(),
             os_version: server.os_version.clone(),
-            failure: Failure::of(&server, droplet),
+            failure: Failure::of(&server, droplet, may_manage),
             waits_for_you: waiting && (reported || stalled),
             id: server.public_id,
             name: server.name,
@@ -586,13 +587,20 @@ fn setup_steps(server: &Server, rows: Vec<ProvisionStep>) -> Vec<MakingStep> {
 }
 
 impl Failure {
-    fn of(server: &Server, droplet: Option<Droplet>) -> Option<Self> {
+    fn of(server: &Server, droplet: Option<Droplet>, may_manage: bool) -> Option<Self> {
+        let hidden = |reason: String| {
+            if may_manage {
+                reason
+            } else {
+                SETUP_REASON_HIDDEN.to_owned()
+            }
+        };
         let url = droplet.as_ref().map(Droplet::url);
         if server.status == ServerStatus::Failed {
             return Some(Self {
                 part: FailedPart::Setup,
                 message: "The setup of this server stopped.".to_owned(),
-                detail: server.provision_error.clone(),
+                detail: server.provision_error.clone().map(hidden),
                 may_still_run: true,
                 url,
                 scopes: None,

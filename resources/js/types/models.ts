@@ -290,7 +290,8 @@ export interface ServerDetail extends Omit<ServerSummary, 'sites'> {
     /** The droplet Sokmo made for this server. */
     droplet?: DropletDetail;
     /** Only present for owners who can install a key before setup. */
-    root_key_choices?: { id: PublicId; name: string; fingerprint: string; on_root: boolean; signed_in: boolean }[];
+    /** `id` is missing for a key that the person picked here and did not save in Settings. */
+    root_key_choices?: { id?: PublicId; name: string; fingerprint: string; on_root: boolean; signed_in: boolean }[];
     /** The public address of the other family, IPv6 beside IPv4 or IPv4 beside IPv6. */
     second_ip_address?: string | null;
     /** Whether the panel gets an answer there; null when it cannot tell. */

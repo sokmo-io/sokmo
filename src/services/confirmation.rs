@@ -21,7 +21,7 @@ pub fn forget(session: &Session) {
     session.forget(CONFIRMED_AT);
 }
 
-fn is_recent(session: &Session) -> bool {
+pub fn is_recent(session: &Session) -> bool {
     session.get::<u64>(CONFIRMED_AT).is_some_and(|at| {
         now_seconds()
             .checked_sub(at)

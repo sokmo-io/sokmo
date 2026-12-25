@@ -92,12 +92,17 @@ struct ConnectionState {
 
 #[derive(Serialize)]
 struct RootKeyRow {
-    id: Uuid,
+    /// Only for a key that the person saved.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<Uuid>,
     name: String,
     fingerprint: String,
     on_root: bool,
     signed_in: bool,
 }
+
+/// What people who do not manage servers read in place of the reason.
+pub(super) const SETUP_REASON_HIDDEN: &str = "An owner or admin can see why.";
 
 /// The droplet Sokmo creates or created for this server.
 #[derive(Serialize)]
@@ -233,7 +238,10 @@ struct ProvisionStepRow {
     started_at: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
     duration_ms: Option<i32>,
-    output: String,
+    /// What the step printed. It can name programs, addresses and settings of the server, so only people
+    /// who manage servers get it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    output: Option<String>,
     /// The server restarts in this step, or did.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     restarts: bool,
@@ -551,6 +559,9 @@ pub async fn show(
     };
     let provision_started = server.status != ServerStatus::Waiting;
     let setup_waits = server.setup_waits();
+    if !can_manage {
+        server.provision_error = server.provision_error.map(|_| SETUP_REASON_HIDDEN.to_owned());
+    }
     let steps = if !rows.is_empty() {
         rows.into_iter()
             .map(|step| ProvisionStepRow {
@@ -563,7 +574,7 @@ pub async fn show(
                 },
                 started_at: step.started_at.filter(|_| step.status == StepStatus::Running),
                 duration_ms: step.duration_ms,
-                output: step.output,
+                output: can_manage.then_some(step.output),
                 restarts: step.restarts,
             })
             .collect()
@@ -620,15 +631,33 @@ pub async fn show(
             .order_by(SshKey::id)
             .get()
             .await?;
+        let reported = token
+            .as_ref()
+            .map(|token| connect::claimable_keys(&server, token))
+            .unwrap_or_default();
+        // Picked on this page by this person. The other ones are among the saved keys.
+        let claimed: Vec<_> = reported
+            .into_iter()
+            .filter(|found| server.claimed_by(user.id, &found.fingerprint))
+            .filter(|found| !keys.iter().any(|key| key.fingerprint == found.fingerprint))
+            .map(|found| RootKeyRow {
+                id: None,
+                name: found.name(&server),
+                on_root: true,
+                signed_in: token.as_ref().is_some_and(|token| token.signed_in(&found.fingerprint)),
+                fingerprint: found.fingerprint,
+            })
+            .collect();
         Some(
             keys.into_iter()
                 .map(|key| RootKeyRow {
                     on_root: server.has_root_key(token.as_ref(), &key.fingerprint),
                     signed_in: token.as_ref().is_some_and(|token| token.signed_in(&key.fingerprint)),
-                    id: key.public_id,
+                    id: Some(key.public_id),
                     name: key.name,
                     fingerprint: key.fingerprint,
                 })
+                .chain(claimed)
                 .collect(),
         )
     } else {
@@ -929,7 +958,7 @@ fn provision_steps(server: &Server) -> Vec<ProvisionStepRow> {
                 status,
                 started_at: None,
                 duration_ms: None,
-                output: String::new(),
+                output: None,
                 restarts: false,
             }
         })

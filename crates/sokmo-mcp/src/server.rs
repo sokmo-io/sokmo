@@ -316,7 +316,7 @@ impl<P: PanelApi, A: AuditSink> ServerHandler for SokmoMcp<P, A> {
         let result = self.run(tool, &caller, arguments).await;
         let outcome = match &result {
             Ok(_) => AuditOutcome::Succeeded,
-            Err(PanelError::Denied) => AuditOutcome::Denied,
+            Err(PanelError::Denied | PanelError::NotAllowed(_)) => AuditOutcome::Denied,
             Err(error) => AuditOutcome::Failed(error.kind()),
         };
         let recorded = self

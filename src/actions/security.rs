@@ -21,7 +21,7 @@ use crate::actions::log_sources::has_agent;
 use crate::actions::php_versions::today;
 use crate::models::{
     BackupEvery, ProgramState, Runtime, SecurityAcceptance, Server, ServerChange, ServerMetric, ServerSecurity,
-    ServerUpdate, SetupStatus, Site,
+    ServerUpdate, SetupStatus, Site, Team,
 };
 use crate::services::commands::capture_data;
 use crate::services::remote::{Connection, private_key};
@@ -469,8 +469,24 @@ async fn known_keys(server: &Server) -> laravel::Result<BTreeMap<String, String>
     )
     .select_as()
     .await?;
-    let shown = server.verified_root_keys.iter();
-    Ok(shown.map(|key| (key.clone(), "Owner".to_owned())).chain(keys).collect())
+    let people: HashMap<u64, String> = Team::find_or_fail(server.team_id)
+        .await?
+        .users()
+        .get()
+        .await?
+        .into_iter()
+        .map(|user| (user.id, user.name))
+        .collect();
+    let claims = &server.claimed_root_keys;
+    let picked = claims.iter().filter_map(|claim| {
+        let name = people.get(&claim.user_id)?;
+        Some((claim.fingerprint.clone(), name.clone()))
+    });
+    // A key that somebody picked who left the team is nobody's here.
+    let verified = server.verified_root_keys.iter();
+    let verified = verified.filter(|key| !claims.iter().any(|claim| claim.fingerprint == **key));
+    let verified = verified.map(|key| (key.clone(), "Owner".to_owned()));
+    Ok(verified.chain(picked).chain(keys).collect())
 }
 
 async fn updates(server: &Server) -> laravel::Result<UpdateNeeds> {

@@ -10,13 +10,46 @@ use laravel::model::update;
 use laravel::prelude::*;
 use laravel::time::Timestamp;
 use laravel::validation::invalid;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::config::sokmo::Sokmo;
 use crate::http::handlers::remembered_devices;
 use crate::http::handlers::two_factor_challenges::now_seconds;
 use crate::models::{AuditLog, Passkey, User};
-use crate::services::{trusted_devices, two_factor};
+use crate::services::{confirmation, trusted_devices, two_factor};
+
+/// How long a setup waits for its first code.
+const SETUP_FOR_SECONDS: u64 = 15 * 60;
+
+/// The session key for the setup that this browser started.
+const SETUP: &str = "two_factor.setup";
+
+#[derive(Serialize, Deserialize)]
+struct Setup {
+    secret_hash: String,
+    started_at: u64,
+}
+
+impl Setup {
+    fn start(session: &Session, secret: &str) {
+        let setup = Self {
+            secret_hash: hex::encode(Sha256::digest(secret)),
+            started_at: now_seconds(),
+        };
+        session.put(SETUP, setup);
+    }
+
+    /// The secret that waits for its first code, only in the browser that started the setup, and the seconds
+    /// that it still waits.
+    fn waiting<'a>(session: &Session, user: &'a User) -> Option<(&'a String, u64)> {
+        let secret = user.two_factor_secret.as_deref().filter(|_| !user.has_totp())?;
+        let setup = session.get::<Self>(SETUP)?;
+        let waited = now_seconds().checked_sub(setup.started_at)?;
+        let left = SETUP_FOR_SECONDS.checked_sub(waited)?;
+        (setup.secret_hash == hex::encode(Sha256::digest(secret))).then_some((secret, left))
+    }
+}
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -39,8 +72,13 @@ struct TwoFactor {
     must_keep_factor: bool,
     /// Set up but not confirmed yet: the QR code and secret are shown until it is.
     pending: bool,
+    /// Set up in this browser, but the last confirmation is too old to show the secret again.
+    paused: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     confirmed_at: Option<Timestamp>,
+    /// How long the page still shows the QR code. Seconds, because the clock of the computer can be wrong.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    setup_seconds_left: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     otpauth_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -59,9 +97,13 @@ pub async fn show(
     config: Section<Sokmo>,
 ) -> laravel::Result<Page> {
     let enabled = user.has_two_factor();
-    let pending = !user.has_totp() && user.two_factor_secret.is_some();
-    let (otpauth_url, qr_svg, secret) = match (&user.two_factor_secret, pending) {
-        (Some(secret), true) => {
+    let waiting = Setup::waiting(&session, &user);
+    let paused = waiting.is_some() && !confirmation::is_recent(&session);
+    let waiting = waiting.filter(|_| !paused);
+    let pending = waiting.is_some();
+    let setup_seconds_left = waiting.map(|(_, left)| left);
+    let (otpauth_url, qr_svg, secret) = match waiting {
+        Some((secret, _)) => {
             let url = two_factor::otpauth_url(secret, &user.email)?;
             (
                 Some(url.clone()),
@@ -69,7 +111,7 @@ pub async fn show(
                 Some(secret.to_string()),
             )
         }
-        _ => (None, None, None),
+        None => (None, None, None),
     };
 
     head::merge(Head::new().title("Security"));
@@ -84,7 +126,9 @@ pub async fn show(
                 totp: user.has_totp(),
                 must_keep_factor: config.require_two_factor,
                 pending,
+                paused,
                 confirmed_at: user.two_factor_confirmed_at,
+                setup_seconds_left,
                 otpauth_url,
                 qr_svg,
                 secret,
@@ -103,7 +147,8 @@ pub async fn show(
 }
 
 /// Starts the setup with a new secret. Sign-in does not ask for codes until it is confirmed.
-pub async fn store(Authenticated(user): Authenticated<User>) -> laravel::Result<Redirect> {
+pub async fn store(Authenticated(user): Authenticated<User>, session: Session) -> laravel::Result<Redirect> {
+    let secret = two_factor::new_secret();
     db::transaction(async |_| {
         let mut user = user.lock_for_security().await?;
         if user.has_totp() {
@@ -111,7 +156,7 @@ pub async fn store(Authenticated(user): Authenticated<User>) -> laravel::Result<
         }
 
         update!(user {
-            two_factor_secret: Some(two_factor::new_secret()),
+            two_factor_secret: Some(secret.as_str()),
             two_factor_confirmed_at: None::<Timestamp>,
             two_factor_last_step: None::<i64>,
         })
@@ -120,7 +165,16 @@ pub async fn store(Authenticated(user): Authenticated<User>) -> laravel::Result<
         Ok(())
     })
     .await?;
+    Setup::start(&session, &secret);
 
+    Ok(redirect!(show))
+}
+
+/// Shows the setup of this browser again. The confirmation before it is all that was missing.
+pub async fn resume(Authenticated(user): Authenticated<User>, session: Session) -> laravel::Result<Redirect> {
+    if Setup::waiting(&session, &user).is_none() {
+        invalid!(code => "This setup has ended. Start it again.");
+    }
     Ok(redirect!(show))
 }
 
@@ -132,12 +186,12 @@ pub async fn confirm(
 ) -> laravel::Result<Response> {
     let (user, codes) = db::transaction(async |_| {
         let mut user = user.lock_for_security().await?;
-        let Some(secret) = user.two_factor_secret.as_deref().cloned() else {
-            invalid!(code => "Start the setup first.");
-        };
         if user.has_totp() {
             invalid!(code => "Your authenticator app is already set up.");
         }
+        let Some(secret) = Setup::waiting(&session, &user).map(|(secret, _)| secret.clone()) else {
+            invalid!(code => "This setup has ended. Start it again.");
+        };
         let Some(step) = two_factor::verify(&secret, &input.code, None, now_seconds()) else {
             invalid!(code => "That code does not match. Check the time on your phone and try the newest code.");
         };
@@ -150,11 +204,12 @@ pub async fn confirm(
         })
         .await?;
 
-        AuditLog::user(&user, "two_factor.enable", &user.email, "succeeded", None).await?;
+        AuditLog::user(&user, "two_factor.enable", "", "succeeded", None).await?;
         trusted_devices::sign_out_everywhere(&mut user).await?;
         Ok((user, codes))
     })
     .await?;
+    session.forget(SETUP);
     inertia::flash("recovery_codes", codes)?;
     inertia::flash(
         "success",
@@ -199,7 +254,7 @@ pub async fn destroy(
         })
         .await?;
 
-        AuditLog::user(&user, "two_factor.disable", &user.email, "succeeded", None).await?;
+        AuditLog::user(&user, "two_factor.disable", "", "succeeded", None).await?;
         trusted_devices::sign_out_everywhere(&mut user).await?;
         Ok(user)
     })

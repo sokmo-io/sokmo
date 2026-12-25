@@ -214,6 +214,7 @@ const verbs: Record<string, Verb> = {
     'server.php_remove': verb('removed a PHP version from', 'remove a PHP version from'),
     'server.create': verb('added the server', 'add the server'),
     'server.root_key.add': verb('added an SSH key to root on', 'add an SSH key to root on'),
+    'server.root_key.claim': verb('picked their own SSH key on root of', 'pick their own SSH key on root of'),
     'server.provision': verb('provisioned', 'provision'),
     'server.connect.expire': verb('removed the unused draft', 'remove the unused draft'),
     'database.revoke': verb('closed the database access of', 'close the database access of'),
@@ -876,6 +877,7 @@ export default function AuditIndex({ entries: page, next_page, activity: counts 
                                 <input
                                     ref={searchRef}
                                     type="search"
+                                    maxLength={200}
                                     value={query}
                                     onChange={(event) => filter(actor, result, event.target.value, 250)}
                                     placeholder="Search by site, server, token or action"

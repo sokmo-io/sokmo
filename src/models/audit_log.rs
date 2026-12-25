@@ -34,7 +34,19 @@ pub enum ActorType {
     Sokmo,
 }
 
+/// These rows of a person are about that person. A release before this one wrote their email address as the
+/// target, also while an update runs, so nobody reads or finds it.
+pub const ABOUT_THE_PERSON: [&str; 4] = ["two_factor.enable", "two_factor.disable", "login", "sessions.revoke"];
+
 impl AuditLog {
+    pub fn shown_target(&self) -> &str {
+        if self.actor_type == ActorType::User && ABOUT_THE_PERSON.contains(&self.action.as_str()) {
+            ""
+        } else {
+            &self.target
+        }
+    }
+
     /// Records something a signed-in user did in the panel...
     pub async fn user(
         user: &User,

@@ -28,6 +28,14 @@ use crate::http::handlers::{
 };
 use crate::http::middleware::require_confirmation;
 
+/// Looking at a pasted `.env` and saving it share one limit, because both say whether a value is the
+/// current one. A person who moves an app does it a few times.
+fn few_imports() -> Throttle {
+    Throttle::per_minute(10)
+        .and(Limit::per_hour(60))
+        .bucket("environment-import")
+}
+
 pub fn routes(route: &mut Router) {
     route.middleware(RedirectIfAuthenticated).group(|route| {
         route.post("/setup/link", owner_setup::links::store);
@@ -68,9 +76,9 @@ pub fn routes(route: &mut Router) {
             .middleware(Throttle::per_minute(5).bucket("passkey-confirm"));
 
         // Sensitive actions: each asks to confirm it's you when the last time is too long ago. The
-        // check comes first, so an unconfirmed try does not use up a limit. Two more ask elsewhere:
-        // allowing an app in oauth::authorizations, and removing a sign-in method, which always
-        // wants the password.
+        // check comes first, so an unconfirmed try does not use up a limit. Three more ask elsewhere:
+        // allowing an app in oauth::authorizations, keeping backups for a shorter time in
+        // backup_plans, and removing a sign-in method, which always wants the password.
         route.middleware(require_confirmation).group(|route| {
             route.delete("/servers/{server}", servers::destroy);
             route
@@ -90,6 +98,10 @@ pub fn routes(route: &mut Router) {
                 .middleware(Throttle::per_minute(10).bucket("server-root-keys"));
             route.delete("/sites/{site}", sites::destroy);
             route.post("/sites/{site}/ssh-keys", site_ssh_keys::store);
+            route.post("/sites/{site}/environment", site_environments::update);
+            route
+                .post("/sites/{site}/environment/import", site_environments::imports::store)
+                .middleware(few_imports());
             route.post("/sites/{site}/environment/reveal", site_environments::reveals::store);
             route.post("/sites/{site}/database/login", site_database_logins::store);
             route
@@ -125,6 +137,7 @@ pub fn routes(route: &mut Router) {
             route.post("/settings/ssh-keys", ssh_keys::store);
             route.post("/settings/about/update", panel_updates::store);
             route.post("/settings/two-factor", two_factor::store);
+            route.post("/settings/two-factor/continue", two_factor::resume);
             route.post("/settings/two-factor/confirm", two_factor::confirm);
             route
                 .post("/settings/security/passkeys/options", passkeys::create)
@@ -311,19 +324,16 @@ pub fn routes(route: &mut Router) {
         route.post("/sites/{site}/restart", site_restarts::store);
         route.post("/sites/{site}/setup", site_setups::store);
         route.delete("/sites/{site}/ssh-keys/{ssh_key}", site_ssh_keys::destroy);
-        route.post("/sites/{site}/environment", site_environments::update);
         route.post(
             "/sites/{site}/environment/apply",
             site_environments::applications::store,
         );
-        route.post("/sites/{site}/environment/import", site_environments::imports::store);
-        // It says whether a pasted value is the current one, so nobody may try many.
         route
             .post(
                 "/sites/{site}/environment/import/preview",
                 site_environments::imports::previews::store,
             )
-            .middleware(Throttle::per_minute(10).bucket("environment-preview"));
+            .middleware(few_imports());
         route.post("/sites/{site}/storage", site_storage::store);
         route.post("/sites/{site}/app-key", site_app_keys::store);
 
@@ -351,8 +361,18 @@ pub fn routes(route: &mut Router) {
         route.get("/deployments/{deployment}", deployments::show);
 
         route.middleware((oauth::no_store, oauth::no_framing)).group(|route| {
-            route.get("/oauth/authorize", oauth::authorizations::create);
-            route.post("/oauth/authorize", oauth::authorizations::store);
+            // A person opens this page once for each app they connect.
+            let few = || {
+                Throttle::per_minute(30)
+                    .and(Limit::per_hour(120))
+                    .bucket("oauth-authorize")
+            };
+            route
+                .get("/oauth/authorize", oauth::authorizations::create)
+                .middleware(few());
+            route
+                .post("/oauth/authorize", oauth::authorizations::store)
+                .middleware(few());
             route.get("/oauth/allowed", oauth::allowed::show);
             route.post("/oauth/allowed", oauth::allowed::store);
         });
@@ -361,7 +381,10 @@ pub fn routes(route: &mut Router) {
         route.delete("/agents/grants/{o_auth_grant}", oauth::grants::destroy);
         route.delete("/agents/tokens/{access_token}", access_tokens::destroy);
 
-        route.get("/audit", audit_logs::index);
+        // An open tab asks 4 times a minute, and typing a search a few times more.
+        route
+            .get("/audit", audit_logs::index)
+            .middleware(Throttle::per_minute(120).bucket("audit"));
 
         route.get("/settings", settings::index);
         route.get("/settings/profile", settings::show);

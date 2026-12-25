@@ -22,8 +22,11 @@ A new, empty server is best. A server that is in use works too, but read the nex
 
 The setup turns off SSH passwords, so it first looks whether an owner can still come in. When a key from your settings is on
 the server's `root` and somebody signed in with it in the last 7 days, the setup starts by itself. Otherwise the page shows the
-command to sign in. Run it once in a new terminal, and the setup goes on by itself within a few seconds. Without a key, tick
-**I have console access to this server from my provider**. Do this too when the server keeps no log of sign-ins.
+command to sign in. Run it once in a new terminal, and the setup goes on by itself within a few seconds. When the page lists
+keys that the server has, press **This is my key** only if the fingerprint is the one on your computer
+(`ssh-keygen -lf ~/.ssh/id_ed25519.pub`). It counts for this server while you are an owner of the team, and is not saved in
+your settings. Without a key, tick **I have console access to this server from my provider**. Do this too when the server
+keeps no log of sign-ins.
 
 A command works for one hour and one server. When a check fails, fix it and run the same command again.
 

@@ -539,8 +539,8 @@ it('claims only the selected fingerprint and shows confirmed access on the retur
         expect(view({ connection: detail.connection })).not.toContain('This is my key');
         expect(view({ ...detail, provision_step: 4 })).not.toContain('This is my key');
         act(() => root.render(<Show server={detail} sites={[]} steps={[]} can_manage />));
-        expect(document.body.textContent).toContain('Keys already on root');
-        expect(document.body.textContent).toContain('asyraf@macbook-pro-14 abcdefghijkl…');
+        expect(document.body.textContent).toContain('The server says these keys are on root');
+        expect(document.body.textContent).toContain(`asyraf@macbook-pro-14 ${fingerprint}`);
         expect(button('Use a different key')).toHaveLength(1);
         expect(button('This is my key')).toHaveLength(2);
         act(() => document.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());
@@ -550,9 +550,7 @@ it('claims only the selected fingerprint and shows confirmed access on the retur
         act(() => visit.onStart?.(expect.anything()));
         expect(button('This is my key')[0].disabled).toBe(true);
         expect(button('This is my key')[1].getAttribute('aria-busy')).toBe('true');
-        const root_key_choices = [
-            { id: 'mac', name: found_keys[1].comment, fingerprint, on_root: true, signed_in: true },
-        ];
+        const root_key_choices = [{ name: found_keys[1].comment, fingerprint, on_root: true, signed_in: true }];
         await act(async () => {
             root.render(<Show server={{ ...server, connection, root_key_choices }} sites={[]} steps={[]} can_manage />);
             visit.onSuccess?.(expect.anything());
@@ -573,6 +571,16 @@ it('claims only the selected fingerprint and shows confirmed access on the retur
         submit.mockRestore();
         vi.unstubAllGlobals();
     }
+});
+
+it('says who can see why a setup stopped as a plain note', () => {
+    const stopped = { ...server, status: 'failed' as const, provision_error: 'An owner or admin can see why.' };
+    const tag = (can_manage: boolean) => {
+        const html = renderToStaticMarkup(<Show server={stopped} sites={[]} steps={[]} can_manage={can_manage} />);
+        return /<(\w+)[^>]*>An owner or admin can see why\./.exec(html)?.[1];
+    };
+    expect(tag(true)).toBe('pre');
+    expect(tag(false)).toBe('p');
 });
 
 it('shows the owner’s saved keys and confirms a root key with a copyable SSH command', async () => {
@@ -602,7 +610,7 @@ it('shows the owner’s saved keys and confirms a root key with a copyable SSH c
         expect(rows[0].textContent).toContain('On root');
         expect(rows[0].querySelector('button')).toBeNull();
         expect(rows[1].textContent).toContain('MacBook');
-        expect(rows[1].textContent).toContain('SHA256:abcdefghijkl…');
+        expect(rows[1].textContent).toContain('SHA256:abcdefghijklmnopqrst');
         act(() => button('Add to root').click());
         expect(submit).toHaveBeenCalledWith('/servers/one/root-keys', { ssh_key_id: 'mac' }, expect.anything());
         act(() => submit.mock.calls[0][2]!.onError?.({ ssh_key_id: 'Check the SSH connection.' }));

@@ -1190,7 +1190,10 @@ async fn a_site_in_mariadb_gets_none_of_it_and_postgresql_is_never_asked(app: Ap
     };
     let sites = || vec![world.site.public_id];
     // From the days when the site was in PostgreSQL.
-    Box::pin(backup_plans::configure(&world.owner, sites(), &choice, "UTC", true)).await?;
+    Box::pin(backup_plans::configure(&world.owner, sites(), &choice, "UTC", &|| {
+        Ok(())
+    }))
+    .await?;
     Backup::query().delete().await?;
     let (old, _) = world.finished().await?;
     let mut site = Site::find_or_fail(world.site.id).await?;
@@ -1210,9 +1213,11 @@ async fn a_site_in_mariadb_gets_none_of_it_and_postgresql_is_never_asked(app: Ap
         ),
         (
             "backups",
-            Box::pin(backup_plans::configure(&world.owner, sites(), &choice, "UTC", true))
-                .await
-                .err(),
+            Box::pin(backup_plans::configure(&world.owner, sites(), &choice, "UTC", &|| {
+                Ok(())
+            }))
+            .await
+            .err(),
         ),
         ("restores", restores::request(&world.owner, &old).await.err()),
         (
@@ -1261,7 +1266,7 @@ async fn a_site_in_mariadb_gets_none_of_it_and_postgresql_is_never_asked(app: Ap
         ..choice
     };
     assert!(
-        Box::pin(backup_plans::configure(&world.owner, sites(), &off, "UTC", true))
+        Box::pin(backup_plans::configure(&world.owner, sites(), &off, "UTC", &|| Ok(())))
             .await
             .is_ok()
     );
@@ -1349,7 +1354,7 @@ async fn a_site_in_mysql_gets_the_same_backups(app: Application) -> laravel::Res
         vec![world.site.public_id],
         &choice,
         "UTC",
-        true,
+        &|| Ok(()),
     ))
     .await?;
     world.app.travel(2.days());

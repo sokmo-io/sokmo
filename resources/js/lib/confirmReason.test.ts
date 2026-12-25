@@ -7,6 +7,9 @@ it.each([
     ['post', '/sites/1/database/password', {}, 'Give the app a new database password'],
     ['post', '/sites/1/database/logins', undefined, 'Add a login for the database'],
     ['post', '/sites/1/environment/reveal', undefined, 'Show a hidden value'],
+    ['post', '/sites/1/environment', undefined, 'Change what the app’s .env holds'],
+    ['post', '/sites/1/environment/import', undefined, 'Change what the app’s .env holds'],
+    ['put', '/backup-plans', undefined, 'Keep backups for a shorter time'],
     ['delete', '/sites/1', undefined, 'Remove a site'],
     ['delete', 'http://panel.example.com/servers/1?force=1', undefined, 'Remove a server'],
     ['post', '/servers/droplets', undefined, 'Create a server'],
@@ -20,4 +23,8 @@ it.each([
     ['post', '/something/new', undefined, 'Continue with a sensitive action'],
 ])('%s %s', (method, address, data, text) => {
     expect(confirmReason(method, address, data).text).toBe(text);
+});
+
+it('knows that going on with an authenticator setup is about signing in', () => {
+    expect(confirmReason('post', '/settings/two-factor/continue').signIn).toBe(true);
 });

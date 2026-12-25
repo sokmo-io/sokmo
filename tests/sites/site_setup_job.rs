@@ -277,7 +277,7 @@ async fn saving_the_environment_keeps_the_servers_app_key(app: Application) -> l
     .await?;
 
     app.post(format!("/sites/{}/environment", site.public_id))
-        .acting_as(&user)
+        .signed_in_as(&user)
         .form([("key", "MAIL_FROM_NAME"), ("value", "Sokmo")])
         .await
         .assert_redirect();
@@ -319,7 +319,7 @@ async fn a_site_that_is_not_set_up_gets_its_env_from_the_setup(app: Application)
         .setup_status(SetupStatus::Pending)
         .await?;
     app.post(format!("/sites/{}/environment", site.public_id))
-        .acting_as(&owner)
+        .signed_in_as(&owner)
         .form([("key", "REGION"), ("value", "west")])
         .await
         .assert_redirect();
@@ -586,7 +586,7 @@ async fn replacing_a_managed_url_requires_successful_revoke_and_keeps_the_data(
     let runner = support::FakeRemote::new().install(&app);
     runner.on_key("database.revoke", FakeResponse::exit(1));
     app.post(&path)
-        .acting_as(&owner)
+        .signed_in_as(&owner)
         .json(change.clone())
         .await
         .assert_redirect();
@@ -597,7 +597,11 @@ async fn replacing_a_managed_url_requires_successful_revoke_and_keeps_the_data(
     assert_eq!(Site::find_or_fail(site.id).await?.environment_status(), Some("failed"));
     assert_eq!(Site::find_or_fail(site.id).await?.database_server_id, Some(host.id));
     let runner = support::FakeRemote::new().install(&app);
-    app.post(&path).acting_as(&owner).json(change).await.assert_redirect();
+    app.post(&path)
+        .signed_in_as(&owner)
+        .json(change)
+        .await
+        .assert_redirect();
     Box::pin(app.job(support::environment_job(&site).await?).into_future())
         .await
         .assert_succeeded();
@@ -637,7 +641,7 @@ async fn a_slow_database_revoke_allows_health_writes_but_blocks_competing_saves(
     .await?;
     let path = format!("/sites/{}/environment", site.public_id);
     app.post(&path)
-        .acting_as(&owner)
+        .signed_in_as(&owner)
         .json(json!({"key":"DATABASE_URL", "value":"new"}))
         .await
         .assert_redirect();
@@ -656,7 +660,7 @@ async fn a_slow_database_revoke_allows_health_writes_but_blocks_competing_saves(
         // The app answered with the new address, so nothing may bring the old one back.
         assert_eq!(current.environment.as_deref().unwrap(), "DATABASE_URL=new\n");
         app.post(&path)
-            .acting_as(&owner)
+            .signed_in_as(&owner)
             .json(json!({"key":"REGION", "value":"west"}))
             .await
             .assert_invalid(&["key"]);
@@ -718,7 +722,11 @@ async fn the_old_database_stays_open_when_the_app_fails_with_the_new_address(app
         let runner = support::FakeRemote::new()
             .with_health(FakeHealthChecker::always(500))
             .install(&app);
-        app.post(&path).acting_as(&owner).json(&change).await.assert_redirect();
+        app.post(&path)
+            .signed_in_as(&owner)
+            .json(&change)
+            .await
+            .assert_redirect();
         assert!(
             Site::find_or_fail(site.id).await?.environment_restart,
             "a live site always restarts"
@@ -768,7 +776,7 @@ async fn the_old_database_stays_open_when_the_app_fails_with_the_new_address(app
         let reason = failed.environment_error.unwrap();
         assert!(reason.contains("the app works with it"), "{reason}");
         app.post(&path)
-            .acting_as(&owner)
+            .signed_in_as(&owner)
             .json(json!({"key": "REGION", "value": "west"}))
             .await
             .assert_valid(&["key"]);
@@ -795,7 +803,7 @@ async fn a_new_database_address_that_cannot_be_applied_leaves_the_old_one(app: A
         let runner = support::FakeRemote::new().install(&app);
         runner.on_key(step, FakeResponse::exit(1).stderr(NEW_URL));
         app.post(format!("/sites/{}/environment", site.public_id))
-            .acting_as(&owner)
+            .signed_in_as(&owner)
             .json(json!({"key": "DATABASE_URL", "value": NEW_URL}))
             .await
             .assert_redirect();
@@ -822,7 +830,7 @@ async fn the_old_login_closes_last_and_can_be_closed_later(app: Application) -> 
     let runner = support::FakeRemote::new().install(&app);
     runner.on_key("database.revoke", FakeResponse::exit(1));
     app.post(&path)
-        .acting_as(&owner)
+        .signed_in_as(&owner)
         .json(json!({"key": "DATABASE_URL", "value": NEW_URL}))
         .await
         .assert_redirect();
@@ -839,7 +847,7 @@ async fn the_old_login_closes_last_and_can_be_closed_later(app: Application) -> 
     let reason = half.environment_error.unwrap();
     assert!(reason.contains("uses its new database"), "{reason}");
     app.post(&path)
-        .acting_as(&owner)
+        .signed_in_as(&owner)
         .json(json!({"key": "REGION", "value": "west"}))
         .await
         .assert_invalid(&["key"]);
@@ -879,7 +887,7 @@ async fn a_switch_that_was_cut_off_never_goes_back_by_itself(app: Application) -
     let pause = remote.pause("site.restart");
     remote.install(&app);
     app.post(&path)
-        .acting_as(&owner)
+        .signed_in_as(&owner)
         .json(json!({"key": "DATABASE_URL", "value": NEW_URL}))
         .await
         .assert_redirect();
@@ -912,7 +920,7 @@ async fn a_switch_that_was_cut_off_never_goes_back_by_itself(app: Application) -
         }
         assert!(!runner.keys().contains(&"database.revoke".to_owned()));
         app.post(&path)
-            .acting_as(&owner)
+            .signed_in_as(&owner)
             .json(json!({"key": "REGION", "value": "west"}))
             .await
             .assert_invalid(&["key"]);
@@ -931,7 +939,7 @@ async fn a_switch_that_was_cut_off_never_goes_back_by_itself(app: Application) -
 
     // Only a person takes the old one again.
     app.post(&path)
-        .acting_as(&owner)
+        .signed_in_as(&owner)
         .json(json!({"key": "DATABASE_URL", "value": support::DATABASE_URL}))
         .await
         .assert_redirect();
@@ -947,7 +955,7 @@ async fn a_switch_that_was_cut_off_never_goes_back_by_itself(app: Application) -
 
     // The next change is a new one, which can go back.
     app.post(&path)
-        .acting_as(&owner)
+        .signed_in_as(&owner)
         .json(json!({"key": "DATABASE_URL", "value": NEW_URL}))
         .await
         .assert_redirect();
@@ -980,7 +988,7 @@ async fn no_new_database_while_nobody_knows_the_live_release(app: Application) -
         json!({"key": "DATABASE_URL", "remove": true}),
     ] {
         app.post(&path)
-            .acting_as(&owner)
+            .signed_in_as(&owner)
             .json(&change)
             .await
             .assert_status(422)
@@ -1021,7 +1029,7 @@ async fn the_same_address_again_still_closes_the_old_login(app: Application) -> 
                 runner.on_key("database.revoke", FakeResponse::exit(1));
             }
             app.post(format!("/sites/{}/environment", site.public_id))
-                .acting_as(&owner)
+                .signed_in_as(&owner)
                 .json(&change)
                 .await
                 .assert_redirect();
@@ -1106,7 +1114,7 @@ async fn a_php_app_that_still_uses_its_database_keeps_the_login(app: Application
         }
         let answer = app
             .post(format!("/sites/{}/environment", site.public_id))
-            .acting_as(&owner)
+            .signed_in_as(&owner)
             .json(&body)
             .await;
         let Some(keeps) = keeps else {
@@ -1173,7 +1181,7 @@ async fn a_php_app_loses_its_login_only_when_nothing_leads_to_its_database(app: 
         let path = format!("/sites/{}/environment", site.public_id);
         if changes.is_empty() {
             app.post(&path)
-                .acting_as(&owner)
+                .signed_in_as(&owner)
                 .json(json!({"key": "DATABASE_URL", "remove": true, "restart": true}))
                 .await
                 .assert_redirect();
@@ -1183,7 +1191,7 @@ async fn a_php_app_loses_its_login_only_when_nothing_leads_to_its_database(app: 
                 .map(|(key, value)| json!({"key": key, "value": value.replace("NAME", &name), "expand": false}))
                 .collect();
             app.post(format!("{path}/import"))
-                .acting_as(&owner)
+                .signed_in_as(&owner)
                 .json(json!({ "entries": entries, "restart": true }))
                 .await
                 .assert_redirect();
@@ -1300,7 +1308,7 @@ async fn the_address_of_the_own_database_never_closes_it(app: Application) -> la
     ] {
         let runner = support::FakeRemote::new().install(&app);
         app.post(format!("/sites/{}/environment", site.public_id))
-            .acting_as(&owner)
+            .signed_in_as(&owner)
             .json(json!({"key": "DATABASE_URL", "value": url}))
             .await
             .assert_redirect();
@@ -1328,7 +1336,7 @@ async fn an_open_login_is_remembered_until_it_is_closed(app: Application) -> lar
     for (then, code) in [(&third, 500), (&second, 0)] {
         let site = live_with_remote_database(&team).await?;
         let path = format!("/sites/{}/environment", site.public_id);
-        let save = async |change: serde_json::Value| app.post(&path).acting_as(&owner).json(change).await;
+        let save = async |change: serde_json::Value| app.post(&path).signed_in_as(&owner).json(change).await;
         let work = async || {
             Box::pin(app.job(support::environment_job(&site).await?).into_future())
                 .await
@@ -1386,7 +1394,7 @@ async fn an_open_login_is_remembered_until_it_is_closed(app: Application) -> lar
             .with_health(sokmo_engine::FakeHealthChecker::always(500))
             .install(&app);
         app.post(&path)
-            .acting_as(&owner)
+            .signed_in_as(&owner)
             .json(url(NEW_URL))
             .await
             .assert_redirect();
@@ -1401,7 +1409,7 @@ async fn an_open_login_is_remembered_until_it_is_closed(app: Application) -> lar
         .await?;
         let runner = support::FakeRemote::new().install(&app);
         app.post(&path)
-            .acting_as(&owner)
+            .signed_in_as(&owner)
             .json(region.clone())
             .await
             .assert_redirect();
@@ -1768,7 +1776,7 @@ async fn removing_the_remote_database_url_revokes_access_and_clears_placement(ap
     .await?;
     let path = format!("/sites/{}/environment", site.public_id);
     app.post(&path)
-        .acting_as(&owner)
+        .signed_in_as(&owner)
         .from(&path)
         .form([("key", "DATABASE_URL"), ("remove", "1")])
         .await

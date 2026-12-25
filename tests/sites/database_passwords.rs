@@ -786,7 +786,7 @@ async fn while_it_runs_nothing_else_touches_the_site(app: Application) -> larave
             .is_err()
     );
     app.post(format!("/sites/{}/environment", site.public_id))
-        .acting_as(&owner)
+        .signed_in_as(&owner)
         .json(json!({"key":"API_TOKEN","value":"x","restart":true}))
         .await
         .assert_unprocessable();

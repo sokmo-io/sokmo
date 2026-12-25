@@ -16,6 +16,32 @@ Every password field has a button that shows what you typed and hides it again. 
 joins by invitation, now type their new password twice, so a typing mistake no longer locks them out. `sokmo:install` asks for
 it twice too.
 
+**Signing in** has a limit for each network too: 30 failed tries in a minute and 200 in an hour, for all email addresses
+together. A browser that signed in to your account before has its own count, so tries from somewhere else do not keep you
+out. The code page waits 10 minutes after the password, and ends when your password changes or you sign out everywhere. The
+QR code of a new authenticator app shows for 15 minutes, only in the browser where you started. Then the page takes it away
+and offers a new one. When you have to confirm it’s you in between, the same setup goes on. A setup that you did not finish
+before this version has to be started again.
+
+**Confirm it’s you** now also comes before you save or remove a value in **Environment**, before you save a pasted `.env`,
+and before you keep backups for a shorter time, because that deletes older ones. What you typed stays. When a paste names a
+key twice, the last line counts.
+
+**The Diary** no longer shows the email address of a person who signed in, signed out everywhere or changed two-factor
+sign-in. Rows from before lose it too, and the name stays. A search uses the first 200 characters and 10 words.
+
+**AI clients:** an app that asks for something Sokmo does not support, and that Sokmo does not know, no longer sends you to
+its address at once. A page names the app and the address, and you choose. Apps that register and are never allowed go after
+3 days, and not after 7. The tools for repositories, branches and DNS need a person who is an owner or admin now.
+
+**What a setup step printed** and why it stopped is only for owners and admins. Everybody in the team still sees the steps,
+how they went and how long they took.
+
+**This is my key** on a server that waits for its setup counts for that server only, and no longer adds the key to your
+account. It counts while you are an owner of the team. The page shows the whole fingerprint, and the Diary has a line. Keys
+that came into your account this way before stay there: look at **Settings → SSH keys** and delete the ones you do not know.
+A droplet that Sokmo made has to report from its own address. A report from another one waits for an owner.
+
 A new site on PHP that does not say which database it uses gets **MySQL** as the suggestion, because most Laravel apps on
 PHP use it. Rust and Go apps still get PostgreSQL. When the files of the app name a database, that one is suggested as
 before, and you can always choose another one.

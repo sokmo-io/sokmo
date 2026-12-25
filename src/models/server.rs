@@ -170,6 +170,10 @@ pub struct Server {
     #[default]
     #[serde(skip)]
     pub verified_root_keys: laravel::db::Json<Vec<String>>,
+    /// Which of the keys that the server reported a person called their own. It counts for that person only.
+    #[default]
+    #[serde(skip)]
+    pub claimed_root_keys: laravel::db::Json<Vec<ClaimedKey>>,
     /// What ran there before Sokmo, and what a person has agreed to. `None` when nothing did.
     #[serde(skip)]
     pub found: Option<laravel::db::Json<Found>>,
@@ -351,6 +355,11 @@ impl Server {
         Ok(self.role.required_agent())
     }
 
+    pub fn claimed_by(&self, user_id: u64, fingerprint: &str) -> bool {
+        let mut claims = self.claimed_root_keys.iter();
+        claims.any(|claim| claim.user_id == user_id && claim.fingerprint == fingerprint)
+    }
+
     pub fn has_root_key(&self, token: Option<&ConnectToken>, fingerprint: &str) -> bool {
         self.verified_root_keys.iter().any(|key| key == fingerprint)
             || token
@@ -358,6 +367,12 @@ impl Server {
                 .and_then(|report| report["facts"]["root_keys"].as_array())
                 .is_some_and(|keys| keys.iter().any(|key| key == fingerprint))
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClaimedKey {
+    pub user_id: u64,
+    pub fingerprint: String,
 }
 
 /// One provisioning step's latest run: its status, output and duration...

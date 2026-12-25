@@ -8,6 +8,7 @@ use laravel::validation::{ValidRequest, invalid};
 use crate::actions::backup_plans::{self, Choice};
 use crate::http::daily;
 use crate::models::{BackupEvery, BackupPolicy, KEEP_DAYS, KEEP_DAYS_DEFAULT, TeamRole, User, team_access};
+use crate::services::confirmation;
 use crate::support::counted;
 
 #[laravel::input]
@@ -48,7 +49,14 @@ pub async fn update(
     let can_shorten = team_access(&user, user.current_team_id, TeamRole::can_manage)
         .await?
         .allowed();
-    let changed = Box::pin(backup_plans::configure(&user, input.sites, &choice, zone, can_shorten)).await?;
+    let session = request.session()?;
+    let may_shorten = || {
+        if !can_shorten {
+            invalid!(keep_days => "Only an admin can keep backups for a shorter time, because that deletes older ones.");
+        }
+        confirmation::require(session, &user)
+    };
+    let changed = Box::pin(backup_plans::configure(&user, input.sites, &choice, zone, &may_shorten)).await?;
 
     let of = match changed.sites.as_slice() {
         [domain] => domain.clone(),

@@ -303,7 +303,7 @@ async fn one_server_fails_and_the_other_goes_on(app: Application) -> laravel::Re
     let queue = queue::fake();
     let cloud = DigitalOcean::start();
     cloud.set(|cloud| cloud.refuses = Some("db-1"));
-    let (user, _) = connected().await?;
+    let (user, team) = connected().await?;
     press(&app, &user, &order()).await.assert_redirect();
     let made = pair().await?;
     let (web, data) = halves(&made).await?;
@@ -345,6 +345,17 @@ async fn one_server_fails_and_the_other_goes_on(app: Application) -> laravel::Re
     page.assert_inertia()
         .equals("making.0.app.failure.part", "setup")
         .equals("making.0.app.failure.detail", "apt is locked.");
+    let viewer = User::factory()
+        .recycle(&team)
+        .with_role(TeamRole::Viewer)
+        .create()
+        .await?;
+    app.get(&url)
+        .acting_as(&viewer)
+        .await
+        .assert_inertia()
+        .equals("making.0.app.failure.part", "setup")
+        .equals("making.0.app.failure.detail", "An owner or admin can see why.");
     app.post(format!("/servers/{}/provision", web.public_id))
         .signed_in_as(&user)
         .from(&url)

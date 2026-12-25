@@ -26,6 +26,8 @@ After you press **Allow**, Sokmo shows what you allowed: the app, the workspace 
 
 This is OAuth 2.1 as the MCP authorization spec describes it: protected resource and authorization server metadata, client ID metadata documents and dynamic registration for public clients, PKCE S256, single-use codes that last 60 seconds, one-hour access tokens and refresh tokens that rotate on every use (reusing an old one disconnects the app). Connected apps are listed on the AI clients page, where you can disconnect them. The code is made only when the browser leaves the “Access allowed” page, at most five minutes after Allow. It is never part of a Sokmo page.
 
+An app registers once, with at most 16 KB, 10 addresses and 2,048 characters for each address. One network can register 10 apps a minute and 200 a day. A registration that nobody allowed goes after 3 days. When 5,000 of them wait, the oldest one makes room. When an app that Sokmo does not know asks in a way that Sokmo does not support, the browser stays on a page that names the app and its address, and the person decides whether to go back. An app on your own computer gets the error at once.
+
 For CI and scripts that cannot open a browser, make an access token on the AI clients page and send it as `Authorization: Bearer <token>`.
 
 ## Tools
@@ -94,6 +96,7 @@ Follow setup on the site page. Once setup finishes, see the site's Database tab 
 ## Access levels and tokens
 
 - Each connection or token has one scope, `read`, `deploy` or `admin`, and each level includes the ones before it.
+- `list_repositories`, `list_branches`, `inspect_repository` and `dns_status` belong to making a site, so the person behind the token must be an owner or admin when they are called.
 - Both environment admin tools check that the token owner is still an owner or admin of the active team.
 - Tokens are stored hashed and shown once. OAuth grants stop working when the person who allowed them leaves the workspace or loses the owner or admin role.
 - They can be revoked from the panel.

@@ -237,7 +237,7 @@ async fn remote_database_tunnel_uses_the_site_grant_and_app_server(app: Applicat
                 FakeResponse::exit(1),
             );
             app.post(format!("{path}/environment"))
-                .acting_as(&owner)
+                .signed_in_as(&owner)
                 .json(serde_json::json!({"key":"DATABASE_URL","remove":true}))
                 .await
                 .assert_redirect();
@@ -247,7 +247,7 @@ async fn remote_database_tunnel_uses_the_site_grant_and_app_server(app: Applicat
             assert!(!runner.keys().iter().any(|key| key == "database.revoke"));
         }
         app.post(format!("{path}/environment"))
-            .acting_as(&owner)
+            .signed_in_as(&owner)
             .json(serde_json::json!({"key":"DATABASE_URL","value":"postgres://other@10.9.9.9:5432/other"}))
             .await
             .assert_redirect();

@@ -1,4 +1,5 @@
 use crate::support;
+use crate::support::SignsIn as _;
 
 use app::models::TeamRole;
 use laravel::model::update;
@@ -68,7 +69,7 @@ async fn owners_must_enable_two_factor_before_writing(app: Application) -> larav
         .await
         .assert_redirect_to("/settings/security");
     app.post(format!("{path}/environment"))
-        .acting_as(&owner)
+        .signed_in_as(&owner)
         .form([("key", "APP_DEBUG"), ("value", "true")])
         .await
         .assert_redirect_to("/settings/security");

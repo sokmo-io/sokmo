@@ -3,19 +3,27 @@ use laravel::hash::Password;
 use laravel::head::{self, Head};
 use laravel::inertia::{self, Inertia, Page};
 use laravel::prelude::*;
-use laravel::rate_limit::{self, Limit};
+use laravel::rate_limit::{self, Limit, Quota, TooManyAttempts};
 use laravel::validation::{ValidRequest, invalid};
 
 use crate::http::handlers::two_factor_challenges::{self, PendingLogin};
 use crate::models::User;
-use crate::services::trusted_devices;
+use crate::services::{known_browsers, trusted_devices};
 
 /// Sign-in attempts per email and client IP. One IPv6 customer has a whole /64, so that counts as one.
 const LOGIN_PER_CLIENT: Limit = Limit::per_minute(5);
 
 /// Sign-in attempts per email from all IPs together. Someone who fails this often on purpose
-/// can keep the owner out for a while, so it stays well above what a person mistyping reaches.
+/// can keep the owner out of a new browser for a while, so it stays well above what a person
+/// mistyping reaches. A browser that signed in to the account before counts for itself.
 const LOGIN_PER_EMAIL: Limit = Limit::per_hour(20);
+
+/// Failed sign-ins from one network, for all emails together. An office behind one address has room
+/// for 30 people who mistype in the same minute, and for 200 in an hour.
+const FAILED_PER_NETWORK: [(&str, Limit); 2] = [("minute", Limit::per_minute(30)), ("hour", Limit::per_hour(200))];
+
+/// All sign-ins from one network, as each costs the panel a slow password check.
+const LOGIN_PER_NETWORK: Limit = Limit::per_minute(60);
 
 #[laravel::input]
 #[validate(anyone)]
@@ -40,24 +48,39 @@ pub async fn create() -> Page {
 /// remembers who they are for the code page.
 pub async fn store(auth: Auth<User>, login: ValidRequest<Login>) -> laravel::Result<Response> {
     let (form, request) = login.into_parts();
-    // Both limits count before the password is checked, so parallel guesses cannot slip past.
+    // These limits count before the password is checked, so parallel guesses cannot slip past.
     // Per email and IP first: one client guessing stops there without using up the email's
     // limit. The per-email limit then caps guessing one account from many IPs. Both are keyed by
     // the email as typed, whether or not an account has it, and give the same message, so the
     // limits do not tell which emails have accounts.
     let email = form.email.trim();
-    let keys = [
-        (format!("login:{email}|{}", request.ip_network()), LOGIN_PER_CLIENT),
-        (format!("login-email:{email}"), LOGIN_PER_EMAIL),
-    ];
-    for (key, limit) in &keys {
-        if let Err(throttled) = rate_limit::attempt(key, *limit).await? {
-            let seconds = std::time::Duration::from(throttled.retry_after()).as_secs().max(1);
-            invalid!(email => format!("Too many login attempts. Please try again in {}.", crate::support::seconds(seconds)));
+    let network = request.ip_network();
+    let known = known_browsers::id(&request, email);
+    let failed = FAILED_PER_NETWORK.map(|(span, limit)| (format!("login-failed-{span}:{network}"), limit));
+    let keys = match &known {
+        Some(browser) => vec![
+            (format!("login-known:{browser}|{email}"), LOGIN_PER_CLIENT),
+            (format!("login-known-hour:{browser}|{email}"), LOGIN_PER_EMAIL),
+        ],
+        None => vec![
+            (format!("login:{email}|{network}"), LOGIN_PER_CLIENT),
+            (format!("login-network:{network}"), LOGIN_PER_NETWORK),
+            (format!("login-email:{email}"), LOGIN_PER_EMAIL),
+        ],
+    };
+    if known.is_none() {
+        for (key, limit) in &failed {
+            within(rate_limit::check(key, *limit).await?)?;
         }
+    }
+    for (key, limit) in &keys {
+        within(rate_limit::attempt(key, *limit).await?)?;
     }
 
     let Some(user) = auth.validate(&form.email, &form.password).await? else {
+        for (key, limit) in &failed {
+            rate_limit::hit(key, *limit).await?;
+        }
         invalid!(email => "These credentials do not match our records.");
     };
     // Only this client's count is cleared. The per-email count stays, so the owner signing in
@@ -68,20 +91,20 @@ pub async fn store(auth: Auth<User>, login: ValidRequest<Login>) -> laravel::Res
         let session = request.session()?;
         session.regenerate()?;
         session.forget(crate::services::passkeys::AUTHENTICATION);
-        session.put(
-            two_factor_challenges::PENDING,
-            PendingLogin {
-                user_id: user.id,
-                remember: form.remember,
-                challenge_id: laravel::str::random(32),
-                failures: 0,
-            },
-        );
+        session.put(two_factor_challenges::PENDING, PendingLogin::new(&user, form.remember));
 
         return Ok(redirect!(two_factor_challenges::create).into_response());
     }
 
     trusted_devices::sign_in(&auth, &request, &user, form.remember).await
+}
+
+fn within(outcome: Result<Quota, TooManyAttempts>) -> laravel::Result<()> {
+    if let Err(throttled) = outcome {
+        let seconds = std::time::Duration::from(throttled.retry_after()).as_secs().max(1);
+        invalid!(email => format!("Too many login attempts. Please try again in {}.", crate::support::seconds(seconds)));
+    }
+    Ok(())
 }
 
 /// Signs out this browser, and forgets it if it was remembered.

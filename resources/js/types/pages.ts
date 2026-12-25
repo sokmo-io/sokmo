@@ -1261,6 +1261,10 @@ export interface TwoFactorState {
     /** Set up but not confirmed: the QR code and secret are shown until it is. */
     pending: boolean;
     confirmed_at?: Timestamp | null;
+    /** A setup waits, and its QR code comes back after a new confirmation. */
+    paused?: boolean;
+    /** The QR code and the key are of no use after this. */
+    setup_seconds_left?: number;
     otpauth_url?: string | null;
     /** A server-made SVG of the QR code. */
     qr_svg?: string | null;

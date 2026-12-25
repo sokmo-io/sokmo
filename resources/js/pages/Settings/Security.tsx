@@ -20,17 +20,30 @@ import { Time } from '@/components/Time';
 import { notify } from '@/components/Toast';
 import { useFlash } from '@/hooks/useFlash';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
+import { useNow } from '@/hooks/useNow';
 import { plural } from '@/lib/format';
 import type { SettingsSecurityPageProps, TwoFactorState } from '@/types/pages';
 
 /** Few enough recovery codes left that it is time to make new ones. */
 const LOW_CODES = 3;
 
+/** The end of each setup that this tab saw. Going back in the browser brings old seconds, which must not count again. */
+const ends = new Map<string, number>();
+
+function setupEnd({ secret, setup_seconds_left }: TwoFactorState): number {
+    if (!secret || setup_seconds_left === undefined) return Infinity;
+    const end = ends.get(secret) ?? Date.now() + setup_seconds_left * 1000;
+    ends.set(secret, end);
+    return end;
+}
+
 export default function SettingsSecurity({ two_factor, passkeys, devices }: SettingsSecurityPageProps) {
     const totp = two_factor.totp ?? two_factor.enabled;
     const { recovery_codes } = useFlash();
     /** The setup was asked for here, not found half done on opening the page. */
     const [started, setStarted] = useState(false);
+    const now = useNow(1000, two_factor.pending);
+    const ended = two_factor.pending && now >= setupEnd(two_factor);
 
     return (
         <SettingsLayout title="Security" description="Manage sign-in and recovery for your account.">
@@ -56,10 +69,13 @@ export default function SettingsSecurity({ two_factor, passkeys, devices }: Sett
                 <Passkeys keys={passkeys} keepLast={Boolean(two_factor.must_keep_factor && !totp)} />
                 {totp ? (
                     <Enabled state={two_factor} hasPasskey={passkeys.length > 0} />
-                ) : two_factor.pending ? (
-                    <Pending state={two_factor} takesFocus={started} />
+                ) : two_factor.pending && !ended ? (
+                    <Pending key={two_factor.secret} state={two_factor} takesFocus={started} />
                 ) : (
-                    <Off onStart={() => setStarted(true)} />
+                    <Off
+                        state={ended ? 'ended' : two_factor.paused ? 'paused' : 'off'}
+                        onStart={() => setStarted(true)}
+                    />
                 )}
                 <RememberedDevices devices={devices} />
             </FormLayout>
@@ -134,14 +150,16 @@ function Password() {
 
 // --------------------------------------------------------------------- off
 
-function Off({ onStart }: { onStart: () => void }) {
+const START = { off: 'Set up an authenticator app', paused: 'Continue setup', ended: 'Start again' };
+
+function Off({ state, onStart }: { state: keyof typeof START; onStart: () => void }) {
     const errors = (usePage().props.errors ?? {}) as Record<string, string | undefined>;
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
 
     function start() {
         router.post(
-            '/settings/two-factor',
+            state === 'paused' ? '/settings/two-factor/continue' : '/settings/two-factor',
             {},
             {
                 preserveScroll: true,
@@ -160,14 +178,25 @@ function Off({ onStart }: { onStart: () => void }) {
         <Card as="section" aria-labelledby="tfa-title">
             <TwoFactorHeader state={<StatusChip tone="warn">off</StatusChip>} />
             <div className="flex flex-col items-start gap-3 px-4 pt-1 pb-4">
-                <p className="max-w-2xl text-[12.5px] leading-relaxed text-fg-muted">
-                    Turn it on and sign-in asks for a six-digit code from an authenticator app (1Password, Google
-                    Authenticator, Authy, or any TOTP app) after your password.
-                </p>
+                {state === 'paused' ? (
+                    <Banner role="status" title="Your setup still waits" className="w-full">
+                        Confirm it’s you to see its QR code again.
+                    </Banner>
+                ) : state === 'ended' ? (
+                    <Banner role="status" title="The setup ended" className="w-full">
+                        A setup waits 15 minutes for its first code. If your app shows Sokmo already, delete it there
+                        and scan the new QR code.
+                    </Banner>
+                ) : (
+                    <p className="max-w-2xl text-[12.5px] leading-relaxed text-fg-muted">
+                        Turn it on and sign-in asks for a six-digit code from an authenticator app (1Password, Google
+                        Authenticator, Authy, or any TOTP app) after your password.
+                    </p>
+                )}
                 <FormAlert title="Couldn’t start the setup" messages={[error, errors.code]} className="w-full" />
                 <ActionBar>
                     <Button icon="firewall" onClick={start} loading={busy} loadingText="Starting">
-                        Set up an authenticator app
+                        {START[state]}
                     </Button>
                 </ActionBar>
             </div>

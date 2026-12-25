@@ -132,6 +132,7 @@ async fn root_key_servers(team_id: u64, people: Vec<u64>) -> laravel::Result<Has
             .iter()
             .filter(|key| server.has_root_key(None, &key.fingerprint))
             .map(|key| key.user_id)
+            .chain(server.claimed_root_keys.iter().map(|claim| claim.user_id))
             .collect();
         owners.sort_unstable();
         owners.dedup();

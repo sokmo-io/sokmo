@@ -14,14 +14,52 @@ use crate::services::{trusted_devices, two_factor};
 /// The session key for a sign-in that passed the password and waits for its code.
 pub const PENDING: &str = "two_factor.login";
 
+/// How long the password counts while the sign-in waits for the second step.
+const WAITS_FOR_SECONDS: u64 = 10 * 60;
+
 #[derive(Serialize, Deserialize)]
 pub struct PendingLogin {
     pub user_id: u64,
     pub remember: bool,
-    #[serde(default)]
-    pub challenge_id: String,
-    #[serde(default)]
-    pub failures: u8,
+    challenge_id: String,
+    failures: u8,
+    started_at: u64,
+    /// The password and the sessions this sign-in was made for.
+    credentials: String,
+}
+
+impl PendingLogin {
+    pub fn new(user: &User, remember: bool) -> Self {
+        Self {
+            user_id: user.id,
+            remember,
+            challenge_id: laravel::str::random(32),
+            failures: 0,
+            started_at: now_seconds(),
+            credentials: trusted_devices::credentials_hash(user),
+        }
+    }
+
+    pub fn is_valid_for(&self, user: &User) -> bool {
+        self.user_id == user.id
+            && now_seconds()
+                .checked_sub(self.started_at)
+                .is_some_and(|waited| waited <= WAITS_FOR_SECONDS)
+            && self.credentials == trusted_devices::credentials_hash(user)
+    }
+
+    /// The sign-in that waits in this session. One that ended is forgotten.
+    pub async fn find(session: &Session) -> laravel::Result<Option<(Self, User)>> {
+        let Some(pending) = session.get::<Self>(PENDING) else {
+            return Ok(None);
+        };
+        let user = User::find(pending.user_id).await?;
+        let user = user.filter(|user| user.has_two_factor() && pending.is_valid_for(user));
+        if user.is_none() {
+            session.forget(PENDING);
+        }
+        Ok(user.map(|user| (pending, user)))
+    }
 }
 
 #[laravel::input]
@@ -36,11 +74,7 @@ pub struct Challenge {
 }
 
 pub async fn create(session: Session) -> laravel::Result<Response> {
-    let Some(pending) = session.get::<PendingLogin>(PENDING) else {
-        return Ok(redirect!(sessions::create).into_response());
-    };
-    let Some(user) = User::find(pending.user_id).await?.filter(User::has_two_factor) else {
-        session.forget(PENDING);
+    let Some((_, user)) = PendingLogin::find(&session).await? else {
         return Ok(redirect!(sessions::create).into_response());
     };
 
@@ -60,7 +94,7 @@ pub async fn create(session: Session) -> laravel::Result<Response> {
 pub async fn store(auth: Auth<User>, challenge: ValidRequest<Challenge>) -> laravel::Result<Response> {
     let (input, request) = challenge.into_parts();
     let session = request.session()?;
-    let Some(mut pending) = session.get::<PendingLogin>(PENDING) else {
+    let Some((mut pending, _)) = PendingLogin::find(session).await? else {
         return Ok(redirect!(sessions::create).into_response());
     };
     let key = format!("two-factor:{}", pending.user_id);
@@ -75,7 +109,7 @@ pub async fn store(auth: Auth<User>, challenge: ValidRequest<Challenge>) -> lara
             .lock_for_update()
             .first()
             .await?
-            .filter(User::has_two_factor)
+            .filter(|user| user.has_two_factor() && pending.is_valid_for(user))
         else {
             return Ok(Ok(None));
         };

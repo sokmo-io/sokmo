@@ -453,6 +453,24 @@ async fn token_user(call: &Call, team_id: u64) -> Result<User> {
     Ok(user)
 }
 
+/// Repositories and DNS are part of making a site, so they need the same role as its form. A token can be
+/// older than the role of its person.
+async fn may_create_sites(call: &Call, caller: &Caller) -> Result<()> {
+    use laravel::prelude::*;
+
+    let user = token_user(call, team(caller)).await?;
+    if user
+        .can(crate::models::SitePolicy::create, ())
+        .await
+        .map_err(internal)?
+    {
+        return Ok(());
+    }
+    Err(PanelError::NotAllowed(
+        "Only an owner or admin of the team may do this.".into(),
+    ))
+}
+
 async fn authorized_site(call: &Call, caller: &Caller, site_id: i64, deploy: bool) -> Result<Site> {
     use crate::models::SitePolicy;
     use laravel::prelude::*;
@@ -920,6 +938,7 @@ impl PanelApi for Panel {
         self.context
             .clone()
             .scope(async {
+                may_create_sites(&self.call, caller).await?;
                 let github = laravel::resolve::<crate::services::github::GitHub>()
                     .await
                     .map_err(internal)?;
@@ -947,6 +966,7 @@ impl PanelApi for Panel {
         self.context
             .clone()
             .scope(async {
+                may_create_sites(&self.call, caller).await?;
                 let github = laravel::resolve::<crate::services::github::GitHub>()
                     .await
                     .map_err(internal)?;
@@ -961,6 +981,7 @@ impl PanelApi for Panel {
         self.context
             .clone()
             .scope(async {
+                may_create_sites(&self.call, caller).await?;
                 let server = team_server(caller, server_id).await?;
                 let resolver = laravel::resolve::<dyn dns::Resolver>().await.map_err(internal)?;
                 let answer = dns::status(&*resolver, &domain.to_ascii_lowercase(), &server.public_addresses())
@@ -1005,7 +1026,10 @@ impl PanelApi for Panel {
     ) -> Result<sokmo_mcp::RepositoryApp> {
         self.context
             .clone()
-            .scope(new_sites::inspect(caller, repository, branch, folder))
+            .scope(async {
+                may_create_sites(&self.call, caller).await?;
+                new_sites::inspect(caller, repository, branch, folder).await
+            })
             .await
     }
 

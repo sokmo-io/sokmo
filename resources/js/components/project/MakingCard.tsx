@@ -246,7 +246,9 @@ function Stopped({ pair, role, manage }: { pair: MakingPair; role: 'app' | 'data
                             DigitalOcean says: <q>{detail}</q>
                         </p>
                     ) : (
-                        <p className="line-clamp-4 font-mono text-[11.5px] text-fg-2">{detail}</p>
+                        <p className={cn('text-fg-2', (manage || !failure) && 'line-clamp-4 font-mono text-[11.5px]')}>
+                            {detail}
+                        </p>
                     ))}
                 {droplet && (
                     <p className="text-fg-2">

@@ -122,9 +122,16 @@ pub mod imports {
     pub mod previews {
         use super::*;
 
-        pub async fn store(site: Site, Valid(input): Valid<Import>) -> Response {
-            Json(json!({"keys": environment_imports::compare(&site, &input.entries)}))
-                .with_header("cache-control", "no-store")
+        pub async fn store(
+            Authenticated(user): Authenticated<User>,
+            site: Site,
+            Valid(input): Valid<Import>,
+        ) -> laravel::Result<Response> {
+            environment_imports::admit(&user, &site, &input.entries).await?;
+            Ok(
+                Json(json!({"keys": environment_imports::compare(&site, &input.entries)}))
+                    .with_header("cache-control", "no-store"),
+            )
         }
     }
 }

@@ -47,7 +47,7 @@ async fn another_teams_records_are_not_found(app: Application) -> laravel::Resul
         .await
         .assert_not_found();
     let change = [("key", "APP_DEBUG"), ("value", "true")];
-    app.post(&env).acting_as(&user).form(change).await.assert_not_found();
+    app.post(&env).signed_in_as(&user).form(change).await.assert_not_found();
     let revoke = format!("/agents/tokens/{}", token.public_id);
     app.delete(&revoke).acting_as(&user).await.assert_not_found();
 
@@ -61,7 +61,7 @@ async fn another_teams_records_are_not_found(app: Application) -> laravel::Resul
     assert_eq!(Deployment::find_or_fail(deployment.id).await?.status, deployment.status);
 
     app.post(&env)
-        .acting_as(&other_owner)
+        .signed_in_as(&other_owner)
         .from(&url)
         .form(change)
         .await
@@ -251,7 +251,7 @@ async fn navigation_and_site_actions_follow_the_current_role(app: Application) -
         }
         if !role.can_manage() {
             app.post(format!("{url}/environment"))
-                .acting_as(&user)
+                .signed_in_as(&user)
                 .form([("key", "APP_DEBUG"), ("value", "true")])
                 .await
                 .assert_forbidden();

@@ -16,7 +16,7 @@ use crate::http::handlers::{server_pairs, status};
 use crate::http::project_map::ProjectMap;
 use crate::http::resources::ProjectRef;
 use crate::models::{
-    AuditLog, Deployment, DeploymentStatus, Project, ProjectPolicy, Server, Site, StatusPage, Team, User,
+    AuditLog, Deployment, DeploymentStatus, Project, ProjectPolicy, Server, ServerPolicy, Site, StatusPage, Team, User,
 };
 use crate::support::status::FleetCounts;
 
@@ -96,6 +96,7 @@ struct ProjectStatusPage {
 pub async fn show(Authenticated(user): Authenticated<User>, project: Project) -> laravel::Result<Page> {
     user.authorize(ProjectPolicy::view, &project).await?;
     let (team_id, project_id) = (project.team_id, Some(project.id));
+    let may_manage = user.can(ServerPolicy::create, ()).await?;
 
     let (counts, map, deployments, problems, status_page, coverage, making) = task::try_join!(
         FleetCounts::for_project(team_id, project_id),
@@ -104,7 +105,7 @@ pub async fn show(Authenticated(user): Authenticated<User>, project: Project) ->
         site_problems(&project),
         status_page(&project),
         SiteCoverage::load(Of::Project(project.id)),
-        Box::pin(server_pairs::making(&project)),
+        Box::pin(server_pairs::making(&project, may_manage)),
     )?;
     let site_problems_total = problems.first().map_or(0, |problem| problem.total);
 
