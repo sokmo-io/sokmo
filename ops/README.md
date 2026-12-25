@@ -472,7 +472,7 @@ Server setup and agent switches have 185 minutes from claim before recovery mark
 
 The installer reloads the units before restarting them. `KillMode=mixed` sends SIGTERM to the worker so its SSH children can finish. The worker stops taking jobs and exits when its active jobs finish. The stop limits include failure handling and older jobs on their original queues. Both `high` and `maintenance` get 21,900 seconds (twice three hours plus five minutes). The background worker gets 6,900 seconds (twice 55 minutes plus five minutes). The installer waits for the web service and requests worker restarts asynchronously. A busy worker can show `deactivating` until its jobs finish. Check again after it drains.
 
-For a manual upgrade, run `./sokmo migrate --force`, switch releases, install the units from `ops/install.sh` and run
+For a manual upgrade, run `SOKMO_DB_STATEMENT_SECONDS=2400 ./sokmo migrate --force` (without it, an index that takes longer than 30 seconds is stopped), switch releases, install the units from `ops/install.sh` and run
 
 ```sh
 sudo systemctl daemon-reload

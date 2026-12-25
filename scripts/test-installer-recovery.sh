@@ -223,6 +223,8 @@ case "$1" in
     key:generate) printf 'base64:%s=\n' "$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')" ;;
     # Data is written with the key of the first migration; another key or password cannot read it.
     migrate)
+        # A large index needs longer than a page may take.
+        [ "$SOKMO_DB_STATEMENT_SECONDS" = 2400 ] || exit 1
         echo x >>"$PG/migrations"
         [ ! -f migrate-fails ] || exit 1
         key=$(sed -n 's/^APP_KEY=//p' .env)

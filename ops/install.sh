@@ -514,7 +514,9 @@ backup_database() {
 
 migrate() {
     info "Running migrations"
-    (cd "$app_dir/releases/$release" && as_sokmo "./$binary" migrate --force) ||
+    # The panel ends a question after 30 seconds. An index of a large table takes longer. The limit stays
+    # below that of the unit of an update (RuntimeMaxSec=3000), which also downloads and makes a backup.
+    (cd "$app_dir/releases/$release" && as_sokmo env SOKMO_DB_STATEMENT_SECONDS=2400 "./$binary" migrate --force) ||
         fail 3 "Migrations failed. The previous release (if any) is still serving."
 }
 
