@@ -5,6 +5,7 @@ use laravel::prelude::*;
 
 use crate::actions::protection_seen::Answer;
 use crate::actions::site_protection::{self, NewAllowance, Saved, Wish};
+use crate::actions::team_members::role_of;
 use crate::http::site_protection::{Filter, TeamProtection};
 use crate::models::{Site, SitePolicy, SiteProtectionAllowance, Team, User};
 use crate::services::remote::Remote;
@@ -12,12 +13,13 @@ use crate::services::remote::Remote;
 /// The protection of every site of the team, to read.
 pub async fn index(Authenticated(user): Authenticated<User>, Query(filter): Query<Filter>) -> laravel::Result<Page> {
     let team = Team::current(&user).await?;
+    let may_manage = role_of(&user, team.id).await?.can_manage();
     let TeamProtection {
         counts,
         needs,
         sites,
         only,
-    } = TeamProtection::load(team.id, &filter).await?;
+    } = TeamProtection::load(team.id, may_manage, &filter).await?;
     head::merge(Head::new().title("Protection"));
     Ok(inertia::render(
         "Sites/Protection",

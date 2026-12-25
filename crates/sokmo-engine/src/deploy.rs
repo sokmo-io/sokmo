@@ -465,15 +465,21 @@ where
         let started = step::start(observer, planned);
         let mut last_status = None;
         let result = if planned.key == keys::HEALTH_CHECK {
-            let check = health_check(plan.site(), &plan.options, runner, health, observer, planned).await;
+            let mut check = health_check(plan.site(), &plan.options, runner, health, observer, planned).await;
             last_status = check.last_status;
-            if check.result.is_ok() {
-                if let Some(reload) = plan.reload_command()
-                    && let Err(error) = step::run_command(runner, observer, planned, &reload).await.result
-                {
+            if check.result.is_ok()
+                && let Some(reload) = plan.reload_command()
+                && let Err(error) = step::run_command(runner, observer, planned, &reload).await.result
+            {
+                // PHP would answer nothing after its next start, so this is no release to keep.
+                if error.contains(crate::uploads::UNUSABLE) {
+                    check.result = Err(format!("PHP did not reload: {error}"));
+                } else {
                     let line = format!("The release is healthy, but the web server did not reload: {error}");
                     step::say(observer, planned, line);
                 }
+            }
+            if check.result.is_ok() {
                 let folder = release_folder(&plan.release.sha, plan.release.build_id);
                 let prune = plan.scripts.prune_command(&folder, previous.as_deref());
                 prune_releases(&prune, runner, observer, planned).await;
@@ -1916,17 +1922,24 @@ echo "sokmo:tried=other"
     }
 
     /// PHP workers get the new release. The web server reads it from the next request on, so a
-    /// deploy only makes sure that it runs.
+    /// deploy only makes sure that it runs. A reload is the way back: the PHP that runs serves the older
+    /// release too, so the check of uploaded files must not stop it.
     fn php_restart_lines(&self, reload: bool) -> String {
         let (web, done) = if reload {
-            ("reload web", "reloaded")
+            let reload = format!(
+                "code=0\nsaid=$({} 2>&1) || code=$?\n[ -z \"$said\" ] || printf '%s\\n' \"$said\" >&2\n\
+                 case \"$code $said\" in\n'0 '*) ;;\n*{}*) echo 'PHP was not reloaded and goes on.' >&2 ;;\n\
+                 *) exit \"$code\" ;;\nesac",
+                self.unit("reload web"),
+                quote(crate::uploads::UNUSABLE),
+            );
+            (reload, "reloaded")
         } else {
-            ("start web", "started if it was not running")
+            (self.unit("start web"), "started if it was not running")
         };
         format!(
-            "{}\n{}\necho {}\n",
+            "{}\n{web}\necho {}\n",
             self.unit("restart workers"),
-            self.unit(web),
             quote(&format!(
                 "Restarted {}; {} {done}",
                 self.site.worker_units().join(", "),

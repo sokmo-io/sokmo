@@ -9,6 +9,7 @@ use laravel::task;
 use laravel::time::{Dates, Timestamp};
 use serde::Serialize;
 
+use crate::actions::team_members::role_of;
 use crate::http::checks::AnswerTimes;
 use crate::http::daily;
 use crate::http::fleet_map::{FleetMap, ServerCounts, States};
@@ -48,6 +49,7 @@ pub async fn show(
     request: Request,
 ) -> laravel::Result<Page> {
     let team = Team::current(&user).await?;
+    let may_manage = role_of(&user, team.id).await?.can_manage();
     let project = Project::chosen(team.id, filter.project).await?;
     let project_id = project.as_ref().map(|project| project.id);
     let (team_id, now) = (team.id, daily::local_now(&request));
@@ -64,7 +66,7 @@ pub async fn show(
     )?;
     let measured = (1..=MEASURED_SERVERS).contains(&fleet.servers.total);
     let (diary, sites, servers, went_back) = task::try_join!(
-        DiaryEntry::for_team(team_id, entries),
+        DiaryEntry::for_team(team_id, entries, may_manage),
         Box::pin(listed(team_id, &fleet.listed)),
         async {
             if measured {

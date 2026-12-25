@@ -37,7 +37,7 @@ pub(super) fn nginx_shared<'a>(
     sites: impl IntoIterator<Item = &'a Protection>,
     cloudflare: &CloudflareNetworks,
 ) -> Option<String> {
-    let sites: Vec<_> = sites.into_iter().filter(|site| site.is_active()).collect();
+    let sites: Vec<_> = sites.into_iter().filter(|site| site.for_web_server()).collect();
     if sites.is_empty() {
         return None;
     }
@@ -130,14 +130,38 @@ log_format sokmo_refused escape=json '{{"at":$msec,"site":"$sokmo_site","check":
 # The answers.
 map $sokmo_sign_in $sokmo_wait {{ default $sokmo_wait_sign_in; "" $sokmo_wait_site; }}
 map $http_accept $sokmo_json {{ default ""; "~*[/+]json" .json; }}
-"#
+{}"#,
+        if sites.iter().any(|site| site.opens_without_scripts()) {
+            STORED
+        } else {
+            ""
+        }
     ))
 }
+
+/// Goes by the type that is sent, so a file without an ending, or with one that nobody knows, is no page. An app
+/// can answer below `/storage` too: a page of its own has no ending. An answer to "is this still the same?" has no
+/// type, and a browser adds its headers to the file that it has.
+const STORED: &str = r#"
+# A file that a visitor sent opens without scripts, and as a page of nobody.
+map $uri $sokmo_stored {
+    default "";
+    "~*^/storage/(.*/)?[^/]*\.(svgz?|x?html?|xht|shtml|xml|xslt?)$" page;
+    "~^/storage/(.*/)?[^/]*\.[A-Za-z][A-Za-z0-9]*$" file;
+    "~^/storage/" other;
+}
+map "$sokmo_stored:$status:$sent_http_content_type" $sokmo_sandbox {
+    default "";
+    "~*^(page|file):20[06]:(text/(html|xml|xsl)|application/xml|[^;]*\+xml)" sandbox;
+    "~^[a-z]+:20[06]:$" sandbox;
+    "~^page:304:" sandbox;
+}
+"#;
 
 /// What stands before the site's server, at its top, in the place of its app, and beside that.
 pub(super) fn nginx_site(site: &SiteTarget, errors: &str) -> [String; 4] {
     let protection = &site.protection;
-    if !protection.is_active() {
+    if !protection.for_web_server() {
         return Default::default();
     }
     let id = site.id;
@@ -201,6 +225,9 @@ pub(super) fn nginx_site(site: &SiteTarget, errors: &str) -> [String; 4] {
             "    limit_req_status 429;\n    error_page 429 /.sokmo-busy$sokmo_json;\n{errors}    \
              error_page 404 /.sokmo-error;\n"
         ));
+    }
+    if protection.opens_without_scripts() {
+        top.push_str("    add_header Content-Security-Policy $sokmo_sandbox always;\n");
     }
     top.push_str(&format!(
         "    access_log {NGINX_LOG} sokmo_refused buffer=64k flush=5s if=$sokmo_log;\n"
@@ -278,16 +305,49 @@ fn paths(limit: &SiteLimit) -> Option<String> {
     (!all.is_empty()).then(|| format!("^({})", all.join("|")))
 }
 
+/// The same as [`STORED`]. Caddy sends a file with an ending that it does not know without a type.
+const CADDY_STORED: &str = "\t# Protection: a file that a visitor sent opens without scripts, and as a page of nobody.
+\t@sokmo_file path_regexp ^/storage/(.*/)?[^/]*\\.[A-Za-z][A-Za-z0-9]*$
+\theader @sokmo_file {
+\t\t+Content-Security-Policy sandbox
+\t\tmatch {
+\t\t\tstatus 200 206
+\t\t\theader Content-Type text/html*
+\t\t\theader Content-Type text/xml*
+\t\t\theader Content-Type text/xsl*
+\t\t\theader Content-Type application/xml*
+\t\t\theader Content-Type *+xml*
+\t\t}
+\t}
+\theader /storage/* {
+\t\t+Content-Security-Policy sandbox
+\t\tmatch {
+\t\t\tstatus 200 206
+\t\t\theader !Content-Type
+\t\t}
+\t}
+\t@sokmo_page path_regexp (?i)^/storage/(.*/)?[^/]*\\.(svgz?|x?html?|xht|shtml|xml|xslt?)$
+\theader @sokmo_page {
+\t\t+Content-Security-Policy sandbox
+\t\tmatch status 304
+\t}
+
+";
+
 /// Caddy has no limit built in, so only the pages of scanners are here. Its log has every request of the
 /// site unless something leaves it out.
 pub(super) fn caddy_site(site: &SiteTarget) -> String {
     let protection = &site.protection;
-    if !protection.is_active() || protection.pages.is_empty() {
-        return String::new();
+    let mut out = String::new();
+    if protection.opens_without_scripts() {
+        out.push_str(CADDY_STORED);
+    }
+    if protection.mode == Mode::Off || protection.pages.is_empty() {
+        return out;
     }
     let kinds: Vec<_> = protection.pages.iter().filter_map(|kind| kind.pattern()).collect();
     let pages = format!("`(?i){}`", kinds.join("|"));
-    let mut out = format!(
+    out.push_str(&format!(
         "\t# Protection: pages that only scanners ask for. The log has only these, without query and headers.
 \tlog {{
 \t\toutput file {CADDY_LOG} {{
@@ -305,7 +365,7 @@ pub(super) fn caddy_site(site: &SiteTarget) -> String {
 \t@sokmo_other not path_regexp {pages}
 \tlog_skip @sokmo_other
 "
-    );
+    ));
     if protection.mode == Mode::On {
         out.push_str(&format!(
             "\troute {{

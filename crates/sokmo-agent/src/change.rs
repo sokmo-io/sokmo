@@ -23,6 +23,7 @@ use sokmo_engine::{SiteFiles, SiteTarget};
 use crate::fastcgi::Page;
 use crate::host::{self, Host, Lock, site_locks};
 use crate::php::{self, Php, extensions};
+use crate::protection::files;
 use crate::registry::{self, Record};
 use crate::{SYSTEMCTL, release, systemctl};
 
@@ -386,9 +387,9 @@ fn on(host: &impl Host, record: &Record, marker: Marker) -> Result<(Record, Site
         && let Some(php) = &mut files.php
         && let Some(live) = record.installed.get(&php.pool.path)
     {
-        php.pool.contents.clone_from(live);
+        php.pool.contents = files::pool(host, Some(record), &record.site.slug, live, php.uploads.as_ref())?;
     }
-    next.remember(&files);
+    next.remember(&files, record);
     Ok((next, files))
 }
 
@@ -473,7 +474,8 @@ pub fn share_left(host: &impl Host) -> Result<()> {
     share_memory(host, None)
 }
 
-fn share_with(host: &impl Host, record: &Record) -> Result<()> {
+/// Writes the pool of a site as it has to be now, and PHP loads it. The caller has the lock of the site.
+pub fn share_with(host: &impl Host, record: &Record) -> Result<()> {
     let site = record.site.target()?;
     let pool = registry::render(host, &site)?.php.context("Not a PHP site")?.pool;
     let live = host.config(&pool.path)?.unwrap_or_default();
@@ -500,7 +502,9 @@ fn share_with(host: &impl Host, record: &Record) -> Result<()> {
 
 /// PHP-FPM reads its pool file again. Requests go on, and a site without a release stays as it is.
 pub fn reload(host: &impl Host, site: &SiteTarget) -> Result<()> {
-    systemctl(host, &["try-reload-or-restart"], &[site.web_unit()])
+    systemctl(host, &["try-reload-or-restart"], &[site.web_unit()]).map_err(|error| files::why(host, site, error))?;
+    files::reloaded(host, site.id);
+    Ok(())
 }
 
 /// For every command that changes a site: refuses during a change, and first repairs one that was
@@ -567,9 +571,17 @@ fn undo(host: &impl Host, record: &Record, site: &SiteTarget) -> Result<()> {
             // the web server's configuration, it goes on with what it has.
             let _ = crate::reload_web_server(host, files.web_server);
         }
+        let check = sokmo_engine::uploads::file_path(site.slug());
         for file in registry::units(&files) {
+            // The way back does not wait for it, and it can be a file of somebody else.
+            if file.path == check {
+                files::put_back(host, record);
+                continue;
+            }
             // Another version of the agent may have written them.
             let old = record.installed.get(&file.path).unwrap_or(&file.contents);
+            // The pool comes later, and names the check only when it is there.
+            let old = &files::pool(host, Some(record), site.slug(), old, None)?;
             if host.config(&file.path)?.as_ref() != Some(old) {
                 host.install(&file.path, Some(old))?;
             }
@@ -650,7 +662,10 @@ pub fn end_temporary(host: &impl Host, id: u64) -> Result<()> {
 fn write(host: &impl Host, id: u64, marker: Marker, files: &SiteFiles) -> Result<()> {
     offer_job_memory(host, files)?;
     host.save(&registry::changing(id), &serde_json::to_vec(&marker)?)?;
-    for file in registry::units(files) {
+    let left_out = files::left_out(files);
+    let mut units = registry::units(files);
+    units.retain(|file| Some(file.path.as_str()) != left_out);
+    for file in units {
         if host.config(&file.path)?.as_ref() != Some(&file.contents) {
             host.install(&file.path, Some(&file.contents))?;
         }
@@ -672,6 +687,7 @@ pub fn forget(host: &impl Host, site: &SiteTarget) -> Result<()> {
     host.install(&pool_path(&trial_name(site)), None)?;
     host.install(&pool_path(&old_trial_name(site)), None)?;
     host.install(&registry::changing(site.id), None)?;
+    files::reloaded(host, site.id);
     host.install(&registry::deploying(site.id), None)
 }
 
@@ -944,6 +960,7 @@ impl<'a, H: Host> Change<'a, H> {
             return Ok(None);
         }
         let _installed = Php::new(self.host, Duration::ZERO).reserve(wanted.version)?;
+        files::check(self.host, &record);
         let (next, files) = on(self.host, &record, marker)?;
         let target = next.site.target()?;
         let held = next.site.php_extensions_held;

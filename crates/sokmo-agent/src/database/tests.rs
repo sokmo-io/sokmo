@@ -1532,7 +1532,7 @@ fn a_site_gets_its_database_on_its_own_server_and_takes_it_along() -> Result<()>
     let server = Server::installed();
     let record = |server: &Server| {
         let text = server.file(&crate::registry::path(1)).unwrap();
-        crate::registry::Record::decode(&text).unwrap()
+        crate::registry::Record::decode(&text, None).unwrap()
     };
     let new = crate::registry::Record {
         site: crate::tests::spec(1),

@@ -8,7 +8,7 @@ use crate::laravel_php::ReleaseTask;
 const AGENT: &str = r#"#!/bin/sh
 echo "agent $*" >> "$LAB/log"
 case "$1 $2" in
-  'unit 1') [ ! -f "$LAB/fail-$3-$4" ] || exit 1; exit 0 ;;
+  'unit 1') [ ! -f "$LAB/fail-$3-$4" ] || { cat "$LAB/fail-$3-$4" >&2; exit 1; }; exit 0 ;;
   'site release') ;;
   'site try')
     [ ! -f "$LAB/fail-try" ] || { echo 'Error: the trial broke' >&2; exit 1; }
@@ -453,6 +453,53 @@ async fn a_failed_reload_or_signal_is_a_warning() {
     let events = format!("{events:?}");
     assert!(events.contains("the web server did not reload"), "{events}");
     assert!(events.contains("schedule:interrupt failed"), "{events}");
+}
+
+/// PHP would answer nothing after its next start. So the old release goes on, and the deploy says why.
+#[tokio::test]
+async fn a_reload_without_the_check_of_files_is_a_failed_deploy() {
+    let lab = lab("php-no-check");
+    assert!(succeeded(&lab.deploy_php(1, 200).await.0));
+    let why = format!(
+        "Error: {} /etc/x.php: No space left on device",
+        crate::uploads::UNUSABLE
+    );
+    std::fs::write(lab.root.join("fail-reload-web"), &why).unwrap();
+    let (outcome, _) = lab.deploy_php(2, 200).await;
+    // The way back asks for the same reload. The PHP that runs has the old release, so it goes on without.
+    let DeployOutcome::RolledBack {
+        step,
+        reason,
+        restored_healthy: true,
+        ..
+    } = &outcome
+    else {
+        panic!("{outcome:?}")
+    };
+    assert_eq!(*step, keys::HEALTH_CHECK);
+    assert!(
+        reason.contains("PHP did not reload") && reason.contains("No space left"),
+        "{reason}"
+    );
+    assert_eq!(lab.current(), format!("releases/{}", sha(1)));
+}
+
+/// Somebody chose the older release, and the PHP that runs serves it too.
+#[tokio::test]
+async fn a_rollback_goes_on_without_the_check_of_files_and_with_no_other_error() {
+    let lab = lab("php-rollback-no-check");
+    assert!(succeeded(&lab.deploy_php(1, 200).await.0));
+    assert!(succeeded(&lab.deploy_php(2, 200).await.0));
+    let roll_back = async |why: &str| {
+        std::fs::write(lab.root.join("fail-reload-web"), why).unwrap();
+        let plan = RollbackPlan::new(&server("sokmo"), lab.site(Runtime::Php), &sha(1), fast()).unwrap();
+        run_rollback(&plan, &lab.runner(), &FakeHealthChecker::always(200), &mut |_| {}).await
+    };
+    let outcome = roll_back("Error: the job for the unit failed").await;
+    assert!(matches!(outcome, RollbackOutcome::Failed { .. }), "{outcome:?}");
+    let outcome = roll_back(&format!("Error: {} /etc/x.php", crate::uploads::UNUSABLE)).await;
+    assert!(matches!(outcome, RollbackOutcome::Succeeded { .. }), "{outcome:?}");
+    assert_eq!(lab.current(), format!("releases/{}", sha(1)));
 }
 
 /// The app prints what it likes, and the engine reads its own lines from the same output.

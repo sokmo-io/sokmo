@@ -967,7 +967,8 @@ pub async fn show(
                 if !matches!(tab, SiteTab::Protection) {
                     return Ok(None);
                 }
-                SiteProtection::load(page.with_server().await?).await
+                let may_manage = page.can_manage().await?;
+                SiteProtection::load(page.with_server().await?, may_manage).await
             })),
             env_plain => inertia::lazy(page.callback(async |page| {
                 Ok::<_, laravel::Error>(if page.can_manage().await? {

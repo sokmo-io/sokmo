@@ -475,6 +475,21 @@ pub(crate) fn stale(host: &impl Host, record: &registry::Record, file: &SiteFile
     Ok(!record.coming.is_empty() || host.config(&file.path)?.as_ref() != Some(&file.contents))
 }
 
+/// The same for what PHP-FPM reads when it reloads.
+pub(crate) fn pool_stale(host: &impl Host, record: &registry::Record, files: &SiteFiles) -> Result<bool> {
+    if crate::protection::files::owes_reload(host, record.site.id)? {
+        return Ok(true);
+    }
+    let left_out = crate::protection::files::left_out(files);
+    let read = files.php.iter().flat_map(|php| [Some(&php.pool), php.uploads.as_ref()]);
+    for file in read.flatten().filter(|file| Some(file.path.as_str()) != left_out) {
+        if stale(host, record, file)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub(crate) fn enabled(host: &impl Host, unit: &str) -> Result<bool> {
     Ok(host.run(SYSTEMCTL, &["is-enabled", unit], &[], &[0, 1, 4])?.trim() == "enabled")
 }
@@ -527,11 +542,14 @@ pub(crate) fn install_site(
     apply: impl FnOnce(bool) -> Result<()>,
     undo: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
-    record.remember(files);
+    record.remember(files, before);
     record.coming.clear();
+    let left_out = crate::protection::files::left_out(files);
+    let mut managed = registry::all(files);
+    managed.retain(|file| Some(file.path.as_str()) != left_out);
     let on_disk = || -> Result<BTreeMap<String, String>> {
         let mut found = BTreeMap::new();
-        for file in registry::all(files) {
+        for file in &managed {
             if let Some(text) = host.config(&file.path)? {
                 found.insert(file.path.clone(), text);
             }
@@ -539,14 +557,17 @@ pub(crate) fn install_site(
         Ok(found)
     };
     let old = on_disk()?;
-    let changes = old != record.installed;
+    // Also when `files::place` wrote it before: until PHP has loaded it, the record has to know both.
+    let changes = managed.iter().any(|file| {
+        let new = Some(&file.contents);
+        old.get(&file.path) != new || before.installed.get(&file.path) != new
+    });
     if changes {
         let mut begun = before.clone();
         begun.installed.extend(old.clone());
         begun.coming.clone_from(&record.installed);
         begun.save(host)?;
     }
-    let managed = registry::all(files);
     let managed = managed.iter().map(|f| (f.path.as_str(), Some(f.contents.as_str())));
     let result = install_files(host, managed.chain(cron.map(|path| (path, None))), |changed| {
         let done = apply(changed).and_then(|()| {
@@ -854,7 +875,7 @@ pub(crate) fn reconcile(
     let site = registry::validate(&record.site, records, port)?;
     account(host, &site.user, Some(record.uid), None, false)?;
     crate::upgrade_site_keys(host, record, records)?;
-    let files = registry::render(host, &site)?;
+    let files = registry::render_to_write(host, &site, Some(record))?;
     let legacy = registry::check_files(host, &site, &files, registry::Access::Update(record, &files))?;
     if role(host)?.needs("postgresql") {
         postgres(
@@ -869,13 +890,10 @@ pub(crate) fn reconcile(
 
     let mut updated = record.clone();
     let front_changed = stale(host, record, &files.site)?;
-    let pool_changed = match &files.php {
-        Some(php) => stale(host, record, &php.pool)?,
-        None => false,
-    };
+    let pool_changed = pool_stale(host, record, &files)?;
     let (reloaded, front_reloaded, pool_reloaded) = (Cell::new(false), Cell::new(false), Cell::new(false));
     let apply = |changed: bool| {
-        if changed || !record.coming.is_empty() {
+        if changed || pool_changed || !record.coming.is_empty() {
             host.exec(SYSTEMCTL, &["daemon-reload"])?;
             reloaded.set(true);
             if front_changed {

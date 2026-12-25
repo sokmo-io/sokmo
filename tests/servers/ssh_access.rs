@@ -388,7 +388,7 @@ async fn deleting_a_key_does_not_wait_for_a_server(app: Application) -> laravel:
         .filter(AuditLog::action.eq("ssh_key.delete"))
         .get()
         .await?;
-    let diary = app::http::resources::DiaryEntry::for_team(team.id, entries).await?;
+    let diary = app::http::resources::DiaryEntry::for_team(team.id, entries, true).await?;
     assert!(
         diary[0].text.contains("asked to take an SSH key off"),
         "{}",

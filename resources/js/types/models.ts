@@ -792,7 +792,10 @@ export type ProtectionLimit = 'sign_in' | 'site';
 /** The pages that only scanners ask for. */
 export type ScannerCheck = 'wordpress' | 'secret_files' | 'database_tools';
 
-export type ProtectionCheck = ScannerCheck | ProtectionLimit;
+/** The checks that tell the team when they refuse far more than usual. */
+export type AlertCheck = ProtectionLimit | 'uploads';
+
+export type ProtectionCheck = ScannerCheck | AlertCheck;
 
 /** What Protection stopped in one hour, or would have. A check that is missing stopped nothing. */
 export type ProtectionHour = Partial<Record<ProtectionCheck, number>> & {
@@ -801,7 +804,20 @@ export type ProtectionHour = Partial<Record<ProtectionCheck, number>> & {
     through: number | null;
     /** Some of it may be from before the server refused anybody. */
     only_counted?: boolean;
+    /** Files that the app got. Missing in an hour without any, and for Rust and Go. */
+    files?: ProtectionFiles;
 };
+
+/** Files of visitors. The refused ones are the check `uploads`, so no file is in two of these numbers. */
+export interface ProtectionFiles {
+    reached: number;
+    /** SVG, HTML and XML. They reached the app too. */
+    scripts: number;
+    /** The check failed, so they passed. */
+    unchecked: number;
+    /** There were more than the server can count. */
+    at_least: boolean;
+}
 
 export interface VisitorLimit {
     on: boolean;
@@ -814,7 +830,8 @@ export interface VisitorLimit {
 export interface ProtectionAllowed {
     id: PublicId;
     what: 'address' | 'path' | 'pages';
-    value: string;
+    /** Null for the address of a visitor, when whoever looks may not see it. */
+    value: string | null;
     check: ProtectionCheck;
     by: string | null;
     at: Timestamp;
@@ -822,7 +839,7 @@ export interface ProtectionAllowed {
 
 /** A limit that refuses far more than usual. It stays on until the owner decides. */
 export interface ProtectionAlert {
-    check: ProtectionLimit;
+    check: AlertCheck;
     since: Timestamp;
     refused: number;
     addresses: number;
@@ -863,6 +880,14 @@ export interface SiteProtection {
         };
         site: VisitorLimit;
     };
+    uploads: {
+        on: boolean;
+        /** Looks at each file before the app gets it, and why that cannot work here. */
+        /** `file`: the server cannot write what checks them, and goes on trying. */
+        arrive: { on: boolean; needs: 'php' | 'own_prepend' | 'file' | null };
+        /** Files of visitors open without scripts. */
+        open: { on: boolean };
+    };
     /** The last 8 days, only hours with something in them. */
     hours: ProtectionHour[];
     counted_at: Timestamp | null;
@@ -873,7 +898,8 @@ export interface SiteProtection {
 /** What somebody can allow. The body of the request, without a change. */
 export type ProtectionAllow =
     | { what: 'address'; check: ProtectionLimit; addresses: string[] }
-    | { what: 'path'; path: string }
+    /** Without a check it is about the limit of the whole site. */
+    | { what: 'path'; check?: 'uploads'; path: string }
     | { what: 'pages'; check: 'wordpress' | 'database_tools' };
 
 export interface ProtectionLine {
@@ -888,6 +914,24 @@ export interface ProtectionLine {
     always: boolean;
     /** Pages among them that it refuses in every mode, while the others can be allowed. See `joinLines`. */
     still?: string[];
+    allow: ProtectionAllow | null;
+}
+
+/** One refused file. Nobody knows its name. */
+export interface RefusedFile {
+    at: Timestamp;
+    why: 'script' | 'code_in_picture' | 'no_picture' | 'server_file';
+    /** The ending of its name: empty without one, `other` for one that Sokmo does not know. */
+    says: string;
+    size: number;
+    path: string;
+    address: string;
+    /** True: the app got a failed upload. False: only counted. Null when the server did not note it. */
+    refused: boolean | null;
+    /** Files of this address since `since`, refused or only counted. */
+    same_visitor: number;
+    /** The visitor wrote the address in another way, such as `%2F` for `/`, and PHP allows no such page. */
+    never: boolean;
     allow: ProtectionAllow | null;
 }
 
@@ -912,7 +956,9 @@ export interface ProtectionSeen {
     /** The list was full, so the counts are "at least". */
     cut: boolean;
     lines: ProtectionLine[];
-    bars: { check: ProtectionLimit; minutes: number; from: Timestamp; counts: number[] } | null;
+    /** The newest 20, the newest first. */
+    files: RefusedFile[];
+    bars: { check: AlertCheck; minutes: number; from: Timestamp; counts: number[] } | null;
     /** The most requests of one address in one minute, for the check of `bars`. */
     busiest: Array<{ address: string; most: number }>;
     question: ProtectionQuestion | null;

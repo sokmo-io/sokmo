@@ -175,9 +175,14 @@ pub trait Host {
         protection::refused(self, web_server)
     }
 
+    /// What the check of uploaded files wrote in the folder of a site.
+    fn uploads(&self, path: &str, owner: u32) -> Result<protection::Lines> {
+        protection::files::read(path.as_ref(), owner)
+    }
+
     /// After those lines were counted and saved.
     fn forget_refused(&self, lines: &protection::Lines) -> Result<()> {
-        lines.forget()
+        lines.forget().map(|_| ())
     }
 
     /// Held while a PHP site is applied and while a version is removed. Otherwise the removal could

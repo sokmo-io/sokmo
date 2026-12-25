@@ -4,6 +4,7 @@ import { Shield, ShieldX, Users, X } from '@/components/icons';
 import { SiteMark } from '@/components/SiteMark';
 import { cn } from '@/lib/cn';
 import { formatCompact, formatNumber, plural } from '@/lib/format';
+import { NORMAL, WOULD_BE_REFUSED } from '@/lib/protection';
 import type { ProtectionMode, Runtime } from '@/types/models';
 
 /** What Protection has to know about a site to draw it. */
@@ -91,7 +92,7 @@ const Pair = ({ children }: { children: ReactNode }) => (
 interface Counted {
     /** Null when nobody counts it. */
     through?: number | null;
-    /** Missing before the first count. */
+    /** Requests, and no files. Missing before the first count. */
     stopped?: number;
 }
 
@@ -103,8 +104,9 @@ const dashed = 'bg-[repeating-linear-gradient(90deg,var(--color-fg-subtle)_0_7px
 function said(mode: ProtectionMode, { through, stopped }: Counted): string {
     if (mode === 'off') return 'All requests reach the app. Nothing is checked.';
     const went =
-        typeof through === 'number' && `${plural(through, 'request')} ${mode === 'on' ? 'let through' : 'normal'}`;
-    const held = stopped !== undefined && `${formatNumber(stopped)} ${mode === 'on' ? 'refused' : 'would be refused'}`;
+        typeof through === 'number' && `${plural(through, 'request')} ${mode === 'on' ? 'let through' : NORMAL}`;
+    const held =
+        stopped !== undefined && `${plural(stopped, 'request')} ${mode === 'on' ? 'refused' : WOULD_BE_REFUSED}`;
     return [went, held].filter(Boolean).join(', ') || 'Nothing is counted yet.';
 }
 
@@ -158,8 +160,8 @@ export function Flow({ site, mode, through, stopped }: { site: DrawnSite; mode: 
                     <Straight />
                 ) : (
                     <Pair>
-                        <Way className={good} count={through} word={on ? 'let through' : 'normal'} />
-                        {on ? <span /> : <Way className={dashed} count={stopped} word="would be refused" />}
+                        <Way className={good} count={through} word={on ? 'let through' : NORMAL} />
+                        {on ? <span /> : <Way className={dashed} count={stopped} word={WOULD_BE_REFUSED} />}
                     </Pair>
                 )}
                 <span className={cn(box, plain)}>

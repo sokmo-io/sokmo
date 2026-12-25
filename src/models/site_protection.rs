@@ -41,6 +41,7 @@ pub enum ProtectionCheck {
     DatabaseTools,
     SignIn,
     Site,
+    Uploads,
 }
 
 impl ProtectionCheck {
@@ -51,6 +52,7 @@ impl ProtectionCheck {
             Self::DatabaseTools => Check::DatabaseTools,
             Self::SignIn => Check::SignIn,
             Self::Site => Check::Site,
+            Self::Uploads => Check::Uploads,
         }
     }
 }
@@ -59,9 +61,9 @@ impl ProtectionCheck {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
 #[serde(rename_all = "snake_case")]
 pub enum ProtectionNeed {
-    /// A limit refuses far more than usual.
+    /// A limit, or the check of files, refuses far more than usual.
     Alert,
-    /// Watch is over, and a limit would have refused somebody.
+    /// Watch is over, and a limit would have refused somebody, or a file would have been.
     Look,
     /// Watch is over, and it found only scanners.
     Ready,
@@ -76,6 +78,7 @@ pub struct ProtectionSettings {
     pub limits: bool,
     pub sign_in: SignInSettings,
     pub site: WholeSiteSettings,
+    pub uploads: UploadSettings,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -105,6 +108,28 @@ pub struct WholeSiteSettings {
     pub per_minute: u32,
 }
 
+/// What happens with the files of visitors.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UploadSettings {
+    /// The switch over both.
+    pub on: bool,
+    /// PHP looks at a file before the app gets it.
+    pub arrive: bool,
+    /// Files below `/storage` open without scripts.
+    pub open: bool,
+}
+
+impl Default for UploadSettings {
+    fn default() -> Self {
+        Self {
+            on: true,
+            arrive: true,
+            open: true,
+        }
+    }
+}
+
 impl Default for ProtectionSettings {
     fn default() -> Self {
         Self {
@@ -112,6 +137,7 @@ impl Default for ProtectionSettings {
             limits: true,
             sign_in: SignInSettings::default(),
             site: WholeSiteSettings::default(),
+            uploads: UploadSettings::default(),
         }
     }
 }
@@ -145,6 +171,7 @@ pub struct RefusesSince {
     pages: Option<Timestamp>,
     sign_in: Option<Timestamp>,
     site: Option<Timestamp>,
+    uploads: Option<Timestamp>,
     watched_until: Option<Timestamp>,
     /// The sign-in limit can also count alone.
     sign_in_watched_until: Option<Timestamp>,
@@ -155,6 +182,7 @@ impl RefusesSince {
         match check {
             Check::SignIn => self.sign_in,
             Check::Site => self.site,
+            Check::Uploads => self.uploads,
             _ => self.pages,
         }
     }
@@ -197,6 +225,7 @@ impl RefusesSince {
                 sent.sign_in.as_ref().is_some_and(|limit| !limit.only_watches),
             ),
             site: since(self.site, sent.site.is_some()),
+            uploads: since(self.uploads, sent.checks_uploads()),
             ..counted
         }
     }
@@ -212,7 +241,7 @@ pub struct LiveCode {
     pub livewire: bool,
 }
 
-/// A limit that refuses far more than usual. It stays here until a whole day was calm, so that it is told once.
+/// A check that refuses far more than usual. It stays here until a whole day was calm, so that it is told once.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProtectionAlert {
     pub check: Check,

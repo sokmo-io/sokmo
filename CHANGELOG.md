@@ -7,6 +7,20 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+The Diary says what changed in **Protection** of a site and in how its visitors arrive. Until now it called some of these a
+new main domain.
+
+**Protection** now looks at files that visitors send. On a PHP site it refuses a PHP script, a photo with code in it, a file
+that only says it is a photo, and files such as `.htaccess`, before your app gets them. The app shows its own error for a
+failed upload. SVG, HTML and XML files below `/storage` open without scripts on every site. **Watch** counts and refuses
+nobody. Both checks have their own switch, and one page can be allowed to take scripts. The page shows how many files
+reached your app, how many open without scripts and how many were refused. Press **Look** to see what a refused file said it
+was, what it is, and which page and address it came from. An app that loads a file of its own before each request keeps it,
+and then the first check does not run. The names of files and what is in them are never kept. When the server cannot keep
+what checks the files, your site goes on without it and the page says so. Refused files have their own numbers, apart from
+refused requests: the app still gets the request. It needs sokmo-agent 0.16.0. See
+[Files that visitors send](docs/protection.md#files-that-visitors-send).
+
 A push goes live also when GitHub's message about it never arrives, because the panel was away or the message was lost.
 Every ten minutes Sokmo asks GitHub for builds that it did not hear about, and deploys the newest one of each site. The
 Diary says when it found a build this way. It never deploys a build twice, and it leaves alone what is older than a
@@ -1561,6 +1575,11 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 - Nginx writes what it refused to a file system of 16 MB in memory, `var-lib-sokmo-refused.mount`. It is there only while
   a site is protected. Nginx also starts without it. `php count` reads the lines every 5 minutes, and keeps 14 days and at
   most 1,000 rows for a site.
+- `protection apply` can check files that arrive at a PHP site, and lets files below `/storage` open without scripts. PHP
+  loads `<site>-web.php`, which stands beside the pool. The unit of the site calls `php ready` before each start and reload
+  to repair that file. When nobody can, the pool goes without it, `protection sums` says `no_file`, and `php count` tries
+  again. A file of somebody else with that name stays, and the check does not go on. `php keep` counts what was found before
+  the service stops. Units of other sites stay as they are.
 - A site can stand behind Cloudflare or behind own proxies. The web server takes the visitor's address from the header only
   when the connection comes from there. `cloudflare apply` puts a newer list of Cloudflare's networks into one file for all
   sites, and refuses an empty, much shorter or too wide one. Sites without the setting keep their files byte by byte.

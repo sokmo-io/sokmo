@@ -8,7 +8,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use sokmo_engine::php::room::PhpRoom;
 use sokmo_engine::{
-    Arrival, SiteFile, SiteFiles, SiteTarget, SiteTemplates, WORKER_STOP_SECS, WebServer, agent::SiteSpec,
+    Arrival, SiteFile, SiteFiles, SiteTarget, SiteTemplates, WORKER_STOP_SECS, WebServer, agent::SiteSpec, uploads,
 };
 
 use crate::host::{Host, read};
@@ -33,8 +33,13 @@ pub struct Record {
 }
 
 impl Record {
-    pub fn decode(text: &str) -> Result<Self> {
+    /// `beside` is what [`Self::save`] put beside the record. To save one that was read without it would say that
+    /// visitors come straight, so whoever reads a record has to say what was there: see [`one`].
+    pub fn decode(text: &str, beside: Option<&str>) -> Result<Self> {
         let mut record: Self = serde_json::from_str(text)?;
+        if let Some(beside) = beside {
+            record.site.arrival = Some(serde_json::from_str(beside).context("Cannot read how visitors arrive")?);
+        }
         if record.user.is_empty() && record.site.user.is_none() {
             record.user = format!("site_{}", record.site.id);
         }
@@ -45,9 +50,16 @@ impl Record {
         Ok(record)
     }
 
-    pub fn remember(&mut self, files: &SiteFiles) {
+    /// `known` is the site as it was. A file of somebody else that was left out does not become ours.
+    pub fn remember(&mut self, files: &SiteFiles, known: &Self) {
+        let foreign = crate::protection::files::left_out(files).filter(|path| {
+            ![&known.installed, &known.coming]
+                .iter()
+                .any(|ours| ours.contains_key(*path))
+        });
         self.installed = all(files)
             .into_iter()
+            .filter(|file| Some(file.path.as_str()) != foreign)
             .map(|f| (f.path.clone(), f.contents.clone()))
             .collect();
     }
@@ -57,15 +69,7 @@ impl Record {
         [&self.installed, &self.coming]
             .iter()
             .filter_map(|files| files.get(path))
-            .any(|known| known == text || crate::usage::uncounted(known) == text)
-    }
-
-    /// What [`Self::save`] put beside the record.
-    pub fn with_arrival(mut self, text: Option<&str>) -> Result<Self> {
-        if let Some(text) = text {
-            self.site.arrival = Some(serde_json::from_str(text).context("Cannot read how visitors arrive")?);
-        }
-        Ok(self)
+            .any(|known| same(known, text) || crate::usage::uncounted(known) == text)
     }
 
     pub fn save(&self, host: &impl Host) -> Result<()> {
@@ -78,6 +82,12 @@ impl Record {
         }
         host.save(&path(self.site.id), &serde_json::to_vec(&record)?)
     }
+}
+
+/// Whether this is the file that Sokmo wrote. A pool can have lost the name of a file since: see
+/// [`crate::protection::files::ready`].
+fn same(known: &str, text: &str) -> bool {
+    known == text || uploads::without(known) == text
 }
 
 pub fn path(id: u64) -> String {
@@ -95,6 +105,11 @@ pub fn removing(id: u64) -> String {
 /// A change of PHP version that has begun. See [`crate::change`].
 pub fn changing(id: u64) -> String {
     format!("{DIR}/{id}.changing")
+}
+
+/// PHP may have loaded something else than the disk has. See [`crate::protection::files::owes_reload`].
+pub fn unloaded(id: u64) -> String {
+    format!("{DIR}/{id}.unloaded")
 }
 
 /// Until when a deploy may be between two of its commands, in seconds since 1970.
@@ -149,6 +164,17 @@ pub fn tidy(dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The record of one site, for whoever has its lock and reads it once more.
+pub fn one(host: &impl Host, id: u64) -> Result<Option<Record>> {
+    let beside = host.config(&arrival_path(id))?;
+    let Some(text) = host.config(&path(id))? else {
+        return Ok(None);
+    };
+    let record = Record::decode(&text, beside.as_deref())?;
+    ensure!(record.site.id == id, "Invalid registry entry {}", path(id));
+    Ok(Some(record))
+}
+
 pub fn load() -> Result<Vec<Record>> {
     entries(DIR.as_ref(), read)?
         .into_iter()
@@ -167,8 +193,7 @@ pub fn entries(dir: &Path, read: impl Fn(&str) -> Result<Option<String>>) -> Res
         let record = (|| {
             let name = file.to_str().context("bad registry path")?;
             let arrival = read(file.with_extension("arrival").to_str().context("bad registry path")?)?;
-            let record =
-                Record::decode(&read(name)?.context("missing registry entry")?)?.with_arrival(arrival.as_deref())?;
+            let record = Record::decode(&read(name)?.context("missing registry entry")?, arrival.as_deref())?;
             ensure!(
                 file == dir.join(format!("{}.json", record.site.id))
                     && fs::symlink_metadata(name)?.mode() & 0o7777 == 0o600,
@@ -254,10 +279,19 @@ pub fn panel_port() -> Result<Option<u16>> {
 
 pub fn render(host: &impl Host, site: &SiteTarget) -> Result<SiteFiles> {
     let web_server = web_server(host)?;
+    let known = one(host, site.id)?;
     // While the settings cannot be read, the file that works is the right one.
     let (protection, kept) = match crate::protection::saved(host, web_server, site.id, site.slug())? {
         Ok(protection) => (protection, None),
-        Err(_) => (Default::default(), host.config(&web_server.site_path(site.slug()))?),
+        Err(_) => (
+            crate::protection::unread(host, site.id, site.slug())?,
+            Some((
+                host.config(&web_server.site_path(site.slug()))?,
+                known
+                    .as_ref()
+                    .and_then(|record| crate::protection::files::last_good(host, record)),
+            )),
+        ),
     };
     let site = &SiteTarget {
         protection,
@@ -272,10 +306,31 @@ pub fn render(host: &impl Host, site: &SiteTarget) -> Result<SiteFiles> {
         None => None,
     };
     let mut files = templates(web_server).render(site, WORKER_STOP_SECS, pool)?;
-    if let Some(kept) = kept {
-        files.site.contents = kept;
+    if let Some((front, check)) = kept {
+        if let Some(front) = front {
+            files.site.contents = front;
+        }
+        let file = files.php.as_mut().and_then(|php| php.uploads.as_mut());
+        if let (Some(file), Some(check)) = (file, check) {
+            file.contents = check;
+        }
+    }
+    if let Some(php) = &mut files.php {
+        let (text, next) = (&php.pool.contents, php.uploads.as_ref());
+        php.pool.contents = crate::protection::files::pool(host, known.as_ref(), site.slug(), text, next)?;
     }
     Ok(files)
+}
+
+/// The same for whoever writes them now. What PHP loads before each request comes first, or the pool would not
+/// name it.
+pub fn render_to_write(host: &impl Host, site: &SiteTarget, known: Option<&Record>) -> Result<SiteFiles> {
+    let files = render(host, site)?;
+    let Some(file) = files.php.as_ref().and_then(|php| php.uploads.as_ref()) else {
+        return Ok(files);
+    };
+    crate::protection::files::place(host, site.slug(), file, known)?;
+    render(host, site)
 }
 
 fn templates(web_server: WebServer) -> SiteTemplates {
@@ -329,7 +384,9 @@ pub fn all(files: &SiteFiles) -> Vec<&SiteFile> {
 
 /// Everything in /etc/systemd/system.
 pub fn units(files: &SiteFiles) -> Vec<&SiteFile> {
-    let mut units = vec![&files.web, &files.worker, &files.scheduler, &files.timer];
+    // First what PHP answers nothing without. The others name it.
+    let mut units: Vec<_> = files.php.iter().filter_map(|php| php.uploads.as_ref()).collect();
+    units.extend([&files.web, &files.worker, &files.scheduler, &files.timer]);
     if let Some(php) = &files.php {
         units.extend([&php.socket, &php.pool]);
     }
@@ -398,6 +455,10 @@ pub fn check_files(
     let mut installed = legacy.is_none();
     let mut pre_timer = legacy.is_some();
     for file in all(files) {
+        // It is put back wherever it is missing or another one, and that stops nobody.
+        if file.path == uploads::file_path(site.slug()) {
+            continue;
+        }
         let content = host.config(&file.path)?;
         let timer_file = file.path == files.scheduler.path || file.path == files.timer.path;
         let Some(text) = content else {
@@ -418,7 +479,7 @@ pub fn check_files(
             Access::Registered(record) => {
                 // Accept one complete generation, never a mix of old and new files.
                 current &= text == file.contents;
-                installed &= record.installed.get(&file.path) == Some(&text);
+                installed &= record.installed.get(&file.path).is_some_and(|known| same(known, &text));
                 pre_timer &= record.installed.is_empty() && !timer_file && previous;
                 current || installed || pre_timer
             }

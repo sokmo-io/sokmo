@@ -370,6 +370,9 @@ function sentence(entry: AuditEntry): string {
                 ? `couldn’t move ${target} from PHP ${from} to ${to}.`
                 : `moved ${target} from PHP ${from} to ${to}.`;
         }
+    }
+    if (entry.action === 'site.main_domain' && entry.meta?.from && entry.meta.to) {
+        const { from, to } = entry.meta;
         if (entry.result === 'queued') return `asked to make ${to} the main domain instead of ${from}.`;
         return kind === 'failed'
             ? `couldn’t make ${to} the main domain instead of ${from}.`

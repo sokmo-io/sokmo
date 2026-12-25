@@ -1010,6 +1010,12 @@ pub struct SetProtection {
     pub sign_in_path: Option<String>,
     /// Requests of one visitor to the app a minute, without files: 60, 120, 300, 600, 1200, 2000, 3000 or 6000.
     pub requests_per_minute: Option<u32>,
+    /// The switch over both checks of files that visitors send.
+    pub check_files: Option<bool>,
+    /// Refuse a file that is a script, or a picture that is none, before the app gets it. It needs a PHP site.
+    pub check_files_that_arrive: Option<bool>,
+    /// Let browsers run no scripts in SVG, HTML and XML files below `/storage`. Only with `on`.
+    pub open_files_without_scripts: Option<bool>,
 }
 
 /// One limit of a site, for one visitor.
@@ -1021,6 +1027,29 @@ pub struct ProtectionLimit {
     pub per_minute: u32,
     /// What it means, such as `5 at once, then one every 12 seconds`.
     pub means: String,
+}
+
+/// What happens with the files that visitors send.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct ProtectionFiles {
+    /// The switch over both checks.
+    pub on: bool,
+    /// Whether files are looked at when they arrive.
+    pub arrive: bool,
+    /// Why nobody can look at them on this site, to tell the person.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub arrive_needs: Option<String>,
+    /// Whether files below `/storage` open without scripts. Only with `on`.
+    pub open_without_scripts: bool,
+    /// Files that reached the app in the last 24 hours. Those that were refused are in `refused_in_24_hours`.
+    pub reached_in_24_hours: u64,
+    /// SVG, HTML and XML files that reached it too.
+    pub with_scripts_in_24_hours: u64,
+    /// Files that reached it without a look, because the check failed.
+    pub not_checked_in_24_hours: u64,
+    /// The server lost some of it, so all of these are at least so many.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub at_least: bool,
 }
 
 /// The protection of a site.
@@ -1055,7 +1084,10 @@ pub struct Protection {
     pub sign_in_only_watches: bool,
     /// The limit for the whole site.
     pub site: ProtectionLimit,
-    /// Requests that were refused in the last 24 hours, or would have been with `watch`, by reason.
+    /// The files of visitors.
+    pub uploads: ProtectionFiles,
+    /// Requests that were refused in the last 24 hours, or would have been with `watch`, by reason. `uploads` counts
+    /// files: one request can have several, and the app gets it all the same.
     pub refused_in_24_hours: BTreeMap<String, u64>,
     /// Some of these may only have been counted: `watch` came first, and the server took `on` later that day.
     #[serde(skip_serializing_if = "std::ops::Not::not")]

@@ -34,6 +34,7 @@ use crate::runner::{RemoteCommand, Runner};
 use crate::shell::quote;
 use crate::step::{self, Observer, PlannedStep};
 use crate::target::{Runtime, ServerTarget, SiteTarget};
+use crate::uploads;
 use crate::web_server::WebServer;
 
 /// Seconds systemd gives a queue worker to finish its current job before it is killed
@@ -144,6 +145,8 @@ pub struct PhpFiles {
     pub socket: SiteFile,
     /// The PHP-FPM settings, `/etc/systemd/system/<slug>-web.conf`. systemd ignores the file.
     pub pool: SiteFile,
+    /// What PHP loads before each request while the site checks uploaded files. The pool names it.
+    pub uploads: Option<SiteFile>,
 }
 
 /// Match the old job byte for byte before removing it during a timer migration.
@@ -256,6 +259,8 @@ impl SiteTemplates {
             ("max_requests", max_requests.as_str()),
             ("upload", upload.as_str()),
         ];
+        let uploads_values = uploads::values(site);
+        values.extend(uploads_values.iter().map(|(name, value)| (*name, value.as_str())));
         values.extend(site_values.iter().map(|(name, value)| (*name, value.as_str())));
         values.extend(processes.as_deref().map(|lines| ("processes", lines)));
         let [app_name, php_name] = self.web_server.templates();
@@ -304,6 +309,10 @@ impl SiteTemplates {
                             &self.php_pool,
                             format!("/etc/systemd/system/{slug}-web.conf"),
                         )?,
+                        uploads: uploads::file(site).map(|contents| SiteFile {
+                            path: uploads::file_path(slug),
+                            contents,
+                        }),
                     })
                 })
                 .transpose()?,

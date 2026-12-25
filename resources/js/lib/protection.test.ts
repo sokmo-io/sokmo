@@ -9,6 +9,7 @@ import {
     joinLines,
     protectionLook,
     questionDays,
+    sayFarMore,
     sayLimit,
     stepFor,
     stepFrom,
@@ -33,6 +34,7 @@ const site: SiteProtection = {
         sign_in: { ...limit, path: '/login', only_watches: false, unseen: null },
         site: limit,
     },
+    uploads: { on: true, arrive: { on: true, needs: null }, open: { on: true } },
     hours: [],
     counted_at: null,
     allowed: [],
@@ -177,4 +179,45 @@ it('calls an address an office only when it comes like one', () => {
     expect(questionDays(question, '2026-12-17', '2026-12-24').map(({ count }) => count)).toEqual([
         0, 9, 0, 0, 0, 0, 0, 0,
     ]);
+});
+
+it('counts refused files apart from requests', () => {
+    const sums = sumSince([{ at: at(0), through: 1, wordpress: 2, uploads: 3 }], 0);
+    expect(sums).toMatchObject({ through: 1, stopped: 2, uploads: 3 });
+    const hour = (more: Partial<ProtectionHour>) => watchFound(sumSince([{ at: at(0), through: 9, ...more }], 0));
+    expect(hour({ uploads: 1 })).toBe('Watch is over. It would have refused 1 file.');
+    expect(hour({ wordpress: 9, sign_in: 3, uploads: 3 })).toBe(
+        'Watch is over. It would have refused 12 requests and 3 files. Of the requests, 9 came from scanners and 3 were above a limit.',
+    );
+    expect(hour({ sign_in: 3, uploads: 3 })).toBe(
+        'Watch is over. It would have refused 3 requests and 3 files to look at.',
+    );
+    expect(hour({ wordpress: 9, uploads: 3 })).toBe(
+        'Watch is over. It would have refused 9 requests, all from scanners, and 3 files to look at.',
+    );
+    expect(hour({ wordpress: 9 })).toBe('Watch is over. It would have refused 9 requests, all from scanners.');
+});
+
+it('adds up the files of all hours', () => {
+    const files = { reached: 10, scripts: 2, unchecked: 1, at_least: false };
+    const hours = [
+        { at: at(0), through: 9, uploads: 3, files },
+        { at: at(1), through: 9 },
+        { at: at(2), through: 9, files: { ...files, at_least: true } },
+    ];
+    expect(sumSince(hours, 0)).toMatchObject({
+        uploads: 3,
+        stopped: 0,
+        files: { reached: 20, scripts: 4, unchecked: 2, at_least: true },
+    });
+});
+
+it('does not call an alert about files a limit', () => {
+    const alert = { check: 'uploads' as const, since: at(1), refused: 64, addresses: 3, before: 2, before_days: 7 };
+    expect(sayFarMore('uploads', 'shop.example.com')).toBe(
+        'Protection of shop.example.com refuses far more files than usual',
+    );
+    expect(sayFarMore('site')).toBe('The limit of the whole site refuses far more than usual');
+    expect(protectionLook({ ...site, alert }, now).label).toBe('Uploads need a look');
+    expect(alertFacts(alert, now)).toBe('64 files since 09:30, from 3 addresses. In the 7 days before, it was 2.');
 });

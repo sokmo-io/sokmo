@@ -39,7 +39,7 @@ pub(super) fn site_values(site: &SiteTarget) -> Vec<(&'static str, String)> {
     }
     let [arrival, headers] = arrival(site);
     let [maps, top, app, mut places] = protection::nginx_site(site, ERRORS);
-    if site.php.is_none() && site.protection.is_active() && site.protection.sign_in.is_some() {
+    if site.php.is_none() && site.protection.for_web_server() && site.protection.sign_in.is_some() {
         // The place of the sign-in passes everything on, and only a place with a name takes it.
         places.push_str(&format!(
             "    location @sokmo_app {{\n        js_header_filter sokmo.quiet;\n{app}{headers}        \

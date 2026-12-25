@@ -1,0 +1,22 @@
+[
+    { "allowed": "/import/*", "page": "/import", "covers": true },
+    { "allowed": "/import/*", "page": "/import/", "covers": true },
+    { "allowed": "/import/*", "page": "/import/items", "covers": true },
+    { "allowed": "/import/*", "page": "/import/items/photo", "covers": true },
+    { "allowed": "/import/*", "page": "/imported", "covers": false },
+    { "allowed": "/import/*", "page": "/imported/items", "covers": false },
+    { "allowed": "/import/*", "page": "/team/import", "covers": false },
+    { "allowed": "/import/*", "page": "/", "covers": false },
+    { "allowed": "/import/*", "page": "/import/v1..v2", "covers": true },
+    { "allowed": "/import/*", "page": "/import/.hidden", "covers": true },
+    { "allowed": "/import/*", "page": "/import/user@example", "covers": true },
+    { "allowed": "/import/*", "page": "/import/..", "covers": false },
+    { "allowed": "/import/*", "page": "/import/../admin", "covers": false },
+    { "allowed": "/import/*", "page": "/import/./items", "covers": false },
+    { "allowed": "/import/*", "page": "/import/a%2Fb", "covers": false },
+    { "allowed": "/import/*", "page": "/import/caf\u00e9", "covers": false },
+    { "allowed": "/import", "page": "/import", "covers": true },
+    { "allowed": "/import", "page": "/import/", "covers": false },
+    { "allowed": "/import", "page": "/import/items", "covers": false },
+    { "allowed": "/import", "page": "/imported", "covers": false }
+]

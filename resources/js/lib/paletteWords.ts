@@ -66,7 +66,7 @@ export const siteParts: Part[] = [
         key: 'protection',
         label: 'Protection of',
         icon: 'security',
-        keywords: 'waf firewall rate limit scanner bot attack',
+        keywords: 'waf firewall rate limit scanner bot attack uploaded files upload',
         at: '/protection',
     },
     {

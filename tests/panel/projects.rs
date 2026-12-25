@@ -155,7 +155,7 @@ async fn owners_and_admins_manage_projects_and_record_the_changes(app: Applicati
             entries.iter().map(|e| e.action.as_str()).collect::<Vec<_>>(),
             ["project.created", "project.renamed", "server.moved", "project.deleted"]
         );
-        let diary = app::http::resources::DiaryEntry::for_team(team.id, entries).await?;
+        let diary = app::http::resources::DiaryEntry::for_team(team.id, entries, true).await?;
         assert_eq!(diary[0].text, "created the project Shop.");
         assert_eq!(diary[1].text, "renamed the project Shop to Store.");
         assert_eq!(diary[2].text, "moved the server web and 1 site to Store.");
@@ -412,7 +412,7 @@ async fn a_move_names_every_linked_server_that_is_missing(app: Application) -> l
         .await?
         .or_abort(404)?;
     assert_eq!(entry.target, "4 servers");
-    let diary = app::http::resources::DiaryEntry::for_team(team.id, vec![entry]).await?;
+    let diary = app::http::resources::DiaryEntry::for_team(team.id, vec![entry], true).await?;
     assert_eq!(diary[0].text, "moved 4 servers and 3 sites to Shop.");
     app.get("/audit?q=web-2")
         .acting_as(&user)
@@ -473,7 +473,7 @@ async fn sites_follow_their_server_unless_they_have_their_own_project(app: Appli
         .await
         .assert_redirect();
     let entries = AuditLog::query().order_by(AuditLog::id).get().await?;
-    let diary = app::http::resources::DiaryEntry::for_team(team.id, entries).await?;
+    let diary = app::http::resources::DiaryEntry::for_team(team.id, entries, true).await?;
     assert_eq!(
         diary.iter().map(|entry| entry.text.as_str()).collect::<Vec<_>>(),
         [

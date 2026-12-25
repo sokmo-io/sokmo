@@ -29,6 +29,7 @@ const quiet = {
     watch: null,
     scanners: { on: true, has: [] },
     limits,
+    uploads: { on: true, arrive: { on: true, needs: null }, open: { on: true } },
     hours: [{ at: thisHour, through: 8420 }],
     counted_at: ago(6e4),
     allowed: [],
@@ -52,7 +53,12 @@ const line = (check, count, more = {}) => ({
     check,
     count,
     paths: { wordpress: ['/wp-login.php', '/xmlrpc.php'], secret_files: ['/.env', '/.git/config'] }[check] ?? [
-        { sign_in: '/login', site: '/customer-portal/invoices/export', database_tools: '/phpmyadmin/index.php' }[check],
+        {
+            sign_in: '/login',
+            site: '/customer-portal/invoices/export',
+            database_tools: '/phpmyadmin/index.php',
+            uploads: '/profile/photo',
+        }[check],
     ],
     addresses: ['203.0.113.24'],
     address_count: 1,
@@ -77,7 +83,7 @@ const wordpress = (count) => {
 
 const asked = { asked_at: ago(0), zone: 'UTC', since: ago(6 * HOUR), silence: null, cut: false };
 const seen = (more = {}) => ({
-    '/protection/seen': { ...asked, lines: [], bars: null, busiest: [], question: null, ...more },
+    '/protection/seen': { ...asked, lines: [], files: [], bars: null, busiest: [], question: null, ...more },
 });
 
 const three = ['203.0.113.24', '203.0.113.61', '2001:db8:4f21:8c1::/64'];
@@ -144,6 +150,129 @@ const alert = {
 };
 const farMore = { ...refusals, hours: [{ at: thisHour, through: 8420, wordpress: 121, sign_in: 1265 }], alert };
 const waits = (needs, behind = null) => ({ limits: { ...limits, needs, behind } });
+
+/** What visitors sent, and what was refused of it. */
+const sent = (reached, scripts = 0, refused = 0, more = {}) => ({
+    at: thisHour,
+    through: 8420,
+    ...(refused && { uploads: refused }),
+    files: { reached, scripts, unchecked: 0, at_least: false, ...more },
+});
+const allowFiles = (path) => ({ what: 'path', check: 'uploads', path });
+const file = (why = 'no_picture', says = 'jpg', more = {}) => ({
+    at: ago(4 * 6e4),
+    why,
+    says,
+    size: 2150,
+    refused: true,
+    path: '/profile/photo',
+    address: '203.0.113.24',
+    same_visitor: 3,
+    allow: why === 'server_file' ? null : allowFiles('/profile/photo'),
+    ...more,
+});
+const uploadsLine = (count, more = {}) => line('uploads', count, { allow: allowFiles('/profile/photo'), ...more });
+const sentFiles = (refused) =>
+    seen({
+        lines: [...wordpress(96), line('secret_files', 41), line('sign_in', 28), uploadsLine(3)],
+        files: [
+            file('no_picture', 'jpg', { refused }),
+            file('code_in_picture', 'png', { size: 184_320, refused }),
+            file('script', 'php', { refused }),
+        ],
+    });
+const threeFiles = sentFiles(true);
+const threeCounted = sentFiles(false);
+const normalDay = {
+    hours: [{ ...sent(214, 4, 3), wordpress: 96, secret_files: 41, sign_in: 28 }],
+    allowed: [
+        allowed[0],
+        { id: 'a3', what: 'path', value: '/plugins/upload', check: 'uploads', by: 'Mia', at: ago(4 * DAY) },
+    ],
+};
+const longPath = '/customer-portal/organisations/acme-logistics-europe/employees/documents/identity/photos/upload-many';
+const uploadsWith = (arrive, open = true) => ({
+    uploads: { on: true, arrive: { on: true, needs: null, ...arrive }, open: { on: open } },
+});
+const opened = ['Look at the refused files', 'Uploads'];
+/** One refused file, with its sheet open. */
+const sheet = (one, more = {}) => [
+    { ...normalDay, hours: [sent(214, 4, 1)], ...more },
+    seen({ lines: [uploadsLine(1, { paths: [one.path], allow: one.allow })], files: [{ ...one, same_visitor: 1 }] }),
+    opened,
+];
+const watching = { started_at: ago(2.6 * DAY), ends_at: ago(-4.4 * DAY), over: false };
+
+const uploadStates = {
+    uploads: [normalDay, threeFiles],
+    'uploads-watch': [{ ...normalDay, mode: 'watch', watch: watching }, threeCounted],
+    'uploads-only-files': [{ hours: [sent(214, 4, 3)] }, seen({ lines: [uploadsLine(3)], files: [file()] })],
+    'uploads-over': [
+        { ...normalDay, mode: 'watch', watch: over, hours: [{ ...sent(1490, 28, 3), wordpress: 96 }] },
+        seen({
+            lines: [...wordpress(96), uploadsLine(3)],
+            files: [file('no_picture', 'jpg', { refused: false })],
+            since: over.started_at,
+        }),
+    ],
+    'uploads-one': [{ hours: [sent(1)] }, seen()],
+    'uploads-many': [
+        {
+            hours: [{ ...sent(1_284_231, 98_120, 12_204, { unchecked: 1204, at_least: true }), through: 12_842_310 }],
+        },
+        seen({
+            lines: [uploadsLine(12_204, { paths: [longPath], addresses: three, address_count: 2140, allow: null })],
+            files: Array.from({ length: 20 }, () => file('no_picture', 'jpg', { path: longPath, allow: null })),
+        }),
+    ],
+    'uploads-unchecked': [{ hours: [sent(31, 0, 0, { unchecked: 2 })] }, seen()],
+    'uploads-open-off': [{ ...normalDay, ...uploadsWith({}, false) }, threeFiles],
+    'uploads-arrive-off': [uploadsWith({ on: false }), seen()],
+    'uploads-off': [{ uploads: { on: false, arrive: { on: true, needs: null }, open: { on: true } } }, seen()],
+    'uploads-rust': [uploadsWith({ needs: 'php' }), seen()],
+    'uploads-rust-watch': [{ mode: 'watch', watch: watching, ...uploadsWith({ needs: 'php' }) }, seen()],
+    'uploads-no-file': [uploadsWith({ needs: 'file' }), seen()],
+    'uploads-own-prepend': [uploadsWith({ needs: 'own_prepend' }), seen()],
+    'uploads-far-more': [
+        {
+            hours: [sent(214, 4, 64)],
+            alert: {
+                check: 'uploads',
+                since: ago(1.2 * HOUR),
+                refused: 64,
+                addresses: 3,
+                before: 2,
+                before_days: 7,
+            },
+        },
+        seen({
+            lines: [uploadsLine(64, { addresses: three, address_count: 3 })],
+            files: Array.from({ length: 20 }, () => file()),
+            bars: { ...often.bars, check: 'uploads', counts: often.bars.counts.map((one) => Math.ceil(one / 20)) },
+        }),
+    ],
+    'dialog-uploads': [normalDay, threeFiles, ['Choose what it does']],
+    'dialog-uploads-watch': [{ ...normalDay, mode: 'watch', watch: watching }, threeCounted, ['Choose what it does']],
+    'dialog-uploads-no-file': [uploadsWith({ needs: 'file' }), seen(), ['Choose what it does']],
+    'dialog-uploads-prepend': [uploadsWith({ needs: 'own_prepend' }), seen(), ['Choose what it does']],
+    'dialog-file': [normalDay, threeFiles, opened],
+    'dialog-file-one': sheet(file()),
+    'dialog-file-code': sheet(file('code_in_picture', 'png')),
+    'dialog-file-script': sheet(file('script', 'php')),
+    'dialog-file-script-inside': sheet(file('script', 'jpg')),
+    'dialog-file-server': sheet(file('server_file', 'htaccess')),
+    'dialog-file-strange': sheet(file('no_picture', 'other', { path: `${longPath}/…`, allow: null })),
+    'dialog-file-livewire': sheet(
+        file('code_in_picture', 'jpg', {
+            path: '/livewire/upload-file',
+            address: '2001:db8:4f21:8c1::/64',
+            allow: allowFiles('/livewire/upload-file'),
+        }),
+    ),
+    'dialog-file-watch': [{ ...normalDay, mode: 'watch', watch: watching }, threeCounted, opened],
+    // From a server that did not note what became of it.
+    'dialog-file-unknown': sheet(file('no_picture', 'jpg', { refused: null })),
+};
 
 /** What one state changes: the prop, what the server answers, and what is pressed first. */
 const states = {
@@ -327,6 +456,11 @@ const lists = {
         },
     },
     3: list(1, 1, 1, [1, 0, 0]),
+    '3-files': (() => {
+        const page = list(1, 1, 1, [1, 0, 0]);
+        Object.assign(page.needs.alerts.sites[0], { check: 'uploads', refused: 64, before: 2 });
+        return page;
+    })(),
     4: list(4, 0, 0),
     10: list(6, 3, 1, [0, 1, 1]),
     400: list(212, 14, 174, [1, 5, 12]),
@@ -345,9 +479,21 @@ export function protectionPages(longSite) {
         ...(answers && { answers }),
         ...(press && { press }),
     });
+    // The server keeps the addresses of visitors back from a member.
+    const forMember = (protection) =>
+        protection.allowed
+            ? {
+                  ...protection,
+                  allowed: protection.allowed.map((one) => (one.what === 'address' ? { ...one, value: null } : one)),
+              }
+            : protection;
     return [
-        ...Object.entries(states).map(([name, state]) => ({ name: `site-protection-${name}`, ...page(state) })),
-        { name: 'site-protection-member', ...page([refusals], { can_manage: false }) },
+        ...Object.entries({ ...states, ...uploadStates }).map(([name, state]) => ({
+            name: `site-protection-${name}`,
+            ...page(state),
+        })),
+        { name: 'site-protection-member', ...page([forMember(refusals)], { can_manage: false }) },
+        { name: 'site-protection-uploads-member', ...page([forMember(normalDay)], { can_manage: false }) },
         ...Object.entries(lists).map(([many, props]) => ({
             name: `sites-protection-${many}`,
             path: '/sites',

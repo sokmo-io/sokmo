@@ -144,10 +144,12 @@ visit() { # as `code`, for a visitor under load
     if [[ $web_server == Nginx && $status == 55 ]] && grep -q 'received GOAWAY, error=0, last_stream=0' "$said"; then
         echo "$*" >>"$work/again"
         answer=$(code "$@")
-    # A reload of Caddy can refuse a new connection (sokmo#387).
-    elif [[ $web_server == Caddy && ($status == 7 || $status == 52) ]]; then
+    # A reload of Caddy can refuse a new connection, or close it before TLS begins (sokmo#387).
+    elif [[ $web_server == Caddy && ($status == 7 || $status == 35 || $status == 52) ]]; then
         echo "$*" >>"$work/again"
         answer=$(code "$@")
+    elif ((status)); then
+        answer="$answer, curl ended with $status: $(tail -1 "$said")"
     fi
     echo "$answer"
 }
@@ -462,6 +464,7 @@ load_stop() { # sets $lost: how many requests did not end well
         echo "       $again of them asked again, in $reloads reloads of $web_server"
     fi
     lost=$(grep -vcx 200 "$work/answers" || true)
+    grep -vx 200 "$work/answers" | sort | uniq -c | sed 's/^/       /' || true
     [[ $(wc -l <"$work/answers") -gt 50 ]] || lost="too few requests"
     # Each of the 9 visitors can meet each reload once. A web server that is gone for longer is no reload.
     ((again <= 9 * reloads)) || lost="$lost, and too many asked again"
@@ -500,7 +503,8 @@ clean() {
     local id
     rm -f "$work/go"
     for id in 3 {4..9} 2 1; do
-        if [[ -e /var/lib/sokmo/sites/$id.json || -e /var/lib/sokmo/sites/$id.creating ]]; then remove "$id" || true; fi
+        # Only what these checks made: the sites of a panel have other owners.
+        if grep -qs "\"owner\":\"owner-$id\"" "/var/lib/sokmo/sites/$id".{json,creating}; then remove "$id" || true; fi
     done
     if [[ -e $artifacts ]]; then stop_artifacts; fi
     rm -f "$secret"

@@ -551,6 +551,10 @@ export const Download = glyph(
     'Download',
     <path d="M8 1.5v9m-3.5-3.5L8 10.5 11.5 7M2 10.5v2A1.5 1.5 0 0 0 3.5 14h9a1.5 1.5 0 0 0 1.5-1.5v-2" />,
 );
+export const Upload = glyph(
+    'Upload',
+    <path d="M8 10.5v-9M4.5 5 8 1.5 11.5 5M2 10.5v2A1.5 1.5 0 0 0 3.5 14h9a1.5 1.5 0 0 0 1.5-1.5v-2" />,
+);
 export const WrapText = glyph('WrapText', <path d="M1.5 3.5h13m-13 4H12a2.5 2.5 0 1 1 0 5H8m2-2-2 2 2 2m-8.5-2H5" />);
 export const CornerDownLeft = glyph('CornerDownLeft', <path d="M14 2.5v5a2 2 0 0 1-2 2H2M6 5.5l-4 4 4 4" />);
 export const LogOut = glyph(

@@ -8,11 +8,11 @@ use laravel::prelude::*;
 use laravel::str::Uuid;
 use laravel::time::{Dates, Timestamp};
 use serde::{Deserialize, Serialize};
-use sokmo_engine::protection::{Check, SIGN_IN_STEPS, SITE_STEPS};
+use sokmo_engine::protection::{Check, Files, SIGN_IN_STEPS, SITE_STEPS};
 
 use crate::actions::protection_sums;
 use crate::actions::site_arrival::Behind;
-use crate::actions::site_protection::{self, Known, Need, WATCH_DAYS};
+use crate::actions::site_protection::{self, FilesNeed, Known, Need, WATCH_DAYS};
 use crate::models::{
     AllowedWhat, ProtectionAlert, ProtectionCheck, ProtectionMode, ProtectionNeed, Provider, Runtime, Site,
     SiteProtectionDay, WebServer,
@@ -38,6 +38,7 @@ pub struct SiteProtection {
     watch: Option<Watch>,
     scanners: Scanners,
     limits: Limits,
+    uploads: Uploads,
     hours: Vec<HourRow>,
     counted_at: Option<Timestamp>,
     allowed: Vec<Allowed>,
@@ -86,6 +87,46 @@ struct WholeSite {
     steps: [u32; 8],
 }
 
+/// The files of visitors.
+#[derive(Serialize)]
+struct Uploads {
+    on: bool,
+    arrive: Arrive,
+    open: Open,
+}
+
+#[derive(Serialize)]
+struct Arrive {
+    on: bool,
+    /// Why nobody can look at them.
+    needs: Option<FilesNeed>,
+}
+
+#[derive(Serialize)]
+struct Open {
+    on: bool,
+}
+
+/// The files that the app got.
+#[derive(Serialize)]
+struct FilesRow {
+    reached: u64,
+    scripts: u64,
+    unchecked: u64,
+    at_least: bool,
+}
+
+impl From<Files> for FilesRow {
+    fn from(files: Files) -> Self {
+        Self {
+            reached: files.reached,
+            scripts: files.scripts,
+            unchecked: files.unchecked,
+            at_least: files.at_least,
+        }
+    }
+}
+
 #[derive(Serialize)]
 struct HourRow {
     at: Timestamp,
@@ -94,6 +135,8 @@ struct HourRow {
     /// Some of it may be from before the server refused anything.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     only_counted: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    files: Option<FilesRow>,
     #[serde(flatten)]
     refused: BTreeMap<&'static str, u64>,
 }
@@ -102,7 +145,8 @@ struct HourRow {
 struct Allowed {
     id: Uuid,
     what: AllowedWhat,
-    value: String,
+    /// `None` for the address of a visitor, when whoever asks may not see it.
+    value: Option<String>,
     check: ProtectionCheck,
     by: String,
     at: Timestamp,
@@ -133,7 +177,8 @@ impl From<&ProtectionAlert> for Alert {
 
 impl SiteProtection {
     /// `site` has its server. `None` when that server cannot protect it, and never heard that it should.
-    pub async fn load(site: &Site) -> laravel::Result<Option<Self>> {
+    /// Only people who `may_manage` the site get the addresses that somebody allowed.
+    pub async fn load(site: &Site, may_manage: bool) -> laravel::Result<Option<Self>> {
         if site_protection::shown_mode(site, &site.server).is_none() {
             return Ok(None);
         }
@@ -190,6 +235,16 @@ impl SiteProtection {
                     steps: SITE_STEPS,
                 },
             },
+            uploads: Uploads {
+                on: settings.uploads.on,
+                arrive: Arrive {
+                    on: settings.uploads.arrive,
+                    needs: site_protection::files_need(site),
+                },
+                open: Open {
+                    on: settings.uploads.open,
+                },
+            },
             hours: hours(site, &days),
             counted_at: site.protection_counted_at,
             allowed: known
@@ -198,7 +253,7 @@ impl SiteProtection {
                 .map(|one| Allowed {
                     id: one.public_id,
                     what: one.what,
-                    value: one.value,
+                    value: (may_manage || one.what != AllowedWhat::Address).then_some(one.value),
                     check: one.check_name,
                     by: one.by_name,
                     at: one.created_at,
@@ -222,6 +277,7 @@ fn hours(site: &Site, days: &[SiteProtectionDay]) -> Vec<HourRow> {
                     Runtime::Rust | Runtime::Go => None,
                 },
                 only_counted: site_protection::only_counted(site, *at, hour),
+                files: hour.files.map(FilesRow::from),
                 refused: hour
                     .refused
                     .iter()
@@ -376,7 +432,7 @@ struct Counted {
 }
 
 impl TeamProtection {
-    pub async fn load(team_id: u64, filter: &Filter) -> laravel::Result<Self> {
+    pub async fn load(team_id: u64, may_manage: bool, filter: &Filter) -> laravel::Result<Self> {
         let team = i64::try_from(team_id)?;
         // As `site_protection::off_waits` has it.
         let counted: Vec<Counted> = db::query!(
@@ -426,7 +482,11 @@ impl TeamProtection {
             counts: Listed::ALL.into_iter().map(|mode| (mode, in_mode(mode))).collect(),
             needs,
             sites: SiteList::load(team_id, filter, u64::try_from(listed)?).await?,
-            only: if all == 1 { OnlySite::load(team_id).await? } else { None },
+            only: if all == 1 {
+                OnlySite::load(team_id, may_manage).await?
+            } else {
+                None
+            },
         })
     }
 }
@@ -490,7 +550,7 @@ impl SiteList {
 }
 
 impl OnlySite {
-    async fn load(team_id: u64) -> laravel::Result<Option<Self>> {
+    async fn load(team_id: u64, may_manage: bool) -> laravel::Result<Option<Self>> {
         let site = sites_of(team_id)
             .with((Site::server, Site::favicon_version))
             .first()
@@ -503,7 +563,7 @@ impl OnlySite {
                 runtime: site.runtime,
                 favicon_url: site.favicon_url(),
             },
-            protection: SiteProtection::load(&site).await?,
+            protection: SiteProtection::load(&site, may_manage).await?,
         }))
     }
 }

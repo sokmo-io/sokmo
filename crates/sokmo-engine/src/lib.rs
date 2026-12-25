@@ -76,6 +76,7 @@ pub mod step;
 pub mod target;
 pub mod trial;
 pub mod updates;
+pub mod uploads;
 pub mod visitors;
 pub mod web_server;
 

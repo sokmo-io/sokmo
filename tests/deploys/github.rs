@@ -544,7 +544,7 @@ async fn busy_runs_wait_once_per_site_even_after_a_github_error(app: Application
         .has_count("entries", 3)
         .equals("entries.0.result", "waiting");
     let entries = app::models::AuditLog::query().get().await?;
-    let diary = app::http::resources::DiaryEntry::for_team(team.id, entries).await?;
+    let diary = app::http::resources::DiaryEntry::for_team(team.id, entries, true).await?;
     assert!(diary.iter().all(|entry| entry.text.contains("waiting to deploy")));
 
     update!(first {

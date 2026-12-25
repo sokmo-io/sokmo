@@ -66,16 +66,25 @@ pub fn site_removal_failure(site: &Site, reason: &str) -> Notice {
     }
 }
 
-/// The limit stays on: only the owner knows whether these are visitors.
-pub(crate) fn limit_refuses_much(site: &Site, alert: &ProtectionAlert) -> Notice {
-    let limit = match alert.check {
-        Check::SignIn => "sign-in limit",
-        _ => "limit of the whole site",
-    };
-    let what = if alert.check == Check::SignIn {
-        "tries"
-    } else {
-        "requests"
+/// The check stays on: only the owner knows whether these are visitors.
+pub(crate) fn check_refuses_much(site: &Site, alert: &ProtectionAlert) -> Notice {
+    let domain = &site.domain;
+    let (title, what, end) = match alert.check {
+        Check::SignIn => (
+            format!("The sign-in limit of {domain} refuses far more than usual"),
+            "tries",
+            " The limit stays on.",
+        ),
+        Check::Uploads => (
+            format!("Protection of {domain} refuses far more files than usual"),
+            "files",
+            "",
+        ),
+        _ => (
+            format!("The limit of the whole site of {domain} refuses far more than usual"),
+            "requests",
+            " The limit stays on.",
+        ),
     };
     let from = match alert.addresses {
         1 => "1 address".to_owned(),
@@ -90,23 +99,32 @@ pub(crate) fn limit_refuses_much(site: &Site, alert: &ProtectionAlert) -> Notice
     let since = clock(alert.since);
     protection_notice(
         site,
-        format!("The {limit} of {} refuses far more than usual", site.domain),
-        format!("{refused} {what} since {since}, from {from}.{before} The limit stays on."),
+        title,
+        format!("{refused} {what} since {since}, from {from}.{before}{end}"),
         Severity::Warning,
     )
 }
 
 /// It goes on counting and refuses nobody until somebody decides.
-pub(crate) fn watch_over(site: &Site, refused: u64) -> Notice {
-    let found = match refused {
-        0 => "It would have refused nobody.".to_owned(),
-        1 => "It would have refused 1 request.".to_owned(),
-        many => format!("It would have refused {} requests.", thousands(many)),
+pub(crate) fn watch_over(site: &Site, requests: u64, files: u64) -> Notice {
+    let some = |count: u64, what: &str| match count {
+        0 => None,
+        1 => Some(format!("1 {what}")),
+        many => Some(format!("{} {what}s", thousands(many))),
+    };
+    let found: Vec<String> = [some(requests, "request"), some(files, "file")]
+        .into_iter()
+        .flatten()
+        .collect();
+    let found = if found.is_empty() {
+        "nobody".to_owned()
+    } else {
+        found.join(" and ")
     };
     protection_notice(
         site,
         format!("Watch of {} is over", site.domain),
-        format!("{found} Look at them and turn Protection on."),
+        format!("It would have refused {found}. Look at them and turn Protection on."),
         Severity::Info,
     )
 }

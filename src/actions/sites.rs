@@ -909,7 +909,7 @@ pub async fn remove(
         None => None,
     };
     let removal_id = laravel::str::uuid();
-    let result = db::transaction(async |_| {
+    let begin = async || -> laravel::Result<(Removal, Vec<u64>)> {
         let ids = [site.server_id, site.database_server_id.unwrap_or(site.server_id)];
         let servers = Server::query()
             .filter(Server::id.is_in(ids) & Server::team_id.eq(site.team_id))
@@ -1010,8 +1010,9 @@ pub async fn remove(
         .dispatch()
         .await?;
         Ok((Removal::Queued, Vec::new()))
-    })
-    .await;
+    };
+    // It holds the site and is large, so the transaction gets it in a box.
+    let result = db::transaction(async |_| Box::pin(begin()).await).await;
 
     if let Err(error) = &result
         && error.is::<db::AfterCommitError>()
