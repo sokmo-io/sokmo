@@ -171,7 +171,10 @@ pub async fn take_push(push: &Push) -> laravel::Result<Vec<u64>> {
                 .head_read_at
                 .map_or(site.builds_since, |read| read.max(site.builds_since));
             let unsure = same_second || push.pushed_at <= known_since.as_second() + CLOCKS_APART_SECONDS;
-            if unsure && known.as_deref() == Some(push.commit.sha.as_str()) {
+            if unsure
+                && known.as_deref() == Some(push.commit.sha.as_str())
+                && (same_second || chosen_before(&site, push.pushed_at).await?.is_none())
+            {
                 continue;
             }
             // Pushes that come one after another do not make the first one wait longer.
@@ -200,24 +203,49 @@ async fn newest_commit(site: &Site) -> laravel::Result<Option<String>> {
     }
 }
 
-/// Of the builds of the site's branch. One that Sokmo stopped, such as after a change of the branch, built nothing.
+/// Of the newest release of the site's branch that its server built, or that GitHub Actions built and that went live or
+/// is on its way. A build that Sokmo stopped, such as after a change of the branch, built nothing.
 async fn last_commit(site: &Site) -> laravel::Result<Option<String>> {
-    let releases = site.releases().filter(Release::branch.eq(site.branch.as_str()));
+    let dropped = SiteBuild::query().filter(SiteBuild::site_id.eq(site.id) & SiteBuild::stopped_by.eq("Sokmo"));
     let deployments = site
         .deployments()
-        .filter(Deployment::release_id.is_in(releases.select_column(Release::id)));
-    let Some(build) = SiteBuild::query()
-        .filter(SiteBuild::site_id.eq(site.id))
-        .filter(SiteBuild::deployment_id.is_in(deployments.select_column(Deployment::id)))
-        .filter(SiteBuild::stopped_by.is_null() | SiteBuild::stopped_by.ne("Sokmo"))
-        .order_by(SiteBuild::id.desc())
-        .with(SiteBuild::deployment.with(Deployment::release))
-        .first()
-        .await?
-    else {
+        .filter(Deployment::id.is_not_in(dropped.select_column(SiteBuild::deployment_id)));
+    let live = site
+        .deployments()
+        .filter(deployments::went_live(site) | deployments::is_active());
+    site.releases()
+        .filter(Release::branch.eq(site.branch.as_str()))
+        .filter(Release::id.is_in(deployments.select_column(Deployment::release_id)))
+        .filter(Release::built_here.eq(true) | Release::id.is_in(live.select_column(Deployment::release_id)))
+        .order_by(Release::id.desc())
+        .value(Release::sha)
+        .await
+}
+
+/// The newest deploy, when somebody chose a release for it that was there already.
+async fn chosen(site: &Site) -> laravel::Result<Option<Deployment>> {
+    let Some(newest) = site.deployments().order_by(Deployment::id.desc()).first().await? else {
         return Ok(None);
     };
-    Ok(Some(build.deployment.release.sha.clone()))
+    let chosen = !of_a_push(&newest) && SiteBuild::of(newest.id).await?.is_none();
+    Ok(chosen.then_some(newest))
+}
+
+/// [`chosen`], when that was before this push. A message that comes late or twice has the time of a push from before
+/// the choice.
+async fn chosen_before(site: &Site, pushed_at: i64) -> laravel::Result<Option<Deployment>> {
+    let chosen = chosen(site).await?;
+    Ok(chosen.filter(|chosen| pushed_at > chosen.created_at.as_second()))
+}
+
+/// Whether this commit was live on the site at some time.
+async fn was_live(site: &Site, sha: &str) -> laravel::Result<bool> {
+    let releases = site.releases().filter(Release::sha.eq(sha));
+    site.deployments()
+        .filter(Deployment::release_id.is_in(releases.select_column(Release::id)))
+        .filter(deployments::went_live(site))
+        .exists()
+        .await
 }
 
 /// The branch itself says which commit is the newest. Until GitHub answers, none of them is built.
@@ -229,31 +257,67 @@ async fn ask_branch(site: &Site) -> laravel::Result<()> {
             return Ok(());
         }
     };
-    db::transaction(async |_| {
+    let ended = db::transaction(async |_| {
         let mut now = Site::query().lock_for_update().find_or_fail(site.id).await?;
         // Something else came while GitHub answered.
         if (&now.next_push, now.pushed_at, &now.branch) != (&site.next_push, site.pushed_at, &site.branch) {
-            return Ok(());
+            return Ok(None);
         }
-        let last = last_commit(&now).await?;
+        let read = Some(laravel::now().timestamp());
+        let Some(head) = head else {
+            // The branch is gone. The push that waits for its turn can be older than the one that is forgotten here,
+            // and so can one that a busy server sends back.
+            update!(now {
+                next_push: None::<Json<NextPush>>,
+                head_read_at: read,
+                builds_since: laravel::now(),
+            })
+            .await?;
+            return Box::pin(drop_waiting(now.id)).await;
+        };
         // GitHub Actions can have built the live one.
         let live = match now.current_release_id {
             Some(live) => Some(Release::find_or_fail(live).await?.sha),
             None => None,
         };
-        // What is on its way would replace the live one, and then the branch has to come after it.
-        let leaves = match now.deployments().filter(deployments::is_active()).first().await? {
-            Some(deployment) => of_a_push(&deployment) || SiteBuild::of(deployment.id).await?.is_some(),
-            None => false,
+        let is_live = live.as_ref() == Some(&head.sha);
+        let active = now.deployments().filter(deployments::is_active()).first().await?;
+        let chosen_first = match now.pushed_at {
+            Some(at) => chosen_before(&now, at).await?,
+            None => None,
         };
-        let next = head.filter(|head| last.as_ref() != Some(&head.sha) && (leaves || live.as_ref() != Some(&head.sha)));
+        let wanted = match (chosen_first, active) {
+            (Some(chosen), Some(_)) => {
+                if Release::find_or_fail(chosen.release_id).await?.sha == head.sha {
+                    // It goes live already. That can fail, so GitHub is asked again afterwards.
+                    return Ok(None);
+                }
+                true
+            }
+            (Some(_), None) => !is_live,
+            // Somebody left this commit after its push.
+            (None, _) if chosen(&now).await?.is_some() && was_live(&now, &head.sha).await? => false,
+            // What is on its way would replace the live one, and then the branch has to come after it.
+            (None, active) => {
+                let leaves = match active {
+                    Some(deployment) => of_a_push(&deployment) || SiteBuild::of(deployment.id).await?.is_some(),
+                    None => false,
+                };
+                last_commit(&now).await?.as_ref() != Some(&head.sha) && (leaves || !is_live)
+            }
+        };
         update!(now {
-            next_push: next.map(Json),
-            head_read_at: Some(laravel::now().timestamp()),
+            next_push: wanted.then_some(Json(head)),
+            head_read_at: read,
         })
-        .await
+        .await?;
+        Ok(None)
     })
-    .await
+    .await?;
+    if let Some(ended) = &ended {
+        Box::pin(tell(ended)).await;
+    }
+    Ok(())
 }
 
 /// Builds the push that waits on the site, when nothing else happens there. A build of an earlier push that still

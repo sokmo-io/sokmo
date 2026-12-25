@@ -107,6 +107,12 @@ pub fn head(http: &FakeHttpClient, sha: &str) {
     );
 }
 
+/// GitHub answers that the branch is not there.
+pub fn no_branch(http: &FakeHttpClient) {
+    http.respond(201, TOKEN);
+    http.respond(404, r#"{"message":"Branch not found"}"#);
+}
+
 pub fn code(http: &FakeHttpClient) {
     http.respond(201, TOKEN);
     http.redirect(302, LINK);
@@ -755,9 +761,11 @@ async fn a_failed_build_runs_again_with_what_it_lacked(app: Application) -> lara
     })
     .await?;
     again(&deployer, json!({ "memory_mib": 900 })).await.assert_forbidden();
-    again(&user, json!({ "memory_mib": 399 }))
-        .await
-        .assert_invalid(&["memory_mib"]);
+    for never in [255, 4097] {
+        again(&user, json!({ "memory_mib": never }))
+            .await
+            .assert_invalid(&["build"]);
+    }
     again(&user, json!({ "extension": "gmp" }))
         .await
         .assert_invalid(&["build"]);
@@ -776,6 +784,44 @@ async fn a_failed_build_runs_again_with_what_it_lacked(app: Application) -> lara
     assert_ne!(folders[0], folders[1]);
     // The site has work now.
     again(&deployer, json!({})).await.assert_invalid(&["build"]);
+    Ok(())
+}
+
+/// The button names what the server has, also when that is less than a person can choose in the settings.
+#[laravel::test]
+async fn the_memory_on_the_button_is_never_refused(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (user, team) = team().await?;
+    let site = shop(&team).await?;
+    create!(ServerMetric {
+        server_id: site.server_id,
+        mem_total_bytes: Some(384 * 1024 * 1024),
+        swap_total_bytes: Some(0),
+        captured_at: laravel::now(),
+    })
+    .await?;
+    let (hub, http) = github(&app);
+    let remote = server_that_builds();
+    let build = queued(&site, FIRST).await?;
+    assert_eq!(build.memory_mib, 256);
+    code(&http);
+    server_builds::advance(&remote, &hub, build.id).await?;
+    let problem = json!({ "problem": "memory_limit" });
+    fails(&remote, &hub, &build, "installing_packages", problem).await?;
+    let deployment = deploy_of(&build).await?;
+    let offer = page(&app, &user, &deployment).await["build"]["offer"].clone();
+    assert_eq!(
+        (&offer["kind"], &offer["memory_mib"]),
+        (&json!("memory"), &json!(384)),
+        "{offer}"
+    );
+    app.post(format!("/deployments/{}/build", deployment.public_id))
+        .acting_as(&user)
+        .json(json!({ "memory_mib": offer["memory_mib"] }))
+        .await
+        .assert_redirect();
+    let next = build_of(&site).await?;
+    assert_eq!((next.id != build.id, next.memory_mib), (true, 384));
     Ok(())
 }
 

@@ -581,9 +581,11 @@ export interface SiteBuild {
         peak_mib: number | null;
         free_mib: number | null;
     };
-    /** A pushed commit that no deploy has taken. */
-    /** A push that came during a build. It builds by itself when that one has ended. */
-    waiting_push: { sha: string; message: string } | null;
+    /**
+     * A push that came during a build. It builds by itself when that one has ended. With `unsure_since`, Sokmo asks
+     * GitHub first whether it is the newest one.
+     */
+    waiting_push: { sha: string; message: string; unsure_since?: Timestamp } | null;
     /** The new release answers before visitors get it. */
     tries_first: boolean;
     composer: BuildComposer | null;

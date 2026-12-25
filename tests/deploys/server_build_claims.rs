@@ -21,11 +21,11 @@ use serde_json::Value;
 use sokmo_engine::{FakeResponse, FakeRunner};
 
 use crate::server_builds::{
-    FIRST, SECOND, answer, build_of, code, count, deliver, deploy_of, github, head, now, props, push, queued,
-    server_that_builds, sha_of, shop, team,
+    FIRST, SECOND, answer, build_of, code, count, deliver, deploy_of, github, head, no_branch, now, props, push,
+    queued, server_that_builds, sha_of, shop, team,
 };
-use crate::support::FakeRemote;
 use crate::support::lost_answers::{app_that_loses_answers, ready};
+use crate::support::{self, FakeRemote};
 
 const THIRD: &str = "3333333333333333333333333333333333333333";
 
@@ -190,7 +190,13 @@ async fn a_build_that_the_server_sends_back_ends_when_the_site_changed(app: Appl
     ready(&app).await;
     let _queue = queue::fake();
     let (user, team) = team().await?;
-    for changes in ["nothing", "the branch", "the branch and back", "to GitHub Actions"] {
+    for changes in [
+        "nothing",
+        "the branch",
+        "the branch and back",
+        "to GitHub Actions",
+        "GitHub has no branch",
+    ] {
         let mut site = shop(&team).await?;
         let (hub, http) = github(&app);
         let mut remote = server_that_builds();
@@ -214,6 +220,14 @@ async fn a_build_that_the_server_sends_back_ends_when_the_site_changed(app: Appl
                         .json(json!({ "builds_on": "github" }))
                         .await
                         .assert_redirect();
+                }
+                "GitHub has no branch" => {
+                    let mut unsure = commit(SECOND);
+                    unsure.unsure_since = Some(laravel::now().timestamp());
+                    let newer = Some(db::Json(unsure));
+                    update!(site { next_push: newer }).await.unwrap();
+                    no_branch(&http);
+                    server_builds::begin(site.id).await.unwrap();
                 }
                 _ => {}
             }
@@ -871,6 +885,101 @@ async fn a_push_from_before_the_server_built_the_site_never_brings_old_code_back
     deliver(&app, "new", &push(&site, &site.branch, SECOND, at + 3600)).await;
     assert_eq!(sha_of(&build_of(&site).await?).await?, SECOND);
     assert_eq!(http.requests().len(), asked);
+    Ok(())
+}
+
+/// GitHub Actions put a newer commit live in between, so what the server built before says nothing about the branch.
+#[laravel::test]
+async fn a_push_back_to_an_old_build_counts_after_github_built_the_site(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (user, team) = team().await?;
+    let mut site = shop(&team).await?;
+    let (hub, http) = github(&app);
+    let remote = server_that_builds();
+    let old = queued(&site, FIRST).await?;
+    code(&http);
+    server_builds::advance(&remote, &hub, old.id).await?;
+    fails(&remote, &hub, &old).await?;
+    let live = create!(Release {
+        site_id: site.id,
+        sha: SECOND,
+        message: "A change",
+        branch: Some(site.branch.as_str()),
+        path: format!("/srv/shop/releases/{SECOND}"),
+        github_run_id: Some(9_000_002u64),
+        ..
+    })
+    .await?;
+    support::deployed(&site, &live, DeploymentStatus::Succeeded).await?;
+    update!(site {
+        builds_on: BuildsOn::Github,
+        repository: "acme/shop",
+        current_release_id: Some(live.id),
+    })
+    .await?;
+    app.put(format!("/sites/{}/build", site.public_id))
+        .acting_as(&user)
+        .json(json!({ "builds_on": "server" }))
+        .await
+        .assert_redirect();
+    let at = laravel::now().timestamp().as_second();
+
+    // One that was held up, and the one that is live.
+    for (name, sha, ago) in [("late", FIRST, 60), ("again", SECOND, 30)] {
+        let (_, http) = github(&app);
+        head(&http, SECOND);
+        deliver(&app, name, &push(&site, &site.branch, sha, at - ago)).await;
+        assert_eq!(build_of(&site).await?.id, old.id, "{name}");
+        assert_eq!(waits(&site).await?, None, "{name}");
+    }
+    let (_, http) = github(&app);
+    head(&http, FIRST);
+    deliver(&app, "back", &push(&site, &site.branch, FIRST, at + 60)).await;
+    let build = build_of(&site).await?;
+    assert_ne!(build.id, old.id);
+    assert_eq!(sha_of(&build).await?, FIRST);
+    Ok(())
+}
+
+/// Nobody knows any more which of the two pushes was the newer one.
+#[laravel::test]
+async fn a_push_that_waits_ends_with_its_branch_when_github_has_it_no_more(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (user, team) = team().await?;
+    let site = shop(&team).await?;
+    let (_, http) = github(&app);
+    deliver(&app, "p-1", &push(&site, &site.branch, FIRST, 100)).await;
+    let build = build_of(&site).await?;
+    http.fail("timed out");
+    deliver(&app, "p-2", &push(&site, &site.branch, SECOND, 100)).await;
+    assert_eq!(waits(&site).await?.as_deref(), Some(SECOND));
+    no_branch(&http);
+    server_builds::begin(site.id).await?;
+    assert_eq!(waits(&site).await?, None);
+    was_dropped(&build).await?;
+
+    // The branch can come back with the same commit.
+    head(&http, FIRST);
+    deliver(&app, "p-3", &push(&site, &site.branch, FIRST, 100)).await;
+    let again = build_of(&site).await?;
+    assert_ne!(again.id, build.id);
+    assert_eq!(sha_of(&again).await?, FIRST);
+    let deployment = deploy_of(&again).await?;
+    Box::pin(server_builds::stop(&server_that_builds(), &user, &deployment))
+        .await?
+        .unwrap();
+
+    // What a person asked for goes on.
+    let release = Release::find_or_fail(deployment.release_id).await?;
+    let asked = server_builds::again(&site, &release, Trigger::Manual, Actor::User(&user), Help::Nothing);
+    let asked = Box::pin(asked).await?;
+    http.fail("timed out");
+    deliver(&app, "p-4", &push(&site, &site.branch, SECOND, 100)).await;
+    no_branch(&http);
+    server_builds::begin(site.id).await?;
+    assert_eq!(waits(&site).await?, None);
+    let asked = SiteBuild::of(asked.id).await?.unwrap();
+    assert_eq!(asked.state, BuildState::Waiting);
     Ok(())
 }
 
