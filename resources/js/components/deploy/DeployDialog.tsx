@@ -96,6 +96,9 @@ export function DeployDialog() {
                 release_id: plan.release_id,
                 live_id: plan.live_id,
                 artifact_id: plan.artifact_id,
+                // Then an old commit is fine, also one that the branch has no more.
+                chosen: Boolean(target.sha || target.releaseId),
+                branch: plan.branch,
             },
             {
                 onSuccess: close,

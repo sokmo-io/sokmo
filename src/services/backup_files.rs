@@ -5,6 +5,7 @@ use std::cell::RefCell;
 use age::secrecy::ExposeSecret;
 use age::{DecryptError, Decryptor, Identity};
 use age_core::format::{FileKey, Stanza};
+use sha2::{Digest, Sha256};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Unopened {
@@ -45,6 +46,11 @@ pub fn file_key(start: &str, private_key: &str) -> Result<String, Unopened> {
         Err(DecryptError::NoMatchingKeys) => Err(Unopened::OtherKey),
         Err(_) => Err(Unopened::Damaged),
     }
+}
+
+/// What the panel remembers of a file's key. The key is 128 random bits, so nobody finds it from this.
+pub fn seal(file_key: &str) -> String {
+    hex::encode(Sha256::digest(format!("sokmo backup {file_key}")))
 }
 
 #[cfg(test)]

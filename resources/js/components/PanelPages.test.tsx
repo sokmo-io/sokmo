@@ -245,6 +245,23 @@ it('keeps the Diary chart independent of results and resets pagination when filt
     expect(get).toHaveBeenLastCalledWith('/audit', {}, expect.objectContaining({ reset: ['entries'] }));
 });
 
+it('names the backups that do not open in the Diary', () => {
+    const names = ['shop.example.com of 3 Dec 2026 02:00 UTC', 'and 2 more'];
+    const checked = {
+        id: 1,
+        actor_type: 'sokmo' as const,
+        actor_name: 'Sokmo',
+        action: 'backup.check',
+        target: '12 old backups',
+        created_at: '2026-12-25T10:00:00Z',
+        result: 'failed',
+        meta: { names },
+    };
+    act(() => root.render(<Audit entries={[checked]} activity={[]} next_page={null} />));
+    act(() => document.querySelector<HTMLElement>('button[aria-expanded="false"][aria-controls]')!.click());
+    expect(document.body.textContent).toContain('Backupsshop.example.com of 3 Dec 2026 02:00 UTC, and 2 more');
+});
+
 it('shows the request ID beside a server error', () => {
     act(() => root.render(<ErrorPage error={{ status: 500, message: 'Server error' }} request_id="req-123" />));
     expect(document.body.textContent).toContain('Error 500');

@@ -59,7 +59,7 @@ pub struct StorageError {
 }
 
 impl StorageError {
-    fn new(message: impl Into<String>) -> Self {
+    pub(crate) fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
             missing: false,

@@ -195,7 +195,7 @@ async fn a_run_that_is_no_failed_build_of_a_site_is_ignored(app: Application) ->
         ("a new conclusion", with("conclusion", "something_new".into())),
         ("still running", with("status", "in_progress".into())),
         ("another branch", with("head_branch", "feature".into())),
-        ("a tag", with("head_branch", Value::Null)),
+        ("no branch", with("head_branch", Value::Null)),
         ("a pull request", with("event", "pull_request".into())),
         (
             "a fork",

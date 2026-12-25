@@ -99,7 +99,11 @@ async fn only_the_sites_team_can_deploy_its_release(app: Application) -> laravel
     let (other, _) = support::owner().await?;
     let (site, releases) = support::site_with_releases(&team, 2).await?;
     let url = format!("/sites/{}/deploy", site.public_id);
-    let form = [("sha", &releases[0].sha), ("live_sha", &releases[1].sha)];
+    let form = [
+        ("sha", releases[0].sha.as_str()),
+        ("live_sha", releases[1].sha.as_str()),
+        ("chosen", "1"),
+    ];
     app.post(&url).acting_as(&other).form(form).await.assert_not_found();
     queue.assert_nothing_pushed();
     app.assert_database_empty("deployments").await;
@@ -273,7 +277,11 @@ async fn navigation_and_site_actions_follow_the_current_role(app: Application) -
         let response = app
             .post(format!("{url}/deploy"))
             .acting_as(&user)
-            .form([("sha", &releases[0].sha), ("live_sha", &releases[0].sha)])
+            .form([
+                ("sha", &releases[0].sha),
+                ("live_sha", &releases[0].sha),
+                ("branch", &site.branch),
+            ])
             .await;
         if role.can_deploy() {
             response.assert_redirect();

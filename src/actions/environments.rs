@@ -328,7 +328,7 @@ async fn save_checked(
         site_id: site.id,
         environment_id,
     };
-    let result = db::transaction(async |_| {
+    let write = async || {
         let mut latest = databases::lock_placement(site).await?;
         if latest.environment_claimed || latest.revoking_database() {
             invalid!(key => "Wait for the current environment update to finish.");
@@ -476,8 +476,8 @@ async fn save_checked(
         .await?;
         job().dispatch().await?;
         Ok(latest)
-    })
-    .await;
+    };
+    let result = db::transaction(async |_| Box::pin(write()).await).await;
     if let Err(error) = &result
         && error.is::<db::AfterCommitError>()
     {

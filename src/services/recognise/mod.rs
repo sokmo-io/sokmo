@@ -320,7 +320,7 @@ pub fn recognise(files: &Files, today: Day) -> Project {
     let package = files.json(PACKAGE);
     let cargo = files
         .text(CARGO)
-        .and_then(|text| text.parse::<toml::Table>().ok())
+        .and_then(crate::support::toml::read)
         .and_then(|cargo| laravel_crate(&cargo).cloned());
     let composer = files.json(COMPOSER);
 
@@ -416,6 +416,13 @@ fn short(text: &str) -> Option<String> {
     (!text.is_empty() && text.len() <= 64 && text.chars().all(plain)).then(|| text.to_owned())
 }
 
+/// Whether the name of a file or folder is only a name, and no sentence: text for an assistant has no other names
+/// from a repository in it. Real paths that are longer than this have not been seen.
+pub fn plain_name(name: &str) -> bool {
+    let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"._-/@+".contains(&byte);
+    (1..=100).contains(&name.len()) && name.bytes().all(plain)
+}
+
 /// `laravel-rust` as the app depends on it, under any name.
 fn laravel_crate(cargo: &toml::Table) -> Option<&toml::Value> {
     let workspace = cargo
@@ -449,13 +456,13 @@ fn rust_laravel(files: &Files, laravel: &toml::Value) -> Answer<String> {
 fn rust_version(files: &Files) -> Answer<String> {
     for file in ["rust-toolchain.toml", "rust-toolchain"] {
         let Some(text) = files.text(file) else { continue };
-        let channel = match text.parse::<toml::Table>() {
-            Ok(table) => table
+        let channel = match crate::support::toml::read(text) {
+            Some(table) => table
                 .get("toolchain")
                 .and_then(|toolchain| toolchain.get("channel")?.as_str())
                 .and_then(short),
             // The old form of the file is the version alone.
-            Err(_) => short(text),
+            None => short(text),
         };
         if let Some(channel) = channel {
             return Answer::found(channel, file);

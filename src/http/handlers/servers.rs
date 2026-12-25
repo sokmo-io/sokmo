@@ -44,6 +44,7 @@ use crate::models::{
     ServerProgram, ServerRole, ServerStatus, SetupStatus, Site, SshKey, StepStatus, Team, User, WebServer,
 };
 use crate::services::digitalocean::SCOPES;
+use crate::services::remote::refused_address;
 use crate::services::ssh_keys;
 
 #[laravel::input(fills = Server)]
@@ -346,6 +347,9 @@ pub async fn store(
     Authenticated(user): Authenticated<User>,
     Valid(input): Valid<NewServer>,
 ) -> laravel::Result<Redirect> {
+    if let Some(problem) = refused_address(input.ip_address) {
+        invalid!(ip_address => problem);
+    }
     let project = Project::resolve(user.current_team_id, input.project_id).await?;
     let keys = ssh_keys::generate(&format!("sokmo@{}", input.name))?;
     let server = db::transaction(async |_| {
@@ -429,6 +433,10 @@ pub async fn update(
         if input.ip_address.is_unspecified() && !role_only && !has_droplet {
             invalid!(ip_address => "Enter the server’s IP address.");
         }
+        let other_machine = input.ip_address != current.ip_address || input.ssh_port != current.ssh_port;
+        if other_machine && let Some(problem) = refused_address(input.ip_address) {
+            invalid!(ip_address => problem);
+        }
         // A droplet runs its command by itself, so editing must not take that command away.
         if current.status == ServerStatus::Waiting
             && !role_only
@@ -468,7 +476,10 @@ pub async fn update(
             provider: input.provider.unwrap_or(current.provider),
             found: current.found.clone().filter(|_| current.ip_address == input.ip_address),
             ip_address: input.ip_address,
-            ssh_port: input.ssh_port
+            ssh_port: input.ssh_port,
+            host_key: current.host_key.clone().filter(|_| !other_machine),
+            host_key_fingerprint: current.host_key_fingerprint.clone().filter(|_| !other_machine),
+            host_key_trusted_at: current.host_key_trusted_at.filter(|_| !other_machine),
         })
         .await?;
         AuditLog::user(&user, "server.update", &current.name, "succeeded", None).await?;

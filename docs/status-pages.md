@@ -28,7 +28,7 @@ With many sites, the list shows your projects first, or your servers when everyt
 | `/status/{address}.json` | The same data as JSON |
 | `/status/{address}/badge.svg` | A small badge with the current state |
 
-A new page is a draft. Drafts and addresses that do not exist give the same "not found" answer, so nobody can find out which drafts exist. The address is random and hard to guess until you change it. Search engines are asked to leave a page out unless you allow them on that page.
+A new page is a draft. Drafts and addresses that do not exist give the same "not found" answer, so visitors cannot find out which drafts exist. An address belongs to one page of the panel: somebody who is signed in and types one that is taken is told so, also when it is a draft of another team. The address is random and hard to guess until you change it. Search engines are asked to leave a page out unless you allow them on that page.
 
 ## Your own domain
 

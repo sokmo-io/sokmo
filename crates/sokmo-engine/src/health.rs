@@ -1,8 +1,11 @@
 //! Health checks: does the site answer `200` on its health path?
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
+
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 
 use crate::error::HealthError;
 
@@ -49,6 +52,72 @@ impl<H: HealthChecker + ?Sized> HealthChecker for &H {
 pub struct HttpHealthChecker {
     client: reqwest::Client,
     timeout: Duration,
+    places: Option<Places>,
+}
+
+/// What a checker may do with an address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    /// Ask, and say everything about a failure.
+    Open,
+    /// Ask, and say only that there was no answer: how it failed tells about a network that is not public.
+    Quiet,
+    /// Do not connect.
+    Closed,
+}
+
+/// Looks names up and leaves out the addresses that the rule closes. The client connects to what comes out
+/// here and never asks again.
+#[derive(Clone)]
+struct Places {
+    rule: Arc<dyn Fn(IpAddr) -> Place + Send + Sync>,
+    /// The names whose last address was a quiet one.
+    quiet: Arc<Mutex<HashSet<String>>>,
+}
+
+impl std::fmt::Debug for Places {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Places")
+    }
+}
+
+impl Places {
+    fn quiet(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
+        self.quiet.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn choose(
+        &self,
+        name: String,
+        mut found: Vec<SocketAddr>,
+    ) -> Result<Addrs, Box<dyn std::error::Error + Send + Sync>> {
+        if found.is_empty() {
+            self.quiet().remove(&name);
+            return Err("the domain has no address".into());
+        }
+        found.retain(|address| (self.rule)(address.ip()) != Place::Closed);
+        if found.is_empty() {
+            self.quiet().remove(&name);
+            return Err("the domain points to an address that Sokmo does not connect to".into());
+        }
+        if found.iter().any(|address| (self.rule)(address.ip()) == Place::Quiet) {
+            self.quiet().insert(name);
+        } else {
+            self.quiet().remove(&name);
+        }
+        Ok(Box::new(found.into_iter()))
+    }
+}
+
+impl Resolve for Places {
+    fn resolve(&self, name: Name) -> Resolving {
+        let (places, name) = (self.clone(), name.as_str().to_owned());
+        Box::pin(async move {
+            let asked = name.clone();
+            let found = tokio::task::spawn_blocking(move || (asked.as_str(), 0).to_socket_addrs()).await??;
+            places.choose(name, found.collect())
+        })
+    }
 }
 
 impl HttpHealthChecker {
@@ -59,14 +128,53 @@ impl HttpHealthChecker {
 
     /// Limit connection setup separately from the complete HTTP request.
     pub fn with_connect_timeout(timeout: Duration, connect_timeout: Duration) -> Result<Self, HealthError> {
-        let client = reqwest::Client::builder()
+        Self::build(timeout, connect_timeout, None)
+    }
+
+    /// A checker that connects only where `rule` lets it.
+    pub fn within(
+        timeout: Duration,
+        connect_timeout: Duration,
+        rule: impl Fn(IpAddr) -> Place + Send + Sync + 'static,
+    ) -> Result<Self, HealthError> {
+        let places = Places {
+            rule: Arc::new(rule),
+            quiet: Arc::default(),
+        };
+        Self::build(timeout, connect_timeout, Some(places))
+    }
+
+    fn build(timeout: Duration, connect_timeout: Duration, places: Option<Places>) -> Result<Self, HealthError> {
+        let mut client = reqwest::Client::builder();
+        if let Some(places) = &places {
+            client = client.dns_resolver(Arc::new(places.clone()));
+        }
+        let client = client
             .timeout(timeout)
             .connect_timeout(connect_timeout)
             .redirect(reqwest::redirect::Policy::none())
             .user_agent(concat!("sokmo-health/", env!("CARGO_PKG_VERSION")))
             .build()
             .map_err(|error| HealthError::Request(error.to_string()))?;
-        Ok(Self { client, timeout })
+        Ok(Self {
+            client,
+            timeout,
+            places,
+        })
+    }
+
+    /// An address in the URL itself is never looked up.
+    fn place(&self, url: &str) -> Place {
+        let Some(places) = &self.places else { return Place::Open };
+        let Ok(url) = url::Url::parse(url) else {
+            return Place::Open;
+        };
+        match url.host() {
+            Some(url::Host::Ipv4(ip)) => (places.rule)(ip.into()),
+            Some(url::Host::Ipv6(ip)) => (places.rule)(ip.into()),
+            Some(url::Host::Domain(name)) if places.quiet().contains(name) => Place::Quiet,
+            _ => Place::Open,
+        }
     }
 }
 
@@ -74,11 +182,17 @@ impl HttpHealthChecker {
 impl HealthChecker for HttpHealthChecker {
     async fn check(&self, url: &str) -> Result<HealthResponse, HealthError> {
         let started = Instant::now();
+        if self.place(url) == Place::Closed {
+            return Err(HealthError::Request(
+                "Sokmo does not connect to this address".to_owned(),
+            ));
+        }
         match self.client.get(url).send().await {
             Ok(response) => Ok(HealthResponse {
                 status: response.status().as_u16(),
                 elapsed: started.elapsed(),
             }),
+            Err(_) if self.place(url) == Place::Quiet => Err(HealthError::Request("did not answer".to_owned())),
             Err(error) if error.is_timeout() => Err(HealthError::Timeout(self.timeout)),
             Err(error) => Err(HealthError::Request(describe(&error))),
         }
@@ -157,6 +271,29 @@ impl HealthChecker for FakeHealthChecker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_checker_connects_only_where_its_rule_lets_it() {
+        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = taken.local_addr().unwrap().port();
+        drop(taken);
+        let time = Duration::from_secs(2);
+        for host in ["localhost", "127.0.0.1"] {
+            let asked = async |place: Place| {
+                let checker = HttpHealthChecker::within(time, time, move |_| place).unwrap();
+                let answer = checker.check(&format!("https://{host}:{port}/up")).await;
+                answer.unwrap_err().to_string()
+            };
+            let (open, quiet, closed) = (
+                asked(Place::Open).await,
+                asked(Place::Quiet).await,
+                asked(Place::Closed).await,
+            );
+            assert!(open.contains("refused"), "{open}");
+            assert_eq!(quiet, "did not answer");
+            assert!(closed.contains("does not connect to"), "{closed}");
+        }
+    }
 
     #[tokio::test]
     async fn fake_answers_in_order_and_repeats_the_last() {

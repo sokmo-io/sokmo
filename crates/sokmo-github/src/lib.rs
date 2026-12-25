@@ -12,8 +12,9 @@
 //!    continue only if [`WorkflowRunEvent::successful_run`] returns the run and its `head_branch` is the site's
 //!    branch. GitHub signs no timestamp, and a redelivery keeps its `X-GitHub-Delivery` ID, so skip a delivery ID
 //!    (or a run ID and attempt) that was already handled: a replayed delivery must not deploy twice.
-//! 2. Create a token with [`GitHubClient::installation_token`] and [`TokenRequest::artifacts_for`].
-//! 3. Find the site's artifact with [`GitHubClient::find_run_artifact`].
+//! 2. Create a token with [`GitHubClient::installation_token`] and [`TokenRequest::builds`].
+//! 3. Find the site's artifact with [`GitHubClient::find_run_artifact`], and continue only if
+//!    [`GitHubClient::has_commit`] says that the commit is on the branch: `head_branch` can also be a tag.
 //! 4. Resolve its zip URL with [`GitHubClient::artifact_download_url`] and download it within a minute.
 //!
 //! Every credential is a [`Secret`], whose `Debug` output is `[redacted]`.
@@ -27,8 +28,8 @@ mod secret;
 pub mod webhook;
 
 pub use client::{
-    API_BASE, API_VERSION, AccessibleRepository, Artifact, ArtifactRun, ContentEntry, GitHubClient, GitObject,
-    InstallationToken, MOST_TEXT, RepoName, RunDetails, TokenRequest, TreeEntry, branch_builds,
+    API_BASE, API_VERSION, AccessibleRepository, Artifact, ArtifactRun, BranchRuns, ContentEntry, GitHubClient,
+    GitObject, InstallationToken, MOST_TEXT, RepoName, RunDetails, TokenRequest, TreeEntry,
 };
 pub use error::{Error, SignatureError};
 pub use http::{

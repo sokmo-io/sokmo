@@ -7,7 +7,10 @@ use serde_json::json;
 use crate::actions::connect;
 use crate::http::handlers::servers;
 use crate::models::{AuditLog, Server, ServerPolicy, User};
-use crate::services::{remote::Remote, ssh_keys};
+use crate::services::{
+    remote::{Remote, may_connect},
+    ssh_keys,
+};
 
 #[laravel::input]
 #[validate(authorize(ServerPolicy::pin_host_key, route))]
@@ -24,6 +27,9 @@ pub async fn store(
 ) -> laravel::Result<Redirect> {
     if server.host_key.is_some() || server.ip_address.is_unspecified() {
         invalid!(fingerprint => "Check the server address and existing host key first.");
+    }
+    if let Err(problem) = may_connect(&server) {
+        invalid!(fingerprint => problem);
     }
     let Some(key) = remote.scan_host_key(&server).await else {
         invalid!(fingerprint => "Could not read the Ed25519 host key. Check the server address, SSH port and firewall.");

@@ -269,6 +269,62 @@ pub fn github_answers_for_deploy(http: &sokmo_github::FakeHttpClient, sha: &str)
     http.redirect(302, "https://pipelines.actions.example/artifact.zip?sig=very-secret");
 }
 
+/// GitHub's token, and the newest commit of the branch, for every question.
+pub fn github_branch(http: &sokmo_github::FakeHttpClient, branch: &str, tip: &str) {
+    http.always(
+        "/access_tokens",
+        201,
+        r#"{"token":"ghs_test","expires_at":"2026-12-19T12:00:00Z"}"#,
+    );
+    let tip = serde_json::json!({
+        "ref": format!("refs/heads/{branch}"), "object": { "type": "commit", "sha": tip },
+    });
+    http.always(format!("/git/ref/heads/{branch}"), 200, tip.to_string());
+}
+
+/// The successful runs that GitHub lists, with the artifact of those that have one: (run, artifact, made at).
+/// A run that a person started stands in the second list.
+pub fn github_runs(http: &sokmo_github::FakeHttpClient, runs: &[serde_json::Value], artifacts: &[(u64, u64, String)]) {
+    for event in ["push", "workflow_dispatch"] {
+        let runs: Vec<_> = runs
+            .iter()
+            .filter(|run| (run["event"] == "workflow_dispatch") == (event == "workflow_dispatch"))
+            .collect();
+        let list = serde_json::json!({ "total_count": runs.len(), "workflow_runs": runs });
+        http.always(format!("&event={event}&status=success&"), 200, list.to_string());
+    }
+    for run in runs {
+        http.always(format!("/actions/runs/{}", run["id"]), 200, run.to_string());
+        let artifacts: Vec<_> = artifacts
+            .iter()
+            .filter(|(of, ..)| run["id"] == *of)
+            .map(|(of, id, made_at)| {
+                serde_json::json!({
+                    "id": id, "name": format!("sokmo-{}", run["head_sha"].as_str().unwrap()),
+                    "size_in_bytes": 18_400_000, "expired": false, "created_at": made_at,
+                    "archive_download_url": format!("https://api.github.com/repos/acme/app/actions/artifacts/{id}/zip"),
+                    "workflow_run": { "id": of, "head_branch": run["head_branch"], "head_sha": run["head_sha"] },
+                })
+            })
+            .collect();
+        let list = serde_json::json!({ "total_count": artifacts.len(), "artifacts": artifacts });
+        http.always(format!("/runs/{}/artifacts", run["id"]), 200, list.to_string());
+    }
+}
+
+/// GitHub's answers about one run that built `sha` on `main`.
+pub fn github_build(http: &sokmo_github::FakeHttpClient, run_id: u64, sha: &str) {
+    github_attempt(http, run_id, 1, sha);
+}
+
+/// The same, when `attempt` is the last one of the run.
+pub fn github_attempt(http: &sokmo_github::FakeHttpClient, run_id: u64, attempt: u64, sha: &str) {
+    let run = workflow_run_json(run_id, sha, "main", "push", "success", 4242);
+    let run = run.replace(r#""run_attempt":1"#, &format!(r#""run_attempt":{attempt}"#));
+    http.always(format!("/actions/runs/{run_id}"), 200, run);
+    http.always(format!("/runs/{run_id}/artifacts"), 200, artifacts_json(sha));
+}
+
 pub fn artifacts_json(sha: &str) -> String {
     serde_json::json!({
         "total_count": 1,

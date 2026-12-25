@@ -88,6 +88,7 @@ impl GitHub {
         let request = TokenRequest {
             repositories: vec![repo.name().to_owned()],
             permissions: [("contents".into(), "read".into())].into(),
+            ..TokenRequest::default()
         };
         let token = self
             .client

@@ -87,7 +87,7 @@ pub use deploy::{
 };
 pub use diagnosis::{Cause, Diagnosis, Finding, classify};
 pub use error::{HealthError, PlanError, RunnerError, ScriptsError, ValidationError};
-pub use health::{FakeHealth, FakeHealthChecker, HealthChecker, HealthResponse, HttpHealthChecker};
+pub use health::{FakeHealth, FakeHealthChecker, HealthChecker, HealthResponse, HttpHealthChecker, Place};
 pub use provision::{
     PROVISION_STEPS, ProvisionOutcome, ProvisionPlan, ProvisionScript, ProvisionScripts, RestartWait, run_provision,
 };

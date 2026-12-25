@@ -6,6 +6,7 @@ pub mod redact;
 pub(crate) mod site_name;
 pub mod status;
 pub mod status_assets;
+pub mod toml;
 pub mod user_agent;
 pub mod version;
 pub(crate) mod writes;

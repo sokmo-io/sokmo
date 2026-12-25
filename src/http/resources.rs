@@ -675,6 +675,8 @@ pub struct SiteDetail {
     pub slug: String,
     pub base_dir: String,
     pub repository: String,
+    /// The GitHub App may not read it any more.
+    pub repository_lost: bool,
     pub branch: String,
     pub runtime: Runtime,
     pub binary_name: String,
@@ -808,6 +810,7 @@ impl SiteDetail {
         }
         detail.to_look_at = SiteToLookAt::load(site).await?;
         detail.default_for = VisitorAnswer::by_site(site.id).await?;
+        detail.repository_lost |= out_of_reach(site).await?;
         detail.repeated_releases = crate::actions::releases::repeated(site).await?;
         detail.project_id = Project::query()
             .filter(Project::id.eq(site.project_id))
@@ -822,6 +825,12 @@ impl SiteDetail {
     }
 }
 
+/// The owner took the whole GitHub App away. Then nothing asks for the repository, so nothing marks the site.
+async fn out_of_reach(site: &Site) -> laravel::Result<bool> {
+    let app = GitHubApp::first_where(GitHubApp::team_id.eq(site.team_id)).await?;
+    Ok(app.map_or(site.repository_id.is_some(), |app| app.installation_id.is_none()))
+}
+
 impl From<&Site> for SiteDetail {
     fn from(site: &Site) -> Self {
         Self {
@@ -833,6 +842,7 @@ impl From<&Site> for SiteDetail {
             slug: site.slug.clone(),
             base_dir: site.base_dir(),
             repository: site.repository.clone(),
+            repository_lost: site.repository_lost_at.is_some(),
             branch: site.branch.clone(),
             runtime: site.runtime,
             binary_name: site.binary_name.clone(),
@@ -2137,6 +2147,7 @@ fn describe(entry: &AuditLog, may_manage: bool) -> String {
             }
         }
         ("backup.expire", _) => format!("deleted {target}."),
+        ("backup.check", _) => format!("couldn’t open {target}."),
         ("backup.finish", "stopped") => format!("stopped the backup of {target}."),
         ("restore.finish", "succeeded") => format!("restored a backup of {target} into a new database."),
         ("restore.finish", "stopped") => format!("stopped the restore of {target}."),

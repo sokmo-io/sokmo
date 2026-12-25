@@ -3,6 +3,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
+import { DeployDialog, previewDeploy } from '@/components/deploy/DeployDialog';
 import DeploymentsIndex from '@/pages/Deployments/Index';
 import DeploymentShow from '@/pages/Deployments/Show';
 import SiteShow from '@/pages/Sites/Show';
@@ -113,6 +114,39 @@ const primary = () =>
         .filter((item) => item.className.includes('bg-accent '))
         .map((item) => item.textContent?.trim());
 const openDialog = () => document.querySelector('dialog[open]')?.textContent ?? '';
+
+it('says on every tab that the repository is out of reach', () => {
+    const lost = { ...site, status: 'up', repository: 'acme/shop' } as const;
+    for (const tab of ['overview', 'backups'] as const) {
+        showSite({ tab, site: { ...lost, repository_lost: true } });
+        expect(document.body.textContent).toContain('Sokmo can no longer reach acme/shop on GitHub');
+        expect(named('GitHub connection')?.getAttribute('href')).toBe('/github');
+    }
+    // The page behind the button is for owners and admins.
+    showSite({ site: { ...lost, repository_lost: true }, can_manage: false });
+    expect(document.body.textContent).toContain('Ask an owner or admin');
+    expect(named('GitHub connection')).toBeUndefined();
+    showSite({ site: { ...lost, repository_lost: false } });
+    expect(document.body.textContent).not.toContain('can no longer reach');
+});
+
+it('tells a release that a person picked from the one that Deploy now offers', async () => {
+    const plan = { name: 'shop', site: 'shop.example.com', server: 'web-1', branch: 'main', sha: 'a'.repeat(40) };
+    act(() => root.render(<DeployDialog />));
+    for (const [release, chosen] of [
+        [undefined, false],
+        [41, true],
+    ] as const) {
+        panelJson.mockResolvedValue({ ...plan, message: 'Cart', release_id: 41, live_id: 2, live_sha: 'b7e21d0' });
+        await act(async () => previewDeploy('shop', undefined, release));
+        await act(async () => named('Deploy now')!.click());
+        expect(mock.post.mock.lastCall?.[1]).toMatchObject({ release_id: 41, chosen, branch: 'main' });
+        act(() => {
+            mock.post.mock.lastCall?.[2].onFinish();
+            mock.post.mock.lastCall?.[2].onSuccess();
+        });
+    }
+});
 
 it('has one banner and one primary button on the page of a site that is down', async () => {
     showSite({

@@ -86,7 +86,8 @@ pub struct NotSetUp(&'static str);
 #[error("A newer build is live already.")]
 pub struct NewerBuildLive;
 
-/// The panel found the build by asking, and meanwhile somebody deployed it, went back, or chose a branch.
+/// Somebody chose another branch while GitHub answered about this build. Or the panel found the build by asking, and
+/// meanwhile somebody deployed it, went back, or chose a branch.
 #[derive(Debug, thiserror::Error)]
 #[error("Somebody chose another release or branch after this build.")]
 pub struct NoLongerWanted;
@@ -121,6 +122,11 @@ pub struct RollbackRefused(String);
 /// A release is eligible until tried, then only if its latest attempt succeeded here. One that was skipped
 /// because a newer build was live already is never tried, and a person has to choose it.
 pub async fn deploy_target(site: &Site) -> laravel::Result<Option<Release>> {
+    deploy_target_without(site, &[]).await
+}
+
+/// [`deploy_target`], when the branch has lost the commits of these releases.
+pub async fn deploy_target_without(site: &Site, gone: &[u64]) -> laravel::Result<Option<Release>> {
     let latest = site
         .deployments()
         .group_by([Deployment::release_id])
@@ -144,7 +150,7 @@ pub async fn deploy_target(site: &Site) -> laravel::Result<Option<Release>> {
         .first()
         .await?
         .and_then(|release| release.github_run_id);
-    let mut eligible = of_branch().filter(Release::id.is_not_in(unavailable));
+    let mut eligible = of_branch().filter(Release::id.is_not_in(unavailable) & Release::id.is_not_in(gone.to_vec()));
     if let Some(newest_live) = newest_live {
         let tried = site.deployments().select_column(Deployment::release_id);
         eligible = eligible.filter(
@@ -307,6 +313,8 @@ pub struct FoundBuild {
 #[derive(Clone, Copy)]
 enum Operation {
     Deploy(Option<Build>),
+    /// A build that Sokmo offered and a person confirmed. It is for the branch that both saw.
+    Suggested,
     Rollback,
 }
 
@@ -321,6 +329,22 @@ pub async fn deploy(site: &Site, release: &Release, trigger: Trigger, actor: Act
         trigger,
         actor,
         Operation::Deploy(None),
+    )
+    .await
+}
+
+/// Like [`deploy`], for the build that Deploy now offered. Fails with [`NoLongerWanted`] when somebody chose another
+/// branch since `site` was read.
+pub async fn deploy_suggested(site: &Site, release: &Release, actor: Actor<'_>) -> laravel::Result<Deployment> {
+    let previous = replaced_release(site, release).await?;
+
+    start(
+        site,
+        release,
+        previous.as_ref(),
+        Trigger::Manual,
+        actor,
+        Operation::Suggested,
     )
     .await
 }
@@ -537,6 +561,10 @@ async fn enqueue(
         {
             return Err(NewerBuildLive.into());
         }
+        // The build was compared with the branch from before.
+        if matches!(operation, Operation::Deploy(Some(_)) | Operation::Suggested) && locked.branch != site.branch {
+            return Err(NoLongerWanted.into());
+        }
         // Nobody chose this build, so what a person did since it was found goes first.
         if let Operation::Deploy(Some(Build { found: Some(found), .. })) = operation
             && (found.made_at <= locked.builds_since
@@ -550,7 +578,7 @@ async fn enqueue(
             return Err(NoLongerWanted.into());
         }
         // Its migrations would run in the database that the site is about to leave. A rollback has none.
-        if matches!(operation, Operation::Deploy(_)) && super::restores::switching(&locked).await? {
+        if !matches!(operation, Operation::Rollback) && super::restores::switching(&locked).await? {
             return Err(SiteBusy::Switch.into());
         }
 
@@ -583,6 +611,7 @@ async fn enqueue(
 
         let build = match operation {
             Operation::Deploy(build) => build,
+            Operation::Suggested => None,
             Operation::Rollback => {
                 // What was built before this would put back what the person leaves.
                 update!(locked {
@@ -605,7 +634,7 @@ async fn enqueue(
         .await?;
 
         let (action, mut steps, trial) = match operation {
-            Operation::Deploy(_) => ("deploy", DEPLOY_STEPS.to_vec(), TRY_NEW),
+            Operation::Deploy(_) | Operation::Suggested => ("deploy", DEPLOY_STEPS.to_vec(), TRY_NEW),
             Operation::Rollback => ("rollback", ROLLBACK_STEPS.to_vec(), TRY_CHOSEN),
         };
         if tries_first(&server, &locked) {

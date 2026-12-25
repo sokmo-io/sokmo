@@ -1044,6 +1044,21 @@ fn open_to_others(path: &PathFact) -> bool {
     path.mode & 0o007 != 0
 }
 
+/// The folder belongs to the site, so it can put a link in the place of the file or of a folder on the way. Root
+/// stays in the folder that it opened, and only when that is the real one, and changes the link instead of what
+/// is behind it. The rest needs no more than the rights of the site.
+fn close_file(user: &str, path: &str) -> String {
+    let (folder, file) = path.rsplit_once('/').unwrap_or((".", path));
+    format!(
+        "sudo sh -c 'cd -P \"$1\" && [ \"$(pwd -P)\" = \"$1\" ] && chown -h \"$2:$2\" \"./$3\"' sh {folder} {user} {file} \
+         && sudo -u {user} chmod 600 {path}",
+        folder = word(folder),
+        user = word(user),
+        file = word(file),
+        path = word(path),
+    )
+}
+
 fn site_files(facts: &SecurityFacts, needs: &Needs) -> Said {
     if needs.sites.is_empty() {
         return Said::DoesNotApply;
@@ -1091,11 +1106,7 @@ fn site_files(facts: &SecurityFacts, needs: &Needs) -> Said {
                         format!("Others can read the .env of {name}"),
                         Step::run(
                             "Gives the file back to the site, and closes it for everybody else.",
-                            format!(
-                                "sudo chown {user}:{user} {path} && sudo chmod 600 {path}",
-                                user = word(&site.user),
-                                path = word(&env.path)
-                            ),
+                            close_file(&site.user, &env.path),
                         ),
                     )
                     .label(name)

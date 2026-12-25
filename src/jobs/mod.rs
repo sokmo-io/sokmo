@@ -24,6 +24,7 @@ mod read_release;
 mod remove_site;
 mod revoke_database_access;
 mod run_deployment;
+mod seal_backups;
 mod server_upkeep;
 pub(crate) mod set_up_site;
 mod start_backup;
@@ -58,6 +59,7 @@ pub use read_release::{ReadLiveCode, ReadRelease};
 pub use remove_site::RemoveSite;
 pub use revoke_database_access::RevokeDatabaseAccess;
 pub use run_deployment::RunDeployment;
+pub use seal_backups::SealBackups;
 pub use server_upkeep::ServerUpkeep;
 pub use set_up_site::SetUpSite;
 pub use start_backup::StartBackup;
@@ -124,6 +126,7 @@ mod tests {
             MoveRestore::options(),
             NoteDeployChanges::options(),
             NoteFailedBuild::options(),
+            SealBackups::options(),
             StartBackup::options(),
             StartPanelUpdate::options(),
         ] {

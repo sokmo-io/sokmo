@@ -15,7 +15,7 @@ use crate::actions::sites::usual_database;
 use crate::models::{Runtime, Server, ServerRole, ServerStatus, Site};
 use crate::services::build_file::{self, program_of};
 use crate::services::github::{Detection, GitHub};
-use crate::services::recognise::{Answer, Apps, Certainty, Database, Feature, Kind, Project, Reason};
+use crate::services::recognise::{Answer, Apps, Certainty, Database, Feature, Kind, Project, Reason, plain_name};
 use crate::support::site_name;
 
 /// The form suggests the same for such an app, but an agent never has a program installed that nobody named.
@@ -75,6 +75,8 @@ struct App {
     found: Detection,
     /// The apps in the folders, when the top has none.
     apps: Option<Apps>,
+    /// Apps of ours that `apps` leaves out, because the name of the folder is not a plain one.
+    unnamed: usize,
 }
 
 /// Reads the app. When only one folder has an app that Sokmo runs, it is that one.
@@ -96,8 +98,16 @@ async fn read(caller: &Caller, repository: &str, branch: Option<&str>, folder: O
         .await
         .map_err(lookup_error)?;
     let mut folder = folder.map(str::to_owned);
-    let apps = found.apps.take();
-    let only = apps.as_ref().and_then(|apps| {
+    let mut apps = found.apps.take();
+    let mut unnamed = 0;
+    if let Some(apps) = &mut apps {
+        apps.list.retain(|app| {
+            let plain = plain_name(&app.folder);
+            unnamed += usize::from(!plain && app.kind.is_some());
+            plain
+        });
+    }
+    let only = apps.as_ref().filter(|_| unnamed == 0).and_then(|apps| {
         let mut ours = apps.list.iter().filter(|app| app.kind.is_some());
         ours.next().filter(|_| ours.next().is_none())
     });
@@ -114,6 +124,7 @@ async fn read(caller: &Caller, repository: &str, branch: Option<&str>, folder: O
         folder,
         found,
         apps,
+        unnamed,
     })
 }
 
@@ -135,6 +146,18 @@ impl App {
         let ours: Vec<String> = ours
             .filter_map(|app| Some(format!("{} ({})", app.folder, app_name(runtime_of(app.kind?)))))
             .collect();
+        if self.folder.is_none() && self.unnamed > 0 {
+            let others = if ours.is_empty() {
+                String::new()
+            } else {
+                format!(" Others are {}.", ours.join(", "))
+            };
+            return Some(format!(
+                "Which app of {} is this site? A folder with an app has spaces or special characters in its name, so ask \
+                 the person for it.{others} Pass the answer as folder.",
+                self.repository,
+            ));
+        }
         (self.folder.is_none() && ours.len() > 1).then(|| {
             format!(
                 "Which app of {} is this site? There are {}: {}. Pass the answer as folder.",
@@ -175,6 +198,10 @@ impl App {
             (.., Some(language)) => format!("This looks like {language}, not a Laravel app. {RUNS}"),
             _ => format!("There is no Laravel app at the top of {}. {RUNS}", self.branch),
         })
+    }
+
+    fn workflow_file(&self) -> Option<&str> {
+        self.found.workflow_file.as_deref().filter(|name| plain_name(name))
     }
 
     fn binary(&self) -> String {
@@ -280,7 +307,7 @@ impl App {
             None => notes.push("GitHub did not say whether there is a build workflow.".into()),
             _ => {}
         }
-        let workflow = self.found.workflow_file.as_deref().unwrap_or("the build workflow");
+        let workflow = self.workflow_file().unwrap_or("the build workflow");
         if self.found.builds_branch == Some(false) {
             notes.push(format!("{workflow} does not build pushes to {}.", self.branch));
         }
@@ -397,7 +424,7 @@ impl App {
                 None => BuildState::Unknown,
             },
             path: match &self.found.workflow_file {
-                Some(name) => Some(format!(".github/workflows/{name}")),
+                Some(_) => self.workflow_file().map(|name| format!(".github/workflows/{name}")),
                 None => file.map(|_| build_file::PATH.to_owned()),
             },
             text: file.map(|file| file.text.clone()),

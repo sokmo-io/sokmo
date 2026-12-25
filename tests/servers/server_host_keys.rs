@@ -3,7 +3,7 @@ use crate::support;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use app::models::{AuditLog, Server, TeamRole};
+use app::models::{AuditLog, Server, ServerStatus, TeamRole};
 use app::services::remote::{Remote, SshRemote};
 use app::services::{commands, ssh_keys};
 use laravel::model::update;
@@ -65,6 +65,52 @@ echo "[$7]:$6 $(cat "$(dirname "$0")/host_key")"
     fn remote(&self) -> SshRemote {
         SshRemote::new(self.program(), Arc::new(FakeHealthChecker::always(200)))
     }
+}
+
+/// The panel of a team that turned private servers off later.
+fn without_private_servers() -> Application {
+    app::testing::configure()
+        .with_env("SOKMO_PRIVATE_SERVERS", "false")
+        .create()
+}
+
+/// A server that is set up keeps its private address, so its new key can be verified too.
+#[laravel::test(app = without_private_servers)]
+async fn a_ready_server_with_a_private_address_gets_a_new_key(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let keys = ssh_keys::generate("sokmo@test")?;
+    let key = keys.public_key.split(' ').take(2).collect::<Vec<_>>().join(" ");
+    let ssh = FakeSsh::new(&key);
+    app.swap_as(Arc::new(ssh.remote()) as Arc<dyn Remote>);
+    for (status, address, verified) in [
+        (ServerStatus::Waiting, "10.0.0.5", false),
+        (ServerStatus::Ready, "169.254.169.254", false),
+        (ServerStatus::Ready, "10.0.0.5", true),
+    ] {
+        let mut server = Server::factory().recycle(&team).create().await?;
+        update!(server {
+            status,
+            ip_address: address.parse::<std::net::IpAddr>()?,
+            host_key: None::<String>
+        })
+        .await?;
+        let answer = app
+            .post(format!("/servers/{}/host-key", server.public_id))
+            .acting_as(&user)
+            .json(json!({ "fingerprint": ssh_keys::fingerprint(&key) }))
+            .await;
+        if verified {
+            answer.assert_redirect();
+        } else {
+            answer.assert_invalid(&["fingerprint"]);
+        }
+        assert_eq!(
+            Server::find_or_fail(server.id).await?.host_key.is_some(),
+            verified,
+            "{status:?} {address}"
+        );
+    }
+    Ok(())
 }
 
 fn read_lines(path: &Path) -> Vec<String> {

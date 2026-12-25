@@ -28,9 +28,6 @@ pub async fn check_host(request: Request, next: Next) -> laravel::Result<Respons
     let from_here = is_loopback(&host);
     let path = request.path().to_owned();
 
-    if path == machine::CERTIFICATES && !(from_here && sent_from_here(&request)) {
-        return status::missing();
-    }
     if status_domains::panel_host().is_some_and(|panel| panel == host) || panel_at_address(&host) {
         return Ok(next.run(request).await);
     }
@@ -70,6 +67,18 @@ pub async fn check_host(request: Request, next: Next) -> laravel::Result<Respons
     *request.uri_mut() = to.parse::<Uri>()?;
     request.extensions_mut().insert(OwnDomain);
     Ok(next.run(Request::from_http(request)).await)
+}
+
+/// For a route that answers only programs on this server. It stands on the route itself, because one route has
+/// more than one spelling of its path.
+#[middleware]
+pub async fn only_from_this_server(request: Request, next: Next) -> laravel::Result<Response> {
+    let host = request.host().trim_end_matches('.').to_ascii_lowercase();
+    if is_loopback(&host) && sent_from_here(&request) {
+        Ok(next.run(request).await)
+    } else {
+        status::missing()
+    }
 }
 
 /// The panel's route for a path on the page's own domain.

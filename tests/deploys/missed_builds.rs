@@ -5,7 +5,7 @@ use std::sync::Arc;
 use app::actions::deployments::{self, Actor, FoundBuild};
 use app::actions::missed_builds;
 use app::jobs::{DeployWorkflowRun, LookForBuilds, RunDeployment};
-use app::models::{AuditLog, Deployment, DeploymentStatus, GitHubApp, Release, SetupStatus, Site, Team};
+use app::models::{AuditLog, Deployment, DeploymentStatus, GitHubApp, Release, SetupStatus, Site, Team, User};
 use app::services::github::GitHub;
 use laravel::model::update;
 use laravel::queue;
@@ -21,6 +21,7 @@ const OLDER: &str = "1111111111111111111111111111111111111111";
 
 struct World {
     http: Arc<FakeHttpClient>,
+    owner: User,
     team: Team,
     connected: GitHubApp,
     site: Site,
@@ -29,7 +30,7 @@ struct World {
 /// A site that runs since yesterday.
 async fn world(app: &Application) -> laravel::Result<World> {
     app.freeze_second();
-    let (_, team) = support::owner().await?;
+    let (owner, team) = support::owner().await?;
     let (mut site, _) = support::site_with_releases(&team, 1).await?;
     update!(site {
         builds_since: laravel::now().minus(1.day())
@@ -38,6 +39,7 @@ async fn world(app: &Application) -> laravel::Result<World> {
     let connected = support::github_app(&team).await?;
     Ok(World {
         http: github(app),
+        owner,
         team,
         connected,
         site,
@@ -50,6 +52,9 @@ fn github(app: &Application) -> Arc<FakeHttpClient> {
     http
 }
 
+/// (id of the artifact, its run, minutes ago)
+type Built = (u64, u64, i64);
+
 impl World {
     async fn look(&self, app: &Application) {
         app.job(LookForBuilds {
@@ -59,30 +64,37 @@ impl World {
         .assert_succeeded();
     }
 
-    fn token(&self) {
-        self.http
-            .respond(201, r#"{"token":"ghs_test","expires_at":"2026-12-19T12:00:00Z"}"#);
-    }
-
     fn asked(&self) -> usize {
         self.http.requests().len()
     }
+
+    /// What GitHub answers from now on: these runs, and what they uploaded. The branch ends with the commit of
+    /// the first run.
+    fn has(&self, runs: &[Value], builds: &[Built]) {
+        self.sees(&[(4242, &self.site.repository)]);
+        let tip = runs.first().map_or(SHA, |run| run["head_sha"].as_str().unwrap());
+        support::github_branch(&self.http, "main", tip);
+        self.http.always("/compare/", 200, r#"{"status":"ahead"}"#);
+        let builds: Vec<_> = builds
+            .iter()
+            .map(|(id, run, minutes)| (*run, *id, ago(*minutes)))
+            .collect();
+        support::github_runs(&self.http, runs, &builds);
+    }
+
+    /// The repositories that the app may read.
+    fn sees(&self, repositories: &[(u64, &str)]) {
+        let list: Vec<_> = repositories
+            .iter()
+            .map(|(id, name)| json!({ "id": id, "full_name": name, "private": true, "default_branch": "main" }))
+            .collect();
+        let list = json!({ "total_count": list.len(), "repositories": list });
+        self.http.always("/installation/repositories", 200, list.to_string());
+    }
 }
 
-/// (id of the artifact, its run, the commit, minutes ago)
-fn artifacts(builds: &[(u64, u64, &str, i64)], branch: &str) -> String {
-    let artifacts: Vec<Value> = builds
-        .iter()
-        .map(|(id, run, sha, minutes)| {
-            json!({
-                "id": id, "name": format!("sokmo-{sha}"), "size_in_bytes": 18_400_000, "expired": false,
-                "archive_download_url": format!("https://api.github.com/repos/acme/app/actions/artifacts/{id}/zip"),
-                "created_at": laravel::now().minus(minutes.minutes()).timestamp().to_string(),
-                "workflow_run": { "id": run, "head_branch": branch, "head_sha": sha },
-            })
-        })
-        .collect();
-    json!({ "total_count": artifacts.len(), "artifacts": artifacts }).to_string()
+fn ago(minutes: i64) -> String {
+    laravel::now().minus(minutes.minutes()).timestamp().to_string()
 }
 
 fn run(id: u64, sha: &str, event: &str, minutes_ago: i64) -> Value {
@@ -97,9 +109,7 @@ fn run(id: u64, sha: &str, event: &str, minutes_ago: i64) -> Value {
 async fn a_build_without_a_message_goes_live_once(app: Application) -> laravel::Result<()> {
     let world = world(&app).await?;
     let queue = queue::fake();
-    world.token();
-    world.http.respond(200, artifacts(&[(9001, 555, SHA, 20)], "main"));
-    world.http.respond(200, run(555, SHA, "push", 15).to_string());
+    world.has(&[run(555, SHA, "push", 15)], &[(9001, 555, 20)]);
     world.look(&app).await;
     let jobs = queue.pushed::<DeployWorkflowRun>();
     assert_eq!(jobs.len(), 1);
@@ -117,13 +127,25 @@ async fn a_build_without_a_message_goes_live_once(app: Application) -> laravel::
     );
     assert_eq!(job.message, "Show the price with tax");
 
-    // The token may read Actions, and nothing else.
+    // The token may read, and only what the question needs.
     let token: Value = serde_json::from_slice(world.http.requests()[0].body.as_ref().unwrap())?;
-    assert_eq!(token, json!({ "permissions": { "actions": "read" } }));
+    assert_eq!(
+        token,
+        json!({ "permissions": { "actions": "read", "contents": "read" } })
+    );
+    // The token, the repositories, two lists of runs, the artifacts of the new one, that run again and the branch.
+    assert_eq!(world.asked(), 7);
+    let since = laravel::now()
+        .minus(7.days())
+        .timestamp()
+        .strftime("%Y-%m-%dT%H%%3A%M%%3A%SZ")
+        .to_string();
+    let list = format!("branch=main&event=push&status=success&per_page=100&page=1&created=%3E%3D{since}");
+    let asked = world.http.requests()[2].url.clone();
+    assert!(asked.ends_with(&list), "{asked}");
 
     // The job, and then the one of the message that came late after all.
     for found in [job.found, None] {
-        support::github_answers_for_deploy(&world.http, SHA);
         app.job(DeployWorkflowRun {
             site: world.site.clone(),
             sha: SHA.into(),
@@ -156,12 +178,10 @@ async fn a_build_without_a_message_goes_live_once(app: Application) -> laravel::
         "Sokmo found this build when it asked GitHub for builds that did not go live."
     );
 
-    // The site knows the build now, so the next check asks for nothing behind the list.
-    let http = github(&app);
-    http.respond(201, r#"{"token":"ghs_test","expires_at":"2026-12-19T12:00:00Z"}"#);
-    http.respond(200, artifacts(&[(9001, 555, SHA, 20)], "main"));
+    // The site knows the build now, so the next check asks for nothing behind the lists.
+    let asked = world.asked();
     world.look(&app).await;
-    assert_eq!(http.requests().len(), 2);
+    assert_eq!(world.asked() - asked, 4);
     assert_eq!(queue.pushed::<DeployWorkflowRun>().len(), 1);
     Ok(())
 }
@@ -175,9 +195,7 @@ async fn the_message_goes_first(app: Application) -> laravel::Result<()> {
     running["status"] = json!("in_progress");
     running["conclusion"] = Value::Null;
     for answer in [run(555, SHA, "push", 1), running] {
-        world.token();
-        world.http.respond(200, artifacts(&[(9001, 555, SHA, 5)], "main"));
-        world.http.respond(200, answer.to_string());
+        world.has(&[answer], &[(9001, 555, 5)]);
         world.look(&app).await;
     }
     queue.assert_nothing_pushed();
@@ -188,12 +206,12 @@ async fn the_message_goes_first(app: Application) -> laravel::Result<()> {
 async fn a_pull_request_does_not_hide_the_build_below_it(app: Application) -> laravel::Result<()> {
     let world = world(&app).await?;
     let queue = queue::fake();
-    world.token();
-    world
-        .http
-        .respond(200, artifacts(&[(9001, 555, OLDER, 30), (9002, 556, SHA, 20)], "main"));
-    world.http.respond(200, run(556, SHA, "pull_request", 15).to_string());
-    world.http.respond(200, run(555, OLDER, "push", 25).to_string());
+    let mut fork = run(557, SHA, "push", 10);
+    fork["head_repository"]["id"] = json!(999);
+    world.has(
+        &[fork, run(556, SHA, "pull_request", 15), run(555, OLDER, "push", 25)],
+        &[(9003, 557, 12), (9002, 556, 20), (9001, 555, 30)],
+    );
     world.look(&app).await;
     let jobs = queue.pushed::<DeployWorkflowRun>();
     assert_eq!(jobs.iter().map(|job| job.run_id).collect::<Vec<_>>(), [555]);
@@ -204,25 +222,21 @@ async fn a_pull_request_does_not_hide_the_build_below_it(app: Application) -> la
 async fn builds_that_the_site_does_not_want_stay_where_they_are(app: Application) -> laravel::Result<()> {
     let mut world = world(&app).await?;
     let queue = queue::fake();
-    // Of another branch, of before the site wanted them, and one that is too old for a surprise.
-    let day = 24 * 60;
-    for (builds, branch, since) in [
-        ([(9001, 555, SHA, 20)], "next", 1),
-        ([(9001, 555, SHA, 2 * day)], "main", 1),
-        ([(9001, 555, SHA, 8 * day)], "main", 30),
-    ] {
-        let site = &mut world.site;
-        update!(site {
-            builds_since: laravel::now().minus(since.days())
-        })
-        .await?;
-        let asked = world.asked();
-        world.token();
-        world.http.respond(200, artifacts(&builds, branch));
+    // Of another branch, and of before the site wanted them. Older ones are not in GitHub's answer.
+    for (n, branch, minutes) in [(1, "next", 20), (2, "main", 2 * 24 * 60)] {
+        let mut run = run(555 + n, SHA, "push", minutes);
+        run["head_branch"] = json!(branch);
+        world.has(&[run], &[(9001 + n, 555 + n, minutes)]);
         world.look(&app).await;
-        assert_eq!(world.asked() - asked, 2);
+        queue.assert_nothing_pushed();
     }
-    queue.assert_nothing_pushed();
+    let site = &mut world.site;
+    update!(site {
+        builds_since: laravel::now().minus(3.days())
+    })
+    .await?;
+    world.look(&app).await;
+    assert_eq!(queue.pushed::<DeployWorkflowRun>().len(), 1);
     Ok(())
 }
 
@@ -272,18 +286,13 @@ async fn a_rollback_stays(app: Application) -> laravel::Result<()> {
     support::deployed(&world.site, &older, DeploymentStatus::Succeeded).await?;
 
     // Built before that.
-    let asked = world.asked();
-    world.token();
-    world.http.respond(200, artifacts(&[(9001, 555, SHA, 20)], "main"));
+    world.has(&[run(555, SHA, "push", 15)], &[(9001, 555, 20)]);
     world.look(&app).await;
-    assert_eq!(world.asked() - asked, 2);
     assert!(queue.pushed::<DeployWorkflowRun>().is_empty());
 
     // Built after it.
     app.travel(1.hour());
-    world.token();
-    world.http.respond(200, artifacts(&[(9001, 555, SHA, 20)], "main"));
-    world.http.respond(200, run(555, SHA, "push", 15).to_string());
+    world.has(&[run(556, SHA, "push", 15)], &[(9002, 556, 20)]);
     world.look(&app).await;
     assert_eq!(queue.pushed::<DeployWorkflowRun>().len(), 1);
     Ok(())
@@ -292,8 +301,7 @@ async fn a_rollback_stays(app: Application) -> laravel::Result<()> {
 impl World {
     /// The job for build 555, which the panel found 20 minutes after its artifact was made.
     async fn found(&self, app: &Application) {
-        self.token();
-        self.http.respond(200, support::artifacts_json(SHA));
+        self.has(&[run(555, SHA, "push", 15)], &[(9001, 555, 20)]);
         app.job(DeployWorkflowRun {
             site: Site::find_or_fail(self.site.id).await.unwrap(),
             sha: SHA.into(),
@@ -371,10 +379,7 @@ async fn a_found_build_gives_way_to_a_person(app: Application) -> laravel::Resul
 async fn a_found_build_is_never_another_attempt(app: Application) -> laravel::Result<()> {
     let world = world(&app).await?;
     let queue = queue::fake();
-    world.token();
-    world
-        .http
-        .respond(200, support::artifacts_json(SHA).replace("9001", "9002"));
+    world.has(&[run(555, SHA, "push", 15)], &[(9002, 555, 20)]);
     app.job(DeployWorkflowRun {
         site: world.site.clone(),
         sha: SHA.into(),
@@ -396,27 +401,25 @@ async fn a_found_build_is_never_another_attempt(app: Application) -> laravel::Re
     Ok(())
 }
 
-/// The build of the older push took longer, so its artifact is the newer one.
+/// The build of the older push took longer, so its run ended later.
 #[laravel::test]
 async fn the_newest_push_goes_live_and_not_the_last_build(app: Application) -> laravel::Result<()> {
-    let mut world = world(&app).await?;
+    let world = world(&app).await?;
     let queue = queue::fake();
-    let list = artifacts(&[(9002, 555, OLDER, 20), (9001, 556, SHA, 30)], "main");
-    let ask = async |attempt: u64, newer: bool| {
-        world.token();
-        world.http.respond(200, list.clone());
+    let builds = [(9002, 555, 20), (9001, 556, 30)];
+    let runs = |attempt: u64| {
         let mut older = run(555, OLDER, "push", 15);
         older["run_attempt"] = json!(attempt);
-        world.http.respond(200, older.to_string());
-        if newer {
-            world.http.respond(200, run(556, SHA, "push", 15).to_string());
-        }
-        world.look(&app).await;
-        queue.pushed::<DeployWorkflowRun>().last().map(|job| job.run_id)
+        [run(556, SHA, "push", 25), older]
     };
-    assert_eq!(ask(1, true).await, Some(556));
+    world.has(&runs(1), &builds);
+    world.look(&app).await;
+    let last = || queue.pushed::<DeployWorkflowRun>().last().map(|job| job.run_id);
+    assert_eq!(last(), Some(556));
     // A person started the older one again: they want it.
-    assert_eq!(ask(2, false).await, Some(555));
+    world.has(&runs(2), &builds);
+    world.look(&app).await;
+    assert_eq!(last(), Some(555));
 
     // The older one is live, because only its message came.
     let release = &mut world.site.releases().first_or_fail().await?;
@@ -425,13 +428,7 @@ async fn the_newest_push_goes_live_and_not_the_last_build(app: Application) -> l
         github_artifact_id: 9002_u64
     })
     .await?;
-    let http = github(&app);
-    world.http = http;
-    world.token();
-    world
-        .http
-        .respond(200, artifacts(&[(9002, 555, OLDER, 20), (9001, 556, SHA, 30)], "main"));
-    world.http.respond(200, run(556, SHA, "push", 15).to_string());
+    world.has(&runs(1), &builds);
     world.look(&app).await;
     let jobs = queue.pushed::<DeployWorkflowRun>();
     assert_eq!((jobs.len(), jobs.last().unwrap().run_id), (3, 556));
@@ -442,43 +439,301 @@ async fn the_newest_push_goes_live_and_not_the_last_build(app: Application) -> l
         github_artifact_id: 9001_u64
     })
     .await?;
-    world.token();
-    world
-        .http
-        .respond(200, artifacts(&[(9002, 555, OLDER, 20), (9001, 556, SHA, 30)], "main"));
-    world.http.respond(200, run(555, OLDER, "push", 15).to_string());
     world.look(&app).await;
     assert_eq!(queue.pushed::<DeployWorkflowRun>().len(), 3);
     Ok(())
 }
 
-/// Six runs failed after the good one. The first check asks for five, the next one goes on behind them.
+/// Six runs of other workflows ended after the build. The first check asks for five, the next one goes on
+/// behind them.
 #[laravel::test]
-async fn failed_runs_do_not_hide_a_good_build(app: Application) -> laravel::Result<()> {
+async fn other_workflows_do_not_hide_a_build(app: Application) -> laravel::Result<()> {
     let world = world(&app).await?;
     let queue = queue::fake();
-    let builds: Vec<_> = (0..7_u64)
-        .map(|n| (9001 + n, 555 + n, SHA, 60 - 5 * i64::try_from(n).unwrap()))
+    let runs: Vec<_> = (0..7)
+        .map(|n| run(561 - n, SHA, "push", 15 + n.cast_signed()))
         .collect();
-    let mut failed = run(556, SHA, "push", 15);
-    failed["conclusion"] = json!("failure");
-    world.token();
-    world.http.respond(200, artifacts(&builds, "main"));
-    for _ in 0..5 {
-        world.http.respond(200, failed.to_string());
-    }
+    world.has(&runs, &[(9001, 555, 30)]);
     world.look(&app).await;
-    assert_eq!(world.asked(), 7);
+    assert_eq!(world.asked(), 4 + 5);
     queue.assert_nothing_pushed();
 
-    world.token();
-    world.http.respond(200, artifacts(&builds, "main"));
-    world.http.respond(200, failed.to_string());
-    world.http.respond(200, run(555, SHA, "push", 50).to_string());
     world.look(&app).await;
-    assert_eq!(world.asked(), 11);
+    assert_eq!(world.asked(), 9 + 4 + 4);
     let jobs = queue.pushed::<DeployWorkflowRun>();
     assert_eq!(jobs.iter().map(|job| job.run_id).collect::<Vec<_>>(), [555]);
+    Ok(())
+}
+
+/// Runs the job that was queued last, and says for which run it is.
+async fn work_last(app: &Application, queue: &queue::QueueFake) -> u64 {
+    let (run_id, outcome) = work(app, queue).await;
+    outcome.assert_succeeded();
+    run_id
+}
+
+async fn work(app: &Application, queue: &queue::QueueFake) -> (u64, laravel::testing::TestJobResult) {
+    let job = queue.pushed::<DeployWorkflowRun>().pop().unwrap();
+    let outcome = app
+        .job(DeployWorkflowRun {
+            site: job.site.clone(),
+            sha: job.sha.clone(),
+            message: job.message.clone(),
+            branch: job.branch.clone(),
+            ..*job
+        })
+        .await;
+    (job.run_id, outcome)
+}
+
+/// Somebody deleted what the newest run made, after a check had seen it. The one before is still there.
+#[laravel::test]
+async fn a_build_that_is_gone_does_not_hide_the_one_before(app: Application) -> laravel::Result<()> {
+    let world = world(&app).await?;
+    let queue = queue::fake();
+    let runs = [run(556, SHA, "push", 1), run(555, SHA, "push", 15)];
+    world.has(&runs, &[(9002, 556, 1), (9001, 555, 20)]);
+    world.look(&app).await;
+    queue.assert_nothing_pushed();
+
+    app.travel(5.minutes());
+    world.has(&runs, &[(9001, 555, 25)]);
+    world.look(&app).await;
+    assert_eq!(work_last(&app, &queue).await, 556);
+    assert_eq!(world.started().await?, 0);
+
+    world.look(&app).await;
+    assert_eq!(work_last(&app, &queue).await, 555);
+    assert_eq!(world.started().await?, 1);
+    Ok(())
+}
+
+/// The same, when the site was busy at first, so the build that is gone was saved as a release. The older push took
+/// longer to build, and GitHub lists what somebody deleted no more.
+#[laravel::test]
+async fn a_release_whose_build_is_gone_does_not_hide_the_one_before(app: Application) -> laravel::Result<()> {
+    let world = world(&app).await?;
+    let queue = queue::fake();
+    world.has(&[run(556, SHA, "push", 15)], &[(9002, 556, 20)]);
+    world.look(&app).await;
+    let site = Site::query().filter(Site::id.eq(world.site.id));
+    update!(site.clone() { setup_status: SetupStatus::Running }).await?;
+    let (run_id, busy) = work(&app, &queue).await;
+    busy.assert_released_after(30.seconds());
+    assert_eq!(run_id, 556);
+    let saved = Release::query().filter(Release::github_run_id.eq(556_u64));
+    let release = saved.clone().first_or_fail().await?;
+    let deploys = Deployment::query().filter(Deployment::release_id.eq(release.id));
+    assert!(!deploys.exists().await?);
+    update!(site {
+        setup_status: SetupStatus::Ok
+    })
+    .await?;
+
+    world.has(&[run(555, SHA, "push", 5)], &[(9001, 555, 5)]);
+    world.http.always("/actions/runs/556", 404, "{}");
+    assert_eq!(work_last(&app, &queue).await, 556);
+    assert!(!saved.exists().await?);
+    world.look(&app).await;
+    assert_eq!(work_last(&app, &queue).await, 555);
+    assert_eq!(world.started().await?, 1);
+    Ok(())
+}
+
+/// Then a busy branch does not begin again with the same runs.
+#[laravel::test]
+async fn a_run_without_a_build_is_not_asked_for_again(app: Application) -> laravel::Result<()> {
+    let world = world(&app).await?;
+    let queue = queue::fake();
+    world.has(&[run(556, SHA, "push", 15)], &[]);
+    let artifacts = || {
+        let asked = world.http.requests();
+        asked.iter().filter(|one| one.url.contains("/artifacts")).count()
+    };
+    world.look(&app).await;
+    app.travel(6.days());
+    world.look(&app).await;
+    assert_eq!(artifacts(), 1);
+    queue.assert_nothing_pushed();
+    Ok(())
+}
+
+/// The list says that the run ended well. Then somebody started it again, and the new attempt has uploaded its
+/// build already but is not at its end.
+#[laravel::test]
+async fn a_run_that_was_started_again_after_the_list_waits_for_its_end(app: Application) -> laravel::Result<()> {
+    let world = world(&app).await?;
+    let queue = queue::fake();
+    world.has(&[run(555, SHA, "push", 15)], &[(9002, 555, 1)]);
+    let answers = |attempt: u64, status: &str, conclusion: Value| {
+        let mut now = run(555, SHA, "push", 1);
+        now["run_attempt"] = json!(attempt);
+        now["status"] = json!(status);
+        now["conclusion"] = conclusion;
+        // Not the artifacts: their address is longer.
+        world.http.always("/actions/runs/555", 200, now.to_string());
+        let builds = [(555, 9002, ago(1))];
+        let list = json!({ "total_count": 1, "artifacts": builds.map(|(run, id, made_at)| json!({
+            "id": id, "name": format!("sokmo-{SHA}"), "size_in_bytes": 1, "expired": false, "created_at": made_at,
+            "archive_download_url": "https://api.github.com/x", "workflow_run": { "id": run, "head_sha": SHA },
+        })) });
+        world.http.always("/runs/555/artifacts", 200, list.to_string());
+    };
+    let job = || DeployWorkflowRun {
+        site: world.site.clone(),
+        sha: SHA.into(),
+        run_id: 555,
+        run_attempt: Some(1),
+        received_at: None,
+        installation_id: 77,
+        message: String::new(),
+        branch: Some("main".into()),
+        found: None,
+    };
+    let url = format!("/sites/{}/deploy", world.site.public_id);
+    world.site.releases().delete().await?;
+    for (attempt, status, conclusion) in [
+        (2, "in_progress", Value::Null),
+        (2, "completed", json!("failure")),
+        (2, "completed", json!("success")),
+    ] {
+        answers(attempt, status, conclusion);
+        world.look(&app).await;
+        queue.assert_nothing_pushed();
+        app.job(job()).await.assert_succeeded();
+        assert_eq!(world.started().await?, 0, "{attempt} {status}");
+        let plan = app.get(&url).acting_as(&world.owner).await.json();
+        assert_eq!(plan["error"], "No successful build of main yet.");
+    }
+    answers(1, "completed", json!("success"));
+    let plan = app.get(&url).acting_as(&world.owner).await.json();
+    assert_eq!(plan["artifact_id"], 9002);
+    app.job(job()).await.assert_succeeded();
+    assert_eq!(world.started().await?, 1);
+    Ok(())
+}
+
+/// While GitHub answered about a build of `main`, a person chose another branch.
+#[laravel::test]
+async fn a_build_of_the_branch_from_before_does_not_start(app: Application) -> laravel::Result<()> {
+    let world = world(&app).await?;
+    let queue = queue::fake();
+    let release = world.site.releases().first_or_fail().await?;
+    update!(Site::query().filter(Site::id.eq(world.site.id)) { branch: "production" }).await?;
+    let build = deployments::Build {
+        run_id: 555,
+        run_attempt: 1,
+        received_at: None,
+        found: None,
+    };
+    let refused = deployments::deploy_build(&world.site, &release, build)
+        .await
+        .unwrap_err();
+    assert!(refused.is::<deployments::NoLongerWanted>(), "{refused}");
+    queue.assert_nothing_pushed();
+    Ok(())
+}
+
+/// Other branches and pull requests made 150 newer builds.
+#[laravel::test]
+async fn the_builds_of_others_do_not_hide_the_one_of_the_branch(app: Application) -> laravel::Result<()> {
+    let world = world(&app).await?;
+    let queue = queue::fake();
+    world.has(&[run(555, SHA, "push", 600)], &[(9001, 555, 610)]);
+    let others: Vec<_> = (0..100)
+        .map(|n| {
+            json!({
+                "id": 9900 - n, "name": format!("sokmo-{OLDER}"), "size_in_bytes": 1, "expired": false,
+                "archive_download_url": "https://api.github.com/x", "created_at": ago(n),
+                "workflow_run": { "id": 900 - n, "head_branch": "next", "head_sha": OLDER },
+            })
+        })
+        .collect();
+    let others = json!({ "total_count": 151, "artifacts": others });
+    world.http.always("/actions/artifacts?", 200, others.to_string());
+    world.look(&app).await;
+    let jobs = queue.pushed::<DeployWorkflowRun>();
+    assert_eq!(jobs.iter().map(|job| job.run_id).collect::<Vec<_>>(), [555]);
+    Ok(())
+}
+
+/// A tag called `main` gives its runs that name. Its commit is not on the branch, and it hides nothing.
+#[laravel::test]
+async fn the_run_of_a_tag_does_not_count_as_one_of_the_branch(app: Application) -> laravel::Result<()> {
+    let world = world(&app).await?;
+    let queue = queue::fake();
+    let runs = [run(555, SHA, "push", 25), run(556, OLDER, "push", 15)];
+    world.has(&runs, &[(9001, 555, 30), (9002, 556, 20)]);
+    world
+        .http
+        .always(format!("/compare/{OLDER}...{SHA}?"), 200, r#"{"status":"diverged"}"#);
+    world.look(&app).await;
+    world.look(&app).await;
+    let jobs = queue.pushed::<DeployWorkflowRun>();
+    assert_eq!(jobs.iter().map(|job| job.run_id).collect::<Vec<_>>(), [555, 555]);
+    let compared = world
+        .http
+        .requests()
+        .iter()
+        .filter(|one| one.url.contains("/compare/"))
+        .count();
+    assert_eq!(compared, 1, "the answer is remembered");
+    Ok(())
+}
+
+/// The owner gave the repository away by its name, or gave it a new one. The number decides.
+#[laravel::test]
+async fn a_site_follows_its_repository_and_not_the_name(app: Application) -> laravel::Result<()> {
+    let world = world(&app).await?;
+    let queue = queue::fake();
+    let of_site = async || -> laravel::Result<(String, Option<u64>)> {
+        let site = Site::find_or_fail(world.site.id).await?;
+        Ok((site.repository, site.repository_id))
+    };
+    let name = world.site.repository.clone();
+    world.has(&[], &[]);
+    world.look(&app).await;
+    assert_eq!(of_site().await?, (name.clone(), Some(4242)));
+
+    // A new name in the team's account. Somebody else has the old one, which the app does not see.
+    world.has(&[run(555, SHA, "push", 15)], &[(9001, 555, 20)]);
+    world.sees(&[(7, "acme/other"), (4242, "acme/new-name")]);
+    let asked = world.asked();
+    world.look(&app).await;
+    assert_eq!(of_site().await?, ("acme/new-name".into(), Some(4242)));
+    assert_eq!(queue.pushed::<DeployWorkflowRun>().len(), 1);
+    let requests = world.http.requests();
+    let of_runs = requests[asked..].iter().filter(|one| one.url.contains("/actions/"));
+    assert!(of_runs.clone().count() == 4 && of_runs.clone().all(|one| one.url.contains("/acme/new-name/")));
+
+    // Not among the repositories of the app: nobody asks for it.
+    world.sees(&[(7, "acme/other")]);
+    let asked = world.asked();
+    world.look(&app).await;
+    assert_eq!(world.asked() - asked, 2);
+
+    // Another one that has the name now is not the one of the site, and the site says so.
+    let owner = &world.owner;
+    let url = format!("/sites/{}", world.site.public_id);
+    let lost = async || {
+        app.get(&url)
+            .acting_as(owner)
+            .await
+            .assert_inertia()
+            .prop("site.repository_lost")
+            .cloned()
+    };
+    world.sees(&[(8, "acme/new-name")]);
+    world.look(&app).await;
+    assert_eq!(of_site().await?, ("acme/new-name".into(), Some(4242)));
+    assert_eq!(lost().await, Some(json!(true)));
+    assert_eq!(queue.pushed::<DeployWorkflowRun>().len(), 1);
+
+    // The app may read the old one again.
+    world.sees(&[(8, "acme/new-name"), (4242, "acme/shop-before")]);
+    world.look(&app).await;
+    assert_eq!(of_site().await?, ("acme/shop-before".into(), Some(4242)));
+    assert_eq!(lost().await, Some(json!(false)));
     Ok(())
 }
 
@@ -493,19 +748,17 @@ async fn builds_that_came_too_late_do_not_hide_the_newest_push(app: Application)
         github_artifact_id: 9000_u64
     })
     .await?;
-    let mut builds = vec![(9001, 601, SHA, 60)];
-    builds.extend((0..5_u64).map(|n| (9002 + n, 599 - n, OLDER, 50 - 5 * i64::try_from(n).unwrap())));
-    world.token();
-    world.http.respond(200, artifacts(&builds, "main"));
-    for n in 0..5 {
-        world.http.respond(200, run(595 + n, OLDER, "push", 15).to_string());
+    let mut runs = vec![run(601, SHA, "push", 55)];
+    let mut builds = vec![(9001, 601, 60)];
+    for n in 0..5_u64 {
+        let minutes = 50 - 5 * n.cast_signed();
+        runs.push(run(599 - n, OLDER, "push", minutes));
+        builds.push((9002 + n, 599 - n, minutes));
     }
+    world.has(&runs, &builds);
     world.look(&app).await;
     queue.assert_nothing_pushed();
 
-    world.token();
-    world.http.respond(200, artifacts(&builds, "main"));
-    world.http.respond(200, run(601, SHA, "push", 50).to_string());
     world.look(&app).await;
     let jobs = queue.pushed::<DeployWorkflowRun>();
     assert_eq!(jobs.iter().map(|job| job.run_id).collect::<Vec<_>>(), [601]);
@@ -520,12 +773,7 @@ async fn a_pull_request_that_still_runs_holds_up_nobody(app: Application) -> lar
     let mut waits = run(556, OLDER, "pull_request", 15);
     waits["status"] = json!("waiting");
     waits["conclusion"] = Value::Null;
-    world.token();
-    world
-        .http
-        .respond(200, artifacts(&[(9002, 556, OLDER, 20), (9001, 555, SHA, 30)], "main"));
-    world.http.respond(200, waits.to_string());
-    world.http.respond(200, run(555, SHA, "push", 15).to_string());
+    world.has(&[run(555, SHA, "push", 15), waits], &[(9002, 556, 20), (9001, 555, 30)]);
     world.look(&app).await;
     let jobs = queue.pushed::<DeployWorkflowRun>();
     assert_eq!(jobs.iter().map(|job| job.run_id).collect::<Vec<_>>(), [555]);
@@ -581,7 +829,7 @@ async fn a_late_message_does_not_deploy_the_next_attempt_again(app: Application)
         github_run_attempt: 2_u64
     })
     .await?;
-    support::github_answers_for_deploy(&world.http, SHA);
+    world.has(&[run(555, SHA, "push", 15)], &[(9001, 555, 20)]);
     app.job(DeployWorkflowRun {
         site: world.site.clone(),
         sha: SHA.into(),
@@ -640,12 +888,9 @@ async fn one_question_answers_for_all_sites_of_a_repository(app: Application) ->
     })
     .await?;
     let queue = queue::fake();
-    world.token();
-    world.http.respond(404, r#"{"message":"Not Found"}"#);
-    world.http.respond(200, artifacts(&[(9001, 555, SHA, 20)], "main"));
-    world.http.respond(200, run(555, SHA, "push", 15).to_string());
+    world.has(&[run(555, SHA, "push", 15)], &[(9001, 555, 20)]);
     world.look(&app).await;
-    assert_eq!(world.asked(), 4);
+    assert_eq!(world.asked(), 7);
     let mut sites: Vec<_> = queue
         .pushed::<DeployWorkflowRun>()
         .iter()
@@ -666,21 +911,19 @@ async fn a_check_ends_when_github_is_away(app: Application) -> laravel::Result<(
         })
         .await?;
     }
-    world.token();
-    for _ in 0..3 {
-        world.http.respond(503, r#"{"message":"Unavailable"}"#);
-    }
+    world.has(&[], &[]);
+    let names: Vec<_> = (0..5).map(|n| format!("acme/app-{n}")).collect();
+    let mut all: Vec<_> = (0..).zip(&names).map(|(n, name)| (n, name.as_str())).collect();
+    all.push((4242, &world.site.repository));
+    world.sees(&all);
+    world.http.always("/actions/runs?", 503, r#"{"message":"Unavailable"}"#);
     world.look(&app).await;
-    assert_eq!(world.asked(), 4);
+    assert_eq!(world.asked(), 2 + 3);
 
     // The next check begins behind the three that failed.
-    world.token();
-    for _ in 0..3 {
-        world.http.respond(404, "{}");
-    }
     let asked = world.asked();
     world.look(&app).await;
-    let first = world.http.requests()[asked + 1].url.clone();
+    let first = world.http.requests()[asked + 2].url.clone();
     assert!(first.contains("app-2") || first.contains("app-3"), "{first}");
     Ok(())
 }

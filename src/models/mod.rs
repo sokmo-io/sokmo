@@ -3,6 +3,7 @@ mod audit_log;
 mod backup;
 mod backup_plan;
 mod backup_restore;
+mod backup_seal;
 mod connect_token;
 mod daemon;
 mod database_monitor;
@@ -66,6 +67,7 @@ pub use backup_plan::{BackupDefault, BackupEvery, BackupPlan, KEEP_DAYS, KEEP_DA
 pub use backup_restore::{
     BackupRestore, BackupRestorePolicy, LineTone, RestoreLine, RestorePurpose, RestoreStatus, RestoreStep,
 };
+pub use backup_seal::BackupSeal;
 pub use connect_token::ConnectToken;
 pub use daemon::{Daemon, DaemonKind, DaemonStatus};
 pub use database_monitor::DatabaseMonitor;

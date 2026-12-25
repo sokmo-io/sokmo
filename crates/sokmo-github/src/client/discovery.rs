@@ -3,6 +3,9 @@ use super::*;
 /// Metadata visible to an installation, without credentials or repository contents.
 #[derive(serde::Serialize, Deserialize, Clone, Debug)]
 pub struct AccessibleRepository {
+    /// Stays when the repository is renamed. `None` in a list that was kept before this field existed.
+    #[serde(default)]
+    pub id: Option<u64>,
     /// Owner and repository name.
     pub full_name: String,
     /// Whether access is restricted.
