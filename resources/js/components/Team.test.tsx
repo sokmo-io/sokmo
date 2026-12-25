@@ -230,7 +230,11 @@ const invitation: OpenInvitation = {
     invited_by: 'Olive',
     email: 'ben@example.com',
     expires_at: '2099-01-01T00:00:00Z',
+    can: ['See sites, servers and logs', 'Deploy and roll back'],
+    sends_code: true,
+    id: 'invited',
     next: 'join',
+    waiting: null,
 };
 
 it('takes the token out of the address before it opens the invitation', () => {
@@ -249,7 +253,8 @@ it('offers the one step that fits the person', () => {
     page.props = { auth: { user: { name: 'Mel', email: 'mel@example.com' } } };
 
     show(<Invitation invitation={invitation} />);
-    expect(text()).toContain('Olive invited you as a deployer.');
+    expect(text()).toContain('Olive invited you to Acme');
+    expect(text()).toContain('You join as a deployer.');
     act(() => button('Join team').click());
     expect(post).toHaveBeenCalledExactlyOnceWith('/invitation', {}, expect.anything());
 
@@ -260,22 +265,73 @@ it('offers the one step that fits the person', () => {
     act(() => button('Sign out and continue').click());
     expect(remove).toHaveBeenCalledExactlyOnceWith('/invitation/session', expect.anything());
 
-    show(<Invitation invitation={{ ...invitation, next: 'sign_in' }} />);
+    show(<Invitation invitation={{ ...invitation, next: 'account' }} />);
+    expect(text()).toContain('Deploy and roll back');
+    expect(text()).toContain('Your email');
+    // Also somebody with an account finds the way on.
     expect(document.querySelector('a[href="/login"]')?.textContent).toBe('Sign in');
-
-    show(<Invitation invitation={{ ...invitation, next: 'register' }} />);
     expect(document.querySelector<HTMLInputElement>('[type=email]')!.readOnly).toBe(true);
     fill('name', 'Ben');
     fill('password', 'a-long-password');
     fill('password_confirmation', 'a-long-password');
-    act(() => button('Create account and join').click());
+    act(() => button('Continue').click());
     expect(post.mock.lastCall?.slice(0, 2)).toEqual([
         '/invitation/account',
-        { name: 'Ben', password: 'a-long-password', password_confirmation: 'a-long-password' },
+        { invitation: 'invited', name: 'Ben', password: 'a-long-password', password_confirmation: 'a-long-password' },
     ]);
+
+    // Without a mail server there is no code, so no second step.
+    show(<Invitation invitation={{ ...invitation, next: 'account', sends_code: false }} />);
+    expect(text()).not.toContain('Your email');
+    expect(button('Create account and join')).toBeTruthy();
 
     show(<Invitation invitation={null} />);
     expect(text()).toContain('This invitation link does not work');
+});
+
+it('takes the code from the email and can send another one', () => {
+    const put = vi.spyOn(router, 'put').mockImplementation(() => {});
+    const post = vi.spyOn(router, 'post').mockImplementation(() => {});
+    const remove = vi.spyOn(router, 'delete').mockImplementation(() => {});
+    page.props = { auth: { user: null } };
+    show(<Invitation invitation={{ ...invitation, next: 'code', waiting: 'one' }} />);
+    expect(text()).toContain('ben@example.com');
+    act(() => button('Join team').click());
+    expect(put).not.toHaveBeenCalled();
+    expect(text()).toContain('Enter all six digits.');
+
+    act(() => button('send a new code').click());
+    expect(post).toHaveBeenCalledExactlyOnceWith('/invitation/code', { waiting: 'one' }, expect.anything());
+    act(() => post.mock.lastCall![2]!.onError?.({ email: 'Too many codes went to this address today.' }));
+    expect(text()).toContain('Too many codes went to this address today.');
+
+    act(() => document.querySelector<HTMLButtonElement>('[aria-label="Back to your account"]')!.click());
+    expect(remove).toHaveBeenCalledExactlyOnceWith(
+        '/invitation/account',
+        expect.objectContaining({ data: { waiting: 'one' } }),
+    );
+
+    // The last digit sends it.
+    const boxes = [...document.querySelectorAll<HTMLInputElement>('form input')];
+    const typed = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!;
+    act(() => {
+        typed.set!.call(boxes[0], '012345');
+        boxes[0].dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(put).toHaveBeenCalledOnce();
+    expect(put.mock.lastCall?.slice(0, 2)).toEqual(['/invitation/account', { code: '012345', waiting: 'one' }]);
+});
+
+it('says what starting over takes away, and offers to sign in first', () => {
+    const post = vi.spyOn(router, 'post').mockImplementation(() => {});
+    page.props = { auth: { user: null } };
+    show(<Invitation invitation={{ ...invitation, next: 'has_account', waiting: 'two' }} />);
+    expect(document.querySelector('a[href="/login"]')?.textContent).toBe('Sign in');
+    for (const lost of ['SSH keys and passkeys', 'Access tokens and connected apps', 'Two-factor sign-in']) {
+        expect(text()).toContain(lost);
+    }
+    act(() => button('Start over').click());
+    expect(post).toHaveBeenCalledExactlyOnceWith('/invitation/replacement', { waiting: 'two' }, expect.anything());
 });
 
 it('lets someone without a team start one or sign out', () => {

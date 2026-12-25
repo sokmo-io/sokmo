@@ -25,33 +25,36 @@ const ATTEMPTS: u32 = 3;
 /// Deletes a key of `user` and takes it off its sites. A job for each site tells its server. Returns
 /// how many sites had it.
 pub async fn delete_key(user: &User, key: &SshKey) -> laravel::Result<usize> {
-    let sites = db::transaction_with_attempts(ATTEMPTS, async |_| {
-        let mut sites = lock_granted(key.id, &[]).await?;
-        let key = SshKey::query().lock_for_update().find_or_fail(key.id).await?;
-        // One that was granted before the key was locked. No other can come now.
-        let known: Vec<_> = sites.iter().map(|site| site.id).collect();
-        sites.extend(lock_granted(key.id, &known).await?);
-        for site in &mut sites {
-            changed(site).await?;
-            let meta = json!({ "key": key.name, "fingerprint": key.fingerprint });
-            AuditLog::for_team(
-                user,
-                site.team_id,
-                "ssh_key.delete",
-                &site.domain,
-                "succeeded",
-                Some(meta),
-            )
-            .await?;
-        }
-        key.delete().await?;
-        Ok(sites)
-    })
-    .await?;
+    let sites = db::transaction_with_attempts(ATTEMPTS, async |_| take_off(user, key.id).await).await?;
     for site in &sites {
         send_later(site).await;
     }
     Ok(sites.len())
+}
+
+/// The part of [`delete_key`] for a transaction that changes more. Afterwards every returned site needs
+/// [`send_later`].
+pub(crate) async fn take_off(user: &User, key_id: u64) -> laravel::Result<Vec<Site>> {
+    let mut sites = lock_granted(key_id, &[]).await?;
+    let key = SshKey::query().lock_for_update().find_or_fail(key_id).await?;
+    // One that was granted before the key was locked. No other can come now.
+    let known: Vec<_> = sites.iter().map(|site| site.id).collect();
+    sites.extend(lock_granted(key.id, &known).await?);
+    for site in &mut sites {
+        changed(site).await?;
+        let meta = json!({ "key": key.name, "fingerprint": key.fingerprint });
+        AuditLog::for_team(
+            user,
+            site.team_id,
+            "ssh_key.delete",
+            &site.domain,
+            "succeeded",
+            Some(meta),
+        )
+        .await?;
+    }
+    key.delete().await?;
+    Ok(sites)
 }
 
 async fn lock_granted(key_id: u64, known: &[u64]) -> laravel::Result<Vec<Site>> {
@@ -99,7 +102,7 @@ pub async fn revoke(user: &User, site: &Site, key: &SshKey) -> laravel::Result<b
 }
 
 /// The version says that the server has to hear of it, so [`reconcile`] does what this job cannot.
-async fn send_later(site: &Site) {
+pub(crate) async fn send_later(site: &Site) {
     if let Err(error) = (SyncSiteKeys { site_id: site.id }).dispatch().await {
         tracing::warn!(site_id = site.id, %error, "could not send the SSH keys now");
     }

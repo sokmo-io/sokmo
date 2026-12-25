@@ -2,6 +2,7 @@ use laravel::auth::{Authenticatable, RememberToken};
 use laravel::crypt::Encrypted;
 use laravel::hash::PasswordHash;
 use laravel::model::{BelongsTo, BelongsToMany, Faker, IntoCreate, create, factory, joined, model};
+use laravel::prelude::OrAbort as _;
 use laravel::str::Uuid;
 use laravel::time::Timestamp;
 
@@ -55,13 +56,16 @@ impl User {
         self.two_factor_confirmed_at.is_some() && self.two_factor_secret.is_some()
     }
 
-    // Serialize factor changes so concurrent removals cannot both see a spare factor.
+    // Serialize factor changes so concurrent removals cannot both see a spare factor. A request that began before
+    // everything was signed out, perhaps because the account has another owner now, changes nothing more.
     pub async fn lock_for_security(&self) -> laravel::Result<Self> {
         Self::query()
             .filter(Self::id.eq(self.id))
             .lock_for_update()
-            .first_or_fail()
-            .await
+            .first()
+            .await?
+            .filter(|now| now.session_version == self.session_version)
+            .or_abort(409)
     }
 }
 

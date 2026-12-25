@@ -34,6 +34,24 @@ pub enum TeamRole {
 }
 
 impl TeamRole {
+    /// What it may do, for somebody who does not know the panel yet.
+    pub fn abilities(self) -> &'static [&'static str] {
+        match self {
+            Self::Owner => &["Do everything an admin can", "Manage owners and admins"],
+            Self::Admin => &[
+                "Manage sites and servers",
+                "Manage tokens and alerts",
+                "Invite deployers and viewers",
+            ],
+            Self::Deployer => &[
+                "See every site, server and deploy",
+                "Deploy and roll back",
+                "Restart processes",
+            ],
+            Self::Viewer => &["See every site, server and deploy"],
+        }
+    }
+
     pub const ALL: [Self; 4] = [Self::Owner, Self::Admin, Self::Deployer, Self::Viewer];
 
     pub fn can_view(self) -> bool {

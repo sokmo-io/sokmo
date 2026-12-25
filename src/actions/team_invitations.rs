@@ -6,18 +6,21 @@
 //! of the person who sent it.
 
 use laravel::db;
-use laravel::hash::Password;
+use laravel::hash::PasswordHash;
 use laravel::mail::{self, Mailable, Message};
 use laravel::model::{create, joined, update};
 use laravel::prelude::*;
-use laravel::time::Dates;
+use laravel::str::Uuid;
+use laravel::time::{Dates, Timestamp};
 use laravel::validation::invalid;
 use serde_json::json;
 
 use super::oauth::issuer;
 use super::team_members::{refused, role_of};
-use crate::models::{AuditLog, Membership, Team, TeamInvitation, TeamRole, User};
+use super::{oauth, site_keys};
+use crate::models::{AccessToken, AuditLog, Membership, Passkey, Server, SshKey, Team, TeamInvitation, TeamRole, User};
 use crate::notifications::framed;
+use crate::services::trusted_devices;
 use crate::support::mail::mail_is_set_up;
 
 pub struct Issued {
@@ -108,6 +111,8 @@ fn expiry() -> laravel::time::Timestamp {
 
 async fn renew(invitation: &mut TeamInvitation, actor: &User, role: TeamRole, token: &str) -> laravel::Result<()> {
     update!(invitation {
+        // A page that is still open shows the role from before.
+        public_id: laravel::str::uuid(),
         invited_by_id: actor.id,
         role,
         token_hash: TeamInvitation::digest(token),
@@ -171,37 +176,147 @@ async fn claim(digest: &str) -> laravel::Result<Option<TeamInvitation>> {
     Ok((!invitation.has_expired() && invitation.is_backed().await?).then_some(invitation))
 }
 
-/// Joins with an account that exists. `None` when the link no longer works or is for someone else.
-pub async fn accept(digest: &str, user: &User) -> laravel::Result<Option<Team>> {
+/// Joins with an account that exists. `None` when the link no longer works or is for someone else. `proven` says
+/// that a code came back from the address before.
+pub async fn accept(digest: &str, user: &User, proven: bool) -> laravel::Result<Option<Team>> {
     db::transaction(async |_| match claim(digest).await? {
-        Some(invitation) if invitation.is_for(user) => enter(user, invitation).await.map(Some),
+        Some(invitation) if invitation.is_for(user) => {
+            if proven {
+                update!(User::query().filter(User::id.eq(user.id) & User::email_verified_at.is_null()) {
+                    email_verified_at: laravel::now()
+                })
+                .await?;
+            }
+            enter(user, invitation).await.map(Some)
+        }
         _ => Ok(None),
     })
     .await
 }
 
-/// Creates the invited person's account and joins, both or neither.
-pub async fn register(digest: &str, name: &str, password: &Password) -> laravel::Result<Option<(User, Team)>> {
-    db::transaction(async |_| {
+/// What came of making an account.
+pub enum Registered {
+    Joined(Box<(User, Team)>),
+    /// The address has one already, so its owner has to sign in.
+    HasAccount,
+    /// The address has one that was made without a check of the address.
+    HasUnproven,
+    /// The link no longer works.
+    Gone,
+}
+
+/// Creates the invited person's account and joins, both or neither. `proven` says that a code came back from the
+/// address: without one, whoever invited could be the one who opened the link.
+pub async fn register(digest: &str, name: &str, password: PasswordHash, proven: bool) -> laravel::Result<Registered> {
+    let made = db::transaction(async |_| {
         let Some(invitation) = claim(digest).await? else {
-            return Ok(None);
+            return Ok(Registered::Gone);
         };
-        if User::query().filter(User::email.eq(&invitation.email)).exists().await? {
-            return Ok(None);
+        if let Some(user) = User::first_where(User::email.eq(&invitation.email)).await? {
+            return Ok(match user.email_verified_at {
+                Some(_) => Registered::HasAccount,
+                None => Registered::HasUnproven,
+            });
         }
-        // The link went to this address, or an owner or admin handed it over.
         let user = create!(User {
             name,
             email: &invitation.email,
             password,
-            email_verified_at: laravel::now(),
+            email_verified_at: proven.then(|| laravel::now().timestamp()),
             current_team_id: invitation.team_id,
         })
         .await?;
         let team = enter(&user, invitation).await?;
-        Ok(Some((user, team)))
+        Ok(Registered::Joined(Box::new((user, team))))
     })
-    .await
+    .await;
+    match made {
+        // Someone else created the account a moment ago.
+        Err(error) if db::is_unique_violation(&error) => Ok(Registered::HasAccount),
+        made => made,
+    }
+}
+
+/// Gives an account whose address nobody had proved to the person who just did, as a password reset by email would,
+/// and joins. Whoever made it is signed out and loses every other way in. All of it or nothing.
+pub async fn start_over(digest: &str, name: &str, password: &PasswordHash) -> laravel::Result<Registered> {
+    let (made, sites) = db::transaction_with_attempts(3, async |_| {
+        let mut sites = Vec::new();
+        let Some(invitation) = claim(digest).await? else {
+            return Ok((Registered::Gone, sites));
+        };
+        let user = User::query()
+            .filter(User::email.eq(&invitation.email))
+            .lock_for_update()
+            .first()
+            .await?;
+        let Some(mut user) = user else {
+            return Ok((Registered::Gone, sites));
+        };
+        // Proved a moment ago, perhaps with another password.
+        if user.email_verified_at.is_some() {
+            return Ok((Registered::HasAccount, sites));
+        }
+        // A key on root that was said to be theirs is not a way in of the new person.
+        let teams: Vec<u64> = user.teams().get().await?.iter().map(|team| team.id).collect();
+        let servers = Server::query().filter(Server::team_id.is_in(teams.clone()));
+        for mut server in servers.order_by(Server::id).lock_for_update().get().await? {
+            let claims = server.claimed_root_keys.iter().cloned();
+            let (gone, left): (Vec<_>, Vec<_>) = claims.partition(|claim| claim.user_id == user.id);
+            if gone.is_empty() {
+                continue;
+            }
+            // It stays on the server, and Security names it as a key that nobody of the team said is theirs.
+            let is_gone = |key: &String| {
+                gone.iter().any(|claim| claim.fingerprint == *key)
+                    && !left.iter().any(|claim| claim.fingerprint == *key)
+            };
+            let verified: Vec<_> = server
+                .verified_root_keys
+                .iter()
+                .filter(|key| !is_gone(key))
+                .cloned()
+                .collect();
+            update!(server {
+                claimed_root_keys: left.clone(),
+                verified_root_keys: verified,
+            })
+            .await?;
+        }
+        let keys = SshKey::query().filter(SshKey::user_id.eq(user.id)).order_by(SshKey::id);
+        for key in keys.pluck(SshKey::id).await? {
+            sites.extend(Box::pin(site_keys::take_off(&user, key)).await?);
+        }
+        Passkey::query().filter(Passkey::user_id.eq(user.id)).delete().await?;
+        AccessToken::query()
+            .filter(AccessToken::user_id.eq(user.id))
+            .delete()
+            .await?;
+        for team in teams {
+            oauth::disconnect_member(&user, team, &user).await?;
+        }
+        update!(user {
+            name,
+            password: password.clone(),
+            email_verified_at: laravel::now(),
+            passkey_handle: None::<Uuid>,
+            two_factor_secret: None::<String>,
+            two_factor_recovery_codes: None::<Vec<String>>,
+            two_factor_confirmed_at: None::<Timestamp>,
+            two_factor_last_step: None::<i64>,
+        })
+        .await?;
+        trusted_devices::sign_out_everywhere(&mut user).await?;
+        let team = enter(&user, invitation).await?;
+        AuditLog::for_team(&user, team.id, "password.update", "", "succeeded", None).await?;
+        let user = User::find_or_fail(user.id).await?;
+        Ok((Registered::Joined(Box::new((user, team))), sites))
+    })
+    .await?;
+    for site in &sites {
+        site_keys::send_later(site).await;
+    }
+    Ok(made)
 }
 
 async fn enter(user: &User, invitation: TeamInvitation) -> laravel::Result<Team> {
@@ -280,20 +395,7 @@ pub struct InvitationEmail {
 
 impl Mailable for InvitationEmail {
     fn build(&self) -> laravel::Result<Message> {
-        let can: &[&str] = match self.role {
-            TeamRole::Owner => &["Do everything an admin can", "Manage owners and admins"],
-            TeamRole::Admin => &[
-                "Manage sites and servers",
-                "Manage tokens and alerts",
-                "Invite deployers and viewers",
-            ],
-            TeamRole::Deployer => &[
-                "See every site, server and deploy",
-                "Deploy and roll back",
-                "Restart processes",
-            ],
-            TeamRole::Viewer => &["See every site, server and deploy"],
-        };
+        let can = self.role.abilities();
         let values = json!({
             "subject": format!("Join {} on Sokmo", self.team),
             "team": "",

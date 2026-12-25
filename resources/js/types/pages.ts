@@ -134,12 +134,19 @@ export interface TeamPageProps {
 }
 
 export interface OpenInvitation {
+    id: string;
     team: string;
     role: TeamRole;
     invited_by: string;
     email: string;
     expires_at: Timestamp;
-    next: 'join' | 'switch_account' | 'sign_in' | 'register';
+    /** What the role may do, one line each. */
+    can: string[];
+    /** A new account needs the code that Sokmo sends to the address. */
+    sends_code: boolean;
+    next: 'join' | 'switch_account' | 'account' | 'code' | 'has_account';
+    /** The account on this page while it waits for its code. */
+    waiting: string | null;
 }
 
 export interface InvitationPageProps {
