@@ -33,14 +33,19 @@ pub async fn old_fleet() -> laravel::Result<()> {
 /// `each` releases, deploys, backups and entries in the Diary for every site there is.
 pub async fn add_history(each: usize) -> laravel::Result<()> {
     let sql = LONG_HISTORY.replace("HISTORY", &each.to_string());
+    insert(&sql).await
+}
+
+/// The limit of a question is for a page, and these rows take longer on a busy machine. A test asks its pages in the
+/// same transaction, so the limit comes back.
+async fn insert(sql: &str) -> laravel::Result<()> {
     db::transaction(async |tx| {
-        // The limit is for a page. A test asks its pages in the same transaction, so the limit comes back.
         let limit = tx
             .query("SELECT current_setting('statement_timeout')")
             .scalar::<String>()
             .await?;
         tx.query("SET LOCAL statement_timeout = '10min'").statement().await?;
-        tx.query(AssertSqlSafe(sql.as_str())).unprepared().await?;
+        tx.query(AssertSqlSafe(sql)).unprepared().await?;
         tx.query("SELECT set_config('statement_timeout', $1, true)")
             .bind(limit.unwrap_or_default())
             .statement()
@@ -63,7 +68,7 @@ pub async fn load() -> laravel::Result<()> {
         .replace("{{owner}}", &owner.id.to_string())
         .replace("{{channel}}", &channel)
         .replace("{{storage}}", &storage);
-    db::transaction(async |tx| tx.query(AssertSqlSafe(sql.as_str())).unprepared().await).await?;
+    insert(&sql).await?;
     let team = Team::query().filter(Team::name.eq("Acme")).first_or_fail().await?;
     backup_keys::download(&owner, &team).await?;
     for server in Server::query().filter(Server::team_id.eq(team.id)).get().await? {

@@ -7,6 +7,18 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+**Sokmo knows better which code was live.** A release whose deploy failed because of the server, after the switch, was
+live too. Sokmo forgot that as soon as another release went live, so a late message could bring its code back after a
+rollback. A deploy that never began, that failed before the switch, or whose build you stopped, no longer counts as one
+that may be live. While Sokmo asks the server which release is live, an older build waits in more cases than before, and
+**Deploy now** offers no new build of GitHub Actions and says why. A site that its own server builds still gets a new
+build of the newest commit. When the server was away for more than a day, opening **Deploy now** asks it again. A release
+that you pick under **Deployments** still goes live. The reason of a skipped build says how to deploy it all the same:
+start its run again on GitHub. On a site that its own server builds, a late push from before a deploy by hand no longer
+builds an old commit when the branch has a newer one, and the second of two pushes in one second after a rollback is no
+longer lost (part of
+[#809](https://github.com/sokmo-io/sokmo/issues/809) and [#810](https://github.com/sokmo-io/sokmo/issues/810)).
+
 **A push is no longer lost while you put an existing release live**, on a site that its own server builds. When you set
 the branch back to an old commit during that deploy or shortly after it, Sokmo took the push for one it knew. Now it is
 built after your deploy, and a late or repeated message about code that the site had already still does not undo a

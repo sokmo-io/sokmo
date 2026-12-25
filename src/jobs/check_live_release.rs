@@ -51,18 +51,32 @@ impl CheckLiveRelease {
                     & Deployment::status.is_in([DeploymentStatus::Failed, DeploymentStatus::RolledBack]),
             )
             .filter(Deployment::finished_at.gt(laravel::now().minus(Self::GIVE_UP_AFTER_HOURS.hours())))
-            // Without a start the panel stopped before it could ask at all.
-            .filter(
-                Deployment::release_check_started_at.is_null()
-                    | Deployment::release_check_started_at
-                        .lt(laravel::now().minus(Self::RETRY_AFTER_MINUTES.minutes())),
-            )
+            .filter(Self::is_due())
             .pluck(Deployment::id)
             .await?;
         for id in runs {
             Self::queue_for(id).await;
         }
         Ok(())
+    }
+
+    /// Asks also when the checks of the first day have ended, because a person waits for the answer. Not again when the
+    /// server was asked a moment ago.
+    pub(crate) async fn ask_again(site: &Site) -> laravel::Result<()> {
+        let Some(id) = Self::latest(site).await? else {
+            return Ok(());
+        };
+        let last = Deployment::query().filter(Deployment::id.eq(id) & Self::is_due());
+        if last.exists().await? {
+            Self::queue_for(id).await;
+        }
+        Ok(())
+    }
+
+    /// Without a start the panel stopped before it could ask at all.
+    fn is_due() -> db::Condition {
+        Deployment::release_check_started_at.is_null()
+            | Deployment::release_check_started_at.lt(laravel::now().minus(Self::RETRY_AFTER_MINUTES.minutes()))
     }
 
     pub(crate) async fn queue_for(deployment_id: u64) {
@@ -136,10 +150,7 @@ impl CheckLiveRelease {
     async fn handle(self, remote: Inject<dyn Remote>) -> laravel::Result<()> {
         let claimed = update!(Deployment::query()
             .filter(Deployment::id.eq(self.deployment_id) & Deployment::status.is_in([DeploymentStatus::Failed, DeploymentStatus::RolledBack]))
-            .filter(
-                Deployment::release_check_started_at.is_null()
-                    | Deployment::release_check_started_at.lt(laravel::now().minus(Self::RETRY_AFTER_MINUTES.minutes())),
-            ) {
+            .filter(Self::is_due()) {
             release_check_started_at: laravel::now(),
         })
         .await?;

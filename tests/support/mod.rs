@@ -7,10 +7,13 @@ pub mod s3;
 use std::sync::Arc;
 
 use app::actions::deployments::{self, Actor};
-use app::models::{Deployment, DeploymentStatus, Release, Site, Team, TeamRole, Trigger, User};
+use app::models::{
+    Deployment, DeploymentStatus, DeploymentStep, Release, Site, StepStatus, Team, TeamRole, Trigger, User,
+};
 use app::services::github::GitHub;
 use laravel::model::update;
-use laravel::testing::MakesHttpRequests;
+use laravel::testing::{MakesHttpRequests, RunsJobs};
+use laravel::time::{Dates, ToSpan};
 use laravel::{Application, queue};
 use sokmo_github::FakeHttpClient;
 
@@ -85,6 +88,134 @@ pub async fn queued_deploy(
     let deployment = deployments::deploy(&site, &releases[1], Trigger::Manual, Actor::User(&user)).await?;
 
     Ok((site, releases, deployment, http))
+}
+
+/// Deploys the release over the live one of the site, on a server whose PostgreSQL stopped. The check fails after the
+/// switch, and going back would not help, so the deploy fails and its release stays live. The app has
+/// [`single_health_attempt`], and GitHub's answers are gone afterwards.
+pub async fn fails_and_stays_live(app: &Application, site: &Site, release: &Release) -> laravel::Result<Deployment> {
+    let stopped = include_str!("../../crates/sokmo-engine/src/diagnosis/healthy.json")
+        .replace(r#""postgres": {"active":true"#, r#""postgres": {"active":false"#);
+    let mut server = app::models::Server::find_or_fail(site.server_id).await?;
+    update!(server {
+        ssh_user: "sokmo",
+        agent_private_key: app::services::ssh_keys::generate("agent@test")?.private_key,
+        agent_version: "0.13.0",
+    })
+    .await?;
+    let mut site = Site::find_or_fail(site.id).await?;
+    update!(site {
+        database: "local",
+        database_kind: "postgresql"
+    })
+    .await?;
+    let http = Arc::new(FakeHttpClient::new());
+    github_answers_for_deploy(&http, &release.sha);
+    app.swap(GitHub::fake(http));
+    let runner = FakeRemote::new()
+        .with_health(sokmo_engine::FakeHealthChecker::always(500))
+        .install(app);
+    let live = Release::find_or_fail(site.current_release_id.expect("a live release")).await?;
+    switch_from(&runner, &live.folder());
+    runner.on_key("site.diagnose", sokmo_engine::FakeResponse::ok().stdout(stopped));
+    runner.on_key(
+        "agent.version",
+        sokmo_engine::FakeResponse::ok().stdout("sokmo-agent 0.13.0 protocol 1 configured"),
+    );
+
+    let deployment = deployments::deploy(&site, release, Trigger::Push, Actor::GitHub).await?;
+    app.job(app::jobs::RunDeployment {
+        deployment: deployment.clone(),
+    })
+    .await
+    .assert_succeeded();
+    let deployment = Deployment::find_or_fail(deployment.id).await?;
+    assert_eq!(deployment.status, DeploymentStatus::Failed);
+    let steps = deployment.steps().get().await?;
+    let said: Vec<_> = steps.iter().map(|step| (&step.key, &step.output)).collect();
+    assert_eq!(deployment.cause.as_deref(), Some("server"), "{said:?}");
+    let site = Site::find_or_fail(site.id).await?;
+    assert_eq!(site.current_release_id, Some(release.id));
+    Ok(deployment)
+}
+
+/// A person deploys a release while the server does not answer, so nothing begins there.
+pub async fn never_begins(app: &Application, site: &Site, release: &Release) -> laravel::Result<Deployment> {
+    FakeRemote::new().refusing("ssh: timed out").install(app);
+    let site = Site::find_or_fail(site.id).await?;
+    let deployment = deployments::deploy(&site, release, Trigger::Manual, Actor::GitHub).await?;
+    app.job(app::jobs::RunDeployment {
+        deployment: deployment.clone(),
+    })
+    .await
+    .assert_succeeded();
+    let deployment = Deployment::find_or_fail(deployment.id).await?;
+    assert_eq!(deployment.status, DeploymentStatus::Failed);
+    assert!(deployment.finished_at.is_some());
+    Ok(deployment)
+}
+
+/// A person deploys a release whose migration fails, so the switch never comes.
+pub async fn fails_before_the_switch(app: &Application, site: &Site, release: &Release) -> laravel::Result<()> {
+    let http = Arc::new(FakeHttpClient::new());
+    github_answers_for_deploy(&http, &release.sha);
+    app.swap(GitHub::fake(http));
+    let runner = FakeRemote::new().install(app);
+    runner.on_key("deploy.migrate", sokmo_engine::FakeResponse::exit(1));
+    let before = Site::find_or_fail(site.id).await?;
+    let deployment = deployments::deploy(&before, release, Trigger::Manual, Actor::GitHub).await?;
+    app.job(app::jobs::RunDeployment {
+        deployment: deployment.clone(),
+    })
+    .await
+    .assert_succeeded();
+    let failed = deployment
+        .steps()
+        .filter(DeploymentStep::status.eq(StepStatus::Failed))
+        .pluck(DeploymentStep::key)
+        .await?;
+    assert_eq!(failed, ["migrate"]);
+    let after = Site::find_or_fail(site.id).await?;
+    assert_eq!(after.current_release_id, before.current_release_id);
+    assert_eq!(after.release_unknown(), before.release_unknown());
+    Ok(())
+}
+
+/// Deploys the release, and the worker dies. The migration is the last step that it told about, but it saves its
+/// steps late, so nobody knows whether the release went live.
+pub async fn loses_its_worker(site: &Site, release: &Release) -> laravel::Result<()> {
+    let site = Site::find_or_fail(site.id).await?;
+    let mut deployment = deployments::deploy(&site, release, Trigger::Manual, Actor::GitHub).await?;
+    for mut step in deployment.steps().order_by(DeploymentStep::position).get().await? {
+        let last = step.key == "migrate";
+        update!(step {
+            status: if last { StepStatus::Running } else { StepStatus::Ok },
+            started_at: laravel::now(),
+            duration_ms: (!last).then_some(900),
+        })
+        .await?;
+        if last {
+            break;
+        }
+    }
+    update!(deployment {
+        status: DeploymentStatus::Running,
+        started_at: laravel::now().minus((app::actions::recovery::DEPLOY_LOST_AFTER_MINUTES + 1).minutes()),
+    })
+    .await?;
+    assert_eq!(app::actions::recovery::recover_lost_runs().await?.deployments, 1);
+    assert!(Site::find_or_fail(site.id).await?.release_unknown());
+    Ok(())
+}
+
+/// The server says which release is live.
+pub async fn is_live(site: &Site, release: &Release) -> laravel::Result<Site> {
+    let mut site = Site::find_or_fail(site.id).await?;
+    update!(site {
+        current_release: release
+    })
+    .await?;
+    Ok(site)
 }
 
 /// The switch step's report, as the engine's script prints it.
