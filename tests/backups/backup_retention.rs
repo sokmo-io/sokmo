@@ -3,7 +3,7 @@
 use crate::support;
 
 use crate::support::backups::*;
-use crate::support::s3::{FakeS3, Mode, local_storage};
+use crate::support::s3::{self, FakeS3, Mode, local_storage};
 use app::actions::{backup_retention, backups};
 use app::jobs::DeleteOldBackups;
 use app::models::{
@@ -11,6 +11,7 @@ use app::models::{
     RestoreStatus, Site, StorageConnection,
 };
 use app::services::public_http::Resolver;
+use laravel::db;
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
@@ -249,6 +250,208 @@ async fn nothing_goes_while_backups_do_not_work(app: Application) -> laravel::Re
     Ok(())
 }
 
+/// The schedule stands still, and somebody made a copy by hand somewhere else. That is no reason to delete what
+/// the bucket of the schedule still has.
+#[laravel::test(app = local_storage)]
+async fn a_new_copy_in_another_bucket_deletes_nothing(app: Application) -> laravel::Result<()> {
+    let world = world(app).await?;
+    let all = [3, 4, 5, 20, 30];
+    for days in all {
+        good(&world, &world.site, days).await?;
+    }
+    let mut own = good(&world, &world.site, 0).await?;
+    let elsewhere = s3::connection(&world.team, &world.s3.endpoint).await?;
+    update!(own {
+        storage_connection_id: Some(elsewhere.id),
+        trigger: BackupTrigger::Manual,
+    })
+    .await?;
+    clean(&world).await?;
+    assert_eq!(left(&world).await?, [0, 3, 4, 5, 20, 30]);
+
+    // The page says why the old ones stay.
+    let page = world
+        .app
+        .get(format!("/sites/{}/backups", world.site.public_id))
+        .acting_as(&world.owner)
+        .await;
+    page.assert_ok()
+        .assert_inertia()
+        .equals("backups.plan.state", "good")
+        .equals("backups.plan.keeps_old", "backup");
+
+    good(&world, &world.site, 1).await?;
+    clean(&world).await?;
+    assert_eq!(left(&world).await?, [0, 1, 3, 4, 5]);
+    Ok(())
+}
+
+/// Marked by an older version of the panel, or before the schedule went to another bucket. Marked is not deleted:
+/// the rules hold until the file goes.
+#[laravel::test(app = local_storage)]
+async fn a_marked_copy_stays_while_backups_do_not_work(app: Application) -> laravel::Result<()> {
+    let world = world(app).await?;
+    let all = [3, 4, 5, 20, 30];
+    for days in all {
+        good(&world, &world.site, days).await?;
+    }
+    let old = Backup::started_at.le(laravel::now().minus(14.days()).timestamp());
+    let now = laravel::now().timestamp();
+    db::query!(
+        "UPDATE backups SET status = 'expired', clean_up_at = {now}, updated_at = {now} WHERE trigger = 'schedule'
+        AND started_at <= {now}::timestamptz - interval '14 days'"
+    )
+    .update()
+    .await?;
+    clean(&world).await?;
+    assert_eq!(left(&world).await?, all, "they can be restored again");
+    assert_eq!(
+        Backup::query()
+            .filter(old)
+            .filter(Backup::clean_up_at.is_null())
+            .count()
+            .await?,
+        2
+    );
+
+    good(&world, &world.site, 0).await?;
+    clean(&world).await?;
+    assert_eq!(left(&world).await?, [0, 3, 4, 5]);
+    Ok(())
+}
+
+/// Storage did not say whether the file is gone, and then the backups stopped working. The panel does not promise
+/// a copy that may be gone, and it does not ask for the deletion again before backups work.
+#[laravel::test(app = local_storage)]
+async fn a_copy_that_storage_was_asked_to_delete_waits_too(app: Application) -> laravel::Result<()> {
+    let world = world(app).await?;
+    for days in [0, 1, 2, 20] {
+        good(&world, &world.site, days).await?;
+    }
+    world.s3.behave(Mode::Refuses("DELETE", 503, "SlowDown"));
+    clean(&world).await?;
+    world.s3.behave(Mode::Works);
+    let waiting = || Backup::query().filter(Backup::status.eq(BackupStatus::Expired));
+    assert_eq!(waiting().count().await?, 1);
+
+    let failing = async |since: Option<Timestamp>| {
+        update!(BackupPlan::query().filter(BackupPlan::site_id.eq(world.site.id)) {
+            failing_since: since
+        })
+        .await
+    };
+    failing(Some(laravel::now().timestamp())).await?;
+    world.app.travel(7.hours());
+    let asked = world.s3.seen().len();
+    clean(&world).await?;
+    assert_eq!((waiting().count().await?, world.s3.seen().len()), (1, asked));
+
+    failing(None).await?;
+    world.app.travel(7.hours());
+    clean(&world).await?;
+    assert_eq!(waiting().count().await?, 0);
+    assert_eq!(left(&world).await?, [0, 1, 2]);
+    Ok(())
+}
+
+/// The name of the bucket is not found, so nobody asked storage to delete anything. Once the rules keep the copy, it
+/// is a good one again.
+#[laravel::test]
+async fn a_copy_stays_good_when_its_bucket_was_not_found(app: Application) -> laravel::Result<()> {
+    let world = world(app).await?;
+    for days in [0, 1, 2, 20] {
+        good(&world, &world.site, days).await?;
+    }
+    update!(StorageConnection::query().filter(StorageConnection::id.eq(world.connection.id)) {
+        endpoint: "https://files.example.com"
+    })
+    .await?;
+    let not_found = Resolver::fake(Vec::new());
+    backup_retention::delete_old().await?;
+    backup_retention::delete_from(&not_found, world.connection.id).await?;
+    let marked = Backup::query().filter(Backup::status.eq(BackupStatus::Expired));
+    let marked = marked.first_or_fail().await?;
+    assert!(marked.error.unwrap().contains("Could not find files.example.com"));
+
+    comes_back(&world, &not_found).await
+}
+
+/// Storage answered that the key may not delete, so the file is there.
+#[laravel::test(app = local_storage)]
+async fn a_copy_stays_good_when_storage_refused_to_delete_it(app: Application) -> laravel::Result<()> {
+    let world = world(app).await?;
+    for days in [0, 1, 2, 20] {
+        good(&world, &world.site, days).await?;
+    }
+    world.s3.behave(Mode::Refuses("DELETE", 403, "AccessDenied"));
+    clean(&world).await?;
+    comes_back(&world, &Resolver::default()).await
+}
+
+/// Without its schedule nothing is deleted any more, so the marked copy has to be a good one again.
+async fn comes_back(world: &World, resolver: &Resolver) -> laravel::Result<()> {
+    update!(BackupPlan::query().filter(BackupPlan::site_id.eq(world.site.id)) {
+        every: BackupEvery::Off
+    })
+    .await?;
+    world.app.travel(7.hours());
+    backup_retention::delete_from(resolver, world.connection.id).await?;
+    assert_eq!(left(world).await?, [0, 1, 2, 20]);
+    assert_eq!(Backup::query().filter(Backup::error.is_not_null()).count().await?, 0);
+    Ok(())
+}
+
+/// Storage says a clear no to a person, so the file is there. The mark of Sokmo is what it was before, and once the
+/// rules keep the copy it is a good one again.
+#[laravel::test(app = local_storage)]
+async fn a_no_to_a_person_leaves_the_mark_as_it_was(app: Application) -> laravel::Result<()> {
+    let world = world(app).await?;
+    for days in [0, 1, 2, 20] {
+        good(&world, &world.site, days).await?;
+    }
+    backup_retention::delete_old().await?;
+    let marked = || Backup::query().filter(Backup::status.eq(BackupStatus::Expired));
+    let mut old = marked().first_or_fail().await?;
+    old.load(Backup::storage_connection).await?;
+    world.app.travel(1.minute());
+    world.s3.behave(Mode::Refuses("DELETE", 403, "AccessDenied"));
+    let removal = backups::remove(&world.owner, &Resolver::default(), &old, false).await?;
+    assert!(removal.is_err());
+    world.s3.behave(Mode::Works);
+
+    update!(BackupPlan::query().filter(BackupPlan::site_id.eq(world.site.id)) {
+        every: BackupEvery::Off
+    })
+    .await?;
+    clean(&world).await?;
+    assert_eq!(marked().count().await?, 0);
+    assert_eq!(left(&world).await?, [0, 1, 2, 20]);
+    Ok(())
+}
+
+/// A person decided. That holds also when storage was slow, and when backups fail.
+#[laravel::test(app = local_storage)]
+async fn a_copy_that_a_person_deletes_goes_also_while_backups_fail(app: Application) -> laravel::Result<()> {
+    let world = world(app).await?;
+    for days in [3, 4, 5, 20] {
+        good(&world, &world.site, days).await?;
+    }
+    let mut old = Backup::query().order_by(Backup::finished_at).first_or_fail().await?;
+    old.load(Backup::storage_connection).await?;
+    world.s3.behave(Mode::Hangs);
+    let removal = backups::remove(&world.owner, &Resolver::default(), &old, false).await?;
+    assert!(matches!(removal, Ok(backups::Removal::Waits)));
+    world.s3.behave(Mode::Refuses("DELETE", 503, "SlowDown"));
+    world.app.travel(1.minute());
+    clean(&world).await?;
+    assert_eq!(Backup::query().count().await?, 4, "it is tried later");
+    world.s3.behave(Mode::Works);
+    world.app.travel(7.hours());
+    clean(&world).await?;
+    assert_eq!(left(&world).await?, [3, 4, 5]);
+    Ok(())
+}
+
 #[laravel::test(app = local_storage)]
 async fn nothing_goes_while_restore_tests_fail(app: Application) -> laravel::Result<()> {
     let world = world(app).await?;
@@ -424,7 +627,11 @@ async fn a_silent_bucket_holds_up_only_itself(app: Application) -> laravel::Resu
         good(&world, &world.site, days).await?;
     }
     let shop = site(&world.team).await?;
-    plan(&world, &shop).await?;
+    let mut there = plan(&world, &shop).await?;
+    update!(there {
+        storage_connection_id: Some(second.id)
+    })
+    .await?;
     for days in [0, 1, 2, 20] {
         let backup = good(&world, &shop, days).await?;
         let file = world.s3.contents().objects.remove(&path(&backup)).unwrap();

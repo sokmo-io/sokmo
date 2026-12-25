@@ -197,15 +197,18 @@ export const madeBy = ({ program, postgres_version, release }: Backup): string =
 export const readBy = (backup: Backup): string =>
     madeBy({ ...backup, release: backup.release?.split('.').slice(0, 2).join('.') ?? null });
 
-/** The commands that restore a copy without Sokmo. The names are words of a shell already. */
+/**
+ * The commands that restore a copy without Sokmo. The names are words of a shell already. To make the database
+ * and to read into it is one command, joined with `&&`: a dump of MySQL drops the tables that it brings, so it
+ * may only reach a database that was made a moment ago.
+ */
 export function byHand(program: DatabaseKind, file: string, database: string) {
     const open = (to: string) => `age --decrypt -i sokmo-backup-key.txt -o ${to} ${file}`;
     if (program === 'postgresql') {
         return {
             file: 'restore.dump',
             open: open('restore.dump'),
-            create: `createdb -T template0 ${database}`,
-            read: `pg_restore --no-owner --no-privileges --exit-on-error -d ${database} restore.dump`,
+            restore: `createdb -T template0 ${database} && pg_restore --no-owner --no-privileges --exit-on-error -d ${database} restore.dump`,
         };
     }
     const client = program === 'mariadb' ? 'mariadb' : 'mysql';
@@ -213,7 +216,6 @@ export function byHand(program: DatabaseKind, file: string, database: string) {
         file: 'restore.sql.gz',
         open: open('restore.sql.gz'),
         // SQL needs marks of its own around a name with a dash.
-        create: `${client} -e 'CREATE DATABASE \`${database}\` CHARACTER SET utf8mb4'`,
-        read: `gunzip -c restore.sql.gz | ${client} --binary-mode ${database}`,
+        restore: `${client} -e 'CREATE DATABASE \`${database}\` CHARACTER SET utf8mb4' && gunzip -c restore.sql.gz | ${client} --binary-mode ${database}`,
     };
 }

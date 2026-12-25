@@ -1163,9 +1163,62 @@ async fn a_second_try_into_another_bucket_is_not_the_first_one(app: Application)
         (first.first, first.status, first.storage_connection_id),
         (true, BackupStatus::Queued, Some(planned))
     );
+    world.app.travel(11.minutes());
     succeed(&world, &first).await?;
     assert_eq!(tests().await?.len(), 1);
     assert_eq!(world.latest().await?.id, first.id);
+    Ok(())
+}
+
+/// The first copy failed once, and a copy to another bucket went in between. What follows is still the second try.
+#[laravel::test(app = local_storage)]
+async fn a_first_copy_has_two_tries_also_with_a_copy_to_another_bucket_between(
+    app: Application,
+) -> laravel::Result<()> {
+    let mut world = world(app).await?;
+    on(&world, &[&world.site]).await?;
+    fail(&world, &world.latest().await?).await?;
+    let (planned, _) = another_bucket(&mut world).await?;
+    let own = Box::pin(world.request()).await?;
+    succeed(&world, &own).await?;
+    let second = world.latest().await?;
+    assert_eq!(
+        (
+            second.first,
+            second.attempt,
+            second.trigger,
+            second.storage_connection_id
+        ),
+        (true, 2, BackupTrigger::Schedule, Some(planned))
+    );
+    assert!(
+        !Box::pin(world.start(&second)).await?.1,
+        "the server rests a moment first"
+    );
+    world.app.travel(11.minutes());
+    fail(&world, &second).await?;
+    assert_eq!(world.latest().await?.id, second.id, "there is no third try");
+    assert!(plan(&world.site).await?.failing_since.is_some());
+    Ok(())
+}
+
+/// Here the schedule went to another bucket, and not the copy. The first one over there has two tries of its own.
+#[laravel::test(app = local_storage)]
+async fn a_second_try_that_a_person_took_is_none_of_the_next_bucket(app: Application) -> laravel::Result<()> {
+    let mut world = world(app).await?;
+    on(&world, &[&world.site]).await?;
+    fail(&world, &world.latest().await?).await?;
+    let own = Box::pin(world.request()).await?;
+    assert_eq!((own.trigger, own.attempt), (BackupTrigger::Manual, 2));
+    let (_, chosen) = another_bucket(&mut world).await?;
+    on(&world, &[&world.site]).await?;
+    succeed(&world, &own).await?;
+    let first = world.latest().await?;
+    assert_eq!(
+        (first.first, first.attempt, first.storage_connection_id),
+        (true, 1, Some(chosen))
+    );
+    assert!(first.start_after.is_none());
     Ok(())
 }
 

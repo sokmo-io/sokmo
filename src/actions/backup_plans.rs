@@ -277,7 +277,7 @@ async fn first_copies(sites: &[&Site], connection_id: u64, key: &BackupKey) -> l
                     restore_tests::after_first(site, &backup).await?;
                 }
             }
-            None => backups::enqueue_scheduled(site, connection_id, key, true).await?,
+            None => drop(backups::enqueue_scheduled(site, connection_id, key, true).await?),
         }
         if !servers.contains(&server) {
             servers.push(server);
@@ -321,6 +321,46 @@ pub(super) async fn make_room_for_first(site: &Site, ended: &Backup) -> laravel:
         && let Some(key) = backups::saved_key(site.team_id).await?
     {
         backups::enqueue_scheduled(site, connection_id, &key, true).await?;
+    }
+    Ok(())
+}
+
+/// Puts the second try of the schedule in line again after a person's backup that took its turn and went to
+/// another place. Call it with the site locked, before [`make_room_for_first`]: the first copy has two tries too.
+pub(super) async fn try_again_at_home(site: &Site, ended: &Backup) -> laravel::Result<()> {
+    let place = place_of(site.id).await?;
+    let took_its_turn = ended.trigger == BackupTrigger::Manual && ended.attempt == 2;
+    let Some(connection_id) = place.filter(|_| took_its_turn && !counts_for(ended, site, place)) else {
+        return Ok(());
+    };
+    // The schedule can go elsewhere since then. Over there it had no first try.
+    let first_try = Backup::query()
+        .filter(Backup::site_id.eq(site.id) & Backup::trigger.eq(BackupTrigger::Schedule))
+        .filter(Backup::id.lt(ended.id))
+        .order_by(Backup::id.desc())
+        .first()
+        .await?;
+    if !first_try.is_some_and(|first_try| counts_for(&first_try, site, place)) {
+        return Ok(());
+    }
+    // One that a deploy stopped is in line again, and goes first. And a schedule that was turned on since then
+    // has made its own beginning.
+    let another = Backup::query()
+        .filter(Backup::site_id.eq(site.id) & Backup::status.is_in(BackupStatus::ACTIVE))
+        .exists()
+        .await?;
+    if !another
+        && !called_off(site.id, ended.created_at, false).await?
+        && let Some(key) = backups::saved_key(site.team_id).await?
+    {
+        let first = Box::pin(waits_for_first(site)).await?;
+        let mut again = backups::enqueue_scheduled(site, connection_id, &key, first).await?;
+        update!(again {
+            attempt: 2,
+            start_after: Some(backups::second_try_at()),
+            worked_before: ended.worked_before,
+        })
+        .await?;
     }
     Ok(())
 }
@@ -507,8 +547,13 @@ pub(super) async fn called_off(site_id: u64, queued_at: Timestamp, first: bool) 
     let plan = BackupPlan::first_where(BackupPlan::site_id.eq(site_id)).await?;
     let wanted = plan
         .filter(|plan| plan.every != BackupEvery::Off)
-        .is_some_and(|plan| first || plan.turned_on_at.is_none_or(|at| at <= queued_at));
+        .is_some_and(|plan| belongs_to(&plan, queued_at, first));
     Ok(!wanted)
+}
+
+/// Whether the schedule of now made this backup, or took it over as its `first`.
+fn belongs_to(plan: &BackupPlan, queued_at: Timestamp, first: bool) -> bool {
+    first || plan.turned_on_at.is_none_or(|at| at <= queued_at)
 }
 
 /// Scheduled backups that did not start yet go with their schedule, also one that a worker prepares: it
@@ -594,7 +639,7 @@ async fn start_one(site_id: u64) -> laravel::Result<()> {
             due = at;
             next_run_at = BackupPlan::next_run(plan.every, &plan.time_zone, site.public_id, due)?;
         }
-        if !Box::pin(settled(&site, due, next_run_at)).await?
+        if !Box::pin(settled(&site, plan.storage_connection_id, due, next_run_at)).await?
             && let Some(connection_id) = plan.storage_connection_id
         {
             match backups::saved_key(site.team_id).await? {
@@ -611,10 +656,37 @@ async fn start_one(site_id: u64) -> laravel::Result<()> {
     .await
 }
 
-/// Whether the run of `due` needs no backup of its own any more. The one after it is at `next`.
-async fn settled(site: &Site, due: Timestamp, next: Option<Timestamp>) -> laravel::Result<bool> {
-    if Backup::query()
+/// The good backups that hold what the schedule copies, in the `place` where it goes. See [`counts_for`].
+fn good_in(site: &Site, place: Option<u64>) -> db::Builder<Backup> {
+    Backup::query()
         .filter(Backup::site_id.eq(site.id) & Backup::status.eq(BackupStatus::Succeeded))
+        .filter(Backup::storage_connection_id.eq(place) & Backup::database_kind.eq(&site.database_kind))
+}
+
+/// When the newest good backup of this schedule began.
+///
+/// `recent` are the newest backups of the site, which mostly have it.
+pub async fn last_good_of(site: &Site, plan: &BackupPlan, recent: &[Backup]) -> laravel::Result<Option<Timestamp>> {
+    let place = plan.storage_connection_id;
+    let known = recent
+        .iter()
+        .filter(|backup| backup.status == BackupStatus::Succeeded && counts_for(backup, site, place))
+        .filter_map(|backup| backup.started_at)
+        .max();
+    if known.is_some() {
+        return Ok(known);
+    }
+    let newest = good_in(site, plan.storage_connection_id)
+        .order_by(Backup::started_at.desc())
+        .order_by(Backup::id.desc())
+        .first()
+        .await?;
+    Ok(newest.and_then(|backup| backup.started_at))
+}
+
+/// Whether the run of `due` needs no backup of its own any more. The one after it is at `next`.
+async fn settled(site: &Site, place: Option<u64>, due: Timestamp, next: Option<Timestamp>) -> laravel::Result<bool> {
+    if good_in(site, place)
         .filter(Backup::started_at.ge(due.minus(COUNTS_MINUTES.minutes())))
         .exists()
         .await?
@@ -641,7 +713,10 @@ async fn settled(site: &Site, due: Timestamp, next: Option<Timestamp>) -> larave
 
 /// Notes on the plan how a backup ended. Returns whether the schedule is done with it, so it must
 /// not run again. Call it with the site and the backup locked.
-pub(super) async fn after(ended: &Backup) -> laravel::Result<bool> {
+///
+/// Only a good one in the place of the schedule says that the schedule works: a person can send one to another
+/// bucket while its own refuses everything.
+pub(super) async fn after(ended: &Backup, site: Option<&Site>) -> laravel::Result<bool> {
     let Some(site_id) = ended.site_id else {
         return Ok(true);
     };
@@ -655,17 +730,22 @@ pub(super) async fn after(ended: &Backup) -> laravel::Result<bool> {
         return Ok(scheduled);
     };
     if ended.status == BackupStatus::Succeeded {
-        update!(plan {
-            failing_since: None::<Timestamp>
-        })
-        .await?;
+        if site.is_some_and(|site| counts_for(ended, site, plan.storage_connection_id)) {
+            update!(plan {
+                failing_since: None::<Timestamp>
+            })
+            .await?;
+        }
         return Ok(true);
     }
     // Only the schedule has a second try, also when a person took it over.
     if ended.status != BackupStatus::Failed || ended.attempt < 2 {
         return Ok(false);
     }
-    if plan.failing_since.is_none() {
+    // One in another place, or of a schedule that was off since then, says nothing about the one of now.
+    let of_now = belongs_to(&plan, ended.created_at, ended.first)
+        && site.is_none_or(|site| counts_for(ended, site, plan.storage_connection_id));
+    if of_now && plan.failing_since.is_none() {
         update!(plan {
             failing_since: ended.finished_at
         })
@@ -688,7 +768,7 @@ struct News {
     failed: bool,
     /// There is no good backup for two days, and nobody was told.
     missing: bool,
-    /// The team was told of a problem, and a backup worked after that.
+    /// The team was told of a problem, and a backup in the place of the schedule worked after that.
     recovered: bool,
     told_failed: bool,
 }
@@ -701,6 +781,8 @@ struct LastTold {
     recovered: Option<Timestamp>,
 }
 
+/// The CASE is for its order: only for the few schedules whose team waits for good news does PostgreSQL look
+/// through the copies of the site.
 async fn news(team: Option<i64>) -> laravel::Result<Vec<News>> {
     let long_ago = laravel::now().minus(MISSING_AFTER_DAYS.days()).timestamp();
     db::query!(
@@ -714,8 +796,13 @@ async fn news(team: Option<i64>) -> laravel::Result<Vec<News>> {
                 since.at <= {long_ago}
                     AND (plans.missing_told_at IS NULL
                         OR plans.missing_told_at < GREATEST(good.finished_at, plans.turned_on_at)) AS missing,
-                plans.failing_since IS NULL AND COALESCE(good.finished_at >= told.at, false)
-                    AND (plans.recovered_told_at IS NULL OR plans.recovered_told_at < told.at) AS recovered,
+                CASE WHEN plans.failing_since IS NULL AND told.at IS NOT NULL
+                    AND (plans.recovered_told_at IS NULL OR plans.recovered_told_at < told.at)
+                THEN EXISTS (
+                    SELECT FROM backups WHERE site_id = plans.site_id AND status = 'succeeded'
+                        AND storage_connection_id = plans.storage_connection_id
+                        AND database_kind = sites.database_kind AND finished_at >= told.at
+                ) ELSE false END AS recovered,
                 plans.failed_told_at IS NOT NULL
                     AND (plans.recovered_told_at IS NULL OR plans.recovered_told_at < plans.failed_told_at) AS told_failed
             FROM backup_plans plans

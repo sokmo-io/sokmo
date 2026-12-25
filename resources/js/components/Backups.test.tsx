@@ -168,8 +168,14 @@ it('keeps the list calm, and opens the way, the facts and the actions of a copy'
     expect(actions()).toEqual(['Delete', 'By hand', 'DownloadPreparing', 'Restore']);
     inDialog('By hand');
     expect(text()).toContain('age --decrypt -i sokmo-backup-key.txt -o restore.dump shop.example.com-2026.dump.age');
-    expect(text()).toContain('createdb -T template0 shop_example_com_restored');
-    expect(text()).toContain('pg_restore --no-owner --no-privileges --exit-on-error -d shop_example_com_restored');
+    // One command: when the name is taken, nothing is read into the database that has it.
+    expect(text()).toContain(
+        'createdb -T template0 shop_example_com_restored && pg_restore --no-owner --no-privileges --exit-on-error -d shop_example_com_restored restore.dump',
+    );
+    expect(dialog()!.textContent).toContain('Nothing you have is changed.');
+    expect(dialog()!.textContent).toContain(
+        'If there is a database with this name already, the command stops and changes nothing. Write another name in both places',
+    );
 });
 
 it('says what a copy of MySQL is, what it could not hold still, and how to restore it by hand', () => {
@@ -194,8 +200,10 @@ it('says what a copy of MySQL is, what it could not hold still, and how to resto
     expect(text()).toContain(
         'age --decrypt -i sokmo-backup-key.txt -o restore.sql.gz shop.example.com-2026.sql.gz.age',
     );
-    expect(text()).toContain("mysql -e 'CREATE DATABASE `shop_example_com_restored` CHARACTER SET utf8mb4'");
-    expect(text()).toContain('gunzip -c restore.sql.gz | mysql --binary-mode shop_example_com_restored');
+    // The file drops tables before it makes them, so it is never read into a database that was there.
+    expect(text()).toContain(
+        "mysql -e 'CREATE DATABASE `shop_example_com_restored` CHARACTER SET utf8mb4' && gunzip -c restore.sql.gz | mysql --binary-mode shop_example_com_restored",
+    );
     expect(text()).not.toContain('pg_restore');
 });
 
@@ -555,6 +563,25 @@ it('offers a shorter time only to people who may delete backups', () => {
     act(() => root.render(<BackupsPanel siteId="site-1" siteName="Shop" ready backups={{ ...some, plan: tested }} />));
     expect(text()).toContain('Until a restore test works, Sokmo deletes no old copies.');
     expect(text()).not.toContain('Until a new copy works');
+});
+
+it('says that old copies stay while the schedule brings none, also beside a good copy from elsewhere', () => {
+    const plan: BackupPlan = {
+        every: 'daily',
+        keep_days: 14,
+        storage: 'one',
+        storage_name: 'Offsite',
+        time_zone: 'UTC',
+        next_run_at: '2026-12-23T18:00:00Z',
+        turned_on_by: 'Ada',
+        state: 'good',
+        failing: false,
+        keeps_old: 'backup',
+    };
+    showTab({ rows: [saved], last_good: saved, plan });
+    expect(text()).toContain('Until a new copy reaches Offsite, Sokmo deletes no old ones.');
+    showTab({ rows: [saved], last_good: saved, plan: { ...plan, keeps_old: null } });
+    expect(text()).not.toContain('deletes no old');
 });
 
 it('turns on daily backups for one site with one press', () => {

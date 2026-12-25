@@ -2,6 +2,7 @@ import { expect, it } from 'vite-plus/test';
 
 import type { Backup, BackupSite, NightState } from '@/types/models';
 import {
+    byHand,
     carriesTime,
     causesOf,
     countGroups,
@@ -139,4 +140,14 @@ it('names a near night, and says how long a part of the data is', () => {
     expect(formatNear(at(12, 1), now)).toBe('12 Dec 01:13');
     expect(formatSpan(28 * 3_600_000)).toBe('1 day 4\u00a0h');
     expect(formatSpan(149 * 60_000)).toBe('2\u00a0h 29\u00a0min');
+});
+
+it('reads a copy only into a database that the same command made', () => {
+    for (const program of ['postgresql', 'mysql', 'mariadb'] as const) {
+        const [make, read, more] = byHand(program, 'shop.age', 'shop_restored').restore.split(' && ');
+        expect(make).toMatch(/^createdb |CREATE DATABASE `shop_restored`/);
+        expect(read).toMatch(program === 'postgresql' ? /^pg_restore .*-d shop_restored / : / shop_restored$/);
+        expect(more).toBeUndefined();
+    }
+    expect(byHand('mariadb', 'shop.age', 'shop_restored').restore).toContain('| mariadb --binary-mode');
 });

@@ -5,15 +5,17 @@ use crate::support;
 
 use std::collections::HashSet;
 use std::sync::Mutex;
+use std::time::Duration;
 
 use crate::support::backups::*;
 use crate::support::s3::{Mode, local_storage};
-use app::actions::{php_versions, restore_tests, restores, retention};
+use app::actions::{database_programs, php_versions, restore_tests, restores, retention};
 use app::console::move_restores_along;
 use app::jobs::MoveRestore;
 use app::models::{
-    Backup, BackupPlan, BackupRestore, Deployment, DeploymentStatus, PhpChangeState, Release, RestorePurpose,
-    RestoreStatus, Runtime, Server, SetupStatus, Site, SitePhpChange, TeamRole, Trigger, User,
+    Backup, BackupPlan, BackupRestore, BuildState, Deployment, DeploymentStatus, PhpChangeState, ProgramState, Release,
+    RestorePurpose, RestoreStatus, Runtime, Server, ServerDatabase, SetupStatus, Site, SiteBuild, SitePhpChange,
+    TeamRole, Trigger, User,
 };
 use app::notifications::{Channel, ChannelKind, ChannelSecrets, Delivery, EventType};
 use app::services::public_http::Resolver;
@@ -552,6 +554,154 @@ async fn a_switch_without_an_end_does_not_hold_a_test_back(app: Application) -> 
     Box::pin(restores::advance(&remote(&runner), &Resolver::default(), test.id)).await?;
     let runs = BackupRestore::find_or_fail(test.id).await?;
     assert_eq!(runs.status, RestoreStatus::Restoring, "{:?}", runs.error);
+    Ok(())
+}
+
+/// Three sites share a database server. While the web server of one builds, that server has nothing to do.
+#[laravel::test(app = local_storage)]
+async fn a_build_on_another_server_does_not_hold_up_a_test(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Tests::new(app)).await?;
+    Box::pin(it.due()).await?;
+    let database_server = it.world.site.server_id;
+    let mut other = Site::factory().recycle(&it.world.team).create().await?;
+    let web_server = other.server_id;
+    assert_ne!(web_server, database_server);
+    update!(other {
+        database_server_id: Some(database_server),
+        setup_status: SetupStatus::Ok,
+    })
+    .await?;
+    let release = Release::factory().for_(Release::site, &other).create().await?;
+    let deployment = create!(Deployment {
+        team: &it.world.team,
+        site: &other,
+        release: &release,
+        trigger: Trigger::Push,
+        actor: "GitHub",
+        status: DeploymentStatus::Running,
+    })
+    .await?;
+    let mut build = create!(SiteBuild {
+        deployment_id: deployment.id,
+        site_id: other.id,
+        server_id: database_server,
+        memory_mib: 600,
+        state: BuildState::Running,
+    })
+    .await?;
+    let waits = async |why: &str| -> laravel::Result<()> {
+        let runner = server(AGENT);
+        let test = Box::pin(it.advance(&runner)).await?;
+        assert_eq!(test.status, RestoreStatus::Queued, "{why}");
+        assert!(runner.history().is_empty(), "{why}");
+        Ok(())
+    };
+    waits("both need the disk of this server").await?;
+    update!(build {
+        server_id: web_server,
+        state: BuildState::Built,
+    })
+    .await?;
+    waits("its deploy has begun").await?;
+    update!(build {
+        state: BuildState::Running
+    })
+    .await?;
+    Box::pin(it.sent()).await?;
+    Ok(())
+}
+
+/// Installs MySQL on the server of the site.
+async fn installs(it: &Tests) -> laravel::Result<ServerDatabase> {
+    let mut machine = Server::find_or_fail(it.world.site.server_id).await?;
+    update!(machine { agent_version: AGENT }).await?;
+    Box::pin(database_programs::install(&it.world.owner, &machine, "mysql", "9.7")).await?;
+    ServerDatabase::query().first_or_fail().await
+}
+
+#[laravel::test(app = local_storage)]
+async fn an_installation_of_a_database_stops_a_test_and_it_runs_later(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Tests::new(app)).await?;
+    let test = Box::pin(it.due()).await?;
+    Box::pin(it.sent()).await?;
+    let mut added = installs(&it).await?;
+
+    let runner = server(AGENT);
+    runner.on_key("job.stop", answer("stopped", "restoring_data", RUNNING));
+    runner.on_key("job.start", answer("running", "starting", RUNNING));
+    Box::pin(database_programs::advance(&remote(&runner), added.id)).await?;
+    let keys: Vec<_> = runner.history().iter().map(|command| command.key.clone()).collect();
+    let place = |key: &str| keys.iter().position(|sent| sent == key);
+    assert!(
+        place("job.stop").is_some() && place("job.stop") < place("job.start"),
+        "{keys:?}"
+    );
+    let stopped = BackupRestore::find_or_fail(test.id).await?;
+    assert_eq!((stopped.status, stopped.attempt), (RestoreStatus::Queued, 1));
+
+    // Neither the test nor a person's restore begins before the server has the program.
+    let waiting = server(AGENT);
+    Box::pin(it.advance(&waiting)).await?;
+    let restore = it
+        .world
+        .app
+        .post(format!("/backups/{}/restore", it.backup.public_id))
+        .acting_as(&it.world.owner)
+        .json(json!({}));
+    Box::pin(restore.into_future()).await.assert_redirect();
+    let restore = Box::pin(it.advance(&waiting)).await?;
+    assert_eq!(
+        (restore.purpose, restore.status),
+        (RestorePurpose::Keep, RestoreStatus::Queued),
+        "{:?}",
+        restore.error
+    );
+    assert!(waiting.history().is_empty());
+    restore.delete().await?;
+    update!(added {
+        state: ProgramState::Ready
+    })
+    .await?;
+    Box::pin(it.sent()).await?;
+    Ok(())
+}
+
+/// The test was on its way when somebody asked for the program, so the installation could not stop it.
+#[laravel::test(app = local_storage)]
+async fn a_test_that_arrives_beside_an_installation_ends_there(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Tests::new(app)).await?;
+    let test = Box::pin(it.due()).await?;
+    it.world.app.travel(1.minute());
+    let mut arrives = remote(&server(AGENT));
+    arrives
+        .runner
+        .on_key("job.start", answer("running", "reading_backup", RUNNING));
+    arrives
+        .runner
+        .on_key("job.stop", answer("stopped", "reading_backup", RUNNING));
+    let runner = arrives.runner.clone();
+    remote(&runner).install(&it.world.app);
+    let paused = arrives.pause("job.start");
+    let resolver = Resolver::default();
+    let sending = Box::pin(restores::advance(&arrives, &resolver, test.id));
+    let asked = async {
+        paused.started.notified().await;
+        let added = Box::pin(installs(&it)).await;
+        paused.resume.notify_one();
+        added
+    };
+    let both = async { tokio::join!(sending, Box::pin(asked)) };
+    let (sent, added) = tokio::time::timeout(Duration::from_secs(20), Box::pin(both))
+        .await
+        .unwrap_or_else(|_| panic!("the test was not sent: {:?}", runner.keys()));
+    sent?;
+    added?;
+    let keys: Vec<_> = runner.history().iter().map(|command| command.key.clone()).collect();
+    assert_eq!(keys.last().map(String::as_str), Some("job.stop"), "{keys:?}");
+    assert_eq!(
+        BackupRestore::find_or_fail(test.id).await?.status,
+        RestoreStatus::Queued
+    );
     Ok(())
 }
 

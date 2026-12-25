@@ -25,7 +25,7 @@ use sokmo_engine::php::room::database_fits;
 
 use super::php_versions::{self, agent_refusal, today};
 use super::recovery::missing_messages;
-use super::{agent_updates, backups, php_leftovers, restores};
+use super::{agent_updates, backups, php_leftovers, restore_tests, restores};
 use crate::jobs::{InstallDatabase, SetUpSite};
 use crate::models::{
     ActorType, AuditLog, ConnectToken, LineTone, PairState, PhpLine, ProgramState, Server, ServerDatabase,
@@ -42,7 +42,7 @@ const ACTION: &str = "server.database_install";
 pub const OFFERED: [DatabaseKind; 2] = [DatabaseKind::Mysql, DatabaseKind::Mariadb];
 const MIB: u64 = 1024 * 1024;
 
-/// How long an installation that a new site waits for stands in line behind another job of the server.
+/// How long an installation stands in line behind another job of the server.
 const WAIT_MINUTES: i64 = 30;
 
 /// What a person can add to a server.
@@ -943,6 +943,10 @@ async fn send(remote: &dyn Remote, added: &mut ServerDatabase, mut server: Serve
         let reason = agent_refusal(&server, &format!("{} needs", kind.name()), needed);
         return Err(reason.unwrap_or_else(|| format!("{} did not say which agent it has. Try again.", server.name)));
     }
+    // No new one begins while the program is on its way.
+    if let Err(error) = Box::pin(restore_tests::make_way(remote, &[server.id])).await {
+        tracing::warn!(server_database_id = id, %error, "could not stop a restore test for an installation");
+    }
     // Saved before it is sent: after a lost connection, the ID is how the panel finds the job.
     let job: Uuid = laravel::str::uuid7();
     let sent_at = Some(laravel::now().timestamp());
@@ -984,12 +988,11 @@ async fn send(remote: &dyn Remote, added: &mut ServerDatabase, mut server: Serve
     }
 }
 
-/// A new site that needs the program waits until the server is done with its other job, such as the PHP of
-/// another new site. The minute's check sends the installation again.
+/// The installation waits until the server is done with its other job, such as the PHP of a new site or a
+/// restore test that could not be stopped. The minute's check sends it again.
 async fn stand_in_line(added: &ServerDatabase, server: &Server) -> laravel::Result<bool> {
     let asked_at = added.log.first().map_or(added.updated_at, |line| line.at);
-    let waits = sites_in(server.id, added.program()).filter(Site::setup_status.eq(SetupStatus::Pending));
-    if asked_at < laravel::now().minus(WAIT_MINUTES.minutes()).timestamp() || !waits.exists().await? {
+    if asked_at < laravel::now().minus(WAIT_MINUTES.minutes()).timestamp() {
         return Ok(false);
     }
     update!(running(added) {

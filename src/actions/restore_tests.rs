@@ -353,7 +353,11 @@ pub(super) fn never_started() -> Why {
 }
 
 /// Whether something on this server goes before a test: a restore that a person asked for, a backup
-/// whose time has come, a deploy, a change or removal of a PHP version, or a site that is being set up.
+/// whose time has come, a deploy, a change or removal of a PHP version, the installation of a database
+/// program, or a site that is being set up.
+///
+/// A build goes before it only on the server that builds. Elsewhere the deploy of that site has not begun, and
+/// it stops the test when it does.
 ///
 /// First copies of other sites do not go before a test that one needs: each is opened soon after it was sent.
 pub(super) async fn in_the_way(server_id: u64, test: &BackupRestore) -> laravel::Result<bool> {
@@ -371,9 +375,15 @@ pub(super) async fn in_the_way(server_id: u64, test: &BackupRestore) -> laravel:
                     AND (start_after IS NULL OR start_after <= {now})
                     AND NOT (first AND {needed})
             ) OR EXISTS (
+                SELECT FROM server_databases WHERE server_id = {server} AND state = 'installing'
+            ) OR EXISTS (
                 SELECT FROM sites WHERE (server_id = {server} OR database_server_id = {server})
                     AND (setup_status = 'running' OR EXISTS (
                         SELECT FROM deployments WHERE site_id = sites.id AND status IN ('queued', 'running')
+                            AND NOT EXISTS (
+                                SELECT FROM site_builds WHERE deployment_id = deployments.id
+                                    AND state IN ('waiting', 'running') AND server_id <> {server}
+                            )
                     ) OR EXISTS (
                         SELECT FROM site_php_changes WHERE site_id = sites.id
                             AND (state IN ('queued', 'running') OR leftover IN ('queued', 'removing'))

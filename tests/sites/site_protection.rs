@@ -7,13 +7,14 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use app::actions::deployments::Actor;
 use app::actions::site_arrival::{Behind, BehindOf};
-use app::actions::{protection_sums, retention, site_protection};
-use app::jobs::{ReadLiveCode, ReadRelease, ServerUpkeep, SetUpSite};
+use app::actions::{deployments, protection_sums, retention, site_protection};
+use app::jobs::{ReadLiveCode, ReadRelease, RunDeployment, ServerUpkeep, SetUpSite};
 use app::models::{
-    AccessToken, AuditLog, Deployment, DeploymentStatus, LiveCode, Membership, ProtectionMode, ProtectionNeed, Release,
-    Runtime, Server, SetupStatus, Site, SiteAppReading, SiteProtectionAllowance, SiteProtectionDay, TeamRole,
-    TokenScope, User, WebServer,
+    AccessToken, AppFacts, AuditLog, Deployment, DeploymentStatus, LiveCode, Membership, ProtectionMode,
+    ProtectionNeed, Release, Runtime, Server, SetupStatus, Site, SiteAppReading, SiteProtectionAllowance,
+    SiteProtectionDay, TeamRole, TokenScope, Trigger, User, WebServer,
 };
 use app::notifications::{Channel, ChannelKind, ChannelSecrets, EventType};
 use app::services::github::GitHub;
@@ -1535,6 +1536,342 @@ async fn pages_of_a_release_that_is_not_live_say_nothing(app: Application) -> la
         failed.id,
         "the news stays about the last deploy"
     );
+    Ok(())
+}
+
+/// A release that was live before and is still on the server.
+async fn older_release(shop: &Shop) -> laravel::Result<Release> {
+    let mut older = Release::factory().for_(Release::site, &shop.site).create().await?;
+    update!(older { kept_position: Some(2) }).await?;
+    support::deployed(&shop.site, &older, DeploymentStatus::Succeeded).await?;
+    Ok(older)
+}
+
+async fn roll_back(app: &Application, shop: &Shop, to: &Release, switches: bool) -> laravel::Result<Deployment> {
+    let site = shop.fresh().await?;
+    let live = Release::find_or_fail(site.current_release_id.or_abort(404)?).await?;
+    if switches {
+        support::switch_from(&shop.runner, &live.sha);
+    } else {
+        shop.runner
+            .on_key("deploy.switch", FakeResponse::exit(1).stderr("no such release"));
+    }
+    shop.runner.on_key("site.answer", FakeResponse::ok().stdout("200"));
+    let deployment = deployments::rollback(&site, to, Actor::User(&shop.owner)).await?;
+    let id = deployment.id;
+    Box::pin(app.job(RunDeployment { deployment }).into_future())
+        .await
+        .assert_succeeded();
+    Deployment::find_or_fail(id).await
+}
+
+/// The last thing that the server got, and whether it had that before the other release went live.
+fn before_the_switch(shop: &Shop) -> bool {
+    let keys = shop.runner.keys();
+    let last = |key: &str| keys.iter().rposition(|sent| sent == key);
+    last("protection.apply").is_some() && last("protection.apply") < last("deploy.switch")
+}
+
+/// The older release has an admin page at an address that mostly scanners ask for. Until Sokmo has read its
+/// code, nobody knows that.
+#[laravel::test]
+async fn a_rollback_lets_the_pages_of_that_release_through_first(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let shop = shop(&app).await?;
+    let older = older_release(&shop).await?;
+    choose(&app, &shop, json!({ "mode": "on" })).await?;
+    let before = last(&shop);
+    assert_eq!(before.pages, Check::PAGES);
+    let sent = shop.sent("protection.apply").len();
+
+    let deployment = roll_back(&app, &shop, &older, true).await?;
+    assert_eq!(deployment.status, DeploymentStatus::Succeeded);
+    assert_eq!(shop.sent("protection.apply").len(), sent + 1);
+    assert!(before_the_switch(&shop), "{:?}", shop.runner.keys());
+    let secret = vec![Check::SecretFiles];
+    assert_eq!(
+        last(&shop),
+        Protection {
+            pages: secret,
+            ..before
+        },
+        "only the pages change"
+    );
+
+    // Once it was read, only its own page stays free.
+    counted(&shop, &[]);
+    upkeep(&app, &shop).await;
+    assert_eq!(shop.sent("protection.apply").len(), sent + 1);
+    was_read(&shop, Some(vec![Check::DatabaseTools]), false).await?;
+    upkeep(&app, &shop).await;
+    assert_eq!(last(&shop).pages, [Check::Wordpress, Check::SecretFiles]);
+    Ok(())
+}
+
+/// What Sokmo knows about that release already decides. Nothing is sent when nothing changes.
+#[laravel::test]
+async fn a_rollback_to_a_release_that_was_read_frees_only_its_pages(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let shop = shop(&app).await?;
+    let older = older_release(&shop).await?;
+    choose(&app, &shop, json!({ "mode": "on" })).await?;
+    let facts = |pages: Vec<Check>| {
+        Json(AppFacts {
+            pages: Some(pages),
+            ..AppFacts::default()
+        })
+    };
+    let mut reading = create!(SiteAppReading {
+        site_id: shop.site.id,
+        release_id: older.id,
+        facts: facts(vec![Check::DatabaseTools]),
+    })
+    .await?;
+    roll_back(&app, &shop, &older, true).await?;
+    assert!(before_the_switch(&shop));
+    assert_eq!(last(&shop).pages, [Check::Wordpress, Check::SecretFiles]);
+
+    // Back again. This time the other one has no such page either.
+    let mut newer = Release::find_or_fail(shop.site.current_release_id.or_abort(404)?).await?;
+    update!(newer { kept_position: Some(1) }).await?;
+    support::deployed(&shop.site, &newer, DeploymentStatus::Succeeded).await?;
+    update!(reading {
+        release_id: newer.id,
+        facts: facts(vec![]),
+    })
+    .await?;
+    let sent = shop.sent("protection.apply").len();
+    roll_back(&app, &shop, &newer, true).await?;
+    assert_eq!(shop.sent("protection.apply").len(), sent);
+    Ok(())
+}
+
+/// The visit of the server must not bring the rules back while the other release goes live, and has to when it
+/// did not.
+#[laravel::test]
+async fn a_rollback_that_fails_gets_its_rules_back(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let shop = shop(&app).await?;
+    let older = older_release(&shop).await?;
+    choose(&app, &shop, json!({ "mode": "on" })).await?;
+    let mut deployment = roll_back(&app, &shop, &older, false).await?;
+    assert_eq!(deployment.status, DeploymentStatus::Failed);
+    assert_ne!(shop.fresh().await?.current_release_id, Some(older.id));
+    assert!(before_the_switch(&shop));
+    assert_eq!(last(&shop).pages, [Check::SecretFiles]);
+
+    counted(&shop, &[]);
+    update!(deployment {
+        status: DeploymentStatus::Running
+    })
+    .await?;
+    upkeep(&app, &shop).await;
+    assert_eq!(last(&shop).pages, [Check::SecretFiles], "it still works on the site");
+    update!(deployment {
+        status: DeploymentStatus::Failed
+    })
+    .await?;
+    upkeep(&app, &shop).await;
+    assert_eq!(last(&shop).pages, Check::PAGES);
+    Ok(())
+}
+
+/// Somebody asks for something new, and the setup that brings it fails. The site stays live.
+async fn failed_setup(app: &Application, shop: &Shop) -> laravel::Result<()> {
+    put(app, shop, json!({ "site": { "on": true, "per_minute": 600 } }))
+        .await
+        .assert_redirect();
+    let mut site = shop.fresh().await?;
+    update!(site {
+        setup_status: SetupStatus::Failed,
+        setup_waiting_at: None::<Timestamp>,
+    })
+    .await?;
+    Ok(())
+}
+
+/// The visit of the server brings nothing to a site whose setup failed, except the rules that a rollback took
+/// away. They come back as they were, without what that setup did not bring.
+#[laravel::test]
+async fn a_rollback_that_fails_gives_a_site_its_rules_back_after_a_failed_setup(
+    app: Application,
+) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let shop = shop(&app).await?;
+    let older = older_release(&shop).await?;
+    choose(&app, &shop, json!({ "mode": "on" })).await?;
+    let before = last(&shop);
+    failed_setup(&app, &shop).await?;
+    let mut deployment = roll_back(&app, &shop, &older, false).await?;
+    assert_eq!(deployment.status, DeploymentStatus::Failed);
+    assert_eq!(last(&shop).pages, [Check::SecretFiles]);
+    counted(&shop, &[]);
+
+    // The worker went away in the middle, and nobody has said yet that the deploy is over.
+    update!(deployment {
+        status: DeploymentStatus::Running
+    })
+    .await?;
+    upkeep(&app, &shop).await;
+    assert_eq!(last(&shop).pages, [Check::SecretFiles], "it still works on the site");
+    update!(deployment {
+        status: DeploymentStatus::Failed
+    })
+    .await?;
+    answers(&shop, "protection.apply", FakeResponse::exit(1).stderr("no space left"));
+    upkeep(&app, &shop).await;
+    assert!(shop.fresh().await?.protection_unsure, "the server did not take them");
+    answers(&shop, "protection.apply", FakeResponse::ok());
+    counted(&shop, &[]);
+    upkeep(&app, &shop).await;
+    assert_eq!(last(&shop), before);
+    assert!(!shop.fresh().await?.protection_unsure);
+    let sent = shop.sent("protection.apply").len();
+    upkeep(&app, &shop).await;
+    assert_eq!(shop.sent("protection.apply").len(), sent, "once is enough");
+    Ok(())
+}
+
+/// The older release is live now. What it has itself stays free, and the rest is refused again once it was read.
+#[laravel::test]
+async fn a_rollback_after_a_failed_setup_refuses_only_what_that_release_lacks(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let shop = shop(&app).await?;
+    let older = older_release(&shop).await?;
+    choose(&app, &shop, json!({ "mode": "on" })).await?;
+    let before = last(&shop);
+    failed_setup(&app, &shop).await?;
+    roll_back(&app, &shop, &older, true).await?;
+    counted(&shop, &[]);
+    upkeep(&app, &shop).await;
+    assert_eq!(last(&shop).pages, [Check::SecretFiles], "nobody has read it yet");
+    was_read(&shop, Some(vec![Check::DatabaseTools]), false).await?;
+    upkeep(&app, &shop).await;
+    let pages = vec![Check::Wordpress, Check::SecretFiles];
+    assert_eq!(last(&shop), Protection { pages, ..before });
+    Ok(())
+}
+
+/// A deploy took rules out, and the setup that should bring all of them does not reach the server either. The next
+/// visit still knows which ones are missing.
+#[laravel::test]
+async fn a_setup_that_the_server_did_not_take_forgets_no_page_rules(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let shop = shop(&app).await?;
+    let older = older_release(&shop).await?;
+    choose(&app, &shop, json!({ "mode": "on" })).await?;
+    let before = last(&shop);
+    let deployment = roll_back(&app, &shop, &older, false).await?;
+    assert_eq!(deployment.status, DeploymentStatus::Failed);
+    assert_eq!(last(&shop).pages, [Check::SecretFiles]);
+
+    answers(&shop, "protection.apply", FakeResponse::exit(1).stderr("no space left"));
+    let site = Box::pin(fails_to_set_up(&app, &shop)).await?;
+    assert_eq!(site.setup_status, SetupStatus::Failed);
+
+    answers(&shop, "protection.apply", FakeResponse::ok());
+    counted(&shop, &[]);
+    let sent = shop.sent("protection.apply").len();
+    upkeep(&app, &shop).await;
+    assert_eq!(shop.sent("protection.apply").len(), sent + 1);
+    assert_eq!(last(&shop), before);
+    let site = shop.fresh().await?;
+    assert!(!site.protection_unsure && site.protection_freed.is_none());
+    Ok(())
+}
+
+/// The server took the rules of the older release, and the panel never heard so. What that release has itself must
+/// not be refused again.
+#[laravel::test]
+async fn an_answer_that_got_lost_before_a_rollback_refuses_no_page_of_that_release(
+    app: Application,
+) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let shop = shop(&app).await?;
+    let older = older_release(&shop).await?;
+    choose(&app, &shop, json!({ "mode": "on" })).await?;
+    let before = last(&shop);
+    failed_setup(&app, &shop).await?;
+    answers(&shop, "protection.apply", FakeResponse::exit(255));
+    let deployment = roll_back(&app, &shop, &older, true).await?;
+    assert_eq!(deployment.status, DeploymentStatus::Succeeded);
+    assert!(shop.fresh().await?.protection_unsure);
+
+    answers(&shop, "protection.apply", FakeResponse::ok());
+    counted(&shop, &[]);
+    was_read(&shop, Some(vec![Check::DatabaseTools]), false).await?;
+    upkeep(&app, &shop).await;
+    let pages = vec![Check::Wordpress, Check::SecretFiles];
+    assert_eq!(last(&shop), Protection { pages, ..before });
+    assert!(!shop.fresh().await?.protection_unsure);
+    Ok(())
+}
+
+/// A rollback is the way out of an outage. The protection never stands in its way.
+#[laravel::test]
+async fn a_rollback_goes_on_when_the_rules_cannot_be_changed(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let shop = shop(&app).await?;
+    let older = older_release(&shop).await?;
+    choose(&app, &shop, json!({ "mode": "on" })).await?;
+    answers(
+        &shop,
+        "protection.apply",
+        FakeResponse::exit(1).stderr("nginx: configuration file test failed"),
+    );
+    let deployment = roll_back(&app, &shop, &older, true).await?;
+    assert_eq!(deployment.status, DeploymentStatus::Succeeded);
+    let site = shop.fresh().await?;
+    assert_eq!(
+        (site.current_release_id, site.protection_unsure),
+        (Some(older.id), true)
+    );
+
+    answers(&shop, "protection.apply", FakeResponse::ok());
+    counted(&shop, &[]);
+    upkeep(&app, &shop).await;
+    assert_eq!(last(&shop).pages, [Check::SecretFiles]);
+    assert!(!shop.fresh().await?.protection_unsure);
+    Ok(())
+}
+
+/// Watch refuses nothing, so there is nothing to let through.
+#[laravel::test]
+async fn a_rollback_changes_no_rules_that_only_watch(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let shop = shop(&app).await?;
+    let older = older_release(&shop).await?;
+    choose(&app, &shop, json!({ "mode": "watch" })).await?;
+    let sent = shop.sent("protection.apply").len();
+    roll_back(&app, &shop, &older, true).await?;
+    assert_eq!(shop.sent("protection.apply").len(), sent);
+    Ok(())
+}
+
+/// A deploy can bring such a page too.
+#[laravel::test]
+async fn a_deploy_lets_the_pages_of_the_new_release_through_first(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let shop = shop(&app).await?;
+    choose(&app, &shop, json!({ "mode": "on" })).await?;
+    support::github_app(&shop.team).await?;
+    let mut newer = Release::factory().for_(Release::site, &shop.site).create().await?;
+    support::built_by_run(&mut newer, 555).await?;
+    let http = Arc::new(FakeHttpClient::new());
+    support::github_answers_for_deploy(&http, &newer.sha);
+    app.swap(GitHub::fake(http));
+    let site = shop.fresh().await?;
+    let live = Release::find_or_fail(site.current_release_id.or_abort(404)?).await?;
+    support::switch_from(&shop.runner, &live.sha);
+    shop.runner.on_key("site.answer", FakeResponse::ok().stdout("200"));
+    let deployment = deployments::deploy(&site, &newer, Trigger::Manual, Actor::User(&shop.owner)).await?;
+    let id = deployment.id;
+    Box::pin(app.job(RunDeployment { deployment }).into_future())
+        .await
+        .assert_succeeded();
+    assert_eq!(Deployment::find_or_fail(id).await?.status, DeploymentStatus::Succeeded);
+    assert!(before_the_switch(&shop), "{:?}", shop.runner.keys());
+    assert_eq!(last(&shop).pages, [Check::SecretFiles]);
     Ok(())
 }
 

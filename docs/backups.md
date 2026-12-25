@@ -41,6 +41,7 @@ Sites have no schedule until you turn it on.
 - **The first copy starts at once.** As soon as it is in your bucket, Sokmo [restores it as a test](#the-weekly-restore-test). The page shows each step, and for many sites how far each server is. You can close it, Sokmo goes on. A good copy from the last hour in the same bucket counts as the first one. One that is just on its way to another bucket does not: the first copy follows it. When you send the schedule to another bucket later, the next copy is the first one there, and Sokmo tests it right away too.
 - **One at a time.** Each server makes one copy or one test at a time, so with many sites the first day takes a while. A deploy goes first, as always.
 - **The first copy failed?** The page says why and what to do. **Try again** starts at once, and Sokmo also tries once more by itself after 10 minutes. A copy that you start yourself stays until you delete it. If you send it to another bucket than the schedule, the first copy of the schedule follows.
+- **A copy in another bucket stands for itself.** It takes the place of no run of the schedule, and it does not end a problem of the schedule: that ends with a good copy in the schedule's own bucket. If you make one while the second try of the schedule waits, that try follows 10 minutes after your copy.
 - **When.** After that, each site gets its own fixed minute between 01:00 and 05:00, in the time zone of the person who turned it on. "Every 6 hours" goes on from there. Summer time is taken care of.
 - **The panel was off?** A missed backup starts when the panel is back. Several missed ones become one.
 - **It is late?** A backup is as old as its beginning. If it was on its way for long, such as while the bucket had trouble, the next one starts as soon as it is done. After a backup that kept the server at work until the next run, the server gets a rest until the run after that.
@@ -99,7 +100,7 @@ How much storage it needs: one backup times the days you keep, and four times th
 A backup is only good if it can be restored. So once a week Sokmo takes the newest good backup of each site with a schedule, restores it into a temporary database on the site's database server, looks for every table, counts the rows and removes it again. The site and its database are not touched. There is nothing to turn on.
 
 - **When.** The first copy is tested right after it was made, at any time of the day, and before the server makes the first copy of its next site. If an older copy of the site is being tested then, the first one follows. After that, each site has its own day and minute, between 01:00 and 05:00 in the time zone of its schedule, two hours away from its backup.
-- **Everything else goes first.** A server runs one test at a time, and none during a backup, a restore, a deploy or the setup of a site. A deploy or a restore that you start stops a running test, and the test runs again later. A backup waits for the test that runs.
+- **Everything else goes first.** A server runs one test at a time, and none during a backup, a restore, a deploy, the setup of a site or the installation of MySQL or MariaDB. A deploy, a restore or an installation that you start stops a running test, and the test runs again later. A backup waits for the test that runs. An installation also waits, up to 30 minutes, while the server installs a PHP version. During a backup, a restore of yours, the removal of a PHP version or a change of a site's PHP it does not begin, and Sokmo says so at once. A [build](builds.md) holds up only the tests of the server that builds.
 - **Test now** on the site's **Backups** tab starts one at any time. **Stop** ends it.
 - **Your own restore counts too.** If you restore the newest backup within 3 days before the test, that is the test of this week.
 - **It reads the whole backup** from your bucket each time. Some storage services charge for that.
@@ -125,9 +126,9 @@ Every hour, Sokmo deletes scheduled backups that are older than you chose. It de
 - a backup that a restore is reading
 - backups that a person started
 - backups of a site that you removed, or whose schedule is off
-- all backups of a site while its backups or its restore tests fail, or while the last good one is older than 2 days
+- all backups of a site while its backups or its restore tests fail, or while the last good one in the bucket of its schedule is older than 2 days
 
-If the bucket does not answer, the backup stays in the list and Sokmo tries again later.
+If the bucket does not answer, the backup stays in the list and Sokmo tries again later. It looks at these rules again each time before it deletes a file. A backup that you delete yourself goes in any case.
 
 ## Alerts
 
@@ -239,15 +240,17 @@ For a removed site, another server, or when the panel is gone. You need the back
 
 ```sh
 age --decrypt -i sokmo-backup-key.txt -o restore.dump shop.example.com-20261222-020000.dump.age
-createdb -T template0 shop_restored
-pg_restore --no-owner --no-privileges --exit-on-error -d shop_restored restore.dump
+createdb -T template0 shop_restored &&
+  pg_restore --no-owner --no-privileges --exit-on-error -d shop_restored restore.dump
 ```
 
-This makes a new database and leaves the old one alone. On a Sokmo server, run `createdb` and `pg_restore` as `postgres`, which must be able to read the file:
+This makes a new database and leaves the old one alone. Run the second command as one, with its `&&`: if there is a database with this name already, it stops there and changes nothing. Write another name in both places and run it again.
+
+On a Sokmo server, run `createdb` and `pg_restore` as `postgres`, which must be able to read the file:
 
 ```sh
-sudo -u postgres createdb -T template0 shop_restored
-sudo -u postgres pg_restore --no-owner --no-privileges --exit-on-error -d shop_restored < restore.dump
+sudo -u postgres createdb -T template0 shop_restored &&
+  sudo -u postgres pg_restore --no-owner --no-privileges --exit-on-error -d shop_restored < restore.dump
 ```
 
 Look at your newest records to check it. Then delete `restore.dump`: it is not encrypted.
@@ -256,9 +259,11 @@ A backup of MySQL ends with `.sql.gz.age`. It needs MySQL of the same version (9
 
 ```sh
 age --decrypt -i sokmo-backup-key.txt -o restore.sql.gz shop.example.com-20261222-020000.sql.gz.age
-mysql -e 'CREATE DATABASE `shop_restored` CHARACTER SET utf8mb4'
-gunzip -c restore.sql.gz | mysql --binary-mode shop_restored
+mysql -e 'CREATE DATABASE `shop_restored` CHARACTER SET utf8mb4' &&
+  gunzip -c restore.sql.gz | mysql --binary-mode shop_restored
 ```
+
+**Never read the file into a database that you use.** It drops each table before it makes it again, so what was in there is gone. The `&&` takes care of that: when the name is taken, nothing is read.
 
 On a Sokmo server, run `mysql` as `root`. The views, triggers, routines and events then belong to `root`, so give the login of the app rights on the new database before it uses them. MySQL begins to run the events at once. Afterwards delete `restore.sql.gz`.
 

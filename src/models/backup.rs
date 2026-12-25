@@ -71,6 +71,12 @@ pub struct Backup {
     pub upload_open: bool,
     /// When to try again to remove those parts.
     pub clean_up_at: Option<Timestamp>,
+    /// When a person asked to delete it. Empty for one that Sokmo marked because it is past its time.
+    #[serde(skip)]
+    pub deletion_asked_at: Option<Timestamp>,
+    /// Since when its file may be gone: Sokmo told storage to delete it because it is past its time.
+    #[serde(skip)]
+    pub deletion_sent_at: Option<Timestamp>,
     /// The PostgreSQL major version that made it. It restores into this one or a newer one.
     pub postgres_version: Option<i16>,
     /// The key of the [`DatabaseKind`] it is of. Read it with [`Backup::program`].
