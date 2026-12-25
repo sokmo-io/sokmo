@@ -31,6 +31,7 @@ pub fn environment_failure(site: &Site, reason: &str) -> Notice {
             severity: Severity::Danger,
             url: Some(panel_url(&format!("/sites/{}/environment", site.public_id))),
             facts: vec![Fact::new("Site", &site.domain)],
+            picture: None,
         },
     }
 }
@@ -47,6 +48,7 @@ pub fn database_password_stuck(site: &Site, reason: &str) -> Notice {
             severity: Severity::Danger,
             url: Some(panel_url(&format!("/sites/{}/database", site.public_id))),
             facts: vec![Fact::new("Site", &site.domain)],
+            picture: None,
         },
     }
 }
@@ -62,6 +64,7 @@ pub fn site_removal_failure(site: &Site, reason: &str) -> Notice {
             severity: Severity::Danger,
             url: Some(panel_url(&format!("/sites/{}", site.public_id))),
             facts: vec![Fact::new("Site", &site.domain)],
+            picture: None,
         },
     }
 }
@@ -140,6 +143,7 @@ fn protection_notice(site: &Site, title: String, text: String, severity: Severit
             severity,
             url: Some(panel_url(&format!("/sites/{}/protection", site.public_id))),
             facts: vec![Fact::new("Site", &site.domain)],
+            picture: None,
         },
     }
 }
@@ -155,6 +159,7 @@ pub async fn deploy_start_failed(site: &Site, sha: &str, reason: &str) {
             severity: Severity::Danger,
             url: Some(panel_url(&format!("/sites/{}", site.public_id))),
             facts: vec![Fact::new("Site", &site.domain), Fact::new("Release", sha)],
+            picture: None,
         },
     })
     .await;
@@ -287,6 +292,7 @@ pub async fn deploy_finished(
             severity,
             url: Some(panel_url(&format!("/deployments/{}", deployment.public_id))),
             facts,
+            picture: None,
         },
     })
     .await?;
@@ -343,13 +349,14 @@ pub async fn provision_finished(server: &Server, outcome: &ProvisionOutcome) {
             severity,
             url: Some(panel_url(&format!("/servers/{}", server.public_id))),
             facts,
+            picture: None,
         },
     })
     .await;
 }
 
 /// How near a change must be for the alert to name it.
-const NEAR_MINUTES: i64 = 30;
+pub(super) const NEAR_MINUTES: i64 = 30;
 
 /// The alert when a site has failed `failures` checks in a row. `status_code` is the last answer,
 /// 0 when there was none.
@@ -386,6 +393,7 @@ pub fn site_down(site: &Site, failures: u32, status_code: i32, changed: Option<&
             severity: Severity::Danger,
             url: Some(panel_url(&format!("/sites/{}", site.public_id))),
             facts,
+            picture: None,
         },
     }
 }
@@ -427,6 +435,7 @@ pub fn site_recovered(site: &Site, outage: &SeenOutage) -> Notice {
             severity: Severity::Success,
             url: Some(panel_url(&format!("/sites/{}", site.public_id))),
             facts: vec![Fact::new("Site", site.domain.as_str())],
+            picture: None,
         },
     }
 }
@@ -460,6 +469,7 @@ pub(crate) fn scheduler_status(site: &Site, stopped: bool, last_run_at: Option<T
             severity,
             url: Some(panel_url(&format!("/sites/{}/logs?source=scheduler", site.public_id))),
             facts: vec![Fact::new("Site", site.domain.as_str())],
+            picture: None,
         },
     }
 }
@@ -493,6 +503,7 @@ pub(crate) fn server_down(server: &Server, since: Timestamp, down: &[String]) ->
             severity: Severity::Danger,
             url: Some(panel_url(&format!("/servers/{}", server.public_id))),
             facts,
+            picture: None,
         },
     }
 }
@@ -544,6 +555,7 @@ pub(crate) fn sites_stopped(server: &Server, change: &ServerChange, down: &[(&Si
                 _ => format!("/servers/{}/updates", server.public_id),
             })),
             facts,
+            picture: None,
         },
     }
 }
@@ -572,6 +584,7 @@ pub(crate) fn services_stopped(server: &Server, change: &ServerChange) -> Notice
             severity: Severity::Danger,
             url: Some(panel_url(&format!("/servers/{}/updates", server.public_id))),
             facts,
+            picture: None,
         },
     }
 }
@@ -640,6 +653,7 @@ pub(crate) fn database_down(
             severity: Severity::Danger,
             url: Some(panel_url(&format!("/servers/{}", server.public_id))),
             facts,
+            picture: None,
         },
     }
 }
@@ -677,6 +691,7 @@ pub(crate) fn database_recovered(
             severity: Severity::Success,
             url: Some(panel_url(&format!("/servers/{}", server.public_id))),
             facts,
+            picture: None,
         },
     }
 }
@@ -737,6 +752,7 @@ pub(crate) fn server_recovered(server: &Server, lasted: Option<&str>, with_sites
             severity: Severity::Success,
             url: Some(panel_url(&format!("/servers/{}", server.public_id))),
             facts: vec![Fact::new("Server", &server.name)],
+            picture: None,
         },
     }
 }
@@ -930,6 +946,7 @@ fn about_backups(
             severity,
             url: Some(panel_url(&path)),
             facts: vec![Fact::new(label, some_of(&domains))],
+            picture: None,
         },
     }
 }
@@ -989,6 +1006,7 @@ pub(crate) fn metric_notice(
             },
             url: Some(panel_url(&format!("/servers/{}", server.public_id))),
             facts,
+            picture: None,
         },
     }
 }
@@ -1003,6 +1021,7 @@ pub fn test_message(channel_name: &str) -> Message {
         severity: Severity::Info,
         url: Some(panel_url("/notifications")),
         facts: Vec::new(),
+        picture: None,
     }
 }
 

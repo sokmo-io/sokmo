@@ -7,6 +7,10 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+Emails have a design now. An alert about a site shows its last checks and what happened around the first one that failed,
+the daily summary draws when something was down, and an invitation says what you may do in the team. They stay readable when
+a mail program turns them dark, load nothing from the internet, and carry the same words as plain text.
+
 A dialog no longer opens on top of another one. When an action asks you to confirm that it is you, the same window changes to
 that step, and **Back** returns to what you were doing with everything still filled in. "Confirm it's you" shows what you are
 about to do and one way to confirm it, with the others below. The security settings, where you add a

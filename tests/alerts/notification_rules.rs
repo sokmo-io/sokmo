@@ -62,6 +62,7 @@ fn notice(team: &Team, event: EventType, severity: Severity, title: &str) -> Not
             severity,
             url: None,
             facts: Vec::new(),
+            picture: None,
         },
     }
 }

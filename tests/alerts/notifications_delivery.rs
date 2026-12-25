@@ -50,6 +50,7 @@ fn message() -> Message {
         severity: Severity::Danger,
         url: Some("http://localhost/sites/7".to_owned()),
         facts: vec![Fact::new("Site", "shop.example.com")],
+        picture: None,
     }
 }
 
@@ -217,7 +218,7 @@ async fn email_without_a_mail_server_fails_at_once_and_is_never_held_or_sent(app
 }
 
 #[laravel::test(app = with_mailer)]
-async fn an_email_channel_sends_plain_text_mail(app: Application) -> laravel::Result<()> {
+async fn an_email_channel_sends_mail_with_plain_text_beside_it(app: Application) -> laravel::Result<()> {
     let mail = mail::fake();
     let _http = client::fake().with("*", 500);
     let channel = email_channel().await?;

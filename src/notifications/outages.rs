@@ -61,11 +61,16 @@ impl Outage {
     /// How long the checks saw it down, up to `end`, and whether that is all: nobody knows about a time
     /// without checks.
     pub(super) fn lasted(&self, end: Timestamp) -> (Duration, bool) {
+        let (since, until) = self.seen(end);
+        let lasted = until.duration_since(since).unsigned_abs();
+        (lasted, until == end && self.seen_again_at.is_none())
+    }
+
+    /// Its last run of failed checks, up to `end`.
+    pub(super) fn seen(&self, end: Timestamp) -> (Timestamp, Timestamp) {
         let goes_on = self.last_failed_at >= quiet_since(end, self.site_id.is_some());
-        let end = if goes_on { end } else { self.last_failed_at };
-        let since = self.seen_again_at.unwrap_or(self.started_at);
-        let lasted = end.duration_since(since).unsigned_abs();
-        (lasted, goes_on && self.seen_again_at.is_none())
+        let until = if goes_on { end } else { self.last_failed_at };
+        (self.seen_again_at.unwrap_or(self.started_at), until)
     }
 
     /// The same in words, such as "4 minutes or more, with a time without checks".

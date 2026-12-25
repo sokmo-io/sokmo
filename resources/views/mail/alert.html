@@ -1,0 +1,30 @@
+{% extends "mail.layout" %}
+{% import "mail.parts" as mail %}
+{% block content %}
+{{ mail.label(color, label) }}
+{{ mail.title(title, lines[0]) }}
+{% for line in lines[1:] %}<p class="txt" style="margin:4px 0 0;font-size:15.5px;line-height:24px;color:#475467;word-break:break-word">{{ line }}</p>{% endfor %}
+{% if outage %}
+<div style="height:22px;line-height:22px;font-size:1px">&nbsp;</div>
+{{ mail.bars(outage.bars, 34, 1.5) }}
+{{ mail.ends(outage.from, outage.to) }}
+{{ mail.heading("What happened") }}
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+{% for step in outage.steps %}<tr>
+<td class="mut" width="50" style="width:50px;padding-top:1px;vertical-align:top;font-size:13px;line-height:21px;color:#667085">{{ step.at }}</td>
+<td width="14" style="width:14px;height:1px;vertical-align:top"><div style="width:10px;height:10px;margin:5px auto 0;border-radius:5px;background:{{ step.color }}"></div>{% if not loop.last %}<div class="rail" style="width:2px;height:calc(100% - 10px);margin:0 auto;background:#e4e7eb"></div>{% endif %}</td>
+<td style="padding:0 0 {% if loop.last %}0{% else %}18px{% endif %} 14px;vertical-align:top;word-break:break-word"><div class="ink" style="font-size:14.5px;line-height:21px;font-weight:600;color:#15171a">{{ step.title }}</div>{% if step.text %}<div class="mut" style="font-size:13.5px;line-height:20px;color:#667085">{{ step.text }}</div>{% endif %}</td>
+</tr>{% endfor %}
+</table>
+{% elif facts %}
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:24px">
+{% for fact in facts %}<tr>
+<td class="mut line" width="124" style="width:124px;padding:11px 12px 11px 0;border-top:1px solid #e4e7eb;vertical-align:top;font-size:13.5px;line-height:20px;color:#667085">{{ fact.label }}</td>
+<td class="ink line" style="padding:11px 0;border-top:1px solid #e4e7eb;vertical-align:top;font-size:14.5px;line-height:20px;font-weight:600;color:#15171a;word-break:break-word">{{ fact.value }}</td>
+</tr>{% endfor %}
+</table>
+{% endif %}
+{% if button %}{{ mail.button(button.text, button.url) }}{% endif %}
+{% if outage and outage.back %}<p class="mut" style="margin:16px 0 0;font-size:13.5px;line-height:20px;color:#667085">It began {{ outage.after }} after a deploy. <a class="ink" href="{{ outage.back }}" style="color:#15171a;font-weight:600;text-decoration:underline">See the releases to go back to</a></p>{% endif %}
+{% endblock %}
+{% block foot %}“{{ channel }}” sends the alerts of {{ team }}. <a class="mut" href="{{ settings }}" style="color:#667085;text-decoration:underline">Choose what it sends</a>{% endblock %}

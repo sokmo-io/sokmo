@@ -1,0 +1,23 @@
+{#- What the emails are made of. Not in layout.html: its names would hide the values of an email. -#}
+{%- macro title(text, below) %}
+<h1 class="big ink" style="margin:8px 0 0;font-size:30px;line-height:36px;font-weight:700;letter-spacing:-.025em;color:#15171a;word-break:break-word">{{ text }}</h1>
+{% if below %}<p class="txt" style="margin:8px 0 0;font-size:15.5px;line-height:24px;color:#475467;word-break:break-word">{{ below }}</p>{% endif %}
+{%- endmacro %}
+{%- macro label(color, text) %}
+<div style="font-size:13px;line-height:18px;font-weight:600;color:{{ color }}"><span style="display:inline-block;width:8px;height:8px;border-radius:4px;background:{{ color }};margin-right:8px;vertical-align:1px"></span>{{ text }}</div>
+{%- endmacro %}
+{%- macro heading(text) %}
+<h2 class="ink line" style="margin:30px 0 14px;padding-top:24px;border-top:1px solid #e4e7eb;font-size:15px;line-height:20px;font-weight:650;color:#15171a">{{ text }}</h2>
+{%- endmacro %}
+{%- macro button(text, url) %}
+<table role="presentation" cellpadding="0" cellspacing="0" class="button" style="margin-top:28px"><tr><td bgcolor="#04806f" style="background:#04806f;border-radius:9px"><a href="{{ url }}" style="display:block;padding:13px 24px;color:#ffffff;font-size:14.5px;line-height:18px;font-weight:600;text-align:center;text-decoration:none">{{ text }}</a></td></tr></table>
+{%- endmacro %}
+{%- macro small(text) %}
+<p class="mut" style="margin:16px 0 0;font-size:13.5px;line-height:20px;color:#667085">{{ text }}</p>
+{%- endmacro %}
+{%- macro bars(colors, height, gap) %}
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="table-layout:fixed"><tr>{% for color in colors %}<td style="padding:0 {{ gap }}px"><div{% if color == "#c3e6df" %} class="calm"{% endif %} style="height:{{ height }}px;line-height:{{ height }}px;font-size:1px;border-radius:2px;background:{{ color }}">&nbsp;</div></td>{% endfor %}</tr></table>
+{%- endmacro %}
+{%- macro ends(left, right) %}
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:8px"><tr><td class="mut" style="font-size:12px;line-height:16px;color:#667085">{{ left }}</td><td class="mut" align="right" style="font-size:12px;line-height:16px;color:#667085">{{ right }}</td></tr></table>
+{%- endmacro -%}

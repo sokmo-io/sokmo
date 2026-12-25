@@ -55,3 +55,12 @@ The channel shows the reason under **Last** or **Test**.
 - **Sent, but nothing arrives.** Look in the spam folder, then in Resend's own list of emails.
 
 Messages from before the panel had a mail server are not sent later. They stay in **Recent deliveries** as failed.
+
+## What an email looks like
+
+Every email has one light design that stays readable when a mail program turns its colours over, as Gmail does in dark mode.
+Apple Mail gets its own dark colours. The small mark is a part of the email, so opening one asks no server for anything and
+nobody learns when you read it. The same words go along as plain text.
+
+The views are in `resources/views/mail`. `layout.html` is the frame and `parts.html` holds the title, the bars and the
+button.

@@ -1,12 +1,13 @@
 //! Sending one delivery to its channel, in the format each service expects.
 
 use laravel::http::client::{self, PendingRequest, reqwest};
-use laravel::mail::{self, Mailable, Message as Email};
+use laravel::mail;
 use serde_json::{Value, json};
 use url::Url;
 
+use crate::models::Team;
 use crate::notifications::{
-    Channel, ChannelKind, ChannelSecrets, Delivery, Message, NotificationSettings, Severity, truncate,
+    AlertEmail, Channel, ChannelKind, ChannelSecrets, Delivery, Message, NotificationSettings, Severity, truncate,
 };
 use crate::services::public_http::{ResolveError, Resolver};
 pub use crate::services::public_http::{is_local_name, is_public_ip};
@@ -69,10 +70,14 @@ pub async fn send(
             post(request, settings).await
         }
         ChannelSecrets::Email { address } => {
-            let email = AlertEmail {
-                subject: message.title.clone(),
-                text: plain_text(message),
-            };
+            let team = Team::query()
+                .filter(Team::id.eq(channel.team_id))
+                .value(Team::name)
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            let email = AlertEmail::new(channel, &team, delivery);
             match mail::to(address.as_str()).send(email).await {
                 Ok(_) => Ok(None),
                 Err(error) => Err(Failure {
@@ -148,18 +153,6 @@ async fn guarded_post(raw: &str, settings: &NotificationSettings) -> Result<Pend
     Ok(host.pin(client::post(raw)))
 }
 
-/// The email a channel of kind `email` receives: plain text, no template.
-pub struct AlertEmail {
-    pub subject: String,
-    pub text: String,
-}
-
-impl Mailable for AlertEmail {
-    fn build(&self) -> laravel::Result<Email> {
-        Ok(Email::new().subject(&self.subject).text(&self.text))
-    }
-}
-
 fn event_name(delivery: &Delivery) -> String {
     serde_json::to_value(delivery.event)
         .ok()
@@ -233,7 +226,7 @@ fn telegram_body(chat_id: &str, message: &Message) -> Value {
     })
 }
 
-fn plain_text(message: &Message) -> String {
+pub(super) fn plain_text(message: &Message) -> String {
     let mut text = format!("{}\n\n{}", message.title, message.text);
     if !message.facts.is_empty() {
         text.push('\n');
