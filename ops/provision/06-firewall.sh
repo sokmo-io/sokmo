@@ -11,6 +11,8 @@
 # Input:  SOKMO_PANEL_IP  optional; the panel's public address(es), IPv4 or IPv6,
 #                         with an optional /prefix, separated by spaces or commas.
 #                         fail2ban never bans them.
+#         SOKMO_PANEL_SEEN optional; the one address the panel comes from, as this server sees
+#                         it. Sokmo sends it, and it counts when SOKMO_PANEL_IP is empty.
 #         SOKMO_KEEP_OPEN optional; ports of a database that ran here before Sokmo, each for one
 #                         address, separated by spaces: 3306@203.0.113.9. Everybody else is kept out.
 # Run as root: ssh root@<ip> "SOKMO_PANEL_IP=198.51.100.7 bash -s" < 06-firewall.sh
@@ -52,6 +54,7 @@ check_ubuntu || exit 2
 command -v ufw >/dev/null || fail 2 "ufw is not installed (step 2 installs it)."
 command -v fail2ban-client >/dev/null || fail 2 "fail2ban is not installed (step 2 installs it). Run step 2 again."
 
+jail=/etc/fail2ban/jail.d/sokmo.local
 # The panel's addresses, checked before anything changes. python3 is part of
 # Ubuntu (and fail2ban runs on it), and knows every valid IPv4 and IPv6 form.
 panel_ips=${SOKMO_PANEL_IP:-}
@@ -61,6 +64,13 @@ if ((${#panel_ips[@]} > 0)); then
     python3 -c 'import ipaddress, sys
 for a in sys.argv[1:]: ipaddress.ip_network(a, strict=False)' "${panel_ips[@]}" 2>/dev/null ||
         fail 2 "SOKMO_PANEL_IP must be IP addresses or networks (such as 198.51.100.7 or 2001:db8::/64), got: ${SOKMO_PANEL_IP}"
+elif [[ ${SOKMO_PANEL_SEEN:-} =~ ^[0-9a-fA-F:.]+$ ]] &&
+    python3 -c 'import ipaddress, sys; ipaddress.ip_address(sys.argv[1])' "$SOKMO_PANEL_SEEN" 2>/dev/null; then
+    # Not from SSH_CONNECTION: someone who runs this step by hand is not the panel.
+    panel_ips=("$SOKMO_PANEL_SEEN")
+elif [[ -f $jail ]]; then
+    # Run again by hand: the panel stays in the list.
+    read -r -a panel_ips < <(sed -n 's|^ignoreip = 127\.0\.0\.1/8 ::1||p' "$jail") || true
 fi
 
 read -r -a keep_open <<<"${SOKMO_KEEP_OPEN:-}"
@@ -145,7 +155,6 @@ ok "Firewall on: $open open. Incoming traffic denied by default."
 # from the journal, so it works without rsyslog. The panel's addresses and
 # localhost are never banned: the panel opens a new SSH connection for every
 # deploy step. jail.d/*.local is read after Ubuntu's defaults-debian.conf.
-jail=/etc/fail2ban/jail.d/sokmo.local
 jail_ports=$(printf '%s,' "${ssh_ports[@]}")
 jail_desired="# Managed by Sokmo. Edits are overwritten on the next provision.
 [sshd]
@@ -202,7 +211,8 @@ fi
 systemctl enable fail2ban.service >/dev/null
 if ! systemctl is-active --quiet fail2ban.service; then
     systemctl start fail2ban.service
-elif [[ -n $jail_changed ]]; then
+else
+    # Also when the file was right already: a run that stopped here before did not load it.
     fail2ban-client reload >/dev/null
 fi
 # The server takes a moment to load its jails after a start.
@@ -220,6 +230,6 @@ banned=$(awk -F'\t' '/Currently banned:/ { gsub(/[^0-9]/, "", $2); print $2 }' <
 if ((${#panel_ips[@]} > 0)); then
     info "fail2ban never bans: ${panel_ips[*]}"
 else
-    warn "SOKMO_PANEL_IP is not set, so fail2ban could ban the panel after 5 failed SSH logins."
+    warn "The address of the panel is not known, so fail2ban could ban it after 5 failed SSH logins. SOKMO_PANEL_IP sets it."
 fi
 ok "Firewall on, fail2ban guards SSH (${banned:-0} address(es) banned now)"

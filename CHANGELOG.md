@@ -7,6 +7,11 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+**A server knows the panel's address by itself.** Setup turns on a guard that blocks an address after failed SSH logins,
+and it must never block the panel. Until now the owner had to write the address into the panel's `.env` and restart it.
+Now each new server takes the address that the panel comes from. `SOKMO_PANEL_IP` stays for a panel with several addresses
+or one that changes, and always wins ([#795](https://github.com/sokmo-io/sokmo/issues/795)).
+
 **The panel installs with one short line**, `curl -fsSL https://sokmo.io/install.sh | sudo bash`, once the first release is
 out. It looks at the server, asks for the domain, the email and the web server, and says at once when the domain does not
 lead to this server yet. Each part of the work has one line with its time, and the full output is in

@@ -407,7 +407,7 @@ async fn the_panel_ip_reaches_the_firewall_step(app: Application) -> laravel::Re
         .find(|command| command.key == "provision.firewall")
         .expect("the firewall step ran");
     let (assignments, _) = firewall.script.split_once(" bash -c ").expect("a provision step");
-    assert!(assignments.ends_with(" SOKMO_PANEL_IP='198.51.100.7, 2001:db8::/64'"));
+    assert!(assignments.contains(" SOKMO_PANEL_IP='198.51.100.7, 2001:db8::/64' "));
 
     Ok(())
 }

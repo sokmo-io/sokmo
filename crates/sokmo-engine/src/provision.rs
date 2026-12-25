@@ -287,8 +287,14 @@ impl ProvisionPlan {
             (1u8..).zip(role.steps(server.web_server)).zip(&scripts.scripts).take(7)
         {
             let display = format!("bash ops/provision/{}", script.name);
+            // Read before sudo, which drops the variable: the address this server sees the panel come from.
+            let (seen, send) = if key == "firewall" {
+                ("seen=${SSH_CONNECTION:-}\n", " SOKMO_PANEL_SEEN=\"${seen%% *}\"")
+            } else {
+                ("", "")
+            };
             let line = format!(
-                "set -eu\n{sudo}env{assignments} bash -c {} {}\n",
+                "set -eu\n{seen}{sudo}env{assignments}{send} bash -c {} {}\n",
                 quote(&script.contents),
                 quote(&script.name)
             );
@@ -965,6 +971,94 @@ echo "$desired""#
                 .unwrap();
             assert_eq!(output.status.code(), Some(if passes { 0 } else { 2 }), "{rules}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_firewall_step_hears_where_the_panel_comes_from() {
+        let mut list = scripts().scripts().to_vec();
+        list[5].contents = "echo \"[$SOKMO_PANEL_SEEN]\"".into();
+        // Like sudo on a server, which drops what it does not know.
+        let sudo = "sudo() { shift; env -u SSH_CONNECTION \"$@\"; }\n";
+        for user in ["root", "ubuntu"] {
+            let plan = ProvisionPlan::new(&server(user), ProvisionScripts::new(list.clone()).unwrap(), &[]).unwrap();
+            assert!(plan.commands().iter().all(|command| {
+                command.script.contains("SOKMO_PANEL_SEEN=") == (command.key == "provision.firewall")
+            }));
+            for (connection, seen) in [
+                (Some("198.51.100.7 50000 203.0.113.9 22"), "[198.51.100.7]"),
+                (Some("2001:db8::7 50000 2001:db8::9 22"), "[2001:db8::7]"),
+                (None, "[]"),
+            ] {
+                let mut bash = std::process::Command::new("bash");
+                bash.env_remove("SSH_CONNECTION")
+                    .args(["-c", &format!("{sudo}{}", plan.commands()[5].script)]);
+                if let Some(connection) = connection {
+                    bash.env("SSH_CONNECTION", connection);
+                }
+                let output = bash.output().unwrap();
+                assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+                assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), seen, "{user}");
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fail2ban_spares_the_panel_and_nobody_else() {
+        let script = include_str!("../../../ops/provision/06-firewall.sh");
+        let check = &script[script.find("panel_ips=${").unwrap()..script.find("read -r -a keep_open").unwrap()];
+        let list = script.lines().find(|line| line.starts_with("ignoreip = ")).unwrap();
+        let list = list.trim_end_matches('"');
+        let own = "127.0.0.1/8 ::1";
+        let jail = std::env::temp_dir().join(format!("sokmo-jail-{}", std::process::id()));
+        let spares = |set: &str, seen: Option<&str>| {
+            let mut bash = std::process::Command::new("bash");
+            bash.env("SOKMO_PANEL_IP", set)
+                .env("SSH_CONNECTION", "192.0.2.50 50000 203.0.113.9 22")
+                .env("jail", &jail)
+                .env_remove("SOKMO_PANEL_SEEN")
+                .args(["-c", &format!("set -eu\n{check}\necho \"{list}\"")]);
+            if let Some(seen) = seen {
+                bash.env("SOKMO_PANEL_SEEN", seen);
+            }
+            let output = bash.output().unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            String::from_utf8_lossy(&output.stdout).trim().to_owned()
+        };
+        for (set, seen, spared) in [
+            ("", Some("198.51.100.7"), "127.0.0.1/8 ::1 198.51.100.7"),
+            ("", Some("2001:db8::7"), "127.0.0.1/8 ::1 2001:db8::7"),
+            // What the owner set counts alone.
+            (
+                "203.0.113.0/24, 2001:db8::/64",
+                Some("198.51.100.7"),
+                "127.0.0.1/8 ::1 203.0.113.0/24 2001:db8::/64",
+            ),
+            // By hand: the person at the keyboard is not the panel.
+            ("", None, own),
+            ("", Some(""), own),
+            ("", Some("0.0.0.0/0"), own),
+            ("", Some("999.1.1.1"), own),
+            ("", Some("fe80::1%eth0"), own),
+            ("", Some("198.51.100.7\nenabled = false"), own),
+        ] {
+            assert_eq!(spares(set, seen), format!("ignoreip = {spared}"), "{set:?} {seen:?}");
+        }
+
+        // A run by hand keeps the list, and a new address of the panel takes its place.
+        for known in [
+            "ignoreip = 127.0.0.1/8 ::1 198.51.100.7 2001:db8::7",
+            "ignoreip = 127.0.0.1/8 ::1",
+        ] {
+            std::fs::write(&jail, format!("[sshd]\n{known}\n")).unwrap();
+            assert_eq!(spares("", None), known);
+            assert_eq!(
+                spares("", Some("198.51.100.8")),
+                "ignoreip = 127.0.0.1/8 ::1 198.51.100.8"
+            );
+        }
+        std::fs::remove_file(&jail).unwrap();
     }
 
     #[cfg(unix)]
