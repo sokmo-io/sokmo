@@ -48,7 +48,7 @@ gpgv --keyring "$PWD/release.gpg" SHA256SUMS.sig SHA256SUMS &&
     sha256sum --check --strict --ignore-missing SHA256SUMS
 ```
 
-Replace `v0.1.0` with the expected tag. For the agent's list of parts, look for `# sokmo-agent agent-v0.15.0` instead.
+Replace `v0.1.0` with the expected tag. For the agent's list of parts, look for `# sokmo-agent agent-v0.16.0` instead.
 For key rotation, update the embedded key, the fingerprint in both release workflows and this document together. Obtain the updated installer from the reviewed release.
 
 Maintainers must configure the Actions secret `RELEASE_SIGNING_KEY` in `sokmo-io/sokmo` with the
