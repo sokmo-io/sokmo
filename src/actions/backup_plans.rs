@@ -9,7 +9,6 @@ use laravel::time::Timestamp;
 use laravel::validation::invalid;
 use serde_json::json;
 
-use super::databases::no_backups;
 use super::status_report::array;
 use super::{backups, restore_tests, storage};
 use crate::models::{
@@ -48,8 +47,6 @@ pub struct Changed {
     /// agent, and how many sites that were.
     pub servers: Vec<String>,
     pub on_old_servers: u64,
-    /// Why the rest got no plan: Sokmo cannot make backups of their database yet.
-    pub not_yet: Option<String>,
     /// How many sites make their first copy now.
     pub first: u64,
 }
@@ -115,21 +112,14 @@ pub async fn configure(
             without_database: 0,
             servers: Vec::new(),
             on_old_servers: 0,
-            not_yet: None,
             first: 0,
         };
         let mut begins = Vec::new();
-        let mut not_ready = 0;
         let old_servers = if on { not_on_agent(team_id).await? } else { Vec::new() };
         for site in sites.iter().filter(|site| !site.removing()) {
             let plan = plans.iter_mut().find(|plan| plan.site_id == site.id);
             if on && !with_database.contains(&site.id) {
                 changed.without_database += 1;
-                continue;
-            }
-            if on && let Some(reason) = no_backups(site, "backups") {
-                changed.not_yet.get_or_insert(reason);
-                not_ready += 1;
                 continue;
             }
             let was = plan.as_ref().map_or(BackupEvery::Off, |plan| plan.every);
@@ -220,9 +210,6 @@ pub async fn configure(
             })
             .await?;
             changed.sites.push(site.domain.clone());
-        }
-        if let Some(reason) = changed.not_yet.as_ref().filter(|_| not_ready == sites.len()) {
-            invalid!(plan => reason.clone());
         }
         // Nothing would run, and only the page of the server can change that.
         if on && changed.on_old_servers == sites.len() as u64 && changed.on_old_servers > 0 {
@@ -317,7 +304,7 @@ pub(super) async fn place_of(site_id: u64) -> laravel::Result<Option<u64>> {
 /// site locked.
 pub(super) async fn make_room_for_first(site: &Site, ended: &Backup) -> laravel::Result<()> {
     let not_wanted = ended.first && ended.stopping == Some(StopCause::Person);
-    if not_wanted || no_backups(site, "backups").is_some() {
+    if not_wanted {
         return Ok(());
     }
     let place = place_of(site.id).await?;
@@ -436,7 +423,7 @@ async fn plan_new_sites() -> laravel::Result<()> {
          JOIN sites ON sites.team_id = defaults.team_id AND sites.removing_at IS NULL AND sites.setup_status = 'ok'
          JOIN site_databases ON site_databases.site_id = sites.id AND site_databases.created_at > defaults.created_at
          JOIN servers ON servers.id = COALESCE(sites.database_server_id, sites.server_id) AND servers.ssh_user = {agent}
-         WHERE defaults.storage_connection_id IS NOT NULL AND sites.database_kind IN ('postgresql', 'mysql')
+         WHERE defaults.storage_connection_id IS NOT NULL AND sites.database_kind IN ('postgresql', 'mysql', 'mariadb')
             AND NOT EXISTS (SELECT 1 FROM backup_plans WHERE backup_plans.site_id = sites.id)
          ORDER BY sites.id"
     )
@@ -452,7 +439,7 @@ async fn plan_new_site(site_id: u64) -> laravel::Result<()> {
     let first = db::transaction(async |_| {
         // The lock that `configure` and a second scheduler wait for.
         let site = backups::lock_sites(&[site_id]).await?.pop();
-        let Some(site) = site.filter(|site| !site.removing() && no_backups(site, "backups").is_none()) else {
+        let Some(site) = site.filter(|site| !site.removing()) else {
             return Ok(Vec::new());
         };
         let default = async || BackupDefault::first_where(BackupDefault::team_id.eq(site.team_id)).await;
@@ -586,7 +573,7 @@ async fn start_one(site_id: u64) -> laravel::Result<()> {
             .first()
             .await?;
         let now = laravel::now().timestamp();
-        let site = site.filter(|site| !site.removing() && no_backups(site, "backups").is_none());
+        let site = site.filter(|site| !site.removing());
         let (Some(site), Some(mut plan)) = (site, plan) else {
             return Ok(());
         };

@@ -548,9 +548,14 @@ async fn install_again(user: &User, site: &Site) -> laravel::Result<()> {
             .first_or_fail()
             .await?;
         let kind = site.database_program();
+        if server.id != site.server_id
+            && let Some(reason) = database_programs::too_old(&Server::find_or_fail(site.server_id).await?, kind)
+        {
+            invalid!(setup => reason);
+        }
         let last = ServerDatabase::on(server.id).await?.map(|added| added.version);
         let offered = |version: &String| kind.offered(php_versions::today()).any(|one| one == version);
-        let version = last.filter(offered).unwrap_or_else(|| kind.suggested().to_owned());
+        let version = database_programs::usual_version(server.id, kind, last.filter(offered)).await?;
         let asked = Asked {
             kind: "setup",
             version: "setup",
@@ -588,6 +593,14 @@ pub async fn create(user: &User, team_id: u64, input: NewSite) -> laravel::Resul
     Ok((site, server))
 }
 
+/// What most apps of this kind use. The form suggests the same: `suggestedDatabase` in `databaseChoice.ts`.
+pub const fn usual_database(runtime: Runtime) -> DatabaseKind {
+    match runtime {
+        Runtime::Php => DatabaseKind::Mysql,
+        Runtime::Rust | Runtime::Go => DatabaseKind::Postgresql,
+    }
+}
+
 /// The program of a new site, and where its data is.
 fn chosen_database(input: &NewSite, combined: bool) -> laravel::Result<(&str, DatabaseKind)> {
     let sqlite = input.database_kind.as_deref() == Some("sqlite");
@@ -598,18 +611,19 @@ fn chosen_database(input: &NewSite, combined: bool) -> laravel::Result<(&str, Da
         None => "server",
     };
     let kind = match (place, input.database_kind.as_deref()) {
-        ("file", None | Some("sqlite")) | (_, None) => DatabaseKind::Postgresql,
+        ("file", None | Some("sqlite")) | ("none", None) => DatabaseKind::Postgresql,
+        (_, None) => usual_database(input.runtime),
         ("file", _) | (_, Some("sqlite")) => {
             invalid!(database_kind => "Only SQLite is a file in the folder of the site.");
         }
         ("none", _) => invalid!(database_kind => "Leave this out for a site without a database."),
         (_, Some(key)) => match DatabaseKind::from_key(key) {
-            Some(kind @ (DatabaseKind::Postgresql | DatabaseKind::Mysql)) => kind,
-            _ => invalid!(database_kind => "Choose PostgreSQL, MySQL or SQLite."),
+            Some(kind) => kind,
+            None => invalid!(database_kind => "Choose MySQL, MariaDB, PostgreSQL or SQLite."),
         },
     };
     if input.database_version.is_some() && matches!(place, "file" | "none") {
-        invalid!(database_version => "Only MySQL and PostgreSQL have a version to choose.");
+        invalid!(database_version => "Only MySQL, MariaDB and PostgreSQL have a version to choose.");
     }
     Ok((place, kind))
 }
@@ -627,12 +641,15 @@ async fn give_program(
         .iter()
         .find(|program| program.kind == kind && program.state != ProgramState::Failed);
     let Some(there) = there else {
-        let version = version.unwrap_or(kind.suggested());
+        let version = match version {
+            Some(version) => version.to_owned(),
+            None => database_programs::usual_version(server.id, kind, None).await?,
+        };
         let asked = Asked {
             kind: "database_kind",
             version: "database_version",
         };
-        let queued = database_programs::begin(user, server, kind.key(), version, &asked).await?;
+        let queued = database_programs::begin(user, server, kind.key(), &version, &asked).await?;
         return Ok((true, queued));
     };
     if version.is_some_and(|version| version != there.version) {
@@ -712,6 +729,15 @@ async fn save(user: &User, team_id: u64, input: NewSite) -> laravel::Result<(Sit
             _ => invalid!(database => "Choose local, server, file or none."),
         };
         let keeper = host.or((database == "local").then_some(&server));
+        // Both agents work on it: the one opens the database, and the other gives the site its address.
+        if kind != DatabaseKind::Postgresql
+            && let Some(keeper) = keeper
+            && let Some(reason) = [&server, keeper]
+                .into_iter()
+                .find_map(|server| database_programs::too_old(server, kind))
+        {
+            invalid!(database_kind => reason);
+        }
         let (waits, installation) = match keeper {
             Some(keeper) => Box::pin(give_program(user, keeper, kind, input.database_version.as_deref())).await?,
             None => (false, None),
@@ -781,7 +807,7 @@ async fn save(user: &User, team_id: u64, input: NewSite) -> laravel::Result<(Sit
         }
         let database_role = match input.database_user.clone() {
             Some(_) if matches!(database, "file" | "none") => {
-                invalid!(database_user => "Only a PostgreSQL or MySQL database has a user.")
+                invalid!(database_user => "Only a database in MySQL, MariaDB or PostgreSQL has a user.")
             }
             Some(name) if !sokmo_engine::target::is_friendly_name(&name) => {
                 invalid!(database_user => "Use 3–32 lowercase letters, digits, dashes or underscores. Start with a letter and avoid reserved names.")

@@ -60,7 +60,7 @@ pub fn sign_in(site: &SiteTarget, agent: bool, host: &str, password: &str) -> Re
 }
 
 /// The size of each of these sites' databases in PostgreSQL, as `name|bytes`, in one round trip. The agent
-/// knows those in MySQL itself, and asks for 15 seconds at most. A database that does not answer in 5
+/// knows those in MySQL and MariaDB itself, and asks for 15 seconds at most. A database that does not answer in 5
 /// seconds is left out. What came before the time is over counts, so the first of `sites` are the surest.
 pub fn sizes(sites: &[SiteTarget], agent: bool, mysql: bool) -> RemoteCommand {
     let ask = |site: &SiteTarget| {

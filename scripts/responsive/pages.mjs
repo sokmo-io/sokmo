@@ -13,6 +13,7 @@ import { arrivalPages } from './arrivalStates.mjs';
 import { connectStates } from './connectStates.mjs';
 import { deployPages } from './deployChanges.mjs';
 import { phpExtensions } from './phpExtensions.mjs';
+import { mariadbStates } from './mariadbStates.mjs';
 import { projectStates } from './projectStates.mjs';
 import { ownPairPages } from './ownPairStates.mjs';
 import { allSecurityPages, securityPages } from './securityPages.mjs';
@@ -119,7 +120,7 @@ const app = {
     unread: ['composer.lock', 'package.json'],
 };
 
-/** A server with PostgreSQL that has, gets or could get MySQL. */
+/** A server with PostgreSQL that has, gets or could get MySQL or MariaDB. */
 const postgres = {
     kind: 'postgresql',
     version: '18',
@@ -140,13 +141,23 @@ const mysql = {
     max_connections: 60,
     until: '2034-04-30',
 };
+const mariadb = {
+    ...mysql,
+    kind: 'mariadb',
+    version: '12.3',
+    release: '12.3.4',
+    connections: 12,
+    until: '2029-06-12',
+};
 const mysqlMemory = { kind: 'mysql', now: 224, most: 736 };
+const mariadbMemory = { kind: 'mariadb', now: 110, most: 688 };
+const eitherMemory = [mysqlMemory, mariadbMemory];
 const databaseMemory = (more) => ({
     total: 3915,
     kept: 640,
     sites: true,
     programs: [{ kind: 'postgresql', now: 212, most: 896 }],
-    offered: null,
+    offered: [],
     ...more,
 });
 const mysqlOffer = {
@@ -158,6 +169,16 @@ const mysqlOffer = {
     ],
     refusal: null,
 };
+const mariadbOffer = {
+    kind: 'mariadb',
+    suggested: '12.3',
+    versions: [
+        { version: '12.3', until: '2029-06-12' },
+        { version: '11.8', until: '2028-06-04' },
+    ],
+    refusal: null,
+};
+const offers = [mysqlOffer, mariadbOffer];
 const both = databaseMemory({ programs: [{ kind: 'postgresql', now: 212, most: 640 }, mysqlMemory] });
 const mysqlJob = (state, more) => ({
     kind: 'mysql',
@@ -226,7 +247,7 @@ const programsPage = (programs, more, server) => ({
         programs,
         can_start: true,
         memory: databaseMemory(),
-        offer: null,
+        offers: [],
         installation: null,
         ...more,
     },
@@ -372,7 +393,7 @@ const chosen = (
     seen,
     props: {
         github_connected: true,
-        new_program: newProgram,
+        new_programs: newPrograms,
         ...props,
         ...(props.servers && { servers: withPrograms(props.servers) }),
         ...(props.database_servers && { database_servers: withPrograms(props.database_servers) }),
@@ -413,6 +434,7 @@ const phpApp = {
     ...app,
     kind: found('laravel_php', 'composer.json'),
     laravel: found('10.48.22', 'composer.lock'),
+    laravel_major: 10,
     language: missing,
     package_manager: missing,
     node: missing,
@@ -467,7 +489,7 @@ const apps = {
     unread: false,
 };
 /** What a server has for the database of a new site. */
-const databaseHost = (programs, memory, refusal = null) => ({
+const databaseHost = (programs, memory, refusals = {}) => ({
     programs: programs.map(({ kind, version, state, until }, index) => ({
         kind,
         version,
@@ -477,15 +499,15 @@ const databaseHost = (programs, memory, refusal = null) => ({
         used_by: index ? 1 : 14,
     })),
     memory,
-    refusal,
+    refusals,
 });
-const roomForMysql = databaseMemory({ offered: mysqlMemory });
+const roomForMore = databaseMemory({ offered: eitherMemory });
 const shopServer = {
     ...longNamed,
     name: 'app-1',
     sites: 2,
     databases: {
-        ...databaseHost([postgres], databaseMemory({ kept: 600, offered: mysqlMemory })),
+        ...databaseHost([postgres], databaseMemory({ kept: 600, offered: eitherMemory })),
         programs: [
             {
                 kind: 'postgresql',
@@ -501,13 +523,14 @@ const shopServer = {
 const mysqlApp = {
     ...phpApp,
     laravel: found('13.2.0', 'composer.lock'),
+    laravel_major: 13,
     frontend: found({ pages: 'inertia', library: 'react' }, 'package.json'),
     database: found('mysql', '.env.example'),
 };
 const keepers = [
-    ['production-frankfurt-shared-database-server-1', [postgres], roomForMysql],
+    ['production-frankfurt-shared-database-server-1', [postgres], roomForMore],
     ['production-frankfurt-shared-database-server-2', [postgres, mysql], both],
-    ...Array.from({ length: 18 }, (_, n) => [`db-${n + 3}`, [postgres], roomForMysql]),
+    ...Array.from({ length: 18 }, (_, n) => [`db-${n + 3}`, [postgres], roomForMore]),
 ].map(([name, programs, memory], n) => ({
     id: `db-${n}`,
     name,
@@ -515,7 +538,9 @@ const keepers = [
     databases: databaseHost(programs, memory && { ...memory, sites: false }),
 }));
 const appOnly = { ...longNamed, role: 'app', databases: databaseHost([], databaseMemory({ programs: [] })) };
-const { refusal: _, ...newProgram } = mysqlOffer;
+const newPrograms = offers.map(({ kind, suggested, versions }) => ({ kind, suggested, versions }));
+const notBoth = (there) => `${there} is on this server already. A server has MySQL or MariaDB, not both.`;
+const rustApp = { ...mysqlApp, kind: found('laravel_rust', 'Cargo.toml'), database: found('mariadb', 'compose.yaml') };
 const withDatabase = (name, props, project = mysqlApp) =>
     chosen(
         `database-${name}`,
@@ -528,22 +553,65 @@ const longServer = (databases) => [{ ...longNamed, databases }];
 const databaseChoices = [
     withDatabase('new', { repo: 'acme/shop', servers: [shopServer] }),
     withDatabase('other', { repo: 'acme/shop', servers: [shopServer], press: ['PostgreSQL'] }),
-    withDatabase('long', { servers: longServer(databaseHost([postgres], roomForMysql)) }),
-    withDatabase('there', { servers: longServer(databaseHost([postgres, mysql], both)) }),
+    withDatabase('long', { servers: longServer(databaseHost([postgres], roomForMore)) }),
+    withDatabase('mariadb', { servers: longServer(databaseHost([postgres], roomForMore)), press: ['MariaDB'] }),
+    withDatabase(
+        'mariadb-app',
+        { servers: longServer(databaseHost([postgres], roomForMore)) },
+        { ...mysqlApp, database: found('mariadb', '.env.example') },
+    ),
+    chosen(
+        'database-three',
+        { ...rustApp, laravel: found('0.4.0', 'Cargo.lock') },
+        { ...unsure, workflow: true },
+        { path: '/sites/create?server=a', servers: longServer(databaseHost([postgres], roomForMore)) },
+    ),
+    withDatabase(
+        'old-laravel',
+        { servers: longServer(databaseHost([postgres], roomForMore)) },
+        { ...mysqlApp, laravel: found('10.48.22', 'composer.lock'), laravel_major: 10 },
+    ),
+    withDatabase('there', {
+        servers: longServer(databaseHost([postgres, mysql], both, { mariadb: notBoth('MySQL') })),
+    }),
+    withDatabase('there-mariadb', {
+        servers: longServer(
+            databaseHost(
+                [postgres, mariadb],
+                databaseMemory({ programs: [{ kind: 'postgresql', now: 212, most: 640 }, mariadbMemory] }),
+                { mysql: notBoth('MariaDB') },
+            ),
+        ),
+    }),
     withDatabase('installing', {
-        servers: longServer(databaseHost([postgres, { ...mysql, state: 'installing' }], both)),
+        servers: longServer(
+            databaseHost([postgres, { ...mysql, state: 'installing' }], both, { mariadb: notBoth('MySQL') }),
+        ),
     }),
     withDatabase('refused', {
         servers: longServer(
             databaseHost(
                 [postgres],
                 databaseMemory({ total: 961, kept: 384, programs: [{ kind: 'postgresql', now: 90, most: 448 }] }),
-                `MySQL beside PostgreSQL needs a server with 2 GB of memory, and ${longNamed.name} has less.`,
+                Object.fromEntries(
+                    ['MySQL', 'MariaDB'].map((name) => [
+                        name.toLowerCase(),
+                        `${name} beside PostgreSQL needs a server with 2 GB of memory, and ${longNamed.name} has less.`,
+                    ]),
+                ),
             ),
         ),
     }),
+    withDatabase('reserved', {
+        servers: longServer({
+            ...databaseHost([postgres], databaseMemory({ offered: [mariadbMemory] }), {
+                mysql: `MariaDB 11.8 is only partly installed on ${longNamed.name}, so the server takes no other one. Choose that one, and Sokmo goes on from there.`,
+            }),
+            reserved: { kind: 'mariadb', version: '11.8' },
+        }),
+    }),
     withDatabase('unread', { servers: longServer(databaseHost([postgres], null)) }),
-    withDatabase('sqlite', { servers: longServer(databaseHost([postgres], roomForMysql)), press: ['SQLite'] }),
+    withDatabase('sqlite', { servers: longServer(databaseHost([postgres], roomForMore)), press: ['SQLite'] }),
     withDatabase(
         'fresh',
         { repo: 'acme/shop', servers: [shopServer] },
@@ -553,7 +621,7 @@ const databaseChoices = [
     withDatabase('remote-many', { servers: [appOnly], database_servers: keepers }),
     withDatabase('remote-none', { servers: [appOnly], database_servers: [] }),
     withDatabase('elsewhere', {
-        servers: longServer(databaseHost([postgres], roomForMysql)),
+        servers: longServer(databaseHost([postgres], roomForMore)),
         database_servers: keepers.slice(0, 2),
         press: ['A database somewhere else, or none', 'Somewhere else, or none'],
     }),
@@ -732,7 +800,7 @@ const repositories = [
             others: { 'folder=': { ...phpInside, workflow: true, workflow_file: 'deploy-the-shop.yml' } },
         },
     ),
-    chosen('other-branch', { ...plainPhp, laravel: found('10.48.2', 'composer.lock') }, phpAnswer, {
+    chosen('other-branch', { ...plainPhp, laravel: found('10.48.2', 'composer.lock'), laravel_major: 10 }, phpAnswer, {
         press: ['main', 'feature/'],
         others: { 'branch=feature': { ...phpInside, workflow: true } },
     }),
@@ -1663,34 +1731,59 @@ export function pages({
             name: 'server-mysql-offer',
             path: `/servers/${longServer}/databases?q=customer`,
             props: programsPage([postgres], {
-                offer: mysqlOffer,
-                memory: databaseMemory({ offered: mysqlMemory }),
+                offers,
+                memory: databaseMemory({ offered: eitherMemory }),
             }),
-            press: ['Add MySQL'],
+            press: ['Add MySQL or MariaDB'],
+        },
+        {
+            name: 'server-mariadb-offer',
+            path: `/servers/${longServer}/databases?q=customer&add=mariadb`,
+            props: programsPage([postgres], {
+                offers,
+                memory: databaseMemory({ offered: eitherMemory }),
+            }),
+        },
+        {
+            name: 'server-mariadb-only',
+            path: `/servers/${longServer}/databases?q=customer&add=mysql`,
+            props: programsPage([postgres], {
+                offers: [
+                    {
+                        ...mysqlOffer,
+                        refusal:
+                            'The maker of this database has no packages for the ARM processor of this server. Use a server with an Intel or AMD processor.',
+                    },
+                    mariadbOffer,
+                ],
+                memory: databaseMemory({ offered: [mariadbMemory] }),
+            }),
         },
         {
             name: 'server-mysql-tight',
             path: `/servers/${longServer}/databases?q=customer`,
             props: programsPage([postgres], {
-                offer: mysqlOffer,
+                offers,
                 memory: databaseMemory({
                     total: 1963,
                     kept: 1420,
                     programs: [{ kind: 'postgresql', now: 212, most: 384 }],
-                    offered: { kind: 'mysql', now: 224, most: 352 },
+                    offered: [
+                        { kind: 'mysql', now: 224, most: 352 },
+                        { kind: 'mariadb', now: 110, most: 256 },
+                    ],
                 }),
             }),
-            press: ['Add MySQL'],
+            press: ['Add MySQL or MariaDB'],
         },
         {
             name: 'server-mysql-refused',
             path: `/servers/${server}/databases`,
             props: programsPage([postgres], {
-                offer: {
-                    ...mysqlOffer,
-                    refusal:
-                        'MySQL beside PostgreSQL needs a server with 2 GB of memory, and acme-logistics-eu-central-production-app-server-01 has less.',
-                },
+                offers: offers.map((offer) => ({
+                    ...offer,
+                    refusal: `${offer.kind === 'mysql' ? 'MySQL' : 'MariaDB'} beside PostgreSQL needs a server with 2 GB of memory, and acme-logistics-eu-central-production-app-server-01 has less.`,
+                })),
             }),
         },
         {
@@ -1718,8 +1811,8 @@ export function pages({
             name: 'server-mysql-failed',
             path: `/servers/${server}/databases`,
             props: programsPage([postgres, { ...mysql, state: 'failed' }], {
-                offer: mysqlOffer,
-                memory: databaseMemory({ offered: mysqlMemory }),
+                offers,
+                memory: databaseMemory({ offered: eitherMemory }),
                 installation: mysqlJob('failed', {
                     finished_at: new Date().toISOString(),
                     error: `The server could not read the package source of MySQL. ${longText}`,
@@ -1730,6 +1823,13 @@ export function pages({
             name: 'server-mysql-ready',
             path: `/servers/${longServer}/databases`,
             props: programsPage([postgres, mysql], { memory: both }),
+        },
+        {
+            name: 'server-mariadb-ready',
+            path: `/servers/${server}/databases`,
+            props: programsPage([postgres, mariadb], {
+                memory: databaseMemory({ programs: [{ kind: 'postgresql', now: 212, most: 640 }, mariadbMemory] }),
+            }),
         },
         {
             name: 'server-mysql-ready-few',
@@ -1826,6 +1926,7 @@ export function pages({
         ...allSecurityPages,
         { name: 'server-tuning', path: `/servers/${longServer}/tuning` },
         ...tuningPages(longServer),
+        ...mariadbStates(longServer, liveLogOf),
         { name: 'server-updates', path: `/servers/${longServer}/updates` },
         {
             name: 'server-logs',
@@ -2816,6 +2917,7 @@ export function fleetPages({ server, project, site }) {
             name: `server-${tab}`,
             path: `/servers/${server}/${tab}`,
         })),
+        ...mariadbStates(server, liveLogOf),
         { name: 'projects', path: '/projects' },
         { name: 'project', path: `/projects/${project}` },
         ...projectStates(`/projects/${project}`).filter(({ name }) => name.startsWith('project-fleet')),

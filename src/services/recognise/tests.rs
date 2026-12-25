@@ -351,6 +351,74 @@ fn laravel_for_rust_under_another_name_or_in_a_workspace() {
     assert_eq!(seen(&[("Cargo.toml", two)]).database, Answer::default());
 }
 
+/// A locked version, or the lower end. With only an upper end it is the newest one below that.
+#[test]
+fn the_main_version_of_laravel_in_a_php_app() {
+    for (asked, major) in [
+        ("^10.0", Some(10)),
+        ("10.*", Some(10)),
+        ("v10.48.2", Some(10)),
+        (">=10.1 <12", Some(10)),
+        ("<12, >= 11.4", Some(11)),
+        ("10.0 - 11.0", Some(10)),
+        ("^10.0|^11.0", Some(11)),
+        ("^12.0 || ^13.0", Some(13)),
+        ("<11.0", Some(10)),
+        ("< 11.0.0", Some(10)),
+        ("<11", Some(10)),
+        ("<11.0.0-dev", Some(10)),
+        ("<11-beta1", Some(10)),
+        ("<11.0@dev", Some(10)),
+        ("<11.5.0-dev", Some(11)),
+        ("^11.0@beta", Some(11)),
+        ("<=10.48", Some(10)),
+        ("<=11.0", Some(11)),
+        ("<11.5", Some(11)),
+        ("<12", Some(11)),
+        ("<12 <11", Some(10)),
+        ("<0", None),
+        ("!=10.2", None),
+        ("!=10.2 <11", Some(10)),
+        ("^10.0|<9", Some(10)),
+        ("<10|^11", Some(11)),
+        ("dev-main", None),
+        ("*", None),
+        ("^", None),
+    ] {
+        let composer = format!(r#"{{"require":{{"laravel/framework":"{asked}"}}}}"#);
+        assert_eq!(seen(&[("composer.json", &composer)]).laravel_major, major, "{asked}");
+    }
+    let locked = r#"{"packages":[{"name":"laravel/framework","version":"v10.48.2"}]}"#;
+    let composer = r#"{"require":{"laravel/framework":"<12"}}"#;
+    let project = seen(&[("composer.json", composer), ("composer.lock", locked)]);
+    assert_eq!(project.laravel_major, Some(10));
+    assert_eq!(seen(&[("Cargo.toml", CARGO_TOML)]).laravel_major, None);
+}
+
+/// One driver talks to both, so only the address or the image says which one it is.
+#[test]
+fn the_driver_for_mysql_fits_mariadb_too() {
+    let cargo = "[dependencies]\nlaravel-rust = { version = \"0.5\", features = [\"database-mysql\"] }";
+    let seen_with = |name, text| seen(&[("Cargo.toml", cargo), (name, text)]).database;
+    assert_eq!(
+        seen_with(".env.example", "DATABASE_URL=mariadb://shop@127.0.0.1/shop\n"),
+        Answer::guessed(Database::Mariadb, ".env.example")
+    );
+    assert_eq!(
+        seen_with("compose.yaml", "services:\n  db:\n    image: mariadb:12\n"),
+        Answer::guessed(Database::Mariadb, "compose.yaml")
+    );
+    for text in [
+        "DATABASE_URL=mysql://shop@127.0.0.1/shop\n",
+        "DATABASE_URL=postgres://shop@127.0.0.1/shop\n",
+    ] {
+        assert_eq!(
+            seen_with(".env.example", text),
+            Answer::found(Database::Mysql, "Cargo.toml")
+        );
+    }
+}
+
 #[test]
 fn the_old_toolchain_file_is_the_version_alone() {
     let project = seen(&[("Cargo.toml", CARGO_TOML), ("rust-toolchain", "1.99.0\n")]);

@@ -50,14 +50,16 @@ import {
     type FilledIn,
 } from '@/lib/findings';
 import {
+    chosenDatabase,
     databaseCard,
     databaseWarning,
     newDatabaseNames,
     offeredDatabases,
+    programsFor,
     suggestedDatabase,
     type NewDatabase,
 } from '@/lib/databaseChoice';
-import { programNames } from '@/lib/databasePrograms';
+import { memoryWith, programNames } from '@/lib/databasePrograms';
 import { roomiest } from '@/lib/serverRoom';
 import { checkUserName, DatabaseUser, suggestUser, SiteUser } from '@/components/SiteUser';
 import { Alert, ChevronRight, Key } from '@/components/icons';
@@ -270,7 +272,7 @@ export default function SitesCreate({
     database_servers: hosts = [],
     github_connected,
     php: phpDefaults,
-    new_program,
+    new_programs,
     reserved_names,
     site_names,
     reserved_slugs,
@@ -408,16 +410,23 @@ export default function SitesCreate({
     const place = form.data.database;
     // Without a database the cards still show its usual place, and choosing one goes back to it.
     const keeper = place === 'local' || (place === 'none' && own) ? server : (host ?? database_servers[0]);
+    const guest = keeper === server ? undefined : server?.guest_refusals;
     const cards = offeredDatabases(project, runtime).map((kind) =>
-        databaseCard(kind, keeper && (keeper.databases ?? { programs: [], memory: null, refusal: null })),
+        databaseCard(
+            kind,
+            keeper && (keeper.databases ?? { programs: [], memory: null, refusals: {} }),
+            project,
+            guest,
+        ),
     );
-    const possible = (kind: NewDatabase | null) => cards.some((card) => card.kind === kind && !card.refusal);
-    const database_kind =
-        place === 'none' ? null : ([form.data.database_kind, wish.kind, 'postgresql' as const].find(possible) ?? null);
+    const database_kind = place === 'none' ? null : chosenDatabase(cards, form.data.database_kind, wish);
     const database = cards.find((card) => card.kind === database_kind);
     /** Its server has to get the program first. */
-    const installs = database?.state === 'new' && new_program?.kind === database_kind;
-    const database_version = installs ? (form.data.database_version ?? new_program.suggested) : null;
+    const programs = programsFor(new_programs, keeper?.databases);
+    const installs = database?.state === 'new' ? programs?.find(({ kind }) => kind === database_kind) : undefined;
+    // Another server can bring another program, and the version of the last one is none of its own.
+    const versionHere = installs?.versions.find(({ version }) => version === form.data.database_version);
+    const database_version = installs ? (versionHere?.version ?? installs.suggested) : null;
     const databaseNames = [...(server?.taken_names ?? []), ...((place === 'server' && host?.taken_names) || [])];
     const hasUser = place !== 'none' && database_kind !== null && database_kind !== 'sqlite';
     const database_user = hasUser
@@ -1411,6 +1420,7 @@ export default function SitesCreate({
                                         ...data,
                                         ...(place === 'none' && defaults(server_id)),
                                         database_kind: kind,
+                                        database_version: null,
                                     }));
                                 }}
                                 host={keeper}
@@ -1469,8 +1479,10 @@ export default function SitesCreate({
                                                     />
                                                     {database_kind !== 'sqlite' && (
                                                         <p className="text-xs leading-relaxed text-fg-muted">
-                                                            {runtime === 'go' && database_kind === 'mysql'
-                                                                ? 'Laravel for Go needs a private network to MySQL. Setup tests it.'
+                                                            {runtime === 'go' &&
+                                                            database_kind !== null &&
+                                                            database_kind !== 'postgresql'
+                                                                ? `Laravel for Go needs a private network to ${newDatabaseNames[database_kind]}. Setup tests it.`
                                                                 : 'Private network if reachable. Otherwise over the internet, encrypted.'}
                                                         </p>
                                                     )}
@@ -1479,7 +1491,7 @@ export default function SitesCreate({
                                         </Field>
                                     ) : undefined
                                 }
-                                program={new_program}
+                                programs={programs}
                                 version={database_version}
                                 onVersion={(version) => {
                                     form.clearErrors('database_version');
@@ -1558,7 +1570,7 @@ export default function SitesCreate({
                                     className="max-xl:order-5"
                                     server={memoryOf.name}
                                     chosen={database_kind}
-                                    memory={memory ? { ...memory, offered: installs ? memory.offered : null } : null}
+                                    memory={memory ? memoryWith(memory, installs?.kind ?? null) : null}
                                 />
                             )}
                         </>

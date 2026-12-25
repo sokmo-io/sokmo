@@ -32,6 +32,14 @@ pub const MYSQL_SITES_AGENT: (u64, u64, u64) = (0, 15, 0);
 /// The first sokmo-agent that knows MariaDB: it installs it, makes databases in it and backs them up.
 pub const MARIADB_AGENT: (u64, u64, u64) = (0, 17, 0);
 
+/// The first agent that installs this program and keeps sites in it.
+pub fn agent_for(kind: DatabaseKind) -> (u64, u64, u64) {
+    match kind {
+        DatabaseKind::Mariadb => MARIADB_AGENT,
+        DatabaseKind::Postgresql | DatabaseKind::Mysql => MYSQL_SITES_AGENT,
+    }
+}
+
 /// `9.7` as numbers. A dump of one main version reads into the same and into newer ones.
 pub fn main_version(version: &str) -> Option<(u16, u16)> {
     let mut numbers = version.split('.').map(str::parse);

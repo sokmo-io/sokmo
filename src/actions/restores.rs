@@ -18,9 +18,10 @@ use serde_json::{Value, json};
 use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::deploy::keys;
 use sokmo_engine::job::{JobAnswer, JobProblem, JobRequest, JobState, JobStatus, JobStep, SWITCH_NOT_KNOWN};
+use sokmo_engine::mysql::agent_for;
 use sokmo_engine::restore::{Copy, Download, RESTORE_AGENT, copy_name};
 
-use super::databases::{no_backups, not_yet};
+use super::databases::not_yet;
 use super::{
     agent_updates, backup_plans, backups, database_people, database_programs, deploy_changes, deployments,
     php_versions, restore_tests, site_data, storage,
@@ -152,10 +153,10 @@ pub fn shown(asked_for: &[BackupRestore]) -> Option<BackupRestore> {
 }
 
 /// About how much free disk the server asks for before it restores: its own rule, with the usual
-/// room for PostgreSQL's log. A dump of MySQL is text, which gets smaller, and leaves no such log.
+/// room for PostgreSQL's log. A dump of MySQL or MariaDB is text, which gets smaller, and leaves no such log.
 pub fn room_needed(program: DatabaseKind, backup_bytes: i64, live_bytes: Option<i64>) -> i64 {
     const GIB: i64 = 1024 * 1024 * 1024;
-    if program == DatabaseKind::Mysql {
+    if program != DatabaseKind::Postgresql {
         let data = backup_bytes.saturating_mul(8).max(live_bytes.unwrap_or_default());
         return data.saturating_add(GIB / 2);
     }
@@ -801,11 +802,12 @@ async fn send(remote: &dyn Remote, resolver: &Resolver, restore: &mut BackupRest
     if !ssh.agent() {
         return Err(backup_plans::needs_agent(&[server.name]).into());
     }
-    let version = Box::pin(agent_updates::keep_current_now(&ssh, &mut server, RESTORE_AGENT))
+    let needed = RESTORE_AGENT.max(agent_for(site.database_program()));
+    let version = Box::pin(agent_updates::keep_current_now(&ssh, &mut server, needed))
         .await
         .map_err(unexpected)?;
-    if version.is_none_or(|version| version < RESTORE_AGENT) {
-        let (major, minor, patch) = RESTORE_AGENT;
+    if version.is_none_or(|version| version < needed) {
+        let (major, minor, patch) = needed;
         return Err(format!(
             "A restore needs sokmo-agent {major}.{minor}.{patch} on {}, and it could not be updated. Its server page says why.",
             server.name
@@ -925,12 +927,9 @@ async fn prepare(resolver: &Resolver, site: &Site, restore: &BackupRestore) -> R
         "The panel could not start the restore. Try again.".to_owned()
     };
     let program = site.database_program();
-    let refused = if restore.purpose.is_test() {
-        no_backups(site, "restore tests")
-    } else {
-        not_yet(site, "restores")
-    };
-    if let Some(reason) = refused {
+    if !restore.purpose.is_test()
+        && let Some(reason) = not_yet(site, "restores")
+    {
         return Err(reason.into());
     }
     let backup = Backup::query()

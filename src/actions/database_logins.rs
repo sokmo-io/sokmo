@@ -129,6 +129,8 @@ fn parse(raw: &str, php: bool, managed: Option<IpAddr>, encrypted: bool) -> Opti
     let mut url = Url::parse(raw).ok()?;
     match url.scheme() {
         "postgres" | "postgresql" | "mysql" => {}
+        // Every app for MySQL opens MariaDB too, and few of them know this word.
+        "mariadb" => url.set_scheme("mysql").ok()?,
         // Only PHP reads this one, and no database app on a person's computer does.
         "pgsql" if php => url.set_scheme("postgres").ok()?,
         _ => return None,

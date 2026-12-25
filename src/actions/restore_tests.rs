@@ -12,7 +12,6 @@ use serde_json::{Value, json};
 use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::job::{JobAnswer, JobProblem, JobState};
 
-use super::databases::no_backups;
 use super::restores::{End, Fault, Why, seconds};
 use super::status_report::array;
 use super::{backup_plans, backups};
@@ -55,10 +54,7 @@ pub async fn start_due() -> laravel::Result<()> {
 /// The locks make a second scheduler wait, and then find that the next test is in the future.
 async fn start_one(site_id: u64) -> laravel::Result<()> {
     db::transaction(async |_| {
-        let Some(site) = locked(site_id)
-            .await?
-            .filter(|site| no_backups(site, "tests").is_none())
-        else {
+        let Some(site) = locked(site_id).await? else {
             return Ok(());
         };
         let Some(mut plan) = plan_of(site.id).await?.filter(|plan| plan.every != BackupEvery::Off) else {
@@ -93,9 +89,6 @@ async fn start_one(site_id: u64) -> laravel::Result<()> {
 /// worth nothing. Call it with the site and the backup locked. When the server cannot read it, the weekly
 /// one stays as it is. While another copy of the site is tested, it follows with [`first_is_next`].
 pub(super) async fn after_first(site: &Site, backup: &Backup) -> laravel::Result<()> {
-    if no_backups(site, "tests").is_some() {
-        return Ok(());
-    }
     let Some(mut plan) = plan_of(site.id).await?.filter(|plan| plan.every != BackupEvery::Off) else {
         return Ok(());
     };
@@ -224,9 +217,6 @@ pub async fn after_job(id: u64) -> laravel::Result<()> {
 pub async fn start_now(user: &User, site: &Site) -> laravel::Result<()> {
     let restore = db::transaction(async |_| {
         let site = locked(site.id).await?.or_abort(404)?;
-        if let Some(reason) = no_backups(&site, "restore tests") {
-            invalid!(test => reason);
-        }
         let Some(backup) = newest(&site).await? else {
             invalid!(test => "There is no complete backup to test yet.");
         };
@@ -305,14 +295,15 @@ async fn testable(site: &Site) -> laravel::Result<Option<Backup>> {
     Ok(refused(&server, &backup).await?.is_none().then_some(backup))
 }
 
-/// Why this server cannot test a backup: MySQL does not read a dump of a newer version.
+/// Why this server cannot test a backup: MySQL and MariaDB do not read a dump of a newer version.
 pub async fn refused(server: &Server, backup: &Backup) -> laravel::Result<Option<String>> {
-    if backup.program() != DatabaseKind::Mysql {
+    let kind = backup.program();
+    if kind == DatabaseKind::Postgresql {
         return Ok(None);
     }
     let here = ServerDatabase::on(server.id).await?;
     let older = here.is_some_and(|here| backup.newer_than(Some(&here.version)));
-    Ok(older.then(|| JobProblem::OlderPostgres.message_for(DatabaseKind::Mysql).to_owned()))
+    Ok(older.then(|| JobProblem::OlderPostgres.message_for(kind).to_owned()))
 }
 
 async fn enqueue(

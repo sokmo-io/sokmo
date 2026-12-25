@@ -1,23 +1,24 @@
-//! MySQL beside, or in place of, the PostgreSQL of a server: installing it, and what each program uses.
+//! MySQL or MariaDB beside, or in place of, the PostgreSQL of a server: installing it, and what each program uses.
 //! Like a PHP version, it is a job of the server's agent, so it goes on without the panel. See
 //! `docs/decisions/0030-lost-database-connections.md` for what is saved when.
 //!
 //! A new site can ask for a program that its server does not have yet. Nothing but the rows says that it
 //! waits: its setup is pending, and the program is being installed. So a panel that stops forgets nothing.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use laravel::db::{self, Json};
-use laravel::model::{create, row, update};
+use laravel::model::{create, update};
 use laravel::prelude::{Dates, ToSpan};
 use laravel::str::Uuid;
 use laravel::time::Timestamp;
 use laravel::validation::invalid;
 use serde::Serialize;
 use serde_json::json;
-use sokmo_engine::database::DatabaseKind;
+use sokmo_engine::database::{DatabaseKind, DatabaseProgram};
 use sokmo_engine::database_programs::{self, DATABASE_PROGRAMS_AGENT};
 use sokmo_engine::job::{JobAnswer, JobProblem, JobState, JobStatus, JobStep};
+use sokmo_engine::mysql::agent_for;
 use sokmo_engine::php::iso;
 use sokmo_engine::php::room::database_fits;
 
@@ -25,8 +26,8 @@ use super::php_versions::{self, News, agent_refusal, today};
 use super::{agent_updates, backups, php_leftovers, restores};
 use crate::jobs::{InstallDatabase, SetUpSite};
 use crate::models::{
-    ActorType, AuditLog, ConnectToken, LineTone, PhpLine, ProgramState, Server, ServerDatabase, ServerDatabaseReport,
-    ServerMetric, ServerProgram, ServerStatus, SetupStatus, Site, User, second,
+    ActorType, AuditLog, ConnectToken, LineTone, PairState, PhpLine, ProgramState, Server, ServerDatabase,
+    ServerDatabaseReport, ServerMetric, ServerPair, ServerProgram, ServerStatus, SetupStatus, Site, User, second,
 };
 use crate::services::commands;
 use crate::services::jobs::{self, Next};
@@ -34,8 +35,9 @@ use crate::services::remote::{Connection, Remote};
 use crate::support::writes::won;
 
 const ACTION: &str = "server.database_install";
-/// Which programs a person can add. The server's own setup brings PostgreSQL.
-const OFFERED: DatabaseKind = DatabaseKind::Mysql;
+/// Which programs a person can add, the suggested one first. A server has at most one of them, and its own
+/// setup brings PostgreSQL.
+pub const OFFERED: [DatabaseKind; 2] = [DatabaseKind::Mysql, DatabaseKind::Mariadb];
 const MIB: u64 = 1024 * 1024;
 
 /// How long an installation that a new site waits for stands in line behind another job of the server.
@@ -50,7 +52,7 @@ pub struct Offer {
     refusal: Option<String>,
 }
 
-/// The program that Sokmo can add, with its versions.
+/// A program that Sokmo can add, with its versions.
 #[derive(Serialize)]
 pub struct NewProgram {
     kind: DatabaseKind,
@@ -59,19 +61,19 @@ pub struct NewProgram {
 }
 
 impl NewProgram {
-    pub const fn kind_offered() -> DatabaseKind {
-        OFFERED
+    pub fn all() -> Vec<Self> {
+        OFFERED.into_iter().map(Self::of).collect()
     }
 
-    pub fn offered() -> Self {
+    fn of(kind: DatabaseKind) -> Self {
         let choice = |version| {
-            let until = iso(OFFERED.until(version)?);
+            let until = iso(kind.until(version)?);
             Some(Choice { version, until })
         };
         Self {
-            kind: OFFERED,
-            suggested: OFFERED.suggested(),
-            versions: OFFERED.offered(today()).filter_map(choice).collect(),
+            kind,
+            suggested: kind.suggested(),
+            versions: kind.offered(today()).filter_map(choice).collect(),
         }
     }
 }
@@ -88,17 +90,124 @@ impl Offer {
         self.program.kind
     }
 
-    /// Nothing when the server has a second program, or is getting it. After a try that failed it is
-    /// offered again.
-    pub async fn of(server: &Server, added: Option<&ServerDatabase>) -> laravel::Result<Option<Self>> {
-        if added.is_some_and(|added| added.state != ProgramState::Failed) {
-            return Ok(None);
-        }
-        Ok(Some(Self {
-            program: NewProgram::offered(),
-            refusal: refusal(server, OFFERED).await?,
-        }))
+    /// Whether the server can get it.
+    pub fn possible(&self) -> bool {
+        self.refusal.is_none()
     }
+
+    /// Nothing when the server has a second program, or is getting it. After a try that failed all are
+    /// offered again.
+    pub async fn all(server: &Server, added: Option<&ServerDatabase>) -> laravel::Result<Vec<Self>> {
+        if added.is_some_and(|added| added.state != ProgramState::Failed) {
+            return Ok(Vec::new());
+        }
+        let token = ConnectToken::for_server(server.id).await?;
+        let memory = memory(server.id).await?;
+        let bound = Bound::of(&[server.id]).await?.remove(&server.id);
+        let offer = |mut program: NewProgram| {
+            let bound = bound.as_ref();
+            let other = bound.filter(|bound| bound.kind != program.kind);
+            let same = bound.and_then(|bound| program.versions.iter().position(|one| one.version == bound.version));
+            if let Some(at) = same {
+                program.versions = vec![program.versions.swap_remove(at)];
+                program.suggested = program.versions[0].version;
+            }
+            Self {
+                refusal: other
+                    .map(|bound| bound.reason(server))
+                    .or_else(|| refuses(server, program.kind, token.as_ref(), memory)),
+                program,
+            }
+        };
+        Ok(NewProgram::all().into_iter().map(offer).collect())
+    }
+}
+
+/// The one program and version that a server can get for now.
+#[derive(Serialize)]
+pub struct Bound {
+    kind: DatabaseKind,
+    version: String,
+    #[serde(skip)]
+    by: BoundBy,
+}
+
+#[derive(Clone, Copy)]
+enum BoundBy {
+    /// A pair of servers waits for it.
+    Pair,
+    /// Its installation ended halfway.
+    Unfinished,
+    /// It can be there already.
+    Unclear,
+}
+
+impl Bound {
+    /// By the ID of the server.
+    async fn of(servers: &[u64]) -> laravel::Result<HashMap<u64, Self>> {
+        let pairs = ServerPair::query()
+            .filter(ServerPair::database_server_id.is_in(servers) & ServerPair::state.is_in(PairState::OPEN))
+            .filter(ServerPair::database_kind.is_in(OFFERED.map(DatabaseKind::key)))
+            .get()
+            .await?;
+        let failed = ServerDatabase::query()
+            .filter(ServerDatabase::server_id.is_in(servers) & ServerDatabase::state.eq(ProgramState::Failed))
+            .get()
+            .await?;
+        let pairs = pairs.into_iter().map(|pair| {
+            let bound = Self {
+                kind: pair.program(),
+                version: pair.database_version,
+                by: BoundBy::Pair,
+            };
+            (pair.database_server_id, bound)
+        });
+        let reports = ServerDatabaseReport::query()
+            .filter(ServerDatabaseReport::server_id.is_in(servers) & ServerDatabaseReport::unfinished.is_not_null())
+            .get()
+            .await?;
+        let unfinished = reports.into_iter().filter_map(|report| {
+            let Json(half) = report.unfinished?;
+            let bound = Self {
+                kind: half.kind,
+                version: half.version,
+                by: BoundBy::Unfinished,
+            };
+            Some((report.server_id, bound))
+        });
+        // What is on the server, or can be, counts more than what waits, so it comes last.
+        let unclear = failed.into_iter().filter(ServerDatabase::unclear).map(|added| {
+            let bound = Self {
+                kind: added.program(),
+                version: added.version,
+                by: BoundBy::Unclear,
+            };
+            (added.server_id, bound)
+        });
+        Ok(pairs.chain(unfinished).chain(unclear).collect())
+    }
+
+    fn reason(&self, server: &Server) -> String {
+        let (program, name) = (format!("{} {}", self.kind.name(), self.version), &server.name);
+        match self.by {
+            BoundBy::Pair => {
+                format!("{name} waits for {program}, for the app server that it is connected with. Choose that one.")
+            }
+            BoundBy::Unfinished => format!(
+                "{program} is only partly installed on {name}, so the server takes no other one. Choose that one, and \
+                 Sokmo goes on from there."
+            ),
+            BoundBy::Unclear => format!(
+                "Sokmo does not know yet whether {program} is on {name}. It asks when the server answers again. Until \
+                 then only {program} can be tried."
+            ),
+        }
+    }
+}
+
+/// Why the agent of this server is too old for the program, wherever that runs.
+pub(super) fn too_old(server: &Server, kind: DatabaseKind) -> Option<String> {
+    agent_refusal(server, &format!("{} needs", kind.name()), agent_for(kind))
 }
 
 /// Why this server cannot get the program, apart from work that is running there now.
@@ -109,7 +218,7 @@ async fn refusal(server: &Server, kind: DatabaseKind) -> laravel::Result<Option<
 
 fn refuses(server: &Server, kind: DatabaseKind, token: Option<&ConnectToken>, memory: Option<u64>) -> Option<String> {
     let name = kind.name();
-    if let Some(reason) = agent_refusal(server, &format!("{name} needs"), DATABASE_PROGRAMS_AGENT) {
+    if let Some(reason) = too_old(server, kind) {
         return Some(reason);
     }
     // Only the first report of a server names its processor.
@@ -130,34 +239,69 @@ fn refuses(server: &Server, kind: DatabaseKind, token: Option<&ConnectToken>, me
     })
 }
 
-/// Why a new site cannot have the offered program on these servers, by the ID of the server. Those that
-/// have it, or can get it, are left out. The newest metric of each has to be loaded.
+/// Why a new site cannot have one of the offered programs, by the program.
+pub type Refusals = BTreeMap<&'static str, String>;
+
+/// Why a site on this server cannot have its database in a program of another one: both agents work on it.
+pub fn guest_refusals(server: &Server) -> Refusals {
+    let refused = OFFERED.into_iter();
+    refused
+        .filter_map(|kind| Some((kind.key(), too_old(server, kind)?)))
+        .collect()
+}
+
+/// The same for the programs of each of these servers, by its ID, with the only one that it can get when
+/// there is just one. One that is there, or that can come, is not refused. The newest metric of each has to
+/// be loaded.
 pub async fn refusals(
     servers: &[Server],
     programs: &HashMap<u64, Vec<ServerProgram>>,
-) -> laravel::Result<HashMap<u64, String>> {
+) -> laravel::Result<HashMap<u64, (Refusals, Option<Bound>)>> {
     let tokens = ConnectToken::query()
         .filter(ConnectToken::server_id.is_in(servers.iter().map(|server| server.id)))
         .get()
         .await?;
-    let refusal = |server: &Server| {
-        let second = programs.get(&server.id).and_then(|programs| second(programs));
-        match second {
-            Some(OFFERED) => return None,
-            Some(_) => return Some(JobProblem::OtherDatabaseProgram.message().to_owned()),
+    let ids: Vec<u64> = servers.iter().map(|server| server.id).collect();
+    let mut bound = Bound::of(&ids).await?;
+    let there = |server: &Server| programs.get(&server.id).and_then(|programs| second(programs));
+    let refusal = |server: &Server, kind: DatabaseKind, bound: Option<&Bound>| {
+        match there(server) {
+            Some(there) if there == kind => return too_old(server, kind),
+            Some(there) => return Some(other_program(there)),
             None => {}
+        }
+        if let Some(bound) = bound.filter(|bound| bound.kind != kind) {
+            return Some(bound.reason(server));
         }
         let token = tokens.iter().find(|token| token.server_id == server.id);
         let total = server.latest_metric.as_ref().and_then(|metric| metric.mem_total_bytes);
         let memory = total
             .and_then(|bytes| u64::try_from(bytes).ok())
             .map(|bytes| bytes / MIB);
-        refuses(server, OFFERED, token, memory).or_else(|| php_versions::away(server))
+        refuses(server, kind, token, memory).or_else(|| php_versions::away(server))
     };
-    Ok(servers
-        .iter()
-        .filter_map(|server| Some((server.id, refusal(server)?)))
-        .collect())
+    let mut all = |server: &Server| {
+        let bound = bound.remove(&server.id).filter(|_| there(server).is_none());
+        let refused = OFFERED.into_iter();
+        let refused = refused.filter_map(|kind| Some((kind.key(), refusal(server, kind, bound.as_ref())?)));
+        (refused.collect(), bound)
+    };
+    Ok(servers.iter().map(|server| (server.id, all(server))).collect())
+}
+
+/// The version that a server gets when nobody chose one: the only possible one, or the one of the last try.
+pub(super) async fn usual_version(server_id: u64, kind: DatabaseKind, last: Option<String>) -> laravel::Result<String> {
+    let bound = Bound::of(&[server_id]).await?.remove(&server_id);
+    let bound = bound.filter(|bound| bound.kind == kind).map(|bound| bound.version);
+    Ok(bound.or(last).unwrap_or_else(|| kind.suggested().to_owned()))
+}
+
+/// Why MySQL and MariaDB do not go together.
+pub(super) fn other_program(there: DatabaseKind) -> String {
+    format!(
+        "{} is on this server already. A server has MySQL or MariaDB, not both.",
+        there.name()
+    )
 }
 
 /// The memory of a server in MiB, from its newest reading.
@@ -219,24 +363,37 @@ pub(super) async fn begin(
     asked: &Asked,
 ) -> laravel::Result<Option<u64>> {
     let of_kind = || asked.kind.to_owned();
-    let Some(kind) = DatabaseKind::from_key(kind).filter(|kind| *kind == OFFERED) else {
-        invalid!(of_kind() => format!("Sokmo can add {} to a server.", OFFERED.name()));
+    let Some(kind) = DatabaseKind::from_key(kind).filter(|kind| OFFERED.contains(kind)) else {
+        invalid!(of_kind() => "Sokmo can add MySQL or MariaDB to a server.");
     };
     let name = kind.name();
     if !kind.offered(today()).any(|offered| offered == version) {
         let versions: Vec<_> = kind.offered(today()).collect();
         invalid!(asked.version.to_owned() => format!("Choose {name} {}.", versions.join(" or ")));
     }
-    let added = ServerDatabase::on(server.id).await?;
+    // The care of the server can find the program at this moment, and it locks only this row.
+    let added = ServerDatabase::query()
+        .filter(ServerDatabase::server_id.eq(server.id))
+        .lock_for_update()
+        .first()
+        .await?;
     match &added {
         Some(added) if added.installing() && added.program() == kind => return Ok(None),
         Some(added) if added.state == ProgramState::Ready && added.program() == kind => {
             invalid!(of_kind() => format!("{} has {name} {} already.", server.name, added.version));
         }
         Some(added) if added.state != ProgramState::Failed => {
-            invalid!(of_kind() => JobProblem::OtherDatabaseProgram.message());
+            invalid!(of_kind() => other_program(added.program()));
         }
         _ => {}
+    }
+    if let Some(bound) = Bound::of(&[server.id]).await?.remove(&server.id) {
+        if bound.kind != kind {
+            invalid!(of_kind() => bound.reason(server));
+        }
+        if bound.version != version {
+            invalid!(asked.version.to_owned() => bound.reason(server));
+        }
     }
     if let Some(reason) = refusal(server, kind).await? {
         invalid!(of_kind() => reason);
@@ -250,13 +407,15 @@ pub(super) async fn begin(
     let log = Json(vec![step(format!("{} asked for {name} {version}", user.name))]);
     let id = match added {
         Some(mut added) => {
+            // It can still work there, or be done: see `resume`.
+            let lost_job = added.job_id.filter(|_| added.unclear());
             update!(added {
                 kind: kind.key(),
                 version,
                 state: ProgramState::Installing,
                 error: None::<String>,
                 actor: &user.name,
-                job_id: None::<Uuid>,
+                job_id: lost_job,
                 log,
                 output_seen: None::<i32>,
                 sent_at: None::<Timestamp>,
@@ -377,7 +536,7 @@ pub async fn move_along() -> laravel::Result<()> {
 async fn wake_sites() -> laravel::Result<()> {
     let waiting = Site::query()
         .filter(Site::setup_status.eq(SetupStatus::Pending) & Site::removing_at.is_null())
-        .filter(Site::database_kind.eq(OFFERED.key()))
+        .filter(Site::database_kind.is_in(OFFERED.map(DatabaseKind::key)))
         .with(Site::server)
         .get()
         .await?;
@@ -400,13 +559,105 @@ pub async fn advance(remote: &dyn Remote, id: u64) -> laravel::Result<Next> {
         return Ok(Next::Over);
     }
     let server = Server::find_or_fail(added.server_id).await?;
-    if added.job_id.is_some() {
-        return Box::pin(follow(remote, added, &server)).await;
+    match added.job_id {
+        Some(job) if added.sent_at.is_none() => return Box::pin(resume(remote, &added, &server, job)).await,
+        Some(_) => return Box::pin(follow(remote, added, &server)).await,
+        None => {}
     }
     match Box::pin(send(remote, &added, server)).await {
         Ok(again) => Ok(again),
-        Err(reason) => over(&added, Some(reason)).await,
+        Err(reason) => over(&added, Some(reason), true).await,
     }
+}
+
+/// Begins a new try after one whose end nobody heard. The server says first how that one ended, and what it
+/// has. Until then its job stays written down.
+async fn resume(remote: &dyn Remote, added: &ServerDatabase, server: &Server, job: Uuid) -> laravel::Result<Next> {
+    let heard = async {
+        let connection = remote.connect(server).await?;
+        match lost_job(&connection, job).await? {
+            // `follow` goes on with it.
+            Some(status) if still_runs(&status) => {
+                update!(running(added) { sent_at: Some(laravel::now().timestamp()) }).await?;
+            }
+            Some(status) if status.state == JobState::Succeeded => {
+                return end(&connection, added, server, &status).await;
+            }
+            _ if has(&Box::pin(read(&connection, server.id)).await?, added) => return over(added, None, true).await,
+            _ => {
+                update!(running(added) { job_id: None::<Uuid> }).await?;
+            }
+        }
+        Ok::<_, laravel::Error>(Next::Ask)
+    };
+    match heard.await {
+        Ok(next) => Ok(next),
+        Err(error) => {
+            tracing::warn!(server_database_id = added.id, %error, "could not ask about a lost installation");
+            let reason = format!(
+                "{} did not say how the last try ended. Check the server and try again.",
+                server.name
+            );
+            over(added, Some(reason), false).await
+        }
+    }
+}
+
+/// What the server wrote down about a job. Without a record that anybody can read, only what the server has
+/// tells how it ended.
+async fn lost_job(connection: &Connection, job: Uuid) -> laravel::Result<Option<JobStatus>> {
+    match jobs::status(connection, &job.to_string()).await {
+        Ok(JobAnswer::Job(status)) => Ok(Some(status)),
+        Ok(_) => Ok(None),
+        Err(error) if error.is::<jobs::UnreadableJob>() => {
+            tracing::warn!(%job, %error, "could not read the job of a lost installation");
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn still_runs(job: &JobStatus) -> bool {
+    job.state == JobState::Running || (job.state == JobState::Unknown && job.finished_at.is_none())
+}
+
+/// Saves the end that the server told.
+async fn end(
+    connection: &Connection,
+    added: &ServerDatabase,
+    server: &Server,
+    status: &JobStatus,
+) -> laravel::Result<Next> {
+    // First the numbers, so the page that says "ready" has them. It is ready without them too.
+    let report = Box::pin(read(connection, server.id)).await;
+    if let Err(error) = &report {
+        tracing::warn!(server_id = server.id, %error, "could not read the database programs after an installation");
+    }
+    let reason = match status.state {
+        JobState::Succeeded => None,
+        // Cut off after its last step.
+        _ if report.as_ref().is_ok_and(|report| has(report, added)) => None,
+        JobState::Stopped => Some("It was stopped on the server. Try again: what is there already stays.".into()),
+        _ => Some(explain(status, added.program())),
+    };
+    // A failure can leave packages. Until the server says so or not, nothing else is possible there.
+    let known = reason.is_none() || report.is_ok();
+    over(added, reason, known).await
+}
+
+/// Whether the server has what this try was for.
+fn has(report: &ServerDatabaseReport, added: &ServerDatabase) -> bool {
+    found(&report.programs) == Some((added.program(), added.version.as_str()))
+}
+
+/// MySQL or MariaDB in the answer of a server, with the version that a person chooses.
+fn found(programs: &[DatabaseProgram]) -> Option<(DatabaseKind, &'static str)> {
+    programs.iter().find_map(|program| {
+        let (kind, has) = (program.kind, &program.version);
+        let mut versions = kind.versions().iter();
+        let version = versions.find(|one| has == *one || has.starts_with(&format!("{one}.")))?;
+        (kind != DatabaseKind::Postgresql).then_some((kind, *version))
+    })
 }
 
 /// An error is the reason a person reads: nothing was changed then.
@@ -421,15 +672,12 @@ async fn send(remote: &dyn Remote, added: &ServerDatabase, mut server: Server) -
         tracing::warn!(server_database_id = id, %error, "could not connect to install a database program");
         format!("Could not connect to {}. Check the server and try again.", server.name)
     })?;
-    let has = Box::pin(agent_updates::keep_current_now(
-        &connection,
-        &mut server,
-        DATABASE_PROGRAMS_AGENT,
-    ))
-    .await
-    .map_err(unexpected)?;
-    if has.is_none_or(|has| has < DATABASE_PROGRAMS_AGENT) {
-        let reason = agent_refusal(&server, &format!("{} needs", kind.name()), DATABASE_PROGRAMS_AGENT);
+    let needed = agent_for(kind);
+    let has = Box::pin(agent_updates::keep_current_now(&connection, &mut server, needed))
+        .await
+        .map_err(unexpected)?;
+    if has.is_none_or(|has| has < needed) {
+        let reason = agent_refusal(&server, &format!("{} needs", kind.name()), needed);
         return Err(reason.unwrap_or_else(|| format!("{} did not say which agent it has. Try again.", server.name)));
     }
     // Saved before it is sent: after a lost connection, the ID is how the panel finds the job.
@@ -507,14 +755,14 @@ async fn follow(remote: &dyn Remote, added: ServerDatabase, server: &Server) -> 
     let status = match news {
         News::Job(status) => status,
         News::NotYet => return Ok(Next::Ask),
-        News::NeverStarted(reason) => return over(&added, Some(reason)).await,
+        News::NeverStarted(reason) => return over(&added, Some(reason), true).await,
         News::Lost => {
             let reason = format!(
                 "Sokmo could not reach {} for two hours, so it does not know how this ended. Try again: what is \
                  there already stays.",
                 server.name
             );
-            return over(&added, Some(reason)).await;
+            return over(&added, Some(reason), false).await;
         }
         News::Silent(note) => {
             if added.error.as_ref() != Some(&note) {
@@ -541,21 +789,10 @@ async fn follow(remote: &dyn Remote, added: ServerDatabase, server: &Server) -> 
         })
         .await?;
     }
-    let reason = match status.state {
-        JobState::Running => return Ok(Next::Ask),
-        JobState::Unknown if status.finished_at.is_none() => return Ok(Next::Ask),
-        JobState::Succeeded => None,
-        JobState::Stopped => Some("It was stopped on the server. Try again: what is there already stays.".into()),
-        JobState::Failed | JobState::Unknown => Some(explain(&status, added.program())),
-    };
-    // First the numbers, so the page that says "ready" has them. It is ready without them too.
-    if reason.is_none()
-        && let Some(connection) = &connection
-        && let Err(error) = Box::pin(read(connection, server.id)).await
-    {
-        tracing::warn!(server_id = server.id, %error, "could not read the database programs after an installation");
+    match &connection {
+        Some(connection) if !still_runs(&status) => end(connection, &added, server, &status).await,
+        _ => Ok(Next::Ask),
     }
-    over(&added, reason).await
 }
 
 /// The same try, while it runs. A new one after it has another job.
@@ -601,8 +838,9 @@ fn explain(job: &JobStatus, kind: DatabaseKind) -> String {
     }
 }
 
-/// Saves how it ended, once, and only for the try that `added` is.
-async fn over(added: &ServerDatabase, reason: Option<String>) -> laravel::Result<Next> {
+/// Saves how it ended, once, and only for the try that `added` is. `known` is false when the panel gave up
+/// before the server said it.
+async fn over(added: &ServerDatabase, reason: Option<String>, known: bool) -> laravel::Result<Next> {
     let (id, job) = (added.id, added.job_id);
     db::transaction(async |_| {
         let Some(mut added) = ServerDatabase::query().lock_for_update().find(id).await? else {
@@ -632,7 +870,7 @@ async fn over(added: &ServerDatabase, reason: Option<String>) -> laravel::Result
             state,
             error: reason.clone(),
             log: Json(log),
-            finished_at: Some(laravel::now().timestamp()),
+            finished_at: known.then(|| laravel::now().timestamp()),
         })
         .await?;
         create!(AuditLog {
@@ -688,23 +926,130 @@ pub async fn refresh(connection: &Connection, server: &Server) -> laravel::Resul
     if agent_refusal(server, "This needs", DATABASE_PROGRAMS_AGENT).is_some() {
         return Ok(());
     }
-    read(connection, server.id).await
+    let failed = ServerDatabase::on(server.id)
+        .await?
+        .filter(|added| added.state == ProgramState::Failed);
+    // While a lost job runs, what is missing can still come.
+    let lost = failed.as_ref().filter(|added| added.unclear());
+    let runs = match lost.and_then(|added| added.job_id) {
+        Some(job) => lost_job(connection, job).await?.is_some_and(|job| still_runs(&job)),
+        None => false,
+    };
+    let report = read(connection, server.id).await?;
+    match failed {
+        Some(added) if !runs => settle(server, &added, report).await,
+        _ => Ok(()),
+    }
 }
 
-async fn read(connection: &Connection, server_id: u64) -> laravel::Result<()> {
+/// An installation failed, or nobody heard how it ended, and now the server says what it has. A panel before
+/// this one wrote down that a lost one had failed, so what is there counts after every failure.
+async fn settle(server: &Server, failed: &ServerDatabase, report: ServerDatabaseReport) -> laravel::Result<()> {
+    let there = found(&report.programs);
+    if there.is_none() && !failed.unclear() {
+        return Ok(());
+    }
+    db::transaction(async |_| {
+        let added = ServerDatabase::query().lock_for_update().find(failed.id).await?;
+        // Somebody tries again.
+        let same = |added: &ServerDatabase| added.state == ProgramState::Failed && added.job_id == failed.job_id;
+        let Some(mut added) = added.filter(same) else {
+            return Ok(());
+        };
+        let finished_at = Some(laravel::now().timestamp());
+        let Some((kind, version)) = there else {
+            let half = report.unfinished.clone();
+            let reason = match &half {
+                Some(Json(half)) => format!(
+                    "{} answers again. {} {} is only partly installed there. Try again, and Sokmo goes on from there.",
+                    server.name,
+                    half.kind.name(),
+                    half.version
+                ),
+                None => format!(
+                    "{} answers again, and {} is not ready there. Try again.",
+                    server.name,
+                    added.program().name()
+                ),
+            };
+            // "Try again" is for the one that the server takes.
+            let (kind, version) = half.map_or_else(
+                || (added.kind.clone(), added.version.clone()),
+                |Json(half)| (half.kind.key().to_owned(), half.version),
+            );
+            return update!(added {
+                kind,
+                version,
+                error: Some(reason),
+                finished_at,
+            })
+            .await;
+        };
+        let mut log = added.log.0.clone();
+        let words = format!(
+            "{} answers again: {} {version} is ready there",
+            server.name,
+            kind.name()
+        );
+        log.push(PhpLine::new(LineTone::Good, words));
+        update!(added {
+            kind: kind.key(),
+            version,
+            state: ProgramState::Ready,
+            error: None::<String>,
+            log: Json(log),
+            finished_at,
+        })
+        .await?;
+        // The minute's check sends them.
+        update!(sites_in(server.id, kind).filter(Site::setup_status.eq(SetupStatus::Failed)) {
+            setup_status: SetupStatus::Pending,
+            setup_error: None::<String>,
+        })
+        .await?;
+        create!(AuditLog {
+            team_id: server.team_id,
+            actor_type: ActorType::Sokmo,
+            actor_name: "Sokmo",
+            action: ACTION,
+            target: &server.name,
+            result: "succeeded",
+            meta: Some(json!({ "program": kind.name(), "version": version })),
+        })
+        .await?;
+        Ok(())
+    })
+    .await
+}
+
+/// Asks the server what it has, and returns the newest answer that the panel knows: one that was asked for
+/// earlier can arrive later.
+async fn read(connection: &Connection, server_id: u64) -> laravel::Result<ServerDatabaseReport> {
+    let asked = laravel::now().timestamp();
     let answer = commands::capture_data(&*connection.runner, &database_programs::status()).await?;
-    let programs = database_programs::parse_status(&answer.lines.join("\n"))
+    let text = answer.lines.join("\n");
+    let programs = database_programs::parse_status(&text)
         .filter(|_| answer.succeeded)
         .ok_or_else(|| laravel::Error::msg("The server did not say which database programs it has."))?;
-    ServerDatabaseReport::upsert(
-        [row!(ServerDatabaseReport {
-            server_id,
-            programs: Json(programs),
-            answered_at: laravel::now().timestamp(),
-        })],
-        [ServerDatabaseReport::server_id],
-        (ServerDatabaseReport::programs, ServerDatabaseReport::answered_at),
+    let programs = Json(programs);
+    let unfinished = database_programs::parse_unfinished(&text).map(Json);
+    let report = ServerDatabaseReport::first_or_create(
+        ServerDatabaseReport::server_id.eq(server_id),
+        create!(ServerDatabaseReport {
+            programs: programs.clone(),
+            unfinished: unfinished.clone(),
+            answered_at: asked,
+            ..
+        }),
     )
     .await?;
-    Ok(())
+    let older = ServerDatabaseReport::query()
+        .filter(ServerDatabaseReport::id.eq(report.id) & ServerDatabaseReport::answered_at.le(asked));
+    update!(older {
+        programs,
+        unfinished,
+        answered_at: asked,
+    })
+    .await?;
+    ServerDatabaseReport::find_or_fail(report.id).await
 }

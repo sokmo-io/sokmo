@@ -30,7 +30,8 @@ export function waitingName(update: WaitingUpdate): string {
                 ? `PHP ${update.release ?? update.program}`
                 : plural(update.packages, 'PHP package');
         case 'postgresql':
-        case 'mysql': {
+        case 'mysql':
+        case 'mariadb': {
             const name = partName(update.kind);
             return update.release || update.program
                 ? `${name} ${update.release ?? update.program}`

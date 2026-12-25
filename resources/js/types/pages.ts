@@ -401,7 +401,7 @@ export interface ServersSecurityPageProps {
     can_manage: boolean;
 }
 
-export type ServerLogName = 'web-server' | 'postgresql' | 'mysql' | 'system' | 'agent';
+export type ServerLogName = 'web-server' | 'postgresql' | 'mysql' | 'mariadb' | 'system' | 'agent';
 
 export interface ServerLogs {
     /** The logs of the server itself, the most useful one first. */
@@ -446,8 +446,8 @@ export interface ServerMemory {
     kept: number;
     sites: boolean;
     programs: ProgramMemory[];
-    /** What the offered program would add. */
-    offered: ProgramMemory | null;
+    /** What each program that can be added would take. One server gets one of them. */
+    offered: ProgramMemory[];
 }
 
 export interface ProgramMemory {
@@ -495,17 +495,18 @@ export interface ServerPrograms {
     >;
     /** Null before the first reading of the server. */
     memory: ServerMemory | null;
-    offer:
-        | (NewProgram & {
-              /** Why it cannot be added to this server. */
-              refusal: string | null;
-          })
-        | null;
+    /** What can be added. Empty when the server has one of them, or for a person who may not add one. */
+    offers: ProgramOffer[];
     /** The last installation, unless it is over and worked. */
     installation: ProgramInstallation | null;
 }
 
-/** The program that Sokmo can add to a server. */
+export interface ProgramOffer extends NewProgram {
+    /** Why it cannot be added to this server. */
+    refusal: string | null;
+}
+
+/** A program that Sokmo can add to a server. */
 export interface NewProgram {
     kind: DatabaseKind;
     suggested: string;
@@ -825,7 +826,7 @@ export interface SiteCreatePageProps {
         taken_names?: string[];
     }[];
     /** What Sokmo can add to a server, with its versions. */
-    new_program?: NewProgram;
+    new_programs?: NewProgram[];
     site_names: string[];
     reserved_slugs: string[];
     reserved_names: string[];

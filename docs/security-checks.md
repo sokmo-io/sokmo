@@ -35,7 +35,7 @@ looks at once. **Servers → Security** shows all servers together.
 |---|---|---|
 | Security updates install by themselves | Automatic updates are off, or a security update waits for more than 2 days | [Ubuntu, automatic updates](https://ubuntu.com/server/docs/how-to/software/automatic-updates/), CIS 1.2.2.1 |
 | No restart waits | A restart has waited for more than 7 days | [Ubuntu, automatic updates](https://ubuntu.com/server/docs/how-to/software/automatic-updates/) |
-| Everything still gets fixes | Ubuntu, PHP or the database is past the day of its last fixes | [Ubuntu](https://ubuntu.com/about/release-cycle), [PHP](https://www.php.net/supported-versions.php), [PostgreSQL](https://www.postgresql.org/support/versioning/), [MySQL](https://dev.mysql.com/doc/refman/8.4/en/mysql-releases.html) |
+| Everything still gets fixes | Ubuntu, PHP or the database is past the day of its last fixes | [Ubuntu](https://ubuntu.com/about/release-cycle), [PHP](https://www.php.net/supported-versions.php), [PostgreSQL](https://www.postgresql.org/support/versioning/), [MySQL](https://dev.mysql.com/doc/refman/8.4/en/mysql-releases.html), [MariaDB](https://mariadb.org/about/#maintenance-policy) |
 
 ### Sites
 

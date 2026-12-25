@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use tokio::time::{Instant, timeout_at};
 
-use super::Files;
+use super::{COMPOSE, Files};
 
 /// One name in a folder of a repository.
 pub struct Entry {
@@ -42,7 +42,7 @@ const FILE_SIZE: u64 = 1_048_576;
 const LANES: usize = 4;
 
 /// Read when they are at the top.
-const TOP: [&str; 11] = [
+const TOP: [&str; 15] = [
     "composer.json",
     "composer.lock",
     "Cargo.toml",
@@ -54,6 +54,10 @@ const TOP: [&str; 11] = [
     ".nvmrc",
     ".node-version",
     ".env.example",
+    COMPOSE[0],
+    COMPOSE[1],
+    COMPOSE[2],
+    COMPOSE[3],
 ];
 
 /// Read in an app of that language: the file at the top, and what to open below its folders.
@@ -75,7 +79,7 @@ enum Wanted {
     Folder(&'static str),
 }
 
-/// Reads what [`super::recognise`] needs: the names at the top, at most 11 files there and 4 files
+/// Reads what [`super::recognise`] needs: the names at the top, at most 12 files there and 4 files
 /// and folders below for each language, in a limited time. An app in another language has none of
 /// those, and at most 4 files of its own. Fails only when the top cannot be read.
 pub async fn read(repository: &impl Repository) -> laravel::Result<Files> {

@@ -283,8 +283,8 @@ interface Part {
 function partsOf(pair: MakingPair, role: Role): Part[] {
     const { steps, web_server, question } = pair[role];
     const stateOf = (key: string) => steps.find((step) => step.key === key)?.status ?? 'pending';
-    // An old MySQL stays the only one on its machine.
-    const mysql = pair.kind !== 'postgresql' && !question?.postgresql;
+    // An old MySQL or MariaDB stays the only one on its machine.
+    const second = pair.kind !== 'postgresql' && !question?.postgresql;
     const program = (part: string, name: string): Part => ({
         key: part,
         name,
@@ -302,7 +302,7 @@ function partsOf(pair: MakingPair, role: Role): Part[] {
                   },
               ]
             : [
-                  ...(mysql ? [program(pair.kind, `${partName(pair.kind)} ${pair.version}`)] : []),
+                  ...(second ? [program(pair.kind, `${partName(pair.kind)} ${pair.version}`)] : []),
                   program('postgresql', pair.kind === 'postgresql' ? `PostgreSQL ${pair.version}` : 'PostgreSQL'),
               ]),
         {

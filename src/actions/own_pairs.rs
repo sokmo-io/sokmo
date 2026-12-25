@@ -10,6 +10,7 @@ use sokmo_engine::agent::private_pair;
 use sokmo_engine::database::DatabaseKind;
 
 use super::connect::{self, Command};
+use super::database_programs::too_old;
 use super::server_pairs::{offered, postgres_version, take_place};
 use crate::jobs::ConnectServerPair;
 use crate::models::{
@@ -62,8 +63,14 @@ pub async fn create(user: &User, input: NewOwnPair) -> laravel::Result<Made> {
         let (kind, version) = match (&known[1], &input.program) {
             (Some(database), _) => program_of(database, Some(&database.programs().await?)),
             (None, Some((kind, version))) => (offered(kind, version)?, version.clone()),
-            (None, None) => invalid!(database_kind => "Choose MySQL or PostgreSQL."),
+            (None, None) => invalid!(database_kind => "Choose MySQL, MariaDB or PostgreSQL."),
         };
+        // A new server gets the newest agent.
+        if kind != DatabaseKind::Postgresql
+            && let Some(reason) = known[0].as_ref().and_then(|app| too_old(app, kind))
+        {
+            invalid!("app.server_id" => reason);
+        }
         let names = [&input.app, &input.database];
         let name = |at: usize| match (&known[at], names[at]) {
             (Some(server), _) => server.name.clone(),
@@ -198,19 +205,19 @@ async fn refusal(server: Option<&Server>) -> laravel::Result<Option<String>> {
     Ok(paired.then(|| format!("{} is connected to another server already.", server.name)))
 }
 
-/// What a database server that is ready keeps databases in: MySQL when somebody added it.
+/// What a database server that is ready keeps databases in: MySQL or MariaDB when somebody added it.
 pub fn program_of(server: &Server, programs: Option<&Vec<ServerProgram>>) -> (DatabaseKind, String) {
     let added = programs
         .into_iter()
         .flatten()
-        .find(|program| program.kind == DatabaseKind::Mysql && program.state == ProgramState::Ready);
+        .find(|program| program.kind != DatabaseKind::Postgresql && program.state == ProgramState::Ready);
     match added {
         Some(program) => (program.kind, program.version.clone()),
         None => (DatabaseKind::Postgresql, server.postgres_version.to_string()),
     }
 }
 
-/// The pair that would get MySQL on a server where an old MySQL or MariaDB runs. Two of them do not go
+/// The pair that would get MySQL or MariaDB on a server where an old one of them runs. Two of them do not go
 /// together, so PostgreSQL takes its place.
 pub async fn cannot_have_mysql(server: &Server) -> laravel::Result<Option<ServerPair>> {
     let old = server.found_rows();

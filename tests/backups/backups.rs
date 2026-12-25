@@ -1489,98 +1489,88 @@ async fn each_role_can_do_its_part_and_other_teams_see_nothing(app: Application)
 }
 
 #[laravel::test(app = local_storage)]
-async fn a_site_in_mariadb_gets_none_of_it_and_postgresql_is_never_asked(app: Application) -> laravel::Result<()> {
-    use app::actions::{backup_plans, database_people, restore_tests, restores};
-    use app::models::{BackupEvery, BackupPlan, BackupRestore, LoginAccess};
-    let world = World::ready(app).await?;
+async fn a_site_in_mariadb_gets_the_same_backups_and_postgresql_is_never_asked(
+    app: Application,
+) -> laravel::Result<()> {
+    use app::actions::{backup_plans, database_people, restores};
+    use app::models::{BackupEvery, LoginAccess};
+    let world = Box::pin(World::ready(app)).await?;
+    in_program(&world, "mariadb", "12.3").await?;
+
+    // An agent that knows MySQL has no word for MariaDB. Nothing is sent to it.
+    let backup = world.request().await?;
+    assert_eq!(backup.database_kind, "mariadb");
+    let runner = server("0.16.0");
+    assert!(!world.start_on(&runner, &backup).await?);
+    assert!(!runner.keys().iter().any(|key| key == "job.start"));
+    let error = world.latest().await?.error.unwrap();
+    assert!(error.contains("need sokmo-agent 0.17.0"), "{error}");
+
+    let backup = world.request().await?;
+    let runner = server("0.17.0");
+    runner.on_key("job.start", job(&backup, "running", 0, "null"));
+    assert!(world.start_on(&runner, &backup).await?);
+    assert!(matches!(
+        sent_request(&runner).work,
+        JobWork::BackUp { database, .. } if database.kind == DatabaseKind::Mariadb
+    ));
+    let file = work(&upload(&runner), &dump());
+    let backup = Backup::find_or_fail(backup.id).await?;
+    let end = program_job(&backup, "mariadb", file.len(), "12.3.2", "[]");
+    let (done, _) = world.follow(&backup, end).await?;
+    assert_eq!(done.status, BackupStatus::Succeeded, "{:?}", done.error);
+    assert_eq!(done.database_release.as_deref(), Some("12.3.2"));
+    let page = world
+        .app
+        .get(format!("/sites/{}/backups", world.site.public_id))
+        .acting_as(&world.owner)
+        .await;
+    let shown = page.assert_inertia().prop("backups").cloned().expect("the backups");
+    let row = &shown["rows"][0];
+    assert_eq!(
+        (&row["program"], &row["release"]),
+        (&json!("mariadb"), &json!("12.3.2"))
+    );
+    assert!(row["restore_off"].as_str().unwrap().contains("MariaDB"), "{row}");
+
+    // The schedule takes it along.
     let choice = backup_plans::Choice {
         every: BackupEvery::Daily,
         keep_days: 14,
         storage: Some(world.connection.public_id),
         new_sites: Some(true),
     };
-    let sites = || vec![world.site.public_id];
-    // From the days when the site was in PostgreSQL.
-    Box::pin(backup_plans::configure(&world.owner, sites(), &choice, "UTC", &|| {
-        Ok(())
-    }))
-    .await?;
-    Backup::query().delete().await?;
-    let (old, _) = world.finished().await?;
-    let mut site = Site::find_or_fail(world.site.id).await?;
-    update!(site {
-        database_kind: "mariadb"
-    })
-    .await?;
+    let sites = vec![world.site.public_id];
+    Box::pin(backup_plans::configure(&world.owner, sites, &choice, "UTC", &|| Ok(()))).await?;
+    world.app.travel(2.days());
+    backup_plans::start_due().await?;
+    let next = world.latest().await?;
+    assert_eq!(
+        (next.trigger, next.database_kind.as_str()),
+        (BackupTrigger::Schedule, "mariadb")
+    );
 
+    // Restores and logins for people come later, and no server is asked for them.
     let runner = support::FakeRemote::new().runner;
     let remote = remote(&runner);
-    let refused = [
-        (
-            "backups",
-            backups::request(&world.owner, &site, world.connection.public_id)
-                .await
-                .err(),
-        ),
-        (
-            "backups",
-            Box::pin(backup_plans::configure(&world.owner, sites(), &choice, "UTC", &|| {
-                Ok(())
-            }))
-            .await
-            .err(),
-        ),
-        ("restores", restores::request(&world.owner, &old).await.err()),
-        (
-            "restore tests",
-            restore_tests::start_now(&world.owner, &site).await.err(),
-        ),
-        (
-            "logins for people",
-            Box::pin(database_people::add(
-                &world.owner,
-                &remote,
-                &site,
-                "Reports",
-                LoginAccess::Read,
-            ))
-            .await
-            .err(),
-        ),
-    ];
-    for (what, error) in refused {
+    let site = Site::find_or_fail(world.site.id).await?;
+    let restore = restores::request(&world.owner, &done).await.err();
+    let login = Box::pin(database_people::add(
+        &world.owner,
+        &remote,
+        &site,
+        "Reports",
+        LoginAccess::Read,
+    ))
+    .await
+    .err();
+    for (what, error) in [("restores", restore), ("logins for people", login)] {
         let error = format!("{:?}", error.expect("a refusal"));
-        assert!(
-            error.contains(&format!("Sokmo cannot make {what} for MariaDB yet.")),
-            "{error}"
-        );
+        let words = format!("Sokmo cannot make {what} for MariaDB yet.");
+        assert!(error.contains(&words), "{error}");
     }
     assert!(!database_people::possible(&site));
-
-    // Neither does the schedule, nor the plan of new sites.
-    world.app.travel(30.days());
-    backup_plans::start_due().await?;
-    restore_tests::start_due().await?;
-    assert_eq!(
-        (Backup::query().count().await?, BackupRestore::query().count().await?),
-        // The test is of the copy from the days in PostgreSQL.
-        (1, 1)
-    );
-    BackupPlan::query().delete().await?;
-    backup_plans::start_due().await?;
-    assert!(!BackupPlan::query().exists().await?);
     assert!(runner.keys().is_empty());
-
-    // Turning a plan off always works.
-    let off = backup_plans::Choice {
-        every: BackupEvery::Off,
-        ..choice
-    };
-    assert!(
-        Box::pin(backup_plans::configure(&world.owner, sites(), &off, "UTC", &|| Ok(())))
-            .await
-            .is_ok()
-    );
     Ok(())
 }
 

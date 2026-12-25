@@ -31,6 +31,25 @@ pub fn parse_status(text: &str) -> Option<Known<DatabaseProgram>> {
     serde_json::from_str(text).ok()
 }
 
+/// An installation that ended halfway, in the same answer since 0.17.0. The server takes no other program
+/// or version before it is complete. It has not the fields of a [`DatabaseProgram`], so an older panel
+/// leaves it out.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnfinishedProgram {
+    /// Which program.
+    pub kind: DatabaseKind,
+    /// The version that was asked for, such as `9.7`.
+    pub version: String,
+    /// Always true: it tells this entry from the others.
+    pub unfinished: bool,
+}
+
+/// The unfinished installation in the answer to [`status`].
+pub fn parse_unfinished(text: &str) -> Option<UnfinishedProgram> {
+    let entries: Known<UnfinishedProgram> = serde_json::from_str(text).ok()?;
+    entries.iter().find(|entry| entry.unfinished).cloned()
+}
+
 /// The first sokmo-agent that says whether a database program takes connections, and starts one.
 pub const DATABASE_ANSWERS_AGENT: (u64, u64, u64) = (0, 15, 0);
 
@@ -211,5 +230,14 @@ mod tests {
         assert_eq!((programs.len(), programs.skipped()), (1, 1));
         assert_eq!(programs[0].kind, Mysql);
         assert!(parse_status("Unknown operation").is_none());
+        assert_eq!(parse_unfinished(text), None);
+
+        // An agent from 0.17.0 on. Panels before that read the same list, without the last one.
+        let text = r#"[{"kind":"postgresql","version":"18.1","running":true},
+            {"kind":"mariadb","version":"11.8","unfinished":true}]"#;
+        let programs = parse_status(text).unwrap();
+        assert_eq!((programs.len(), programs[0].kind), (1, Postgresql));
+        let unfinished = parse_unfinished(text).unwrap();
+        assert_eq!((unfinished.kind, unfinished.version.as_str()), (Mariadb, "11.8"));
     }
 }

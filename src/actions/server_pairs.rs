@@ -28,7 +28,7 @@ use super::databases::probe;
 use super::droplets::{Place, Wanted};
 use super::pair_network::{self, Shared};
 use super::php_versions::today;
-use super::{connect, database_programs, droplets};
+use super::{agent_updates, connect, database_programs, droplets};
 use crate::jobs::ConnectServerPair;
 use crate::models::{
     ActorType, AuditLog, Droplet, Opening, POSTGRES_DEFAULT, PairNetwork, PairProblem, PairState, ProgramState,
@@ -141,8 +141,8 @@ async fn made_before(user: &User, attempt: Uuid) -> laravel::Result<Option<Serve
 
 /// The database programs a new pair can have, at a version that still gets fixes.
 pub(super) fn offered(key: &str, version: &str) -> laravel::Result<DatabaseKind> {
-    let Some(kind) = DatabaseKind::from_key(key).filter(|kind| *kind != DatabaseKind::Mariadb) else {
-        invalid!(database_kind => "Choose MySQL or PostgreSQL.");
+    let Some(kind) = DatabaseKind::from_key(key) else {
+        invalid!(database_kind => "Choose MySQL, MariaDB or PostgreSQL.");
     };
     if !versions(kind).iter().any(|offered| offered.version == version) {
         invalid!(database_version => format!("Choose a version of {} from the list.", kind.name()));
@@ -150,10 +150,16 @@ pub(super) fn offered(key: &str, version: &str) -> laravel::Result<DatabaseKind>
     Ok(kind)
 }
 
-/// The setup of a database server always brings PostgreSQL, so MySQL shares the memory with it.
+/// The setup of a database server always brings PostgreSQL, so another program shares the memory with it.
 fn has_room(kind: DatabaseKind, memory_mb: u64) -> bool {
     // A droplet shows a little less memory than its size says.
     kind == DatabaseKind::Postgresql || database_fits(memory_mb * 95 / 100, kind, true, false)
+}
+
+/// The smallest server it fits on, in MB.
+fn least_memory(kind: DatabaseKind) -> u64 {
+    let mut sizes = [1024, 2048, 4096].into_iter();
+    sizes.find(|memory| has_room(kind, *memory)).unwrap_or(8192)
 }
 
 /// A database program for a new pair, for the form.
@@ -162,7 +168,6 @@ pub struct Choice {
     kind: DatabaseKind,
     suggested: String,
     versions: Vec<Version>,
-    /// The smallest server it fits on.
     least_memory_mb: u64,
 }
 
@@ -179,15 +184,13 @@ pub fn choices() -> Vec<Choice> {
         kind,
         suggested,
         versions: versions(kind),
-        least_memory_mb: [1024, 2048, 4096]
-            .into_iter()
-            .find(|memory| has_room(kind, *memory))
-            .unwrap_or(8192),
+        least_memory_mb: least_memory(kind),
     };
-    vec![
-        choice(DatabaseKind::Mysql, DatabaseKind::Mysql.suggested().to_owned()),
-        choice(DatabaseKind::Postgresql, POSTGRES_DEFAULT.to_string()),
-    ]
+    let added = database_programs::OFFERED.into_iter();
+    added
+        .map(|kind| choice(kind, kind.suggested().to_owned()))
+        .chain([choice(DatabaseKind::Postgresql, POSTGRES_DEFAULT.to_string())])
+        .collect()
 }
 
 /// The versions that still get fixes.
@@ -211,7 +214,8 @@ fn versions(kind: DatabaseKind) -> Vec<Version> {
 }
 
 fn too_small(kind: DatabaseKind) -> String {
-    format!("{} needs a server with 2 GB of memory.", kind.name())
+    let least = least_memory(kind) / 1024;
+    format!("{} needs a server with {least} GB of memory.", kind.name())
 }
 
 /// Why a server that just reported its memory cannot be the database server of its pair.
@@ -294,6 +298,10 @@ pub async fn retry(user: &User, pair: &ServerPair) -> laravel::Result<()> {
     if pair.problem == Some(PairProblem::Database) {
         let server = Server::find_or_fail(pair.database_server_id).await?;
         let added = ServerDatabase::on(server.id).await?;
+        let other = added.as_ref().filter(|added| added.state != ProgramState::Failed);
+        if let Some(other) = other.filter(|added| added.program() != pair.program()) {
+            invalid!(pair => database_programs::other_program(other.program()));
+        }
         // Someone may have installed it from the server's page.
         if added.is_none_or(|added| added.state == ProgramState::Failed)
             && let Err(error) = Box::pin(database_programs::install(
@@ -376,9 +384,25 @@ pub async fn advance(remote: &dyn Remote, id: u64) -> laravel::Result<Option<Spa
     if pair.program() != DatabaseKind::Postgresql {
         match ServerDatabase::on(database.id).await? {
             None => return Box::pin(install(&pair, &database)).await,
+            Some(added) if added.program() != pair.program() => {
+                if added.state == ProgramState::Failed {
+                    return Box::pin(install(&pair, &database)).await;
+                }
+                let reason = database_programs::other_program(added.program());
+                return fail(&pair, &database, PairProblem::Database, Some(reason)).await;
+            }
             Some(added) if added.installing() => return Ok(Some(5.seconds())),
+            // The care of the server finds out how it ended, and the minute's check comes again.
+            Some(added) if added.unclear() => return Ok(None),
             Some(added) if added.state == ProgramState::Failed => {
                 return fail(&pair, &database, PairProblem::Database, added.error).await;
+            }
+            // Another version of it takes connections as well.
+            Some(added) if added.version != pair.database_version => {
+                update!(ServerPair::query().filter(ServerPair::id.eq(pair.id)) {
+                    database_version: added.version,
+                })
+                .await?;
             }
             Some(_) => {}
         }
@@ -396,7 +420,7 @@ pub async fn advance(remote: &dyn Remote, id: u64) -> laravel::Result<Option<Spa
     result
 }
 
-/// Asks for MySQL in the name of whoever made the pair.
+/// Asks for the program in the name of whoever made the pair.
 async fn install(pair: &ServerPair, server: &Server) -> laravel::Result<Option<Span>> {
     let user = match pair.user_id {
         Some(id) => User::find(id).await?,
@@ -454,6 +478,12 @@ async fn test(
         return Ok(Err((PairProblem::Server, None)));
     };
     let kind = pair.program();
+    // The two can reach each other without it, but no site could use the database.
+    if kind != DatabaseKind::Postgresql
+        && let Some(reason) = app_refusal(from, app, kind).await?
+    {
+        return Ok(Err((PairProblem::AppAgent, Some(reason))));
+    }
     let private = match private_way([from, to], app, database).await? {
         Shared::Yes(way) => Some(way),
         Shared::No => None,
@@ -498,6 +528,19 @@ async fn test(
         }
     }
     Ok(Err((PairProblem::Unreachable, None)))
+}
+
+/// Why the app server cannot use the program. A server that has just come has no version in the panel yet, so
+/// it is asked.
+async fn app_refusal(connection: &Connection, app: &mut Server, kind: DatabaseKind) -> laravel::Result<Option<String>> {
+    if app.agent_version.is_none() {
+        agent_updates::note_version(connection, app).await?;
+    }
+    Ok(database_programs::too_old(app, kind).or_else(|| {
+        app.agent_version
+            .is_none()
+            .then(|| format!("{} did not say which agent it has. Try again.", app.name))
+    }))
 }
 
 /// The private way between two servers, when there is one for certain: DigitalOcean says so, or a word does.

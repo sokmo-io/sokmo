@@ -158,7 +158,7 @@ export interface ServerSummary {
 export type UpdatesNote = 'waiting' | 'old_files' | 'unknown';
 
 export interface UpdateSource {
-    kind: 'ubuntu' | 'php' | 'postgresql' | 'mysql' | 'sokmo' | 'other';
+    kind: 'ubuntu' | 'php' | 'postgresql' | 'mysql' | 'mariadb' | 'sokmo' | 'other';
     /** Its host. */
     name: string;
     /** The last time it was read without an error. */
@@ -169,7 +169,7 @@ export interface UpdateSource {
 }
 
 export interface WaitingUpdate {
-    kind: 'php' | 'postgresql' | 'mysql' | 'ubuntu_security' | 'kernel' | 'other' | 'unknown';
+    kind: 'php' | 'postgresql' | 'mysql' | 'mariadb' | 'ubuntu_security' | 'kernel' | 'other' | 'unknown';
     program?: string | null;
     release?: string | null;
     packages: number;
@@ -429,13 +429,18 @@ export interface HostProgram extends ServerProgram {
     used_by: number;
 }
 
+/** Why a program cannot be chosen, by the program. */
+export type DatabaseRefusals = Partial<Record<DatabaseKind, string>>;
+
 /** What a server has for the database of a new site. */
 export interface DatabaseHost {
     programs: HostProgram[];
     /** Null before the first reading of the server. */
     memory: ServerMemory | null;
-    /** Why it cannot get the program that Sokmo adds. */
-    refusal: string | null;
+    /** Why it cannot get a program that Sokmo adds, or cannot take a site in it. */
+    refusals: DatabaseRefusals;
+    /** The only program and version that it can get for now. */
+    reserved?: { kind: DatabaseKind; version: string };
 }
 
 export interface SharedUser {
@@ -447,6 +452,8 @@ export interface SharedUser {
 
 export interface ServerOption {
     databases?: DatabaseHost;
+    /** Why a site here cannot have its database in a program of another server. */
+    guest_refusals?: DatabaseRefusals;
     project_id?: PublicId;
     role?: 'app_database' | 'app';
     web_server?: WebServer;
@@ -1334,9 +1341,9 @@ export interface Backup {
     bytes: number | null;
     postgres_version: number | null;
     program: DatabaseKind;
-    /** The version of MySQL that made it, such as "9.7.4". */
+    /** The version of MySQL or MariaDB that made it, such as "9.7.4". */
     release: string | null;
-    /** Tables that MySQL cannot hold still while the app writes. */
+    /** Tables that MySQL or MariaDB cannot hold still while the app writes. */
     unsteady: string[];
     /** Why Sokmo cannot restore it. */
     restore_off: string | null;

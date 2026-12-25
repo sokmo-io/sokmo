@@ -1,4 +1,4 @@
-//! MySQL on a server: who may add it, where it fits, how the installation goes, and what the page shows.
+//! MySQL and MariaDB on a server: who may add it, where it fits, how the installation goes, and what the page shows.
 
 use crate::support;
 
@@ -139,7 +139,7 @@ async fn mysql_is_installed_beside_postgresql(app: Application) -> laravel::Resu
     page.assert_inertia()
         .equals("database_programs.installation.state", "installing")
         .equals("database_programs.programs.1.state", "installing")
-        .equals("database_programs.offer", json!(null));
+        .equals("database_programs.offers", json!([]));
 
     let runner = FakeRunner::new();
     runner.on_key("job.status", job("succeeded", "checking", json!({})));
@@ -204,10 +204,12 @@ async fn only_people_who_may_change_a_server_add_a_program(app: Application) -> 
         .await
         .assert_ok()
         .assert_inertia()
-        .equals("database_programs.offer.kind", "mysql")
-        .equals("database_programs.offer.suggested", "9.7")
-        .equals("database_programs.offer.refusal", json!(null))
-        .equals("database_programs.memory.offered.most", 736);
+        .equals("database_programs.offers.0.kind", "mysql")
+        .equals("database_programs.offers.0.suggested", "9.7")
+        .equals("database_programs.offers.0.refusal", json!(null))
+        .equals("database_programs.offers.1.kind", "mariadb")
+        .equals("database_programs.offers.1.suggested", "12.3")
+        .equals("database_programs.memory.offered.0.most", 736);
     queue.assert_nothing_pushed();
     Ok(())
 }
@@ -220,7 +222,7 @@ async fn what_the_panel_knows_already_is_refused_before_the_job(app: Application
     let response = add(&app, &owner, &with_sites, "5.7").await;
     response.assert_status(422);
     assert_eq!(response.json()["errors"]["version"][0], "Choose MySQL 9.7 or 8.4.");
-    for kind in ["postgresql", "mariadb", "mysql; reboot"] {
+    for kind in ["postgresql", "oracle", "mysql; reboot"] {
         app.post(address(&with_sites))
             .acting_as(&owner)
             .json(json!({ "kind": kind, "version": "9.7" }))
@@ -278,6 +280,79 @@ async fn what_the_panel_knows_already_is_refused_before_the_job(app: Application
     Ok(())
 }
 
+/// The same way as MySQL, with words and versions of its own. The older agent has no word for it.
+#[laravel::test]
+async fn mariadb_is_installed_too_and_never_beside_mysql(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let mut server = server(&team, ServerRole::AppDatabase, 4 * GIB).await?;
+    let ask = async |server: &Server, kind: &str, version: &str| {
+        app.post(address(server))
+            .acting_as(&owner)
+            .json(json!({ "kind": kind, "version": version }))
+            .await
+    };
+    let old = ask(&server, "mariadb", "12.3").await;
+    old.assert_status(422);
+    let reason = old.json()["errors"]["kind"][0].as_str().unwrap_or_default().to_owned();
+    assert!(
+        reason.contains("MariaDB needs") && reason.contains("0.17.0"),
+        "{reason}"
+    );
+    assert!(!ServerDatabase::query().exists().await?);
+
+    update!(server {
+        agent_version: "0.17.0"
+    })
+    .await?;
+    app.get(format!("{}?add=mariadb", address(&server)))
+        .acting_as(&owner)
+        .await
+        .assert_inertia()
+        .equals("database_programs.offers.1.refusal", json!(null))
+        .equals("database_programs.memory.offered.1.kind", "mariadb");
+    let wrong = ask(&server, "mariadb", "9.7").await;
+    wrong.assert_status(422);
+    assert_eq!(wrong.json()["errors"]["version"][0], "Choose MariaDB 12.3 or 11.8.");
+    ask(&server, "mariadb", "11.8").await.assert_redirect();
+    queue.assert_pushed_times::<InstallDatabase>(1);
+    let added = the_one().await?;
+    assert_eq!((added.kind.as_str(), added.version.as_str()), ("mariadb", "11.8"));
+
+    let runner = support::backups::server("0.17.0");
+    runner.on_key("job.start", job("running", "starting", json!({})));
+    let (added, _) = step(&added, &runner).await?;
+    assert!(matches!(
+        support::backups::sent_request(&runner).work,
+        JobWork::InstallDatabase { program: DatabaseKind::Mariadb, version } if version == "11.8"
+    ));
+    let runner = FakeRunner::new();
+    runner.on_key("job.status", job("succeeded", "checking", json!({})));
+    runner.on_key("database.status", programs());
+    let (added, _) = step(&added, &runner).await?;
+    assert_eq!(added.state, ProgramState::Ready);
+    assert_eq!(added.log.last().unwrap().text, "MariaDB 11.8 is ready on sg-prod-1");
+    app.get(address(&server))
+        .acting_as(&owner)
+        .await
+        .assert_inertia()
+        .equals("server.programs.1.kind", "mariadb")
+        .equals("database_programs.programs.1.until", "2028-06-04")
+        .equals("database_programs.offers", json!([]));
+    let diary = app.get("/audit").acting_as(&owner).await;
+    let wanted = json!({ "version": "11.8", "program": "MariaDB" });
+    diary.assert_inertia().equals("entries.0.meta", wanted);
+
+    app.travel(1.hour());
+    let reason = refusal(&app, &owner, &server).await;
+    assert_eq!(
+        reason,
+        "MariaDB is on this server already. A server has MySQL or MariaDB, not both."
+    );
+    queue.assert_pushed_times::<InstallDatabase>(1);
+    Ok(())
+}
+
 #[laravel::test]
 async fn a_failed_installation_says_why_and_can_be_tried_again(app: Application) -> laravel::Result<()> {
     let queue = queue::fake();
@@ -309,6 +384,7 @@ async fn a_failed_installation_says_why_and_can_be_tried_again(app: Application)
         "job.status",
         job("failed", "installing", json!({ "problem": "package_source" })),
     );
+    runner.on_key("database.status", FakeResponse::ok().stdout("[]"));
     step(&the_one().await?, &runner).await?;
     // The first job ended, and nothing runs jobs here that would let go of its lock.
     app.travel(1.hour());
@@ -320,6 +396,7 @@ async fn a_failed_installation_says_why_and_can_be_tried_again(app: Application)
     let runner = FakeRunner::new();
     let problem = json!({ "problem": "package_source" });
     runner.on_key("job.status", job("failed", "installing", problem));
+    runner.on_key("database.status", FakeResponse::ok().stdout("[]"));
     let (failed, more) = step(&again, &runner).await?;
     assert!(!more);
     let reason = failed.error.unwrap();
@@ -329,7 +406,7 @@ async fn a_failed_installation_says_why_and_can_be_tried_again(app: Application)
         .await
         .assert_inertia()
         .equals("database_programs.installation.error", reason.as_str())
-        .equals("database_programs.offer.kind", "mysql");
+        .equals("database_programs.offers.0.kind", "mysql");
     let last = AuditLog::query().latest(AuditLog::id).first_or_fail().await?;
     assert_eq!(
         (last.result.as_str(), last.meta.unwrap()["reason"].as_str()),
@@ -345,6 +422,7 @@ async fn a_failed_installation_says_why_and_can_be_tried_again(app: Application)
     let runner = FakeRunner::new();
     let problem = json!({ "problem": "foreign_database", "in_the_way": "/var/lib/mysql/shop.sql" });
     runner.on_key("job.status", job("failed", "installing", problem));
+    runner.on_key("database.status", FakeResponse::ok().stdout("[]"));
     let (failed, _) = step(&again, &runner).await?;
     assert_eq!(
         failed.error.as_deref(),

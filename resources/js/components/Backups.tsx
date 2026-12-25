@@ -16,6 +16,7 @@ import { CommandBox } from '@/components/CommandBox';
 import { Dialog } from '@/components/Dialog';
 import { FormAlert } from '@/components/FormAlert';
 import { ChevronRight } from '@/components/icons';
+import { partName } from '@/components/icons/Chips';
 import { FoldedCard } from '@/components/Phone';
 import { RestoreStartDialog, useShown } from '@/components/Restore';
 import { StepIcon } from '@/components/Steps';
@@ -656,9 +657,9 @@ function DetailsDialog({
                     )}
                     {saved && shown.unsteady.length > 0 && (
                         <p className="text-[12.5px] leading-relaxed [overflow-wrap:anywhere] text-fg-2">
-                            {plural(shown.unsteady.length, 'table')} without InnoDB: {formatList(shown.unsteady)}. MySQL
-                            cannot hold {shown.unsteady.length === 1 ? 'it' : 'them'} still, so what the app wrote
-                            during the backup may be there in part.
+                            {plural(shown.unsteady.length, 'table')} without InnoDB: {formatList(shown.unsteady)}.{' '}
+                            {partName(shown.program)} cannot hold {shown.unsteady.length === 1 ? 'it' : 'them'} still,
+                            so what the app wrote during the backup may be there in part.
                         </p>
                     )}
                     {canRestore(shown, canManage) && shown.restore_off && (

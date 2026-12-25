@@ -11,14 +11,16 @@ import { Icon } from '@/components/Icon';
 import { PartMark, partName } from '@/components/icons/Chips';
 import { OutputLines } from '@/components/OutputLines';
 import { StatusMark } from '@/components/StatusLed';
+import { Tiles } from '@/components/PairOrder';
 import { VersionList } from '@/components/VersionList';
 import { useLivePoll } from '@/hooks/useLivePoll';
 import { useNow } from '@/hooks/useNow';
 import { useRoomy } from '@/hooks/useWide';
 import { cn } from '@/lib/cn';
-import { hasSecondProgram } from '@/lib/databasePrograms';
-import { formatGigabytes, formatMonth, formatNumber, plural } from '@/lib/format';
+import { hasSecondProgram, memoryWith } from '@/lib/databasePrograms';
+import { formatChoice, formatGigabytes, formatMonth, formatNumber, plural } from '@/lib/format';
 import type { Tone } from '@/lib/status';
+import type { DatabaseKind } from '@/types/models';
 import type { ServerPrograms as Programs, ServerShowPageProps } from '@/types/pages';
 
 import { StartButton, StartFailed, useStartDatabase } from './StartDatabase';
@@ -38,10 +40,11 @@ export function askForProgram() {
 }
 
 /** Whether the page tells how an installation failed. It has the button for another try then. */
-function useFailed({ installation, offer }: Programs) {
+function useFailed({ installation, offers }: Programs) {
     const now = useNow(60_000);
-    const recent = now - Date.parse(installation?.finished_at ?? '') < FAILED_FOR;
-    return installation?.state === 'failed' && recent && offer ? installation : null;
+    // Without a time nobody knows how it ended, and it stays until the server says that.
+    const recent = !installation?.finished_at || now - Date.parse(installation.finished_at) < FAILED_FOR;
+    return installation?.state === 'failed' && recent && offers.length > 0 ? installation : null;
 }
 
 function stateOf({ running }: Program): [tone: Tone, words: string] | null {
@@ -56,13 +59,21 @@ const almostFull = ({ running, connections, max_connections: most }: Program) =>
 const nameOf = ({ kind, release, version }: Program) => `${partName(kind)} ${release ?? version}`;
 
 /** What the server has beside its PostgreSQL, over the list of databases. With PostgreSQL alone there is nothing to say. */
-export function ServerPrograms({ page, onAdd }: { page: ServerShowPageProps; onAdd: () => void }) {
+export function ServerPrograms({ page, onAdd }: { page: ServerShowPageProps; onAdd: (kind: DatabaseKind) => void }) {
     const known = page.database_programs;
     useLivePoll(known?.installation?.state === 'installing', 2000, ['database_programs', 'server', 'lists']);
     return known ? <Known known={known} page={page} onAdd={onAdd} /> : null;
 }
 
-function Known({ known, page, onAdd }: { known: Programs; page: ServerShowPageProps; onAdd: () => void }) {
+function Known({
+    known,
+    page,
+    onAdd,
+}: {
+    known: Programs;
+    page: ServerShowPageProps;
+    onAdd: (kind: DatabaseKind) => void;
+}) {
     const roomy = useRoomy();
     const failed = useFailed(known);
     const { installation } = known;
@@ -82,9 +93,13 @@ function Known({ known, page, onAdd }: { known: Programs; page: ServerShowPagePr
                 <div className="flex flex-col gap-2">
                     <Banner
                         tone="danger"
-                        title={`${partName(failed.kind)} ${failed.version} was not installed`}
+                        title={
+                            failed.finished_at
+                                ? `${partName(failed.kind)} ${failed.version} was not installed`
+                                : `Sokmo lost the server while ${partName(failed.kind)} ${failed.version} was installed`
+                        }
                         actions={
-                            <Button id={ASK} size="sm" onClick={onAdd}>
+                            <Button id={ASK} size="sm" onClick={() => onAdd(failed.kind)}>
                                 Try again
                             </Button>
                         }
@@ -334,95 +349,130 @@ function MemoryCard({ memory, server, className }: { memory: Memory; server: str
     );
 }
 
+type Offer = Programs['offers'][number];
+
+/** "MySQL or MariaDB". A server gets one of them. */
+const namesOf = (offers: Offer[]) => formatChoice(offers.map(({ kind }) => partName(kind)));
+
 /** The offer of a second program under the databases, and its question. */
 export function AddProgram({
     page,
-    open,
-    onOpen,
+    asked,
+    onAsk,
 }: {
     page: ServerShowPageProps;
-    open: boolean;
-    onOpen: (open: boolean) => void;
+    /** The program that the question is open with, or an empty text. */
+    asked: string;
+    onAsk: (kind: string) => void;
 }) {
     const known = page.database_programs;
-    return known?.offer ? (
-        <Offered key={known.offer.kind} known={known} offer={known.offer} page={page} open={open} onOpen={onOpen} />
-    ) : null;
+    return known?.offers.length ? <Offered known={known} page={page} asked={asked} onAsk={onAsk} /> : null;
 }
 
 function Offered({
     known,
-    offer,
     page,
-    open,
-    onOpen,
+    asked,
+    onAsk,
 }: {
     known: Programs;
-    offer: NonNullable<Programs['offer']>;
     page: ServerShowPageProps;
-    open: boolean;
-    onOpen: (open: boolean) => void;
+    asked: string;
+    onAsk: (kind: string) => void;
 }) {
     const failed = useFailed(known);
-    const { kind, refusal } = offer;
-    const name = partName(kind);
+    const { offers } = known;
+    const first = offers.find(({ refusal }) => !refusal);
     const beside = known.programs.some(({ kind }) => kind === 'postgresql');
     const row = useRef<HTMLDivElement>(null);
+    const open = asked !== '';
+    // Each time the question opens it starts with what was asked for.
+    const [wasOpen, setWasOpen] = useState(open);
+    const [times, setTimes] = useState(0);
+    if (open !== wasOpen) {
+        setWasOpen(open);
+        if (open) setTimes(times + 1);
+    }
     // Somebody came here for it.
     useEffect(() => {
-        if (open && refusal) row.current?.scrollIntoView({ block: 'nearest' });
-    }, [open, refusal]);
+        if (open && !first) row.current?.scrollIntoView({ block: 'nearest' });
+    }, [open, first]);
+    const reasons = [...new Set(offers.flatMap(({ refusal }) => refusal ?? []))];
     return (
         <>
             {!failed && (
                 <Card className="flex items-center gap-3 px-4 py-3">
-                    <span className="grid h-7 w-9 shrink-0 place-items-center">
-                        <PartMark part={kind} size={22} />
+                    <span className="flex shrink-0 items-center gap-2.5">
+                        {offers.map(({ kind }) => (
+                            <PartMark key={kind} part={kind} size={22} />
+                        ))}
                     </span>
-                    <div ref={row} id={refusal ? ASK : undefined} className="min-w-0 flex-1">
-                        <p className="text-[13px] leading-5 font-medium text-fg">{name}</p>
-                        <p className="text-[12px] leading-[18px] text-fg-muted">
-                            {refusal ?? (beside ? 'Can run here beside PostgreSQL.' : 'Can run on this server.')}
-                        </p>
+                    <div ref={row} id={first ? undefined : ASK} className="min-w-0 flex-1">
+                        <p className="text-[13px] leading-5 font-medium text-fg">{namesOf(offers)}</p>
+                        {first ? (
+                            <p className="text-[12px] leading-[18px] text-fg-muted">
+                                {beside ? 'One of them can run here beside PostgreSQL.' : 'One of them can run here.'}
+                            </p>
+                        ) : (
+                            reasons.map((reason) => (
+                                <p
+                                    key={reason}
+                                    className="text-[12px] leading-[18px] [overflow-wrap:anywhere] text-fg-muted"
+                                >
+                                    {reason}
+                                </p>
+                            ))
+                        )}
                     </div>
-                    {!refusal && (
-                        <Button id={ASK} aria-haspopup="dialog" onClick={() => onOpen(true)}>
-                            Add {name}
+                    {first && (
+                        <Button
+                            id={ASK}
+                            aria-haspopup="dialog"
+                            aria-label={`Add ${namesOf(offers)}`}
+                            onClick={() => onAsk(first.kind)}
+                        >
+                            Add
                         </Button>
                     )}
                 </Card>
             )}
-            <Question
-                known={known}
-                offer={offer}
-                page={page}
-                beside={beside}
-                open={open && !refusal}
-                onClose={() => onOpen(false)}
-            />
+            {first && (
+                <Question
+                    key={times}
+                    known={known}
+                    first={offers.find(({ kind, refusal }) => kind === asked && !refusal) ?? first}
+                    page={page}
+                    beside={beside}
+                    open={open}
+                    onClose={() => onAsk('')}
+                />
+            )}
         </>
     );
 }
 
 function Question({
-    known: { memory, programs },
-    offer: { kind, suggested, versions },
+    known: { memory: whole, programs, offers },
+    first,
     page: { server },
     beside,
     open,
     onClose,
 }: {
     known: Programs;
-    offer: NonNullable<Programs['offer']>;
+    first: Offer;
     page: ServerShowPageProps;
     beside: boolean;
     open: boolean;
     onClose: () => void;
 }) {
     const roomy = useRoomy();
-    const [version, setVersion] = useState(suggested);
+    const [chosen, setChosen] = useState({ kind: first.kind, version: first.suggested });
+    const { kind, suggested, versions } = offers.find((offer) => offer.kind === chosen.kind) ?? first;
+    const { version } = chosen;
     const form = useForm({});
     const name = partName(kind);
+    const memory = whole && memoryWith(whole, kind);
     const errors = form.errors as Record<string, string | undefined>;
     function submit(event: FormEvent) {
         event.preventDefault();
@@ -434,7 +484,7 @@ function Question({
             open={open}
             onClose={onClose}
             locked={form.processing}
-            title={`Add ${name} to ${server.name}`}
+            title={`Add ${namesOf(offers)} to ${server.name}`}
             description={
                 <p>
                     Sokmo installs it {beside ? 'beside PostgreSQL' : 'on this server'}, and{' '}
@@ -447,12 +497,32 @@ function Question({
         >
             <form onSubmit={submit} className="flex flex-col gap-4">
                 <div className={memory && roomy ? 'grid grid-cols-[minmax(0,1fr)_292px] gap-6' : 'flex flex-col gap-5'}>
-                    <div className="flex min-w-0 flex-col gap-2">
+                    <div className="@container flex min-w-0 flex-col gap-4">
+                        <Tiles
+                            legend="Program"
+                            name="kind"
+                            options={offers.map((offer, index) => ({
+                                value: offer.kind,
+                                mark: <PartMark part={offer.kind} size={24} />,
+                                suggested: index === 0 && !offer.refusal,
+                                refusal: offer.refusal,
+                            }))}
+                            value={kind}
+                            onChange={(next) => {
+                                form.clearErrors();
+                                const offer = offers.find((offer) => offer.kind === next);
+                                if (offer) setChosen({ kind: next, version: offer.suggested });
+                            }}
+                        >
+                            <p className="text-[12px] leading-[18px] text-fg-muted">
+                                A server has one of the two, in one version.
+                            </p>
+                        </Tiles>
                         <VersionList
                             legend={`${name} version`}
                             name="version"
                             value={version}
-                            onChange={setVersion}
+                            onChange={(version) => setChosen({ kind, version })}
                             autoFocus
                             options={versions.map(({ version, until }) => ({
                                 value: version,
@@ -462,7 +532,6 @@ function Question({
                             }))}
                             error={errors.version}
                         />
-                        <p className="text-[12px] leading-[18px] text-fg-muted">One version for the whole server.</p>
                         {roomy && (
                             <Beside server={server.name} programs={programs} added={`${name} ${version}`} kind={kind} />
                         )}

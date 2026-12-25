@@ -1108,6 +1108,98 @@ fn a_try_that_installed_nothing_does_not_choose_the_version() -> Result<()> {
     Ok(())
 }
 
+/// The panel offers nothing that [`refuse`] would not take.
+#[test]
+fn the_status_names_an_installation_that_binds_the_server() -> Result<()> {
+    let said = |server: &Server| answer(server).unwrap();
+    for program in [&MYSQL, &MARIADB] {
+        let (kind, version) = (program.kind, program.kind.suggested());
+        let half = serde_json::json!([{ "kind": kind, "version": version, "unfinished": true }]);
+        // Without a package the next try is free.
+        let server = Server::with(program);
+        assert_eq!(said(&server), serde_json::json!([]));
+        server.broken.set("--download-only");
+        assert!(server.install(version).is_err());
+        assert_eq!(said(&server), serde_json::json!([]), "{kind:?}");
+        // The power fails after the packages.
+        server.broken.set("");
+        server.cut.set(true);
+        assert!(server.install(version).is_err());
+        assert_eq!(said(&server), half, "{kind:?}");
+        // An older panel leaves it out, and takes it for nothing that is ready.
+        let old: Known<DatabaseProgram> = serde_json::from_value(half.clone())?;
+        assert_eq!((old.len(), old.skipped()), (0, 1));
+
+        // It runs, and the last step is missing.
+        let server = Server::with(program);
+        server.install(version)?;
+        assert_eq!(said(&server)[0]["running"], true, "{kind:?}");
+        server.files.borrow_mut().insert(STARTED.into(), String::new());
+        assert_eq!(said(&server), half, "{kind:?}");
+    }
+    Ok(())
+}
+
+fn answer(server: &Server) -> Result<serde_json::Value> {
+    Ok(serde_json::to_value(told(server)?)?)
+}
+
+/// The nightly updates and the memory are part of the installation. The panel gives the program to sites
+/// when the status has it.
+#[test]
+fn an_installation_is_unfinished_until_its_last_steps_are_done() -> Result<()> {
+    for program in [&MYSQL, &MARIADB] {
+        let (kind, version) = (program.kind, program.kind.suggested());
+        for (last, dies) in [
+            (KEPT_FROM_UPDATES, false),
+            (KEPT_FROM_UPDATES, true),
+            ("/etc/systemd/system/sokmo-sites.slice", false),
+            ("/etc/systemd/system/sokmo-sites.slice", true),
+        ] {
+            let server = Server::with(program);
+            let rule = format!("Unattended-Upgrade::Package-Blacklist:: \"^{}\";\n", kind.key());
+            server.files.borrow_mut().insert(KEPT_FROM_UPDATES.into(), rule);
+            server.broken.set(last);
+            server.dies.set(dies);
+            assert!(server.install(version).is_err());
+            assert!(server.runs.get() && server.component.get(), "{last}");
+            server.broken.set("");
+            server.dies.set(false);
+            assert_eq!(
+                answer(&server)?,
+                serde_json::json!([{ "kind": kind, "version": version, "unfinished": true }]),
+                "{last}"
+            );
+            server.install(version)?;
+            assert_eq!(answer(&server)?[0]["running"], true, "{last}");
+            assert_eq!(server.file(KEPT_FROM_UPDATES), None);
+            let slice = server.file("/etc/systemd/system/sokmo-sites.slice").unwrap();
+            assert_eq!(
+                slice,
+                Server::installed_with(program)
+                    .file("/etc/systemd/system/sokmo-sites.slice")
+                    .unwrap()
+            );
+        }
+    }
+    Ok(())
+}
+
+/// An answer without the entry means that every program is possible.
+#[test]
+fn the_status_fails_when_nobody_can_say_what_is_unfinished() -> Result<()> {
+    let server = Server::new();
+    server.cut.set(true);
+    assert!(server.install("9.7").is_err());
+    server.broken.set("dpkg-query");
+    assert!(answer(&server).is_err());
+    // One that is complete needs no look at the packages.
+    let server = Server::installed();
+    server.broken.set("dpkg-query");
+    assert_eq!(answer(&server)?[0]["running"], true);
+    Ok(())
+}
+
 #[test]
 fn half_made_data_with_an_open_root_is_never_used() -> Result<()> {
     let server = Server::new();

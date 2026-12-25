@@ -24,7 +24,7 @@ Applications run as systemd services behind Nginx or Caddy, without containers. 
 - **Servers:** setup of existing servers and new DigitalOcean droplets, with key-only SSH, a firewall and fail2ban
 - **Deployments:** builds with GitHub Actions, health checks and automatic rollback
 - **Sites:** logs, environment variables, queue workers, scheduled tasks, PHP settings and SSH access
-- **Databases:** PostgreSQL or MySQL, on the application server or a separate database server
+- **Databases:** PostgreSQL, MySQL or MariaDB, on the application server or a separate database server
 - **[Backups](docs/backups.md):** encryption on the server, storage in your own S3-compatible bucket and weekly restore tests
 - **Monitoring:** health checks, server metrics and [status pages](docs/status-pages.md)
 - **[Notifications](docs/notifications.md):** email, Slack, Discord, Telegram and webhooks
@@ -45,7 +45,7 @@ If the health check fails, Sokmo restores the previous release, unless the serve
 
 - Managed servers must run Ubuntu 24.04 or 26.04 on x86-64. See the [server requirements](docs/connect-servers.md#what-the-server-needs).
 - Repositories must be hosted on GitHub.
-- MySQL backups cannot be restored from the panel yet. MariaDB is not supported.
+- Backups of MySQL and MariaDB cannot be restored from the panel yet. A server has one of the two, not both.
 - Backups contain databases only, not uploaded files.
 
 ## Running Sokmo locally

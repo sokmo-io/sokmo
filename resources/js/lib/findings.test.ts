@@ -121,20 +121,8 @@ it('says what a PHP app still needs', () => {
 });
 
 it('checks the health of an app before Laravel 11 on its first page', () => {
-    const laravel = (value: string | null) =>
-        healthPath(
-            detection({
-                kind: found('laravel_php', 'composer.json'),
-                laravel: value ? found(value, 'composer.lock') : missing,
-            }).project,
-        );
-    expect([laravel('10.48.2'), laravel('^10.0'), laravel('12.1'), laravel(null), healthPath(null)]).toEqual([
-        '/',
-        '/',
-        '/up',
-        '/up',
-        '/up',
-    ]);
+    const laravel = (laravel_major: number | null) => healthPath(detection({ laravel_major }).project);
+    expect([laravel(10), laravel(12), laravel(null), healthPath(null)]).toEqual(['/', '/up', '/up', '/up']);
 });
 
 const run = (...names: AppFeature[]) =>

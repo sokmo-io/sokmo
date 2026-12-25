@@ -208,10 +208,12 @@ export function byHand(program: DatabaseKind, file: string, database: string) {
             read: `pg_restore --no-owner --no-privileges --exit-on-error -d ${database} restore.dump`,
         };
     }
+    const client = program === 'mariadb' ? 'mariadb' : 'mysql';
     return {
         file: 'restore.sql.gz',
         open: open('restore.sql.gz'),
-        create: `mysql -e 'CREATE DATABASE ${database} CHARACTER SET utf8mb4'`,
-        read: `gunzip -c restore.sql.gz | mysql --binary-mode ${database}`,
+        // SQL needs marks of its own around a name with a dash.
+        create: `${client} -e 'CREATE DATABASE \`${database}\` CHARACTER SET utf8mb4'`,
+        read: `gunzip -c restore.sql.gz | ${client} --binary-mode ${database}`,
     };
 }

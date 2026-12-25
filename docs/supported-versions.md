@@ -37,6 +37,16 @@ its last fixes, also on a panel that nobody updated. A server keeps the major ve
 Both are the versions that MySQL supports for a long time. There are packages for x86 only, so not for ARM servers. Small
 updates install by themselves, and the main version stays.
 
+## MariaDB on your servers
+
+| MariaDB | Fixes until | In Sokmo |
+|---|---|---|
+| 12.3 | June 2029 | Suggested, from sokmo-agent 0.17.0 |
+| 11.8 | June 2028 | From sokmo-agent 0.17.0 |
+
+Both are the versions that MariaDB supports for a long time. They come from MariaDB's own packages. A server has MySQL or
+MariaDB, not both. Laravel on PHP has a driver for MariaDB from version 11.
+
 ## What is inside a release
 
 Each release has a list of its parts: every library in it, with version and licence. With it you, or a scanner, can see
@@ -62,7 +72,7 @@ jq -r '.components[] | [.name, .version, (.licenses[0] | .expression // .license
 
 - The list has the Rust crates that Cargo builds into the program or uses to build it, and for the panel also the npm
   packages of its pages, with the fonts, icons and flags. Tools that only check or bundle the pages are not in it.
-- It does not have the Rust standard library, nor what a server installs beside Sokmo, such as PostgreSQL, MySQL, Caddy or PHP.
+- It does not have the Rust standard library, nor what a server installs beside Sokmo, such as PostgreSQL, MySQL, MariaDB, Caddy or PHP.
   Those come from their own package servers, with the updates of the system.
 - The licences are those that each package names itself.
 

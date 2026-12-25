@@ -11,10 +11,10 @@ use sokmo_engine::database_programs::{DatabaseNeed, kept, need};
 use sokmo_engine::php::iso;
 
 use crate::actions::database_answers;
-use crate::actions::database_programs::{self, NewProgram, Offer};
+use crate::actions::database_programs::{self, Bound, OFFERED, Offer, Refusals};
 use crate::http::resources::MetricsSnapshot;
 use crate::models::{
-    PhpLine, ProgramState, Server, ServerDatabase, ServerDatabaseReport, ServerProgram, SetupStatus, Site,
+    PhpLine, ProgramState, Server, ServerDatabase, ServerDatabaseReport, ServerProgram, SetupStatus, Site, second,
 };
 
 const MIB: u64 = 1024 * 1024;
@@ -26,8 +26,8 @@ pub struct ServerPrograms {
     programs: Vec<Program>,
     /// Nothing before the first reading of the server.
     memory: Option<ServerMemory>,
-    /// Only for a person who may add it.
-    offer: Option<Offer>,
+    /// What can be added. Only for a person who may do that.
+    offers: Vec<Offer>,
     /// The last installation, unless it is over and worked.
     installation: Option<Installation>,
 }
@@ -56,8 +56,8 @@ pub struct ServerMemory {
     kept: u64,
     sites: bool,
     programs: Vec<ProgramMemory>,
-    /// What the offered program would add.
-    offered: Option<ProgramMemory>,
+    /// What each program that can be added would take. One server gets one of them.
+    offered: Vec<ProgramMemory>,
 }
 
 #[derive(Serialize)]
@@ -101,24 +101,25 @@ impl ServerPrograms {
                 used.push(program.kind);
             }
         }
-        let offer = if can_manage {
-            Offer::of(server, added.as_ref()).await?
+        let offers = if can_manage {
+            Offer::all(server, added.as_ref()).await?
         } else {
-            None
+            Vec::new()
         };
+        let possible = || offers.iter().filter(|offer| offer.possible()).map(Offer::kind);
         let memory = latest.and_then(|latest| {
             Some(ServerMemory::of(
                 server,
                 &programs,
                 report,
                 (latest.mem_total_bytes?, latest.mem_used_bytes),
-                offer.as_ref().map(Offer::kind),
+                possible(),
             ))
         });
         Ok(Self {
             can_start: asked && can_manage,
             memory,
-            offer,
+            offers,
             programs: programs
                 .into_iter()
                 .map(|program| {
@@ -154,7 +155,7 @@ impl ServerMemory {
         programs: &[ServerProgram],
         report: &[DatabaseProgram],
         (total, used): (i64, Option<i64>),
-        offered: Option<DatabaseKind>,
+        offered: impl Iterator<Item = DatabaseKind>,
     ) -> Self {
         let total = mib(total);
         let sites = server.role.can_create_site();
@@ -177,14 +178,16 @@ impl ServerMemory {
             total,
             kept: kept(sites).max(others.unwrap_or_default()).min(total),
             sites,
-            offered: offered.map(|kind| {
-                let need = need(kind, total, !holding.is_empty(), sites);
-                ProgramMemory {
-                    kind,
-                    now: Some(need.now),
-                    most: need.most,
-                }
-            }),
+            offered: offered
+                .map(|kind| {
+                    let need = need(kind, total, !holding.is_empty(), sites);
+                    ProgramMemory {
+                        kind,
+                        now: Some(need.now),
+                        most: need.most,
+                    }
+                })
+                .collect(),
             programs: held,
         }
     }
@@ -196,8 +199,11 @@ pub struct DatabaseHost {
     programs: Vec<HostProgram>,
     /// Nothing before the first reading of the server.
     memory: Option<ServerMemory>,
-    /// Why it cannot get the program that Sokmo adds.
-    refusal: Option<String>,
+    /// Why it cannot get a program that Sokmo adds, by the program.
+    refusals: Refusals,
+    /// The only program and version that it can get for now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reserved: Option<Bound>,
 }
 
 #[derive(Serialize)]
@@ -236,16 +242,14 @@ impl DatabaseHost {
             .await?;
         let host = |server: &Server| {
             let programs = programs.get(&server.id).cloned().unwrap_or_default();
-            let refusal = refusals.remove(&server.id);
-            let offered = NewProgram::kind_offered();
-            let there = programs
-                .iter()
-                .any(|program| program.kind == offered && program.state != ProgramState::Failed);
+            let (refusals, reserved) = refusals.remove(&server.id).unwrap_or_default();
+            let there = second(&programs).is_some();
             let report = reports.iter().find(|report| report.server_id == server.id);
             let reading = server.latest_metric.as_ref();
             let memory = reading.and_then(|reading| {
                 let bytes = (reading.mem_total_bytes?, reading.mem_used_bytes);
-                let offered = (!there && refusal.is_none()).then_some(offered);
+                let possible = |kind: &DatabaseKind| !there && !refusals.contains_key(kind.key());
+                let offered = OFFERED.into_iter().filter(possible);
                 Some(ServerMemory::of(server, &programs, fresh(report), bytes, offered))
             });
             let programs = programs.into_iter().map(|program| {
@@ -266,7 +270,8 @@ impl DatabaseHost {
             let host = Self {
                 programs: programs.collect(),
                 memory,
-                refusal,
+                refusals,
+                reserved,
             };
             (server.id, host)
         };

@@ -187,9 +187,9 @@ impl EventType {
             Self::ServerRecovered => "Sokmo can reach the server again.",
             Self::ServiceStopped => "A service does not run any more after updates or a restart of the server.",
             Self::DatabaseDown => {
-                "PostgreSQL or MySQL takes no connections, several checks in a row. One alert, which names the sites that use it."
+                "PostgreSQL, MySQL or MariaDB takes no connections, several checks in a row. One alert, which names the sites that use it."
             }
-            Self::DatabaseRecovered => "PostgreSQL or MySQL takes connections again.",
+            Self::DatabaseRecovered => "PostgreSQL, MySQL or MariaDB takes connections again.",
             Self::CpuHigh => "Load per CPU stays high for about 10 minutes.",
             Self::CpuRecovered => "CPU load is back to normal.",
             Self::MemoryHigh => "Memory use stays high for about 10 minutes.",

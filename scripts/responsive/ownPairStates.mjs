@@ -186,6 +186,18 @@ const states = {
     'wait-setup': [pair(at.setup('app'), at.setup('database'), { name: names.long })],
     'wait-failed': [pair(at.setup('app'), at.failed('database')), { answers, press: [press.database] }],
     'wait-failed-reloaded': [pair(at.setup('app'), at.failed('database'))],
+    'wait-unclear': [
+        pair(
+            at.ready('app'),
+            {
+                ...at.ready('database'),
+                steps: at
+                    .ready('database')
+                    .steps.map((step) => (step.key === 'mysql' ? { ...step, status: 'pending' } : step)),
+            },
+            { unclear: true },
+        ),
+    ],
     'wait-old-mysql': [pair(at.setup('app'), oldMysql('app-1'))],
     'wait-old-mysql-long': [pair(at.setup('app'), oldMysql(names.long[0]), { name: names.long })],
     'wait-old-mysql-first': [pair(at.waiting('app'), oldMysql('app-1', false))],
@@ -228,6 +240,15 @@ const databases = [
             { version: '8.4', until: '2032-04-30' },
         ],
         least_memory_mb: 2048,
+    },
+    {
+        kind: 'mariadb',
+        suggested: '12.3',
+        versions: [
+            { version: '12.3', until: '2029-06-12' },
+            { version: '11.8', until: '2028-06-04' },
+        ],
+        least_memory_mb: 1024,
     },
     {
         kind: 'postgresql',
@@ -273,6 +294,7 @@ export function ownPairPages(project) {
         form('both-new', inSokmo(project)),
         form('first-servers', []),
         form('postgresql', [], { press: ['PostgreSQL'] }),
+        form('mariadb', [], { press: ['MariaDB'] }),
         form('app-here', inSokmo(project), { press: ['Already in Sokmo'] }),
         form('app-here-long', inSokmo(project, { name: names.long }), { press: ['Already in Sokmo'] }),
         form('app-here-open', inSokmo(project, { many: true }), { press: ['Already in Sokmo', 'app-1'] }),

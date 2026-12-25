@@ -245,6 +245,20 @@ it('says which server stopped, and tries only that one again', () => {
     expect(post.mock.lastCall?.[0]).toBe('/server-pairs/pair-1/connection');
 });
 
+it('says that nobody knows how a lost installation ended', () => {
+    const database = server('db-1', { steps: [step('Install Caddy'), step('Install MySQL 9.7', 'pending')] });
+    show({ state: 'making', network: null, unclear: true, database });
+    expect(text()).toContain('Sokmo waits for db-1 and does not know yet how the installation ended.');
+    expect(text()).not.toContain('few minutes');
+    expect(text()).toContain('1 of 2');
+    expect(document.querySelector('[aria-label="1 of 2 steps done"]')).not.toBeNull();
+    expect(document.querySelector('[aria-label$="running"]')).toBeNull();
+    // One that was in Sokmo before shows its program, and not its steps.
+    show({ state: 'making', network: null, unclear: true, database: { ...database, droplet: false } });
+    expect(text()).toContain('Not known yet');
+    expect(text()).not.toContain('Ready for its database');
+});
+
 it('never says connected without a proof', () => {
     show({});
     expect(text()).toContain('Both servers are ready and connected.');

@@ -11,11 +11,16 @@ use sokmo_mcp::{
 
 use super::{Result, id, internal, lookup_error, signed, team, team_server};
 use crate::actions::php_versions::cannot_host;
+use crate::actions::sites::usual_database;
 use crate::models::{Runtime, Server, ServerRole, ServerStatus, Site};
 use crate::services::build_file::{self, program_of};
 use crate::services::github::{Detection, GitHub};
 use crate::services::recognise::{Answer, Apps, Certainty, Database, Feature, Kind, Project, Reason};
 use crate::support::site_name;
+
+/// The form suggests the same for such an app, but an agent never has a program installed that nobody named.
+const PHP_DATABASE: &str = "Which database? The app does not say. Most Laravel apps on PHP use MySQL. Pass mysql, \
+                            mariadb, postgresql or sqlite as database_kind.";
 
 /// How many servers a question names.
 const NAMED: usize = 20;
@@ -33,7 +38,16 @@ pub(super) const fn kind_key(kind: DatabaseKindChoice) -> &'static str {
     match kind {
         DatabaseKindChoice::Postgresql => "postgresql",
         DatabaseKindChoice::Mysql => "mysql",
+        DatabaseKindChoice::Mariadb => "mariadb",
         DatabaseKindChoice::Sqlite => "sqlite",
+    }
+}
+
+const fn choice_of(kind: DatabaseKind) -> DatabaseKindChoice {
+    match kind {
+        DatabaseKind::Postgresql => DatabaseKindChoice::Postgresql,
+        DatabaseKind::Mysql => DatabaseKindChoice::Mysql,
+        DatabaseKind::Mariadb => DatabaseKindChoice::Mariadb,
     }
 }
 
@@ -168,24 +182,37 @@ impl App {
         found.unwrap_or_else(|| program_of(&self.repository))
     }
 
+    fn laravel_php(&self) -> Option<u32> {
+        self.project()?.laravel_major
+    }
+
+    /// The database that its files name.
+    fn named_database(&self) -> Option<DatabaseKindChoice> {
+        let database = &self.project()?.database;
+        match database.value? {
+            Database::Postgresql => Some(DatabaseKindChoice::Postgresql),
+            Database::Mysql => Some(DatabaseKindChoice::Mysql),
+            Database::Mariadb => Some(DatabaseKindChoice::Mariadb),
+            Database::Sqlite if database.certainty == Certainty::Found => Some(DatabaseKindChoice::Sqlite),
+            Database::Sqlite | Database::Sqlserver => None,
+        }
+    }
+
     /// Laravel answers on `/up` from version 11. An older app has only its own pages.
     fn health_path(&self) -> &'static str {
-        let version = self
-            .project()
-            .filter(|project| project.kind.value == Some(Kind::LaravelPhp));
-        let version = version
-            .and_then(|project| project.laravel.value.as_deref())
-            .unwrap_or_default();
-        let major: String = version
-            .chars()
-            .skip_while(|c| !c.is_ascii_digit())
-            .take_while(char::is_ascii_digit)
-            .collect();
-        if major.parse::<u32>().is_ok_and(|major| major < 11) {
+        if self.laravel_php().is_some_and(|major| major < 11) {
             "/"
         } else {
             "/up"
         }
+    }
+
+    /// Laravel has a driver of its own for MariaDB from version 11, and Sokmo writes its name.
+    fn too_old_for(&self, kind: DatabaseKindChoice) -> Option<String> {
+        let major = self.laravel_php().filter(|major| *major < 11)?;
+        (kind == DatabaseKindChoice::Mariadb).then(|| {
+            format!("Laravel {major} has no driver for MariaDB. Pass mysql, or update the app to Laravel 11 first.")
+        })
     }
 
     /// The database that the app is made for, when that is not the one of `kind`.
@@ -196,8 +223,14 @@ impl App {
             (value, kind),
             (Database::Postgresql, DatabaseKindChoice::Postgresql)
                 | (Database::Mysql, DatabaseKindChoice::Mysql)
+                | (Database::Mariadb, DatabaseKindChoice::Mariadb)
                 | (Database::Sqlite, DatabaseKindChoice::Sqlite)
         );
+        // One driver of Rust and Go talks to both.
+        let same = same
+            || self.runtime() != Some(Runtime::Php)
+                && matches!(value, Database::Mysql | Database::Mariadb)
+                && matches!(kind, DatabaseKindChoice::Mysql | DatabaseKindChoice::Mariadb);
         let sure = database.certainty == Certainty::Found;
         (!same).then(|| {
             let how = if sure { "is built for" } else { "probably uses" };
@@ -205,13 +238,16 @@ impl App {
         })
     }
 
-    /// Which database, when the app is made for another one than a site gets by itself. SQLite in
-    /// `.env.example` is only what every new Laravel app starts with.
+    /// Which database, when the app is made for another one than PostgreSQL, or is PHP and does not say.
+    /// SQLite in `.env.example` is only what every new Laravel app starts with.
     fn database_question(&self) -> Option<String> {
         let database = &self.project()?.database;
-        let kinds = match database.value? {
-            Database::Mysql | Database::Mariadb => "mysql or postgresql",
-            Database::Sqlite if database.certainty == Certainty::Found => "sqlite or postgresql",
+        let kinds = match database.value {
+            Some(Database::Mysql) => "mysql or postgresql",
+            Some(Database::Mariadb) => "mariadb or postgresql",
+            Some(Database::Sqlite) if database.certainty == Certainty::Found => "sqlite or postgresql",
+            Some(Database::Postgresql) => return None,
+            _ if self.runtime() == Some(Runtime::Php) => return Some(PHP_DATABASE.to_owned()),
             _ => return None,
         };
         let uses = self.other_database(DatabaseKindChoice::Postgresql)?;
@@ -383,6 +419,7 @@ const fn kind_name(kind: DatabaseKindChoice) -> &'static str {
     match kind {
         DatabaseKindChoice::Postgresql => "PostgreSQL",
         DatabaseKindChoice::Mysql => "MySQL",
+        DatabaseKindChoice::Mariadb => "MariaDB",
         DatabaseKindChoice::Sqlite => "SQLite",
     }
 }
@@ -478,6 +515,8 @@ pub(super) struct Whole {
     pub binary_name: Option<String>,
     pub health_path: Option<String>,
     pub database_server_id: Option<i64>,
+    /// What the answer speaks of, so the site gets nothing else. Nothing when it has no database.
+    pub database_kind: Option<DatabaseKindChoice>,
     pub to_do: Vec<String>,
 }
 
@@ -492,7 +531,10 @@ pub(super) async fn fill_in(caller: &Caller, site: &sokmo_mcp::NewSite) -> Resul
     };
     let php = asked == Some(Runtime::Php);
     let needed = site.branch.is_none() || asked.is_none() || (!php && site.binary_name.is_none());
-    let useful = php && (site.php_version.is_none() || site.health_path.is_none());
+    let without = matches!(site.database, Some(DatabaseChoice::None));
+    // Only its files say whether this Laravel has a driver for it.
+    let mariadb = !without && site.database_kind == Some(DatabaseKindChoice::Mariadb);
+    let useful = php && (site.php_version.is_none() || site.health_path.is_none() || mariadb);
     let app = if needed || useful {
         match read(caller, &site.repository, site.branch.as_deref(), site.folder.as_deref()).await {
             Ok(app) => Some(app),
@@ -505,6 +547,10 @@ pub(super) async fn fill_in(caller: &Caller, site: &sokmo_mcp::NewSite) -> Resul
     };
     if let Some(refusal) = app.as_ref().and_then(App::refusal) {
         return Err(PanelError::InvalidInput(refusal));
+    }
+
+    if let Some(reason) = app.as_ref().and_then(|app| app.too_old_for(site.database_kind?)) {
+        return Err(PanelError::InvalidInput(reason));
     }
 
     let mut questions: Vec<String> = app.iter().filter_map(App::question).collect();
@@ -526,9 +572,12 @@ pub(super) async fn fill_in(caller: &Caller, site: &sokmo_mcp::NewSite) -> Resul
         Some(server) => pick_database(caller, site, server, &mut questions).await?,
         None => None,
     };
-    let without = matches!(site.database, Some(DatabaseChoice::None));
     if site.database_kind.is_none() && !without {
-        questions.extend(app.as_ref().and_then(App::database_question));
+        let unread = app.as_ref().is_none_or(|app| app.project().is_none());
+        questions.extend(match &app {
+            Some(app) if !unread => app.database_question(),
+            _ => (runtime == Some(Runtime::Php)).then(|| PHP_DATABASE.to_owned()),
+        });
     }
     if runtime.is_none() && questions.is_empty() {
         questions.push(format!(
@@ -570,19 +619,27 @@ pub(super) async fn fill_in(caller: &Caller, site: &sokmo_mcp::NewSite) -> Resul
             free_name(caller, &server, folder.unwrap_or(&site.repository)).await?
         }
     };
-    let kind = site.database_kind.unwrap_or(DatabaseKindChoice::Postgresql);
+    let database_kind = (!without).then(|| {
+        let named = || app.as_ref().and_then(App::named_database);
+        let given = site.database_kind.or_else(named);
+        given.unwrap_or_else(|| choice_of(usual_database(runtime)))
+    });
     let mut to_do = app
         .as_ref()
-        .map(|app| app.notes(php_version.as_deref(), (!without).then_some(kind)))
+        .map(|app| app.notes(php_version.as_deref(), database_kind))
         .unwrap_or_default();
-    if kind == DatabaseKindChoice::Sqlite && !without {
+    let unread = app.as_ref().is_none_or(|app| app.project().is_none());
+    if unread && mariadb && runtime == Runtime::Php {
         to_do.push(format!(
-            "Sokmo does not back up {} yet. Make copies of the data in another way.",
-            kind_name(kind)
+            "Sokmo could not read {} to check its version of Laravel. MariaDB needs Laravel 11 or newer.",
+            site.repository
         ));
     }
-    if kind == DatabaseKindChoice::Mysql {
-        to_do.extend(installs_first(caller, &server, database_server_id).await?);
+    if database_kind == Some(DatabaseKindChoice::Sqlite) {
+        to_do.push("Sokmo does not back up SQLite yet. Make copies of the data in another way.".into());
+    }
+    if let Some(program) = database_kind.and_then(|kind| DatabaseKind::from_key(kind_key(kind))) {
+        to_do.extend(installs_first(caller, &server, database_server_id, program).await?);
     }
     Ok(Whole {
         to_do,
@@ -601,6 +658,8 @@ pub(super) async fn fill_in(caller: &Caller, site: &sokmo_mcp::NewSite) -> Resul
         php_version,
         binary_name,
         database_server_id,
+        // One that is given beside "none" is refused like in the form.
+        database_kind: database_kind.or(site.database_kind),
     })
 }
 
@@ -639,17 +698,26 @@ async fn pick_server(caller: &Caller, runtime: Option<Runtime>, questions: &mut 
     Ok(None)
 }
 
-/// What happens first when the server of the database has no MySQL yet.
-async fn installs_first(caller: &Caller, server: &Server, host: Option<i64>) -> Result<Option<String>> {
+/// What happens first when the server of the database does not have the program yet. Setup brings PostgreSQL.
+async fn installs_first(
+    caller: &Caller,
+    server: &Server,
+    host: Option<i64>,
+    program: DatabaseKind,
+) -> Result<Option<String>> {
+    if program == DatabaseKind::Postgresql {
+        return Ok(None);
+    }
     let host = match host {
         Some(id) => Some(team_server(caller, id).await?),
         None => None,
     };
     let keeper = host.as_ref().unwrap_or(server);
-    let there = keeper.keeps(DatabaseKind::Mysql).await.map_err(internal)?;
+    let there = keeper.keeps(program).await.map_err(internal)?;
     Ok((!there).then(|| {
         format!(
-            "Sokmo installs MySQL on {} first. site_status has setup until the site is ready for a deploy.",
+            "Sokmo installs {} on {} first. site_status has setup until the site is ready for a deploy.",
+            program.name(),
             keeper.name
         )
     }))

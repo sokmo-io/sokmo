@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
 import type { AppDatabase, Detection } from '@/lib/findings';
 import Create from '@/pages/Sites/Create';
-import type { DatabaseHost, ServerOption } from '@/types/models';
+import type { DatabaseHost, DatabaseKind, ServerOption } from '@/types/models';
 
 const mock = vi.hoisted(() => ({
     sent: undefined as Record<string, unknown> | undefined,
@@ -80,7 +80,7 @@ const laravel = (database: AppDatabase): Detection => ({
         unread: [],
     },
 });
-const program = (kind: 'postgresql' | 'mysql', version: string, state: 'ready' | 'installing' = 'ready') => ({
+const program = (kind: DatabaseKind, version: string, state: 'ready' | 'installing' = 'ready') => ({
     kind,
     version,
     state,
@@ -95,9 +95,12 @@ const host = (more: Partial<DatabaseHost> = {}): DatabaseHost => ({
         kept: 600,
         sites: true,
         programs: [{ kind: 'postgresql', now: 212, most: 896 }],
-        offered: { kind: 'mysql', now: 224, most: 736 },
+        offered: [
+            { kind: 'mysql', now: 224, most: 736 },
+            { kind: 'mariadb', now: 110, most: 688 },
+        ],
     },
-    refusal: null,
+    refusals: {},
     ...more,
 });
 const web: ServerOption = {
@@ -138,14 +141,24 @@ function open(server: Partial<ServerOption> = {}, hosts = [keeper]) {
                 reserved_slugs={[]}
                 reserved_names={[]}
                 php={{ suggested: '8.5', choices: versions }}
-                new_program={{
-                    kind: 'mysql',
-                    suggested: '9.7',
-                    versions: [
-                        { version: '9.7', until: '2034-04-30' },
-                        { version: '8.4', until: '2032-04-30' },
-                    ],
-                }}
+                new_programs={[
+                    {
+                        kind: 'mysql',
+                        suggested: '9.7',
+                        versions: [
+                            { version: '9.7', until: '2034-04-30' },
+                            { version: '8.4', until: '2032-04-30' },
+                        ],
+                    },
+                    {
+                        kind: 'mariadb',
+                        suggested: '12.3',
+                        versions: [
+                            { version: '12.3', until: '2029-06-12' },
+                            { version: '11.8', until: '2028-06-04' },
+                        ],
+                    },
+                ]}
             />,
         ),
     );
@@ -186,10 +199,75 @@ it('asks for no version of a program that is there, and warns an app that is not
 });
 
 it('says at the card why MySQL cannot come, and takes PostgreSQL', () => {
-    open({ databases: host({ refusal: 'MySQL needs a server with 2 GB of memory, and app-1 has less.' }) });
+    const refusal = 'needs a server with 2 GB of memory, and app-1 has less.';
+    open({ databases: host({ refusals: { mysql: `MySQL ${refusal}`, mariadb: `MariaDB ${refusal}` } }) });
     expect(input('database_kind', 'mysql')!.disabled).toBe(true);
     expect(box.textContent).toContain('app-1 has less.');
     expect(create()).toMatchObject({ database: 'local', database_kind: 'postgresql' });
+});
+
+it('chooses MariaDB for an app that uses it, and forgets a version of the other program', () => {
+    mock.detection = laravel('mariadb');
+    open();
+    expect(input('database_kind', 'mariadb')!.checked).toBe(true);
+    expect(box.textContent).toContain('DB_CONNECTION=mariadb');
+    expect(box.textContent).not.toContain('is made for');
+    expect(create()).toMatchObject({ database_kind: 'mariadb', database_version: '12.3' });
+    press(input('database_version', '11.8'));
+    press(input('database_kind', 'mysql'));
+    expect(box.textContent).toContain('Your app is made for MariaDB. Run its tests on MySQL first.');
+    expect(create()).toMatchObject({ database_kind: 'mysql', database_version: '9.7' });
+});
+
+it('forgets a version when another server brings another program', () => {
+    mock.detection = laravel('mariadb');
+    const old = { ...keeper, id: 'old', name: 'db-2' };
+    old.databases = host({ refusals: { mariadb: 'MariaDB needs sokmo-agent 0.17.0 or later, and db-2 has 0.16.0.' } });
+    open({ role: 'app' }, [keeper, old]);
+    press(input('database_version', '11.8'));
+    expect(create()).toMatchObject({ database_kind: 'mariadb', database_version: '11.8' });
+    press([...box.querySelectorAll<HTMLElement>('[role=combobox]')].find((one) => one.title === 'db-1'));
+    press(
+        [...document.querySelectorAll<HTMLElement>('[role=option]')].find((one) => one.textContent?.includes('db-2')),
+    );
+    expect(create()).toEqual({
+        database: 'server',
+        database_server_id: 'old',
+        database_kind: 'mysql',
+        database_version: '9.7',
+    });
+});
+
+it('offers only the version that its server is kept for', () => {
+    mock.detection = laravel('mariadb');
+    const kept = { ...keeper, id: 'kept', name: 'db-2' };
+    kept.databases = host({ reserved: { kind: 'mariadb', version: '11.8' }, refusals: { mysql: 'Not now.' } });
+    open({ role: 'app' }, [kept]);
+    expect(input('database_version', '12.3')).toBeNull();
+    expect(input('database_version', '11.8')!.checked).toBe(true);
+    expect(create()).toMatchObject({ database_kind: 'mariadb', database_version: '11.8' });
+});
+
+it('says when the server of the site is too old for a program on the other one', () => {
+    mock.detection = laravel('mariadb');
+    const refusal = 'MariaDB needs sokmo-agent 0.17.0 or later, and app-1 has 0.16.0.';
+    const there = { ...keeper, databases: host({ programs: [program('mariadb', '12.3')] }) };
+    open({ role: 'app', guest_refusals: { mariadb: refusal } }, [there]);
+    expect(input('database_kind', 'mariadb')!.disabled).toBe(true);
+    expect(box.textContent).toContain(refusal);
+});
+
+it('never offers MySQL and MariaDB on one server', () => {
+    const reason = 'MariaDB is on this server already. A server has MySQL or MariaDB, not both.';
+    open({
+        databases: host({
+            programs: [program('postgresql', '18'), program('mariadb', '12.3')],
+            refusals: { mysql: reason },
+        }),
+    });
+    expect(input('database_kind', 'mysql')!.disabled).toBe(true);
+    expect(box.textContent).toContain(reason);
+    expect(create()).toMatchObject({ database_kind: 'mariadb', database_version: undefined });
 });
 
 it('puts a SQLite database with the site, wherever the others would be', () => {

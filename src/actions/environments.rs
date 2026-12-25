@@ -843,9 +843,10 @@ pub(super) async fn set_address(site: &mut Site, key: &str, url: &str) -> larave
         config.retain(|name| name != key);
         let mut environment = with_key(current, key, url);
         if php {
-            // PHP reads the authority of MySQL from a line of its own and not from the address.
-            let authority = url
-                .strip_prefix("mysql://")
+            // PHP reads the authority of MySQL and MariaDB from a line of its own and not from the address.
+            let authority = ["mysql://", "mariadb://"]
+                .iter()
+                .find_map(|scheme| url.strip_prefix(scheme))
                 .and_then(|url| url.split(['?', '&']).find_map(|option| option.strip_prefix("ssl-ca=")));
             let known = config.iter().any(|name| name == MYSQL_AUTHORITY);
             config.retain(|name| name != MYSQL_AUTHORITY);

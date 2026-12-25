@@ -1043,3 +1043,33 @@ async fn a_backup_of_mysql_is_tested_too_unless_the_server_is_older(app: Applica
     assert!(it.plan().await?.next_test_at.unwrap() > next);
     Ok(())
 }
+
+/// The agent that restores MySQL has no word for MariaDB yet.
+#[laravel::test(app = local_storage)]
+async fn a_test_of_mariadb_needs_an_agent_that_knows_it(app: Application) -> laravel::Result<()> {
+    app.travel_to(at("2026-12-22T12:00:00Z"));
+    let world = Box::pin(World::ready(app)).await?;
+    in_program(&world, "mariadb", "11.8").await?;
+    let asked = world.request().await?;
+    let runner = server("0.17.0");
+    runner.on_key("job.start", job(&asked, "running", 0, "null"));
+    world.start_on(&runner, &asked).await?;
+    let file = work(&upload(&runner), &dump());
+    let asked = Backup::find_or_fail(asked.id).await?;
+    let (backup, _) = world
+        .follow(&asked, program_job(&asked, "mariadb", file.len(), "11.8.4", "[]"))
+        .await?;
+    let it = Tests {
+        job: Mutex::default(),
+        world,
+        backup,
+    };
+    it.now(&it.world.owner).await.assert_redirect();
+    let runner = server("0.16.0");
+    let test = Box::pin(it.advance(&runner)).await?;
+    let error = test.error.unwrap_or_default();
+    assert!(error.contains("sokmo-agent 0.17.0"), "{error}");
+    let asked = runner.history();
+    assert!(!asked.iter().any(|command| command.key == "site.database.status"));
+    Ok(())
+}

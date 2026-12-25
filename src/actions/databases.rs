@@ -10,7 +10,7 @@ use sokmo_engine::{
     agent::{self, RemoteDatabase},
     database::DatabaseKind,
     look::LoginLook,
-    mysql::MYSQL_SITES_AGENT,
+    mysql::agent_for,
 };
 
 use super::database_logins::OwnDatabase;
@@ -111,36 +111,20 @@ pub fn not_yet(site: &Site, what: &str) -> Option<String> {
         .then(|| format!("Sokmo cannot make {what} for {} yet.", kind.name()))
 }
 
-/// The same for backups and what tests them. Those work in MySQL too.
-pub fn no_backups(site: &Site, what: &str) -> Option<String> {
-    not_yet(site, what).filter(|_| site.database_program() != DatabaseKind::Mysql)
-}
-
-/// A site in MySQL needs a newer agent on each server that has a part in it. The older ones refuse the
+/// A site in MySQL or MariaDB needs a newer agent on each server that has a part in it. The older ones refuse the
 /// whole request.
 pub async fn ready_for(connection: &Connection, server: &mut Server, kind: DatabaseKind) -> laravel::Result<()> {
     if kind == DatabaseKind::Postgresql {
         return Ok(());
     }
-    if kind == DatabaseKind::Mariadb {
-        return Err(laravel::Error::msg("Sokmo cannot make a database in MariaDB yet."));
-    }
+    let needed = agent_for(kind);
     let known = server.agent_version.as_deref();
     let known = known.and_then(|version| agent::parse_version(&format!("sokmo-agent {version}")));
-    let enough = |version: Option<_>| version.is_some_and(|version| version >= MYSQL_SITES_AGENT);
-    if enough(known)
-        || enough(
-            Box::pin(super::agent_updates::keep_current_now(
-                connection,
-                server,
-                MYSQL_SITES_AGENT,
-            ))
-            .await?,
-        )
-    {
+    let enough = |version: Option<_>| version.is_some_and(|version| version >= needed);
+    if enough(known) || enough(Box::pin(super::agent_updates::keep_current_now(connection, server, needed)).await?) {
         return Ok(());
     }
-    let (major, minor, patch) = MYSQL_SITES_AGENT;
+    let (major, minor, patch) = needed;
     Err(laravel::Error::msg(format!(
         "{} needs sokmo-agent {major}.{minor}.{patch} or later for a site with {}. Check the server page and retry.",
         server.name,

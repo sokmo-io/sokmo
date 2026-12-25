@@ -101,6 +101,8 @@ export interface Project {
     other?: OtherApp | null;
     looks_like: string | null;
     laravel: Answer<string>;
+    /** The main version of Laravel in a PHP app, when its files say which one it gets. */
+    laravel_major?: number | null;
     language: Answer<string>;
     php: PhpFindings | null;
     frontend: Answer<{ pages: 'inertia' | 'livewire' | 'views'; library: 'react' | 'vue' | 'svelte' | null }>;
@@ -391,9 +393,7 @@ export function phpNeeds(php: PhpFindings, chosen: string | null, detection?: De
 
 /** Laravel answers on `/up` from version 11. An older app has only its own pages. */
 export function healthPath(project: Project | null | undefined): string {
-    const major =
-        project?.kind.value === 'laravel_php' ? parseInt(project.laravel.value?.match(/\d+/)?.[0] ?? '', 10) : NaN;
-    return major < 11 ? '/' : '/up';
+    return (project?.laravel_major ?? 11) < 11 ? '/' : '/up';
 }
 
 /** How many names in `.env.example` only a person can fill in. */

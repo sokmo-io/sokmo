@@ -313,7 +313,10 @@ function FromYourComputer({
     canManage: boolean;
 }) {
     const tunnel = access?.database_tunnel;
-    const near = kind === 'mysql' ? `mysql://${user}@127.0.0.1:3307` : `postgres://${user}@127.0.0.1:5433`;
+    const near =
+        (kind ?? 'postgresql') === 'postgresql'
+            ? `postgres://${user}@127.0.0.1:5433`
+            : `mysql://${user}@127.0.0.1:3307`;
     const roomy = useRoomy();
     const steps = (
         <>

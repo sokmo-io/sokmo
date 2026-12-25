@@ -17,7 +17,7 @@ export const newDatabaseHref = ({ id, role }: Pick<ServerDetail, 'id' | 'role'>)
 const names: Record<ServerTab, [label: string, icon: IconName, about: string, finds: string]> = {
     overview: ['Overview', 'overview', 'Load, disk and what runs on it', 'memory cpu cost'],
     sites: ['Sites', 'site', 'Every site on this server', 'apps down'],
-    databases: ['Databases', 'database', 'Whose they are and how large', 'postgresql mysql size'],
+    databases: ['Databases', 'database', 'Whose they are and how large', 'postgresql mysql mariadb size'],
     backups: ['Backups', 'history', 'Last nights, schedules and copies', 'restore storage'],
     access: ['Access', 'ssh-key', 'SSH keys and how Sokmo signs in', 'host fingerprint agent user'],
     security: [
@@ -28,7 +28,12 @@ const names: Record<ServerTab, [label: string, icon: IconName, about: string, fi
     ],
     updates: ['Updates', 'refresh', 'Ubuntu, PHP and restarts', 'security packages reboot versions install'],
     tuning: ['Tuning', 'gauge', 'How it fits its sites', 'speed performance memory socket database faster'],
-    logs: ['Logs', 'logs', 'Web server, system, agent and sites', 'errors journal caddy nginx postgresql mysql live'],
+    logs: [
+        'Logs',
+        'logs',
+        'Web server, system, agent and sites',
+        'errors journal caddy nginx postgresql mysql mariadb live',
+    ],
     settings: ['Settings', 'settings', 'Name, warnings and remove', 'limits address rename delete about'],
 };
 

@@ -83,14 +83,21 @@ impl Agent {
 
     /// A Laravel PHP app whose `.env.example` names MySQL.
     fn holds_mysql_app(&self) {
+        self.holds_php("^13.0", "mysql");
+    }
+
+    fn holds_php(&self, laravel: &str, driver: &str) {
         let files = json!([
             {"type":"file","name":"composer.json","size":90}, {"type":"file","name":".env.example","size":90}
         ]);
         self.http
             .respond(201, TOKEN)
             .respond(200, files.to_string())
-            .respond(200, r#"{"require":{"php":"^8.3","laravel/framework":"^13.0"}}"#)
-            .respond(200, "APP_NAME=Laravel\nDB_CONNECTION=mysql\n")
+            .respond(
+                200,
+                json!({"require":{"php":"^8.3","laravel/framework":laravel}}).to_string(),
+            )
+            .respond(200, format!("APP_NAME=Laravel\nDB_CONNECTION={driver}\n"))
             .respond(404, "");
     }
 
@@ -153,11 +160,16 @@ async fn an_agent_reads_what_the_app_in_a_repository_is(app: Application) -> lar
         ("laravel_version", json!("^13.0")),
         ("binary_name", Value::Null),
         ("health_path", json!("/up")),
-        ("questions", json!([])),
         ("folders", json!([])),
     ] {
         assert_eq!(found[key], value, "{key}: {found}");
     }
+    // The form suggests MySQL here. An agent has no form, so it hears that a person has to choose.
+    let questions = found["questions"].as_array().unwrap();
+    assert!(
+        questions.len() == 1 && questions[0].as_str().unwrap().starts_with("Which database?"),
+        "{questions:?}"
+    );
     assert_eq!(found["php"]["suggested"], "8.4");
     assert_eq!(found["php"]["accepted"], json!(["8.4", "8.3"]));
     assert_eq!(
@@ -219,7 +231,8 @@ async fn a_repository_and_a_domain_are_enough_for_a_site(app: Application) -> la
     let made = agent
         .answer(
             "create_site",
-            json!({"repository":"acme/shop","domain":"shop.example.com"}),
+            // The files do not say which database, and only Rust and Go have a usual one.
+            json!({"repository":"acme/shop","domain":"shop.example.com","database_kind":"postgresql"}),
         )
         .await;
     let site = Site::first_where(Site::domain.eq("shop.example.com"))
@@ -415,6 +428,64 @@ async fn an_app_made_for_mysql_asks_which_database_it_gets(app: Application) -> 
 }
 
 #[laravel::test]
+async fn an_app_made_for_mariadb_gets_it_only_when_somebody_says_so(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (user, team) = support::owner().await?;
+    let mut server = server(&team, "alpha").await?;
+    update!(server {
+        agent_version: "0.16.0"
+    })
+    .await?;
+    let agent = Agent::new(app, &user, &team, TokenScope::Admin).await?;
+    let mut site = json!({"repository":"acme/shop","domain":"shop.example.com"});
+    agent.holds_php("^13.0", "mariadb");
+    let refused = agent.refusal("create_site", site.clone()).await;
+    assert!(
+        refused.contains("Pass mariadb or postgresql as database_kind."),
+        "{refused}"
+    );
+    // SQLite in `.env.example` is what every new app has, so it says nothing.
+    agent.holds_php("^13.0", "sqlite");
+    let refused = agent.refusal("create_site", site.clone()).await;
+    assert!(
+        refused.contains("Pass mysql, mariadb, postgresql or sqlite as database_kind."),
+        "{refused}"
+    );
+
+    site["database_kind"] = json!("mariadb");
+    agent.holds_php("^10.0", "mysql");
+    let refused = agent.refusal("create_site", site.clone()).await;
+    assert!(refused.contains("Laravel 10 has no driver for MariaDB."), "{refused}");
+    agent.holds_php("^13.0", "mariadb");
+    let refused = agent.refusal("create_site", site.clone()).await;
+    assert!(
+        refused.contains("MariaDB needs") && refused.contains("0.17.0"),
+        "{refused}"
+    );
+    assert_eq!(Site::query().count().await?, 0);
+    queue.assert_nothing_pushed();
+
+    update!(server {
+        agent_version: "0.17.0"
+    })
+    .await?;
+    agent.holds_php("^13.0", "mariadb");
+    let made = agent.answer("create_site", site).await;
+    let notes = made["to_do"].to_string();
+    assert!(notes.contains("installs MariaDB on alpha first"), "{made}");
+    queue.assert_pushed_times::<InstallDatabase>(1);
+    queue.assert_not_pushed::<SetUpSite>();
+    let status = agent.answer("site_status", json!({ "site_id": made["site_id"] })).await;
+    assert_eq!(status["site"]["database_kind"], "mariadb");
+    let servers = agent.answer("list_servers", json!({})).await;
+    assert_eq!(
+        servers["servers"][0]["databases"][1],
+        json!({ "kind": "mariadb", "version": "12.3", "state": "installing" })
+    );
+    Ok(())
+}
+
+#[laravel::test]
 async fn who_may_not_create_a_site_asks_github_nothing(app: Application) -> laravel::Result<()> {
     let (_, team) = support::owner().await?;
     let site = json!({"repository":"acme/shop","domain":"shop.example.com"});
@@ -471,5 +542,75 @@ async fn repositories_and_dns_need_the_role_of_today(app: Application) -> larave
         }
     }
     assert_eq!(agent.http.requests().len(), before);
+    Ok(())
+}
+
+/// The answer says nothing of an installation, so nothing may be installed.
+#[laravel::test]
+async fn an_app_made_for_postgresql_gets_it_without_a_question(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (user, team) = support::owner().await?;
+    let mut server = server(&team, "alpha").await?;
+    update!(server {
+        agent_version: "0.17.0"
+    })
+    .await?;
+    let agent = Agent::new(app, &user, &team, TokenScope::Admin).await?;
+    agent.holds_php("^13.0", "pgsql");
+    let made = agent
+        .answer(
+            "create_site",
+            json!({"repository":"acme/shop","domain":"shop.example.com"}),
+        )
+        .await;
+    assert!(!made["to_do"].to_string().contains("installs"), "{made}");
+    assert_eq!(Site::query().first_or_fail().await?.database_kind, "postgresql");
+    queue.assert_not_pushed::<InstallDatabase>();
+    queue.assert_pushed_times::<SetUpSite>(1);
+    Ok(())
+}
+
+/// Also when the caller gave everything else, so that there is no other reason to read the repository.
+#[laravel::test]
+async fn mariadb_for_a_php_app_is_checked_in_its_files(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (user, team) = support::owner().await?;
+    let mut server = server(&team, "alpha").await?;
+    update!(server {
+        agent_version: "0.17.0"
+    })
+    .await?;
+    let agent = Agent::new(app, &user, &team, TokenScope::Admin).await?;
+    let site = |name: &str| {
+        json!({
+            "repository": "acme/shop", "domain": format!("{name}.example.com"), "name": name, "branch": "main",
+            "runtime": "php", "php_version": "8.4", "health_path": "/", "database_kind": "mariadb"
+        })
+    };
+    agent.holds_php("^10.0", "mysql");
+    let refused = agent.refusal("create_site", site("shop")).await;
+    assert!(refused.contains("Laravel 10 has no driver for MariaDB."), "{refused}");
+    assert_eq!(Site::query().count().await?, 0);
+
+    // Without a lock file, but no Laravel that it takes has the driver.
+    agent.holds_php("<11.0", "mysql");
+    let refused = agent.refusal("create_site", site("docs")).await;
+    assert!(refused.contains("Laravel 10 has no driver for MariaDB."), "{refused}");
+    agent.holds_php("<11.0.0-dev", "mysql");
+    let refused = agent.refusal("create_site", site("docs")).await;
+    assert!(refused.contains("Laravel 10 has no driver for MariaDB."), "{refused}");
+    // Laravel 11 fits here.
+    agent.holds_php("<12", "mysql");
+    agent.answer("create_site", site("docs")).await;
+
+    // GitHub does not answer. The caller said everything, so the site is made, and the answer says it.
+    agent.http.respond(201, TOKEN).respond(500, "");
+    let made = agent.answer("create_site", site("blog")).await;
+    let notes = made["to_do"].to_string();
+    assert!(
+        notes.contains("could not read acme/shop") && notes.contains("Laravel 11"),
+        "{made}"
+    );
+    assert_eq!(Site::query().count().await?, 2);
     Ok(())
 }

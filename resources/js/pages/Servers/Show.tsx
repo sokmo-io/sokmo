@@ -422,8 +422,12 @@ export default function ServersShow(page: ServerShowPageProps) {
     // What is about the whole server stands on its first page. The others have only what is about them.
     const whole = tab === null || tab === 'overview';
     // Where it cannot be added, a card on the Databases page says why.
+    const offers = page.database_programs?.offers ?? [];
     const addsProgram =
-        available && canManage && !hasSecondProgram(server.programs) && !page.database_programs?.offer?.refusal;
+        available &&
+        canManage &&
+        !hasSecondProgram(server.programs) &&
+        (offers.length === 0 || offers.some(({ refusal }) => !refusal));
     const menu: MenuItem[] = [
         ...(shared && !wide
             ? [
@@ -463,7 +467,7 @@ export default function ServersShow(page: ServerShowPageProps) {
         ...(addsProgram && (whole || (tab === 'databases' && !wide))
             ? [
                   {
-                      label: 'Add MySQL',
+                      label: 'Add MySQL or MariaDB',
                       icon: 'database' as const,
                       detail: 'Beside what this server has',
                       onSelect: () =>
@@ -605,7 +609,7 @@ export default function ServersShow(page: ServerShowPageProps) {
                                 {shared && <ServerScope list={shared} />}
                                 {tab === 'databases' && addsProgram && (
                                     <Button variant="default" icon={Plus} onClick={askForProgram}>
-                                        Add MySQL
+                                        Add MySQL or MariaDB
                                     </Button>
                                 )}
                                 {add && (
