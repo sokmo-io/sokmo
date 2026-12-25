@@ -46,16 +46,37 @@ The workflow runs on GitHub (0005): `composer install --no-dev --prefer-dist --o
 
 1. Download; link `.env` and `storage`; check PHP and its extensions.
 2. `artisan migrate --force`, then `artisan optimize` and `storage:link` in the new release. A failure stops here, and the old release still serves.
-3. Switch `current`. Caddy resolves the link for each request, so no answer mixed two releases.
-4. Restart the workers, `schedule:interrupt`, health check.
-5. Reload FPM, to empty OPcache of old releases.
+3. Try the release beside the live one (agent 0.16.0). If it does not answer, stop here.
+4. Switch `current`. Caddy resolves the link for each request, so no answer mixed two releases.
+5. Restart the workers, `schedule:interrupt`, health check.
+6. Reload FPM, to empty OPcache of old releases.
 
 - **The reload** lost no request, also ten times in 20 seconds; the longest wait was about 1 second. Running requests get 10 seconds. A longer one is cut off with a 502, and others wait up to those 10 seconds.
 - **Why reload at all.** Each release adds about 13 MB to OPcache. When it is full, new code runs uncached: pages took 150 ms instead of 9.
 - **Environment.** Laravel does not read `.env` once its configuration is cached. Saving the environment, and a rollback, run `optimize` again in the release that will serve, then reload.
 - **Compiled views** go in the release, not in shared `storage`: `view:cache` first deletes every compiled view.
-- **What `optimize` misses.** It stops on a bad config file or a double route name. A view with broken PHP, or a package's own step that fails, still ends as "DONE". Only the health check and visitors would find those.
-- **A failed step after a migration** does not undo the migration, as for Rust and Go.
+- **What `optimize` misses.** It stops on a bad config file or a double route name. A view with broken PHP, or a package's own step that fails, still ends as "DONE". The trial finds those that the health page meets, before visitors do.
+- **A failed step after a migration** does not undo the migration, as for Rust and Go. A failed trial says this when migrations ran.
+
+**The trial** is the second PHP-FPM of section 5, with one process and a socket of its own.
+
+- **What two releases share** is what they share in every deploy between the migration and the switch: the database, Redis, sessions and `storage`. The trial only asks for the health page. Compiled views, cached configuration and routes are inside each release. Workers and the scheduler stay on the live release.
+- **It warms nothing in the live PHP-FPM.** Two FPM masters do not share OPcache, so the first visitor still waits for the compiler. Only the files are already in the memory of the server.
+- **What it costs,** measured with a small Laravel app under load in two runs on 25 December 2026. No visitor lost a request.
+
+  | | Ubuntu 24.04, Caddy | Ubuntu 26.04, Nginx |
+  |---|---|---|
+  | A good trial | 2.2 to 3.1 s | 2.6 to 3.6 s |
+  | A failing one | 18 to 26 s | 18 to 26 s |
+  | Memory (PSS) at most | 35 to 38 MB | 36 MB |
+
+- **Memory.** A trial needs 90 MB free, twice what Sokmo plans for a process of a large app. With less, the deploy goes on without it and says so. When memory runs out all the same, the kernel ends the trial first. That says nothing about the release, so the agent looks for such a kill before it ends the service, and the deploy goes on too.
+- **Failed or not known.** Bad answers for 15 seconds fail the deploy. Good ones that are slow do not: each may take 10 seconds. A second FPM that does not start says nothing about the release, so the deploy goes on, and the check after the switch decides as before. When the connection breaks, the deploy stops, but the release gets no mark: a mark lets a later deploy delete it.
+- **Why it failed** comes from the journal of the trial. The pool sends the errors of PHP to standard error, so nothing of them comes back over FastCGI.
+- **Going back.** A person's rollback tries the kept release too. The rollback after a failed health check does not: the live release is already broken, and every second counts.
+- **What it does not see:** other pages than the health page, the web server, the public address and the workers. The health check after the switch stays for those.
+- **Deploying the live release again** runs `optimize` in the folder that serves, before the trial. A trial that fails then cannot bring the old cache back, and the deploy says so.
+- **Known:** when the agent was killed during a trial, the next command of the site ends that trial while it holds the lock of the server. Commands of other sites can wait up to 15 seconds then. A change of PHP has the same.
 
 ## 5. Changing the version of a live site
 

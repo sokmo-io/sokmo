@@ -183,6 +183,7 @@ fn a_trial_that_was_cut_off_is_taken_away_also_one_of_an_older_agent() {
         let server = Server::new();
         let pool = format!("/run/{name}.conf");
         server.files.borrow_mut().insert(pool.clone(), "trial".into());
+        server.trial.set(Some(NEW));
         repair_all(&server).unwrap();
         assert_eq!(server.called(&format!("stop {name}.service")), 1, "{name}");
         assert!(!server.files.borrow().contains_key(&pool), "{name}");

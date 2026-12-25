@@ -152,6 +152,28 @@ pub(crate) async fn run_command(
     step: &PlannedStep,
     command: &RemoteCommand,
 ) -> StepRun {
+    run(runner, observer, step, command, None).await
+}
+
+/// For a command whose standard output is an answer for the engine. Only its errors are shown.
+pub(crate) async fn run_command_answer(
+    runner: &(impl Runner + ?Sized),
+    observer: &mut (impl Observer + ?Sized),
+    step: &PlannedStep,
+    command: &RemoteCommand,
+) -> (StepRun, String) {
+    let mut answer = String::new();
+    let run = run(runner, observer, step, command, Some(&mut answer)).await;
+    (run, answer)
+}
+
+async fn run(
+    runner: &(impl Runner + ?Sized),
+    observer: &mut (impl Observer + ?Sized),
+    step: &PlannedStep,
+    command: &RemoteCommand,
+    mut answer: Option<&mut String>,
+) -> StepRun {
     let mut tail = VecDeque::with_capacity(TAIL_LINES);
     let mut control = Vec::new();
 
@@ -163,6 +185,13 @@ pub(crate) async fn run_command(
         }
         Ok(mut running) => {
             while let Some(line) = running.next_line().await {
+                if line.stream == OutputStream::Stdout
+                    && let Some(answer) = &mut answer
+                {
+                    answer.push_str(&line.text);
+                    answer.push('\n');
+                    continue;
+                }
                 if line.stream == OutputStream::Stdout
                     && let Some(message) = line.text.strip_prefix(CONTROL_PREFIX)
                 {

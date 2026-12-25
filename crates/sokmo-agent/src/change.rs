@@ -26,6 +26,8 @@ use crate::php::{self, Php, extensions};
 use crate::registry::{self, Record};
 use crate::{SYSTEMCTL, release, systemctl};
 
+pub mod trial;
+
 const SYSTEMD_RUN: &str = "/usr/bin/systemd-run";
 
 /// How often the live site must answer in a row, the pause between, and for how long to try. The
@@ -708,8 +710,18 @@ pub fn end_trials(host: &impl Host, site: &SiteTarget) -> Result<()> {
 }
 
 fn end_trial(host: &impl Host, trial: &str) -> Result<()> {
-    // Exit 5: it is already gone.
-    host.run(SYSTEMCTL, &["stop", &format!("{trial}.service")], &[], &[0, 5])?;
+    let unit = format!("{trial}.service");
+    // A trial has no unit file. Whoever else has the name does, when a cut came before systemd refused it.
+    let transient = host.run(
+        SYSTEMCTL,
+        &["show", "--property=Transient", "--value", &unit],
+        &[],
+        &[0],
+    )?;
+    if transient.trim() == "yes" {
+        // Exit 5: it is already gone.
+        host.run(SYSTEMCTL, &["stop", &unit], &[], &[0, 5])?;
+    }
     host.install(&pool_path(trial), None)
 }
 
@@ -739,14 +751,20 @@ fn trial_pool(site: &SiteTarget, pool: &str) -> Result<String> {
     Ok(trial.replace(&count, "pm.max_children = 1"))
 }
 
-fn trial_args(site: &SiteTarget, version: PhpVersion, web: &str, job: &str) -> Result<Vec<String>> {
+fn trial_args(site: &SiteTarget, version: PhpVersion, web: &str, job: Option<&str>) -> Result<Vec<String>> {
+    let command = web
+        .lines()
+        .find_map(|line| line.strip_prefix("ExecStart="))
+        .context("The unit has no command")?;
+    let (program, pool) = command
+        .rsplit_once(' ')
+        .filter(|(program, _)| program.ends_with(" --fpm-config"))
+        .context("The unit does not end with its pool file")?;
+    ensure!(pool.ends_with("-web.conf"), "Unknown pool file {pool}");
     // `notify` waits until PHP-FPM says that it is ready.
-    let name = trial_name(site);
-    let unit = format!("{name}.service");
-    let mut args = sandbox_args(site, version, web, job, &unit, &["--service-type=notify"])?;
-    args.push(format!("/usr/sbin/php-fpm{version}"));
-    args.extend(["--nodaemonize", "--force-stderr", "--fpm-config"].map(String::from));
-    args.push(pool_path(&name));
+    let mut args = sandbox_args(site, version, web, job, &site.trial_unit(), &["--service-type=notify"])?;
+    args.extend(program.split(' ').map(String::from));
+    args.push(pool_path(&trial_name(site)));
     Ok(args)
 }
 
@@ -755,7 +773,7 @@ fn sandbox_args(
     site: &SiteTarget,
     version: PhpVersion,
     web: &str,
-    job: &str,
+    job: Option<&str>,
     unit: &str,
     kind: &[&str],
 ) -> Result<Vec<String>> {
@@ -772,9 +790,10 @@ fn sandbox_args(
         format!("--gid={}", site.user),
         format!("--working-directory={}", site.base_dir),
     ]);
+    if let Some(job) = job {
+        args.extend([format!("--property=BindsTo={job}"), format!("--property=After={job}")]);
+    }
     let own = [
-        format!("BindsTo={job}"),
-        format!("After={job}"),
         "RuntimeMaxSec=120".into(),
         "TimeoutStartSec=30".into(),
         "TimeoutStopSec=15".into(),
@@ -1022,7 +1041,7 @@ impl<'a, H: Host> Change<'a, H> {
         for (program, name) in [("/usr/sbin/php-fpm", "web"), ("/usr/bin/php", "terminal")] {
             let unit = format!("{}-{name}.service", trial_name(&begun.site));
             let kind = ["--pipe", "--wait", "--service-type=exec"];
-            let mut args = sandbox_args(&begun.site, version, &begun.trial, &self.job, &unit, &kind)?;
+            let mut args = sandbox_args(&begun.site, version, &begun.trial, Some(&self.job), &unit, &kind)?;
             // The first line tells a PHP that crashes from a service that systemd did not start.
             let say = format!("echo {TRIAL_STARTED}; \"$@\"; echo {TRIAL_ENDED} $?");
             args.extend(["/usr/bin/dash".into(), "-c".into(), say, "sh".into()]);
@@ -1074,7 +1093,7 @@ impl<'a, H: Host> Change<'a, H> {
             let pool = &files.php.as_ref().context("Not a PHP site")?.pool;
             self.host
                 .install(&pool_path(&name), Some(&trial_pool(site, &pool.contents)?))?;
-            let args = trial_args(site, wanted.version, &begun.trial, &self.job)?;
+            let args = trial_args(site, wanted.version, &begun.trial, Some(&self.job))?;
             let args: Vec<_> = args.iter().map(String::as_str).collect();
             let (started, errors) = self.host.outcome(SYSTEMD_RUN, &args)?;
             // With --quiet it says nothing when PHP-FPM itself fails.

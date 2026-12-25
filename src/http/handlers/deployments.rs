@@ -435,7 +435,8 @@ fn log(deployment: &Deployment, steps: &[DeploymentStep]) -> Vec<LogLine> {
 
         if step.status == StepStatus::Skipped {
             push(start, format!("{}: skipped", step.label), LogKind::Warn);
-            if step.key == "rollback" && deployment.cause.as_deref() == Some("server") {
+            // A trial that the server could not run began, and says why it was left out.
+            if (step.key == "rollback" && deployment.cause.as_deref() == Some("server")) || step.started_at.is_some() {
                 push(start, step.output.trim().to_owned(), LogKind::Warn);
             }
             continue;

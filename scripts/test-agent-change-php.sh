@@ -99,8 +99,8 @@ runs_on() { # <unit> <version>: its main process
     [[ $pid != 0 ]] && grep -qE "/php(-fpm)?$2\$" "/proc/$pid/maps"
 }
 no_trial() {
-    ! systemctl is-active --quiet "$(name "$1")-trial.service" &&
-        [[ ! -e /run/$(name "$1")-trial && ! -e /run/$(name "$1")-trial.conf ]]
+    ! systemctl is-active --quiet "$(name "$1")_trial.service" &&
+        [[ ! -e /run/$(name "$1")_trial && ! -e /run/$(name "$1")_trial.conf ]]
 }
 whole() { # <site> <version>: record, files and processes agree, and nothing is left of a change
     local site
@@ -139,7 +139,7 @@ breaks_on_85() {
 }
 # Works in the trial and fails live. Only the trial has this folder.
 breaks_live_on_85() {
-    sed -i "2i if (PHP_VERSION_ID >= 80500 \&\& ! file_exists('/run/acme-trial')) { http_response_code(500); exit; }" \
+    sed -i "2i if (PHP_VERSION_ID >= 80500 \&\& ! file_exists('/run/acme_trial')) { http_response_code(500); exit; }" \
         public/index.php
 }
 only_84() {
@@ -266,9 +266,9 @@ all() {
     echo "== The trial is closed"
     begin 1 8.4
     until_step trying || true
-    check "it runs as the site" wait_for 5 sh -c "systemctl show -p User acme-trial.service | grep -qx User=acme"
+    check "it runs as the site" wait_for 5 sh -c "systemctl show -p User acme_trial.service | grep -qx User=acme"
     # Each may miss a trial that is already over, so this only prints.
-    systemctl show -p NoNewPrivileges -p ProtectSystem -p MemoryMax -p BindsTo acme-trial.service | sed 's/^/       /'
+    systemctl show -p NoNewPrivileges -p ProtectSystem -p MemoryMax -p BindsTo acme_trial.service | sed 's/^/       /'
     wait_for 120 ended "$id"
     whole 1 8.4
 
@@ -415,7 +415,7 @@ hungry() {
 # The same, but the trial does not notice.
 hungry_live() {
     hungry
-    sed -i "s|=== '/up')|=== '/up' \&\& ! file_exists('/run/acme-trial'))|" public/index.php
+    sed -i "s|=== '/up')|=== '/up' \&\& ! file_exists('/run/acme_trial'))|" public/index.php
 }
 values_of() { get "$1" /values; }
 sends() { # <megabytes>: what the site says to an upload of this size

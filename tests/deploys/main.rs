@@ -14,3 +14,4 @@ mod github;
 mod recovery;
 mod run_deployment_job;
 mod site_deployments;
+mod try_release;

@@ -10,6 +10,11 @@ echo "agent $*" >> "$LAB/log"
 case "$1 $2" in
   'unit 1') [ ! -f "$LAB/fail-$3-$4" ] || exit 1; exit 0 ;;
   'site release') ;;
+  'site try')
+    [ ! -f "$LAB/fail-try" ] || { echo 'Error: the trial broke' >&2; exit 1; }
+    cat "$LAB/trial" 2>/dev/null || echo '{"trial":"asked","since":5,"pages":[{"path":"/up","status":200,"passed":true}]}'
+    exit 0 ;;
+  'site diagnose') cat "$LAB/diagnosis" 2>/dev/null || exit 9; exit 0 ;;
   *) exit 9 ;;
 esac
 folder=$4
@@ -22,7 +27,7 @@ if [ -f "$LAB/fail-$5" ]; then
   exit 1
 fi
 case "$5" in
-  migrate) [ ! -e bootstrap/cache/config.migrate.php ] || echo 'migrated with an old configuration' >> "$LAB/log" ;;
+  migrate) cat "$LAB/migrates" 2>/dev/null || true; [ ! -e bootstrap/cache/config.migrate.php ] || echo 'migrated with an old configuration' >> "$LAB/log" ;;
   optimize) cat .env > bootstrap/cache/config.php; echo 'sokmo:switched_at=1' ;;
   link) ln -sfn "$(cat "$LAB/link-to" 2>/dev/null || echo "$LAB/site/shared/storage/app/public")" public/storage ;;
 esac
@@ -35,7 +40,7 @@ while [ "$1" = -m ] || [ "$1" = -- ]; do shift; done
 exec python3 -Ic 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1"
 "#;
 
-fn lab(name: &str) -> Lab {
+pub(super) fn lab(name: &str) -> Lab {
     let lab = Lab::new(name);
     let root = lab.root.display();
     write_exec(&lab.root.join("bin/agent"), &AGENT.replace("$LAB", &root.to_string()));
@@ -54,7 +59,7 @@ fn lab(name: &str) -> Lab {
 
 impl Lab {
     /// A small Laravel release. `change` edits it before it is packed.
-    fn php_release(&self, n: usize, change: impl Fn(&Path)) -> Release {
+    pub(super) fn php_release(&self, n: usize, change: impl Fn(&Path)) -> Release {
         let staging = self.root.join("staging").join(sha(n));
         for dir in ["public/build", "vendor/composer", "bootstrap/cache", "storage/logs"] {
             std::fs::create_dir_all(staging.join(dir)).unwrap();
@@ -77,24 +82,24 @@ impl Lab {
         self.plan_as("sokmo", Runtime::Php, release, fast())
     }
 
-    async fn deploy_php(&self, n: usize, status: u16) -> (DeployOutcome, Vec<StepEvent>) {
+    pub(super) async fn deploy_php(&self, n: usize, status: u16) -> (DeployOutcome, Vec<StepEvent>) {
         let plan = self.php_plan(self.php_release(n, |_| {}));
         self.run_php(&plan, status).await
     }
 
-    async fn run_php(&self, plan: &DeployPlan, status: u16) -> (DeployOutcome, Vec<StepEvent>) {
+    pub(super) async fn run_php(&self, plan: &DeployPlan, status: u16) -> (DeployOutcome, Vec<StepEvent>) {
         let mut events = Vec::new();
         let health = FakeHealthChecker::always(status);
         let outcome = run_deploy(plan, &self.runner(), &health, &mut |e| events.push(e)).await;
         (outcome, events)
     }
 
-    fn flag(&self, name: &str) {
+    pub(super) fn flag(&self, name: &str) {
         std::fs::write(self.root.join(name), "").unwrap();
     }
 
     /// What the agent was asked since the last call, without the site's number.
-    fn asked(&self) -> Vec<String> {
+    pub(super) fn asked(&self) -> Vec<String> {
         let log = self.log();
         std::fs::write(self.root.join("log"), "").unwrap();
         log.lines()
@@ -104,12 +109,12 @@ impl Lab {
     }
 }
 
-fn succeeded(outcome: &DeployOutcome) -> bool {
+pub(super) fn succeeded(outcome: &DeployOutcome) -> bool {
     matches!(outcome, DeployOutcome::Succeeded { .. })
 }
 
 /// The deploy stopped at `step`, and the live release was not touched.
-fn stopped(outcome: &DeployOutcome, at: &str) -> String {
+pub(super) fn stopped(outcome: &DeployOutcome, at: &str) -> String {
     match outcome {
         DeployOutcome::Failed {
             step,

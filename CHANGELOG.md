@@ -7,6 +7,14 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+A new release of a PHP site now has to answer before visitors get it. Sokmo starts it beside the live one, on the same
+server, and asks its health page. Only then it goes live. A release that fails is never shown to anybody: the deploy ends as
+failed, the live release goes on, and there is nothing to roll back. The log says why, also when PHP itself could not load
+the code. Going back to an older release starts with the same step. Migrations run before it and are not reversed. When the
+trial or the live release fails after them, the deploy says so. When the server has less than 90 MB of free memory, or runs
+out of it during the trial, the deploy goes on as before and says so. This needs sokmo-agent 0.16.0. Rust and Go sites
+deploy as before.
+
 Every site has a new tab, **Protection**. It refuses pages that only scanners ask for, such as `/.env`, or `/wp-login.php`
 on a site without WordPress, and visitors who sign in or ask far too often. It is off at first, and then no file of the
 site changes. **Watch** counts for 7 days what it would refuse and stops nobody, then you turn it on. The tab shows how many
@@ -1513,6 +1521,13 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 
 ### 0.16.0 — not published
 
+- `site try <id> <release> <path>` starts a second PHP-FPM for one release of a PHP site, as the user of the site and with
+  its limits, and asks the page until it answers `200` three times in a row. Bad answers may go on for 15 seconds. It answers
+  with one line of JSON, and says on standard error what the release wrote when it failed. The live PHP-FPM, `current` and the
+  web server are not touched, and other sites do not wait. With less than 90 MB of free memory it starts nothing, and when the
+  kernel ends the trial for its memory, the answer says that. The next command of the site ends a trial that was cut off, and
+  systemd does after 2 minutes. `site diagnose … --trial` reads the log of the trial.
+- The end of a trial leaves an installed service with the same name alone, also when the agent was cut off before.
 - `protection apply` lets the web server of a site refuse pages of scanners and, with Nginx, visitors who come too often.
   `protection sums` answers with numbers for each hour, and `protection seen` with the addresses for one site. The
   settings are in `<id>.protection` beside the record of the site, so an older agent still works with the other sites.

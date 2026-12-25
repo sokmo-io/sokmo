@@ -89,11 +89,12 @@ function failedAt(sha: string, steps: DeploymentStep[]): string {
     return step ? `${shortSha(sha)} failed at “${stepName(step)}”` : `The deploy of ${shortSha(sha)} failed`;
 }
 
-/** What a deploy that did not work left behind. */
+/** What a deploy that did not work left behind. `live`: its release serves now, and nothing went live since. */
 function outcome(
     deployment: Pick<DeploymentRow, 'sha' | 'status' | 'cause' | 'restored_healthy'>,
     steps: DeploymentStep[],
     restored?: string | null,
+    live = false,
 ): string {
     const failed = failedAt(deployment.sha, steps);
     const before = restored ? shortSha(restored) : 'the release before it';
@@ -103,8 +104,16 @@ function outcome(
     if (deployment.status === 'rolled_back' || deployment.restored_healthy) {
         return `${failed}, so Sokmo put ${before} back.`;
     }
-    if (deployment.cause === 'server') return `${failed}. The server has a problem, so Sokmo did not roll back.`;
-    return `${failed}.`;
+    // The release was only tried, on a PHP of its own.
+    const tried = failedStep(steps)?.key === 'try_release';
+    if (tried && live) {
+        const server = deployment.cause === 'server' ? ' The server has a problem.' : '';
+        return `${failed}. It is the live release, and its cached settings may have changed.${server}`;
+    }
+    if (deployment.cause === 'server') {
+        return `${failed}. The server has a problem, so Sokmo did not ${tried ? 'switch to it' : 'roll back'}.`;
+    }
+    return tried ? `${failed}, so Sokmo did not switch to it.` : `${failed}.`;
 }
 
 const findings = (deployment: Pick<DeploymentRow, 'findings'>) =>
@@ -170,6 +179,7 @@ export function siteStory({
     const down = siteDown(site) || (toldDown && !site.release_unknown);
     const running = latest?.status === 'running' || latest?.status === 'queued';
     const broken = latest?.status === 'failed' || latest?.status === 'rolled_back' ? latest : undefined;
+    const again = broken?.release_id != null && broken.release_id === site.release_id;
     const log: StoryStep | null = latest
         ? { kind: 'deploy-log', deployment: latest.id, ...(running && { running }) }
         : null;
@@ -211,7 +221,7 @@ export function siteStory({
         if (broken && (broken.restored_healthy === false || broken.cause === 'server')) {
             const known = findings(broken);
             if (broken.restored_healthy === false && known.length === 0) known.push(MAYBE_SERVER);
-            return story('bad', [outcome(broken, steps, site.release_sha), ...known], server, log);
+            return story('bad', [outcome(broken, steps, site.release_sha, again), ...known], server, log);
         }
         if (databaseStopped) {
             return story(
@@ -224,12 +234,16 @@ export function siteStory({
         const web = daemons.find((daemon) => daemon.kind === 'web');
         const webStopped = web && stopped(web) ? ['The web process does not run.'] : [];
         // Only a deploy that is live can be why the site is down.
-        if (broken?.status === 'failed' && broken.release_id != null && broken.release_id === site.release_id) {
+        if (broken?.status === 'failed' && again) {
             const step = failedStep(steps);
+            // A deploy of the live release can also fail before that.
+            const switched = steps.some(({ key, status }) => key === 'switch' && status === 'ok');
             return story(
                 'bad',
                 [
-                    `${shortSha(broken.sha)} went live and failed${step ? ` at “${stepName(step)}”` : ''}.`,
+                    switched && step
+                        ? `${shortSha(broken.sha)} went live and failed at “${stepName(step)}”.`
+                        : outcome(broken, steps, null, again),
                     ...findings(broken),
                     ...webStopped,
                     ...(rollbackSha ? [] : [NO_WAY_BACK]),
@@ -282,14 +296,14 @@ export function siteStory({
         };
     }
     if (!broken) return null;
-    const facts = [outcome(broken, steps, site.release_sha), ...findings(broken)];
+    const facts = [outcome(broken, steps, site.release_sha, again), ...findings(broken)];
     if (failedBuild) facts.push(buildSentence(failedBuild));
     if (broken.cause === 'server') {
         return { ...story('warn', facts, server, log, build), ...(fine && { title: SERVER_TROUBLE }) };
     }
     // Nothing is live and no newer build waits: what was missing may be there now.
-    const again: StoryStep | null = !site.release_sha && canDeploy ? { kind: 'redeploy' } : null;
-    return { ...story(fine ? 'ok' : 'warn', facts, log, again, build), ...(fine && { news: deployNews(broken) }) };
+    const redeploy: StoryStep | null = !site.release_sha && canDeploy ? { kind: 'redeploy' } : null;
+    return { ...story(fine ? 'ok' : 'warn', facts, log, redeploy, build), ...(fine && { news: deployNews(broken) }) };
 }
 
 /**
@@ -376,7 +390,11 @@ export function deployStory({
     const restored = deployment.status === 'rolled_back' || deployment.restored_healthy != null;
     const said = `${cause?.summary ?? ''} ${cause?.detail ?? ''}`;
     const key = cause ? missingEnvKey(cause) : null;
-    const facts = [outcome(deployment, steps, restored ? deployment.previous_sha : null), ...findings(deployment)];
+    const again = newest && deployment.release_id != null && deployment.release_id === site.release_id;
+    const facts = [
+        outcome(deployment, steps, restored ? deployment.previous_sha : null, again),
+        ...findings(deployment),
+    ];
     const wanted: Array<StoryStep | null | false | undefined> = [];
     const lacked = cause?.extensions ?? [];
     const add = lacked.flatMap(({ id, on, name }) => (id && !on ? [{ id, name }] : []));

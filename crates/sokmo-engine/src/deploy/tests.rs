@@ -7,6 +7,7 @@ use crate::runner::{FakeResponse, FakeRunner, LocalRunner};
 use crate::step::{StepEvent, StepStatus};
 
 mod php;
+mod trial;
 
 const NEW: &str = "1111111aaaaaaa";
 const OLD: &str = "0000000bbbbbbb";
@@ -2229,6 +2230,7 @@ fn a_site_without_postgresql_here_is_not_asked_about_it() {
         diagnosis::DatabasePlace::Elsewhere,
         Some(1234),
         None,
+        false,
     );
     let stubs = r#"
 systemctl() {
@@ -2253,6 +2255,33 @@ journalctl() { :; }
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let report = crate::Diagnosis::from_report(&String::from_utf8_lossy(&out.stdout)).unwrap();
     assert_eq!(crate::classify(&report), Cause::Unknown);
+}
+
+/// The live release can have its own trouble, which is no reason against the next one.
+#[test]
+fn the_diagnosis_of_a_trial_asks_nothing_about_the_live_site() {
+    let ask = |trial| {
+        let place = diagnosis::DatabasePlace::Elsewhere;
+        let script = diagnosis::script(&site(Runtime::Php), place, Some(1234), Some(5), trial);
+        let stubs = r#"
+systemctl() { for unit do :; done; echo "$unit" >&2; }
+awk() { :; }
+df() { :; }
+journalctl() { echo "$*" >&2; }
+"#;
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!("{stubs}\n{script}"))
+            .output()
+            .unwrap();
+        String::from_utf8(out.stderr).unwrap()
+    };
+    assert_eq!(
+        ask(true),
+        "example-com_trial.service\n\
+         --since=@5 --no-pager -q -o cat -n 40 _UID=1234 _SYSTEMD_UNIT=example-com_trial.service\n"
+    );
+    assert!(!ask(false).contains("_trial"));
 }
 
 #[test]
@@ -2288,6 +2317,7 @@ journalctl() {
         diagnosis::DatabasePlace::Postgresql,
         None,
         Some(12345),
+        false,
     );
     let out = std::process::Command::new("sh")
         .arg("-c")

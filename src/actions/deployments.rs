@@ -2,14 +2,16 @@ use laravel::model::create;
 use laravel::time::{Timestamp, ToSpan};
 use laravel::{cache, db};
 use serde_json::json;
+use sokmo_engine::trial::TRY_RELEASE_AGENT;
 
 use crate::jobs::RunDeployment;
 use crate::models::{
-    ActorType, AuditLog, Deployment, DeploymentStatus, DeploymentStep, Release, Server, ServerStatus, SetupStatus,
-    Site, StepStatus, Trigger, User,
+    ActorType, AuditLog, Deployment, DeploymentStatus, DeploymentStep, Release, Runtime, Server, ServerStatus,
+    SetupStatus, Site, StepStatus, Trigger, User,
 };
 
-/// The 8 steps of a deploy as `(key, label)`, in the engine's order (`sokmo_engine::DeployPlan`)...
+/// The steps of a deploy as `(key, label)`, in the engine's order (`sokmo_engine::DeployPlan`). A site that
+/// [`tries_first`] has [`TRY_NEW`] before the switch...
 pub const DEPLOY_STEPS: [(&str, &str); 8] = [
     ("download", "Download the release"),
     ("link_shared", "Link .env and storage"),
@@ -21,7 +23,12 @@ pub const DEPLOY_STEPS: [(&str, &str); 8] = [
     (ROLLBACK_IF_FAILED, "Roll back if anything failed"),
 ];
 
-/// The 4 steps of a rollback to a kept release (`sokmo_engine::RollbackPlan`)...
+/// The release answers beside the live one first, in a deploy and in a rollback...
+pub const TRY_NEW: (&str, &str) = ("try_release", "Try the new release");
+pub const TRY_CHOSEN: (&str, &str) = ("try_release", "Try the chosen release");
+
+/// The steps of a rollback to a kept release (`sokmo_engine::RollbackPlan`). A site that [`tries_first`]
+/// has [`TRY_CHOSEN`] before the switch...
 pub const ROLLBACK_STEPS: [(&str, &str); 4] = [
     ("switch", "Switch to the chosen release"),
     ("restart", "Restart the app and workers"),
@@ -31,6 +38,12 @@ pub const ROLLBACK_STEPS: [(&str, &str); 4] = [
 
 /// The key of the deploy step that only runs when a step after the switch failed...
 pub const ROLLBACK_IF_FAILED: &str = "rollback";
+
+/// Whether a release of this site has to answer on its server before visitors get it. Only the agent can
+/// run a second PHP for that.
+pub fn tries_first(server: &Server, site: &Site) -> bool {
+    site.runtime == Runtime::Php && super::log_sources::has_agent(server, TRY_RELEASE_AGENT)
+}
 
 /// Who asked for a deploy or rollback. It names the deployment's actor...
 #[derive(Clone, Copy)]
@@ -520,16 +533,20 @@ async fn enqueue(
         })
         .await?;
 
-        let (action, steps): (&str, &[(&str, &str)]) = match operation {
-            Operation::Deploy(_) => ("deploy", &DEPLOY_STEPS),
-            Operation::Rollback => ("rollback", &ROLLBACK_STEPS),
+        let (action, mut steps, trial) = match operation {
+            Operation::Deploy(_) => ("deploy", DEPLOY_STEPS.to_vec(), TRY_NEW),
+            Operation::Rollback => ("rollback", ROLLBACK_STEPS.to_vec(), TRY_CHOSEN),
         };
+        if tries_first(&server, &locked) {
+            let switch = steps.iter().position(|(key, _)| *key == "switch").unwrap_or_default();
+            steps.insert(switch, trial);
+        }
         // The commands are filled in when the job builds the engine's plan...
         for (position, (key, label)) in (1..).zip(steps) {
             create!(deployment.steps() {
                 position,
-                key: *key,
-                label: *label,
+                key,
+                label,
                 command: "",
             })
             .await?;

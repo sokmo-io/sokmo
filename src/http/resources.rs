@@ -1118,7 +1118,10 @@ fn note(site: &Site) -> String {
         _ if deployment.restored_healthy == Some(false) => {
             "Rolled back, but the previous release is failing too".into()
         }
-        DeploymentStatus::Failed if deployment.cause.as_deref() == Some("server") => {
+        DeploymentStatus::Failed
+            if deployment.cause.as_deref() == Some("server")
+                && site.current_release_id == Some(deployment.release_id) =>
+        {
             "Not rolled back: the server has a problem".into()
         }
         DeploymentStatus::RolledBack => match current {

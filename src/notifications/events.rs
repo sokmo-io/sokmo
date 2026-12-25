@@ -9,7 +9,7 @@ use sokmo_engine::ProvisionOutcome;
 use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::protection::Check;
 
-use crate::actions::deployments::{DEPLOY_STEPS, ROLLBACK_STEPS};
+use crate::actions::deployments::{DEPLOY_STEPS, ROLLBACK_STEPS, TRY_NEW};
 use crate::actions::server_changes;
 use crate::actions::site_protection::thousands;
 use crate::actions::what_changed::WhatChanged;
@@ -195,12 +195,17 @@ pub async fn deploy_finished(
             format!("The previous release is healthy again, but {step} failed: {reason}. {by}."),
             Severity::Warning,
         ),
-        (DeploymentStatus::Failed, false) if deployment.cause.as_deref() == Some("server") => (
-            EventType::DeployFailed,
-            format!("Deploy of {sha} to {name} failed"),
-            format!("Not rolled back: the server has a problem. {by}."),
-            Severity::Warning,
-        ),
+        // A release that did not pass its trial was never live.
+        (DeploymentStatus::Failed, false)
+            if deployment.cause.as_deref() == Some("server") && failed_step != Some(TRY_NEW.0) =>
+        {
+            (
+                EventType::DeployFailed,
+                format!("Deploy of {sha} to {name} failed"),
+                format!("Not rolled back: the server has a problem. {by}."),
+                Severity::Warning,
+            )
+        }
         (DeploymentStatus::RolledBack, _) => (
             EventType::DeployRolledBack,
             format!("Rolled back {name}"),
@@ -983,6 +988,7 @@ fn step_label(key: &str) -> String {
         .iter()
         .chain(DEPLOY_STEPS.iter())
         .chain(ROLLBACK_STEPS.iter())
+        .chain([&TRY_NEW])
         .find(|(step, _)| *step == key)
         .map(|(_, label)| (*label).to_owned())
         .unwrap_or_else(|| key.replace(['_', '-'], " "))
