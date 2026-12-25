@@ -3,6 +3,7 @@
 use crate::support;
 
 use std::net::IpAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use app::actions::status_domains;
@@ -32,11 +33,11 @@ fn on_panel_host() -> Application {
 /// The panel's name leads to `PANEL_IP`, and the page's domain to what a test says. `None` is a DNS
 /// server that does not answer.
 #[derive(Clone)]
-struct FakeDns(Arc<Mutex<Option<Vec<IpAddr>>>>);
+struct FakeDns(Arc<Mutex<Option<Vec<IpAddr>>>>, Arc<AtomicBool>);
 
 impl FakeDns {
     fn install(app: &Application, answer: Option<Vec<IpAddr>>) -> Self {
-        let dns = Self(Arc::new(Mutex::new(answer)));
+        let dns = Self(Arc::new(Mutex::new(answer)), Arc::default());
         app.swap_as(Arc::new(dns.clone()) as Arc<dyn Resolver>);
         app.swap(public_http::Resolver::fake(vec![PANEL_IP]));
         dns
@@ -45,11 +46,19 @@ impl FakeDns {
     fn answer(&self, answer: Option<Vec<IpAddr>>) {
         *self.0.lock().unwrap() = answer;
     }
+
+    /// The panel's own name gets no answer from now on.
+    fn forget_the_panel(&self) {
+        self.1.store(true, Ordering::Relaxed);
+    }
 }
 
 #[async_trait::async_trait]
 impl Resolver for FakeDns {
     async fn addresses(&self, domain: &str) -> laravel::Result<Vec<IpAddr>> {
+        if domain == PANEL && self.1.load(Ordering::Relaxed) {
+            return Err(laravel::Error::msg("the DNS server failed"));
+        }
         if domain == PANEL {
             // As a hosts file has it on many servers.
             return Ok(vec![PANEL_IP, "127.0.1.1".parse()?]);
@@ -359,6 +368,76 @@ async fn the_check_follows_the_record_until_the_page_answers(app: Application) -
     assert!(seen.domain_live_at.is_none() && seen.domain_https_since.is_none());
     app.travel(21.seconds());
     app.get("/status/acme").await.assert_ok();
+    Ok(())
+}
+
+#[laravel::test(app = on_panel_host)]
+async fn a_domain_without_dns_gets_no_visitors_for_long(app: Application) -> laravel::Result<()> {
+    let (user, _, _, page) = setup(Some(DOMAIN)).await?;
+    let dns = FakeDns::install(&app, Some(vec![PANEL_IP]));
+    let _http = client::fake().with("https://status.example.com/*", status_domains::proof(DOMAIN));
+    assert!(inspect(&page).await?.domain_live_at.is_some());
+    let shown = async |unanswered: bool, live: bool| {
+        app.get(format!("/status-pages/{}", page.public_id))
+            .acting_as(&user)
+            .await
+            .assert_inertia()
+            .equals("page.domain.unanswered", unanswered)
+            .equals("page.domain.live", live);
+    };
+
+    // An outage of an hour or two sends nobody back and forth.
+    dns.answer(None);
+    for hours in [0, 1, 1] {
+        app.travel(hours.hours());
+        assert!(inspect(&page).await?.domain_live_at.is_some());
+        app.get("/status/acme").await.assert_status(302);
+    }
+
+    app.travel(1.hours());
+    let seen = inspect(&page).await?;
+    assert!(seen.domain_live_at.is_none());
+    // Only the DNS of the panel can be the one that fails, so the domain keeps its certificate.
+    assert_eq!(seen.domain_state, DomainState::Ready);
+    assert_eq!(status_domains::with_certificates().await?, [DOMAIN]);
+    app.get("/status/acme").await.assert_ok();
+    at(&app, DOMAIN, "/").await.assert_ok();
+    shown(true, false).await;
+
+    app.travel(16.minutes());
+    let queue = queue::fake();
+    status_domains::check_due().await?;
+    queue.assert_pushed_times::<CheckStatusDomain>(1);
+    drop(queue);
+    dns.answer(Some(vec![PANEL_IP]));
+    assert!(inspect(&page).await?.domain_live_at.is_some());
+    shown(false, true).await;
+
+    // A later outage has its own three hours.
+    dns.answer(None);
+    app.travel(5.hours());
+    assert!(inspect(&page).await?.domain_live_at.is_some());
+    Ok(())
+}
+
+/// The domain has another name server than the panel, so a visitor still gets there.
+#[laravel::test(app = on_panel_host)]
+async fn a_domain_stays_live_while_only_the_name_of_the_panel_has_no_dns(app: Application) -> laravel::Result<()> {
+    let (_, _, _, page) = setup(Some(DOMAIN)).await?;
+    let dns = FakeDns::install(&app, Some(vec![PANEL_IP]));
+    let _http = client::fake().with("https://status.example.com/*", status_domains::proof(DOMAIN));
+    assert!(inspect(&page).await?.domain_live_at.is_some());
+    dns.forget_the_panel();
+    for _ in 0..3 {
+        app.travel(4.hours());
+        let seen = inspect(&page).await?;
+        assert!(seen.domain_live_at.is_some());
+        assert_eq!(
+            (seen.domain_state, seen.domain_unanswered_at),
+            (DomainState::Ready, None)
+        );
+        app.get("/status/acme").await.assert_status(302);
+    }
     Ok(())
 }
 

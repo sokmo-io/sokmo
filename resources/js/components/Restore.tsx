@@ -172,7 +172,9 @@ export function RestoreCard({
     /** The restore as it was when a person asked to remove its copy. */
     const [removing, setRemoving] = useState<Restore | null>(null);
     const { busy, error, visit } = useAsk();
-    const look = lookFor(restoreStatus, restore.status);
+    const look = restore.unsure
+        ? ({ tone: 'warn', label: 'Not known' } as const)
+        : lookFor(restoreStatus, restore.status);
     const { status } = restore;
     const path = `/restores/${restore.id}`;
     // The reason stands above the output, so it is not in there again.
@@ -236,9 +238,15 @@ export function RestoreCard({
                                 <Button variant="default" aria-haspopup="dialog" onClick={() => setRemoving(restore)}>
                                     Remove
                                 </Button>
-                                <Button variant="primary" aria-haspopup="dialog" onClick={() => setAsking('switch')}>
-                                    Switch the site
-                                </Button>
+                                {!restore.unsure && (
+                                    <Button
+                                        variant="primary"
+                                        aria-haspopup="dialog"
+                                        onClick={() => setAsking('switch')}
+                                    >
+                                        Switch the site
+                                    </Button>
+                                )}
                             </>
                         )}
                         {status === 'live' && (
@@ -291,7 +299,18 @@ export function RestoreCard({
     );
 }
 
+/** Nobody knows which of the two databases the site uses. */
+const isLost = (restore: Restore) =>
+    restore.unsure && (restore.status === 'switching' || restore.status === 'returning');
+
 function sentence(restore: Restore): ReactNode {
+    if (isLost(restore)) return 'Sokmo keeps asking the server which database the site uses.';
+    if (restore.unsure && restore.status === 'restoring') {
+        return 'Sokmo keeps asking the server how the restore ended. The site keeps using its own database.';
+    }
+    if (restore.unsure && restore.status === 'ready') {
+        return 'Sokmo does not know whether the restored database is whole, so the site can’t switch to it. Remove it and restore the backup again.';
+    }
     switch (restore.status) {
         case 'queued':
             return 'Starts soon. Another job on the server goes first.';
@@ -349,6 +368,15 @@ function Complete({ restore: { tables, live_tables, deploys } }: { restore: Rest
     );
 }
 
+/** The one that the site uses has another name than this, and nobody knows which one that is. */
+function lostBoxes({ restored_name, kept_name }: Restore): [DatabaseBox, DatabaseBox] {
+    const facts = 'its name while the site uses the other one';
+    return [
+        { title: 'Its own data', name: kept_name, facts },
+        { title: 'From the backup', name: restored_name, facts },
+    ];
+}
+
 /** The two databases of the site: its own first, then the one from the backup. */
 function boxesOf(restore: Restore): [DatabaseBox, DatabaseBox] {
     const live = isLive(restore);
@@ -381,6 +409,15 @@ function boxesOf(restore: Restore): [DatabaseBox, DatabaseBox] {
 /** Which database the site uses now. The mark moves when a switch has happened. */
 function Databases({ restore, siteName }: { restore: Restore; siteName: string }) {
     const live = isLive(restore);
+    if (isLost(restore)) {
+        return (
+            <DatabasePicture
+                label={`Sokmo does not know which of the two databases ${siteName} uses.`}
+                site={siteName}
+                boxes={lostBoxes(restore)}
+            />
+        );
+    }
     return (
         <DatabasePicture
             label={live ? `${siteName} uses the restored database.` : `${siteName} uses its own database.`}
@@ -411,7 +448,11 @@ function stepsOf(restore: Restore): ChecklistItem[] {
         const passed = made || places.slice(index + 1).some((later) => later >= 0);
         const current = !passed && (place >= 0 ? place === newest : newest < 0 && index === 0);
         const after = log[place + 1];
-        const now = { restoring: 'running', failed: 'failed', stopped: 'skipped' } as const;
+        const now = {
+            restoring: restore.unsure ? 'pending' : 'running',
+            failed: 'failed',
+            stopped: 'skipped',
+        } as const;
         const state = passed ? 'ok' : current && status in now ? now[status as keyof typeof now] : 'pending';
         return {
             key: step,

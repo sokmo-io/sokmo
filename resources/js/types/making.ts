@@ -63,6 +63,8 @@ export interface MakingServer {
         detail: string | null;
         /** DigitalOcean may bill for a droplet. */
         may_still_run: boolean;
+        /** The number of the droplet at `url` that only looks like this server, so a person says what it is. */
+        similar: number | null;
         url: string | null;
         /** What a new token needs, when only a new token helps. */
         scopes: string[] | null;

@@ -110,11 +110,9 @@ pub async fn forget(server_id: u64, site: &Site) -> laravel::Result<()> {
 /// Its own database, and the second one that a restore keeps beside it.
 async fn names_of(site: &Site) -> laravel::Result<Vec<String>> {
     let mut names = vec![site.database_name()];
-    names.extend(
-        restores::with_copy(site)
-            .await?
-            .map(|restore| restore.copy().to_owned()),
-    );
+    if let Some(restore) = restores::with_copy(site).await? {
+        names.extend(restore.copies().into_iter().map(str::to_owned));
+    }
     Ok(names)
 }
 

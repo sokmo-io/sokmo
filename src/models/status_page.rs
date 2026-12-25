@@ -56,6 +56,8 @@ pub struct StatusPage {
     pub domain_https_since: Option<Timestamp>,
     /// Since when the page answers at `https://<domain>`. Visitors go there from then on.
     pub domain_live_at: Option<Timestamp>,
+    /// Since when the DNS gives no answer.
+    pub domain_unanswered_at: Option<Timestamp>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 

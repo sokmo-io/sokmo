@@ -112,7 +112,7 @@ impl RemoveSite {
             if database == "dropped"
                 && let Some(restore) = restores::with_copy(&site).await?
             {
-                meta["names"] = json!([restore.database_name, restore.copy()]);
+                meta["names"] = json!([restore.database_name, restore.copies_named()]);
             }
             if left {
                 open_logins::remember(keeper, &site).await?;

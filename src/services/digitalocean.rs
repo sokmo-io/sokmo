@@ -10,13 +10,17 @@ use std::net::Ipv4Addr;
 use laravel::config::app::Environment;
 use laravel::http::client::{self, reqwest};
 use laravel::prelude::*;
+use laravel::str::Uuid;
 use laravel::time::Timestamp;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Number, Value, json};
 
 use crate::config::sokmo::Sokmo;
-use crate::models::{ApiToken, DropletProblem};
+use crate::models::{ApiToken, Droplet, DropletProblem};
+
+/// A request makes its droplet at once, or not at all. A younger one is another request's.
+const MADE_WITHIN_MINUTES: i64 = 10;
 
 const API: &str = "https://api.digitalocean.com";
 const PER_PAGE: usize = 200;
@@ -191,7 +195,40 @@ struct RemoteRegion {
     slug: String,
 }
 
+/// What a search for the droplet of a request ends with.
+#[derive(Debug)]
+pub enum Search {
+    /// The one that the request made.
+    Ours(RemoteDroplet),
+    /// It has the same name, place and size, but only a person can say whether the request made it.
+    Alike(RemoteDroplet),
+    Nothing,
+}
+
 impl RemoteDroplet {
+    /// What tells it from another one with the same name, short enough for its column: DigitalOcean allows many
+    /// long tags.
+    pub fn described(&self) -> String {
+        const MAX_CHARS: usize = 255;
+        let made = self.created_at.as_deref().and_then(|at| at.parse::<Timestamp>().ok());
+        let made = made.map_or_else(String::new, |at| {
+            format!(", created on {}", at.strftime("%-d %b %Y at %H:%M UTC"))
+        });
+        let start = format!("droplet {}{made}", self.id);
+        let with = |shown: usize| match (&self.tags[..shown], self.tags.len() - shown) {
+            ([], 0) => format!("{start}, no tags"),
+            ([], 1) => format!("{start}, 1 tag"),
+            ([], more) => format!("{start}, {more} tags"),
+            (tags, 0) => format!("{start}, tags: {}", tags.join(", ")),
+            (tags, more) => format!("{start}, tags: {} and {more} more", tags.join(", ")),
+        };
+        (1..=self.tags.len())
+            .rev()
+            .map(with)
+            .find(|text| text.chars().count() <= MAX_CHARS)
+            .unwrap_or_else(|| with(0))
+    }
+
     /// The public address, once the droplet runs.
     pub fn address(&self) -> Option<Ipv4Addr> {
         self.networks
@@ -356,43 +393,47 @@ impl<'a> DigitalOcean<'a> {
     }
 
     /// The droplet an earlier request made. Its tag is put on after it exists, so one that never got
-    /// its tag is recognised by its name, place, size and age.
-    pub async fn find(
-        &self,
-        request: &Request<'_>,
-        sent_at: Option<Timestamp>,
-    ) -> Result<Option<RemoteDroplet>, ApiError> {
+    /// its tag is recognised by its name, place, size and age. A person can have changed the tags since,
+    /// or made another one like it later.
+    pub async fn find(&self, request: &Request<'_>, sent_at: Option<Timestamp>) -> Result<Search, ApiError> {
         let tagged: Vec<RemoteDroplet> = self
             .all("/v2/droplets", "droplets", &[("tag_name", request.tag)])
             .await?;
         if let Some(droplet) = tagged.into_iter().min_by_key(|droplet| droplet.id) {
-            return Ok(Some(droplet));
+            return Ok(Search::Ours(droplet));
         }
-        let Some(sent_at) = sent_at else { return Ok(None) };
+        let Some(sent_at) = sent_at else {
+            return Ok(Search::Nothing);
+        };
         let since = sent_at.minus(1.minutes());
+        let until = sent_at.plus(MADE_WITHIN_MINUTES.minutes());
         let named: Vec<RemoteDroplet> = self.all("/v2/droplets", "droplets", &[("name", request.name)]).await?;
-        Ok(named
-            .into_iter()
-            .filter(|droplet| {
-                droplet.size_slug.as_deref() == Some(request.size)
-                    && droplet
-                        .region
-                        .as_ref()
-                        .is_some_and(|region| region.slug == request.region)
-                    && droplet.tags.is_empty()
-                    && droplet
-                        .created_at
-                        .as_deref()
-                        .and_then(|at| at.parse::<Timestamp>().ok())
-                        .is_some_and(|at| at >= since)
-            })
-            .min_by_key(|droplet| droplet.id))
+        // Whether it was made too late or has tags, so the surest one comes first.
+        let alike = named.into_iter().filter_map(|droplet| {
+            let made = droplet.created_at.as_deref()?.parse::<Timestamp>().ok()?;
+            let same = droplet.size_slug.as_deref() == Some(request.size)
+                && droplet.region.as_ref()?.slug == request.region
+                && made >= since
+                && !droplet.tags.iter().any(|tag| of_an_order(tag));
+            same.then_some((made > until || !droplet.tags.is_empty(), droplet))
+        });
+        Ok(match alike.min_by_key(|(unsure, droplet)| (*unsure, droplet.id)) {
+            Some((false, droplet)) => Search::Ours(droplet),
+            Some((true, droplet)) => Search::Alike(droplet),
+            None => Search::Nothing,
+        })
     }
 
     pub async fn get(&self, id: i64) -> Result<RemoteDroplet, ApiError> {
         let mut answer = self.send(&format!("/v2/droplets/{id}"), &[], None).await?;
         serde_json::from_value(answer["droplet"].take()).map_err(|_| ApiError::Unclear)
     }
+}
+
+/// Whether Sokmo gave a droplet this tag, for one order. A person can use other tags that begin like it.
+fn of_an_order(tag: &str) -> bool {
+    tag.strip_prefix(Droplet::TAG)
+        .is_some_and(|id| id.parse::<Uuid>().is_ok())
 }
 
 /// Sorts a refusal by its words: the API gives the same `id` for most of them, and its documentation

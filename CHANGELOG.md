@@ -28,6 +28,30 @@ could not be opened, or gave no answer. When Sokmo cannot clean up after it, the
 open, and on which server. When only the public address of a site fails, the deploy says that the app itself answered, and
 no longer sends you to the log of the app ([#796](https://github.com/sokmo-io/sokmo/issues/796)).
 
+**Work that was cut off comes to an end, and the page says what is true.** The panel could stop at a bad moment, or be off
+for some days, and then some things waited for ever or said something wrong:
+
+- A new site with PostgreSQL gets its first setup also when the panel stopped just after you made the site
+  ([#812](https://github.com/sokmo-io/sokmo/issues/812)).
+- A new server at DigitalOcean that Sokmo asked for more than a day ago is looked for again. You can then go on, try again
+  or remove it. When a droplet only looks like the one that Sokmo asked for, the page shows it to you. Sokmo then takes over
+  nothing and orders nothing until you say which it is ([#813](https://github.com/sokmo-io/sokmo/issues/813)).
+- A change of the main domain that waited for 45 minutes is over, as the page says. It no longer happens later
+  ([#814](https://github.com/sokmo-io/sokmo/issues/814)).
+- When the DNS of a status page's own domain gives no answer for three hours, visitors see the page at the panel's address
+  until the domain works again. The domain keeps its certificate, and it stays in use when only the panel's own name has no
+  answer ([#815](https://github.com/sokmo-io/sokmo/issues/815)).
+- Deploys and setups go on after you cancel an update of the panel, also when the panel was just holding them back. They
+  still wait when a newer update has begun meanwhile ([#816](https://github.com/sokmo-io/sokmo/issues/816)).
+- A restore whose record on the server is damaged no longer stops the backups and tests of all sites on that server. It
+  stays on the page until its end is known, and **Stop** removes the database that it may have left. When you delete
+  the site and keep its databases, that one stays too ([#817](https://github.com/sokmo-io/sokmo/issues/817)).
+- Sokmo says that a switch to a restored database never started only when it knows that. Without a record of the server it
+  looks at the names of the databases, so **Go back** stays when the switch did happen. When it cannot tell, it says so,
+  marks neither database as the one in use, and names both when you delete the site. You can still take away a person's
+  database login then. For a database on another server it cannot look yet
+  ([#818](https://github.com/sokmo-io/sokmo/issues/818)).
+
 **A server knows the panel's address by itself.** Setup turns on a guard that blocks an address after failed SSH logins,
 and it must never block the panel. Until now the owner had to write the address into the panel's `.env` and restart it.
 Now each new server takes the address that the panel comes from. `SOKMO_PANEL_IP` stays for a panel with several addresses

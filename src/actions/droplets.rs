@@ -27,7 +27,7 @@ use crate::models::{
     Server, ServerPolicy, ServerRole, ServerStatus, SshKey, User, WebServer,
 };
 use crate::services::digitalocean::{
-    ApiError, Catalog, DigitalOcean, RegionOption, RemoteDroplet, Request, SizeOption,
+    ApiError, Catalog, DigitalOcean, RegionOption, RemoteDroplet, Request, Search, SizeOption,
 };
 use crate::services::ssh_keys;
 
@@ -273,8 +273,17 @@ async fn failed(user: &User, server: Uuid) -> laravel::Result<Option<(Server, Dr
     Ok(droplet.map(|droplet| (server, droplet)))
 }
 
-/// Tries a failed droplet again. The job looks for one from the last request first.
-pub async fn retry(user: &User, server: &Server) -> laravel::Result<()> {
+/// What a person says about a droplet that only looks like their server.
+pub struct Said {
+    /// The number of the droplet that the page showed.
+    pub droplet: Option<i64>,
+    /// It is another server's, so this one gets a droplet of its own.
+    pub another: bool,
+}
+
+/// Tries a failed droplet again. The job looks for one from the last request first, and takes the one that a
+/// person saw on the page. `said` is their word about that one, when Sokmo asked for it.
+pub async fn retry(user: &User, server: &Server, said: Option<Said>) -> laravel::Result<()> {
     if connect::origin().is_err() {
         invalid!(droplet => "Set APP_URL to the panel’s HTTPS domain first.");
     }
@@ -289,10 +298,31 @@ pub async fn retry(user: &User, server: &Server) -> laravel::Result<()> {
         if droplet.state != DropletState::Failed || current.status != ServerStatus::Waiting {
             return Ok(());
         }
+        let another = match (said, droplet.similar()) {
+            (None, None) => false,
+            (None, Some(_)) => {
+                invalid!(droplet => "Reload the page and say whether the droplet that Sokmo found is this server.")
+            }
+            (Some(said), Some(found)) if said.droplet == Some(found) => said.another,
+            // An answer about another droplet can order one that nobody wants.
+            (Some(_), _) => {
+                invalid!(droplet => "This changed after you opened the page, so Sokmo did nothing. Look at the page again.")
+            }
+        };
+        // The token can be of another account by now, and only a look says so.
+        let same_token = match DigitaloceanAccount::for_team(droplet.team_id).await? {
+            Some(account) => !asked_with_another_token(&account, &droplet),
+            None => false,
+        };
         update!(droplet {
-            state: DropletState::Checking,
+            state: if another && same_token {
+                DropletState::Queued
+            } else {
+                DropletState::Checking
+            },
             problem: None::<DropletProblem>,
             detail: None::<String>,
+            droplet_id: droplet.droplet_id.filter(|_| !another),
             user_id: Some(user.id),
             claimed_until: None::<Timestamp>,
         })
@@ -313,10 +343,8 @@ pub async fn retry(user: &User, server: &Server) -> laravel::Result<()> {
 
 /// Picks up droplets whose job is gone, because a queue worker or the panel stopped.
 pub async fn follow_up() -> laravel::Result<()> {
-    let recent = laravel::now().minus(24.hours()).timestamp();
     let mut droplets = Droplet::query()
         .filter(Droplet::state.is_in(DropletState::LIVE))
-        .filter(Droplet::sent_at.is_null() | Droplet::sent_at.gt(recent))
         .filter(Droplet::created_at.lt(laravel::now().minus(30.seconds()).timestamp()))
         .lazy_by_id(100);
     while let Some(droplet) = droplets.try_next().await? {
@@ -336,6 +364,10 @@ pub async fn advance(id: u64) -> laravel::Result<Option<Span>> {
     let next = match DigitaloceanAccount::for_team(droplet.team_id).await? {
         None => fail(id, DropletProblem::NoAccount, None, droplet.may_still_run()).await?,
         Some(account) => match droplet.state {
+            // A person wanted another one at the account of that time, and this one can belong to somebody else.
+            DropletState::Queued if asked_with_another_token(&account, &droplet) => {
+                fail(id, DropletProblem::TokenChanged, None, true).await?
+            }
             DropletState::Queued => Box::pin(ask(&account, id)).await?,
             DropletState::Checking => Box::pin(check(&account, &droplet)).await?,
             DropletState::Asking => Box::pin(search(&account, &droplet)).await?,
@@ -442,10 +474,7 @@ fn request<'a>(droplet: &'a Droplet, name: &'a str, tag: &'a str, user_data: &'a
     }
 }
 
-async fn find(
-    account: &DigitaloceanAccount,
-    droplet: &Droplet,
-) -> laravel::Result<Result<Option<RemoteDroplet>, ApiError>> {
+async fn find(account: &DigitaloceanAccount, droplet: &Droplet) -> laravel::Result<Result<Search, ApiError>> {
     let name = Server::find_or_fail(droplet.server_id).await?.name;
     let tag = droplet.tag();
     Ok(DigitalOcean::new(&account.token)
@@ -459,11 +488,12 @@ async fn search(account: &DigitaloceanAccount, droplet: &Droplet) -> laravel::Re
         .sent_at
         .map_or(0, |sent| sent.diff_in_minutes(&laravel::now().timestamp()));
     match find(account, droplet).await? {
-        Ok(Some(remote)) => found(droplet, &remote).await,
-        Ok(None) if waited < SEARCH_MINUTES => Ok(Some(5.seconds())),
+        Ok(Search::Ours(remote)) => found(droplet, &remote).await,
+        Ok(_) if waited < SEARCH_MINUTES => Ok(Some(5.seconds())),
+        Ok(Search::Alike(remote)) => alike(droplet, &remote).await,
         Err(ApiError::Unclear | ApiError::Busy) if waited < SEARCH_OUTAGE_MINUTES => Ok(Some(15.seconds())),
         Err(error @ (ApiError::Token | ApiError::Scopes)) => refused(droplet.id, error, true).await,
-        Ok(None) | Err(_) => fail(droplet.id, DropletProblem::Unanswered, None, true).await,
+        Ok(Search::Nothing) | Err(_) => fail(droplet.id, DropletProblem::Unanswered, None, true).await,
     }
 }
 
@@ -477,13 +507,29 @@ async fn check(account: &DigitaloceanAccount, droplet: &Droplet) -> laravel::Res
         };
     }
     match find(account, droplet).await? {
-        Ok(Some(remote)) => found(droplet, &remote).await,
-        Ok(None) if droplet.maybe_created && asked_with_another_token(account, droplet) => {
+        Ok(Search::Ours(remote)) => found(droplet, &remote).await,
+        Ok(_) if droplet.maybe_created && asked_with_another_token(account, droplet) => {
             fail(droplet.id, DropletProblem::TokenChanged, None, true).await
         }
-        Ok(None) => Box::pin(ask(account, droplet.id)).await,
+        Ok(Search::Alike(remote)) if droplet.maybe_created => alike(droplet, &remote).await,
+        Ok(_) => Box::pin(ask(account, droplet.id)).await,
         Err(error) => refused(droplet.id, error, droplet.maybe_created).await,
     }
+}
+
+/// Stops, and shows a person the droplet that may be this one. Nothing new is asked for, and nothing is
+/// taken over.
+async fn alike(droplet: &Droplet, remote: &RemoteDroplet) -> laravel::Result<Option<Span>> {
+    // Together: a number without the problem would mean that DigitalOcean named it.
+    db::transaction(async |_| {
+        Droplet::query()
+            .filter(Droplet::id.eq(droplet.id))
+            .update()
+            .droplet_id(Some(remote.id))
+            .await?;
+        fail(droplet.id, DropletProblem::Similar, Some(remote.described()), true).await
+    })
+    .await
 }
 
 /// Waits for the new droplet's address.
@@ -494,9 +540,18 @@ async fn watch(account: &DigitaloceanAccount, droplet: &Droplet) -> laravel::Res
     match DigitalOcean::new(&account.token).get(id).await {
         Ok(remote) => found(droplet, &remote).await,
         Err(ApiError::NotFound) => missing(account, droplet).await,
-        // The droplet exists, so nothing here ends the wait. The page says when it takes too long.
+        // It is there, and only a person can give Sokmo a token that may look at it.
+        Err(error @ (ApiError::Token | ApiError::Scopes)) if asked_long_ago(droplet) => {
+            refused(droplet.id, error, true).await
+        }
+        // The droplet exists, so nothing else ends the wait. The page says when it takes too long.
         Err(_) => Ok(Some(15.seconds())),
     }
+}
+
+fn asked_long_ago(droplet: &Droplet) -> bool {
+    let day = laravel::now().minus(24.hours()).timestamp();
+    droplet.sent_at.is_some_and(|sent| sent < day)
 }
 
 /// A new token can belong to another account, where the first droplet does not show.
@@ -513,7 +568,8 @@ async fn missing(account: &DigitaloceanAccount, droplet: &Droplet) -> laravel::R
 }
 
 async fn found(droplet: &Droplet, remote: &RemoteDroplet) -> laravel::Result<Option<Span>> {
-    let first = droplet.droplet_id.is_none();
+    // A person can have named it before DigitalOcean did.
+    let first = droplet.droplet_id.is_none() || droplet.made_at.is_none();
     let address = remote.address();
     db::transaction(async |_| {
         let mut droplet = Droplet::query()

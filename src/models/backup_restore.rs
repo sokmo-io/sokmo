@@ -61,6 +61,8 @@ pub struct BackupRestore {
     pub claimed_at: Option<Timestamp>,
     /// When the current job was sent.
     pub sent_at: Option<Timestamp>,
+    /// The current job is over since then, and neither the server nor the names of the databases say how.
+    pub unsure_since: Option<Timestamp>,
     pub ready_at: Option<Timestamp>,
     pub switched_at: Option<Timestamp>,
     /// After going back: between which moments the site used the restored database. Its own one has none
@@ -191,6 +193,35 @@ impl BackupRestore {
             (Some(kept), Some(_)) => kept,
             _ => &self.restored_name,
         }
+    }
+
+    /// Nobody knows which of the two databases the site uses.
+    pub fn unsure_switch(&self) -> bool {
+        self.unsure_since.is_some() && RestoreStatus::SWITCHES.contains(&self.status)
+    }
+
+    /// The last look at a switch did not say which of the two databases the site uses. It can still be said soon,
+    /// and until then the job may work: [`Self::unsure_switch`] is the one after which nothing does.
+    pub fn unseen_switch(&self) -> bool {
+        self.error.is_some() && RestoreStatus::SWITCHES.contains(&self.status)
+    }
+
+    /// Nobody knows how the last job ended, or whether the restored database is whole.
+    pub fn unsure(&self) -> bool {
+        self.unsure_since.is_some() || (self.status == RestoreStatus::Ready && self.ready_at.is_none())
+    }
+
+    /// The names that the database beside the site's own can have.
+    pub fn copies(&self) -> Vec<&str> {
+        match &self.kept_name {
+            Some(kept) if self.unsure_switch() => vec![&self.restored_name, kept],
+            _ => vec![self.copy()],
+        }
+    }
+
+    /// These names for a person, who sends them back to say that they were seen.
+    pub fn copies_named(&self) -> String {
+        self.copies().join(" or ")
     }
 }
 

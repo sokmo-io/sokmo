@@ -258,6 +258,8 @@ export interface DropletDetail {
     /** Its page at DigitalOcean, or the list of droplets. */
     url: string;
     created: boolean;
+    /** The number of the droplet at `url` that only looks like this server, so a person says what it is. */
+    similar: number | null;
     /** It exists at DigitalOcean, or might. */
     may_still_run: boolean;
     /** It should have connected by now. */
@@ -1709,6 +1711,8 @@ export interface Restore {
     error: string | null;
     /** The server has not got the current job yet. */
     waiting: boolean;
+    /** Nobody knows how the last job ended: which database the site uses, or whether the copy is whole. */
+    unsure: boolean;
     /** When the site was deployed after the backup. */
     deploys: Timestamp[];
     /** The site went back to its own database, which has not had the migrations of the live release. */
@@ -1720,7 +1724,9 @@ export interface Restore {
 
 /** The database of a restore that stands beside the one that the site uses. */
 export interface DatabaseCopy {
+    /** Both names that it can have, when Sokmo does not know which one the site uses. */
     name: string;
+    unsure: boolean;
     backup_at: Timestamp;
     /** Since when it is the site’s old one; null for a restored one that the site does not use. */
     switched_at: Timestamp | null;
@@ -1839,6 +1845,8 @@ export interface StatusPageDomain {
     checked_at: Timestamp | null;
     /** Since when the record is right and the page public. */
     https_since: Timestamp | null;
+    /** The DNS did not answer at the last check. */
+    unanswered: boolean;
     /** Visitors use it now. */
     live: boolean;
 }

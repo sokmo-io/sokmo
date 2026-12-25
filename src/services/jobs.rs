@@ -236,6 +236,12 @@ pub async fn stopped(connection: &Connection, id: &str) -> laravel::Result<bool>
     Ok(answer.succeeded && matches!(answer.last_line().trim(), "inactive" | "failed"))
 }
 
+/// Whether this error of [`status`] is the last word about a job: it ended, and nobody can read how.
+pub async fn lost(connection: &Connection, id: &str, error: &laravel::Error) -> bool {
+    error.downcast_ref().is_some_and(|job: &UnreadableJob| job.damaged)
+        && stopped(connection, id).await.unwrap_or(false)
+}
+
 /// Whether a job is surely not on the server after this error of [`start`]. After a lost connection it may still
 /// be on its way there, and the server says that it does not know it.
 pub fn said_no(error: &laravel::Error) -> bool {

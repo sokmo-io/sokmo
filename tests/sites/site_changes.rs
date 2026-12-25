@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 
-use app::actions::health;
+use app::actions::{health, recovery};
 use app::jobs::{ChangeMainDomain, DeployWorkflowRun, SetUpSite};
 use app::models::{
     AuditLog, Deployment, DeploymentStatus, DomainChangeState, DomainRole, Release, Server, ServerTuning,
@@ -811,6 +811,37 @@ async fn a_lost_change_does_not_block_the_site(app: Application) -> laravel::Res
     assert!(change.unfinished());
     app.travel(1.hour());
     shop.add(&app, NEW, "serve").await.assert_redirect();
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_change_that_the_page_calls_failed_does_not_happen_later(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let mut shop = shop(&app, up()).await?;
+    shop.with_names(&[NEW], &[]).await?;
+    for by_the_worker in [true, false] {
+        shop.make_main(&app, NEW, "redirect", true).await.assert_redirect();
+        app.travel(46.minutes());
+        let page = app.get(shop.path("/settings")).acting_as(&shop.owner).await;
+        let shown = page.assert_inertia().prop("domains.change").cloned().unwrap();
+        assert_eq!(shown["state"], "failed");
+        let reason = shown["error"].as_str().unwrap_or_default().to_owned();
+        assert!(reason.contains("waited too long"), "{shown}");
+
+        // The queue comes to it at last, or never.
+        if by_the_worker {
+            shop.run(&app).await?;
+        } else {
+            Box::pin(recovery::recover_lost_runs()).await?;
+        }
+        let change = shop.change().await?;
+        assert_eq!((change.state, change.error), (DomainChangeState::Failed, Some(reason)));
+        assert!(shop.runner.keys().is_empty(), "{:?}", shop.runner.keys());
+        let site = shop.fresh().await?;
+        assert_eq!((site.domain.as_str(), site.setup_status), (OLD, SetupStatus::Ok));
+    }
+    let told = AuditLog::query().filter(AuditLog::action.eq("site.main_domain") & AuditLog::result.eq("failed"));
+    assert_eq!(told.count().await?, 2);
     Ok(())
 }
 

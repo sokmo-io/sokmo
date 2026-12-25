@@ -355,8 +355,33 @@ async fn nothing_changes_without_a_database_or_during_a_switch(app: Application)
     let answer = add(&app, &user, &site, "Jo", "read").await;
     answer.assert_status(422);
     assert!(answer.json().to_string().contains("Try again in a minute"));
+
+    // Nor does a login go while the databases change their names. Once nobody knows how that ended, nothing
+    // works on it any more: a person must lose their access now, and not when the switch is explained.
+    let old = login(&site, "Sam", "shop_sam").await?;
+    let close = async || {
+        app.delete(format!("/sites/{}/database/logins/{}", site.public_id, old.public_id))
+            .signed_in_as(&user)
+            .await
+    };
+    close().await.assert_invalid(&["login"]);
+    assert!(sent(&runner, "database.login.remove").is_empty());
     update!(restore {
-        status: RestoreStatus::Ready
+        error: Some("web-1 has lost its record of this job.")
+    })
+    .await?;
+    close().await.assert_redirect().assert_valid(&["login"]);
+    assert_eq!(sent(&runner, "database.login.remove").len(), 1);
+    assert!(!SiteDatabaseLogin::query().exists().await?);
+    // A new one would get its rights in only one of the two.
+    let answer = add(&app, &user, &site, "Jo", "read").await;
+    answer.assert_status(422);
+    let answer = answer.json().to_string();
+    assert!(answer.contains("does not know which database"), "{answer}");
+
+    update!(restore {
+        status: RestoreStatus::Ready,
+        error: None::<String>,
     })
     .await?;
     add(&app, &user, &site, "Jo", "read").await.assert_ok();

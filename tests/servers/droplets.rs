@@ -551,6 +551,297 @@ async fn a_lost_answer_finds_the_droplet_instead_of_making_another(app: Applicat
     Ok(())
 }
 
+/// The panel was off for longer than a day in the middle of it.
+#[laravel::test(app=panel)]
+async fn a_request_from_days_ago_still_comes_to_an_end(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let cloud = DigitalOcean::start();
+    let user = connected().await?;
+    let followed = async |droplet: &Droplet| {
+        droplets::follow_up().await?;
+        Droplet::find_or_fail(droplet.id).await
+    };
+    let remove = async |server: &Server| {
+        app.delete(format!("/servers/{}", server.public_id))
+            .signed_in_as(&user)
+            .await
+            .assert_redirect();
+        app.assert_model_missing(server).await;
+    };
+
+    cloud.set(|cloud| cloud.create = Create::Lost);
+    let (server, droplet) = start(&app, &user).await?;
+    step(&droplet).await?;
+    app.travel(2.days());
+    let droplet = followed(&droplet).await?;
+    assert_eq!(
+        (droplet.state, droplet.problem, droplet.maybe_created),
+        (DropletState::Failed, Some(DropletProblem::Unanswered), true)
+    );
+    // Trying again keeps the time of the first request.
+    app.post(format!("/servers/{}/droplet", server.public_id))
+        .signed_in_as(&user)
+        .await
+        .assert_redirect();
+    app.travel(1.minutes());
+    cloud.set(|cloud| cloud.create = Create::Works);
+    assert_eq!(followed(&droplet).await?.state, DropletState::Created);
+    remove(&server).await;
+
+    // A token that was deleted meanwhile does not come back by itself.
+    let (server, droplet) = start(&app, &user).await?;
+    step(&droplet).await?;
+    cloud.set(|cloud| cloud.reads = Some((401, "unauthorized", "Unable to authenticate you")));
+    app.travel(1.hours());
+    assert_eq!(followed(&droplet).await?.state, DropletState::Created);
+    app.travel(1.days());
+    let droplet = followed(&droplet).await?;
+    assert_eq!(
+        (droplet.state, droplet.problem),
+        (DropletState::Failed, Some(DropletProblem::Token))
+    );
+    assert!(droplet.may_still_run() && droplet.droplet_id.is_some());
+    remove(&server).await;
+    queue.assert_pushed_times::<CreateDroplet>(3);
+    Ok(())
+}
+
+/// It has the name, the place and the size, but other tags, or it is too young for this request. A person
+/// says what it is, because a second droplet costs money and a stranger's one is not Sokmo's to take.
+#[laravel::test(app=panel)]
+async fn a_droplet_that_only_looks_alike_is_shown_to_a_person(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let cloud = DigitalOcean::start();
+    let user = connected().await?;
+    for (another, tags, days) in [
+        (false, json!(["production"]), 0),
+        (true, json!(["production"]), 0),
+        (false, json!([]), 2),
+        (true, json!([]), 2),
+    ] {
+        cloud.set(|cloud| {
+            cloud.create = Create::WorksUnheard;
+            cloud.tagged = false;
+        });
+        let asked = cloud.asked();
+        let (server, droplet) = start(&app, &user).await?;
+        step(&droplet).await?;
+        let made = laravel::now().plus(days.days()).timestamp().to_string();
+        cloud.set(|cloud| {
+            cloud.droplets[0]["tags"] = tags.clone();
+            cloud.droplets[0]["created_at"] = json!(made);
+        });
+        app.travel(3.days());
+        droplets::follow_up().await?;
+        let droplet = Droplet::find_or_fail(droplet.id).await?;
+        assert_eq!(
+            (droplet.state, json!(droplet.problem), droplet.droplet_id),
+            (DropletState::Failed, json!("similar"), Some(3164444)),
+            "{tags} {days}"
+        );
+        assert!(droplet.may_still_run() && droplet.ip_address.is_none());
+        // The page says which one it saw.
+        let detail = droplet.detail.clone().unwrap();
+        let tag = tags[0]
+            .as_str()
+            .map_or("no tags".to_owned(), |tag| format!("tags: {tag}"));
+        assert!(detail.starts_with("droplet 3164444, created on "), "{detail}");
+        assert!(detail.ends_with(&format!(" UTC, {tag}")), "{detail}");
+        let page = format!("/servers/{}", server.public_id);
+        app.get(&page)
+            .signed_in_as(&user)
+            .await
+            .assert_inertia()
+            .equals("server.droplet.created", false)
+            .equals("server.droplet.similar", 3164444)
+            .equals("server.droplet.url", "https://cloud.digitalocean.com/droplets/3164444");
+
+        // Nobody has said yet what it is.
+        app.post(format!("{page}/droplet"))
+            .signed_in_as(&user)
+            .await
+            .assert_invalid(&["droplet"]);
+        app.post(format!("{page}/droplet"))
+            .signed_in_as(&user)
+            .json(json!({ "another": another, "droplet": 3164444 }))
+            .await
+            .assert_redirect()
+            .assert_valid(&["droplet"]);
+        cloud.set(|cloud| cloud.create = Create::Works);
+        let droplet = step(&droplet).await?;
+        assert_eq!((droplet.state, droplet.maybe_created), (DropletState::Created, false));
+        assert_eq!(droplet.droplet_id, Some(3164444 + i64::from(another)));
+        assert_eq!(cloud.asked(), asked + 1 + usize::from(another));
+        let said = AuditLog::query().order_by(AuditLog::id.desc()).first_or_fail().await?;
+        assert_eq!((&*said.action, &*said.result), ("server.droplet.create", "succeeded"));
+        cloud.set(|cloud| cloud.droplets.clear());
+        server.delete().await?;
+    }
+    Ok(())
+}
+
+/// An order whose answer got lost, and a droplet that only looks like it. Sokmo asks a person about that one.
+async fn looks_alike(app: &Application, cloud: &DigitalOcean, user: &User) -> laravel::Result<(Server, Droplet)> {
+    cloud.set(|cloud| cloud.create = Create::WorksUnheard);
+    let (server, droplet) = start(app, user).await?;
+    step(&droplet).await?;
+    cloud.set(|cloud| cloud.droplets[0]["tags"] = json!(["production"]));
+    app.travel(3.days());
+    let droplet = step(&droplet).await?;
+    assert_eq!(droplet.problem, Some(DropletProblem::Similar));
+    Ok((server, droplet))
+}
+
+/// An answer is about the droplet on the page. When Sokmo asks about another one by now, or asks nothing any
+/// more, it orders nothing and takes nothing.
+#[laravel::test(app=panel)]
+async fn an_answer_about_another_droplet_than_the_one_of_now_does_nothing(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let cloud = DigitalOcean::start();
+    let user = connected().await?;
+    let (server, mut droplet) = looks_alike(&app, &cloud, &user).await?;
+    let say = async |answer: Value| {
+        app.post(format!("/servers/{}/droplet", server.public_id))
+            .signed_in_as(&user)
+            .json(answer)
+            .await
+    };
+    for another in [true, false] {
+        for answer in [
+            json!({ "another": another }),
+            json!({ "another": another, "droplet": 99 }),
+        ] {
+            say(answer).await.assert_invalid(&["droplet"]);
+        }
+    }
+
+    // A colleague tried again meanwhile, and that ended in another way.
+    update!(droplet {
+        problem: Some(DropletProblem::Unanswered),
+        droplet_id: None::<i64>,
+    })
+    .await?;
+    for another in [true, false] {
+        say(json!({ "another": another, "droplet": 3164444 }))
+            .await
+            .assert_invalid(&["droplet"]);
+    }
+    let droplet = Droplet::find_or_fail(droplet.id).await?;
+    assert_eq!(
+        (droplet.state, droplet.problem, droplet.maybe_created),
+        (DropletState::Failed, Some(DropletProblem::Unanswered), true)
+    );
+    assert_eq!(cloud.asked(), 1);
+    Ok(())
+}
+
+/// The answer was given for the account of that moment. The worker comes later.
+#[laravel::test(app=panel)]
+async fn another_droplet_is_not_ordered_at_an_account_that_came_after_the_answer(
+    app: Application,
+) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let cloud = DigitalOcean::start();
+    let user = connected().await?;
+    let (server, droplet) = looks_alike(&app, &cloud, &user).await?;
+    app.post(format!("/servers/{}/droplet", server.public_id))
+        .signed_in_as(&user)
+        .json(json!({ "another": true, "droplet": 3164444 }))
+        .await
+        .assert_redirect()
+        .assert_valid(&["droplet"]);
+    let mut account = DigitaloceanAccount::for_team(user.current_team_id).await?.unwrap();
+    update!(account {
+        token_changed_at: laravel::now().timestamp()
+    })
+    .await?;
+    cloud.set(|cloud| cloud.create = Create::Works);
+    let droplet = step(&droplet).await?;
+    assert_eq!(
+        (droplet.state, droplet.problem, droplet.maybe_created),
+        (DropletState::Failed, Some(DropletProblem::TokenChanged), true)
+    );
+    assert_eq!(cloud.asked(), 1);
+    Ok(())
+}
+
+/// DigitalOcean allows many long tags, and the column holds 255 characters.
+#[laravel::test(app=panel)]
+async fn a_droplet_with_many_tags_is_described_too(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let cloud = DigitalOcean::start();
+    let user = connected().await?;
+    cloud.set(|cloud| cloud.create = Create::WorksUnheard);
+    let (_, droplet) = start(&app, &user).await?;
+    step(&droplet).await?;
+    app.travel(3.days());
+    let many: Vec<String> = (0..30).map(|n| format!("customer-number-{n:02}")).collect();
+    for (tags, end) in [(json!(many), " more"), (json!(["x".repeat(255)]), ", 1 tag")] {
+        cloud.set(|cloud| cloud.droplets[0]["tags"] = tags.clone());
+        let droplet = step(&droplet).await?;
+        assert_eq!(droplet.problem, Some(DropletProblem::Similar));
+        let detail = droplet.detail.unwrap();
+        assert!(detail.starts_with("droplet 3164444, created on "), "{detail}");
+        assert!(detail.ends_with(end) && detail.chars().count() <= 255, "{detail}");
+        if end == " more" {
+            assert!(
+                detail.contains("tags: customer-number-00, customer-number-01, "),
+                "{detail}"
+            );
+            assert!(detail.chars().count() > 220, "{detail}");
+        }
+        // Looks once more.
+        update!(Droplet::query().filter(Droplet::id.eq(droplet.id)) {
+            state: DropletState::Asking,
+            droplet_id: None::<i64>,
+        })
+        .await?;
+    }
+    Ok(())
+}
+
+/// Two ways in which a droplet with the same name is surely another one, or says nothing.
+#[laravel::test(app=panel)]
+async fn a_droplet_that_looks_alike_never_ends_in_a_second_request_by_itself(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let cloud = DigitalOcean::start();
+    let user = connected().await?;
+    cloud.set(|cloud| cloud.create = Create::WorksUnheard);
+    let (server, droplet) = start(&app, &user).await?;
+    step(&droplet).await?;
+    // The one of another order that Sokmo made.
+    cloud.set(|cloud| cloud.droplets[0]["tags"] = json!(["sokmo-0198c0de-0000-7000-8000-000000000000"]));
+    app.travel(3.minutes());
+    let droplet = step(&droplet).await?;
+    assert_eq!(droplet.problem, Some(DropletProblem::Unanswered));
+
+    // Its tag was changed, and Sokmo sees that only when somebody tries again.
+    cloud.set(|cloud| cloud.droplets[0]["tags"] = json!(["production"]));
+    let retry = format!("/servers/{}/droplet", server.public_id);
+    app.post(&retry).signed_in_as(&user).await.assert_redirect();
+    let droplet = step(&droplet).await?;
+    assert_eq!(json!(droplet.problem), json!("similar"));
+    assert_eq!(cloud.asked(), 1);
+
+    // With the token of another account nobody can say that there is none.
+    let mut account = DigitaloceanAccount::for_team(user.current_team_id).await?.unwrap();
+    update!(account {
+        token_changed_at: laravel::now().timestamp()
+    })
+    .await?;
+    cloud.set(|cloud| cloud.droplets.clear());
+    app.post(&retry)
+        .signed_in_as(&user)
+        .json(json!({ "another": true, "droplet": droplet.droplet_id }))
+        .await
+        .assert_redirect()
+        .assert_valid(&["droplet"]);
+    let droplet = step(&droplet).await?;
+    assert_eq!(droplet.problem, Some(DropletProblem::TokenChanged));
+    assert_eq!(cloud.asked(), 1);
+    Ok(())
+}
+
 #[laravel::test(app=panel)]
 async fn trying_again_looks_first_and_asks_only_when_there_is_nothing(app: Application) -> laravel::Result<()> {
     let queue = queue::fake();

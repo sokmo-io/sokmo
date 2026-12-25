@@ -7,7 +7,7 @@ use laravel::str::Uuid;
 use laravel::time::Timestamp;
 use serde::Serialize;
 
-use crate::actions::droplets::{self, NewDroplet};
+use crate::actions::droplets::{self, NewDroplet, Said};
 use crate::actions::server_pairs;
 use crate::models::{
     DigitaloceanAccount, DigitaloceanAccountPolicy, Droplet, POSTGRES_DEFAULT, PostgresChoice, PostgresVersion, Server,
@@ -164,9 +164,25 @@ pub async fn store(Authenticated(user): Authenticated<User>, Valid(input): Valid
 pub mod retries {
     use super::*;
 
-    pub async fn store(Authenticated(user): Authenticated<User>, server: Server) -> laravel::Result<Redirect> {
-        user.authorize(ServerPolicy::provision, &server).await?;
-        Box::pin(droplets::retry(&user, &server)).await?;
+    #[laravel::input]
+    #[validate(authorize(ServerPolicy::provision, route))]
+    pub struct Again {
+        /// Whether the droplet that Sokmo found is not this server, so that it makes one.
+        pub another: Option<bool>,
+        /// The number of that droplet, as the page showed it.
+        pub droplet: Option<i64>,
+    }
+
+    pub async fn store(
+        server: Server,
+        Authenticated(user): Authenticated<User>,
+        Valid(input): Valid<Again>,
+    ) -> laravel::Result<Redirect> {
+        let said = input.another.map(|another| Said {
+            droplet: input.droplet,
+            another,
+        });
+        Box::pin(droplets::retry(&user, &server, said)).await?;
 
         // The page of the server, or the page of the project while it shows two servers on their way.
         Ok(Redirect::back())

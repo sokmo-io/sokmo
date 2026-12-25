@@ -16,7 +16,9 @@ use laravel::stream::TryStreamExt;
 use laravel::time::ToSpan;
 use serde_json::json;
 
-use crate::jobs::{ProvisionServer, PushEnvironment, RemoveSite, RunDeployment, SetUpSite, SwitchServerAgent};
+use crate::jobs::{
+    ChangeMainDomain, ProvisionServer, PushEnvironment, RemoveSite, RunDeployment, SetUpSite, SwitchServerAgent,
+};
 use crate::models::{
     ActorType, AuditLog, Deployment, DeploymentStatus, ProvisionStep, Server, ServerStatus, SetupStatus, Site,
     SiteStatus, StepStatus,
@@ -64,6 +66,7 @@ pub async fn recover_lost_runs() -> laravel::Result<Recovered> {
     Box::pin(crate::jobs::CheckLiveRelease::retry_unknown()).await?;
     Box::pin(super::deploy_news::tell_late()).await?;
     Box::pin(send_waiting_changes()).await?;
+    Box::pin(late_domain_changes()).await?;
     let (provisions, agent_switches) = Box::pin(lost_server_operations()).await?;
     Box::pin(send_ready()).await?;
     let recovered = Recovered {
@@ -78,9 +81,9 @@ pub async fn recover_lost_runs() -> laravel::Result<Recovered> {
     Ok(recovered)
 }
 
-type Message = (&'static str, u64, Option<Uuid>);
+pub(super) type Message = (&'static str, u64, Option<Uuid>);
 
-async fn missing_messages(mut missing: HashSet<Message>) -> laravel::Result<HashSet<Message>> {
+pub(super) async fn missing_messages(mut missing: HashSet<Message>) -> laravel::Result<HashSet<Message>> {
     if missing.is_empty() {
         return Ok(missing);
     }
@@ -122,6 +125,24 @@ async fn missing_messages(mut missing: HashSet<Message>) -> laravel::Result<Hash
         }
     }
     Ok(missing)
+}
+
+/// The page calls these failed already, so they may not happen later.
+async fn late_domain_changes() -> laravel::Result<()> {
+    let late = SiteDomainChange::query()
+        .filter(SiteDomainChange::state.eq(DomainChangeState::Queued))
+        .filter(SiteDomainChange::updated_at.le(SiteDomainChange::lost_before()))
+        .pluck(SiteDomainChange::id)
+        .await?;
+    for change_id in late {
+        if let Err(error) = (ChangeMainDomain { change_id })
+            .give_up(SiteDomainChange::TOO_LATE)
+            .await
+        {
+            tracing::error!(change_id, %error, "could not end a change of a main domain that came too late");
+        }
+    }
+    Ok(())
 }
 
 /// A build saves its end, and then the queue gets its deploy. A worker that dies between the two leaves a release
