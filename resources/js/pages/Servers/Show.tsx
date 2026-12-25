@@ -1,20 +1,18 @@
-import { router, useForm, usePage, Link } from '@inertiajs/react';
-import { useEffect, useRef, useState } from 'react';
+import { router, usePage, Link } from '@inertiajs/react';
+import { useEffect, useState } from 'react';
 
 import { ActionBar } from '@/components/ActionBar';
 import { StateLabel } from '@/components/Badge';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
-import { Checkbox } from '@/components/Checkbox';
 import { CommandBox } from '@/components/CommandBox';
-import { Dialog } from '@/components/Dialog';
 import { DropletProgress, dropletSteps } from '@/components/DropletProgress';
 import { NextStep } from '@/components/FirstRun';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { Plus } from '@/components/icons';
 import { ProviderChip, providerName } from '@/components/icons/Chips';
 import { ServerAddress } from '@/components/ServerAddress';
-import { copyText, Ident, sshCommand } from '@/components/Ident';
+import { copyText, sshCommand } from '@/components/Ident';
 import { Menu, type MenuItem } from '@/components/Menu';
 import { PageHeader } from '@/components/PageHeader';
 import { PartPicker } from '@/components/PartPicker';
@@ -34,6 +32,7 @@ import { ServerLogs } from '@/components/server/ServerLogs';
 import { Tuning } from '@/components/server/Tuning';
 import { openAll, ServerScope, useHasOthers } from '@/components/server/ServerScope';
 import { RemoveServer, RemoveServerButton } from '@/components/server/RemoveServer';
+import { RootAccess } from '@/components/server/RootAccess';
 import { askForProgram } from '@/components/server/ServerPrograms';
 import { ServerSites } from '@/components/server/ServerSites';
 import { Settings } from '@/components/server/Settings';
@@ -41,10 +40,8 @@ import { Updates } from '@/components/server/Updates';
 import { RoleChip } from '@/components/ServerRole';
 import { SetupBar } from '@/components/ServerRack';
 import { SitesList } from '@/components/SitesList';
-import { SshKeyFields } from '@/components/SshKeyFields';
 import { StepChecklist, type ChecklistItem } from '@/components/Steps';
 import { Time } from '@/components/Time';
-import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { useLivePoll } from '@/hooks/useLivePoll';
 import { usePermissions } from '@/hooks/usePermissions';
 import { useServerSwitcher } from '@/hooks/useServerSwitcher';
@@ -59,7 +56,7 @@ import { commandFor } from '@/lib/installCommand';
 import { newDatabaseHref, partLabel, serverParts, tabHref } from '@/lib/serverParts';
 import { serverAnswer } from '@/lib/serverState';
 import { lookFor, provisionLabels, serverStatus, type StatusLook } from '@/lib/status';
-import type { FoundRootKey, ProvisionStep, ServerDetail, SiteRow } from '@/types/models';
+import type { ProvisionStep, ServerDetail, SiteRow } from '@/types/models';
 import type { ServerShowPageProps, ServerTab } from '@/types/pages';
 
 function connectionChecks(server: ServerDetail): ChecklistItem[] {
@@ -134,9 +131,7 @@ export default function ServersShow(page: ServerShowPageProps) {
     const pageErrors = usePage().props.errors as Record<string, string | undefined> | undefined;
     const [starting, setStarting] = useState(false);
     const [facts, setFacts] = useState(false);
-    const [confirmedAddress, setConfirmedAddress] = useState<string | null>(null);
     const address = `${server.ip_address}:${server.ssh_port}`;
-    const consoleAccess = confirmedAddress === address;
     const [startError, setStartError] = useState<string | null>(null);
     /** The server-side fix whose command dialog is open. */
     const [fix, setFix] = useState<FixKind | null>(null);
@@ -158,79 +153,7 @@ export default function ServersShow(page: ServerShowPageProps) {
     const connected = (provisioning || failed) && Boolean(connection?.reported);
     const accessBlocked =
         failed && Boolean(server.provision_error?.includes('Setup stopped before changing SSH passwords'));
-    const keysOnRoot = waiting ? (server.root_key_choices ?? []).filter((key) => key.on_root) : [];
-    // On root it shows only its public half. Setup needs one that somebody signed in with.
-    const proven = keysOnRoot.some((key) => key.signed_in);
-    const waitsForSignIn = waiting && Boolean(server.waits_for_sign_in);
-    useSignInWatch(server.id, waitsForSignIn && canManage);
-    const nobodySignedIn =
-        waitsForSignIn ||
-        keysOnRoot.length > 0 ||
-        (accessBlocked && Boolean(server.provision_error?.includes('Sign in once')));
-    const rootKeys =
-        waiting && server.root_key_choices ? (
-            <RootKeyAccess
-                key={server.id + address}
-                server={server}
-                keys={server.root_key_choices}
-                ready={keysOnRoot.length > 0}
-                proven={proven}
-                onAdded={() => {
-                    setConfirmedAddress(null);
-                    setStartError(null);
-                }}
-            />
-        ) : null;
-    const accessCheck =
-        server.provision_step < 4 &&
-        !server.console_access &&
-        (proven ? (
-            <Banner tone="success" title="You can still log in after setup">
-                {rootKeys}
-            </Banner>
-        ) : (
-            <Banner
-                tone="warning"
-                title={nobodySignedIn ? 'Sign in once with your key' : 'Before Sokmo turns off SSH passwords'}
-            >
-                {nobodySignedIn && (
-                    <p className="mb-1.5">
-                        Setup turns off SSH passwords.{' '}
-                        {rootKeys || owner
-                            ? 'Sign in once first, so you are not locked out.'
-                            : 'An owner has to sign in once with their key first, so nobody is locked out.'}{' '}
-                        {waitsForSignIn && 'Setup starts by itself after that.'}
-                    </p>
-                )}
-                {rootKeys ??
-                    (nobodySignedIn ? (
-                        <p className="mb-2">
-                            <Ident
-                                kind="text"
-                                value={sshCommand(server.ip_address, server.ssh_port)}
-                                label="SSH command"
-                                showCopy
-                            />
-                        </p>
-                    ) : (
-                        <p className="mb-2">
-                            <Link className="underline" href="/settings/ssh-keys">
-                                Add my SSH key
-                            </Link>{' '}
-                            to Settings and root’s authorized_keys. Test it in a new terminal, or confirm console
-                            access.
-                        </p>
-                    ))}
-                <label className="flex cursor-pointer items-start gap-2.5">
-                    <Checkbox
-                        className="mt-0.5"
-                        checked={consoleAccess}
-                        onCheckedChange={(checked) => setConfirmedAddress(checked ? address : null)}
-                    />
-                    I have console access to this server from my provider
-                </label>
-            </Banner>
-        ));
+    useSignInWatch(server.id, waiting && Boolean(server.waits_for_sign_in) && canManage);
     const items = checklist(steps, waiting);
     const droplet = server.droplet;
     // The install command by hand, for a droplet that did not connect on its own.
@@ -259,7 +182,7 @@ export default function ServersShow(page: ServerShowPageProps) {
         // Once it is set up, `tab` brings the pages of the server.
         ['server', 'steps', 'sites', 'logins_elsewhere', 'databases', 'fleet', 'tab'],
     );
-    function provision() {
+    function provision(consoleAccess = false) {
         router.post(
             `/servers/${server.id}/provision`,
             { console_access: consoleAccess, address },
@@ -277,6 +200,16 @@ export default function ServersShow(page: ServerShowPageProps) {
     }
 
     const startMessages = [startError, pageErrors?.server];
+    const access = {
+        server,
+        owner,
+        needed: server.provision_step < 4 && !server.console_access,
+        starting,
+        messages: [...new Set(startMessages)],
+        onStart: provision,
+        // What stopped the last start was about the keys of that moment.
+        onKeyChange: () => setStartError(null),
+    };
     const ssh = sshCommand(server.ip_address, server.ssh_port);
     const ready = server.status === 'ready';
     const available = ready && !server.unreachable_since;
@@ -443,33 +376,23 @@ export default function ServersShow(page: ServerShowPageProps) {
                     <FormLayout level aside={<ConnectSteps server={server} reveal={awaitingReport} />}>
                         <Card className="flex flex-col">
                             {connection && <ConnectPicture server={server} line="connected" />}
-                            <CardHeader
-                                title="Confirm access"
-                                icon="ssh-key"
-                                description="Check your recovery options before setup"
-                            />
+                            <CardHeader title="Confirm access" icon="ssh-key" />
                             <div className="grid grow content-start gap-3 p-4">
-                                {pinned ? accessCheck : <HostKeyCard server={server} mismatch={false} />}
-                                {accessBlocked && !nobodySignedIn && (
-                                    <p className="text-ui text-attention-fg">
-                                        No matching owner key found. Check both copies of your key.
-                                    </p>
+                                {pinned ? (
+                                    <RootAccess
+                                        key={server.id + address}
+                                        {...access}
+                                        blocked={
+                                            !accessBlocked
+                                                ? undefined
+                                                : server.provision_error?.includes('Sign in once')
+                                                  ? 'no-sign-in'
+                                                  : 'no-key'
+                                        }
+                                    />
+                                ) : (
+                                    <HostKeyCard server={server} mismatch={false} />
                                 )}
-                                {[...new Set(startMessages.filter(Boolean))].map((message) => (
-                                    <p role="alert" key={message} className="text-ui text-attention-fg">
-                                        {message}
-                                    </p>
-                                ))}
-                                <ActionBar cancel="/servers" busy={starting}>
-                                    <Button
-                                        variant="primary"
-                                        disabled={!pinned || (waitsForSignIn && !consoleAccess)}
-                                        loading={starting}
-                                        onClick={provision}
-                                    >
-                                        Continue setup
-                                    </Button>
-                                </ActionBar>
                             </div>
                             {waiting && (
                                 <details className="group border-t border-line">
@@ -772,22 +695,13 @@ export default function ServersShow(page: ServerShowPageProps) {
                                         and works through the eight steps below.
                                     </p>
                                     {canManage ? (
-                                        <>
-                                            {pinned && accessCheck}
-                                            <FormAlert title="Couldn’t start" messages={startMessages} />
-                                            <ActionBar cancel="/servers" busy={starting}>
-                                                <Button
-                                                    icon="deploy"
-                                                    variant="primary"
-                                                    onClick={provision}
-                                                    disabled={!pinned}
-                                                    loading={starting}
-                                                    loadingText="Starting"
-                                                >
-                                                    Start provisioning
-                                                </Button>
-                                            </ActionBar>
-                                        </>
+                                        <RootAccess
+                                            key={server.id + address}
+                                            {...access}
+                                            label="Start provisioning"
+                                            icon="deploy"
+                                            disabled={!pinned}
+                                        />
                                     ) : (
                                         <ReadOnlyNote>Only owners and admins can start provisioning.</ReadOnlyNote>
                                     )}
@@ -875,7 +789,7 @@ export default function ServersShow(page: ServerShowPageProps) {
                                             <Button
                                                 icon="rollback"
                                                 variant={hostKeyMismatch || !pinned ? 'default' : 'primary'}
-                                                onClick={provision}
+                                                onClick={() => provision()}
                                                 disabled={!pinned}
                                                 loading={starting}
                                                 loadingText="Retrying"
@@ -952,189 +866,6 @@ export default function ServersShow(page: ServerShowPageProps) {
             {ready && (
                 <FixDialog kind={fix} onClose={() => setFix(null)} server={server.name} ssh={ssh} sites={sites} />
             )}
-        </>
-    );
-}
-
-type RootKeyChoices = NonNullable<ServerDetail['root_key_choices']>;
-
-function RootKeyAccess({
-    server,
-    keys,
-    ready,
-    proven,
-    onAdded,
-}: {
-    server: ServerDetail;
-    keys: RootKeyChoices;
-    ready: boolean;
-    proven: boolean;
-    onAdded: () => void;
-}) {
-    const [open, setOpen] = useState(false);
-    const [added, setAdded] = useState('');
-    const [selected, setSelected] = useState<string | null>(null);
-    const [error, setError] = useState('');
-    const form = useForm({ name: '', public_key: '' });
-    const formRef = useRef<HTMLFormElement>(null);
-    const focusError = useFocusFirstError(formRef, form.errors);
-    const command = sshCommand(server.ip_address, server.ssh_port);
-    const found = !ready ? server.connection?.found_keys : undefined;
-
-    function close() {
-        setOpen(false);
-        setError('');
-        form.resetAndClearErrors();
-    }
-
-    function add(key?: RootKeyChoices[number] | FoundRootKey) {
-        if (form.processing) return;
-        const claim = key && 'kind' in key;
-        setSelected(key?.fingerprint ?? null);
-        setError('');
-        form.transform((data) => {
-            if (!key) return data;
-            return claim ? { fingerprint: key.fingerprint } : { ssh_key_id: key.id };
-        });
-        form.post(`/servers/${server.id}/root-keys${claim ? '/claim' : ''}`, {
-            preserveScroll: true,
-            onSuccess: () => {
-                if (!claim) setAdded(key?.name ?? form.data.name.trim());
-                onAdded();
-                close();
-            },
-            onError: (errors) => {
-                if (claim) {
-                    setError(Object.values(errors)[0] ?? 'Couldn’t save this key.');
-                    return;
-                }
-                setError(errors.ssh_key_id ?? '');
-                focusError();
-            },
-            onHttpException: (response) => {
-                setError(
-                    response.status === 429
-                        ? 'Too many attempts. Try again in a minute.'
-                        : 'Couldn’t add the key. Reload and try again.',
-                );
-                return false;
-            },
-            onNetworkError: () => {
-                setError('Check your connection and try again.');
-                return false;
-            },
-        });
-    }
-
-    return (
-        <>
-            {found && found.length > 0 && (
-                <div className="mb-2">
-                    <p className="mb-1">
-                        The server says these keys are on root. Pick yours only if the fingerprint is the same as on
-                        your computer:
-                    </p>
-                    <ul className="flex flex-col gap-1.5">
-                        {found.map((key) => (
-                            <li key={key.fingerprint} className="flex items-center justify-between gap-3">
-                                <span className="min-w-0 [overflow-wrap:anywhere]">
-                                    <bdi className="font-medium">{key.comment || key.kind}</bdi>{' '}
-                                    <code className="block font-mono text-[11px] opacity-75">{key.fingerprint}</code>
-                                </span>
-                                <Button
-                                    size="sm"
-                                    disabled={form.processing && selected !== key.fingerprint}
-                                    loading={form.processing && selected === key.fingerprint}
-                                    onClick={() => add(key)}
-                                >
-                                    This is my key
-                                </Button>
-                            </li>
-                        ))}
-                    </ul>
-                    {!open && <FormAlert messages={[error]} />}
-                </div>
-            )}
-            {ready || added ? (
-                <p role="status" className="mb-1 flex flex-wrap items-center gap-x-1.5 gap-y-1">
-                    <span>
-                        <strong className="font-medium">{added || keys.find((key) => key.on_root)?.name}</strong> is on
-                        root. {proven ? 'Test it:' : 'Sign in with it in a new terminal:'}
-                    </span>
-                    <Ident kind="text" value={command} label="SSH command" showCopy />
-                </p>
-            ) : (
-                !found?.length && <p className="mb-1">Add your SSH key so you can still log in as root after setup.</p>
-            )}
-            <button
-                type="button"
-                aria-haspopup="dialog"
-                disabled={form.processing}
-                onClick={() => {
-                    setError('');
-                    setOpen(true);
-                }}
-                className="tap-compact mb-2 text-[12.5px] font-medium underline underline-offset-4 hover:opacity-80 disabled:opacity-50"
-            >
-                {ready || added ? 'Add another key' : found?.length ? 'Use a different key' : 'Add my SSH key'}
-            </button>
-            <Dialog
-                open={open}
-                title="Add my SSH key"
-                description="This grants root access. Removing a saved key from Settings leaves it on root until you remove it on the server."
-                onClose={close}
-                locked={form.processing}
-            >
-                <form
-                    ref={formRef}
-                    noValidate
-                    className="grid gap-3"
-                    onSubmit={(event) => {
-                        event.preventDefault();
-                        add();
-                    }}
-                >
-                    <FormAlert messages={[error]} />
-                    {keys.length > 0 && (
-                        <ul className="divide-y divide-line-muted border-y border-line">
-                            {keys.map((key) => (
-                                <li key={key.fingerprint} className="flex items-center justify-between gap-3 py-2.5">
-                                    <div className="min-w-0 [overflow-wrap:anywhere]">
-                                        <div className="text-[13px]">{key.name}</div>
-                                        <code className="font-mono text-[11px] text-fg-muted">{key.fingerprint}</code>
-                                    </div>
-                                    {key.on_root ? (
-                                        <span className="shrink-0 text-[12px] text-success-fg">On root</span>
-                                    ) : (
-                                        <Button
-                                            type="button"
-                                            size="sm"
-                                            variant="default"
-                                            disabled={form.processing && selected !== key.fingerprint}
-                                            loading={form.processing && selected === key.fingerprint}
-                                            onClick={() => add(key)}
-                                        >
-                                            Add to root
-                                        </Button>
-                                    )}
-                                </li>
-                            ))}
-                        </ul>
-                    )}
-                    <h3 className="text-[13px] font-semibold">Paste a new key</h3>
-                    <SshKeyFields form={form} />
-                    <ActionBar cancel={close} busy={form.processing}>
-                        <Button
-                            type="submit"
-                            variant="primary"
-                            disabled={form.processing && selected !== null}
-                            loading={form.processing && !selected}
-                        >
-                            Save and add to root
-                        </Button>
-                    </ActionBar>
-                </form>
-            </Dialog>
         </>
     );
 }

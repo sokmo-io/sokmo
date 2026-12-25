@@ -918,6 +918,11 @@ async fn a_picked_key_counts_only_while_that_person_is_an_owner(app: Application
         };
         claim(&sam).await;
         assert_eq!(on_root_of(&kim).await, Some(json!(["node1"])));
+        // Kim has no key there, but Sam gets in, so nothing more has to be asked.
+        let page = app.get(&path).acting_as(&kim).await;
+        page.assert_inertia()
+            .equals("server.access_proven", true)
+            .equals("server.root_key_choices", json!([]));
         if leaves {
             sam.teams().detach(team.id).await?;
         } else {
@@ -934,6 +939,7 @@ async fn a_picked_key_counts_only_while_that_person_is_an_owner(app: Application
             .acting_as(&kim)
             .await
             .assert_inertia()
+            .missing("server.access_proven")
             .equals("server.root_key_choices", json!([]))
             .equals("server.connection.found_keys.0.fingerprint", OWNER_FP);
         claim(&kim).await;

@@ -315,6 +315,8 @@ export interface ServerDetail extends Omit<ServerSummary, 'sites'> {
     console_access: boolean;
     /** Setup starts by itself once an owner signed in with a key. */
     waits_for_sign_in?: boolean;
+    /** An owner's key works, perhaps the one of another owner. */
+    access_proven?: boolean;
     /** Why the last provisioning run stopped. */
     provision_error?: string | null;
     /** Its setup is in the queue, and no worker has taken it yet. */

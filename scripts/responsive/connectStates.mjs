@@ -48,6 +48,16 @@ const checks = (failed = [], more = []) => [
 
 const waits = { expires_at: works, reported: false, active: true, checks: [], failures: [] };
 const answered = { ...waits, reported: true, active: false, checks: checks() };
+const foundKeys = [
+    { comment: 'alex@macbook', kind: 'ED25519', fingerprint: 'SHA256:9mQ0fJ7s2bWcXkTzRv4LhYd8NpAeUg1oKiSx5tBvCqE' },
+    {
+        comment: 'deployment-automation@acme-logistics-tracking-events.example.com',
+        kind: 'RSA',
+        fingerprint: 'SHA256:Wm4cHn8Qk2vJtY6rZs0LpXa3EoGd9UfBi7KxTq5RhNg',
+    },
+    { comment: '', kind: 'ED25519', fingerprint: 'SHA256:b7TqXr1LmZk5WcVn9HsPd3YgJf6EaUo8RiKt2QxBvMw' },
+];
+const myKey = { id: 'mac', name: 'alex@macbook', fingerprint: foundKeys[0].fingerprint };
 const small = {
     ...waits,
     reported: true,
@@ -225,7 +235,19 @@ export function connectStates(path) {
                 failures: ['This machine is in Sokmo already, as web-1. Run the command on another server.'],
             },
         }),
-        state('access', { ...pinned, connection: answered }),
+        state('access', { ...pinned, connection: answered, root_key_choices: [] }),
+        state('access-keys', { ...pinned, connection: { ...answered, found_keys: foundKeys }, root_key_choices: [] }),
+        state('access-sign-in', {
+            ...pinned,
+            connection: answered,
+            waits_for_sign_in: true,
+            root_key_choices: [{ ...myKey, on_root: true, signed_in: false }],
+        }),
+        state('access-proven', {
+            ...pinned,
+            connection: answered,
+            root_key_choices: [{ ...myKey, on_root: true, signed_in: true }],
+        }),
         state('viewer', {}, { props: { can_manage: false } }),
         state(
             'setup',

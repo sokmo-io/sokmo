@@ -11,6 +11,10 @@ Emails have a design now. An alert about a site shows its last checks and what h
 the daily summary draws when something was down, and an invitation says what you may do in the team. They stay readable when
 a mail program turns them dark, load nothing from the internet, and carry the same words as plain text.
 
+**Confirm access**, the last question before a server is set up, is one list now: the keys on the server, another key, or
+your provider's console. Every key has the whole width, also on a phone, with its full fingerprint and the command that shows
+the one on your computer. One button goes on and says what it does.
+
 A dialog no longer opens on top of another one. When an action asks you to confirm that it is you, the same window changes to
 that step, and **Back** returns to what you were doing with everything still filled in. "Confirm it's you" shows what you are
 about to do and one way to confirm it, with the others below. The security settings, where you add a
@@ -41,7 +45,7 @@ its address at once. A page names the app and the address, and you choose. Apps 
 **What a setup step printed** and why it stopped is only for owners and admins. Everybody in the team still sees the steps,
 how they went and how long they took.
 
-**This is my key** on a server that waits for its setup counts for that server only, and no longer adds the key to your
+A key that you choose on a server that waits for its setup counts for that server only, and no longer adds the key to your
 account. It counts while you are an owner of the team. The page shows the whole fingerprint, and the Diary has a line. Keys
 that came into your account this way before stay there: look at **Settings → SSH keys** and delete the ones you do not know.
 A droplet that Sokmo made has to report from its own address. A report from another one waits for an owner.

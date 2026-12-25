@@ -1971,7 +1971,7 @@ function SetupBanner({
                 {status === 'pending' && <p className="text-ui text-fg-muted">{waiting.text}</p>}
                 {status === 'pending' && waiting.link && serverId && (
                     <Button size="sm" variant="default" href={`/servers/${serverId}`} className="self-end">
-                        Open {server}
+                        Open the server
                     </Button>
                 )}
                 {(status !== 'pending' || installing) && <StepChecklist className="-mx-4" items={items} />}
