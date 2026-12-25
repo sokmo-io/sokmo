@@ -360,16 +360,26 @@ See [`templates/README.md`](templates/README.md) for the placeholders, where eac
 `install.sh` installs the panel on its own droplet (decision 0008):
 
 ```shell
-tag=v0.1.0  # Replace with the reviewed release tag.
-curl -fsSL "https://raw.githubusercontent.com/sokmo-io/sokmo/$tag/ops/install.sh" |
-    sudo bash -s -- --version "$tag" --domain panel.example.com --email you@example.com
+curl -fsSL https://sokmo.io/install.sh | sudo bash
 ```
+
+That script is `public/install.sh` of the [website](https://github.com/sokmo-io/website). It finds the newest panel release, downloads `ops/install.sh` of exactly that tag and runs it with the same options. Without a published release it says so and changes nothing.
+
+`install.sh` looks at the server and then asks for the domain, the email and the web server. The questions are on `/dev/tty`, because standard input can be the script itself. Until the last answer, and after Ctrl+C at a question, nothing has changed on the server.
+
+- **Server.** Less than 900 MB of memory or 2 GB of free disk is refused, as in step 1. With less than 4 GB of disk it asks first, because step 2 may then leave out the swap file. It also asks before it replaces the configuration of an Nginx or Caddy that runs there, and refuses when another program has port 80 or 443.
+- **Domain.** The A and AAAA records are compared with the public addresses of the server's interfaces. A server that has only a private address is told where the domain leads, without a verdict, and so is a domain behind Cloudflare's proxy. A person can look again, go on or type another domain.
+- **Later runs.** With `/var/lib/sokmo-installer/settings` there are no questions: the domain and the email come from there, and the run is an update. A first install that did not finish offers its answers again (`settings.asked`, root only). With another domain than before, `APP_URL` in `.env` follows once the new release is healthy. Settings without a usable domain count as missing.
+
+With `--domain` nothing is asked. Without it and without a terminal, the installer stops with exit code 2.
+
+The terminal shows seven parts and their times. What the steps print goes to `/var/log/sokmo-install.log` (root only; the run before is in `sokmo-install.log.1`). The private link for the first owner is on the terminal and in `/root/sokmo-setup-link`, never in the log. Without a terminal, only the name of that file is printed. `NO_COLOR` (as `sudo NO_COLOR=1 bash`), `TERM=dumb` and a small terminal give plain lines.
 
 Options:
 
 | Option | |
 |---|---|
-| `--domain` | The panel's domain. Required |
+| `--domain` | The panel's domain. Required without a terminal |
 | `--email` | Your contact address for Let's Encrypt. Optional. Since June 2025 it [sends no warning](https://letsencrypt.org/2025/06/26/expiration-notification-service-has-ended) before a certificate expires |
 | `--web-server` | `nginx` (default) or `caddy`: what serves the panel. Only the first install can choose. Updates keep it. The installer refuses another one, one beside a web server that already runs, and, without this option, a server where Nginx runs already |
 | `--version` | A release tag. Default: the newest release |
@@ -414,13 +424,13 @@ sudo journalctl -u 'sokmo-update*' -n 100
 
 ### Update over SSH
 
-Use this when the panel does not open, or when it says that the server has no saved settings. Sign in to the server as an administrator and run the installer from the new release, with the same domain and email as before:
+Use this when the panel does not open, or when it says that the server has no saved settings. Sign in to the server as an administrator and run the same line as at the first install:
 
 ```shell
-tag=v0.2.0  # Replace with the reviewed release tag.
-curl -fsSL "https://raw.githubusercontent.com/sokmo-io/sokmo/$tag/ops/install.sh" |
-    sudo bash -s -- --version "$tag" --domain panel.example.com --email you@example.com
+curl -fsSL https://sokmo.io/install.sh | sudo bash
 ```
+
+It takes the domain, the email and the web server of the first install. Without saved settings it asks for the domain and the email, and offers the domain in `.env`.
 
 `Another run of the installer is still going` means that an update runs now. Wait for it to end.
 
@@ -496,7 +506,7 @@ The installer expects each GitHub release of Sokmo to carry:
 
 `.github/workflows/release.yml` builds and publishes all four files when a `v*` tag that matches `Cargo.toml`'s version is pushed. A tag with a hyphen (`v0.2.0-rc.1`) becomes a prerelease, which the installer skips unless it is named with `--version`. The workflow marks the highest panel version as "Latest" on GitHub. Agent releases are published by hand, with `gh release create --latest=false`. `.github/workflows/agent-parts.yml` then adds the agent's list of parts and its signed checksum.
 
-An installed updater starts the next release's `ops/install.sh` with `--verified <folder> --version <tag> --domain <host> --email <addr>` and the installer's lock on file descriptor 9. Keep these options, `status.json` and `/var/lib/sokmo-installer/settings` working in every release, or older panels cannot update.
+An installed updater has no terminal. It starts the next release's `ops/install.sh` with `--verified <folder> --version <tag> --domain <host> --email <addr>` and the installer's lock on file descriptor 9, and records the lines that the steps print. Keep these options, `status.json` and `/var/lib/sokmo-installer/settings` working in every release, or older panels cannot update.
 
 The installer uses `gpgv` with the [pinned signing key](../SECURITY.md#panel-release-signatures).
 You can also verify build provenance with `gh attestation verify sokmo-linux-x86_64.tar.gz --repo sokmo-io/sokmo`.

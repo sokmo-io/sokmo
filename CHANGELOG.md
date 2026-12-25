@@ -7,6 +7,13 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+**The panel installs with one short line**, `curl -fsSL https://sokmo.io/install.sh | sudo bash`, once the first release is
+out. It looks at the server, asks for the domain, the email and the web server, and says at once when the domain does not
+lead to this server yet. Each part of the work has one line with its time, and the full output is in
+`/var/log/sokmo-install.log`. At the end stands the private link that creates the owner account. On a server that has the
+panel, the same line asks nothing and updates it. All options work as before, and with `--domain` nothing is asked. The
+first screen shows the logo of Sokmo where the terminal has colours and room for it.
+
 **Watching a backup or a restore** keeps no worker of the panel busy any more. Sokmo looks at it for a moment, does other
 work, and looks again after two to four seconds. So eight backups at once no longer hold up the checks of your sites.
 Icons of sites are looked up over the day, and not all at midnight
