@@ -280,11 +280,15 @@ async fn deleted_since(team_id: u64, since: Timestamp) -> laravel::Result<bool> 
 }
 
 async fn ended_since(team_id: u64, since: Timestamp) -> laravel::Result<bool> {
-    Backup::query()
+    // The first one by time, not `exists`: for that PostgreSQL may come to read the table until it meets one, and
+    // most of the time there is none.
+    let ended = Backup::query()
         .filter(Backup::team_id.eq(team_id) & Backup::updated_at.ge(since))
         .filter(Backup::status.is_not_in([BackupStatus::Queued, BackupStatus::Running]))
-        .exists()
-        .await
+        .order_by(Backup::updated_at)
+        .value(Backup::id)
+        .await?;
+    Ok(ended.is_some())
 }
 
 async fn stored(team_id: u64) -> laravel::Result<i64> {

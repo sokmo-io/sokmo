@@ -342,10 +342,12 @@ async fn waits_for_quiet(backup: &Backup) -> laravel::Result<bool> {
         return Ok(false);
     }
     let quiet = laravel::now().minus(QUIET_MINUTES.minutes()).timestamp();
-    Deployment::query()
+    let recent = Deployment::query()
         .filter(Deployment::site_id.eq(backup.site_id.unwrap_or_default()) & Deployment::finished_at.gt(quiet))
-        .exists()
-        .await
+        .order_by(Deployment::created_at.desc())
+        .value(Deployment::id)
+        .await?;
+    Ok(recent.is_some())
 }
 
 /// Before this, a worker that took a backup is gone.

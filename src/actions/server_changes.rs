@@ -437,11 +437,13 @@ pub async fn near(site: &Site, failing_since: Timestamp) -> laravel::Result<Near
         .into_iter()
         .find(|row| row.stopped.0.iter().any(|stopped| stopped.id == site.id));
     if let Some(row) = named
-        && !HealthCheck::query()
+        && HealthCheck::query()
             .filter(HealthCheck::site_id.eq(site.id) & HealthCheck::checked_at.ge(row.checked_at))
             .filter(HealthCheck::status_code.eq(200))
-            .exists()
+            .order_by(HealthCheck::checked_at)
+            .value(HealthCheck::id)
             .await?
+            .is_none()
     {
         return Ok(Near::Change(Box::new(row)));
     }

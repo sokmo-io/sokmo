@@ -362,10 +362,12 @@ pub async fn show(Authenticated(user): Authenticated<User>, mut deployment: Depl
     let cause = cause(&deployment, &steps);
     let deploy_site = deployment.site.clone();
     // What can help now depends on the site, and only its newest deploy still says something about it.
-    let newest = !Deployment::query()
+    let newest = Deployment::query()
         .filter(Deployment::site_id.eq(deployment.site_id) & Deployment::id.gt(deployment.id))
-        .exists()
-        .await?;
+        .order_by(Deployment::id)
+        .value(Deployment::id)
+        .await?
+        .is_none();
     let failed = newest && cause.is_some();
     let changes = Box::pin(DeployChanges::load(&deployment, &deploy_site, &steps, newest)).await?;
     let live = changes.as_ref().is_some_and(DeployChanges::is_live);

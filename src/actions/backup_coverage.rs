@@ -234,12 +234,27 @@ impl CoverageRow {
     }
 }
 
+/// The sites with a backup that changed since then. A question of its own: PostgreSQL may keep one plan of a
+/// question for any values, and inside the large one below that plan took a third of all backups for changed and
+/// read the whole table. This one is so cheap with its values that it never gets such a plan.
+async fn sites_with_news(team_id: u64, since: Timestamp) -> laravel::Result<String> {
+    let team = i64::try_from(team_id)?;
+    let ids: Vec<i64> = db::query!(
+        "SELECT DISTINCT site_id FROM backups WHERE team_id = {team} AND updated_at >= {since} AND site_id IS NOT NULL"
+    )
+    .select_as()
+    .await?;
+    let ids: Vec<_> = ids.iter().map(ToString::to_string).collect();
+    Ok(format!("{{{}}}", ids.join(",")))
+}
+
 impl SiteCoverage {
     /// The sites that have a database which Sokmo can back up.
     pub async fn load(of: Of<'_>) -> laravel::Result<Vec<Self>> {
         let (mut team, mut project, mut site) = (None, None, None);
         let (mut server, mut keeper, mut changed_since) = (None, None, None);
         let mut also = String::from("{}");
+        let mut with_news = String::from("{}");
         match of {
             Of::Team(id) => team = Some(i64::try_from(id)?),
             Of::Changed { team_id, since, late } => {
@@ -247,6 +262,7 @@ impl SiteCoverage {
                 changed_since = Some(since);
                 let late: Vec<_> = late.iter().map(ToString::to_string).collect();
                 also = format!("{{{}}}", late.join(","));
+                with_news = sites_with_news(team_id, since).await?;
             }
             Of::Project(id) => project = Some(i64::try_from(id)?),
             Of::Server(of) if of.role == ServerRole::Database => keeper = Some(i64::try_from(of.id)?),
@@ -305,9 +321,9 @@ impl SiteCoverage {
                 AND ({changed_since}::timestamptz IS NULL
                     OR sites.updated_at >= {changed_since}::timestamptz OR plans.updated_at >= {changed_since}::timestamptz
                     OR sites.public_id = ANY({also}::uuid[])
-                    OR sites.id IN (
-                        SELECT site_id FROM backups WHERE team_id = {team} AND updated_at >= {changed_since}::timestamptz
-                    )
+                    OR sites.id = ANY({with_news}::bigint[])
+                    -- One that began after that question.
+                    OR active.updated_at >= {changed_since}::timestamptz
                     OR opened.updated_at >= {changed_since}::timestamptz)
                 AND EXISTS (SELECT 1 FROM site_databases WHERE site_databases.site_id = sites.id)
                 AND sites.database_kind <> {not_backed_up}

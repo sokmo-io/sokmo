@@ -7,6 +7,10 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+A Backups page that stays open no longer reads the whole history of the team again and again. On a panel with a long
+history PostgreSQL could change its way of answering after a few minutes, and then read every backup each time the page
+asked for news. The page of a deploy and the list of deleted backups had the same weakness.
+
 A rollback that could not begin, because the server did not answer, no longer takes its release out of the list. You can
 choose it again once the server is back. Until now only a new deploy of that release helped.
 

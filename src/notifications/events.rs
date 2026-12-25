@@ -163,8 +163,10 @@ pub async fn deploy_finished(
     let overtaken = Deployment::query()
         .filter(Deployment::site_id.eq(site.id) & Deployment::id.gt(deployment.id))
         .filter(Deployment::started_at.is_not_null())
-        .exists()
-        .await?;
+        .order_by(Deployment::id)
+        .value(Deployment::id)
+        .await?
+        .is_some();
 
     let (event, title, mut text, severity) = match (deployment.status, is_rollback) {
         (DeploymentStatus::Succeeded, false) => (
