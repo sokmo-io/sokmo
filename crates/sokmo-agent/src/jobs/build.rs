@@ -448,14 +448,19 @@ impl<H: Host> Build<'_, H> {
     }
 
     /// Another Composer. Nothing of an app runs.
-    pub fn set_composer(&self, status: &mut JobStatus, version: Option<&str>) -> Result<Option<JobProblem>> {
+    pub fn set_composer(
+        &self,
+        status: &mut JobStatus,
+        version: Option<&str>,
+        newest: Option<&str>,
+    ) -> Result<Option<JobProblem>> {
         let mut wanted = None;
         let mut tell = |next: &ComposerVersions| {
             wanted = Some(next.clone());
             status.composer = Some(next.clone());
             self.jobs.write(status)
         };
-        let result = self.composer().set(version, &mut tell);
+        let result = self.composer().set(version, newest, &mut tell);
         status.composer = self.composer().versions();
         // Saving can fail after the new list is in its place, and then the change happened.
         let happened = wanted.is_some() && status.composer == wanted;
@@ -619,18 +624,21 @@ impl<H: Host> Running<'_, '_, H> {
         }
 
         self.begin(JobStep::InstallingPackages)?;
-        let composer = match self.build.composer().ready() {
-            Ok(versions) => versions,
+        let ready = self.build.composer().ready(&mut |line| self.log.borrow_mut().say(line));
+        let (version, versions) = match ready {
+            Ok(ready) => ready,
             Err(error) => {
                 self.log.borrow_mut().say(&format!("{error:#}"));
                 return Ok(Some(composer::problem(&error)));
             }
         };
-        let line = format!("Composer {}, PHP {}", composer.now, php.version);
+        let line = format!("Composer {version}, PHP {}", php.version);
         self.log.borrow_mut().say(&line);
-        self.report().composer = Some(composer.now.clone());
-        let program = path(&self.build.composer().program(&composer.now));
-        self.status.composer = Some(composer);
+        let program = path(&self.build.composer().program(&version));
+        self.report().composer = Some(version);
+        self.status.composer = Some(versions);
+        // A build that is cut off from now on still says it. With a full disk, the next step names the reason.
+        let _ = self.build.jobs.write(self.status);
         let tools = |shell: &[&str], write: Vec<(String, &'static str)>| {
             let mut step = Step {
                 write,

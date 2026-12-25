@@ -152,8 +152,13 @@ pub struct ServerComposer {
     pub server_id: u64,
     pub version: String,
     pub before: Option<String>,
+    /// A person chose `version`. Otherwise builds keep it up to date.
+    pub chosen: bool,
     /// `newest` or `before` while it changes.
     pub changing: Option<String>,
+    /// The version of that change as the person saw it. Builds and new releases can change both until the server
+    /// answers. Empty with `newest` when the panel did not know that one.
+    pub wanted: Option<String>,
     pub asked_at: Option<Timestamp>,
     pub job_id: Option<Uuid>,
     pub sent_at: Option<Timestamp>,
@@ -161,4 +166,13 @@ pub struct ServerComposer {
     pub error: Option<String>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
+}
+
+impl ServerComposer {
+    /// The version that a person confirmed as `newest` or as `before`, while the server does not have it yet.
+    pub fn confirmed(&self, changing: &str) -> Option<&str> {
+        self.wanted
+            .as_deref()
+            .filter(|_| self.changing.as_deref() == Some(changing))
+    }
 }

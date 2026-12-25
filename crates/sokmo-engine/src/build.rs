@@ -131,6 +131,9 @@ pub struct ComposerVersions {
     /// The one from before, to go back to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before: Option<String>,
+    /// Somebody chose `now`, so no newer one takes its place. Otherwise builds keep it up to date.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub chosen: bool,
 }
 
 /// Whether `text` is a version of Composer, such as `2.11.4`. It is part of an address and a path.
@@ -140,6 +143,15 @@ pub fn is_composer_version(text: &str) -> bool {
         && parts
             .iter()
             .all(|part| (1..=3).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// The newest Composer 2 of these. The next major version can need other commands, so it never counts.
+pub fn newest_composer<'a>(versions: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
+    let number = |version: &str| -> Vec<u32> { version.split('.').filter_map(|part| part.parse().ok()).collect() };
+    versions
+        .into_iter()
+        .filter(|version| is_composer_version(version) && version.starts_with("2."))
+        .max_by_key(|version| number(version))
 }
 
 /// What the agent knows about a build, in [`crate::job::JobStatus::build`].
@@ -329,19 +341,29 @@ mod tests {
 
     #[test]
     fn a_change_of_composer_names_the_version() {
-        let set = |version: Option<&str>| JobRequest {
+        let set = |version: Option<&str>, newest: Option<&str>| JobRequest {
             work: JobWork::SetComposer {
                 version: version.map(Into::into),
+                newest: newest.map(Into::into),
             },
             limits: JobLimits::COMPOSER,
             ..request(work())
         };
-        assert!(start(&set(None)).is_ok() && start(&set(Some("2.10.1"))).is_ok());
-        for bad in ["1.10.27", "3.0.0", "before", "2.10", ""] {
-            assert!(start(&set(Some(bad))).is_err(), "{bad}");
+        let good = Some("2.10.1");
+        for (version, newest, sent) in [
+            (None, None, r#"{"kind":"set_composer"}"#),
+            (good, None, r#"{"kind":"set_composer","version":"2.10.1"}"#),
+            (None, good, r#"{"kind":"set_composer","newest":"2.10.1"}"#),
+        ] {
+            assert!(start(&set(version, newest)).is_ok(), "{sent}");
+            assert_eq!(serde_json::to_string(&set(version, newest).work).unwrap(), sent);
         }
-        let sent = serde_json::to_string(&set(Some("2.10.1")).work).unwrap();
-        assert_eq!(sent, r#"{"kind":"set_composer","version":"2.10.1"}"#);
+        for bad in ["1.10.27", "3.0.0", "before", "2.10", ""] {
+            assert!(start(&set(Some(bad), None)).is_err(), "{bad}");
+            assert!(start(&set(None, Some(bad))).is_err(), "{bad}");
+        }
+        // It cannot stay with one and follow the newest.
+        assert!(start(&set(good, good)).is_err());
     }
 
     #[test]
@@ -350,5 +372,28 @@ mod tests {
         for bad in ["", "2.11", "2.11.4-RC1", "../2.11.4", "2.11.", "2.11.4.1", "2.11.4444"] {
             assert!(!is_composer_version(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn the_newest_composer_is_the_highest_stable_2() {
+        for (versions, newest) in [
+            (&["2.2.34", "2.11.4", "2.9.10"][..], Some("2.11.4")),
+            (&["3.0.0", "2.11.4", "1.10.28"], Some("2.11.4")),
+            (&["2.12.0-RC1", "2.11.4", "20.1.0"], Some("2.11.4")),
+            (&["2.11.4", "2.11.10"], Some("2.11.10")),
+            (&["3.0.0", "../2.1.1"], None),
+            (&[], None),
+        ] {
+            assert_eq!(newest_composer(versions.iter().copied()), newest, "{versions:?}");
+        }
+    }
+
+    #[test]
+    fn who_decides_about_composer_is_only_said_when_a_person_did() {
+        let read = |text: &str| serde_json::from_str::<ComposerVersions>(text).unwrap();
+        let by_itself = read(r#"{"now":"2.11.4"}"#);
+        assert!(!by_itself.chosen);
+        assert_eq!(serde_json::to_string(&by_itself).unwrap(), r#"{"now":"2.11.4"}"#);
+        assert!(read(r#"{"now":"2.11.4","chosen":true}"#).chosen);
     }
 }

@@ -26,6 +26,13 @@ struct Machine {
     room: Cell<Room>,
     meminfo: Cell<&'static str>,
     events: Cell<&'static str>,
+    /// What getcomposer.org offers, and which of its addresses give no answer.
+    stable: RefCell<Vec<&'static str>>,
+    silent: Cell<&'static [&'static str]>,
+    /// What the last look for a newer Composer had written when it asked.
+    look: RefCell<Vec<u8>>,
+    /// The text answer of the address with this end never stops.
+    endless: Cell<Option<&'static str>>,
     /// The bytes that Composer's address gives.
     phar: RefCell<Vec<u8>>,
     published: RefCell<Option<String>>,
@@ -87,6 +94,10 @@ impl Machine {
             }),
             meminfo: Cell::new(PLENTY),
             events: Cell::new("oom 0\noom_kill 0\n"),
+            stable: RefCell::new(vec!["2.2.34", "2.11.4", "2.9.10", "3.0.0"]),
+            silent: Cell::default(),
+            look: RefCell::default(),
+            endless: Cell::default(),
             phar: RefCell::new(b"phar".to_vec()),
             published: RefCell::default(),
             stops: Cell::default(),
@@ -250,6 +261,17 @@ impl Host for Machine {
         Ok(status.code())
     }
 
+    fn short(&self, program: &str, args: &[&str], most: u64) -> Result<String> {
+        let answer = self.run(program, args, &[], &[0])?;
+        let endless = self
+            .endless
+            .get()
+            .is_some_and(|end| args.last().unwrap().ends_with(end));
+        let script = if endless { "exec yes" } else { "printf %s \"$1\"" };
+        let mut command = std::process::Command::new("/bin/sh");
+        host::short(command.args(["-c", script, "sh", &answer]), most)
+    }
+
     fn run(&self, program: &str, args: &[&str], input: &[u8], allowed: &[i32]) -> Result<String> {
         self.calls.borrow_mut().push(format!("{program} {}", args.join(" ")));
         if !input.is_empty() {
@@ -274,10 +296,14 @@ impl Host for Machine {
             (SYSTEMCTL, _) | ("/usr/sbin/nft" | "/usr/bin/chown", _) => String::new(),
             ("/usr/bin/curl", _) => {
                 let address = args.last().unwrap();
+                let look = fs::read(self.dir.path().join("composer/look.json"));
+                self.look.replace(look.unwrap_or_default());
+                let silent = self.silent.get().iter().any(|end| address.ends_with(end));
+                ensure!(!silent, "/usr/bin/curl failed (exit status: 28)");
                 if address.ends_with("/versions") {
-                    r#"{"stable":[{"version":"2.2.34","lts":true},{"version":"2.11.4"},{"version":"2.9.10"},
-                        {"version":"3.0.0"}]}"#
-                        .into()
+                    let stable = self.stable.borrow();
+                    let stable: Vec<_> = stable.iter().map(|v| serde_json::json!({ "version": v })).collect();
+                    serde_json::json!({ "stable": stable, "preview": [{ "version": "2.99.0" }] }).to_string()
                 } else if address.ends_with(".sha256sum") {
                     let real = Sha256::digest(&*self.phar.borrow());
                     let real: String = real.iter().map(|byte| format!("{byte:02x}")).collect();
@@ -847,6 +873,9 @@ fn a_disk_that_gets_short_ends_the_step_and_not_a_database() {
         fn run(&self, program: &str, args: &[&str], input: &[u8], allowed: &[i32]) -> Result<String> {
             self.0.run(program, args, input, allowed)
         }
+        fn short(&self, program: &str, args: &[&str], most: u64) -> Result<String> {
+            self.0.short(program, args, most)
+        }
         fn config(&self, path: &str) -> Result<Option<String>> {
             self.0.config(path)
         }
@@ -1020,61 +1049,427 @@ fn versions(now: &str, before: Option<&str>) -> ComposerVersions {
     ComposerVersions {
         now: now.into(),
         before: before.map(Into::into),
+        chosen: false,
     }
+}
+
+fn chosen(now: &str, before: Option<&str>) -> ComposerVersions {
+    ComposerVersions {
+        chosen: true,
+        ..versions(now, before)
+    }
+}
+
+/// As if they were installed before. The last look was `ago` seconds ago.
+fn installed(machine: &Machine, list: &ComposerVersions, ago: i64, worked: bool) {
+    let composer = composer(machine, machine.dir.path());
+    for version in [Some(&list.now), list.before.as_ref()].into_iter().flatten() {
+        fs::write(composer.program(version), version).unwrap();
+        fs::write(composer.sum(version), sha256(&composer.program(version)).unwrap()).unwrap();
+    }
+    let folder = machine.dir.path().join("composer");
+    fs::write(folder.join("versions.json"), serde_json::to_vec(list).unwrap()).unwrap();
+    let at = super::super::now().as_secs().checked_add_signed(-ago).unwrap();
+    let look = composer::Look { at, worked };
+    fs::write(folder.join("look.json"), serde_json::to_vec(&look).unwrap()).unwrap();
+}
+
+/// What a build uses, what is here then, and what the log says about it.
+fn ready(machine: &Machine) -> (String, ComposerVersions, Vec<String>) {
+    let mut said = Vec::new();
+    let composer = composer(machine, machine.dir.path());
+    let (version, versions) = composer.ready(&mut |line| said.push(line.to_owned())).unwrap();
+    assert_eq!(composer.versions().unwrap(), versions);
+    (version, versions, said)
+}
+
+/// How often it asked getcomposer.org.
+fn asked(machine: &Machine) -> usize {
+    let calls = machine.calls.borrow();
+    calls.iter().filter(|call| call.starts_with("/usr/bin/curl")).count()
 }
 
 #[test]
 fn composer_is_the_published_file_and_the_one_from_before_stays() {
     let machine = Machine::new();
     let composer = composer(&machine, machine.dir.path());
-    let set = |version| composer.set(version, &mut |_| Ok(()));
+    let set = |version| composer.set(version, None, &mut |_| Ok(()));
     assert_eq!(composer.versions(), None);
     machine.published.replace(Some("ab".repeat(32)));
-    assert!(composer.ready().is_err());
+    assert!(composer.ready(&mut |_| ()).is_err());
     assert!(machine.left("composer").is_empty());
 
     machine.published.replace(None);
     // Not the next major version, and not the one with the highest text.
-    assert_eq!(composer.ready().unwrap(), versions("2.11.4", None));
-    let asked = machine.calls.borrow().len();
-    assert_eq!(composer.ready().unwrap(), versions("2.11.4", None));
-    assert_eq!(machine.calls.borrow().len(), asked);
+    let first = ("2.11.4".to_owned(), versions("2.11.4", None), Vec::<String>::new());
+    assert_eq!(ready(&machine), first);
+    let before = asked(&machine);
+    assert_eq!(ready(&machine), first);
+    assert_eq!(asked(&machine), before);
 
-    // As if two were installed before.
-    for old in ["2.10.1", "2.9.0"] {
-        fs::write(composer.program(old), "old").unwrap();
-    }
-    let list = serde_json::to_vec(&versions("2.10.1", Some("2.9.0"))).unwrap();
-    fs::write(machine.dir.path().join("composer/versions.json"), list).unwrap();
+    installed(&machine, &versions("2.10.1", Some("2.9.0")), 0, true);
     assert_eq!(set(None).unwrap(), versions("2.11.4", Some("2.10.1")));
-    assert_eq!(
-        machine.left("composer"),
-        ["2.10.1.phar", "2.11.4.phar", "versions.json"]
-    );
-    // Asked twice, it goes back once.
-    let asked = machine.calls.borrow().len();
+    let two = |one: &str, other: &str| {
+        let files = [one, other].map(|version| [format!("{version}.phar"), format!("{version}.sha256")]);
+        [files.concat(), vec!["look.json".into(), "versions.json".into()]].concat()
+    };
+    assert_eq!(machine.left("composer"), two("2.10.1", "2.11.4"));
+    // Asked twice, it goes back once, and stays there.
+    let before = asked(&machine);
     for _ in 0..2 {
-        assert_eq!(set(Some("2.10.1")).unwrap(), versions("2.10.1", Some("2.11.4")));
+        assert_eq!(set(Some("2.10.1")).unwrap(), chosen("2.10.1", Some("2.11.4")));
     }
-    assert_eq!(machine.calls.borrow().len(), asked);
-    // Damage is no reason to stop building.
-    fs::remove_file(composer.program("2.10.1")).unwrap();
-    assert_eq!(composer.ready().unwrap(), versions("2.11.4", None));
+    assert_eq!(asked(&machine), before);
+    // The same version, and from now on by itself again.
+    machine.stable.replace(vec!["2.10.1"]);
+    assert_eq!(set(None).unwrap(), versions("2.10.1", Some("2.11.4")));
+}
+
+#[test]
+fn a_build_looks_for_a_newer_composer_once_a_day_and_after_a_failure_once_an_hour() {
+    const NOW: u64 = 1_800_000_000;
+    const HOUR: u64 = 60 * 60;
+    let ago = |seconds: u64, worked| {
+        Some(composer::Look {
+            at: NOW - seconds,
+            worked,
+        })
+    };
+    let later = |worked| Some(composer::Look { at: NOW + 1, worked });
+    for (last, by_itself, damaged, chosen_and_damaged) in [
+        (None, true, true, true),
+        (ago(0, true), false, true, true),
+        (ago(24 * HOUR - 1, true), false, true, true),
+        (ago(24 * HOUR, true), true, true, true),
+        (ago(0, false), false, false, false),
+        (ago(HOUR - 1, false), false, false, false),
+        (ago(HOUR, false), true, true, true),
+        // The clock was set back.
+        (later(true), true, true, true),
+        (later(false), true, true, true),
+        (ago(NOW, true), true, true, true),
+    ] {
+        assert_eq!(composer::looks(last, NOW, false, false), by_itself, "{last:?}");
+        assert_eq!(composer::looks(last, NOW, false, true), damaged, "{last:?}");
+        assert_eq!(composer::looks(last, NOW, true, true), chosen_and_damaged, "{last:?}");
+        assert!(!composer::looks(last, NOW, true, false), "{last:?}");
+    }
+}
+
+const DAY: i64 = 24 * 60 * 60;
+
+#[test]
+fn a_build_brings_composer_up_to_date_and_says_so() {
+    let machine = Machine::new();
+    installed(&machine, &versions("2.10.1", Some("2.9.0")), DAY, true);
+    let status = machine.build(|_| {});
+    let log = machine.log();
+    let said = "Composer was brought up to date, from 2.10.1 to 2.11.4.";
+    let at = log.iter().position(|line| line == said).unwrap();
+    assert_eq!(log[at + 1], "Composer 2.11.4, PHP 8.5");
+    assert_eq!(status.build.unwrap().composer.as_deref(), Some("2.11.4"));
+    assert_eq!(status.composer, Some(versions("2.11.4", Some("2.10.1"))));
+    // A build that waits for nothing else must not wait long for this.
+    let calls = machine.calls.borrow();
+    let seconds: Vec<_> = calls
+        .iter()
+        .filter_map(|call| {
+            call.strip_prefix("/usr/bin/curl")?
+                .split_once("--max-time ")?
+                .1
+                .split(' ')
+                .next()
+        })
+        .collect();
+    assert_eq!(seconds, ["5", "5", "20"]);
+    assert!(calls.iter().all(|call| !call.contains("--retry 3")));
+    drop(calls);
+
+    // The next one of the same day does not look.
+    let before = asked(&machine);
+    assert_eq!(ready(&machine).0, "2.11.4");
+    assert_eq!(asked(&machine), before);
+}
+
+#[test]
+fn a_look_that_fails_stops_no_build_and_waits_an_hour() {
+    // A person reads it, so no command with its options.
+    let silent_source = "Could not look for a newer Composer: getcomposer.org gave no answer that can be used.";
+    for silent in [&["/versions"][..], &[".sha256sum"], &["/composer.phar"]] {
+        let machine = Machine::new();
+        let old = versions("2.10.1", Some("2.9.0"));
+        installed(&machine, &old, DAY, true);
+        machine.silent.set(silent);
+        let (version, here, said) = ready(&machine);
+        assert_eq!((version.as_str(), here), ("2.10.1", old.clone()));
+        assert_eq!(said, [silent_source]);
+        assert!(!machine.left("composer").contains(&"new.phar".to_owned()));
+        // It answers again, and the next build of this hour does not ask.
+        machine.silent.set(&[]);
+        let before = asked(&machine);
+        assert_eq!(ready(&machine), ("2.10.1".to_owned(), old.clone(), Vec::new()));
+        assert_eq!(asked(&machine), before);
+        installed(&machine, &old, 60 * 60, false);
+        assert_eq!(ready(&machine).0, "2.11.4");
+    }
+    // An answer without an end must not take the memory of the build.
+    for endless in ["/versions", ".sha256sum"] {
+        let machine = Machine::new();
+        installed(&machine, &versions("2.10.1", None), DAY, true);
+        machine.endless.set(Some(endless));
+        let (version, _, said) = ready(&machine);
+        assert_eq!(version, "2.10.1");
+        assert_eq!(said, [silent_source]);
+    }
+    // Another file than the published one, and a disk that takes nothing.
+    let machine = Machine::new();
+    for (published, save) in [
+        (Some("ab".repeat(32)), Save::Works),
+        (None, Save::NoRoom),
+        (None, Save::Fails),
+    ] {
+        installed(&machine, &versions("2.10.1", None), DAY, true);
+        machine.published.replace(published);
+        machine.save.set(save);
+        assert_eq!(ready(&machine).0, "2.10.1");
+    }
+    // The list was in its place already.
+    machine.save.set(Save::FailsAfter);
+    installed(&machine, &versions("2.10.1", None), DAY, true);
+    assert_eq!(ready(&machine).0, "2.11.4");
+}
+
+#[test]
+fn a_look_that_is_cut_off_counts_as_one_that_failed() {
+    let machine = Machine::new();
+    installed(&machine, &versions("2.10.1", None), DAY, true);
+    ready(&machine);
+    let worked = |look: &[u8]| serde_json::from_slice::<composer::Look>(look).unwrap().worked;
+    assert!(!worked(&machine.look.borrow()));
+    assert!(worked(
+        &fs::read(machine.dir.path().join("composer/look.json")).unwrap()
+    ));
+}
+
+#[test]
+fn the_newest_is_never_an_older_one_or_the_next_major_version() {
+    let machine = Machine::new();
+    for (stable, now) in [
+        (vec!["3.0.0", "2.11.3"], "2.11.4"),
+        (vec!["3.0.0"], "2.11.4"),
+        (vec!["3.0.0", "2.12.0"], "2.12.0"),
+    ] {
+        installed(&machine, &versions("2.11.4", None), DAY, true);
+        machine.stable.replace(stable);
+        assert_eq!(ready(&machine).0, now);
+    }
+}
+
+#[test]
+fn a_chosen_composer_stays_until_somebody_wants_the_newest_again() {
+    let machine = Machine::new();
+    let kept = chosen("2.10.1", Some("2.11.3"));
+    installed(&machine, &kept, 400 * DAY, true);
+    assert_eq!(ready(&machine), ("2.10.1".to_owned(), kept, Vec::new()));
+    assert_eq!(asked(&machine), 0);
+    let composer = composer(&machine, machine.dir.path());
+    let new = versions("2.11.4", Some("2.10.1"));
+    assert_eq!(composer.set(None, None, &mut |_| Ok(())).unwrap(), new);
+    // That was the look of this day.
+    let before = asked(&machine);
+    assert_eq!(ready(&machine), ("2.11.4".to_owned(), new, Vec::new()));
+    assert_eq!(asked(&machine), before);
+}
+
+#[test]
+fn the_newest_composer_is_the_one_that_the_person_saw() {
+    let machine = Machine::new();
+    let composer = composer(&machine, machine.dir.path());
+    let take = |offered| composer.set(None, Some(offered), &mut |_| Ok(())).unwrap();
+    // 2.11.4 came out after the page was read.
+    installed(&machine, &chosen("2.9.0", None), DAY, true);
+    let shown = versions("2.10.1", Some("2.9.0"));
+    assert_eq!(take("2.10.1"), shown);
+    // That was no look, so the next build does not have to wait a day for it.
+    assert_eq!(ready(&machine).1, versions("2.11.4", Some("2.10.1")));
+
+    // A build brought a newer one before the server read the job.
+    let before = asked(&machine);
+    assert_eq!(take("2.10.1"), versions("2.11.4", Some("2.10.1")));
+    // Nothing newer: from now on by itself again, also without the internet.
+    installed(&machine, &chosen("2.11.4", None), DAY, true);
+    assert_eq!(take("2.11.4"), versions("2.11.4", None));
+    assert_eq!(asked(&machine), before);
+}
+
+#[test]
+fn an_update_never_brings_an_older_composer() {
+    let machine = Machine::new();
+    let composer = composer(&machine, machine.dir.path());
+    machine.stable.replace(vec!["2.11.3"]);
+    for (offered, list) in [(Some("2.11.3"), "{"), (None, "{"), (None, "")] {
+        installed(&machine, &versions("2.11.4", None), 0, true);
+        if !list.is_empty() {
+            fs::write(machine.dir.path().join("composer/versions.json"), list).unwrap();
+        }
+        let new = composer.set(None, offered, &mut |_| Ok(())).unwrap();
+        assert_eq!(new, versions("2.11.4", None), "{offered:?} {list}");
+    }
+}
+
+#[test]
+fn damage_never_leaves_a_server_without_composer() {
+    let machine = Machine::new();
+    let composer = composer(&machine, machine.dir.path());
+    let list = machine.dir.path().join("composer/versions.json");
+    let (both, choice) = (versions("2.11.4", Some("2.10.1")), chosen("2.10.1", Some("2.11.4")));
+
+    // A power cut can leave a file with its name and without its content. It comes again, the same day too.
+    for list in [&both, &choice] {
+        installed(&machine, list, 0, true);
+        fs::write(composer.program(&list.now), "").unwrap();
+        let (version, here, said) = ready(&machine);
+        assert_eq!((&version, &here), (&list.now, list));
+        assert!(said[0].contains("is new again"), "{said:?}");
+    }
+    // Without the internet, the other one builds. The choice stays, for when it can be had again.
+    machine.silent.set(&["/versions", ".sha256sum", "/composer.phar"]);
+    for (list, other) in [(&both, "2.10.1"), (&choice, "2.11.4")] {
+        installed(&machine, list, 0, true);
+        fs::remove_file(composer.program(&list.now)).unwrap();
+        let (version, here, said) = ready(&machine);
+        assert_eq!((version.as_str(), &here), (other, list));
+        assert!(said[0].starts_with("Could not repair Composer"), "{said:?}");
+        assert!(said[1].ends_with(&format!("This build uses {other}.")), "{said:?}");
+        let before = asked(&machine);
+        assert_eq!(ready(&machine).0, other);
+        assert_eq!(asked(&machine), before);
+    }
+    // Without the list, the files say what is here.
+    for damage in ["", "{\"now\":\"../../etc\"}"] {
+        installed(&machine, &both, 0, true);
+        fs::write(&list, damage).unwrap();
+        let (version, here, said) = ready(&machine);
+        assert_eq!((version.as_str(), &here, said.len()), ("2.11.4", &both, 1));
+        assert_eq!(ready(&machine).2, Vec::<String>::new());
+    }
+    // Nothing is left at all.
+    installed(&machine, &choice, 0, true);
+    for version in ["2.10.1", "2.11.4"] {
+        fs::write(composer.program(version), "").unwrap();
+    }
+    assert!(composer.ready(&mut |_| ()).is_err());
+    machine.silent.set(&[]);
+    assert_eq!(ready(&machine).1, chosen("2.10.1", None));
+}
+
+#[test]
+fn a_complete_composer_that_no_list_names_builds_when_nothing_else_can() {
+    let machine = Machine::new();
+    let composer = composer(&machine, machine.dir.path());
+    let folder = machine.dir.path().join("composer");
+    machine.silent.set(&["/versions", ".sha256sum", "/composer.phar"]);
+    for list in [versions("2.11.3", None), chosen("2.11.3", Some("2.11.2"))] {
+        // The power went after the new one was complete, and before the list had its name.
+        installed(&machine, &versions("2.11.4", None), 0, true);
+        fs::write(folder.join("versions.json"), serde_json::to_vec(&list).unwrap()).unwrap();
+        for version in [Some(&list.now), list.before.as_ref()].into_iter().flatten() {
+            fs::write(composer.program(version), "").unwrap();
+        }
+        let (version, here, said) = ready(&machine);
+        assert_eq!(version, "2.11.4");
+        assert_eq!((here.now.as_str(), here.chosen), ("2.11.3", list.chosen));
+        assert!(said[1].ends_with("This build uses 2.11.4."), "{said:?}");
+        let kept = fs::read(folder.join("versions.json")).unwrap();
+        assert_eq!(serde_json::from_slice::<ComposerVersions>(&kept).unwrap(), list);
+    }
+}
+
+#[test]
+fn a_repair_brings_no_older_composer() {
+    let machine = Machine::new();
+    let composer = composer(&machine, machine.dir.path());
+    let damage = || {
+        installed(&machine, &versions("2.11.4", None), 0, true);
+        fs::write(composer.program("2.11.4"), "").unwrap();
+    };
+    // 2.11.4 was taken back, and its file can still be had.
+    machine.stable.replace(vec!["2.11.3"]);
+    damage();
+    assert_eq!(ready(&machine).1, versions("2.11.4", None));
+    // It is gone. The build ends, and a person can still want what is offered.
+    damage();
+    machine.silent.set(&["/2.11.4/composer.phar"]);
+    assert!(composer.ready(&mut |_| ()).is_err());
+    assert_eq!(composer.versions(), None);
+    assert_eq!(
+        composer.set(None, None, &mut |_| Ok(())).unwrap(),
+        versions("2.11.3", None)
+    );
+    // A newer one takes its place.
+    damage();
+    machine.stable.replace(vec!["2.11.5"]);
+    assert_eq!(ready(&machine).0, "2.11.5");
+    // When that one or the list cannot be had, the same one comes again.
+    let newest: &[&str] = &["/2.11.5/composer.phar"];
+    for silent in [newest, &["/versions"]] {
+        machine.silent.set(silent);
+        damage();
+        for other in ["2.11.3", "2.11.5"] {
+            fs::remove_file(composer.program(other)).ok();
+        }
+        assert_eq!(ready(&machine).1, versions("2.11.4", None), "{silent:?}");
+    }
+}
+
+#[test]
+fn a_build_that_is_cut_off_after_an_update_still_tells_it() {
+    let machine = Machine::new();
+    installed(&machine, &versions("2.10.1", None), DAY, true);
+    machine.steps.borrow_mut()[1] = "cp ../../../jobs/*.json ../../../then.json";
+    machine.build(|_| {});
+    // As if the power went during the packages.
+    let job = machine.dir.path().join(format!("jobs/{ID}.json"));
+    fs::rename(machine.dir.path().join("then.json"), job).unwrap();
+    machine.jobs().finish(ID, "signal").unwrap();
+    let status = machine.jobs().read(ID).unwrap().unwrap();
+    assert_eq!(status.state, JobState::Failed);
+    assert_eq!(status.composer, Some(versions("2.11.4", Some("2.10.1"))));
+}
+
+#[test]
+fn a_composer_has_its_checksum_before_it_has_its_name() {
+    let machine = Machine::new();
+    installed(&machine, &versions("2.10.1", None), DAY, true);
+    // It cannot get its name here, so everything stops at that moment.
+    let name = machine.dir.path().join("composer/2.11.4.phar");
+    fs::create_dir_all(name.join("in the way")).unwrap();
+    assert_eq!(ready(&machine).0, "2.10.1");
+    let sum = fs::read_to_string(machine.dir.path().join("composer/2.11.4.sha256")).unwrap();
+    let phar = "58e86e9db4df2f3af22d0ffff24cd699dd8e52f161b83a9ef3a7a8db7fcab617";
+    assert_eq!(sum, phar);
+}
+
+#[test]
+fn a_download_that_was_cut_off_is_done_again() {
+    let machine = Machine::new();
+    installed(&machine, &versions("2.10.1", None), DAY, true);
+    let composer = composer(&machine, machine.dir.path());
+    // As if the power went between the two.
+    fs::write(composer.sum("2.11.4"), "ab".repeat(32)).unwrap();
+    fs::write(machine.dir.path().join("composer/new.phar"), "half").unwrap();
+    assert_eq!(composer.versions(), Some(versions("2.10.1", None)));
+    assert_eq!(ready(&machine).1, versions("2.11.4", Some("2.10.1")));
+    assert!(!machine.left("composer").contains(&"new.phar".to_owned()));
 }
 
 #[test]
 fn a_change_of_composer_that_is_cut_off_says_what_really_happened() {
     let machine = Machine::new();
-    let composer = composer(&machine, machine.dir.path());
     let jobs = machine.jobs();
-    let list = |list: ComposerVersions| {
-        fs::write(composer.program(&list.now), "phar").unwrap();
-        fs::write(composer.program(list.before.as_deref().unwrap()), "phar").unwrap();
-        let path = machine.dir.path().join("composer/versions.json");
-        fs::write(path, serde_json::to_vec(&list).unwrap()).unwrap();
-    };
+    let list = |list| installed(&machine, &list, 0, true);
     let old = || versions("2.11.4", Some("2.10.1"));
-    let new = || versions("2.10.1", Some("2.11.4"));
+    let new = || chosen("2.10.1", Some("2.11.4"));
     let cut = |told: Option<ComposerVersions>| {
         let mut status = super::super::restore::tests::status(ID);
         status.kind = sokmo_engine::job::JobKind::SetComposer;
@@ -1094,26 +1489,27 @@ fn a_change_of_composer_that_is_cut_off_says_what_really_happened() {
 #[test]
 fn a_change_of_composer_writes_what_it_is_about_to_do() {
     let machine = Machine::new();
-    let composer = composer(&machine, machine.dir.path());
     let jobs = machine.jobs();
-    let path = machine.dir.path().join("composer/versions.json");
     let old = || versions("2.11.4", Some("2.10.1"));
-    let new = || versions("2.10.1", Some("2.11.4"));
-    for version in ["2.11.4", "2.10.1"] {
-        fs::write(composer.program(version), "phar").unwrap();
-    }
+    let new = || chosen("2.10.1", Some("2.11.4"));
     let request = JobRequest {
         id: ID.into(),
-        work: JobWork::SetComposer { version: None },
+        work: JobWork::SetComposer {
+            version: None,
+            newest: None,
+        },
         limits: JobLimits::COMPOSER,
     };
     let change = |save: Save, version: &str| {
-        fs::write(&path, serde_json::to_vec(&old()).unwrap()).unwrap();
+        installed(&machine, &old(), 0, true);
         machine.save.set(save);
         let mut status = super::super::restore::tests::status(ID);
         status.kind = sokmo_engine::job::JobKind::SetComposer;
         jobs.write(&mut status).unwrap();
-        let problem = jobs.build(&request).set_composer(&mut status, Some(version)).unwrap();
+        let problem = jobs
+            .build(&request)
+            .set_composer(&mut status, Some(version), None)
+            .unwrap();
         (problem, status.composer)
     };
     assert_eq!(change(Save::Works, "2.10.1"), (None, Some(new())));

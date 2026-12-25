@@ -596,6 +596,8 @@ export interface SiteBuild {
 /** The Composer that builds on a server use. */
 export interface ServerComposer {
     version: string;
+    /** A person chose it. Otherwise builds keep it up to date. */
+    chosen: boolean;
     /** The one to go back to. */
     before: string | null;
     newest: string | null;

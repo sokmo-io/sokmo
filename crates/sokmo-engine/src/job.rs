@@ -14,7 +14,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::agent::{DatabaseIdentity, HELPER};
-use crate::build::{BuildReport, BuildWork, ComposerVersions, is_composer_version};
+use crate::build::{BuildReport, BuildWork, ComposerVersions, newest_composer};
 use crate::database::DatabaseKind;
 use crate::php::PhpVersion;
 use crate::php::extensions::ExtensionChoice;
@@ -153,12 +153,16 @@ pub enum JobWork {
     },
     /// Build a release of a PHP site from its code. See [`crate::build`]. Agents before 0.17 refuse it.
     Build(BuildWork),
-    /// Install or update the Composer that builds, or go back to the one from before.
+    /// Choose the Composer that builds.
     SetComposer {
-        /// The one to have afterwards, so asking twice changes nothing more. Absent, it is the newest one of
-        /// getcomposer.org.
+        /// The one to have afterwards, so asking twice changes nothing more. The server stays with it. Absent, it
+        /// is the newest one of getcomposer.org, and builds keep it up to date from then on.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         version: Option<String>,
+        /// Without `version`: the newest one as the person saw it, which is taken instead of a look at
+        /// getcomposer.org. It never replaces a higher one. An agent that does not know this field refuses it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        newest: Option<String>,
     },
 }
 
@@ -396,9 +400,11 @@ impl JobRequest {
                 postgresql(database) && identity(database) && is_copy_name(copy, &database.name)
             }
             JobWork::Build(build) => build.valid() && memory_mib >= crate::build::LEAST_MEMORY,
-            JobWork::SetComposer { version } => version
-                .as_deref()
-                .is_none_or(|version| is_composer_version(version) && version.starts_with("2.")),
+            JobWork::SetComposer { version, newest } => {
+                let named = [version, newest].into_iter().flatten();
+                (version.is_none() || newest.is_none())
+                    && named.into_iter().all(|one| newest_composer([&**one]).is_some())
+            }
         };
         // A limit that is reached while dpkg works leaves apt broken.
         let work = work
@@ -1604,6 +1610,7 @@ mod tests {
             composer: Some(ComposerVersions {
                 now: "2.11.4".into(),
                 before: None,
+                chosen: true,
             }),
         };
         for answer in [

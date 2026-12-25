@@ -316,7 +316,10 @@ impl<H: Host> Jobs<'_, H> {
                 self.restore(&mut status, work)?
             }
             JobWork::Build(work) => self.build(&request).run(&mut status, work)?,
-            JobWork::SetComposer { version } => self.build(&request).set_composer(&mut status, version.as_deref())?,
+            JobWork::SetComposer { version, newest } => {
+                self.build(&request)
+                    .set_composer(&mut status, version.as_deref(), newest.as_deref())?
+            }
         };
         let problem = self.cause(&status, problem)?;
         let state = if problem.is_some() {

@@ -329,10 +329,40 @@ pub trait Host {
         })
     }
 
+    /// What a program prints, when it is short. [`Host::run`] keeps all of it in memory, however much comes.
+    fn short(&self, program: &str, args: &[&str], most: u64) -> Result<String> {
+        short(Command::new(program).args(args), most)
+    }
+
     /// Whether a program ended well, and its errors.
     fn outcome(&self, program: &str, args: &[&str]) -> Result<(bool, String)> {
         outcome(Command::new(program).args(args))
     }
+}
+
+pub fn short(command: &mut Command, most: u64) -> Result<String> {
+    let program = command.get_program().display().to_string();
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("starting {program}"))?;
+    let mut said = Vec::new();
+    let read = match child.stdout.take() {
+        Some(pipe) => pipe.take(most + 1).read_to_end(&mut said),
+        None => Ok(0),
+    };
+    let too_much = said.len() as u64 > most;
+    if too_much || read.is_err() {
+        // It can have ended by itself.
+        let _ = child.kill();
+    }
+    let status = child.wait()?;
+    read?;
+    ensure!(!too_much, "{program} gave more than {most} bytes");
+    let args: Vec<_> = command.get_args().map(OsStr::to_string_lossy).collect();
+    ensure!(status.success(), "{program} {} failed ({status})", args.join(" "));
+    Ok(String::from_utf8_lossy(&said).into_owned())
 }
 
 fn outcome(command: &mut Command) -> Result<(bool, String)> {
@@ -850,6 +880,17 @@ mod tests {
         fn check_directory(&self, _: &str) -> Result<()> {
             Ok(())
         }
+    }
+
+    #[test]
+    fn a_program_that_prints_without_end_is_stopped_at_the_limit() {
+        let short = |script: &str| Anyone.short("/bin/sh", &["-c", script], 1000);
+        assert_eq!(short("printf 2.11.4").unwrap(), "2.11.4");
+        assert_eq!(short("printf %1000s x").unwrap().len(), 1000);
+        let error = short("exec yes").unwrap_err().to_string();
+        assert!(error.contains("more than 1000 bytes"), "{error}");
+        assert!(short("printf %1001s x").is_err());
+        assert!(short("exit 22").unwrap_err().to_string().contains("22"));
     }
 
     #[test]
