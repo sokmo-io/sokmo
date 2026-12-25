@@ -1,6 +1,5 @@
 use crate::support;
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -9,6 +8,7 @@ use app::services::remote::{Remote, SshRemote};
 use app::services::{commands, ssh_keys};
 use laravel::model::update;
 use laravel::testing::prelude::*;
+use sokmo_engine::runner::write_program;
 use sokmo_engine::{FakeHealthChecker, RemoteCommand};
 
 /// Stub key discovery and login separately so a scan cannot count as a login.
@@ -36,18 +36,15 @@ echo '@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @' >&2
 echo 'Host key verification failed.' >&2
 exit 255
 "#;
-        std::fs::write(dir.path().join("ssh"), script).unwrap();
-        std::fs::set_permissions(dir.path().join("ssh"), std::fs::Permissions::from_mode(0o755)).unwrap();
-        let scan = dir.path().join("ssh-keyscan");
-        std::fs::write(
-            &scan,
+        write_program(dir.path().join("ssh"), script).unwrap();
+        write_program(
+            dir.path().join("ssh-keyscan"),
             r#"#!/bin/sh
 [ "$1 $2 $3 $4 $5" = "-T 5 -t ed25519 -p" ] || exit 1
 echo "[$7]:$6 $(cat "$(dirname "$0")/host_key")"
 "#,
         )
         .unwrap();
-        std::fs::set_permissions(scan, std::fs::Permissions::from_mode(0o755)).unwrap();
         let fake = Self { dir };
         fake.present(host_key);
         fake

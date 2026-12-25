@@ -747,9 +747,7 @@ mod tests {
     }
 
     fn write_stub(path: &Path, body: &str) {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::runner::write_program(path, format!("#!/bin/sh\n{body}\n")).unwrap();
     }
 
     /// A PATH whose `sudo` drops `-n -u <user> --` and runs the command as this user, since the
@@ -954,13 +952,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("bin")).unwrap();
         let log = root.join("log");
-        use std::os::unix::fs::PermissionsExt;
         let stub = format!(
             "#!/bin/sh\necho \"systemctl $*\" >> '{log}'\nif [ \"$1\" = list-units ]; then printf '%s\\n' 'app-example-com-worker@1.service loaded active running x' 'app-example-com-worker@3.service loaded active running x'; fi\nexit 0\n",
             log = log.display()
         );
-        std::fs::write(root.join("bin/systemctl"), stub).unwrap();
-        std::fs::set_permissions(root.join("bin/systemctl"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::runner::write_program(root.join("bin/systemctl"), stub).unwrap();
 
         let site = SiteTarget {
             user: "site_1".into(),

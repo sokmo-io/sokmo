@@ -15,8 +15,7 @@ fn apt_get(dir: &std::path::Path) -> String {
          echo 'E: Could not get lock /var/lib/apt/lists/lock. It is held by process 7 (apt-get)' >&2\nexit 100\n",
         dir.display()
     );
-    fs::write(&program, script).unwrap();
-    fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    sokmo_engine::runner::write_program(&program, script).unwrap();
     program.display().to_string()
 }
 
@@ -56,12 +55,12 @@ fn an_update_waits_while_the_package_lists_are_locked() -> Result<()> {
 fn the_last_line_of_a_failed_update_names_its_step() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let program = dir.path().join("apt-get");
-    fs::write(
+    sokmo_engine::runner::write_program(
         &program,
         "#!/bin/sh\necho 'W: Some index files are old.\nE: Could not get lock /x. It is held by process 7 (apt-get)\n\
          N: Be aware of this.\nE: Unable to lock directory /var/lib/apt/lists/' >&2\nexit 100\n",
-    )?;
-    fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
+    )
+    .unwrap();
     let error = apt(program.to_str().unwrap(), "update", &[], Duration::ZERO).unwrap_err();
     assert_eq!(
         format!("Error: {error:?}").lines().last().unwrap(),

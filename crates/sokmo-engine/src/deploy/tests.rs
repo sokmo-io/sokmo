@@ -853,9 +853,7 @@ impl Drop for Lab {
 }
 
 fn write_exec(path: &Path, contents: &str) {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::write(path, contents).unwrap();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::runner::write_program(path, contents).unwrap();
 }
 
 fn sha(n: usize) -> String {

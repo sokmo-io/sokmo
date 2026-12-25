@@ -142,3 +142,25 @@ impl Runner for FakeRunner {
         ))
     }
 }
+
+/// Writes a program for a test and makes it executable.
+///
+/// A shell writes it, so this process never has the file open for writing. If it had, a test that starts a
+/// program at the same moment would hand the open file to its child for an instant, and Linux refuses to
+/// run a file that is open like that ("Text file busy").
+pub fn write_program(path: impl AsRef<std::path::Path>, text: impl AsRef<[u8]>) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut shell = std::process::Command::new("/bin/sh")
+        .args(["-c", "cat > \"$0\" && chmod 755 \"$0\""])
+        .arg(path.as_ref())
+        .stdin(std::process::Stdio::piped())
+        .spawn()?;
+    if let Some(mut input) = shell.stdin.take() {
+        input.write_all(text.as_ref())?;
+    }
+    if shell.wait()?.success() {
+        Ok(())
+    } else {
+        Err(std::io::Error::other("the shell could not write the program"))
+    }
+}

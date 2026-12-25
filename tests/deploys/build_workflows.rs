@@ -1,7 +1,6 @@
 //! Runs the shell steps of the build workflows Sokmo gives out, with stand-in compilers.
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -88,8 +87,7 @@ impl Drop for Runner {
 }
 
 fn program(path: &Path, body: &str) {
-    fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    sokmo_engine::runner::write_program(path, format!("#!/bin/sh\n{body}\n")).unwrap();
 }
 
 /// The `run` of a named step.

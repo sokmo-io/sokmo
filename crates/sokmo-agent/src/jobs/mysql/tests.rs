@@ -4,7 +4,6 @@
 use std::cell::{Cell, RefCell};
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
 
 use flate2::{Compression, write::GzEncoder};
 use sokmo_engine::job::JobStep;
@@ -104,12 +103,11 @@ pub fn packed(text: impl AsRef<[u8]>) -> Vec<u8> {
 fn read(server: &Server, object: Vec<u8>, key: &str, mysql: &str) -> (Option<JobProblem>, JobStatus, String) {
     let dir = tempfile::tempdir().unwrap();
     let program = dir.path().join("mysql");
-    fs::write(
+    sokmo_engine::runner::write_program(
         &program,
         format!("#!/bin/sh\nPATH=/bin:/usr/bin\ncd {}\n{mysql}\n", dir.path().display()),
     )
     .unwrap();
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
     let bytes = object.len();
     let storage = Storage::new(object, []);
     let download = download(&storage.url, bytes, key);

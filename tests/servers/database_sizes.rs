@@ -199,8 +199,7 @@ async fn a_server_that_does_both_says_all_sizes_in_one_answer(app: Application) 
     let dir = tempfile::tempdir()?;
     let sudo = dir.path().join("sudo");
     let answers = "#!/bin/sh\ncase \"$*\" in *\"db sizes\"*) echo 'mail|512'; exit 1;; *BLOG*) echo 'blog|1024';; *) exit 124;; esac\n";
-    std::fs::write(&sudo, answers.replace("BLOG", &blog.target()?.user))?;
-    std::fs::set_permissions(&sudo, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
+    sokmo_engine::runner::write_program(&sudo, answers.replace("BLOG", &blog.target()?.user)).unwrap();
     let command = app::services::site_data::sizes(&[shop.target()?, blog.target()?], true, true);
     let mut shell = std::process::Command::new("/bin/sh")
         .args(["-c", &command.script])
