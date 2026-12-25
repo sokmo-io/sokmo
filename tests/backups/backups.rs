@@ -676,10 +676,10 @@ async fn storage_that_does_not_answer_keeps_few_workers(app: Application) -> lar
     let (remote, resolver) = (remote(&nobody), Resolver::default());
     let follow = |backup: &Backup| backups::follow(&remote, &resolver, backup.id);
     world.s3.behave(Mode::Holds("POST"));
+    let now = laravel::now().timestamp();
     let last = async {
         for backup in &waiting[..2] {
             // The next try is known before this one ends, so one that is cut off waits too.
-            let now = laravel::now().timestamp();
             let backup = until(backup.id, |backup| backup.store_after.is_some()).await?;
             assert!(backup.store_after >= Some(now.plus(1.minute())));
         }
