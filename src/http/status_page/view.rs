@@ -12,7 +12,7 @@ use crate::actions::incidents::INCIDENT_DAYS;
 use crate::actions::status_colour::{Brand, Colour};
 use crate::actions::status_pages::Look;
 use crate::actions::status_report::{
-    self, Day, IncidentReport, NoteReport, Progress, Report, SiteReport, State, affected, duration,
+    self, Day, IncidentReport, NoteReport, OPEN_NOTES, Progress, Report, SiteReport, State, affected, duration,
 };
 use crate::models::{ImageKind, PageLayout, PageLink, PageTheme, StatusPage, UPTIME_DAYS};
 
@@ -247,6 +247,7 @@ impl<'a> From<&'a NoteReport> for NoteView<'a> {
 
 #[derive(Serialize)]
 struct IncidentView<'a> {
+    id: String,
     /// Only when the title does not name it already.
     site: Option<&'a str>,
     title: &'a str,
@@ -258,7 +259,7 @@ struct IncidentView<'a> {
     duration: String,
     /// The newest first.
     notes: Vec<NoteView<'a>>,
-    /// Older notes of an incident that is over, folded.
+    /// Older notes, folded.
     earlier: Vec<NoteView<'a>>,
 }
 
@@ -266,12 +267,10 @@ impl<'a> IncidentView<'a> {
     fn new(incident: &'a IncidentReport, one_site: bool) -> Self {
         let ongoing = incident.ended_at.is_none();
         let mut notes: Vec<NoteView> = incident.notes.iter().rev().map(NoteView::from).collect();
-        let earlier = if ongoing || notes.is_empty() {
-            Vec::new()
-        } else {
-            notes.split_off(1)
-        };
+        let shown = if ongoing { OPEN_NOTES } else { 1 };
+        let earlier = notes.split_off(shown.min(notes.len()));
         Self {
+            id: incident.id.to_string(),
             site: Some(incident.site.as_str()).filter(|site| !one_site && !incident.title.contains(site)),
             title: &incident.title,
             ongoing,

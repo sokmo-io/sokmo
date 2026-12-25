@@ -7,6 +7,12 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+**A long output** says where lines are missing. A step of a deploy or a setup keeps the end of what it printed, and now a
+sentence stands at the place where Sokmo left out lines, or the rest of one very long line.
+
+**Status pages** show the three newest notes of an open incident, and the older ones after a press. Before, up to 100 notes
+stood above everything else on the page.
+
 **Restart** of a site runs once at a time. Before, a second press, an agent that asked at the same moment, or the restart on
 the Environment tab sent a second restart into the first. A restart now says that another one may still run, also when the
 browser stopped waiting or the connection to the server ended, and an update of the environment waits for it. If the

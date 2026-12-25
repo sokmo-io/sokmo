@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 use laravel::db;
 use laravel::prelude::*;
+use laravel::str::Uuid;
 use laravel::time::civil::Date;
 use laravel::time::{Dates, Timestamp};
 use serde::Serialize;
@@ -90,6 +91,8 @@ pub struct Day {
 
 #[derive(Debug, Serialize)]
 pub struct IncidentReport {
+    #[serde(skip)]
+    pub id: Uuid,
     #[serde(skip)]
     pub site_id: u64,
     #[serde(skip)]
@@ -220,6 +223,7 @@ pub async fn incidents(listed: &[Listed], limit: u64) -> laravel::Result<Vec<Inc
         .map(|told| {
             let site = names.get(&told.incident.site_id).copied().unwrap_or_default();
             IncidentReport {
+                id: told.incident.public_id,
                 site_id: told.incident.site_id,
                 automatic: told.incident.automatic,
                 title: told.title(site, now),
@@ -453,6 +457,9 @@ pub fn percent(passed: i64, checks: i64) -> Option<f64> {
 /// panel while people read it. The newest note of each incident is always there: it says how far the work is.
 const NOTES_BYTES: i64 = 1024 * 1024;
 
+/// Notes of an open incident that are always there, and that a visitor reads without a press.
+pub const OPEN_NOTES: usize = 3;
+
 /// At most `limit` of the sites' incidents of the last [`INCIDENT_DAYS`] with their notes: open ones first, then
 /// the ones that ended last.
 pub async fn history(site_ids: &[u64], limit: u64) -> laravel::Result<Vec<Told>> {
@@ -466,15 +473,22 @@ pub async fn history(site_ids: &[u64], limit: u64) -> laravel::Result<Vec<Told>>
         .get()
         .await?;
     let ids = array(incidents.iter().map(|incident| incident.id));
-    let most = i64::try_from(MOST_NOTES)?;
+    let open = array(
+        incidents
+            .iter()
+            .filter(|incident| incident.ended_at.is_none())
+            .map(|incident| incident.id),
+    );
+    let (most, first) = (i64::try_from(MOST_NOTES)?, i64::try_from(OPEN_NOTES)?);
     let mut notes: HashMap<u64, Vec<IncidentNote>> = HashMap::new();
     for note in db::query!(
         "SELECT * FROM incident_notes WHERE id IN (
             SELECT id FROM (
-                SELECT id, row_number() OVER (PARTITION BY incident_id ORDER BY id DESC) AS place,
+                SELECT id, incident_id, row_number() OVER (PARTITION BY incident_id ORDER BY id DESC) AS place,
                     sum(octet_length(body)) OVER (ORDER BY id DESC) AS size
                 FROM incident_notes WHERE incident_id = ANY({ids}::bigint[])
             ) AS newest WHERE place = 1 OR (place <= {most} AND size <= {NOTES_BYTES})
+                OR (place <= {first} AND incident_id = ANY({open}::bigint[]))
         ) ORDER BY id"
     )
     .select_as::<IncidentNote>()

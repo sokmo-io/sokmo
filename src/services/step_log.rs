@@ -18,6 +18,9 @@ use crate::models::StepStatus;
 /// How much output one step keeps. Longer output keeps its end, where errors are.
 const MAX_OUTPUT_BYTES: usize = 128 * 1024;
 
+/// Stands where lines are missing, which can be in the middle.
+const LEFT_OUT: &str = "[Sokmo left out lines here: this output is too long, and its end matters most.]\n";
+
 /// Where step updates go: `deployment_steps` or `provision_steps`.
 pub trait StepSink {
     /// The step started running the command shown.
@@ -213,8 +216,12 @@ fn push_line(output: &mut String, line: &str) {
         while !output.is_char_boundary(cut) {
             cut += 1;
         }
-        let rest = output[cut..].find('\n').map_or(cut, |newline| cut + newline + 1);
-        output.replace_range(..rest, "… earlier output trimmed …\n");
+        let mut rest = output[cut..].find('\n').map_or(cut, |newline| cut + newline + 1);
+        // Lines that waited can begin with a gap of their own.
+        if output[rest..].starts_with(LEFT_OUT) {
+            rest += LEFT_OUT.len();
+        }
+        output.replace_range(..rest, LEFT_OUT);
     }
 }
 
@@ -335,6 +342,22 @@ mod tests {
     }
 
     #[test]
+    fn two_gaps_next_to_each_other_are_one() {
+        let mut waited = String::new();
+        for n in 0..9 {
+            push_line(&mut waited, &format!("{n}{}", "a".repeat(16_382)));
+        }
+        assert!(waited.starts_with(LEFT_OUT));
+        let mut output = String::new();
+        for _ in 0..5 {
+            push_line(&mut output, &"b".repeat(16_373));
+        }
+        push_line(&mut output, waited.trim_end_matches('\n'));
+        assert_eq!(output.matches(LEFT_OUT).count(), 1);
+        assert!(!output.contains('b') && output.lines().last().unwrap().starts_with('8'));
+    }
+
+    #[test]
     fn long_output_keeps_its_end() {
         let mut output = String::new();
         for n in 0..20_000 {
@@ -342,7 +365,8 @@ mod tests {
         }
 
         assert!(output.len() <= MAX_OUTPUT_BYTES);
-        assert!(output.starts_with("… earlier output trimmed …\nline "));
+        assert_eq!(output.matches(LEFT_OUT).count(), 1);
+        assert!(output.starts_with(&format!("{LEFT_OUT}line ")));
         assert!(output.ends_with("line 19999\n"));
     }
 }

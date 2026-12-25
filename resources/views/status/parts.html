@@ -57,7 +57,7 @@
         <div class="said">
             <ol class="notes">{% for one in incident.notes %}{{ note(one) }}{% endfor %}</ol>
             {% if incident.earlier %}
-            <details class="earlier" data-keep="{{ incident.started.iso }} {{ incident.title }}">
+            <details class="earlier" data-keep="{{ incident.id }}">
                 <summary>{{ icon("right", "chevron") }}{{ incident.earlier | length }} earlier update{% if incident.earlier | length > 1 %}s{% endif %}</summary>
                 <ol class="notes">{% for one in incident.earlier %}{{ note(one) }}{% endfor %}</ol>
             </details>
