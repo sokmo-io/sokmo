@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The releases on GitHub tell people what changed in the agent that apt.sokmo.io gives their servers.
 # Every version there needs a release with notes. The newest one is marked "Latest" until the panel
-# has a release; from then on the newest panel release has that mark.
+# has a release; from then on the newest panel release has that mark. The changelog of the website
+# has an entry for the newest version too.
 set -euo pipefail
 repo=${GITHUB_REPOSITORY:-sokmo-io/sokmo}
 problems=0
@@ -33,5 +34,13 @@ latest=$(gh api "repos/$repo/releases/latest" --jq .tag_name)
 [[ $latest == "$expected" ]] ||
     problem "GitHub marks $latest as the latest release, but it is $expected. Run: gh release edit $expected --repo $repo --latest"
 
+# The changelog of the website is written by hand, so a release can be forgotten there.
+changelog=$(curl -fsS https://sokmo.io/changelog.xml)
+grep -qF "<title>Agent $agent: " <<<"$changelog" ||
+    problem "sokmo.io/changelog has no entry for sokmo-agent $agent. Add it to app/changelog.json in sokmo-io/website."
+if [[ -n $panel ]] && ! grep -qF "<title>Panel ${panel#v}: " <<<"$changelog"; then
+    problem "sokmo.io/changelog has no entry for the panel $panel. Add it to app/changelog.json in sokmo-io/website."
+fi
+
 [[ $problems -eq 0 ]] || exit 1
-echo "apt.sokmo.io and GitHub agree: sokmo-agent $agent is the newest, and $latest has the Latest mark."
+echo "apt.sokmo.io, GitHub and sokmo.io/changelog agree: sokmo-agent $agent is the newest, and $latest has the Latest mark."
