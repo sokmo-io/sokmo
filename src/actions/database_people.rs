@@ -83,7 +83,14 @@ async fn make(
     let (site, mut login) = db::transaction(async |_| {
         // A new site there takes its names under the same lock.
         kept_databases::lock_server(site).await?;
-        let site = locked(site).await?;
+        let (site, switch) = locked(site).await?;
+        if let Some(switch) = switch {
+            invalid!(login => if switch.unseen_switch() {
+                "Sokmo does not know which database this site uses now. The Backups tab says why."
+            } else {
+                SWITCHING
+            });
+        }
         if site.setup_status != SetupStatus::Ok {
             invalid!(login => "Finish the site setup first.");
         }
@@ -190,7 +197,16 @@ async fn close(turn: &cache::Lock, user: &User, remote: &dyn Remote, site: &Site
     let Some(login) = SiteDatabaseLogin::query().find(id).await? else {
         return Ok(());
     };
-    let site = db::transaction(async |_| locked(site).await).await?;
+    let site = db::transaction(async |_| {
+        let (site, switch) = locked(site).await?;
+        // Somebody must lose their access now, also when nobody knows how a switch ended. The server looks for
+        // the login in every database of the site.
+        if switch.is_some_and(|switch| !switch.unseen_switch()) {
+            invalid!(login => SWITCHING);
+        }
+        Ok(site)
+    })
+    .await?;
     let done = Box::pin(take_away(turn, remote, &site, &login.username)).await;
     let result = if done.is_ok() { "succeeded" } else { "failed" };
     diary(user, &site, &login, "site.database_login.remove", result).await?;
@@ -202,6 +218,7 @@ async fn close(turn: &cache::Lock, user: &User, remote: &dyn Remote, site: &Site
 }
 
 const SERVER_FAILED: &str = "The server did not finish this.";
+const SWITCHING: &str = "The site changes to another database now. Try again in a minute.";
 
 /// Why nothing came of it. What the server printed is not part of it.
 enum Failure {
@@ -216,8 +233,8 @@ impl From<laravel::Error> for Failure {
     }
 }
 
-/// The site as it is now, when a login can be changed.
-async fn locked(site: &Site) -> laravel::Result<Site> {
+/// The site as it is now, when a login can be changed, and the switch to another database that is not over.
+async fn locked(site: &Site) -> laravel::Result<(Site, Option<BackupRestore>)> {
     let site = databases::lock_placement(site).await?;
     if let Some(reason) = databases::not_yet(&site, "logins for people") {
         invalid!(login => reason);
@@ -225,14 +242,11 @@ async fn locked(site: &Site) -> laravel::Result<Site> {
     if !possible(&site) {
         invalid!(login => "This site has no database that Sokmo looks after.");
     }
-    let switching = BackupRestore::query()
+    let switch = BackupRestore::query()
         .filter(BackupRestore::site_id.eq(site.id) & BackupRestore::status.is_in(RestoreStatus::SWITCHES))
-        .exists()
+        .first()
         .await?;
-    if switching {
-        invalid!(login => "The site changes to another database now. Try again in a minute.");
-    }
-    Ok(site)
+    Ok((site, switch))
 }
 
 /// The names that a role on the same PostgreSQL cannot have, and those of Unix users there: PostgreSQL

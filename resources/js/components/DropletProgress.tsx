@@ -16,6 +16,7 @@ import { Banner, FormAlert } from './FormAlert';
 import { SetupBar } from './ServerRack';
 import { StepChecklist, type ChecklistItem } from './Steps';
 import { ServerAddress } from './ServerAddress';
+import { SimilarDroplet, type Again } from './SimilarDroplet';
 
 const stepOf = { queued: 0, checking: 0, asking: 0, created: 1, active: 2 };
 
@@ -55,7 +56,7 @@ export function DropletProgress({
     onCommand: () => void;
     remove: ReactNode;
 }) {
-    const [busy, setBusy] = useState(false);
+    const [busy, setBusy] = useState<Again | null>(null);
     const [error, setError] = useState('');
     const [replacing, setReplacing] = useState(false);
     const [saving, setSaving] = useState(false);
@@ -66,19 +67,16 @@ export function DropletProgress({
     // Sokmo can only offer other settings while there is surely no droplet to pay for.
     const canChange = failed && !droplet.may_still_run;
     const changes = droplet.problem === 'size' || droplet.problem === 'refused';
+    const { similar } = droplet;
 
-    function retry() {
+    function retry(again: Again) {
         setError('');
-        router.post(
-            `/servers/${server.id}/droplet`,
-            {},
-            {
-                preserveScroll: true,
-                onStart: () => setBusy(true),
-                onFinish: () => setBusy(false),
-                onError: (errors) => setError(Object.values(errors)[0] ?? 'Couldn’t try again. Reload the page.'),
-            },
-        );
+        router.post(`/servers/${server.id}/droplet`, again, {
+            preserveScroll: true,
+            onStart: () => setBusy(again),
+            onFinish: () => setBusy(null),
+            onError: (errors) => setError(Object.values(errors)[0] ?? 'Couldn’t try again. Reload the page.'),
+        });
     }
 
     async function command() {
@@ -193,12 +191,15 @@ export function DropletProgress({
                                     {droplet.problem === 'no_account' ? 'Connect DigitalOcean' : 'Replace token'}
                                 </Button>
                             )}
-                            {failed && (
+                            {failed && similar !== null && (
+                                <SimilarDroplet droplet={similar} busy={busy} answer={retry} />
+                            )}
+                            {failed && similar === null && (
                                 <Button
                                     variant={changes || droplet.scopes ? 'default' : 'primary'}
-                                    loading={busy}
+                                    loading={busy !== null}
                                     loadingText="Trying"
-                                    onClick={retry}
+                                    onClick={() => retry({})}
                                 >
                                     Try again
                                 </Button>

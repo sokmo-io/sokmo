@@ -30,6 +30,8 @@ const LOOKUP: Duration = Duration::from_secs(5);
 /// The first visit waits for the certificate. When that takes longer, the next check sees it.
 const HTTPS: Duration = Duration::from_secs(20);
 const HTTP: Duration = Duration::from_secs(5);
+/// How long visitors still go to a domain whose DNS gives no answer.
+const UNANSWERED_HOURS: i64 = 3;
 
 #[laravel::input]
 #[derive(Clone, Debug)]
@@ -103,6 +105,7 @@ pub async fn change(user: &User, page: &mut StatusPage, domain: Option<&str>) ->
         domain_checked_at: None::<Timestamp>,
         domain_https_since: None::<Timestamp>,
         domain_live_at: None::<Timestamp>,
+        domain_unanswered_at: None::<Timestamp>,
     })
     .await?;
     let meta = json!({ "domain": name });
@@ -247,9 +250,27 @@ pub async fn inspect(page_id: u64, dns: &dyn dns::Resolver, http: &public_http::
     };
     let (found, target) = tokio::join!(lookup(dns, domain), target(dns));
     let now = laravel::now().timestamp();
-    let (Some(found), Some(target)) = (found, target) else {
-        // A DNS server that does not answer says nothing about the record.
-        return same().update().domain_checked_at(now).await.map(|_| ());
+    let Some(found) = found else {
+        // A DNS server that does not answer says nothing about the record, so the domain keeps its certificate.
+        // After some hours most visitors get no answer either, and the panel's own address shows the page again.
+        let since = page.domain_unanswered_at.unwrap_or(now);
+        let long = since <= laravel::now().minus(UNANSWERED_HOURS.hours()).timestamp();
+        return same()
+            .update()
+            .domain_checked_at(now)
+            .domain_unanswered_at(since)
+            .domain_live_at(page.domain_live_at.filter(|_| !long))
+            .await
+            .map(|_| ());
+    };
+    let Some(target) = target else {
+        // Only the panel's own name has no answer, so nothing is known against the domain.
+        return same()
+            .update()
+            .domain_checked_at(now)
+            .domain_unanswered_at(None::<Timestamp>)
+            .await
+            .map(|_| ());
     };
 
     let state = if found.is_empty() {
@@ -278,6 +299,7 @@ pub async fn inspect(page_id: u64, dns: &dyn dns::Resolver, http: &public_http::
         .domain_state(state)
         .domain_addresses(found)
         .domain_checked_at(now)
+        .domain_unanswered_at(None::<Timestamp>)
         .domain_https_since(page.domain_https_since.or(Some(now)).filter(|_| ready))
         .domain_live_at(page.domain_live_at.or(Some(now)).filter(|_| live))
         .await?;

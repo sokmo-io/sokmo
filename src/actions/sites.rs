@@ -1114,10 +1114,9 @@ pub async fn remove(
         }
         // A switch locks the site first, so the copy is the same until this is saved.
         if drop_database
-            && let Some(restore) = restores::with_copy(&site).await?
-            && copy != Some(restore.copy())
+            && let Some(name) = restores::with_copy(&site).await?.map(|restore| restore.copies_named())
+            && copy != Some(&*name)
         {
-            let name = restore.copy();
             invalid!(drop_database => format!("This site also has the database {name}. Look again at what goes with it."));
         }
         if gone {

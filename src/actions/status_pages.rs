@@ -368,6 +368,7 @@ pub async fn publish(user: &User, page: &mut StatusPage, published: bool) -> lar
             domain_checked_at: None::<Timestamp>,
             domain_https_since: None::<Timestamp>,
             domain_live_at: None::<Timestamp>,
+            domain_unanswered_at: None::<Timestamp>,
         })
         .await?;
         let action = if published {

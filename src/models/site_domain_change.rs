@@ -55,6 +55,8 @@ impl SiteDomainChange {
     /// Longer than its job may run. After that nothing works on it any more.
     const LOST_AFTER_MINUTES: i64 = 45;
     const UNDO_DAYS: i64 = 7;
+    /// Why one that no worker took in that time ends.
+    pub const TOO_LATE: &str = "It waited too long for its turn, so nothing was changed. Try again.";
 
     pub async fn latest(site_id: u64) -> laravel::Result<Option<Self>> {
         Self::query()
@@ -64,9 +66,13 @@ impl SiteDomainChange {
             .await
     }
 
+    pub fn lost_before() -> Timestamp {
+        laravel::now().minus(Self::LOST_AFTER_MINUTES.minutes()).timestamp()
+    }
+
     pub fn unfinished(&self) -> bool {
         matches!(self.state, DomainChangeState::Queued | DomainChangeState::Running)
-            && self.updated_at.plus(Self::LOST_AFTER_MINUTES.minutes()).is_future()
+            && self.updated_at > Self::lost_before()
     }
 
     /// Whether the site can go back with one click.

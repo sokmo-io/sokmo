@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, HashMap};
 use laravel::db::{self, Json};
 use laravel::model::{create, update};
 use laravel::prelude::{Dates, ToSpan};
+use laravel::queue::Job;
 use laravel::str::Uuid;
 use laravel::time::Timestamp;
 use laravel::validation::invalid;
@@ -23,6 +24,7 @@ use sokmo_engine::php::iso;
 use sokmo_engine::php::room::database_fits;
 
 use super::php_versions::{self, agent_refusal, today};
+use super::recovery::missing_messages;
 use super::{agent_updates, backups, php_leftovers, restores};
 use crate::jobs::{InstallDatabase, SetUpSite};
 use crate::models::{
@@ -532,20 +534,49 @@ pub async fn move_along() -> laravel::Result<()> {
     Box::pin(wake_sites()).await
 }
 
-/// Sets up the sites whose program is there by now. [`save`] does it too, and this is for a panel that
-/// stopped just then.
+/// Sets up the new sites whose program is there and whose setup is not in the queue. [`save`] and the form do
+/// it too, and this is for a panel that stopped just then.
 async fn wake_sites() -> laravel::Result<()> {
     let waiting = Site::query()
         .filter(Site::setup_status.eq(SetupStatus::Pending) & Site::removing_at.is_null())
-        .filter(Site::database_kind.is_in(OFFERED.map(DatabaseKind::key)))
         .with(Site::server)
         .get()
         .await?;
+    let mut ready = Vec::new();
     for site in waiting {
-        if site.server.status == ServerStatus::Ready && matches!(standing(&site).await?, Standing::Ready) {
-            // Nothing happens when its setup is in the queue already.
-            (SetUpSite { site }).dispatch().await?;
+        // The end of an agent switch sends the setups itself.
+        if site.server.status == ServerStatus::Ready
+            && !site.server.switching_agent
+            && matches!(standing(&site).await?, Standing::Ready)
+        {
+            ready.push(site);
         }
+    }
+    Box::pin(send_setups(ready)).await
+}
+
+/// Queues the setup of those that have no message in the queue and still wait for one.
+pub async fn send_setups(sites: Vec<Site>) -> laravel::Result<()> {
+    let message = |site: &Site| (SetUpSite::NAME, site.id, None);
+    let missing = missing_messages(sites.iter().map(message).collect()).await?;
+    for site in sites {
+        if !missing.contains(&message(&site)) {
+            continue;
+        }
+        // A worker can have done it since. It marks the site before its message leaves the queue.
+        db::transaction(async |_| {
+            let waiting = Site::query()
+                .filter(Site::id.eq(site.id) & Site::setup_status.eq(SetupStatus::Pending))
+                .filter(Site::removing_at.is_null())
+                .lock_for_update()
+                .first()
+                .await?;
+            match waiting {
+                Some(site) => (SetUpSite { site }).dispatch().await.map(|_| ()),
+                None => Ok(()),
+            }
+        })
+        .await?;
     }
     Ok(())
 }
@@ -628,10 +659,7 @@ async fn ask(connection: &Connection, server: &Server, added: &ServerDatabase) -
             }
             Ok(_) => {}
             Err(error) => {
-                let damaged = error
-                    .downcast_ref()
-                    .is_some_and(|job: &jobs::UnreadableJob| job.damaged);
-                if !damaged || !jobs::stopped(connection, &id).await.unwrap_or(false) {
+                if !jobs::lost(connection, &id, &error).await {
                     warn(error);
                     return (None, Outcome::Unclear(None));
                 }

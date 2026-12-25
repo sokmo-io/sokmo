@@ -134,7 +134,7 @@ export function DomainStatus({
 }
 
 function describe(
-    { name, state, addresses, checked_at, https_since, live }: StatusPageDomain,
+    { name, state, addresses, checked_at, https_since, unanswered, live }: StatusPageDomain,
     published: boolean,
     now: number,
     wrong: string[] = [],
@@ -179,6 +179,13 @@ function describe(
             }
             if (!published) {
                 return { tone: 'ok', title: 'The record is right', text: 'HTTPS is set up when you publish the page.' };
+            }
+            if (unanswered) {
+                return {
+                    tone: 'warn',
+                    title: 'No answer from the DNS',
+                    text: `The DNS of ${name} does not answer, so visitors see the page at the panel’s address. The panel tries again by itself.`,
+                };
             }
             return https_since && now - Date.parse(https_since) > HTTPS_TAKES
                 ? {

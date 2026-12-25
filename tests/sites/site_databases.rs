@@ -413,6 +413,57 @@ async fn a_program_that_is_there_is_used_as_it_is(app: Application) -> laravel::
     Ok(())
 }
 
+#[laravel::test(app = support::database_queue)]
+async fn a_new_site_whose_setup_never_reached_the_queue_is_set_up(app: Application) -> laravel::Result<()> {
+    let (owner, team) = support::owner().await?;
+    let mut server = server(&team, "app-1", ServerRole::AppDatabase, 4 * GIB).await?;
+    let postgresql = json!({ "database_kind": "postgresql" });
+    post(&app, &owner, form(&server, postgresql)).await.assert_redirect();
+    app.assert_database_count("jobs", 1).await;
+
+    // A message that only waits gets no second one beside it, also when its lock is over.
+    for hours in [0, 3] {
+        app.travel(hours.hours());
+        Box::pin(database_programs::move_along()).await?;
+        app.assert_database_count("jobs", 1).await;
+    }
+
+    // The panel stopped after it saved the site, before the queue had the message.
+    db::query!("DELETE FROM jobs").delete().await?;
+    // The end of an agent switch sends the setup itself.
+    update!(server { switching_agent: true }).await?;
+    Box::pin(database_programs::move_along()).await?;
+    app.assert_database_count("jobs", 0).await;
+    update!(server { switching_agent: false }).await?;
+    Box::pin(database_programs::move_along()).await?;
+    app.assert_database_count("jobs", 1).await;
+    Ok(())
+}
+
+/// A worker can take the setup and finish it between the look at the sites and the look at the queue.
+#[laravel::test(app = support::database_queue)]
+async fn a_setup_that_ended_meanwhile_is_not_sent_again(app: Application) -> laravel::Result<()> {
+    let (owner, team) = support::owner().await?;
+    let server = server(&team, "app-1", ServerRole::AppDatabase, 4 * GIB).await?;
+    let postgresql = json!({ "database_kind": "postgresql" });
+    post(&app, &owner, form(&server, postgresql)).await.assert_redirect();
+    let seen = the_site().await?;
+    assert_eq!(seen.setup_status, SetupStatus::Pending);
+    db::query!("DELETE FROM jobs").delete().await?;
+    app.travel(3.hours());
+    for (status, jobs) in [
+        (SetupStatus::Ok, 0),
+        (SetupStatus::Running, 0),
+        (SetupStatus::Pending, 1),
+    ] {
+        let mut site = the_site().await?;
+        update!(site { setup_status: status }).await?;
+        Box::pin(database_programs::send_setups(vec![seen.clone()])).await?;
+        app.assert_database_count("jobs", jobs).await;
+    }
+    Ok(())
+}
+
 #[laravel::test]
 async fn an_installation_waits_for_another_job_only_for_a_new_site(app: Application) -> laravel::Result<()> {
     let _queue = queue::fake();

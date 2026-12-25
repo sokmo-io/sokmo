@@ -348,6 +348,8 @@ struct Failure {
     detail: Option<String>,
     /// DigitalOcean may bill for a droplet.
     may_still_run: bool,
+    /// The number of the droplet at `url` that only looks like this server, so a person says what it is.
+    similar: Option<i64>,
     url: Option<String>,
     /// What a new token needs, when only a new token helps.
     scopes: Option<[&'static str; SCOPES.len()]>,
@@ -527,9 +529,7 @@ fn droplet_steps(droplet: &Droplet, connected: bool, began: Option<Timestamp>) -
         DropletState::Queued | DropletState::Checking | DropletState::Asking => 0,
         DropletState::Created => 1,
         DropletState::Active => 2,
-        DropletState::Failed => {
-            usize::from(droplet.droplet_id.is_some() || droplet.problem == Some(DropletProblem::Gone))
-        }
+        DropletState::Failed => usize::from(droplet.is_named() || droplet.problem == Some(DropletProblem::Gone)),
     };
     let made = droplet.made_at.or(droplet.active_at);
     [
@@ -606,6 +606,7 @@ impl Failure {
                 message: "The setup of this server stopped.".to_owned(),
                 detail: server.provision_error.clone().map(hidden),
                 may_still_run: true,
+                similar: None,
                 url,
                 scopes: None,
             });
@@ -616,6 +617,7 @@ impl Failure {
             part: FailedPart::Droplet,
             message: problem.message().to_owned(),
             may_still_run: droplet.may_still_run(),
+            similar: droplet.similar(),
             detail: droplet.detail,
             url,
             scopes: problem.needs_token().then_some(SCOPES),

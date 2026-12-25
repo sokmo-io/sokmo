@@ -183,6 +183,8 @@ pub struct RestoreState {
     pub error: Option<String>,
     /// The server has not got the current job yet.
     pub waiting: bool,
+    /// Nobody knows how the last job ended: which database the site uses, or whether the copy is whole.
+    pub unsure: bool,
     /// When the site was deployed after the backup.
     pub deploys: Vec<Timestamp>,
     /// The site went back to its own database, which has not had the migrations of the live release.
@@ -214,6 +216,7 @@ impl RestoreState {
             live_bytes: restore.live_bytes,
             error: restore.error.clone(),
             waiting: restore.job_id.is_none(),
+            unsure: restore.unsure() || restore.unseen_switch(),
             deploys,
             deploy_again,
             created_at: restore.created_at,
@@ -226,7 +229,9 @@ impl RestoreState {
 /// The database of a restore that stands beside the one that the site uses.
 #[derive(Serialize)]
 pub struct DatabaseCopy {
+    /// Both names that it can have, when Sokmo does not know which one the site uses.
     pub name: String,
+    pub unsure: bool,
     pub backup_at: Timestamp,
     /// Since when it is the site's old one. Null for a restored one that the site does not use.
     pub switched_at: Option<Timestamp>,
@@ -236,11 +241,15 @@ pub struct DatabaseCopy {
 impl From<&BackupRestore> for DatabaseCopy {
     fn from(restore: &BackupRestore) -> Self {
         let live = restore.resting() == RestoreStatus::Live;
+        let unsure = restore.unsure_switch();
         Self {
-            name: restore.copy().to_owned(),
+            name: restore.copies_named(),
+            unsure,
             backup_at: restore.backup_at,
-            switched_at: restore.switched_at.filter(|_| live),
-            bytes: if live {
+            switched_at: restore.switched_at.filter(|_| live && !unsure),
+            bytes: if unsure {
+                None
+            } else if live {
                 restore.live_bytes
             } else {
                 restore.restored_bytes

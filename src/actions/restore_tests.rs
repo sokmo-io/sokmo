@@ -14,7 +14,7 @@ use sokmo_engine::job::{JobAnswer, JobProblem, JobState};
 
 use super::restores::{End, Fault, Why, seconds};
 use super::status_report::array;
-use super::{backup_plans, backups};
+use super::{backup_plans, backups, restores};
 use crate::jobs::MoveRestore;
 use crate::models::{
     ActorType, AuditLog, Backup, BackupEvery, BackupPlan, BackupRestore, BackupStatus, RestorePurpose, RestoreStatus,
@@ -360,10 +360,12 @@ pub(super) async fn in_the_way(server_id: u64, test: &BackupRestore) -> laravel:
     let server = i64::try_from(server_id)?;
     let needed = !for_first_copies(None, Some(test.id)).await?.is_empty();
     let now = laravel::now().timestamp();
+    let works_since = restores::ago(restores::WORKS_AT_MOST_HOURS.hours());
     let (found,): (bool,) = db::query!(
         "SELECT EXISTS (
                 SELECT FROM backup_restores WHERE server_id = {server} AND finished_at IS NULL AND purpose = 'keep'
                     AND status NOT IN ('ready', 'live')
+                    AND (job_id IS NULL OR (sent_at > {works_since} AND unsure_since IS NULL))
             ) OR EXISTS (
                 SELECT FROM backups WHERE server_id = {server} AND status = 'queued'
                     AND (start_after IS NULL OR start_after <= {now})
@@ -468,7 +470,7 @@ pub(super) async fn ended(mut test: BackupRestore, end: &End) -> laravel::Result
         log: Json(Vec::new()),
     })
     .await?;
-    if let End::Done(job) = end {
+    if let End::Done(Some(job)) = end {
         let made = job.restored.unwrap_or_default();
         update!(test {
             bytes: i64::try_from(job.bytes).ok(),

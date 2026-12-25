@@ -122,6 +122,8 @@ struct DropletDetail {
     url: String,
     /// DigitalOcean named it, so there is one.
     created: bool,
+    /// The number of the droplet at `url` that only looks like this server, so a person says what it is.
+    similar: Option<i64>,
     /// It exists at DigitalOcean, or might.
     may_still_run: bool,
     /// The droplet should have reported by now.
@@ -138,7 +140,8 @@ impl From<Droplet> for DropletDetail {
             message: droplet.problem.map(DropletProblem::message),
             tag: droplet.tag(),
             url: droplet.url(),
-            created: droplet.droplet_id.is_some(),
+            created: droplet.is_named(),
+            similar: droplet.similar(),
             may_still_run: droplet.may_still_run(),
             scopes: droplet.problem.filter(|problem| problem.needs_token()).map(|_| SCOPES),
             stalled: matches!(droplet.state, DropletState::Created | DropletState::Active)

@@ -19,6 +19,8 @@ pub struct DomainView {
     addresses: Vec<IpAddr>,
     checked_at: Option<Timestamp>,
     https_since: Option<Timestamp>,
+    /// The DNS did not answer at the last check.
+    unanswered: bool,
     /// Visitors use it now.
     live: bool,
 }
@@ -31,6 +33,7 @@ impl DomainView {
             addresses: page.domain_addresses.0.clone(),
             checked_at: page.domain_checked_at,
             https_since: page.domain_https_since,
+            unanswered: page.domain_unanswered_at.is_some(),
             live: page.own_address().is_some(),
         })
     }

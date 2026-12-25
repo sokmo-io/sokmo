@@ -262,7 +262,9 @@ function WhatGoes({
     const cutOff = gone && closesLogin(database, databaseHost);
     const copy = hasDatabase && databaseCopy && (
         <Line icon="database">
-            {databaseCopy.switched_at ? (
+            {databaseCopy.unsure ? (
+                'A second database. Sokmo does not know which of these names it has'
+            ) : databaseCopy.switched_at ? (
                 <>
                     Its old database, kept since <Time at={databaseCopy.switched_at} mode="near" />
                 </>

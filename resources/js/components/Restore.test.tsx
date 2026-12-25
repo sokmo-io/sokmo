@@ -77,6 +77,7 @@ const ready: Restore = {
     error: null,
     waiting: false,
     deploys: ['2026-12-22T09:00:00Z', '2026-12-22T15:00:00Z'],
+    unsure: false,
     deploy_again: false,
     created_at: at,
     switched_at: null,
@@ -311,6 +312,42 @@ it('says whether every table is there, before the site moves', () => {
     show({ ...ready, live_tables: null });
     expect(text()).toContain('It has 12 tables.');
     expect(document.querySelector('[role="alert"]')).toBeNull();
+});
+
+it('marks no database as the one in use while nobody knows which it is', () => {
+    const error = 'web-1 has lost its record of this job, so Sokmo does not know which database the site uses.';
+    const kept_name = 'shop_before_20261223_050607';
+    for (const status of ['switching', 'returning'] as const) {
+        const switched_at = status === 'returning' ? at : null;
+        show({ ...ready, status, kept_name, switched_at, error, unsure: true });
+        expect(boxes()).toHaveLength(2);
+        expect(text()).not.toContain('the site uses this');
+        expect(text()).not.toContain('for a few seconds');
+        expect(text()).toContain('Not known');
+        expect(text()).not.toContain('Switching');
+        expect(document.querySelector('[role="group"] li')!.className).not.toContain('success');
+        expect(document.querySelector('[role="group"]')!.getAttribute('aria-label')).toBe(
+            'Sokmo does not know which of the two databases Shop uses.',
+        );
+        expect(text()).toContain(error);
+    }
+    show({ ...ready, status: 'switching', kept_name });
+    expect(boxes()[0]).toContain('the site uses this');
+});
+
+it('does not say that a restore goes on, or is whole, when nobody knows it', () => {
+    show({ ...ready, status: 'restoring', tables: null, rows: null, unsure: true, error: 'Nobody knows.' });
+    expect(text()).not.toContain('The server fills a new database');
+    expect(document.querySelector('[role="progressbar"]')).toBeNull();
+    expect(text()).not.toContain('(running)');
+    expect(boxes()[0]).toContain('the site uses this');
+    expect(buttons('Stop')).toHaveLength(1);
+
+    show({ ...ready, tables: null, rows: null, unsure: true });
+    expect(text()).toContain('Sokmo does not know whether the restored database is whole');
+    expect(text()).not.toContain('The backup is restored');
+    expect(buttons('Switch the site').filter((item) => !item.closest('dialog'))).toHaveLength(0);
+    expect(buttons('Remove').filter((item) => !item.closest('dialog'))).toHaveLength(1);
 });
 
 it('shows the steps of a restore with the time each took', () => {

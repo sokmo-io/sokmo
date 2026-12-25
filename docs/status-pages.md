@@ -60,6 +60,9 @@ A subdomain is the better choice: its record names the panel, so it stays right 
 | Behind a proxy | The record leads to a proxy or CDN that passes visitors on to the panel | Turn the proxy off for this record, often called "DNS only". Behind a proxy the panel cannot get a certificate |
 | The record is right | The panel sets up HTTPS, or waits until you publish the page | Nothing, or publish |
 | HTTPS does not work yet | The record is right for more than 10 minutes, but the page does not open | See below |
+| No answer from the DNS | The DNS servers of your domain give the panel no answer | Nothing when it is short. Otherwise look at the company where your domain has its DNS |
+
+When the DNS gives no answer for three hours, the panel no longer sends visitors to your domain: they see the page at the panel's address. The domain keeps its certificate. The panel looks every 15 minutes, and sends visitors to your domain again as soon as it works.
 
 ### When HTTPS does not come
 

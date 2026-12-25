@@ -3,11 +3,12 @@
 
 use std::cmp::Reverse;
 
+use laravel::cache;
 use laravel::db;
 use laravel::http::client;
 use laravel::model::{create, update};
 use laravel::prelude::*;
-use laravel::process;
+use laravel::process::Process;
 use laravel::queue;
 use laravel::time::{Timestamp, ToSpan};
 use laravel::validation::invalid;
@@ -28,6 +29,16 @@ const HELD_QUEUES: [&str; 2] = ["high", "maintenance"];
 /// Server setup, the longest job, stops after three hours.
 const WAIT_AT_MOST_HOURS: i64 = 4;
 const STARTS_WITHIN_MINUTES: i64 = 2;
+/// Longer than the job may run that holds the queues back.
+const PAUSES_WITHIN_MINUTES: i64 = 2;
+/// How long the commands for the queues wait for those of another update. The next try comes soon.
+const TURN_SECONDS: i64 = 15;
+/// One of them takes about a second. With the wait above, all of a turn fit in the minute that the job has.
+const QUEUE_COMMAND_SECONDS: i64 = 15;
+/// The lock of a turn ends by itself when the panel stops. Until then no other turn may begin.
+const TURN_ENDS_SECONDS: i64 = 120;
+const _: () = assert!(TURN_ENDS_SECONDS > 2 * QUEUE_COMMAND_SECONDS * HELD_QUEUES.len() as i64);
+const _: () = assert!(TURN_SECONDS + QUEUE_COMMAND_SECONDS * HELD_QUEUES.len() as i64 <= 45);
 /// A step that installs packages can be slow. No step takes this long.
 const SILENT_AFTER_MINUTES: i64 = 60;
 /// After a reboot the server first goes back to the last good release.
@@ -266,14 +277,25 @@ pub async fn cancel(user: &User) -> laravel::Result<bool> {
     end(&mut run, PanelUpdateStatus::Cancelled, Some(user), Ending::default()).await
 }
 
+/// The commands for the queues take turns: a cleanup after one update must not come between those of the next
+/// one.
+fn queues_turn() -> laravel::Result<cache::Lock> {
+    cache::lock("panel-update:queues", TURN_ENDS_SECONDS.seconds())
+}
+
 /// Whether the update may start now. Holds the queues back first, then waits for running jobs.
 pub(crate) async fn ready(run: &mut PanelUpdate) -> laravel::Result<bool> {
     if run.step.is_none() {
-        // Written first: whatever stops this job, follow_up knows that queues may be paused.
-        update!(run { queues_paused: true }).await?;
-        for queue in HELD_QUEUES {
-            queue_command("queue:pause", queue).await?;
-        }
+        let id = run.id;
+        let hold = async || {
+            // Written first: whatever stops this job, follow_up knows that queues may be paused.
+            update!(PanelUpdate::query().filter(PanelUpdate::id.eq(id)) { queues_paused: true }).await?;
+            for queue in HELD_QUEUES {
+                queue_command("queue:pause", queue).await?;
+            }
+            Ok(())
+        };
+        queues_turn()?.block(TURN_SECONDS.seconds()).get(hold).await?;
         // Cancelled while the commands ran: nobody else would let the queues go.
         *run = PanelUpdate::find_or_fail(run.id).await?;
         if run.status != PanelUpdateStatus::Waiting {
@@ -522,20 +544,36 @@ async fn let_queues_go(run: &mut PanelUpdate) -> laravel::Result<()> {
     if !run.queues_paused {
         return Ok(());
     }
-    // A newer update may already hold them.
-    if PanelUpdate::active().await?.is_none_or(|active| !active.queues_paused) {
-        for queue in HELD_QUEUES {
-            queue_command("queue:continue", queue).await?;
+    // The job that pauses them can still be at it when a person cancels.
+    let late = run.started_at.is_some()
+        || run
+            .finished_at
+            .is_none_or(|at| older_than(at, PAUSES_WITHIN_MINUTES.minutes()));
+    let let_go = async || {
+        match PanelUpdate::active().await? {
+            // A newer update holds them now, and lets them go itself.
+            Some(active) => Ok(active.queues_paused),
+            None => {
+                for queue in HELD_QUEUES {
+                    queue_command("queue:continue", queue).await?;
+                }
+                Ok(late)
+            }
         }
+    };
+    let settled = queues_turn()?.block(TURN_SECONDS.seconds()).get(let_go).await?;
+    if settled {
+        update!(run { queues_paused: false }).await?;
     }
-    update!(run { queues_paused: false }).await?;
     Ok(())
 }
 
 /// The framework pauses queues through its own commands only.
 async fn queue_command(command: &str, queue: &str) -> laravel::Result<()> {
     let program = std::env::current_exe()?;
-    process::run([program.as_os_str(), command.as_ref(), queue.as_ref()])
+    Process::new([program.as_os_str(), command.as_ref(), queue.as_ref()])
+        .timeout(QUEUE_COMMAND_SECONDS.seconds())
+        .run()
         .await?
         .ensure_successful()?;
     Ok(())

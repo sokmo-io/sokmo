@@ -205,6 +205,7 @@ const droplet: DropletDetail = {
     tag: 'sokmo-1',
     url: 'https://cloud.digitalocean.com/droplets',
     created: false,
+    similar: null,
     may_still_run: true,
     stalled: false,
 };
@@ -234,6 +235,25 @@ it('follows the droplet until it connects', () => {
     show({ state: 'active', created: true, stalled: true });
     expect(button('Get a new command')).toBeDefined();
     expect(button('Open DigitalOcean')?.getAttribute('href')).toBe(droplet.url);
+});
+
+it('lets a person say whether a droplet that looks alike is this server', () => {
+    const post = vi.spyOn(router, 'post').mockImplementation(() => {});
+    const url = 'https://cloud.digitalocean.com/droplets/77';
+    const similar = { state: 'failed', problem: 'similar', message: 'It looks alike.', url, similar: 77 } as const;
+    show(similar);
+    expect(text()).toContain('It looks alike.');
+    expect(button('Open DigitalOcean')?.getAttribute('href')).toBe(url);
+    expect(button('Try again')).toBeUndefined();
+    expect(button('Change settings')).toBeUndefined();
+    act(() => button('Use this droplet')!.click());
+    expect(post.mock.lastCall?.slice(0, 2)).toEqual(['/servers/one/droplet', { another: false, droplet: 77 }]);
+    act(() => button('Create another')!.click());
+    expect(post.mock.lastCall?.slice(0, 2)).toEqual(['/servers/one/droplet', { another: true, droplet: 77 }]);
+
+    show(similar, false);
+    expect(button('Use this droplet')).toBeUndefined();
+    expect(button('Create another')).toBeUndefined();
 });
 
 it('gives each failure its next step', () => {

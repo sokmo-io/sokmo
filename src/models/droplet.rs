@@ -33,7 +33,7 @@ pub struct Droplet {
     /// A request was sent and nobody knows yet whether it made a droplet.
     #[default]
     pub maybe_created: bool,
-    /// The droplet's ID at DigitalOcean.
+    /// The droplet's ID at DigitalOcean. With [`DropletProblem::Similar`] it only looks like this one.
     pub droplet_id: Option<i64>,
     pub ip_address: Option<IpAddr>,
     /// The private network that Sokmo asks for. Without one, DigitalOcean takes the region's own.
@@ -81,6 +81,8 @@ pub enum DropletProblem {
     Refused,
     Busy,
     Unanswered,
+    /// There is a droplet like the one that was asked for, and Sokmo cannot tell whether it is that one.
+    Similar,
     TokenChanged,
     Gone,
     Panel,
@@ -106,6 +108,9 @@ impl DropletProblem {
             Self::Unanswered => {
                 "DigitalOcean did not say whether it made the droplet, and Sokmo can’t find it. Trying again looks for it once more before it creates one."
             }
+            Self::Similar => {
+                "DigitalOcean has a droplet with the name, size and region of this one, but Sokmo can’t tell whether it made it: its tags or its age are not what Sokmo expects. Look at it at DigitalOcean first. If it is this server, Sokmo goes on with it. If not, Sokmo creates another droplet, which costs money too."
+            }
             Self::TokenChanged => {
                 "The token changed after Sokmo asked for this droplet, and the new token does not show it. Save a token of the DigitalOcean account you used first, then try again. If that account has no droplet with the tag shown here, remove this server and create a new one."
             }
@@ -127,6 +132,9 @@ impl DropletProblem {
 }
 
 impl Droplet {
+    /// What the tag of each droplet begins with. The ID of its order comes after that.
+    pub const TAG: &str = "sokmo-";
+
     /// Why DigitalOcean refused the token that the team saved at `since`, or `None` when it worked last
     /// time or nobody used it yet.
     pub async fn token_problem(team_id: u64, since: Timestamp) -> laravel::Result<Option<&'static str>> {
@@ -147,7 +155,18 @@ impl Droplet {
 
     /// DigitalOcean allows letters, digits, `:`, `-` and `_` in a tag.
     pub fn tag(&self) -> String {
-        format!("sokmo-{}", self.public_id)
+        format!("{}{}", Self::TAG, self.public_id)
+    }
+
+    /// Whether DigitalOcean named the droplet of this request.
+    pub fn is_named(&self) -> bool {
+        self.droplet_id.is_some() && self.problem != Some(DropletProblem::Similar)
+    }
+
+    /// The number of the droplet that only looks like this server, while Sokmo asks a person about it.
+    pub fn similar(&self) -> Option<i64> {
+        self.droplet_id
+            .filter(|_| self.problem == Some(DropletProblem::Similar))
     }
 
     /// Whether a request is on its way, so nothing may forget this droplet yet. This ends on its own:

@@ -15,6 +15,14 @@ fn as_site_user(site: &SiteTarget, agent: bool, body: &str) -> String {
     format!("exec {} -c {}", as_user_prefix(!agent, &site.user), quote(body))
 }
 
+/// Reads SQL from its input, as the site's own login.
+fn psql(site: &SiteTarget) -> String {
+    format!(
+        "cd / && exec /usr/bin/psql -XAtqw -v ON_ERROR_STOP=1 -h /var/run/postgresql -p 5432 -U {0} -d {0}",
+        quote(&site.database)
+    )
+}
+
 pub enum Report {
     Database,
     Queue,
@@ -30,18 +38,32 @@ impl Report {
             Self::Database => ("site.database.status", DATABASE),
             Self::Queue => ("site.queue.status", QUEUE),
         };
-        let body = format!(
-            "cd / && exec /usr/bin/psql -XAtqw -v ON_ERROR_STOP=1 -h /var/run/postgresql -p 5432 -U {0} -d {0}",
-            quote(&site.database)
-        );
         RemoteCommand {
             key: key.into(),
-            script: as_site_user(site, agent, &body),
+            script: as_site_user(site, agent, &psql(site)),
             display: "Read site statistics".into(),
             stdin: Some(query.as_bytes().to_vec()),
             // PostgreSQL itself ends a question after 12 seconds.
             timeout: Duration::from_secs(15),
         }
+    }
+}
+
+/// Which of these databases there are in PostgreSQL on the site's own server. Every login may read the names.
+pub fn names(site: &SiteTarget, agent: bool, names: &[&str]) -> RemoteCommand {
+    let names: Vec<_> = names.iter().map(|name| format!("'{name}'")).collect();
+    RemoteCommand {
+        key: "site.database.names".into(),
+        script: as_site_user(site, agent, &psql(site)),
+        display: "Read the names of the site's databases".into(),
+        stdin: Some(
+            format!(
+                "SET search_path = pg_catalog;\nSELECT datname FROM pg_database WHERE datname IN ({});\n",
+                names.join(",")
+            )
+            .into_bytes(),
+        ),
+        timeout: Duration::from_secs(15),
     }
 }
 
@@ -255,6 +277,17 @@ mod tests {
             assert!(root.script.starts_with("exec runuser -u store -- sh -c "));
             assert_eq!(root.stdin.unwrap(), sql.as_bytes());
         }
+    }
+
+    #[test]
+    fn the_names_of_databases_are_read_with_the_sites_own_login() {
+        let command = names(&target(), true, &["store_2", "store_2_before_20261226_101500"]);
+        assert!(command.script.starts_with("exec sudo -n -u store /usr/bin/dash -c "));
+        assert_eq!(
+            String::from_utf8(command.stdin.unwrap()).unwrap(),
+            "SET search_path = pg_catalog;\nSELECT datname FROM pg_database WHERE datname IN \
+             ('store_2','store_2_before_20261226_101500');\n"
+        );
     }
 
     #[test]

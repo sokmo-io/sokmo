@@ -9,6 +9,7 @@ import { FormAlert } from '@/components/FormAlert';
 import { BrandMark, PartMark, partName } from '@/components/icons/Chips';
 import { PlaceName } from '@/components/icons/Flag';
 import { PairCard } from '@/components/ServerPair';
+import { SimilarDroplet, type Again } from '@/components/SimilarDroplet';
 import { StepBar, StepIcon } from '@/components/Steps';
 import { useNow } from '@/hooks/useNow';
 import { cn } from '@/lib/cn';
@@ -214,7 +215,7 @@ function Ticking({ since }: { since: string }) {
 function Stopped({ pair, role, manage }: { pair: MakingPair; role: 'app' | 'database'; manage: boolean }) {
     const server: MakingServer = pair[role];
     const { failure } = server;
-    const [busy, setBusy] = useState(false);
+    const [busy, setBusy] = useState<Again | null>(null);
     const [error, setError] = useState('');
     const [replacing, setReplacing] = useState(false);
     const [saving, setSaving] = useState(false);
@@ -222,19 +223,19 @@ function Stopped({ pair, role, manage }: { pair: MakingPair; role: 'app' | 'data
     // Sokmo can only offer other settings while there is surely no droplet to pay for.
     const canChange = droplet && !failure.may_still_run && !failure.scopes;
 
-    function retry() {
+    function retry(again: Again) {
         const [address, data] = !failure
             ? [`/server-pairs/${pair.id}/connection`, {}]
             : droplet
-              ? [`/servers/${server.id}/droplet`, {}]
+              ? [`/servers/${server.id}/droplet`, again]
               : [`/servers/${server.id}/provision`, { stay: true }];
         router.post(address, data, {
             preserveScroll: true,
             onStart: () => {
-                setBusy(true);
+                setBusy(again);
                 setError('');
             },
-            onFinish: () => setBusy(false),
+            onFinish: () => setBusy(null),
             onError: (errors) => setError(Object.values(errors)[0] ?? 'Couldn’t try again. Reload the page.'),
         });
     }
@@ -254,7 +255,7 @@ function Stopped({ pair, role, manage }: { pair: MakingPair; role: 'app' | 'data
                             {detail}
                         </p>
                     ))}
-                {droplet && (
+                {droplet && failure.similar === null && (
                     <p className="text-fg-2">
                         {failure.may_still_run
                             ? 'There may be a droplet, so look at DigitalOcean too.'
@@ -266,14 +267,18 @@ function Stopped({ pair, role, manage }: { pair: MakingPair; role: 'app' | 'data
             {manage && (
                 <div className="flex flex-wrap gap-2">
                     {failure?.scopes && <Button onClick={() => setReplacing(true)}>Replace token</Button>}
-                    <Button
-                        variant={failure?.scopes ? 'default' : 'primary'}
-                        loading={busy}
-                        loadingText="Trying"
-                        onClick={retry}
-                    >
-                        Try again
-                    </Button>
+                    {failure && failure.similar !== null ? (
+                        <SimilarDroplet droplet={failure.similar} busy={busy} answer={retry} />
+                    ) : (
+                        <Button
+                            variant={failure?.scopes ? 'default' : 'primary'}
+                            loading={busy !== null}
+                            loadingText="Trying"
+                            onClick={() => retry({})}
+                        >
+                            Try again
+                        </Button>
+                    )}
                     {canChange && (
                         <Button variant="default" href={`/servers/create/digitalocean?replaces=${server.id}`}>
                             Change settings

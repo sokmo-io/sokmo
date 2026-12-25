@@ -489,11 +489,45 @@ async fn a_server_that_is_away_does_not_end_a_restore(app: Application) -> larav
     let (restore, _) = Box::pin(it.told(answer("running", "building_indexes", r#","problem":null"#))).await?;
     assert_eq!(restore.error, None);
 
-    // A job that just left may still be on its way. Later it never came.
+    // It said how far the job was, so the job was there, also when the server knows nothing of it now.
     assert!(Box::pin(it.told(unknown())).await?.1);
     it.world.app.travel(4.minutes());
-    let (restore, more) = Box::pin(it.told(unknown())).await?;
+    let (restore, more) = Box::pin(it.told_names(&forgetful(), &[])).await?;
+    assert!(!more && restore.status == RestoreStatus::Restoring);
+    let error = restore.error.unwrap();
+    assert!(error.contains("has lost its record of this job"), "{error}");
+    it.world.app.travel(1.hour());
+    let (restore, _) = Box::pin(it.told_names(&forgetful(), &[])).await?;
+    assert_eq!(restore.status, RestoreStatus::Failed);
+    let error = restore.error.unwrap();
+    assert!(error.contains("did not get to its end"), "{error}");
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn a_restore_that_never_came_to_the_server_says_so(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Restores::new(app)).await?;
+    Box::pin(it.requested()).await?;
+    Box::pin(it.sent()).await?;
+    // A job that just left may still be on its way. Later it never came, once the names say so too.
+    assert!(Box::pin(it.told(unknown())).await?.1);
+    it.world.app.travel(4.minutes());
+    let (restore, _) = Box::pin(it.told(unknown())).await?;
+    assert_eq!(restore.status, RestoreStatus::Restoring);
+    assert!(restore.error.unwrap().contains("does not know this job"));
+    let (restore, more) = Box::pin(it.told_names(&forgetful(), &[])).await?;
     assert!(!more && restore.status == RestoreStatus::Failed);
+    assert!(restore.error.unwrap().contains("never started"));
+
+    // What the server told about an earlier job says nothing about the one of now.
+    let ready = Box::pin(it.ready()).await?;
+    it.world.app.travel(1.minute());
+    Box::pin(it.switch(&ready, &it.world.site.name)).await.assert_redirect();
+    Box::pin(it.sent()).await?;
+    it.world.app.travel(4.minutes());
+    let (restore, _) = Box::pin(it.told_names(&forgetful(), &[&ready.restored_name])).await?;
+    assert_eq!(restore.status, RestoreStatus::Ready);
+    assert!(restore.error.unwrap().contains("never started"));
     Ok(())
 }
 
@@ -541,8 +575,10 @@ async fn a_restore_on_its_way_to_the_server_is_not_called_stopped(app: Applicati
     Box::pin(it.delete(&restore, "/run")).await.assert_invalid(&["restore"]);
     assert_eq!(it.latest().await?.status, RestoreStatus::Restoring);
 
-    // It never came.
+    // It never came, and there is no database of it.
     it.world.app.travel(4.minutes());
+    let own = FakeResponse::ok().stdout(it.world.site.database_name());
+    runner.on_key("site.database.names", own);
     Box::pin(it.delete(&restore, "/run")).await.assert_redirect();
     assert_eq!(it.latest().await?.status, RestoreStatus::Stopped);
     Ok(())
@@ -956,13 +992,379 @@ async fn a_server_that_waits_for_its_postgresql_is_not_called_unreachable(app: A
             "so Sokmo does not know yet which database the site uses.",
         ),
     ] {
+        assert!(!it.page_is_unsure().await);
         let (waits, more) = Box::pin(it.told(FakeResponse::exit(1).stderr(said))).await?;
         assert!(more && waits.status == RestoreStatus::Switching);
         assert!(waits.error.as_ref().unwrap().contains(words), "{:?}", waits.error);
+        // The page marks no database as the one in use until the server answers.
+        assert!(it.page_is_unsure().await);
+        let running = answer("running", "switching_database", r#","problem":null"#);
+        assert_eq!(Box::pin(it.told(running)).await?.0.error, None);
     }
     let done = answer("succeeded", "switching_database", r#","problem":null"#);
     let (live, _) = Box::pin(it.told(done)).await?;
     assert_eq!((live.status, live.error), (RestoreStatus::Live, None));
+    assert!(!it.page_is_unsure().await);
+    Ok(())
+}
+
+/// The server has a record of the job, and nobody can read it. systemd knows whether the job still works.
+fn unreadable(unit: &str) -> FakeRunner {
+    let runner = server(AGENT);
+    let damaged = "Error: Damaged job status\n\nCaused by:\n    EOF while parsing a value at line 1 column 0";
+    runner.on_key("job.status", FakeResponse::exit(1).stderr(damaged));
+    runner.on_key("job.unit", FakeResponse::ok().stdout(unit));
+    runner
+}
+
+/// A server that removed its record, as it does after seven days.
+fn forgetful() -> FakeRunner {
+    let runner = server(AGENT);
+    runner.on_key("job.status", unknown());
+    runner
+}
+
+impl Restores {
+    /// Asks a server on which PostgreSQL has the site's database and these ones.
+    async fn told_names(&self, runner: &FakeRunner, names: &[&str]) -> laravel::Result<(BackupRestore, bool)> {
+        let own = FakeResponse::ok().stdout(self.world.site.database_name());
+        let answer = names.iter().fold(own, |answer, name| answer.stdout(*name));
+        runner.on_key("site.database.names", answer);
+        Box::pin(self.advance(runner)).await
+    }
+
+    /// Whether the Backups tab says that nobody knows which database the site uses.
+    async fn page_is_unsure(&self) -> bool {
+        let path = format!("/sites/{}/backups", self.world.site.public_id);
+        let page = self.world.app.get(path).acting_as(&self.world.owner);
+        let page = Box::pin(page.into_future()).await;
+        page.assert_ok().assert_inertia().page().props["backups"]["restore"]["unsure"] == json!(true)
+    }
+}
+
+#[laravel::test(app = local_storage)]
+async fn an_unreadable_record_does_not_hold_the_server(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Restores::new(app)).await?;
+    Box::pin(it.requested()).await?;
+    Box::pin(it.sent()).await?;
+    it.world.app.travel(2.hours());
+    let (restore, more) = Box::pin(it.advance(&unreadable("active"))).await?;
+    assert!(more && restore.status == RestoreStatus::Restoring);
+
+    // The job ended, and nobody can say how. The second database may be there, so the page names it, and
+    // the restore stays until that is known.
+    let (restore, more) = Box::pin(it.advance(&unreadable("failed"))).await?;
+    assert!(!more && restore.status == RestoreStatus::Restoring);
+    let error = restore.error.unwrap();
+    assert!(error.contains("does not know how it ended"), "{error}");
+    assert!(error.contains(&restore.restored_name), "{error}");
+    let backup = Box::pin(it.world.request()).await?;
+    assert!(Box::pin(it.world.start(&backup)).await?.1);
+    Box::pin(it.world.follow(&backup, job(&backup, "failed", 0, r#""dump_failed""#))).await?;
+
+    // PostgreSQL answers again.
+    let (ready, _) = Box::pin(it.told_names(&unreadable("failed"), &[&restore.restored_name])).await?;
+    assert_eq!((ready.status, &ready.error), (RestoreStatus::Ready, &None));
+    Box::pin(it.remove(&ready, &ready.restored_name))
+        .await
+        .assert_redirect();
+    Box::pin(it.sent()).await?;
+    it.world.app.travel(2.hours());
+    let (restore, _) = Box::pin(it.advance(&unreadable("inactive"))).await?;
+    assert_eq!(restore.status, RestoreStatus::Ready);
+    assert!(restore.error.unwrap().contains("whether the copy was removed"));
+    Ok(())
+}
+
+/// The record can be gone early too, and a database server elsewhere never says the names.
+#[laravel::test(app = local_storage)]
+async fn a_switch_that_nobody_can_explain_keeps_both_names(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Restores::new(app)).await?;
+    let ready = Box::pin(it.ready()).await?;
+    Box::pin(it.switch(&ready, &it.world.site.name)).await.assert_redirect();
+    Box::pin(it.sent()).await?;
+    let kept = it.latest().await?.kept_name.unwrap();
+    for passed in [10.minutes(), 2.hours()] {
+        it.world.app.travel(passed);
+        let (unsure, more) = Box::pin(it.advance(&forgetful())).await?;
+        assert!(!more && unsure.status == RestoreStatus::Switching);
+        assert_eq!(unsure.kept_name.as_ref(), Some(&kept));
+        let error = unsure.error.unwrap();
+        assert!(error.contains("Sokmo does not know"), "{error}");
+        assert!(!error.contains("never started"), "{error}");
+        // From the first moment on, and not only when the job is surely over.
+        assert!(it.page_is_unsure().await);
+    }
+    // The server is free for other work.
+    let backup = Box::pin(it.world.request()).await?;
+    assert!(Box::pin(it.world.start(&backup)).await?.1);
+    Box::pin(it.world.follow(&backup, job(&backup, "failed", 0, r#""dump_failed""#))).await?;
+
+    // Whoever deletes the site sees both names that the other database can have.
+    let path = format!("/sites/{}", it.world.site.public_id);
+    let both = format!("{} or {kept}", ready.restored_name);
+    let page = it.world.app.get(format!("{path}/settings"));
+    let page = Box::pin(page.acting_as(&it.world.owner).into_future()).await;
+    page.assert_inertia().equals("database_copy.name", &both);
+    let delete = async |copy: &str| {
+        let site = &it.world.site.name;
+        let body = json!({ "confirmation": site, "drop_database": true, "forget": false, "database_copy": copy });
+        Box::pin(it.delete_with(&path, body)).await
+    };
+    delete(&ready.restored_name)
+        .await
+        .assert_status(422)
+        .assert_invalid(&["drop_database"]);
+    delete(&both).await.assert_redirect();
+    assert!(Box::pin(it.removal_job(&server(AGENT))).await?.is_none());
+    let entry = AuditLog::query().order_by(AuditLog::id.desc()).first_or_fail().await?;
+    assert_eq!(entry.meta.unwrap()["names"], json!([ready.database_name, both]));
+    Ok(())
+}
+
+/// The databases stay on the server, so a new site must not get one of their names.
+#[laravel::test(app = local_storage)]
+async fn a_site_that_goes_leaves_both_names_of_an_unexplained_switch(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Restores::new(app)).await?;
+    let ready = Box::pin(it.ready()).await?;
+    let mut site = Site::find_or_fail(it.world.site.id).await?;
+    update!(site { database: "local" }).await?;
+    Box::pin(it.switch(&ready, &it.world.site.name)).await.assert_redirect();
+    Box::pin(it.sent()).await?;
+    let kept = it.latest().await?.kept_name.unwrap();
+    it.world.app.travel(2.hours());
+    Box::pin(it.advance(&forgetful())).await?;
+    Box::pin(it.remove_site(false)).await.assert_redirect();
+    assert!(Box::pin(it.removal_job(&server(AGENT))).await?.is_none());
+    let mut names = kept_databases::names_on(site.server_id).await?;
+    names.sort();
+    assert_eq!(names, [site.database_name(), kept, ready.restored_name]);
+    Ok(())
+}
+
+/// A person kept the databases, so what a restore may have left stays too, and its name stays taken.
+#[laravel::test(app = local_storage)]
+async fn a_site_that_goes_keeps_a_copy_that_nobody_can_explain(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Restores::new(app)).await?;
+    let mut site = Site::find_or_fail(it.world.site.id).await?;
+    update!(site { database: "local" }).await?;
+    Box::pin(it.requested()).await?;
+    Box::pin(it.sent()).await?;
+    let lost = || {
+        let runner = unreadable("failed");
+        let damaged = "Error: Damaged job status\n\nCaused by:\n    EOF while parsing a value at line 1 column 0";
+        runner.on_key("job.stop", FakeResponse::exit(1).stderr(damaged));
+        runner
+    };
+
+    // PostgreSQL can still be at it, so the site waits, and nothing is removed behind its back.
+    it.world.app.travel(10.minutes());
+    Box::pin(it.advance(&lost())).await?;
+    Box::pin(it.remove_site(false)).await.assert_redirect();
+    let waits = Box::pin(it.removal_job(&lost()))
+        .await?
+        .expect("the site is still there");
+    assert!(waits.removal_error.unwrap().contains("how the restore"));
+    let restore = it.latest().await?;
+    assert_eq!(restore.status, RestoreStatus::Restoring);
+    assert!(restore.job_id.is_some());
+
+    // Later nothing works on it any more, and the site goes without it.
+    it.world.app.travel(2.hours());
+    Box::pin(it.advance(&lost())).await?;
+    Box::pin(it.remove_site(false)).await.assert_redirect();
+    let runner = lost();
+    assert!(Box::pin(it.removal_job(&runner)).await?.is_none());
+    assert!(
+        !runner.keys().iter().any(|key| key == "job.start"),
+        "{:?}",
+        runner.keys()
+    );
+    let mut names = kept_databases::names_on(site.server_id).await?;
+    names.sort();
+    assert_eq!(names, [site.database_name(), restore.restored_name]);
+    Box::pin(restores::move_along()).await?;
+    assert_eq!(it.latest().await?.status, RestoreStatus::Removed);
+    Ok(())
+}
+
+/// Somebody deletes the site and keeps its databases, and somebody else presses Stop on an open page.
+#[laravel::test(app = local_storage)]
+async fn stop_removes_no_copy_of_a_site_that_is_leaving(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Restores::new(app)).await?;
+    Box::pin(it.requested()).await?;
+    Box::pin(it.sent()).await?;
+    it.world.app.travel(2.hours());
+    let (unsure, _) = Box::pin(it.advance(&unreadable("failed"))).await?;
+    Box::pin(it.remove_site(false)).await.assert_redirect();
+    let runner = unreadable("failed");
+    let damaged = "Error: Damaged job status\n\nCaused by:\n    EOF while parsing a value at line 1 column 0";
+    runner.on_key("job.stop", FakeResponse::exit(1).stderr(damaged));
+    Box::pin(restores::stop(&it.world.owner, &remote(&runner), &unsure)).await?;
+    let now = it.latest().await?;
+    assert_eq!((now.status, now.job_id), (RestoreStatus::Restoring, unsure.job_id));
+    Ok(())
+}
+
+/// The job is over and may have left a database, so Sokmo removes what is there before it forgets the name.
+#[laravel::test(app = local_storage)]
+async fn a_stopped_restore_that_nobody_can_explain_is_cleaned_up(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Restores::new(app)).await?;
+    Box::pin(it.requested()).await?;
+    Box::pin(it.sent()).await?;
+    it.world.app.travel(2.hours());
+    let (unsure, _) = Box::pin(it.advance(&unreadable("failed"))).await?;
+    let removed = Box::pin(it.remove_site(true)).await;
+    removed.assert_status(422).assert_invalid(&["drop_database"]);
+
+    let runner = unreadable("failed");
+    let damaged = "Error: Damaged job status\n\nCaused by:\n    EOF while parsing a value at line 1 column 0";
+    runner.on_key("job.stop", FakeResponse::exit(1).stderr(damaged));
+    remote(&runner).install(&it.world.app);
+    Box::pin(it.delete(&unsure, "/run")).await.assert_redirect();
+    let removing = it.latest().await?;
+    assert_eq!((removing.status, removing.job_id), (RestoreStatus::Removing, None));
+    match Box::pin(it.sent()).await?.work {
+        JobWork::RemoveCopy { copy, .. } => assert_eq!(copy, unsure.restored_name),
+        _ => panic!("not the removal of the copy"),
+    }
+
+    // The server loses that one too. Nobody may switch to a database that may be half of one.
+    it.world.app.travel(2.hours());
+    let (left, _) = Box::pin(it.advance(&unreadable("failed"))).await?;
+    assert_eq!(left.status, RestoreStatus::Ready);
+    Box::pin(it.switch(&left, &it.world.site.name))
+        .await
+        .assert_invalid(&["restore"]);
+    let without_a_name = Box::pin(it.remove_site(true)).await;
+    without_a_name.assert_status(422).assert_invalid(&["drop_database"]);
+    Box::pin(it.remove(&left, &left.restored_name)).await.assert_redirect();
+    Box::pin(it.sent()).await?;
+    let done = answer("succeeded", "removing_database", r#","problem":null"#);
+    assert_eq!(Box::pin(it.told(done)).await?.0.status, RestoreStatus::Removed);
+    Ok(())
+}
+
+/// The connection broke while the job was on its way, and the server does not know it yet.
+#[laravel::test(app = local_storage)]
+async fn a_switch_that_can_still_arrive_is_not_called_refused(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Restores::new(app)).await?;
+    let ready = Box::pin(it.ready()).await?;
+    Box::pin(it.switch(&ready, &it.world.site.name)).await.assert_redirect();
+    let runner = forgetful();
+    runner.on_key("job.start", FakeResponse::exit(255));
+    let (restore, more) = Box::pin(it.advance(&runner)).await?;
+    assert!(more && restore.job_id.is_some(), "{:?}", restore.error);
+    assert_eq!(restore.status, RestoreStatus::Switching);
+    assert!(restore.kept_name.is_some());
+    let done = answer("succeeded", "switching_database", r#","problem":null"#);
+    assert_eq!(Box::pin(it.told(done)).await?.0.status, RestoreStatus::Live);
+    Ok(())
+}
+
+/// An hour after the way back was sent, a deploy may start. It ran on the site's own database already.
+#[laravel::test(app = local_storage)]
+async fn a_deploy_before_the_way_back_was_confirmed_is_not_missed(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Restores::new(app)).await?;
+    let release = Release::factory().for_(Release::site, &it.world.site).create().await?;
+    let live = Box::pin(it.live()).await?;
+    Box::pin(it.delete(&live, "/switch")).await.assert_redirect();
+    Box::pin(it.sent()).await?;
+    it.world.app.travel(90.minutes());
+    assert!(!restores::switching(&it.world.site).await?);
+    went_live(&it, &release, true).await?;
+    let (back, _) = Box::pin(it.told_names(&unreadable("failed"), &[&live.restored_name])).await?;
+    assert_eq!(back.status, RestoreStatus::Ready);
+    assert!(!restores::deploy_again(&back).await?);
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn without_a_record_the_names_say_which_database_the_site_uses(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Restores::new(app)).await?;
+    let ready = Box::pin(it.ready()).await?;
+    let restored = ready.restored_name.as_str();
+
+    // The panel was away for longer than the server keeps the end of a job.
+    Box::pin(it.switch(&ready, &it.world.site.name)).await.assert_redirect();
+    Box::pin(it.sent()).await?;
+    let kept = it.latest().await?.kept_name.unwrap();
+    it.world.app.travel(8.days());
+    let (live, _) = Box::pin(it.told_names(&forgetful(), &[&kept])).await?;
+    assert_eq!(
+        (live.status, live.kept_name.as_ref(), live.error),
+        (RestoreStatus::Live, Some(&kept), None)
+    );
+    assert!(live.switched_at.is_some());
+
+    // The way back did not happen: the restored database still has the site's name.
+    Box::pin(it.delete(&ready, "/switch")).await.assert_redirect();
+    Box::pin(it.sent()).await?;
+    it.world.app.travel(8.days());
+    let (live, _) = Box::pin(it.told_names(&forgetful(), &[&kept])).await?;
+    assert_eq!(
+        (live.status, live.kept_name.as_ref()),
+        (RestoreStatus::Live, Some(&kept))
+    );
+    assert!(live.error.unwrap().contains("kept their names"));
+
+    // Nobody can say it, so Sokmo does not. It keeps both names, and other work goes on.
+    Box::pin(it.delete(&ready, "/switch")).await.assert_redirect();
+    Box::pin(it.sent()).await?;
+    it.world.app.travel(8.days());
+    let silent = Box::pin(it.advance(&forgetful())).await?;
+    let both = Box::pin(it.told_names(&forgetful(), &[&kept, restored])).await?;
+    for (unsure, more) in [silent, both] {
+        assert!(!more && unsure.status == RestoreStatus::Returning);
+        assert_eq!(unsure.kept_name.as_ref(), Some(&kept));
+        let error = unsure.error.unwrap();
+        assert!(error.contains("does not know which database the site uses"), "{error}");
+    }
+    assert!(!restores::switching(&it.world.site).await?);
+    let backup = Box::pin(it.world.request()).await?;
+    assert!(Box::pin(it.world.start(&backup)).await?.1);
+
+    let (back, _) = Box::pin(it.told_names(&forgetful(), &[restored])).await?;
+    assert_eq!((back.status, back.kept_name), (RestoreStatus::Ready, None));
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn without_a_record_the_names_say_whether_a_copy_is_there(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Restores::new(app)).await?;
+    let restored = Box::pin(it.requested()).await?.restored_name;
+    Box::pin(it.sent()).await?;
+    it.world.app.travel(8.days());
+    // It has its name only when all of it is there.
+    let (ready, _) = Box::pin(it.told_names(&forgetful(), &[&restored])).await?;
+    assert_eq!((ready.status, ready.tables), (RestoreStatus::Ready, None));
+
+    for (left, status) in [
+        (vec![restored.as_str()], RestoreStatus::Ready),
+        (vec![], RestoreStatus::Removed),
+    ] {
+        Box::pin(it.remove(&ready, &restored)).await.assert_redirect();
+        Box::pin(it.sent()).await?;
+        it.world.app.travel(8.days());
+        let (after, _) = Box::pin(it.told_names(&forgetful(), &left)).await?;
+        assert_eq!(after.status, status);
+    }
+    Ok(())
+}
+
+/// PostgreSQL can still be busy with the names after the job is gone, so a "no" counts only later.
+#[laravel::test(app = local_storage)]
+async fn an_unreadable_switch_is_not_called_undone_too_early(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Restores::new(app)).await?;
+    let ready = Box::pin(it.ready()).await?;
+    let restored = ready.restored_name.as_str();
+    Box::pin(it.switch(&ready, &it.world.site.name)).await.assert_redirect();
+    Box::pin(it.sent()).await?;
+    let (restore, _) = Box::pin(it.told_names(&unreadable("failed"), &[restored])).await?;
+    assert_eq!(restore.status, RestoreStatus::Switching);
+    it.world.app.travel(61.minutes());
+    let (restore, _) = Box::pin(it.told_names(&unreadable("failed"), &[restored])).await?;
+    assert_eq!((restore.status, restore.kept_name), (RestoreStatus::Ready, None));
     Ok(())
 }
 

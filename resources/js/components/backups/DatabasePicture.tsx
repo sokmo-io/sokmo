@@ -28,7 +28,8 @@ const ends = ['M0 50H50V25H100', 'M0 50H50V75H100'];
 
 /**
  * The site and its two databases: its own above, the one from the backup below. A solid line joins
- * the site to the one it uses. A dashed line shows the one it will use after this action.
+ * the site to the one it uses. A dashed line shows the one it will use after this action. Without
+ * `used`, nobody knows which one it uses, and no box says that it does.
  */
 export function DatabasePicture({
     site,
@@ -40,7 +41,7 @@ export function DatabasePicture({
 }: {
     site: string;
     boxes: [DatabaseBox, DatabaseBox];
-    used: Place;
+    used?: Place;
     next?: Place;
     /** The site has no database for some seconds. */
     broken?: boolean;
@@ -50,15 +51,18 @@ export function DatabasePicture({
     const root = useRef<HTMLDivElement>(null);
     const tag = useRef<HTMLSpanElement>(null);
     const wire = useRef<SVGPathElement>(null);
-    const before = useRef({ used, top: 0 });
+    const before = useRef<{ used?: Place; top: number }>({ used, top: 0 });
 
     // When the site changes its database, the tag goes to the other box, and the wire follows.
     useLayoutEffect(() => {
-        if (!tag.current || !root.current) return;
+        if (!tag.current || !root.current) {
+            before.current = { used, top: 0 };
+            return;
+        }
         const top = tag.current.getBoundingClientRect().top - root.current.getBoundingClientRect().top;
         const from = before.current;
         before.current = { used, top };
-        if (from.used === used || !canMove() || !tag.current.animate) return;
+        if (from.used === undefined || from.used === used || !canMove() || !tag.current.animate) return;
         tag.current.animate([{ transform: `translateY(${from.top - top}px)` }, { transform: 'none' }], {
             duration: 480,
             easing: EASE_IN_OUT,
@@ -104,15 +108,26 @@ export function DatabasePicture({
                         vectorEffect="non-scaling-stroke"
                     />
                 )}
-                <path
-                    ref={wire}
-                    d={ends[used]}
-                    fill="none"
-                    stroke={broken ? 'var(--color-cell-warn)' : 'var(--color-cell-ok)'}
-                    strokeWidth="2"
-                    strokeDasharray={broken ? '4 5' : undefined}
-                    vectorEffect="non-scaling-stroke"
-                />
+                {used === undefined ? (
+                    <path
+                        d={ends.join('')}
+                        fill="none"
+                        stroke="var(--color-cell-warn)"
+                        strokeWidth="2"
+                        strokeDasharray="4 5"
+                        vectorEffect="non-scaling-stroke"
+                    />
+                ) : (
+                    <path
+                        ref={wire}
+                        d={ends[used]}
+                        fill="none"
+                        stroke={broken ? 'var(--color-cell-warn)' : 'var(--color-cell-ok)'}
+                        strokeWidth="2"
+                        strokeDasharray={broken ? '4 5' : undefined}
+                        vectorEffect="non-scaling-stroke"
+                    />
+                )}
             </svg>
             <ul className="grid min-w-0 grid-rows-[1fr_1fr] gap-2">
                 {boxes.map((box, index) => (

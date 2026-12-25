@@ -422,6 +422,125 @@ async fn an_update_in_line_can_be_cancelled_but_a_running_one_cannot(app: Applic
     Ok(())
 }
 
+/// The commands of a cleanup and of the next update take turns, so the queues stay as the newer one wants.
+#[laravel::test]
+async fn a_late_cleanup_does_not_let_the_queues_of_a_newer_update_go(app: Application) -> laravel::Result<()> {
+    let processes = process::fake();
+    let server = Server::new(&app, "accepted\n")?;
+    let mut old = run(Waiting).await?;
+    update!(old {
+        status: Cancelled,
+        queues_paused: true,
+        finished_at: laravel::now().minus(1.hours()).timestamp()
+    })
+    .await?;
+
+    // The cleanup comes while the commands of another update still run.
+    let turn = laravel::cache::lock("panel-update:queues", 1.minutes())?;
+    assert!(turn.acquire().await?);
+    let newer = async {
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        assert_eq!(queue_commands(&processes), Vec::<String>::new());
+        let mut newer = run(Waiting).await?;
+        update!(newer { queues_paused: true }).await?;
+        turn.release().await
+    };
+    let _queue = queue::fake();
+    let updater = server.updater();
+    let (cleaned, released) = tokio::join!(panel_updates::follow_up(&updater), newer);
+    cleaned?;
+    assert!(released?);
+    assert_eq!(queue_commands(&processes), Vec::<String>::new());
+    assert!(!PanelUpdate::find_or_fail(old.id).await?.queues_paused);
+
+    // And the other way round: nothing is held back between the commands of a cleanup.
+    assert!(turn.acquire().await?);
+    let cleanup = async {
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        assert_eq!(queue_commands(&processes), Vec::<String>::new());
+        turn.release().await
+    };
+    let (held, released) = tokio::join!(async { app.job(StartPanelUpdate).await }, cleanup);
+    held.assert_released_after(3.seconds());
+    assert!(released?);
+    assert_eq!(queue_commands(&processes), PAUSED);
+    Ok(())
+}
+
+/// A command that hangs ends before the turn does, so no other one comes between two of the same turn.
+#[laravel::test]
+async fn the_commands_for_the_queues_end_within_their_turn(app: Application) -> laravel::Result<()> {
+    let processes = process::fake();
+    let server = Server::new(&app, "accepted\n")?;
+    run(Waiting).await?;
+    app.job(StartPanelUpdate).await.assert_released_after(3.seconds());
+    let mut ended = run(Cancelled).await?;
+    update!(ended {
+        queues_paused: true,
+        finished_at: laravel::now().minus(1.hours()).timestamp()
+    })
+    .await?;
+    update!(PanelUpdate::query().filter(PanelUpdate::id.ne(ended.id)) {
+        status: Cancelled,
+        finished_at: laravel::now().minus(1.hours()).timestamp()
+    })
+    .await?;
+    panel_updates::follow_up(&server.updater()).await?;
+    let ran = processes.ran();
+    let held = ran.iter().filter(|process| process.command().contains(" queue:"));
+    let limits: Vec<_> = held.map(|process| process.timeout().unwrap()).collect();
+    assert!(limits.len() >= 4);
+    // Two of them, and the wait before them, fit in the minute that the job has.
+    let limit = laravel::time::ExactDuration::from(std::time::Duration::from_secs(15));
+    assert!(limits.iter().all(|time| *time <= limit), "{limits:?}");
+    Ok(())
+}
+
+/// The job that holds the queues back has sent only its first command. The other one lands after the
+/// cancellation let them go, and then its worker stops.
+#[laravel::test]
+async fn a_pause_that_lands_after_the_cancellation_does_not_stay(app: Application) -> laravel::Result<()> {
+    let processes = process::fake();
+    let server = Server::new(&app, "accepted\n")?;
+    let (owner, _) = support::owner().await?;
+    let mut update = run(Waiting).await?;
+    update!(update { queues_paused: true }).await?;
+    app.delete("/settings/about/update")
+        .acting_as(&owner)
+        .await
+        .assert_redirect();
+    assert_eq!(latest().await?.status, Cancelled);
+    assert_eq!(queue_commands(&processes), RESUMED[2..], "deploys go on at once");
+
+    // That job stops after a minute at the latest.
+    app.travel(3.minutes());
+    for _ in 0..2 {
+        panel_updates::follow_up(&server.updater()).await?;
+        let again = [&RESUMED[2..], &RESUMED[2..]].concat();
+        assert_eq!(queue_commands(&processes), again, "once more, and not for ever");
+        assert!(!latest().await?.queues_paused);
+    }
+
+    // What a newer update holds back stays so.
+    let mut old = run(Waiting).await?;
+    update!(old {
+        status: Cancelled,
+        queues_paused: true,
+        finished_at: laravel::now().minus(1.hours()).timestamp()
+    })
+    .await?;
+    let before = queue_commands(&processes).len();
+    let mut newer = run(Waiting).await?;
+    let _queue = queue::fake();
+    for (holds, left) in [(false, true), (true, false)] {
+        update!(newer { queues_paused: holds }).await?;
+        panel_updates::follow_up(&server.updater()).await?;
+        assert_eq!(PanelUpdate::find_or_fail(old.id).await?.queues_paused, left);
+    }
+    assert_eq!(queue_commands(&processes).len(), before);
+    Ok(())
+}
+
 #[laravel::test]
 async fn a_finished_update_is_recorded_and_deploys_go_on(app: Application) -> laravel::Result<()> {
     let processes = process::fake();

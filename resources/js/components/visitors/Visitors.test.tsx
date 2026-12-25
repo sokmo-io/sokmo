@@ -244,6 +244,7 @@ it('does not ask that for any other site', () => {
 it('shows the second database that goes along, and names the one that was seen', () => {
     const copy: DatabaseCopy = {
         name: 'shop_restored_1',
+        unsure: false,
         backup_at: '2026-12-20T02:00:00Z',
         switched_at: null,
         bytes: 2048,
@@ -282,6 +283,22 @@ it('shows the second database that goes along, and names the one that was seen',
     expect(remove.mock.calls[1][1]).toMatchObject({ database_copy: 'shop_before_1' });
 });
 
+it('names both databases that can be left when nobody knows which one the site uses', () => {
+    const name = 'shop_restored_1 or shop_before_1';
+    removal(
+        { default_for: [] },
+        { name, unsure: true, backup_at: '2026-12-20T02:00:00Z', switched_at: null, bytes: null },
+    );
+    expect(dialog().textContent).toContain('A second database. Sokmo does not know which of these names it has');
+    expect(dialog().textContent).toContain(name);
+    expect(dialog().textContent).not.toContain('The database restored from');
+    act(() => dialog().querySelector<HTMLInputElement>('input[type=checkbox]')!.click());
+    press('Continue', dialog());
+    type(dialog().querySelector('input') as HTMLInputElement, 'shop');
+    press('Delete site', dialog());
+    expect(remove.mock.calls[0][1]).toMatchObject({ drop_database: true, database_copy: name });
+});
+
 it('sends what the picture said about the files, and begins again when that changed', () => {
     removal({ server_unreachable: true });
     expect(dialog().textContent).toContain('The site and its files, if the server still runs');
@@ -310,6 +327,7 @@ it('sends what the picture said about the files, and begins again when that chan
 it('does not take the choice about the database along to a server that stopped answering', () => {
     const copy: DatabaseCopy = {
         name: 'shop_restored_1',
+        unsure: false,
         backup_at: '2026-12-20T02:00:00Z',
         switched_at: null,
         bytes: 1,
@@ -363,6 +381,7 @@ it('sends the login that the picture named, and begins again when another one cl
 it('lets go of the database when its server stops answering', () => {
     const copy: DatabaseCopy = {
         name: 'shop_restored_1',
+        unsure: false,
         backup_at: '2026-12-20T02:00:00Z',
         switched_at: null,
         bytes: 1,

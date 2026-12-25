@@ -216,6 +216,7 @@ const refused: MakingServer['failure'] = {
     message: 'DigitalOcean has no room for this size now.',
     detail: 'size unavailable',
     may_still_run: false,
+    similar: null,
     url: 'https://cloud.digitalocean.com/droplets',
     scopes: null,
 };
@@ -243,6 +244,20 @@ it('says which server stopped, and tries only that one again', () => {
     show({ state: 'failed', problem: 'database', message: 'The database program could not be installed.' });
     press('Try again');
     expect(post.mock.lastCall?.[0]).toBe('/server-pairs/pair-1/connection');
+});
+
+it('lets a person say whether a droplet that looks alike is one of the pair', () => {
+    const post = vi.spyOn(router, 'post').mockImplementation(() => {});
+    const url = 'https://cloud.digitalocean.com/droplets/77';
+    const failure = { ...refused, message: 'It looks alike.', detail: null, may_still_run: true, similar: 77, url };
+    show({ state: 'making', network: null, database: server('db-1', { failure }) });
+    expect(document.querySelector(`a[href="${url}"]`)).not.toBeNull();
+    expect(text()).not.toContain('Try again');
+    expect(text()).not.toContain('There may be a droplet');
+    press('Use this droplet');
+    expect(post.mock.lastCall?.slice(0, 2)).toEqual(['/servers/db-1/droplet', { another: false, droplet: 77 }]);
+    press('Create another');
+    expect(post.mock.lastCall?.slice(0, 2)).toEqual(['/servers/db-1/droplet', { another: true, droplet: 77 }]);
 });
 
 it('says that nobody knows how a lost installation ended', () => {

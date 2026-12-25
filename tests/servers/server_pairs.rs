@@ -11,9 +11,9 @@ use crate::support::{FakeRemote, SignsIn as _};
 use app::actions::{droplets, server_pairs, server_removal};
 use app::jobs::{ConnectServerPair, CreateDroplet, InstallDatabase};
 use app::models::{
-    ApiToken, ConnectToken, DigitaloceanAccount, Droplet, DropletState, Membership, PairNetwork, PairProblem,
-    PairState, ProgramState, Project, Server, ServerDatabase, ServerMetric, ServerPair, ServerRole, ServerStatus, Site,
-    Team, TeamRole, User,
+    ApiToken, ConnectToken, DigitaloceanAccount, Droplet, DropletProblem, DropletState, Membership, PairNetwork,
+    PairProblem, PairState, ProgramState, Project, Server, ServerDatabase, ServerMetric, ServerPair, ServerRole,
+    ServerStatus, Site, Team, TeamRole, User,
 };
 use app::services::remote::{Connection, Remote};
 use app::services::ssh_keys;
@@ -321,10 +321,37 @@ async fn one_server_fails_and_the_other_goes_on(app: Application) -> laravel::Re
         .equals("making.0.app.failure", Value::Null)
         .equals("making.0.database.failure.part", "droplet")
         .equals("making.0.database.failure.may_still_run", false)
+        .equals("making.0.database.failure.similar", Value::Null)
         .equals("making.0.database.steps.0.status", "failed");
 
+    // A droplet that only looks like one of the two: the card says which one, and the answer names it.
+    let retry = format!("/servers/{}/droplet", data.public_id);
+    let failed = droplet(&data).await?;
+    let similar = async |problem: DropletProblem, number: Option<i64>, maybe_created: bool| {
+        update!(Droplet::query().filter(Droplet::id.eq(failed.id)) {
+            problem: Some(problem),
+            droplet_id: number,
+            maybe_created,
+        })
+        .await
+    };
+    similar(DropletProblem::Similar, Some(77), true).await?;
+    app.get(&url)
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("making.0.database.failure.similar", 77);
+    app.post(&retry)
+        .signed_in_as(&user)
+        .from(&url)
+        .json(json!({ "another": true, "droplet": 78 }))
+        .await
+        .assert_invalid(&["droplet"]);
+    assert_eq!(droplet(&data).await?.state, DropletState::Failed);
+    similar(failed.problem.unwrap(), None, false).await?;
+
     // Trying again is for that one alone, and stays on the page.
-    app.post(format!("/servers/{}/droplet", data.public_id))
+    app.post(&retry)
         .signed_in_as(&user)
         .from(&url)
         .await

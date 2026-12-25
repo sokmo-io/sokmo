@@ -92,6 +92,9 @@ impl ChangeMainDomain {
             if change.state != DomainChangeState::Queued {
                 return Ok(Claim::Gone);
             }
+            if !change.unfinished() {
+                return Ok(Claim::Refused(SiteDomainChange::TOO_LATE));
+            }
             if site.domain != change.from_domain || Domains::of(&site).role(&change.to_domain).is_none() {
                 return Ok(Claim::Refused("The domains of this site changed in the meantime."));
             }

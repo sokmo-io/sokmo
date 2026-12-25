@@ -314,6 +314,7 @@ const status: StatusPageDomain = {
     addresses: [],
     checked_at: '2026-12-22T01:00:00Z',
     https_since: null,
+    unanswered: false,
     live: false,
 };
 
@@ -562,6 +563,11 @@ it('says what the panel sees of a domain and what to do', () => {
         [{ state: 'ready' }, { published: false }, 'when you publish the page'],
         [{ state: 'ready', https_since: '2026-12-22T01:00:00Z' }, {}, 'sets up HTTPS now'],
         [{ state: 'ready', https_since: '2026-12-22T00:50:00Z' }, {}, 'HTTPS does not work yet'],
+        [
+            { state: 'ready', https_since: '2026-12-22T00:50:00Z', unanswered: true },
+            {},
+            'visitors see the page at the panel’s address',
+        ],
     ];
     for (const [domain, page, expected] of cases) {
         overview({ ...status, ...domain }, page);

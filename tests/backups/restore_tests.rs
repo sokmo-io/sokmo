@@ -506,6 +506,55 @@ async fn everything_else_on_the_server_goes_first(app: Application) -> laravel::
     Ok(())
 }
 
+/// Another site's switch on this server, whose end nobody can tell.
+#[laravel::test(app = local_storage)]
+async fn a_switch_without_an_end_does_not_hold_a_test_back(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Tests::new(app)).await?;
+    let test = Box::pin(it.due()).await?;
+    let other = Site::factory().recycle(&it.world.team).create().await?;
+    let sent = |time: laravel::time::Span| Some(laravel::now().minus(time).timestamp());
+    let mut lost = create!(BackupRestore {
+        team_id: it.world.team.id,
+        site_id: Some(other.id),
+        server_id: Some(it.world.site.server_id),
+        site_name: &other.name,
+        domain: &other.domain,
+        database_name: "other",
+        actor: "Mei Tan",
+        status: RestoreStatus::Switching,
+        backup_at: laravel::now().timestamp(),
+        backup_bytes: 1,
+        restored_name: "other_restored_20261220_100000",
+        kept_name: Some("other_before_20261221_100000"),
+        job_id: None,
+        sent_at: None,
+    })
+    .await?;
+    for (job_id, sent_at) in [(None, None), (Some(laravel::str::uuid7()), sent(2.hours()))] {
+        update!(lost { job_id, sent_at }).await?;
+        let waits = BackupRestore::find_or_fail(test.id).await?;
+        remote(&server(AGENT)).install(&it.world.app);
+        Box::pin(restores::advance(
+            &remote(&server(AGENT)),
+            &Resolver::default(),
+            waits.id,
+        ))
+        .await?;
+        let waits = BackupRestore::find_or_fail(test.id).await?;
+        assert_eq!((waits.status, waits.claimed_at), (RestoreStatus::Queued, None));
+    }
+    update!(lost {
+        sent_at: sent(14.hours())
+    })
+    .await?;
+    let runner = server(AGENT);
+    runner.on_key("job.start", answer("running", "reading_backup", RUNNING));
+    Box::pin(restores::advance(&remote(&runner), &Resolver::default(), test.id)).await?;
+    let runs = BackupRestore::find_or_fail(test.id).await?;
+    assert_eq!(runs.status, RestoreStatus::Restoring, "{:?}", runs.error);
+    Ok(())
+}
+
 #[laravel::test(app = local_storage)]
 async fn a_restore_or_a_deploy_stops_a_test_and_it_runs_later(app: Application) -> laravel::Result<()> {
     let it = Box::pin(Tests::new(app)).await?;

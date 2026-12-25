@@ -50,7 +50,10 @@ impl SiteDomains {
             },
             undo: change.undo,
             app_url: change.app_url,
-            error: change.error,
+            error: match change.state {
+                DomainChangeState::Queued if !change.unfinished() => Some(SiteDomainChange::TOO_LATE.to_owned()),
+                _ => change.error,
+            },
             at: change.updated_at,
             from: change.from_domain,
             to: change.to_domain,
