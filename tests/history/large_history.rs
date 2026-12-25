@@ -259,6 +259,20 @@ async fn built_for_long(server: &Server) -> laravel::Result<()> {
     Ok(())
 }
 
+/// Rows of a year take longer than a page may ask, and the pages of the same test keep their limit.
+#[laravel::test]
+async fn loading_history_has_a_limit_of_its_own(_app: Application) -> laravel::Result<()> {
+    let (_, team) = support::owner().await?;
+    support::site_with_releases(&team, 1).await?;
+    db::query!("SET LOCAL statement_timeout = '40ms'").statement().await?;
+    add_history(3_000).await?;
+    let limit = db::query!("SELECT current_setting('statement_timeout')")
+        .scalar::<String>()
+        .await?;
+    assert_eq!(limit.as_deref(), Some("40ms"));
+    Ok(())
+}
+
 #[laravel::test]
 async fn a_large_old_account_reads_only_what_it_shows(app: Application) -> laravel::Result<()> {
     let _queue = queue::fake();
