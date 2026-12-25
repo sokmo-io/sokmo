@@ -612,6 +612,8 @@ async fn until(id: u64, says: impl Fn(&Backup) -> bool) -> laravel::Result<Backu
 
 #[laravel::test(app = local_storage)]
 async fn storage_that_does_not_answer_keeps_few_workers(app: Application) -> laravel::Result<()> {
+    // Linux counts nanoseconds and the database keeps microseconds.
+    app.freeze_second();
     let world = World::ready(app).await?;
     let mut waiting = Vec::new();
     for _ in 0..3 {
