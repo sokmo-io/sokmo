@@ -559,7 +559,7 @@ async fn recovery_notifies_once_for_each_lost_queued_or_running_deploy(app: Appl
             .await?;
         }
     }
-    app.travel(46.minutes());
+    app.travel((actions::recovery::DEPLOY_LOST_AFTER_MINUTES + 1).minutes());
     assert_eq!(actions::recovery::recover_lost_runs().await?.deployments, 2);
     assert_eq!(actions::recovery::recover_lost_runs().await?.deployments, 0);
     let sent = deliveries(&failures).await?;

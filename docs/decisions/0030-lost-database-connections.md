@@ -38,7 +38,7 @@ The queue, the cache and the sessions are in the same database, and their querie
 | What is sent twice | What a person notices |
 |---|---|
 | Queuing a job | Nothing: the job is there twice, and the second finds the work taken |
-| Taking a job from the queue | The job waits for a minute and then ends without running. A deploy stays "queued" until the recovery ends it after 45 minutes; a setup, a removal or a backup is ended by its own recovery and can be started again |
+| Taking a job from the queue | The job waits for a minute and then ends without running. A deploy stays "queued" until the recovery ends it after 58 minutes; a setup, a removal or a backup is ended by its own recovery and can be started again |
 | Ending a job that failed | The job is missing in the list of failed jobs, and the recovery reports the work instead |
 | Taking the lock of a job that must be there once | The job is not queued. "Retry setup" says that one is queued already, for up to 45 minutes. A check of a site or a server is left out for up to 5 minutes, and the upkeep of a server for up to 4 hours |
 | Taking a lock for a deploy | "Another deploy is running", for up to 2 minutes |

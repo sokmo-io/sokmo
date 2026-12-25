@@ -540,7 +540,7 @@ async fn the_setup_writes_aliases_the_redirect_and_every_worker(app: Application
             .script
             .contains(&format!("redir https://{}{{uri}} permanent", site.domain))
     );
-    assert!(caddy.script.contains("lb_try_duration 10s"));
+    assert!(caddy.script.contains("lb_try_duration 30s"));
 
     Ok(())
 }

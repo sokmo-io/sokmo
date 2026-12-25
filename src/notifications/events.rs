@@ -173,11 +173,15 @@ pub async fn deploy_finished(
     let name = &site.name;
     let sha = release.short_sha();
     let by = started_by(deployment);
+    let health = &site.health_path;
     let step = failed_step.map(step_label).unwrap_or_else(|| "a step".to_owned());
     let reason = reason
         .map(|reason| truncate(Redactor::for_site(site).redact(reason).trim(), 300))
         .unwrap_or_else(|| "no reason was given".to_owned());
     let site_up = site.status == SiteStatus::Up;
+    // A switch can work although its answer never came.
+    let went_live = site.current_release_id == Some(deployment.release_id)
+        && deployment.previous_release_id != Some(deployment.release_id);
     let overtaken = Deployment::query()
         .filter(Deployment::site_id.eq(site.id) & Deployment::id.gt(deployment.id))
         .filter(Deployment::started_at.is_not_null())
@@ -190,13 +194,13 @@ pub async fn deploy_finished(
         (DeploymentStatus::Succeeded, false) => (
             EventType::DeploySucceeded,
             format!("Deployed {sha} to {name}"),
-            format!("/up answered 200. {by}."),
+            format!("{health} answered 200. {by}."),
             Severity::Success,
         ),
         (DeploymentStatus::Succeeded, true) => (
             EventType::DeployRolledBack,
             format!("{name} is back on {sha}"),
-            format!("The rollback finished and /up answers 200. {by}."),
+            format!("The rollback finished and {health} answers 200. {by}."),
             Severity::Info,
         ),
         (_, _) if deployment.restored_healthy == Some(false) => (
@@ -229,7 +233,7 @@ pub async fn deploy_finished(
         (DeploymentStatus::RolledBack, _) => (
             EventType::DeployRolledBack,
             format!("Rolled back {name}"),
-            format!("{sha} failed at {step}. The previous release is back, and it answers /up again. {by}."),
+            format!("{sha} failed at {step}. The previous release is back, and it answers {health} again. {by}."),
             Severity::Warning,
         ),
         (_, rollback) => (
@@ -242,11 +246,19 @@ pub async fn deploy_finished(
             if overtaken {
                 format!("It stopped at {step}: {reason}. {by}.")
             } else if site.release_unknown() {
-                format!("It stopped at {step}. The live release is unknown. Check current on the server. {by}.")
+                format!(
+                    "It stopped at {step}: {reason}. The live release is unknown. Check current on the server. {by}."
+                )
+            } else if site_up && site.running_release.is_some() {
+                format!(
+                    "It stopped at {step}: {reason}. The site answers, but a part of the app still runs another release than the live one. Restart it on the page of the site. {by}."
+                )
+            } else if site_up && went_live {
+                format!("It stopped at {step}: {reason}. {sha} is live all the same, and {health} answers 200. {by}.")
             } else if site_up {
                 format!("It stopped at {step}: {reason}. The release that was live still is. {by}.")
             } else {
-                format!("It stopped at {step}: {reason}. The site isn't answering /up. {by}.")
+                format!("It stopped at {step}: {reason}. The site isn't answering {health}. {by}.")
             },
             Severity::Danger,
         ),

@@ -61,7 +61,7 @@ async fn switches_only_after_registering_existing_sites(app: Application) -> lar
     let runner = support::FakeRemote::new().install(&app);
     runner.on_key(
         "agent.version",
-        FakeResponse::ok().stdout("sokmo-agent 0.16.0 protocol 1 configured"),
+        FakeResponse::ok().stdout("sokmo-agent 0.17.0 protocol 1 configured"),
     );
     let (server, site) = existing().await?;
     let scheduler = create!(site.daemons() {
@@ -98,7 +98,7 @@ async fn an_import_failure_keeps_root_and_reports_the_reason(app: Application) -
     let runner = support::FakeRemote::new().install(&app);
     runner.on_key(
         "agent.version",
-        FakeResponse::ok().stdout("sokmo-agent 0.16.0 protocol 1 configured"),
+        FakeResponse::ok().stdout("sokmo-agent 0.17.0 protocol 1 configured"),
     );
     runner.on_key("site.apply", FakeResponse::exit(1).stderr("Unmanaged unit"));
     let (server, _) = existing().await?;
@@ -123,7 +123,7 @@ async fn a_server_with_sites_switches_only_to_an_agent_that_knows_them(app: Appl
     let mut saved = Server::find_or_fail(server.id).await?;
     assert_eq!(saved.ssh_user, "root");
     let error = saved.agent_error.clone().unwrap();
-    assert!(error.contains("needs sokmo-agent 0.16.0 or later"), "{error}");
+    assert!(error.contains("needs sokmo-agent 0.17.0 or later"), "{error}");
     assert_eq!(runner.keys(), ["provision.agent", "agent.version"]);
 
     // The next try installs the agent again, so it gets the newer one.
@@ -224,7 +224,7 @@ fn compatible(app: &Application) -> sokmo_engine::FakeRunner {
     let runner = support::FakeRemote::new().install(app);
     runner.on_key(
         "agent.version",
-        FakeResponse::ok().stdout("sokmo-agent 0.16.0 protocol 1 configured"),
+        FakeResponse::ok().stdout("sokmo-agent 0.17.0 protocol 1 configured"),
     );
     runner
 }

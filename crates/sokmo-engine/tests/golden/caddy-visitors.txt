@@ -175,8 +175,8 @@ http:// {
 				keepalive 60s
 			}
 
-			lb_try_duration 10s
-			lb_try_interval 250ms
+			lb_try_duration 30s
+			lb_try_interval 500ms
 			lb_retry_match expression false
 		}
 
@@ -341,8 +341,8 @@ handle @sokmo_domain {
 					keepalive 60s
 				}
 
-				lb_try_duration 10s
-				lb_try_interval 250ms
+				lb_try_duration 30s
+				lb_try_interval 500ms
 				lb_retry_match expression false
 			}
 

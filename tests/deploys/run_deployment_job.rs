@@ -792,6 +792,11 @@ async fn a_server_problem_keeps_the_new_release_and_stores_only_findings(app: Ap
     let report = include_str!("../../crates/sokmo-engine/src/diagnosis/healthy.json")
         .replace("[]", r#"["private-data: No space left on device"]"#);
     runner.on_key("site.diagnose", FakeResponse::ok().stdout(report));
+    // The app did not restart, so the panel asks the server what is live.
+    runner.on_key(
+        "site.current",
+        FakeResponse::ok().stdout(format!("releases/{}", releases[1].folder())),
+    );
 
     app.job(RunDeployment {
         deployment: deployment.clone(),

@@ -34,7 +34,7 @@ The order of work is not in the interface, because it is the same for all: write
 1. HTTPS for the domain, its aliases and the www redirect, renewed without help. HTTP goes to HTTPS, and redirects keep the path and query.
 2. HTTP/2, compression and WebSockets.
 3. The app gets the visitor's address, scheme and host, and a visitor cannot invent them.
-4. **Visitors are held while the app restarts**, for up to 10 seconds, and no form is sent twice.
+4. **Visitors are held while the app restarts**: while the old process finishes its requests, and up to 10 seconds more for the start of the new one. No form is sent twice.
 5. A configuration that it refuses changes nothing, and running sites go on. A reload loses no request.
 6. The same security headers, where the app's own value wins, and no name of the web server in an answer. Nginx cannot leave the `Server` header out, so there it says `-`.
 7. For PHP: only files that visitors may see are served, no uploaded PHP runs, and the largest upload is 64 MB. `scripts/test-agent-php-sites.sh <name> all` checks this.

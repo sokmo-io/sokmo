@@ -9,7 +9,7 @@ const AGENT: &str = r#"#!/bin/sh
 echo "agent $*" >> "$LAB/log"
 case "$1 $2" in
   'unit 1') [ ! -f "$LAB/fail-$3-$4" ] || { cat "$LAB/fail-$3-$4" >&2; exit 1; }; exit 0 ;;
-  'site release') ;;
+  'site release') while [ -f "$LAB/agent-waits" ]; do : > "$LAB/agent-asked"; sleep 0.05; done ;;
   'site try')
     [ ! -f "$LAB/fail-try" ] || { echo 'Error: the trial broke' >&2; exit 1; }
     cat "$LAB/trial" 2>/dev/null || echo '{"trial":"asked","since":5,"pages":[{"path":"/up","status":200,"passed":true}]}'
@@ -138,7 +138,8 @@ fn the_steps_are_those_of_every_other_site() {
     );
     for command in &php.commands {
         assert!(!command.script.contains("example-app\" "), "{}", command.script);
-        assert!(!command.script.contains("systemctl"), "{}", command.script);
+        let changes = command.script.replace("systemctl is-active", "");
+        assert!(!changes.contains("systemctl"), "{}", command.script);
     }
 }
 
@@ -380,6 +381,83 @@ async fn an_unhealthy_release_goes_back_to_the_previous_one_with_fresh_caches() 
     let mut running = lab.runner().run(&script).await.unwrap();
     while running.next_line().await.is_some() {}
     assert!(running.wait().await.unwrap().success());
+}
+
+/// The agent runs Artisan in a unit of its own, which goes on without the connection of the deploy.
+#[tokio::test]
+async fn a_release_stays_while_artisan_can_still_run_in_it() {
+    let lab = lab("php-artisan");
+    assert!(succeeded(&lab.deploy_php(1, 200).await.0));
+    lab.flag("fail-migrate");
+    lab.flag("artisan-runs");
+    for n in 2..=4 {
+        stopped(&lab.deploy_php(n, 200).await.0, "migrate");
+    }
+    assert_eq!(lab.releases(), [sha(1), sha(2), sha(3), sha(4)]);
+    std::fs::remove_file(lab.root.join("artisan-runs")).unwrap();
+    stopped(&lab.deploy_php(5, 200).await.0, "migrate");
+    assert_eq!(lab.releases(), [sha(1), sha(4), sha(5)]);
+
+    // Nor is it replaced when a file of it is gone.
+    let release = lab.root.join("site/releases").join(sha(5));
+    lab.flag("artisan-runs");
+    std::fs::remove_file(release.join("artisan")).unwrap();
+    let why = stopped(&lab.deploy_php(5, 200).await.0, "download");
+    assert!(why.contains("Another command of this site is still running."), "{why}");
+    assert!(!release.join("artisan").exists());
+    std::fs::remove_file(lab.root.join("artisan-runs")).unwrap();
+    stopped(&lab.deploy_php(5, 200).await.0, "migrate");
+    assert!(release.join("artisan").exists());
+}
+
+/// The agent can wait for another site before it starts Artisan. Without the connection of the rollback,
+/// nothing else shows that `current` will still change.
+#[tokio::test]
+async fn nobody_reads_the_live_release_while_a_rollback_waits_for_the_agent() {
+    let lab = lab("php-waits");
+    for n in 1..=2 {
+        assert!(succeeded(&lab.deploy_php(n, 200).await.0));
+    }
+    let site = lab.site(Runtime::Php);
+    let rests = || {
+        let script = format!("set -eu\ncd '{}'\n{}\n", site.base_dir, live_rests(&site));
+        let mut sh = std::process::Command::new("sh");
+        sh.args(["-c", &script])
+            .env("PATH", &lab.path)
+            .status()
+            .unwrap()
+            .success()
+    };
+    let plan = RollbackPlan::new(&server("sokmo"), lab.site(Runtime::Php), &sha(1), fast()).unwrap();
+    let switch = plan.commands[0].clone();
+    assert!(
+        switch.timeout + Duration::from_secs(10) < Duration::from_secs(300),
+        "the mark lasts as long"
+    );
+    assert!(rests());
+
+    lab.flag("agent-waits");
+    let asked = lab.root.join("agent-asked");
+    let back = async { run_rollback(&plan, &lab.runner(), &FakeHealthChecker::always(200), &mut |_| {}).await };
+    let look = async {
+        until("the rollback", || asked.exists()).await;
+        let seen = rests();
+        std::fs::remove_file(lab.root.join("agent-waits")).unwrap();
+        seen
+    };
+    let (back, seen) = tokio::join!(back, look);
+    assert!(!seen, "the rollback still waits");
+    assert!(matches!(back, RollbackOutcome::Succeeded { .. }), "{back:?}");
+    assert!(rests());
+
+    // A rollback that ended on its way says nothing for more than five minutes.
+    lab.flag("fail-optimize");
+    run_rollback(&plan, &lab.runner(), &FakeHealthChecker::always(200), &mut |_| {}).await;
+    assert!(!rests());
+    let mark = std::fs::File::open(lab.root.join("site/releases/.sokmo-going-back")).unwrap();
+    mark.set_modified(std::time::SystemTime::now() - Duration::from_secs(301))
+        .unwrap();
+    assert!(rests());
 }
 
 #[tokio::test]

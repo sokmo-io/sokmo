@@ -227,7 +227,7 @@ app_is_up() {
     until curl -s -m 1 -o /dev/null http://127.0.0.1:8921/who || ((--left == 0)); do
         sleep 0.1
     done
-    sleep 0.5 # Caddy tries again every 250 ms, so a visitor waits a little longer than the app needs
+    sleep 0.8 # Caddy tries again every 500 ms, so a visitor waits a little longer than the app needs
 }
 
 all() {

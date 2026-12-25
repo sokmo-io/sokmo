@@ -14,7 +14,7 @@ use crate::host::Host;
 
 /// One at a time for each site: systemd refuses a second unit with this name.
 pub fn unit(site: &SiteTarget) -> String {
-    format!("{}-artisan.service", site.slug())
+    site.artisan_unit()
 }
 
 pub fn runs(host: &impl Host, site: &SiteTarget) -> Result<bool> {
@@ -51,11 +51,7 @@ pub fn live(host: &impl Host, site: &SiteTarget) -> Result<Option<String>> {
 
 /// How long systemd lets a task run.
 pub fn limit(task: &str) -> Duration {
-    Duration::from_secs(if task == ReleaseTask::Migrate.as_str() {
-        900
-    } else {
-        300
-    })
+    ReleaseTask::parse(task).unwrap_or(ReleaseTask::Check).limit()
 }
 
 /// The `systemd-run` arguments for a task, or `None` when `current` is asked for and there is none.

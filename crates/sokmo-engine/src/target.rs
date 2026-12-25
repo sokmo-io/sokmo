@@ -370,6 +370,11 @@ impl SiteTarget {
             .collect()
     }
 
+    /// In this unit the agent runs the Artisan commands of a deploy, one at a time.
+    pub fn artisan_unit(&self) -> String {
+        format!("{}-artisan.service", self.slug())
+    }
+
     /// The web unit, then every worker unit: what a deploy restarts.
     pub fn app_units(&self) -> Vec<String> {
         let mut units = vec![self.web_unit()];

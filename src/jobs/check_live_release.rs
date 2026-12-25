@@ -36,18 +36,27 @@ impl CheckLiveRelease {
         let sites = Site::query()
             .filter(Site::status.eq(SiteStatus::Down) & Site::current_release_id.is_null())
             .filter(Site::removing_at.is_null())
-            .pluck(Site::id)
+            .get()
             .await?;
-        if sites.is_empty() {
+        let mut newest = Vec::new();
+        for site in &sites {
+            newest.extend(Self::latest(site).await?);
+        }
+        if newest.is_empty() {
             return Ok(());
         }
         let runs = Deployment::query()
             .filter(
-                Deployment::site_id.is_in(sites)
+                Deployment::id.is_in(newest)
                     & Deployment::status.is_in([DeploymentStatus::Failed, DeploymentStatus::RolledBack]),
             )
             .filter(Deployment::finished_at.gt(laravel::now().minus(Self::GIVE_UP_AFTER_HOURS.hours())))
-            .filter(Deployment::release_check_started_at.lt(laravel::now().minus(Self::RETRY_AFTER_MINUTES.minutes())))
+            // Without a start the panel stopped before it could ask at all.
+            .filter(
+                Deployment::release_check_started_at.is_null()
+                    | Deployment::release_check_started_at
+                        .lt(laravel::now().minus(Self::RETRY_AFTER_MINUTES.minutes())),
+            )
             .pluck(Deployment::id)
             .await?;
         for id in runs {

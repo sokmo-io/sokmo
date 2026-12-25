@@ -156,8 +156,8 @@ apt-get update -q -o Dir::Etc::sourcelist=sources.list.d/sokmo.list -o Dir::Etc:
 if [[ ${SOKMO_IMPORTS:-} ]]; then
     # An older agent refuses the files of sites that a panel set up as root.
     version=$(LC_ALL=C apt-cache policy sokmo-agent | awk '$1 == "Candidate:" {print $2}')
-    dpkg --compare-versions "$version" ge 0.16.0 ||
-        fail "This server has sites, so it needs sokmo-agent 0.16.0 or later. Its sites did not change. Try again later."
+    dpkg --compare-versions "$version" ge 0.17.0 ||
+        fail "This server has sites, so it needs sokmo-agent 0.17.0 or later. Its sites did not change. Try again later."
 fi
 apt-get install -y -q nftables sokmo-agent >/dev/null || fail "Cannot install nftables and sokmo-agent."
 if [[ $role != app_database ]]; then

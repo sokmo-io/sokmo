@@ -851,7 +851,7 @@ fn sites_without_php_keep_their_exact_files() {
             "a2b49f0aeb2c71583142f14b0d26dd81",
             "7832ce8bb64d3358aeb889e8308b5831",
             "8c358c4d24b5d7e7952f3323acfb341c",
-            "4ffc724261ae5acbfe33ce9f8ac311d2",
+            "a09e3725f78f0a20a07898d4f18aab37",
         ]
     );
     assert_eq!(
@@ -861,7 +861,7 @@ fn sites_without_php_keep_their_exact_files() {
             "52a268701e9c419500101ed5360ca7f6",
             "22ad6c6549951d763dfb234135b8ab17",
             "8efe5aeb3f7c0d99e63eb08dfc1aead9",
-            "76a1d9ed9d493f9c0b194b9cf4c96db9",
+            "098986851588f972d87251c7e5ef5e1e",
         ]
     );
 }

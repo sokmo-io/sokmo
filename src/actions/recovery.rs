@@ -23,7 +23,7 @@ use crate::models::{
 };
 use crate::models::{DomainChangeState, ServerTuningSite, SiteDomainChange, SitePasswordChange};
 
-/// A deploy job stops after 40 minutes (`RunDeployment`); a run still marked running 5 minutes
+/// A deploy job stops after 53 minutes (`RunDeployment`); a run still marked running 5 minutes
 /// after that is lost.
 pub const DEPLOY_LOST_AFTER_MINUTES: i64 = crate::jobs::RunDeployment::TIMEOUT_MINUTES + 5;
 

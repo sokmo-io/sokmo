@@ -33,6 +33,25 @@ Every ten minutes Sokmo asks GitHub for builds that it did not hear about, and d
 Diary says when it found a build this way. It never deploys a build twice, and it leaves alone what is older than a
 rollback, than a change of the branch, or than seven days. For sites that are there already, it starts with this version.
 
+Visitors of a Rust or Go site behind Caddy no longer get an error when you deploy while the old release still works on a
+long request. Caddy now lets them wait for up to 30 seconds, and it was 10. The old release may take 20 seconds to finish.
+When an app is really down, its visitors also wait 30 seconds for the error, and Caddy needs more memory while many of
+them wait. Nginx waited long enough already. Your sites get the new file with sokmo-agent 0.17.0, without a restart of the
+app.
+
+Two migrations of a Rust or Go site no longer run at the same time. When the connection broke or the time was over, a
+migration could go on while the panel called the deploy failed, and the next deploy started a second one beside it. Now
+that deploy stops and says that another command of the site is still running. A migration that reaches its 15 minutes is
+told to stop. For PHP sites the step now has time for the migrations and for the caching after them.
+
+A deploy whose connection breaks while the new release goes live no longer says that the old one is still there. The panel
+says that it does not know, asks the server, and shows what is really live. It also asks when the panel itself stopped
+before it could. The server can still be busy with that switch. Going back now waits for it, up to 50 seconds, and until
+it is over the panel does not take an answer about the live release. A release in which a migration still runs is not
+deleted or downloaded again. When the restart after a switch fails, the old release can still answer, so the panel no
+longer says that the site is healthy and asks the server what runs. A late message no longer says that the old release is
+live when the new one is, and the messages name the health page of the site instead of `/up`.
+
 An upgrade of a panel with a long history no longer stops at a large index. The panel ends every question to its database
 after 30 seconds, and the upgrade had the same limit. It has 40 minutes now. Pages keep their 30 seconds.
 
@@ -137,7 +156,7 @@ and its setup failed. One site with a wrong value no longer keeps Sokmo from not
 the server stopped.
 
 Restart on a site without a release says that there is nothing to restart yet, also after a first deploy that was cut off
-before it made one. A server that Sokmo still reaches as root and that has sites switches only to sokmo-agent 0.16.0 or
+before it made one. A server that Sokmo still reaches as root and that has sites switches only to sokmo-agent 0.17.0 or
 later. With an older one its sites stay as they are.
 
 A server with hundreds of sites keeps getting new readings, and the warning about a full disk comes. Sokmo saves the
@@ -1565,6 +1584,12 @@ The root program on every managed server. Servers update it from apt.sokmo.io; t
 is older than the version it needs and records each update in the Diary.
 
 Each published version is also a [release on GitHub](https://github.com/sokmo-io/sokmo/releases).
+
+### 0.17.0 — not published
+
+- Caddy waits for up to 30 seconds for an app on a port, and it was 10. That is longer than the 20 seconds in which the old
+  release may finish its requests. It tries again every 500 ms, and it was 250. Existing sites get the new file with this
+  version. Caddy reloads, and no app restarts.
 
 ### 0.16.0 — 2026-12-25
 
