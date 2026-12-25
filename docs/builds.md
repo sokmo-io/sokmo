@@ -91,9 +91,20 @@ step that downloads packages gets it. No command and no package of the app sees 
 
 ## Composer
 
-The server gets Composer from getcomposer.org with its first build, and checks it against the published SHA-256. The
-**Updates** page of the server shows the version. There you can take the newest one or go back to the one from before. A
-Composer that you installed yourself is not used and not changed.
+The server gets Composer 2 from getcomposer.org with its first build, and checks it against the published SHA-256. After
+that it stays up to date by itself: once a day a build looks for a newer version, takes it and keeps the one from before.
+The log of the build names the version, and says so when the build brought a newer one. When getcomposer.org does not
+answer, the build goes on with the version that is there. That costs it 30 seconds at most, and the next look comes after
+an hour. A new major version is never taken by itself.
+
+The **Updates** page of the server shows the version and who decides about it:
+
+| The page says | What it means |
+|---|---|
+| Kept up to date by itself | Builds take each new version of Composer 2 |
+| Stays at 2.10.1, because somebody chose it | You or a teammate went back, and no build changes it. **Keep up to date** takes the newest version that the page shows and ends this |
+
+A Composer that you installed yourself is not used and not changed.
 
 ## When it does not work
 

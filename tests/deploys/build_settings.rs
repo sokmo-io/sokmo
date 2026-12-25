@@ -8,6 +8,7 @@ use app::models::{
 };
 use app::services::jobs::Next;
 use laravel::db::Json;
+use laravel::http::client;
 use laravel::model::{create, joined, update};
 use laravel::queue;
 use laravel::testing::TestResponse;
@@ -218,6 +219,7 @@ async fn composer_is_changed_between_builds_and_goes_back(app: Application) -> l
         server_id: server.id,
         version: "2.9.3",
         before: Some("2.8.12".to_owned()),
+        chosen: false,
     })
     .await?;
     // Somebody else went back meanwhile, so the page shows other versions than there are.
@@ -256,7 +258,7 @@ async fn composer_is_changed_between_builds_and_goes_back(app: Application) -> l
     let sent = remote.runner.history();
     let sent = sent.iter().rev().find(|ran| ran.key == "build.start").unwrap();
     let request: JobRequest = serde_json::from_slice(sent.stdin.as_deref().unwrap())?;
-    let JobWork::SetComposer { version } = &request.work else {
+    let JobWork::SetComposer { version, .. } = &request.work else {
         panic!("not a change of Composer")
     };
     assert_eq!(version.as_deref(), Some("2.8.12"));
@@ -265,7 +267,7 @@ async fn composer_is_changed_between_builds_and_goes_back(app: Application) -> l
     assert_eq!(server_builds::advance(&remote, &hub, next.id).await?, Next::Later);
     assert_eq!(count(&remote, "build.start"), 2);
 
-    let done = json!({ "composer": { "now": "2.8.12", "before": "2.9.3" } });
+    let done = json!({ "composer": { "now": "2.8.12", "before": "2.9.3", "chosen": true } });
     // It says so before it does it. After a power cut now, the server has the one from before.
     now(
         &remote.runner,
@@ -288,10 +290,47 @@ async fn composer_is_changed_between_builds_and_goes_back(app: Application) -> l
         (&json!("2.8.12"), &json!("2.9.3"))
     );
     assert_eq!((&shown["changing"], &shown["error"]), (&Value::Null, &Value::Null));
+    assert_eq!(shown["chosen"], true);
     now(&remote.runner, []);
     code(&http);
     server_builds::advance(&remote, &hub, next.id).await?;
     assert_eq!(count(&remote, "build.start"), 3);
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_page_knows_the_newest_composer_2_and_who_decides(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (user, team) = team().await?;
+    let site = shop(&team).await?;
+    let mut composer = create!(ServerComposer {
+        server_id: site.server_id,
+        version: "2.9.3",
+        before: Some("2.8.12".to_owned()),
+        chosen: false,
+    })
+    .await?;
+    let stable = ["3.0.0", "2.2.34", "2.9.4", "2.8.12"].map(|version| json!({ "version": version }));
+    let list = json!({ "stable": stable, "preview": [{ "version": "2.10.0" }] });
+    let _http = client::fake().with("https://getcomposer.org/versions", list);
+    server_composers::move_along().await?;
+    let mut server = Server::find_or_fail(site.server_id).await?;
+    update!(server {
+        host_key: "ssh-ed25519 AAAA"
+    })
+    .await?;
+    let updates = format!("/servers/{}/updates", server.public_id);
+    let shown = props(&app, &user, &updates).await["composer"].clone();
+    assert_eq!((&shown["newest"], &shown["chosen"]), (&json!("2.9.4"), &json!(false)));
+
+    // A build found a newer one before the panel looked again.
+    update!(composer {
+        version: "2.9.5",
+        chosen: true
+    })
+    .await?;
+    let shown = props(&app, &user, &updates).await["composer"].clone();
+    assert_eq!((&shown["newest"], &shown["chosen"]), (&json!("2.9.5"), &json!(true)));
     Ok(())
 }
 

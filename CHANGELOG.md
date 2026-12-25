@@ -25,6 +25,14 @@ and it must never block the panel. Until now the owner had to write the address 
 Now each new server takes the address that the panel comes from. `SOKMO_PANEL_IP` stays for a panel with several addresses
 or one that changes, and always wins ([#795](https://github.com/sokmo-io/sokmo/issues/795)).
 
+**Composer on your servers stays up to date by itself.** Once a day a build looks for a newer version of Composer 2, takes
+it and keeps the one from before. The log says so. When getcomposer.org does not answer, the build goes on with the version
+that is there. You can still go back to the one from before: the server then stays with it until you press **Keep up to
+date**. The **Updates** page of the server says which of the two holds
+([#788](https://github.com/sokmo-io/sokmo/issues/788)). An update and going back install exactly the version that the page
+showed, also when a build or a new release changes the versions while your change waits. When a build brought a newer one
+by then, that one stays. It needs sokmo-agent 0.17.0.
+
 **The panel installs with one short line**, `curl -fsSL https://sokmo.io/install.sh | sudo bash`, once the first release is
 out. It looks at the server, asks for the domain, the email and the web server, and says at once when the domain does not
 lead to this server yet. Each part of the work has one line with its time, and the full output is in
@@ -1821,6 +1829,11 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
   SHA-256. It keeps the version from before. A change names the version to have, so asking twice changes nothing more, and
   after a cut the answer says which one is there.
   "Could not get" and "could not save" are two answers. An own Composer of the server is not used and not changed.
+- A build looks for a newer Composer 2 once a day and takes it. The look has 30 seconds at most and never stops the build.
+  One that failed is tried again after an hour. A version that a change named stays, with `"chosen": true` in the answer,
+  until a change asks for the newest one. That change can name the version that a person saw as the newest: the agent then
+  takes that one, and never one older than what is there. Each build compares Composer with its SHA-256, fetches a damaged one again, and
+  uses the version from before when that fails.
 - `site command <id> <release>` runs a command from standard input for a deploy, as the user of the site, with the sandbox
   of its scheduler and for at most 10 minutes.
 - `install_database` installs MariaDB 12.3 or 11.8 from deb.mariadb.org, on amd64 and arm64. As with MySQL, the agent carries

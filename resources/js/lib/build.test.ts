@@ -442,7 +442,15 @@ describe('the build settings', () => {
 });
 
 describe('Composer on a server', () => {
-    const composer = { version: '2.9.3', before: '2.9.2', newest: '2.9.4', sites: [], changing: null, error: null };
+    const composer = {
+        version: '2.9.3',
+        chosen: false,
+        before: '2.9.2',
+        newest: '2.9.4',
+        sites: [],
+        changing: null,
+        error: null,
+    };
 
     it('shows only the versions that are there', () => {
         expect(composerStops(composer).map(({ is, version }) => `${is} ${version}`)).toEqual([
@@ -455,6 +463,16 @@ describe('Composer on a server', () => {
         ]);
         // Nobody knows whether there is a newer one.
         expect(composerStops({ ...composer, before: null, newest: null })[0].about).toBe('in use');
+    });
+
+    it('shows a version once after somebody went back from the newest', () => {
+        const back = { ...composer, version: '2.9.2', chosen: true, before: '2.9.4' };
+        expect(composerStops(back)).toEqual([
+            { is: 'now', version: '2.9.2', about: 'in use, chosen' },
+            { is: 'newest', version: '2.9.4', about: 'the newest' },
+        ]);
+        // The one that somebody confirmed stays there until the server has it.
+        expect(composerStops({ ...back, changing: 'before' })[0]).toMatchObject({ is: 'before', version: '2.9.4' });
     });
 
     it('names a few sites and counts many', () => {

@@ -13,11 +13,13 @@ use app::models::{
 };
 use app::services::github::GitHub;
 use app::services::jobs::Next;
+use laravel::http::client;
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
 use laravel::time::ToSpan;
 use laravel::{db, queue};
 use serde_json::Value;
+use sokmo_engine::job::{JobRequest, JobWork};
 use sokmo_engine::{FakeResponse, FakeRunner};
 
 use crate::server_builds::{
@@ -69,6 +71,7 @@ async fn composer_on(server_id: u64) -> laravel::Result<ServerComposer> {
         server_id,
         version: "2.9.3",
         before: Some("2.8.12".to_owned()),
+        chosen: false,
     })
     .await
 }
@@ -1146,7 +1149,7 @@ async fn a_late_worker_never_takes_the_next_change_of_composer(app: Application)
     let mine = || ServerComposer::query().filter(ServerComposer::id.eq(composer.id));
     for broken in [false, true] {
         update!(mine() { changing: None::<String> }).await?;
-        server_composers::change(&user, &server, Wanted::Newest).await?;
+        server_composers::change(&user, &server, Wanted::Newest(None)).await?;
         let mut late = server_that_builds();
         let paused = late.pause("agent.version");
         let meanwhile = async {
@@ -1174,6 +1177,210 @@ async fn a_late_worker_never_takes_the_next_change_of_composer(app: Application)
             (Some("before"), None, None)
         );
     }
+    Ok(())
+}
+
+/// What each change of Composer asked the server for: the version to stay with, and the newest one.
+fn composers_sent(remote: &FakeRemote) -> Vec<(Option<String>, Option<String>)> {
+    let sent = remote.runner.history();
+    sent.iter()
+        .filter(|ran| ran.key == "build.start")
+        .filter_map(|ran| {
+            let request: JobRequest = serde_json::from_slice(ran.stdin.as_deref().unwrap()).unwrap();
+            match request.work {
+                JobWork::SetComposer { version, newest } => Some((version, newest)),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+#[laravel::test]
+async fn a_rollback_that_waits_brings_the_version_that_was_confirmed(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (user, team) = team().await?;
+    let site = shop(&team).await?;
+    let (hub, http) = github(&app);
+    let mut server = Server::find_or_fail(site.server_id).await?;
+    update!(server {
+        host_key: "ssh-ed25519 AAAA"
+    })
+    .await?;
+    composer_on(server.id).await?;
+    let mine = || ServerComposer::query().filter(ServerComposer::server_id.eq(server.id));
+    let updates = format!("/servers/{}/updates", server.public_id);
+
+    for (sha, has) in [
+        (FIRST, json!({ "now": "2.9.4", "before": "2.9.3" })),
+        (SECOND, json!({ "now": "2.9.3" })),
+        (THIRD, json!({ "now": "2.8.12", "before": "2.9.3" })),
+    ] {
+        let remote = server_that_builds();
+        update!(mine() { version: "2.9.3", before: Some("2.8.12") }).await?;
+        let build = queued(&site, sha).await?;
+        code(&http);
+        assert_eq!(server_builds::advance(&remote, &hub, build.id).await?, Next::Ask);
+        server_composers::change(&user, &server, Wanted::Before("2.8.12")).await?;
+        assert_eq!(server_composers::advance(&remote, server.id).await?, Next::Later);
+
+        // The build that runs brings other versions.
+        let failed = json!({ "problem": "build_command_failed", "composer": has });
+        now(
+            &remote.runner,
+            [("build.status", answer("failed", "preparing_app", failed))],
+        );
+        assert_eq!(server_builds::advance(&remote, &hub, build.id).await?, Next::Over);
+        let row = server_composers::of(server.id).await?.unwrap();
+        assert_eq!(
+            (json!(row.version), json!(row.before)),
+            (has["now"].clone(), has["before"].clone())
+        );
+        let shown = props(&app, &user, &updates).await["composer"].clone();
+        assert_eq!(
+            (&shown["changing"], &shown["before"]),
+            (&json!("before"), &json!("2.8.12"))
+        );
+
+        // Every attempt asks for the same one.
+        now(&remote.runner, [("build.start", busy())]);
+        assert_eq!(server_composers::advance(&remote, server.id).await?, Next::Later);
+        now(&remote.runner, []);
+        assert_eq!(server_composers::advance(&remote, server.id).await?, Next::Ask);
+        let sent = (Some("2.8.12".to_owned()), None);
+        assert_eq!(composers_sent(&remote), [sent.clone(), sent]);
+
+        let done = json!({ "composer": { "now": "2.8.12", "before": has["now"], "chosen": true } });
+        now(
+            &remote.runner,
+            [("build.status", answer("succeeded", "getting_composer", done))],
+        );
+        assert_eq!(server_composers::advance(&remote, server.id).await?, Next::Over);
+        let row = server_composers::of(server.id).await?.unwrap();
+        assert_eq!((row.version.as_str(), row.chosen, row.wanted), ("2.8.12", true, None));
+    }
+
+    // One from before the panel kept the number.
+    update!(mine() { changing: Some("before"), wanted: None::<String> }).await?;
+    let remote = server_that_builds();
+    assert_eq!(server_composers::advance(&remote, server.id).await?, Next::Over);
+    assert!(composers_sent(&remote).is_empty());
+    let row = server_composers::of(server.id).await?.unwrap();
+    assert_eq!(row.changing, None);
+    assert!(row.error.unwrap().contains("Choose it again"));
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_update_brings_the_version_that_the_page_showed(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (user, team) = team().await?;
+    let site = shop(&team).await?;
+    let mut server = Server::find_or_fail(site.server_id).await?;
+    update!(server {
+        host_key: "ssh-ed25519 AAAA"
+    })
+    .await?;
+    composer_on(server.id).await?;
+    let ask = async |body: Value| {
+        app.put(format!("/servers/{}/composer", server.public_id))
+            .acting_as(&user)
+            .json(body)
+            .await
+    };
+    let updates = format!("/servers/{}/updates", server.public_id);
+    let page = async || props(&app, &user, &updates).await["composer"].clone();
+
+    for bad in ["3.0.0", "2.10", "newest", "2.9.4/../x"] {
+        ask(json!({ "version": "newest", "shown": bad }))
+            .await
+            .assert_invalid(&["composer"]);
+    }
+    ask(json!({ "version": "newest", "shown": "2.9.4" }))
+        .await
+        .assert_redirect();
+    // The panel hears of the next one while the change waits.
+    let list = json!({ "stable": [{ "version": "2.9.6" }] });
+    let _http = client::fake().with("https://getcomposer.org/versions", list);
+    server_composers::move_along().await?;
+    let shown = page().await;
+    assert_eq!(
+        (&shown["changing"], &shown["newest"]),
+        (&json!("newest"), &json!("2.9.4"))
+    );
+
+    // Every attempt asks for the same one.
+    let remote = server_that_builds();
+    now(&remote.runner, [("build.start", busy())]);
+    assert_eq!(server_composers::advance(&remote, server.id).await?, Next::Later);
+    now(&remote.runner, []);
+    assert_eq!(server_composers::advance(&remote, server.id).await?, Next::Ask);
+    let sent = (None, Some("2.9.4".to_owned()));
+    assert_eq!(composers_sent(&remote), [sent.clone(), sent]);
+
+    // A build brought a newer one before that. The page never offers an older one than what is there.
+    update!(ServerComposer::query().filter(ServerComposer::server_id.eq(server.id)) { version: "2.9.5" }).await?;
+    assert_eq!(page().await["newest"], "2.9.5");
+    let done = json!({ "composer": { "now": "2.9.5", "before": "2.9.3" } });
+    now(
+        &remote.runner,
+        [("build.status", answer("succeeded", "getting_composer", done))],
+    );
+    assert_eq!(server_composers::advance(&remote, server.id).await?, Next::Over);
+    let shown = page().await;
+    assert_eq!((&shown["changing"], &shown["newest"]), (&Value::Null, &json!("2.9.6")));
+
+    // The page did not know the newest, so the server asks for it.
+    ask(json!({ "version": "newest" })).await.assert_redirect();
+    let remote = server_that_builds();
+    assert_eq!(server_composers::advance(&remote, server.id).await?, Next::Ask);
+    assert_eq!(composers_sent(&remote), [(None, None)]);
+    Ok(())
+}
+
+/// With real transactions: a worker has the last answer of a change, and by then another change has ended too.
+#[laravel::test(app = app_that_loses_answers)]
+async fn a_late_answer_never_hides_the_composer_of_the_next_change(app: Application) -> laravel::Result<()> {
+    ready(&app).await;
+    let _queue = queue::fake();
+    let (_, team) = team().await?;
+    let site = shop(&team).await?;
+    let mut composer = composer_on(site.server_id).await?;
+    update!(composer {
+        changing: Some("before"),
+        wanted: Some("2.8.12"),
+        job_id: Some(laravel::str::uuid7()),
+        asked_at: Some(laravel::now().timestamp()),
+    })
+    .await?;
+    let id = composer.id;
+    let mut late = server_that_builds();
+    let paused = late.pause("build.status");
+    let done = json!({ "composer": { "now": "2.8.12", "before": "2.9.3", "chosen": true } });
+    now(
+        &late.runner,
+        [("build.status", answer("succeeded", "getting_composer", done))],
+    );
+    let meanwhile = async {
+        paused.started.notified().await;
+        let mine = ServerComposer::query().filter(ServerComposer::id.eq(id));
+        update!(mine {
+            changing: None::<String>,
+            wanted: None::<String>,
+            job_id: None::<laravel::str::Uuid>,
+            version: "2.9.4"
+        })
+        .await?;
+        paused.resume.notify_one();
+        Ok::<_, laravel::Error>(())
+    };
+    let (next, changed) = tokio::join!(
+        Box::pin(server_composers::advance(&late, site.server_id)),
+        Box::pin(meanwhile)
+    );
+    changed?;
+    assert_eq!(next?, Next::Over);
+    let row = ServerComposer::find_or_fail(id).await?;
+    assert_eq!((row.version.as_str(), row.chosen), ("2.9.4", false));
     Ok(())
 }
 

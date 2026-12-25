@@ -17,10 +17,13 @@ export interface ComposerStop {
 }
 
 /** The versions that are there, the oldest first. */
-export function composerStops({ version, before, newest }: ServerComposer): ComposerStop[] {
+export function composerStops({ version, chosen, before, newest, changing }: ServerComposer): ComposerStop[] {
+    // After going back, the one before is mostly the newest. One place for it is enough.
+    const back = before !== version && (before !== newest || changing === 'before') ? before : null;
+    const about = chosen ? 'in use, chosen' : newest === version ? 'in use, the newest' : 'in use';
     return [
-        ...(before && before !== version ? [{ is: 'before' as const, version: before, about: 'the one before' }] : []),
-        { is: 'now' as const, version, about: newest === version ? 'in use, the newest' : 'in use' },
+        ...(back ? [{ is: 'before' as const, version: back, about: 'the one before' }] : []),
+        { is: 'now' as const, version, about },
         ...(newest && newest !== version ? [{ is: 'newest' as const, version: newest, about: 'the newest' }] : []),
     ];
 }

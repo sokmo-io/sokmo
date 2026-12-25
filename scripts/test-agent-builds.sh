@@ -348,10 +348,11 @@ goes_live() { # <site> <commit>: deploys the build in $id, and sets $release_fol
     release_folder=$2-$number
     engine built "$1" "$release_folder" "$id" "$(part build release sha256)" </dev/null
 }
-composer_job() { # [version]: without one, the newest. Sets $answer
+composer_job() { # [version] [newest]: without both, the newest. With the second, the one a person saw. Sets $answer
     local wanted=''
     id=$(new_id)
     if [[ -n ${1:-} ]]; then wanted=",\"version\":\"$1\""; fi
+    if [[ -n ${2:-} ]]; then wanted=",\"newest\":\"$2\""; fi
     printf '{"id":"%s","work":{"kind":"set_composer"%s},"limits":{"seconds":300,"memory_mib":128,"file_mib":32}}' \
         "$id" "$wanted" | "$agent" build start >/dev/null
     wait_for 120 ended "$id" || true
@@ -756,8 +757,31 @@ grep -rl planted-token /tmp /var/build 2>/dev/null || true' "$sign_in"
         same "asked $n times for an older one, it is that one" \
             "$(part state) $(part composer now) $(part composer before)" "succeeded 2.8.12 $first"
     done
-    composer_job "$first"
-    same "and back" "$(part state) $(part composer now) $(part composer before)" "succeeded $first 2.8.12"
+    printf '{"at":1,"worked":true}' >"$builds/composer/look.json"
+    check "a build with it works" builds_well 1 shop
+    same "a chosen one stays, however old the last look is" "$(part build composer) $(part composer chosen)" "2.8.12 True"
+    drop
+    composer_job '' 2.9.3
+    same "the newest is the one that the person saw" \
+        "$(part state) $(part composer now) $(part composer before) $(part composer chosen)" "succeeded 2.9.3 2.8.12 "
+    composer_job '' 2.8.12
+    same "and never an older one than what is here" "$(part state) $(part composer now)" "succeeded 2.9.3"
+    composer_job 2.8.12
+    composer_job
+    same "and the newest again" "$(part state) $(part composer now) $(part composer before) $(part composer chosen)" \
+        "succeeded $first 2.8.12 "
+    composer_job 2.8.12
+    # As if nobody had chosen it, two days ago.
+    printf '{"now":"2.8.12","before":"%s"}' "$first" >"$builds/composer/versions.json"
+    printf '{"at":%s,"worked":true}' "$(($(date +%s) - 172800))" >"$builds/composer/look.json"
+    check "a build with it works" builds_well 1 shop
+    same "a build brings the newest by itself" "$(part build composer) $(part composer before)" "$first 2.8.12"
+    check "and its log says so" has "$(log_of "$id")" "Composer was brought up to date, from 2.8.12 to $first."
+    drop
+    : >"$builds/composer/$first.phar"
+    check "a build with it works" builds_well 1 shop
+    same "an empty file is fetched again" "$(part build composer)" "$first"
+    drop
     check "an own Composer of this server is left alone" test ! -e /usr/local/bin/composer
 
     if [[ $1 == all ]]; then

@@ -210,11 +210,12 @@ pub fn build(
 }
 
 /// The job that gives the server a version of Composer for its builds, or the newest one.
-pub fn set_composer(id: &str, version: Option<&str>) -> JobRequest {
+pub fn set_composer(id: &str, version: Option<&str>, newest: Option<&str>) -> JobRequest {
     JobRequest {
         id: id.to_owned(),
         work: JobWork::SetComposer {
             version: version.map(str::to_owned),
+            newest: newest.map(str::to_owned),
         },
         limits: JobLimits::COMPOSER,
     }

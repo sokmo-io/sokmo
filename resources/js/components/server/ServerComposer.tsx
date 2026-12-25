@@ -25,20 +25,26 @@ export function ServerComposer({
     silent: boolean;
 }) {
     const [sent, setSent] = useState<ComposerStop['is']>();
-    const { changing, error } = composer;
+    const { changing, chosen, error } = composer;
     useLivePoll(changing !== null, 3000, ['composer']);
     const stops = composerStops(composer);
-    const target = changing && composer[changing];
+    const target = changing && (composer[changing] ?? 'the newest version');
+    const canChange = canManage && !silent;
+    const behind = stops.some(({ is }) => is === 'newest');
+    let decides = `Kept up to date by itself${behind ? ': a build looks for a newer one once a day' : ''}.`;
+    if (chosen) decides = `Stays at ${composer.version}, because somebody chose it.`;
+    else if (stops[0].is === 'before') decides += ' If you go back, it stays at that version.';
 
-    function change({ is, version }: ComposerStop) {
+    /** Without a version, to the newest one. */
+    function change(is: ComposerStop['is'], version?: string) {
         const toast = visitToast({
             loading: is === 'newest' ? 'Updating Composer…' : 'Going back…',
             failed: 'Couldn’t change Composer. Try again.',
         });
         router.put(
             `/servers/${server.id}/composer`,
-            // The number, because somebody else can have gone back already.
-            { version: is === 'newest' ? is : version },
+            // The numbers of this page: a build, a teammate or a new release can have changed them since.
+            version ? { version } : { version: 'newest', shown: composer.newest },
             {
                 preserveScroll: true,
                 onStart: () => {
@@ -58,9 +64,11 @@ export function ServerComposer({
         <Card as="section" aria-labelledby="composer-title">
             <CardHeader id="composer-title" title="Program for builds" icon="terminal" />
             {error && !changing && (
-                <Banner tone="danger" title="The last change did not finish" className="mx-4 mb-3">
-                    <span className="[overflow-wrap:anywhere]">{error}</span>
-                </Banner>
+                <div className="border-t border-line px-4 py-3">
+                    <Banner tone="danger" title="The last change did not finish">
+                        <span className="[overflow-wrap:anywhere]">{error}</span>
+                    </Banner>
+                </div>
             )}
             <div className="grid grid-cols-1 items-center gap-x-6 gap-y-4 border-t border-line p-4 xl:grid-cols-[230px_minmax(0,1fr)]">
                 <div className="flex min-w-0 items-center gap-3">
@@ -88,14 +96,14 @@ export function ServerComposer({
                             leads={index < stops.length - 1 ? stops[index + 1].is : null}
                             coming={changing === stop.is}
                             button={
-                                canManage && !silent && stop.is !== 'now' ? (
+                                canChange && stop.is !== 'now' && !(chosen && stop.is === 'newest') ? (
                                     <Button
                                         size="sm"
                                         variant={stop.is === 'newest' ? 'primary' : 'default'}
                                         disabled={changing !== null || (sent !== undefined && sent !== stop.is)}
                                         loading={changing === stop.is || sent === stop.is}
                                         loadingText={stop.is === 'newest' ? 'Updating' : 'Going back'}
-                                        onClick={() => change(stop)}
+                                        onClick={() => change(stop.is, stop.is === 'newest' ? undefined : stop.version)}
                                     >
                                         {stop.is === 'newest' ? 'Update' : 'Go back'}
                                     </Button>
@@ -105,18 +113,32 @@ export function ServerComposer({
                     ))}
                 </ol>
             </div>
-            <p
-                aria-live="polite"
-                className="border-t border-line-muted px-4 py-3 text-[12.5px] leading-[18px] text-pretty text-fg-muted"
-            >
-                {target
-                    ? `Changes to ${target} now. Running sites do not notice.`
-                    : `Only builds use it. ${
-                          silent && canManage && stops.length > 1
-                              ? 'You can change it once the server answers again.'
-                              : 'A change does not touch a running site.'
-                      }`}
-            </p>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-3 border-t border-line-muted px-4 py-3">
+                <p
+                    aria-live="polite"
+                    className="min-w-0 flex-1 basis-60 text-[12.5px] leading-[18px] text-pretty text-fg-muted"
+                >
+                    {target
+                        ? `Changes to ${target} now. Running sites do not notice.`
+                        : `${decides} ${
+                              silent && canManage && (chosen || stops.length > 1)
+                                  ? 'You can change it once the server answers again.'
+                                  : 'A change does not touch a running site.'
+                          }`}
+                </p>
+                {chosen && canChange && (
+                    <Button
+                        size="sm"
+                        variant="default"
+                        disabled={changing !== null || (sent !== undefined && sent !== 'newest')}
+                        loading={changing === 'newest' || sent === 'newest'}
+                        loadingText="Updating"
+                        onClick={() => change('newest')}
+                    >
+                        Keep up to date
+                    </Button>
+                )}
+            </div>
         </Card>
     );
 }

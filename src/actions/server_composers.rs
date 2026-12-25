@@ -1,5 +1,6 @@
-//! The Composer that builds sites on a server. The agent installs it with the first build. After that a person
-//! can bring the newest one, or go back to the one from before.
+//! The Composer that builds sites on a server. The agent installs it with the first build, and builds keep it up
+//! to date. A person can go back to the one from before, and the server stays with it until somebody wants the
+//! newest again.
 
 use laravel::http::client;
 use laravel::model::update;
@@ -9,7 +10,7 @@ use laravel::time::Timestamp;
 use laravel::validation::invalid;
 use laravel::{cache, db};
 use serde_json::json;
-use sokmo_engine::build::{BUILD_AGENT, ComposerVersions, is_composer_version};
+use sokmo_engine::build::{BUILD_AGENT, ComposerVersions, newest_composer};
 use sokmo_engine::job::{JobAnswer, JobProblem, JobState, JobStatus};
 
 use super::php_versions::{self, News};
@@ -26,7 +27,8 @@ const VERSIONS: &str = "https://getcomposer.org/versions";
 /// Which version a person wants.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Wanted<'a> {
-    Newest,
+    /// The version that the page showed as the newest, when the panel knew it.
+    Newest(Option<&'a str>),
     /// The one from before, as the page showed it. Somebody else can have gone back since.
     Before(&'a str),
 }
@@ -34,14 +36,16 @@ pub enum Wanted<'a> {
 /// Keeps what the agent said last.
 pub(super) async fn remember(server_id: u64, has: &ComposerVersions) -> laravel::Result<()> {
     let server = i64::try_from(server_id)?;
-    let (now, version, before) = (laravel::now().timestamp(), &has.now, &has.before);
+    let now = laravel::now().timestamp();
+    let (version, before, chosen) = (&has.now, &has.before, has.chosen);
     db::query!(
-        "INSERT INTO server_composers (server_id, version, before, created_at, updated_at)
-         VALUES ({server}, {version}, {before}, {now}, {now})
+        "INSERT INTO server_composers (server_id, version, before, chosen, created_at, updated_at)
+         VALUES ({server}, {version}, {before}, {chosen}, {now}, {now})
          ON CONFLICT (server_id) DO UPDATE
-         SET version = excluded.version, before = excluded.before, updated_at = excluded.updated_at
-         WHERE (server_composers.version, server_composers.before)
-             IS DISTINCT FROM (excluded.version, excluded.before)"
+         SET version = excluded.version, before = excluded.before, chosen = excluded.chosen,
+             updated_at = excluded.updated_at
+         WHERE (server_composers.version, server_composers.before, server_composers.chosen)
+             IS DISTINCT FROM (excluded.version, excluded.before, excluded.chosen)"
     )
     .statement()
     .await?;
@@ -71,13 +75,17 @@ pub async fn change(user: &User, server: &Server, wanted: Wanted<'_>) -> laravel
             invalid!(composer => "Composer is being changed already.");
         }
         let (changing, to) = match wanted {
-            Wanted::Newest => ("newest", None),
+            Wanted::Newest(Some(shown)) if newest_composer([shown]).is_none() => {
+                invalid!(composer => "That is not a version of Composer 2. Look at the versions again.")
+            }
+            Wanted::Newest(shown) => ("newest", shown),
             Wanted::Before(version) if row.before.as_deref() == Some(version) => ("before", Some(version)),
             Wanted::Before(version) => invalid!(composer => format!(
                 "Composer {version} is not the one from before any more. Look at the versions again.")),
         };
         update!(row {
             changing: Some(changing),
+            wanted: to.map(str::to_owned),
             asked_at: Some(laravel::now().timestamp()),
             job_id: None::<Uuid>,
             sent_at: None::<Timestamp>,
@@ -129,10 +137,8 @@ async fn look() -> laravel::Result<Option<String>> {
         .await?
         .ensure_successful()?
         .json()?;
-    let version = answer["stable"][0]["version"].as_str();
-    Ok(version
-        .filter(|version| is_composer_version(version))
-        .map(str::to_owned))
+    let stable = answer["stable"].as_array().into_iter().flatten();
+    Ok(newest_composer(stable.filter_map(|one| one["version"].as_str())).map(str::to_owned))
 }
 
 /// Sends the change to the server, or asks how it is going.
@@ -213,6 +219,13 @@ type Refused = (Option<Uuid>, String);
 
 /// Nothing was changed after an inner error.
 async fn send(remote: &dyn Remote, row: &ServerComposer, mut server: Server) -> laravel::Result<Result<Next, Refused>> {
+    // By its number: asked for "the one from before" twice, the server would come back to where it was. And only by
+    // the number that the person saw, because a build can have changed the versions since.
+    let version = row.confirmed("before");
+    if version.is_none() && row.changing.as_deref() == Some("before") {
+        let reason = "Sokmo does not know any more which version was meant. Nothing was changed. Choose it again.";
+        return Ok(Err((None, reason.to_owned())));
+    }
     let connection = match remote.connect(&server).await {
         Ok(connection) => connection,
         Err(error) => {
@@ -237,12 +250,7 @@ async fn send(remote: &dyn Remote, row: &ServerComposer, mut server: Server) -> 
     let Some(job) = claim(row).await? else {
         return Ok(Ok(Next::Ask));
     };
-    // By its number: asked for "the one from before" twice, the server would come back to where it was.
-    let version = row
-        .before
-        .as_deref()
-        .filter(|_| row.changing.as_deref() == Some("before"));
-    let request = jobs::set_composer(&job.to_string(), version);
+    let request = jobs::set_composer(&job.to_string(), version, row.confirmed("newest"));
     match jobs::start(&connection, &request).await {
         Ok(JobAnswer::Job(_)) => Ok(Ok(Next::Ask)),
         Ok(JobAnswer::Busy { .. }) => wait_again(row, job, &server).await,
@@ -295,12 +303,19 @@ async fn follow(remote: &dyn Remote, row: &ServerComposer, server: &Server) -> l
         }
         return Ok(Next::Ask);
     };
-    // Also after a failure: the switch can have happened before it. While the job runs, it says what it is about to
-    // do, and a power cut can come before that.
-    if let Some(has) = &status.composer {
-        remember(server.id, has).await?;
-    }
-    settle(row, Some(job), error).await?;
+    db::transaction(async |_| {
+        // A worker that comes late has nothing new to say.
+        if !settle(row, Some(job), error).await? {
+            return Ok(());
+        }
+        // Also after a failure: the switch can have happened before it. While the job runs, it says what it is about
+        // to do, and a power cut can come before that.
+        match &status.composer {
+            Some(has) => remember(server.id, has).await,
+            None => Ok(()),
+        }
+    })
+    .await?;
     Ok(Next::Over)
 }
 
@@ -318,19 +333,21 @@ fn ended(status: &JobStatus) -> Option<Option<String>> {
     }
 }
 
-/// Without a job only a change that still waits can end. Another worker can have sent it meanwhile.
-async fn settle(row: &ServerComposer, job: Option<Uuid>, error: Option<String>) -> laravel::Result<()> {
+/// Without a job only a change that still waits can end. Another worker can have sent it meanwhile. Returns whether
+/// this ended it.
+async fn settle(row: &ServerComposer, job: Option<Uuid>, error: Option<String>) -> laravel::Result<bool> {
     let mine = match job {
         Some(job) => this_wish(row).filter(ServerComposer::job_id.eq(job)),
         None => this_wish(row).filter(ServerComposer::job_id.is_null()),
     };
-    update!(mine {
+    let ended = update!(mine {
         changing: None::<String>,
+        wanted: None::<String>,
         job_id: None::<Uuid>,
         sent_at: None::<Timestamp>,
         silent_since: None::<Timestamp>,
         error,
     })
     .await?;
-    Ok(())
+    Ok(ended > 0)
 }

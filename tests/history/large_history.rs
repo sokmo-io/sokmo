@@ -252,7 +252,8 @@ async fn built_for_long(server: &Server) -> laravel::Result<()> {
     .await?;
     create!(ServerComposer {
         server_id: server.id,
-        version: "2.9.4"
+        version: "2.9.4",
+        chosen: false,
     })
     .await?;
     db::query!("ANALYZE site_builds").statement().await?;

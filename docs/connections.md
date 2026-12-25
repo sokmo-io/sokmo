@@ -63,7 +63,7 @@ never in an alert. You choose [which alerts](notifications.md) a channel gets.
 |---|---|---|---|
 | Your panel | Once: the server's name, addresses, provider, size, system, SSH port, host key, the public SSH keys of root, and the names and open ports of programs that were there before Sokmo | When you run the connect command | Do not run it. After that the panel calls the server |
 | The Ubuntu mirrors in the server's own settings, and `security.ubuntu.com` | Questions for packages | During setup, and every day for security updates | The daily updates cannot be turned off in Sokmo |
-| `getcomposer.org` | A question for Composer and its checksum | With the first build on the server, and when you change its version | Build with GitHub Actions |
+| `getcomposer.org` | A question for Composer and its checksum | With the first build on the server, then with a build once a day, or once an hour while it does not answer, and when you change its version. When you chose a version, a build asks only if its file is damaged | Build with GitHub Actions |
 | GitHub, `repo.packagist.org` and the other places that `composer.lock` names | A request for the code of a commit, with a link that works for five minutes, and for its packages. The sign-in for private packages goes to the hosts it is for. What the code of your app and its packages sends by itself, Sokmo does not know | While a site is [built on the server](builds.md) | Build with GitHub Actions |
 | `apt.sokmo.io` | A question for the newest agent | During setup, with the daily updates, and when the panel updates the agent | It cannot be turned off: an old agent gets no fixes |
 | `apt.postgresql.org`, `www.postgresql.org` | Questions for PostgreSQL and its key | The same | Only on servers with PostgreSQL |
