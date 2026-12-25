@@ -1,8 +1,10 @@
 use crate::support;
 
+use app::actions::releases;
 use app::jobs::{CollectServerMetrics, ServerUpkeep};
 use app::models::{
-    AuditLog, Daemon, DaemonKind, DaemonStatus, Release, Server, ServerMetric, ServerStatus, SetupStatus, Site, Team,
+    AuditLog, Daemon, DaemonKind, DaemonStatus, Deployment, DeploymentStatus, Release, Server, ServerMetric,
+    ServerStatus, SetupStatus, Site, Team,
 };
 use app::notifications::{Channel, ChannelKind, ChannelSecrets, Delivery, EventType, Severity};
 use app::services::health_report::{Disk, Memory, Reboot, ReportError};
@@ -830,28 +832,28 @@ async fn sites_with_releases(server: &Server, count: i32) -> laravel::Result<Vec
     Ok(sites)
 }
 
-/// The sites whose releases were asked for, in order.
-fn asked_for_releases(runner: &FakeRunner, sites: &[Site]) -> Vec<u64> {
+/// The sites that each command asked for their releases.
+fn asked_for_releases(runner: &FakeRunner, sites: &[Site]) -> Vec<Vec<u64>> {
     let history = runner.history();
     let asked = history.iter().filter(|command| command.key == "site.releases");
     asked
         .map(|command| {
-            let of = |site: &&Site| command.script.contains(&site.base_dir());
-            sites.iter().find(of).unwrap().id
+            let of = |site: &&Site| command.script.contains(&format!("echo 'site {}'\n", site.id));
+            sites.iter().filter(of).map(|site| site.id).collect()
         })
         .collect()
 }
 
 #[laravel::test]
-async fn a_site_that_does_not_answer_holds_back_no_reading_and_no_other_site(app: Application) -> laravel::Result<()> {
+async fn sites_that_do_not_answer_hold_back_no_reading_and_no_other_sites(app: Application) -> laravel::Result<()> {
     let _http = slack_fake();
     let (_, team) = support::owner().await?;
     let channel = disk_channel(&team).await?;
     let server = Server::factory().recycle(&team).create().await?;
-    let sites = sites_with_releases(&server, 3).await?;
+    let sites = sites_with_releases(&server, 101).await?;
     let ids: Vec<_> = sites.iter().map(|site| site.id).collect();
 
-    // Each run stands still at a site until its time is over. The second reading sends the alert.
+    // Each run stands still at a command until its time is over. The second reading sends the alert.
     for readings in 1..=2 {
         let mut remote = support::FakeRemote::new();
         let held = remote.pause("site.releases");
@@ -874,7 +876,96 @@ async fn a_site_that_does_not_answer_holds_back_no_reading_and_no_other_site(app
     let runner = support::FakeRemote::new().install(&app);
     healthy(&runner, &disk(96, 2 * GB, None));
     app.job(CollectServerMetrics { server }).await.assert_succeeded();
-    assert_eq!(asked_for_releases(&runner, &sites), [ids[2], ids[0], ids[1]]);
+    let first = [&ids[..49], &ids[100..]].concat();
+    let asked = asked_for_releases(&runner, &sites);
+    assert_eq!(asked, [first, ids[49..99].to_vec(), ids[99..100].to_vec()]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn one_command_lists_the_releases_of_all_sites_once_an_hour(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let server = Server::factory().create().await?;
+    let mut sites = sites_with_releases(&server, 4).await?;
+    let ids: Vec<_> = sites.iter().map(|site| site.id).collect();
+    // No command can name this one.
+    update!(sites[3] {
+        health_path: "/api/../up"
+    })
+    .await?;
+    let kept = async |site: &Site| -> laravel::Result<usize> { Ok(releases::kept(site).await?.len()) };
+    for site in &sites {
+        update!(Release::query().filter(Release::site_id.eq(site.id)) { kept_position: 1 }).await?;
+        assert_eq!(kept(site).await?, 1);
+    }
+
+    let runner = support::FakeRemote::new().install(&app);
+    healthy(&runner, &disk(42, 29 * GB, None));
+    // The list of the second site is not whole. The third has nothing left.
+    let lists = format!("site {}\nend\nsite {}\nsite {}\nend", ids[0], ids[1], ids[2]);
+    answer(&runner, "site.releases", &lists);
+    let check = async || {
+        app.job(CollectServerMetrics { server: server.clone() })
+            .await
+            .assert_succeeded();
+    };
+    check().await;
+    assert_eq!(asked_for_releases(&runner, &sites), [ids[..3].to_vec()]);
+    let mut left = Vec::new();
+    for site in &sites {
+        left.push(kept(site).await?);
+    }
+    assert_eq!(left, [0, 1, 0, 1]);
+
+    app.travel(5.minutes());
+    check().await;
+    assert_eq!(asked_for_releases(&runner, &sites).len(), 1, "five minutes later");
+    // A deploy that could not read its own list does this. While one runs, the list waits.
+    releases::read_soon(ids[0]).await;
+    let mut run = Deployment::factory()
+        .for_(Deployment::site, &sites[0])
+        .create()
+        .status(DeploymentStatus::Running)
+        .await?;
+    app.travel(5.minutes());
+    check().await;
+    assert_eq!(asked_for_releases(&runner, &sites).len(), 1, "a deploy runs");
+    update!(run {
+        status: DeploymentStatus::Failed
+    })
+    .await?;
+    app.travel(5.minutes());
+    check().await;
+    assert_eq!(asked_for_releases(&runner, &sites)[1..], [vec![ids[0]]], "asked for");
+    app.travel(60.minutes());
+    check().await;
+    assert_eq!(
+        asked_for_releases(&runner, &sites)[2..],
+        [ids[..3].to_vec()],
+        "an hour later"
+    );
+    Ok(())
+}
+
+/// Thirteen sites that hang use up the time of one command.
+#[laravel::test]
+async fn a_command_that_ends_early_goes_on_with_the_sites_it_did_not_reach(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let server = Server::factory().create().await?;
+    let sites = sites_with_releases(&server, 50).await?;
+    let ids: Vec<_> = sites.iter().map(|site| site.id).collect();
+    let runner = support::FakeRemote::new().install(&app);
+    healthy(&runner, &disk(42, 29 * GB, None));
+    let reached = |answer: FakeResponse, id: &u64| answer.stdout(format!("site {id}"));
+    runner.on_key("site.releases", ids[..13].iter().fold(FakeResponse::exit(124), reached));
+    for _ in 0..2 {
+        app.job(CollectServerMetrics { server: server.clone() })
+            .await
+            .assert_succeeded();
+        app.travel(5.minutes());
+    }
+    let asked = asked_for_releases(&runner, &sites);
+    assert_eq!(asked, [ids.clone(), ids[13..].to_vec()]);
     Ok(())
 }
 
@@ -969,7 +1060,7 @@ async fn units_that_answer_slowly_leave_time_for_the_releases(app: Application) 
         }
         app.travel(5.minutes());
     }
-    assert_eq!(asked_for_releases(&runner, &sites).len(), 300);
+    assert_eq!(asked_for_releases(&runner, &sites).len(), 6);
     // Two commands fit in a run, and the second run goes on after them.
     let history = runner.history();
     let asked: Vec<_> = history.iter().filter(|command| command.key == "site.units").collect();

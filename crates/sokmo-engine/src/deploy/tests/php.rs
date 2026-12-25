@@ -437,7 +437,7 @@ async fn nobody_reads_the_live_release_while_a_rollback_waits_for_the_agent() {
     let plan = RollbackPlan::new(&server("sokmo"), lab.site(Runtime::Php), &sha(1), fast()).unwrap();
     let switch = plan.commands[0].clone();
     assert!(
-        switch.timeout + Duration::from_secs(10) < Duration::from_secs(300),
+        switch.timeout + Duration::from_secs(10) < Duration::from_secs(15 * 60),
         "the mark lasts as long"
     );
     assert!(rests());
@@ -456,14 +456,16 @@ async fn nobody_reads_the_live_release_while_a_rollback_waits_for_the_agent() {
     assert!(matches!(back, RollbackOutcome::Succeeded { .. }), "{back:?}");
     assert!(rests());
 
-    // A rollback that ended on its way says nothing for more than five minutes.
+    // A rollback that ended on its way says nothing for more than 15 minutes.
     lab.flag("fail-optimize");
     run_rollback(&plan, &lab.runner(), &FakeHealthChecker::always(200), &mut |_| {}).await;
     assert!(!rests());
     let mark = std::fs::File::open(lab.root.join("site/releases/.sokmo-going-back")).unwrap();
-    mark.set_modified(std::time::SystemTime::now() - Duration::from_secs(301))
-        .unwrap();
-    assert!(rests());
+    for (minutes, over) in [(14, false), (16, true)] {
+        mark.set_modified(std::time::SystemTime::now() - Duration::from_secs(minutes * 60))
+            .unwrap();
+        assert_eq!(rests(), over, "after {minutes} minutes");
+    }
 }
 
 #[tokio::test]

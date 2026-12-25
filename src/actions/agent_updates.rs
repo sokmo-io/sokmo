@@ -7,6 +7,7 @@
 
 use std::net::IpAddr;
 
+use laravel::cache::{self, LockTimeout};
 use laravel::model::{create, update};
 use laravel::prelude::*;
 use serde_json::json;
@@ -23,6 +24,10 @@ use crate::support::writes::once;
 
 /// How long after a failed update the panel tries again.
 const RETRY_AFTER_MINUTES: i64 = 60;
+
+/// The same after a change of SSH keys. Somebody may have lost access, but the change can concern
+/// many sites of one server, and each has a job with three tries.
+const RETRY_FOR_KEYS_MINUTES: i64 = 2;
 
 /// In the error of an installation that Ubuntu did not finish, and in no other one.
 const UNFINISHED: &str = "is installed, but Ubuntu did not finish its installation.";
@@ -98,13 +103,15 @@ pub async fn keep_current_now(
     server: &mut Server,
     minimum: (u64, u64, u64),
 ) -> laravel::Result<Option<(u64, u64, u64)>> {
-    if server.agent_update_tried_at.is_some() {
-        update!(server {
-            agent_update_tried_at: None
-        })
-        .await?;
-    }
-    reconcile(connection, server, minimum).await
+    reconcile(connection, server, minimum, None).await
+}
+
+/// [`keep_current`] for a change of SSH keys.
+pub async fn keep_current_for_keys(
+    connection: &Connection,
+    server: &mut Server,
+) -> laravel::Result<Option<(u64, u64, u64)>> {
+    reconcile(connection, server, agent::REQUIRED_AGENT, Some(RETRY_FOR_KEYS_MINUTES)).await
 }
 
 /// Call this before anything of a site goes to its server. Agents before 0.13.0 cannot set up
@@ -133,7 +140,7 @@ pub async fn ready_for(connection: &Connection, server: &mut Server, site: &Site
         return Ok(());
     }
     Err(format!(
-        "{what} need a configured sokmo-agent {} or later. Check the server page and retry.",
+        "{what} need sokmo-agent {} or later. Check the server page and retry.",
         label(minimum)
     ))
 }
@@ -170,17 +177,11 @@ pub async fn ready_to_migrate_live(connection: &Connection, server: &mut Server)
 /// needs or its installation did not finish, or retries `configure` after a security failure or tuning warning.
 /// Returns the version the server runs afterwards. Servers still on root are left alone.
 pub async fn keep_current(connection: &Connection, server: &mut Server) -> laravel::Result<Option<(u64, u64, u64)>> {
-    reconcile(connection, server, agent::REQUIRED_AGENT).await
+    reconcile(connection, server, agent::REQUIRED_AGENT, Some(RETRY_AFTER_MINUTES)).await
 }
 
-async fn reconcile(
-    connection: &Connection,
-    server: &mut Server,
-    minimum: (u64, u64, u64),
-) -> laravel::Result<Option<(u64, u64, u64)>> {
-    if server.ssh_user != agent::USER {
-        return Ok(None);
-    }
+/// What the agent says now, or `None` when the server gave no answer about it.
+async fn look(connection: &Connection, server: &mut Server) -> laravel::Result<Option<Reported>> {
     // It stays true until the server says otherwise.
     let was_unfinished = server
         .agent_update_error
@@ -198,10 +199,83 @@ async fn reconcile(
     if helper.unfinished_unknown {
         helper.unfinished = Some(was_unfinished);
     }
+    Ok(Some(helper))
+}
+
+/// Without `wait` a person asked, and an earlier try does not hold them back.
+async fn reconcile(
+    connection: &Connection,
+    server: &mut Server,
+    minimum: (u64, u64, u64),
+    wait: Option<i64>,
+) -> laravel::Result<Option<(u64, u64, u64)>> {
+    if server.ssh_user != agent::USER {
+        return Ok(None);
+    }
+    let Some(helper) = look(connection, server).await? else {
+        return Ok(None);
+    };
     let required = server.required_agent().await?.max(minimum);
-    let due = server
-        .agent_update_tried_at
-        .is_none_or(|at| at.plus(RETRY_AFTER_MINUTES.minutes()).is_past());
+    let works = helper.version >= required && helper.configured && helper.unfinished != Some(true);
+    if works && helper.tuning_errors.unwrap_or_default() == 0 {
+        return save(connection, server, required, helper, None).await;
+    }
+
+    // One job at a time. Without an answer the server may still be at it, so the lock then ends by itself.
+    let lock = cache::lock(&format!("server:{}:agent-update", server.id), 15.minutes())?;
+    let patience = if wait.is_some() { 5.seconds() } else { 5.minutes() };
+    let mine = match lock.block(patience).await {
+        Ok(()) => true,
+        Err(error) if !error.is::<LockTimeout>() => return Err(error),
+        // What only runs slower holds nobody up.
+        Err(_) if works => return Ok(Some(helper.version)),
+        Err(_) if wait.is_some() => {
+            return Err(laravel::Error::msg(
+                "Sokmo updates the sokmo-agent of this server right now, and goes on with this after it.",
+            ));
+        }
+        // It can be the lock of an update that lost its connection. If not, Ubuntu lets one installation
+        // wait for the other.
+        Err(_) => false,
+    };
+    let mut open = false;
+    let version = repair(connection, server, required, wait, helper, &mut open).await;
+    if mine
+        && !open
+        && let Err(error) = lock.release().await
+    {
+        tracing::warn!(server_id = server.id, %error, "could not give back the turn to update sokmo-agent");
+    }
+    version
+}
+
+/// Updates or configures the agent when it is time for a try, and saves what the server says then.
+/// `open` stays true when a command ended without an answer.
+async fn repair(
+    connection: &Connection,
+    server: &mut Server,
+    required: (u64, u64, u64),
+    wait: Option<i64>,
+    mut helper: Reported,
+    open: &mut bool,
+) -> laravel::Result<Option<(u64, u64, u64)>> {
+    // Another job can have done it since the server answered.
+    let now = Server::find_or_fail(server.id).await?;
+    let same = now.agent_update_tried_at == server.agent_update_tried_at
+        && now.agent_version == server.agent_version
+        && now.agent_update_error == server.agent_update_error
+        && now.tuning_error == server.tuning_error;
+    *server = now;
+    if !same {
+        let Some(fresh) = look(connection, server).await? else {
+            return Ok(None);
+        };
+        helper = fresh;
+    }
+    let due = wait.is_none_or(|minutes| {
+        let tried = server.agent_update_tried_at;
+        tried.is_none_or(|at| at.plus(minutes.minutes()).is_past())
+    });
     let mut failure: Option<String> = None;
     let mut updated_now = false;
 
@@ -212,7 +286,9 @@ async fn reconcile(
         })
         .await?;
         let from = helper.version;
+        *open = true;
         let ran = capture(&*connection.runner, &agent::update()).await?;
+        *open = ran.disconnected || ran.timed_out;
         if let Some(after) = read(connection).await? {
             helper = after;
         }
@@ -239,7 +315,10 @@ async fn reconcile(
             agent_update_tried_at: Some(laravel::now())
         })
         .await?;
+        // An update without an answer stays one.
+        let unknown = std::mem::replace(open, true);
         let ran = capture(&*connection.runner, &agent::configure()).await?;
+        *open = unknown || ran.disconnected || ran.timed_out;
         if let Some(after) = read(connection).await? {
             helper = after;
         }
@@ -254,7 +333,18 @@ async fn reconcile(
         )
         .await?;
     }
+    save(connection, server, required, helper, failure).await
+}
 
+/// `failure` is the reason why a try just failed.
+async fn save(
+    connection: &Connection,
+    server: &mut Server,
+    required: (u64, u64, u64),
+    helper: Reported,
+    failure: Option<String>,
+) -> laravel::Result<Option<(u64, u64, u64)>> {
+    let unfinished = helper.unfinished == Some(true);
     let error = if helper.version < required {
         Some(format!(
             "sokmo-agent {} is older than the {} this panel needs. {}",

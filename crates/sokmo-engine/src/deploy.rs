@@ -299,7 +299,7 @@ impl DeployPlan {
                 keys::LINK_SHARED,
                 scripts.link_shared(&folder),
                 format!("ln -s shared/.env shared/storage into releases/{folder}"),
-                options.command_timeout,
+                options.command_timeout + scripts.time_of(ReleaseTask::Check),
             ),
             scripts.command(
                 keys::MIGRATE,
@@ -386,7 +386,8 @@ impl DeployPlan {
             format!("ln -sfn releases/{previous} current, then restart"),
             self.options.command_timeout.max(crate::site::UNIT_RESTART_TIMEOUT)
                 + Duration::from_secs(SWITCH_WAITS.into())
-                + self.scripts.optimize_time(),
+                + self.scripts.time_of(ReleaseTask::Optimize)
+                + self.scripts.time_of(ReleaseTask::Interrupt),
         ))
     }
 
@@ -1227,10 +1228,10 @@ fn artisan_rests(site: &SiteTarget) -> String {
 const GOING_BACK: &str = "releases/.sokmo-going-back";
 
 /// Shell lines, in the folder of the site, that fail while the agent can still be busy with a switch. The
-/// mark of a rollback that was cut off counts for five minutes: its own time is over before that.
+/// mark of a rollback that was cut off counts for 15 minutes: its own time is over before that.
 pub fn live_rests(site: &SiteTarget) -> String {
     format!(
-        "{}\n[ -z \"$(find {GOING_BACK} -mmin -5 2>/dev/null)\" ]",
+        "{}\n[ -z \"$(find {GOING_BACK} -mmin -15 2>/dev/null)\" ]",
         artisan_rests(site)
     )
 }
@@ -1259,6 +1260,26 @@ pub fn list_releases(server: &ServerTarget, site: SiteTarget) -> Result<RemoteCo
         display: "list kept releases".into(),
         stdin: None,
         timeout: Duration::from_secs(5),
+    })
+}
+
+/// [`list_releases`] of several sites in one command. Each list stands behind the line `site <id>`. One that
+/// has no `end` is not whole, and a site that does not answer holds up the others for five seconds.
+pub fn list_releases_of(server: &ServerTarget, sites: Vec<SiteTarget>) -> Result<RemoteCommand, PlanError> {
+    let mut script = String::new();
+    for site in sites {
+        let id = site.id;
+        let scripts = Scripts::new(server, site, &DeployOptions::default())?;
+        let list = quote(&format!("{}kept\necho end\n", scripts.header("")));
+        let list = scripts.app_line(&format!("exec timeout 5 sh -c {list}"));
+        script.push_str(&format!("echo 'site {id}'\n{list} || true\n"));
+    }
+    Ok(RemoteCommand {
+        key: "site.releases".into(),
+        script,
+        display: "list the kept releases of the sites".into(),
+        stdin: None,
+        timeout: Duration::from_secs(60),
     })
 }
 
@@ -1887,10 +1908,10 @@ fi
         }
     }
 
-    /// How much longer a command may take when it also runs `optimize`.
-    fn optimize_time(&self) -> Duration {
+    /// How much longer a command may take when it also runs `task`, which only PHP sites have.
+    fn time_of(&self, task: ReleaseTask) -> Duration {
         if self.site.php.is_some() {
-            self.command_timeout
+            task.limit()
         } else {
             Duration::ZERO
         }
@@ -2093,7 +2114,7 @@ echo "sokmo:tried=other"
             self.task(folder, ReleaseTask::Optimize),
             command.script,
         );
-        command.timeout += self.optimize_time();
+        command.timeout += self.time_of(ReleaseTask::Check) + self.time_of(ReleaseTask::Optimize);
         command
     }
 
@@ -2217,7 +2238,12 @@ echo "sokmo:tried=other"
                 format!("./{} schedule:interrupt", self.site.binary_name),
             ),
         };
-        self.command(keys::SCHEDULE_INTERRUPT, script, display, self.command_timeout)
+        self.command(
+            keys::SCHEDULE_INTERRUPT,
+            script,
+            display,
+            self.command_timeout + self.time_of(ReleaseTask::Interrupt),
+        )
     }
 
     fn rollback(&self, previous: &str, failed: &str) -> String {

@@ -73,7 +73,7 @@ pub async fn store(
             site_keys::changed(&mut site).await
         })
         .await?;
-        let _ = site_keys::sync(&*remote, &site).await;
+        let _ = site_keys::sync_again(&*remote, &site).await;
         AuditLog::for_team(
             &user,
             site.team_id,

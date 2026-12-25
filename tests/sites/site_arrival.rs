@@ -308,7 +308,7 @@ async fn an_older_agent_never_gets_the_new_field(app: Application) -> laravel::R
     assert_eq!(site.setup_status, SetupStatus::Failed);
     let why = site.setup_error.unwrap_or_default();
     assert!(
-        why.contains("Sites behind a proxy need a configured sokmo-agent 0.16.0 or later"),
+        why.contains("Sites behind a proxy need sokmo-agent 0.16.0 or later"),
         "{why}"
     );
     assert!(shop.sent("site.apply").is_empty());

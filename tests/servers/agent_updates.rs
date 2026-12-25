@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use app::actions::agent_updates::keep_current;
+use app::jobs::{ServerUpkeep, SyncSiteKeys};
 use app::models::{Server, Site};
 use app::services::remote::Remote;
 use app::services::ssh_keys;
@@ -122,6 +123,193 @@ async fn a_failed_update_is_reported_and_retried_hourly(app: Application) -> lar
     keep_current(&connection, &mut server).await?;
     assert_eq!(runner.keys().iter().filter(|key| *key == "agent.update").count(), 2);
 
+    Ok(())
+}
+
+/// A change of SSH keys that waits does not take the pause away.
+#[laravel::test]
+async fn keys_that_wait_start_no_second_update(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    helper(&runner, "0.2.0", "0.2.0", false);
+    let server = agent_server().await?;
+    let mut site = Site::first_where(Site::server_id.eq(server.id)).await?.unwrap();
+    update!(site { ssh_keys_version: 2 }).await?;
+    let updates = || runner.keys().iter().filter(|key| *key == "agent.update").count();
+
+    for (minutes, tried) in [(0, 1), (5, 1), (61, 2)] {
+        app.travel(minutes.minutes());
+        app.job(ServerUpkeep { server_id: server.id }).await.assert_succeeded();
+        assert_eq!(updates(), tried, "after {minutes} more minutes");
+        let site = Site::find_or_fail(site.id).await?;
+        assert!(site.ssh_keys_synced_version < site.ssh_keys_version);
+        assert!(site.ssh_keys_error.unwrap_or_default().contains("older than the 0.7.1"));
+    }
+    assert!(!runner.keys().contains(&"site.keys".to_owned()));
+
+    // The agent is new now, and the first upkeep after it brings the keys.
+    let runner = support::FakeRemote::new().install(&app);
+    helper(&runner, "0.7.1", "0.7.1", true);
+    app.travel(5.minutes());
+    app.job(ServerUpkeep { server_id: server.id }).await.assert_succeeded();
+    assert_eq!(runner.keys().iter().filter(|key| *key == "site.keys").count(), 1);
+    let site = Site::find_or_fail(site.id).await?;
+    assert_eq!(site.ssh_keys_synced_version, site.ssh_keys_version);
+    assert_eq!(site.ssh_keys_error, None);
+    Ok(())
+}
+
+/// Taking off one key can start this job for many sites of a server, and each has three tries.
+#[laravel::test]
+async fn the_jobs_of_a_change_of_keys_start_one_update_in_two_minutes(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    helper(&runner, "0.2.0", "0.2.0", false);
+    let server = agent_server().await?;
+    let mut site = Site::first_where(Site::server_id.eq(server.id)).await?.unwrap();
+    update!(site { ssh_keys_version: 2 }).await?;
+    let mut other = Site::factory().create().server_id(server.id).port(9100).await?;
+    update!(other { ssh_keys_version: 2 }).await?;
+    // The upkeep tried just before.
+    app.job(ServerUpkeep { server_id: server.id }).await.assert_succeeded();
+    for (minutes, updates) in [(0, 1), (3, 2), (1, 2), (2, 3)] {
+        app.travel(minutes.minutes());
+        for site_id in [site.id, other.id] {
+            app.job(SyncSiteKeys { site_id }).await.assert_failed();
+        }
+        let ran = runner.keys().iter().filter(|key| *key == "agent.update").count();
+        assert_eq!(ran, updates, "after {minutes} more minutes");
+    }
+    let site = Site::find_or_fail(site.id).await?;
+    assert!(site.ssh_keys_error.unwrap_or_default().contains("older than the 0.7.1"));
+    Ok(())
+}
+
+/// The update is as slow as the server.
+#[laravel::test]
+async fn a_change_of_keys_beside_an_update_waits_for_it(app: Application) -> laravel::Result<()> {
+    let mut remote = support::FakeRemote::new();
+    let paused = remote.pause("agent.update");
+    let runner = remote.install(&app);
+    helper(&runner, "0.2.0", "0.7.1", true);
+    let server = agent_server().await?;
+    let mut site = Site::first_where(Site::server_id.eq(server.id)).await?.unwrap();
+    update!(site { ssh_keys_version: 2 }).await?;
+    let sent = || runner.keys().iter().filter(|key| *key == "site.keys").count();
+    let other = async {
+        paused.started.notified().await;
+        // The first try began long ago, and still runs.
+        Server::query()
+            .filter(Server::id.eq(server.id))
+            .update()
+            .agent_update_tried_at(Some(laravel::now().minus(5.minutes())))
+            .await?;
+        app.job(SyncSiteKeys { site_id: site.id }).await.assert_failed();
+        assert_eq!(sent(), 0);
+        let site = Site::find_or_fail(site.id).await?;
+        assert!(site.ssh_keys_error.unwrap_or_default().contains("right now"));
+        assert_eq!(Server::find_or_fail(server.id).await?.agent_update_error, None);
+        paused.resume.notify_one();
+        Ok::<_, laravel::Error>(())
+    };
+    let both = async { tokio::join!(app.job(ServerUpkeep { server_id: server.id }), other) };
+    let both = tokio::time::timeout(std::time::Duration::from_secs(60), both);
+    let (upkeep, other) = both.await.expect("a second update started");
+    upkeep.assert_succeeded();
+    other?;
+    assert_eq!(runner.keys().iter().filter(|key| *key == "agent.update").count(), 1);
+    // The upkeep brings the keys itself once the agent is new.
+    assert_eq!(sent(), 1);
+    let saved = Server::find_or_fail(server.id).await?;
+    assert_eq!(
+        (saved.agent_version.as_deref(), saved.agent_update_error),
+        (Some("0.7.1"), None)
+    );
+    Ok(())
+}
+
+/// The answer of the server can be older than what another job saved.
+#[laravel::test]
+async fn an_update_that_just_ended_is_not_done_again(app: Application) -> laravel::Result<()> {
+    let mut remote = support::FakeRemote::new();
+    let paused = remote.pause("site.keys");
+    let runner = remote.install(&app);
+    let looks = std::sync::atomic::AtomicUsize::new(0);
+    let asked = Arc::new(looks);
+    let count = asked.clone();
+    let old = move |command: &sokmo_engine::RemoteCommand| {
+        command.key == "agent.version" && count.fetch_add(1, Ordering::SeqCst) == 0
+    };
+    runner.on(
+        old,
+        FakeResponse::ok().stdout("sokmo-agent 0.2.0 protocol 1 configured"),
+    );
+    runner.on_key(
+        "agent.version",
+        FakeResponse::ok().stdout("sokmo-agent 0.7.1 protocol 1 configured"),
+    );
+    let mut server = agent_server().await?;
+    let mut site = Site::first_where(Site::server_id.eq(server.id)).await?.unwrap();
+    update!(site { ssh_keys_version: 2 }).await?;
+    // Another job has the lock when the server answers, and gives it back a moment later.
+    let lock = laravel::cache::lock(&format!("server:{}:agent-update", server.id), 15.minutes())?;
+    assert!(lock.acquire().await?);
+    let other = async {
+        while asked.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        update!(server {
+            agent_version: Some("0.7.1")
+        })
+        .await?;
+        lock.release().await?;
+        paused.resume.notify_one();
+        Ok::<_, laravel::Error>(())
+    };
+    let (run, other) = tokio::join!(app.job(SyncSiteKeys { site_id: site.id }), other);
+    run.assert_succeeded();
+    other?;
+    assert!(!runner.keys().iter().any(|key| key == "agent.update"));
+    let saved = Server::find_or_fail(server.id).await?;
+    assert_eq!(
+        (saved.agent_version.as_deref(), saved.agent_update_error),
+        (Some("0.7.1"), None)
+    );
+    Ok(())
+}
+
+/// A server that is only slower than it could be still hears at once who may no longer sign in.
+#[laravel::test]
+async fn keys_do_not_wait_for_the_tuning(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    let slow = "tuning_errors=1\nsokmo-agent 0.7.1 protocol 1 configured";
+    runner.on_key("agent.version", FakeResponse::ok().stdout(slow));
+    let server = agent_server().await?;
+    let mut site = Site::first_where(Site::server_id.eq(server.id)).await?.unwrap();
+    update!(site { ssh_keys_version: 2 }).await?;
+    let lock = laravel::cache::lock(&format!("server:{}:agent-update", server.id), 15.minutes())?;
+    assert!(lock.acquire().await?);
+    app.job(SyncSiteKeys { site_id: site.id }).await.assert_succeeded();
+    assert!(runner.keys().contains(&"site.keys".to_owned()));
+    assert!(!runner.keys().contains(&"agent.configure".to_owned()));
+    Ok(())
+}
+
+/// The installation goes on when the connection breaks, also when what comes after it gets an answer.
+#[laravel::test]
+async fn an_update_without_an_answer_keeps_the_next_one_away(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    runner.on_key("agent.update", FakeResponse::exit(255));
+    let half = "package_unfinished=true\nsokmo-agent 0.7.1 protocol 1 unconfigured";
+    runner.on_key("agent.version", FakeResponse::ok().stdout(half));
+    let server = agent_server().await?;
+    let mut site = Site::first_where(Site::server_id.eq(server.id)).await?.unwrap();
+    update!(site { ssh_keys_version: 2 }).await?;
+    app.job(ServerUpkeep { server_id: server.id }).await.assert_succeeded();
+    for (minutes, updates) in [(5, 1), (11, 2)] {
+        app.travel(minutes.minutes());
+        app.job(SyncSiteKeys { site_id: site.id }).await.assert_failed();
+        let ran = runner.keys().iter().filter(|key| *key == "agent.update").count();
+        assert_eq!(ran, updates, "after {minutes} more minutes");
+    }
     Ok(())
 }
 

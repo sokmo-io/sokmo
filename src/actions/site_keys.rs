@@ -14,6 +14,7 @@ use laravel::model::update;
 use serde_json::json;
 use sokmo_engine::agent;
 
+use super::agent_updates;
 use crate::jobs::SyncSiteKeys;
 use crate::models::{AuditLog, Server, Site, SiteSshKey, SshKey, User};
 use crate::services::commands::require;
@@ -149,21 +150,31 @@ pub async fn placement_changed(site: &mut Site) -> laravel::Result<()> {
     Ok(())
 }
 
-/// Brings one site's server in step with its grants over `connection`.
-pub async fn sync_over(connection: &Connection, server: &mut Server, site: &Site) -> laravel::Result<usize> {
-    require_agent(connection, server).await?;
+/// Brings one site's server in step with its grants over `connection`. `now` also updates an old agent when
+/// a try failed a moment ago.
+async fn sync_over(connection: &Connection, server: &mut Server, site: &Site, now: bool) -> laravel::Result<usize> {
+    may_take_keys(server)?;
+    // The agent first: an update can take minutes, and the list must be read after it.
+    let version = if now {
+        agent_updates::keep_current_now(connection, server, agent::REQUIRED_AGENT).await?
+    } else {
+        agent_updates::keep_current_for_keys(connection, server).await?
+    };
+    new_enough(server, version)?;
     send_keys(connection, site).await
 }
 
-async fn require_agent(connection: &Connection, server: &mut Server) -> laravel::Result<()> {
+fn may_take_keys(server: &Server) -> laravel::Result<()> {
     if server.ssh_user != agent::USER {
         return Err(laravel::Error::msg(
             "Switch this server to the Sokmo agent first (server page), then grant SSH access.",
         ));
     }
-    // The agent first: an update can take minutes, and the list must be read after it.
-    let helper = crate::actions::agent_updates::keep_current_now(connection, server, agent::REQUIRED_AGENT).await?;
-    if helper.is_none_or(|found| found < agent::REQUIRED_AGENT) || server.agent_update_error.is_some() {
+    Ok(())
+}
+
+fn new_enough(server: &Server, version: Option<(u64, u64, u64)>) -> laravel::Result<()> {
+    if version.is_none_or(|found| found < agent::REQUIRED_AGENT) || server.agent_update_error.is_some() {
         return Err(laravel::Error::msg(server.agent_update_error.clone().unwrap_or_else(
             || "This server's sokmo-agent is too old for SSH access. Sokmo updates it within the hour.".to_owned(),
         )));
@@ -199,9 +210,18 @@ async fn send_keys(connection: &Connection, site: &Site) -> laravel::Result<usiz
 /// Connects to the site's server and brings it in step. On failure the reason is kept on the
 /// site, and [`reconcile`] retries.
 pub async fn sync(remote: &dyn Remote, site: &Site) -> laravel::Result<usize> {
+    connect_and_sync(remote, site, true).await
+}
+
+/// [`sync`], but an update of the agent that failed within the last two minutes is not tried again.
+pub async fn sync_again(remote: &dyn Remote, site: &Site) -> laravel::Result<usize> {
+    connect_and_sync(remote, site, false).await
+}
+
+async fn connect_and_sync(remote: &dyn Remote, site: &Site, now: bool) -> laravel::Result<usize> {
     let mut server = Server::find_or_fail(site.server_id).await?;
     let result = match remote.connect(&server).await {
-        Ok(connection) => sync_over(&connection, &mut server, site).await,
+        Ok(connection) => sync_over(&connection, &mut server, site, now).await,
         Err(error) => Err(error),
     };
     if let Err(error) = &result {
@@ -214,8 +234,13 @@ pub async fn sync(remote: &dyn Remote, site: &Site) -> laravel::Result<usize> {
     result
 }
 
-/// Retries pending grants, oldest first.
-pub async fn reconcile(connection: &Connection, server: &mut Server) -> laravel::Result<()> {
+/// Retries pending grants, oldest first. `version` is what the regular look at the agent just found. Nobody
+/// waits here, so an update that failed keeps its hour until the next try.
+pub async fn reconcile(
+    connection: &Connection,
+    server: &mut Server,
+    version: Option<(u64, u64, u64)>,
+) -> laravel::Result<()> {
     let behind = Site::query()
         .filter(Site::server_id.eq(server.id))
         .filter(Site::ssh_keys_synced_version.lt(Site::ssh_keys_version))
@@ -227,8 +252,13 @@ pub async fn reconcile(connection: &Connection, server: &mut Server) -> laravel:
         return Ok(());
     }
 
-    // An update is server-wide. Don't retry a ten-minute install for every site.
-    let agent = require_agent(connection, server).await;
+    // A grant can come after the look at the agent, and need a newer one.
+    let needs = server.required_agent().await?;
+    let version = match version {
+        Some(found) if found >= needs => Ok(version),
+        _ => agent_updates::keep_current(connection, server).await,
+    };
+    let agent = may_take_keys(server).and_then(|()| new_enough(server, version?));
     let started = std::time::Instant::now();
     for site in behind {
         // Leave two minutes for the last write. Outstanding grants stay pending for the next poll.

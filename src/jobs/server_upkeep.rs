@@ -15,8 +15,7 @@ pub struct ServerUpkeep {
     pub server_id: u64,
 }
 
-// Two agent checks (upkeep and the keys' own retry) can each take 18 minutes with SSH grace.
-// Allow another 15 minutes for key writes. The lock also covers a 3-hour server setup that runs first;
+// The agent check can take 18 minutes with SSH grace, and the key writes 15. The lock also covers a 3-hour server setup that runs first;
 // this queue runs one job at a time, so a longer wait cannot start two at once either.
 #[job(name = "servers.upkeep", queue = "maintenance", tries = 1, timeout = 55.minutes(), unique_for = 4.hours())]
 impl ServerUpkeep {
@@ -33,9 +32,12 @@ impl ServerUpkeep {
         }
 
         let connection = remote.connect(&server).await?;
-        if let Err(error) = Box::pin(agent_updates::keep_current(&connection, &mut server)).await {
-            tracing::warn!(server_id = server.id, %error, "could not check the sokmo-agent version");
-        }
+        let version = Box::pin(agent_updates::keep_current(&connection, &mut server))
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(server_id = server.id, %error, "could not check the sokmo-agent version");
+                None
+            });
         if let Err(error) = Box::pin(updates::refresh(&connection, &server)).await {
             tracing::warn!(server_id = server.id, %error, "could not read which updates wait");
         }
@@ -63,7 +65,7 @@ impl ServerUpkeep {
         if let Err(error) = Box::pin(server_visitors::apply_waiting(&connection, &server)).await {
             tracing::warn!(server_id = server.id, %error, "could not set what visitors without a site get");
         }
-        if let Err(error) = Box::pin(site_keys::reconcile(&connection, &mut server)).await {
+        if let Err(error) = Box::pin(site_keys::reconcile(&connection, &mut server, version)).await {
             tracing::warn!(server_id = server.id, %error, "could not bring SSH keys in step");
         }
         Ok(())

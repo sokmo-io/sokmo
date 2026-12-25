@@ -1305,6 +1305,36 @@ fn the_migrate_step_of_a_php_site_has_the_time_of_its_three_commands() {
     assert_eq!(time(Runtime::Php), Duration::from_secs(900 + 300 + 300 + 120));
 }
 
+/// The agent lets each of these run for its own time, and the panel must not give up before.
+#[test]
+fn the_check_and_the_caching_of_a_php_release_have_the_time_that_the_agent_gives_them() {
+    let options = DeployOptions::default;
+    let plan = |runtime| DeployPlan::new(&server("sokmo"), site(runtime), release(NEW), options()).unwrap();
+    let (rust, php) = (plan(Runtime::Rust), plan(Runtime::Php));
+    let seconds = Duration::from_secs;
+    let link = |plan: &DeployPlan| plan.command("link_shared").unwrap().timeout;
+    assert_eq!(link(&php), link(&rust) + seconds(300));
+    // Its worker may need 180 seconds to stop, and another command of the site 50 to end.
+    let back = |plan: &DeployPlan| plan.rollback_command(OLD).unwrap().timeout;
+    assert_eq!(back(&rust), seconds(230));
+    assert_eq!(back(&php), seconds(230 + 300 + 300));
+
+    let chosen = |runtime| {
+        let plan = RollbackPlan::new(&server("sokmo"), site(runtime), OLD, options()).unwrap();
+        plan.commands[0].timeout
+    };
+    assert_eq!(chosen(Runtime::Php), chosen(Runtime::Rust) + seconds(300 + 300));
+    let interrupt = |runtime| {
+        let plan = RollbackPlan::new(&server("sokmo"), site(runtime), OLD, options()).unwrap();
+        let command = plan
+            .commands
+            .iter()
+            .find(|command| command.key == "deploy.schedule_interrupt");
+        command.unwrap().timeout
+    };
+    assert_eq!(interrupt(Runtime::Php), interrupt(Runtime::Rust) + seconds(300));
+}
+
 /// The way back of a failed deploy is a switch too.
 #[tokio::test(start_paused = true)]
 async fn a_way_back_that_the_server_never_confirmed_leaves_the_release_unknown() {
@@ -2671,6 +2701,38 @@ async fn inventory(lab: &Lab) -> Vec<String> {
     assert!(running.wait().await.unwrap().success());
     assert_eq!(names.pop().as_deref(), Some("end"));
     names
+}
+
+#[tokio::test]
+async fn one_command_lists_the_releases_of_several_sites() {
+    let labs = [Lab::new("list-a"), Lab::new("list-gone"), Lab::new("list-b")];
+    let health = FakeHealthChecker::always(200);
+    let mut sites = Vec::new();
+    for (lab, id) in labs.iter().zip([7, 8, 9]) {
+        let release = lab.artifact(&sha(id), Runtime::Rust, true);
+        let plan = lab.plan(Runtime::Rust, release, fast());
+        assert!(matches!(
+            run_deploy(&plan, &lab.runner(), &health, &mut |_| {}).await,
+            DeployOutcome::Succeeded { .. }
+        ));
+        sites.push(SiteTarget {
+            id: id as u64,
+            database: crate::database::database_name(id as u64),
+            ..lab.site(Runtime::Rust)
+        });
+    }
+    std::fs::remove_dir_all(labs[1].root.join("site")).unwrap();
+    let command = list_releases_of(&server("ubuntu"), sites).unwrap();
+    let mut running = labs[0].runner().run(&command).await.unwrap();
+    let mut lines = Vec::new();
+    while let Some(line) = running.next_line().await {
+        if line.stream == OutputStream::Stdout {
+            lines.push(line.text);
+        }
+    }
+    assert!(running.wait().await.unwrap().success());
+    let (first, last) = (sha(7), sha(9));
+    assert_eq!(lines, ["site 7", &first, "end", "site 8", "site 9", &last, "end"]);
 }
 
 #[tokio::test]
