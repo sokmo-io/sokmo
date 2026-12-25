@@ -46,6 +46,7 @@ const saved: Backup = {
     first: false,
     sent: false,
     attempt: 1,
+    first_try: null,
     deploy_stops: 0,
     start_after: null,
     created_at: at,

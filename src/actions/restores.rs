@@ -32,7 +32,7 @@ use crate::jobs::MoveRestore;
 use crate::models::{
     ActorType, AuditLog, Backup, BackupKey, BackupRestore, BackupStatus, Deployment, DeploymentStatus, DeploymentStep,
     LineTone, RestoreLine, RestorePurpose, RestoreStatus, RestoreStep, Server, ServerStatus, SetupStatus, Site,
-    StepStatus, StorageConnection, User,
+    StepStatus, StopCause, StorageConnection, User,
 };
 use crate::services::backup_files::{self, Unopened};
 use crate::services::commands;
@@ -479,6 +479,7 @@ async fn halt(remote: &dyn Remote, restore: &BackupRestore, reason: &str) -> lar
             return Ok(false);
         }
         if let (Some(server_id), Some(job)) = (restore.server_id, restore.job_id) {
+            restore_tests::stops(restore.id, job, StopCause::Person).await?;
             let server = Server::find_or_fail(server_id).await?;
             let ssh = remote.connect(&server).await?;
             let sent = restore.sent_at.unwrap_or(restore.updated_at);
@@ -658,7 +659,7 @@ pub async fn move_along() -> laravel::Result<()> {
             Box::pin(forget(restore)).await?;
         } else if restore_tests::too_late(&restore) {
             // Said from here, because the queue may be what does not run.
-            Box::pin(settle(&restore, End::Failed(restore_tests::never_started()))).await?;
+            Box::pin(settle(&restore, End::Failed(restore_tests::never_started(&restore)))).await?;
         } else if Box::pin(call_off_late_switch(&restore)).await? {
             // The same.
         } else if RestoreStatus::MOVING.contains(&restore.status) {
@@ -722,7 +723,7 @@ pub async fn advance(remote: &dyn Remote, resolver: &Resolver, id: u64) -> larav
         return Ok(Box::pin(follow(remote, restore)).await? && watched);
     }
     if restore_tests::too_late(&restore) {
-        Box::pin(settle(&restore, End::Failed(restore_tests::never_started()))).await?;
+        Box::pin(settle(&restore, End::Failed(restore_tests::never_started(&restore)))).await?;
         return Ok(false);
     }
     if !restore.purpose.is_test()
@@ -901,7 +902,7 @@ async fn send(remote: &dyn Remote, resolver: &Resolver, restore: &mut BackupRest
     };
     // The preparations can take minutes.
     if restore_tests::too_late(restore) {
-        return Err(restore_tests::never_started());
+        return Err(restore_tests::never_started(restore));
     }
     // Saved before it is sent: after a lost connection, the ID is how the panel finds the job.
     let job: Uuid = request.id.parse().map_err(|_| "Could not name the job.".to_owned())?;

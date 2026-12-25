@@ -1818,8 +1818,8 @@ async fn what_a_server_says_about_mysql_is_read_with_care(app: Application) -> l
         Some("mysqldump stopped with an error. Check that MySQL is running.")
     );
     assert_eq!(
-        backups::BackupPart::reached(&failed),
-        Some(backups::BackupPart::Database)
+        app::models::BackupPart::reached(&failed),
+        Some(app::models::BackupPart::Database)
     );
     Ok(())
 }

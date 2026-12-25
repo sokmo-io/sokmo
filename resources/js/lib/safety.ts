@@ -17,12 +17,14 @@ export interface FirstRun {
 }
 
 export function firstRunOf({ rows, last_good, tests }: SiteBackups): FirstRun | null {
-    const [newest, before] = rows;
+    const [newest] = rows;
     if (!newest) return null;
     const opens = newest.first;
     if (last_good === null) {
-        if (newest.status === 'queued' && newest.start_after !== null && before?.status === 'failed') {
-            return { state: 'failed', copy: before, retry: newest, opens };
+        if (newest.status === 'queued' && newest.start_after !== null && newest.first_try !== null) {
+            // It goes the same way as the first one, and knows why that failed. Another row can be in between.
+            const failed: Backup = { ...newest, ...newest.first_try, status: 'failed' };
+            return { state: 'failed', copy: failed, retry: newest, opens };
         }
         if (active(newest)) return { state: 'making', copy: newest, retry: null, opens };
         if (newest.status === 'failed') return { state: 'failed', copy: newest, retry: null, opens };

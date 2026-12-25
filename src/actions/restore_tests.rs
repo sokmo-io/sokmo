@@ -18,7 +18,7 @@ use super::{backup_plans, backups, restores};
 use crate::jobs::MoveRestore;
 use crate::models::{
     ActorType, AuditLog, Backup, BackupEvery, BackupPlan, BackupRestore, BackupStatus, RestorePurpose, RestoreStatus,
-    Server, ServerDatabase, SetupStatus, Site, User,
+    Server, ServerDatabase, SetupStatus, Site, StopCause, User,
 };
 use crate::notifications::{FailedBackups, notify, restore_tests_failed, restore_tests_passed};
 use crate::services::jobs;
@@ -26,6 +26,10 @@ use crate::services::remote::Remote;
 
 /// A test that has not begun so long after its time does not begin at all: the night is over.
 const START_WITHIN_HOURS: i64 = 4;
+
+/// One that made way has that long again, each time. This long after it was put in line it is over all the same:
+/// the next night has a test of its own.
+const MAKES_WAY_FOR_HOURS: i64 = 24;
 
 /// A restore so shortly before the weekly test counts as that test.
 const COUNTS_FOR_DAYS: i64 = 3;
@@ -340,14 +344,21 @@ fn next_week(plan: &BackupPlan, site: &Site) -> laravel::Result<Timestamp> {
 
 /// A test that waited until the night was over. Its second try belongs to a night that began in time.
 pub(super) fn too_late(restore: &BackupRestore) -> bool {
+    let ago = |hours: i64| laravel::now().minus(hours.hours()).timestamp();
+    let waits_since = restore.made_way_at.or(restore.planned_at).unwrap_or(restore.created_at);
     restore.purpose.is_test()
         && restore.job_id.is_none()
-        && restore.attempt == 1
-        && restore.planned_at.unwrap_or(restore.created_at)
-            <= laravel::now().minus(START_WITHIN_HOURS.hours()).timestamp()
+        && (restore.attempt == 1 && waits_since <= ago(START_WITHIN_HOURS)
+            || restore.made_way_at.is_some() && restore.created_at <= ago(MAKES_WAY_FOR_HOURS))
 }
 
-pub(super) fn never_started() -> Why {
+/// Why a test that is [`too_late`] did not run.
+pub(super) fn never_started(restore: &BackupRestore) -> Why {
+    if restore.made_way_at.is_some() {
+        return "It made way for other work on the server, and could not start again in time."
+            .to_owned()
+            .into();
+    }
     format!("It could not start within {START_WITHIN_HOURS} hours. The server was busy, or Sokmo's queue was stopped.")
         .into()
 }
@@ -396,28 +407,59 @@ pub(super) async fn in_the_way(server_id: u64, test: &BackupRestore) -> laravel:
     Ok(found)
 }
 
-/// Stops the tests on these servers for something that goes first. They wait, and run again.
+/// Stops the tests on these servers for something that goes first. They wait, and run again. One that cannot be
+/// stopped does not keep the others, and the first trouble is returned.
 pub async fn make_way(remote: &dyn Remote, server_ids: &[u64]) -> laravel::Result<()> {
     let running = BackupRestore::query()
         .filter(BackupRestore::server_id.is_in(server_ids) & BackupRestore::finished_at.is_null())
         .filter(BackupRestore::purpose.ne(RestorePurpose::Keep) & BackupRestore::job_id.is_not_null())
         .get()
         .await?;
+    let mut trouble = None;
     for test in running {
-        let (Some(server_id), Some(job)) = (test.server_id, test.job_id) else {
-            continue;
-        };
-        let server = Server::find_or_fail(server_id).await?;
-        let ssh = remote.connect(&server).await?;
-        let answer = jobs::stop(&ssh, &job.to_string()).await?;
-        // One that is already over there keeps its result.
-        let over =
-            matches!(&answer, JobAnswer::Job(status) if matches!(status.state, JobState::Succeeded | JobState::Failed));
-        if !over {
-            wait_again(test.id, job, test.attempt).await?;
+        if let Err(error) = Box::pin(stop_for_another(remote, &test)).await {
+            tracing::warn!(restore_id = test.id, %error, "could not stop a restore test that makes way");
+            trouble.get_or_insert(error);
         }
     }
+    trouble.map_or(Ok(()), Err)
+}
+
+async fn stop_for_another(remote: &dyn Remote, test: &BackupRestore) -> laravel::Result<()> {
+    let (Some(server_id), Some(job)) = (test.server_id, test.job_id) else {
+        return Ok(());
+    };
+    stops(test.id, job, StopCause::Deploy).await?;
+    let server = Server::find_or_fail(server_id).await?;
+    let ssh = remote.connect(&server).await?;
+    let answer = jobs::stop(&ssh, &job.to_string()).await?;
+    // One that is already over there keeps its result.
+    let over =
+        matches!(&answer, JobAnswer::Job(status) if matches!(status.state, JobState::Succeeded | JobState::Failed));
+    if !over {
+        let makes_way = with_job(test.id, job).filter(BackupRestore::stopping.eq(StopCause::Deploy));
+        back_in_line(makes_way, test.attempt, Some(laravel::now().timestamp())).await?;
+    }
     Ok(())
+}
+
+/// Saves who stops the job of a test, before the server is asked. The answer can get lost, and the worker that
+/// follows the test can hear of its end first: [`ended`] goes by this. A person's stop is final, so nothing
+/// takes it back.
+pub(super) async fn stops(id: u64, job: Uuid, cause: StopCause) -> laravel::Result<()> {
+    let test = with_job(id, job).filter(BackupRestore::purpose.ne(RestorePurpose::Keep));
+    let test = match cause {
+        StopCause::Deploy => test.filter(BackupRestore::stopping.is_null()),
+        StopCause::Person => test,
+    };
+    update!(test { stopping: Some(cause) }).await?;
+    Ok(())
+}
+
+/// This test, unless it is over or its job is another one by now.
+fn with_job(id: u64, job: Uuid) -> db::Builder<BackupRestore> {
+    BackupRestore::query()
+        .filter(BackupRestore::id.eq(id) & BackupRestore::job_id.eq(Some(job)) & BackupRestore::finished_at.is_null())
 }
 
 /// [`make_way`] for a deploy or the setup of a site, on the server of its files and that of its
@@ -429,14 +471,43 @@ pub async fn make_way_for(remote: &dyn Remote, site: &Site) {
     }
 }
 
-/// Puts a test back in line, unless its job is another one by now.
+/// Puts a test back in line that the server did not take, unless its job is another one by now. When a person
+/// stopped it meanwhile, it is over.
 pub(super) async fn wait_again(id: u64, job: Uuid, attempt: i16) -> laravel::Result<()> {
-    let same = BackupRestore::query()
-        .filter(BackupRestore::id.eq(id) & BackupRestore::job_id.eq(Some(job)) & BackupRestore::finished_at.is_null());
-    update!(same {
+    let Some(seen) = with_job(id, job).first().await? else {
+        return Ok(());
+    };
+    db::transaction(async |_| {
+        // The end of a test can put the next one in line, and that holds the server and the site.
+        if let Some(site_id) = seen.site_id {
+            backups::lock_sites(&[site_id]).await?;
+        }
+        let Some(test) = with_job(id, job).lock_for_update().first().await? else {
+            return Ok(());
+        };
+        if test.stopping == Some(StopCause::Person) {
+            return Box::pin(ended(test, &stopped_by_a_person())).await;
+        }
+        back_in_line(with_job(id, job), attempt, test.made_way_at).await
+    })
+    .await
+}
+
+fn stopped_by_a_person() -> End {
+    End::Stopped("It was stopped. Nothing was changed.".to_owned())
+}
+
+async fn back_in_line(
+    test: db::Builder<BackupRestore>,
+    attempt: i16,
+    made_way_at: Option<Timestamp>,
+) -> laravel::Result<()> {
+    update!(test {
         status: RestoreStatus::Queued,
         attempt,
+        made_way_at,
         job_id: None::<Uuid>,
+        stopping: None::<StopCause>,
         claimed_at: None::<Timestamp>,
         sent_at: None::<Timestamp>,
         bytes: None::<i64>,
@@ -449,6 +520,7 @@ pub(super) async fn wait_again(id: u64, job: Uuid, attempt: i16) -> laravel::Res
 
 /// Saves how a test ended, and when the next one runs. Call it with the test locked.
 pub(super) async fn ended(mut test: BackupRestore, end: &End) -> laravel::Result<()> {
+    let mut stopped = None;
     if let (
         End::Failed(Why {
             fault: Fault::Unsure, ..
@@ -457,7 +529,15 @@ pub(super) async fn ended(mut test: BackupRestore, end: &End) -> laravel::Result
         Some(job),
     ) = (end, test.attempt, test.job_id)
     {
-        return wait_again(test.id, job, 2).await;
+        if test.stopping != Some(StopCause::Person) {
+            return back_in_line(with_job(test.id, job), 2, test.made_way_at).await;
+        }
+        stopped = Some(stopped_by_a_person());
+    }
+    let end = stopped.as_ref().unwrap_or(end);
+    if let (End::Stopped(_), Some(StopCause::Deploy), Some(job)) = (end, test.stopping, test.job_id) {
+        let now = laravel::now().timestamp();
+        return back_in_line(with_job(test.id, job), test.attempt, Some(now)).await;
     }
     let (status, reason) = match end {
         End::Done(_) => (RestoreStatus::Passed, None),

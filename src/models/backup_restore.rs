@@ -6,7 +6,7 @@ use laravel::str::Uuid;
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::models::{Backup, Server, Site, Team, TeamRole, User, team_access};
+use crate::models::{Backup, Server, Site, StopCause, Team, TeamRole, User, team_access};
 
 /// A backup that was restored beside the site's database. A person's copy stays until they remove
 /// it, and the site has at most one. That of a test is gone before the test ends.
@@ -57,10 +57,17 @@ pub struct BackupRestore {
     pub error: Option<String>,
     /// When the schedule wanted this weekly test. Empty: a person asked, or it is from before.
     pub planned_at: Option<Timestamp>,
+    /// When this test last made way for other work. It has as long to start again from then on.
+    #[serde(skip)]
+    pub made_way_at: Option<Timestamp>,
     /// A worker is sending the job since then.
     pub claimed_at: Option<Timestamp>,
     /// When the current job was sent.
     pub sent_at: Option<Timestamp>,
+    /// Who asked the server to stop the current job of a test. Saved first, because the panel can hear that it
+    /// stopped before the one who asked does.
+    #[serde(skip)]
+    pub stopping: Option<StopCause>,
     /// The current job is over since then, and neither the server nor the names of the databases say how.
     pub unsure_since: Option<Timestamp>,
     pub ready_at: Option<Timestamp>,

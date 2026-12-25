@@ -1,7 +1,7 @@
 //! The schedule of a site's backups: turning it on, starting what is due, and telling the team when
 //! backups stop working. See `docs/decisions/0025-backups.md`.
 
-use laravel::db;
+use laravel::db::{self, Json};
 use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::str::Uuid;
@@ -325,24 +325,35 @@ pub(super) async fn make_room_for_first(site: &Site, ended: &Backup) -> laravel:
     Ok(())
 }
 
-/// Puts the second try of the schedule in line again after a person's backup that took its turn and went to
-/// another place. Call it with the site locked, before [`make_room_for_first`]: the first copy has two tries too.
+/// [`counts_for`] for the first try of this second one. One from before that was saved counts too, so that no
+/// failure goes unsaid.
+fn first_try_counts_for(second: &Backup, site: &Site, place: Option<u64>) -> bool {
+    second.first_try.as_ref().is_none_or(|Json(first_try)| {
+        first_try.storage_connection_id == place && first_try.database_kind == site.database_kind
+    })
+}
+
+/// Puts the second try of the schedule in line again after a person's backup that took its turn, when only one of
+/// the two went where the schedule goes: that one failed, and is the first try there. Call it with the site locked,
+/// before [`make_room_for_first`]: the first copy has two tries too.
 pub(super) async fn try_again_at_home(site: &Site, ended: &Backup) -> laravel::Result<()> {
-    let place = place_of(site.id).await?;
-    let took_its_turn = ended.trigger == BackupTrigger::Manual && ended.attempt == 2;
-    let Some(connection_id) = place.filter(|_| took_its_turn && !counts_for(ended, site, place)) else {
-        return Ok(());
-    };
-    // The schedule can go elsewhere since then. Over there it had no first try.
-    let first_try = Backup::query()
-        .filter(Backup::site_id.eq(site.id) & Backup::trigger.eq(BackupTrigger::Schedule))
-        .filter(Backup::id.lt(ended.id))
-        .order_by(Backup::id.desc())
-        .first()
-        .await?;
-    if !first_try.is_some_and(|first_try| counts_for(&first_try, site, place)) {
+    if ended.trigger != BackupTrigger::Manual || ended.attempt != 2 {
         return Ok(());
     }
+    let place = place_of(site.id).await?;
+    let Some(connection_id) = place else {
+        return Ok(());
+    };
+    let first_there = first_try_counts_for(ended, site, place);
+    let (first_try, worked_before) = match (first_there, counts_for(ended, site, place)) {
+        (true, false) => (ended.first_try.clone(), ended.worked_before),
+        // The schedule went after it, and this was the first failure over there.
+        (false, true) if ended.status == BackupStatus::Failed => (
+            Some(Json(backups::first_try(ended))),
+            i32::try_from(ended.worked()).unwrap_or(i32::MAX),
+        ),
+        _ => return Ok(()),
+    };
     // One that a deploy stopped is in line again, and goes first. And a schedule that was turned on since then
     // has made its own beginning.
     let another = Backup::query()
@@ -350,15 +361,16 @@ pub(super) async fn try_again_at_home(site: &Site, ended: &Backup) -> laravel::R
         .exists()
         .await?;
     if !another
-        && !called_off(site.id, ended.created_at, false).await?
+        && !called_off(site.id, ended.created_at, ended.first).await?
         && let Some(key) = backups::saved_key(site.team_id).await?
     {
         let first = Box::pin(waits_for_first(site)).await?;
         let mut again = backups::enqueue_scheduled(site, connection_id, &key, first).await?;
         update!(again {
             attempt: 2,
+            first_try,
             start_after: Some(backups::second_try_at()),
-            worked_before: ended.worked_before,
+            worked_before,
         })
         .await?;
     }
@@ -742,9 +754,11 @@ pub(super) async fn after(ended: &Backup, site: Option<&Site>) -> laravel::Resul
     if ended.status != BackupStatus::Failed || ended.attempt < 2 {
         return Ok(false);
     }
-    // One in another place, or of a schedule that was off since then, says nothing about the one of now.
+    // One in another place, or of a schedule that was off since then, says nothing about the one of now. The same
+    // holds for its first try: two failures count only in the same place.
+    let place = plan.storage_connection_id;
     let of_now = belongs_to(&plan, ended.created_at, ended.first)
-        && site.is_none_or(|site| counts_for(ended, site, plan.storage_connection_id));
+        && site.is_none_or(|site| counts_for(ended, site, place) && first_try_counts_for(ended, site, place));
     if of_now && plan.failing_since.is_none() {
         update!(plan {
             failing_since: ended.finished_at
