@@ -1567,6 +1567,7 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
   web server are not touched, and other sites do not wait. With less than 90 MB of free memory it starts nothing, and when the
   kernel ends the trial for its memory, the answer says that. The next command of the site ends a trial that was cut off, and
   systemd does after 2 minutes. `site diagnose … --trial` reads the log of the trial.
+- Reports and backup tests read a site's database with fewer rights.
 - The end of a trial leaves an installed service with the same name alone, also when the agent was cut off before.
 - `protection apply` lets the web server of a site refuse pages of scanners and, with Nginx, visitors who come too often.
   `protection sums` answers with numbers for each hour, and `protection seen` with the addresses for one site. The

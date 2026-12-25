@@ -731,7 +731,8 @@ impl Host for Machine {
                     // The databases that know a login.
                     _ if sql.contains("pg_shdepend") => "shop\nshop_before_20261223_040506",
                     _ if sql.contains(":login:") => "",
-                    _ if sql.contains("SET SESSION AUTHORIZATION") => "{}",
+                    _ if sql.contains("\\connect ") => "{}",
+                    _ if sql.starts_with("DROP ROLE IF EXISTS sokmo_reader_") => "",
                     _ => panic!("unexpected query"),
                 }
             }
@@ -2672,7 +2673,7 @@ fn remote_grants_share_a_firewall_rule_and_revoke_only_the_owned_database() -> R
         host.calls
             .borrow()
             .iter()
-            .any(|s| s.contains("SET SESSION AUTHORIZATION \"shop\";") && s.contains("pg_database_size"))
+            .any(|s| s.contains(" dbname=shop user=sokmo_reader_") && s.contains("pg_database_size"))
     );
     assert!(host.calls.borrow().iter().any(|s| s.contains("public.failed_jobs")));
     let revoke = json!({"operation":"revoke","site":first["site"],"drop_database":false});
@@ -2762,8 +2763,8 @@ fn logins_for_people_come_in_the_way_of_the_app_and_go_from_every_copy() -> Resu
         .calls
         .borrow()
         .iter()
-        .filter(|s| s.contains("-XAtqw"))
-        .map(|s| s.rsplit(' ').next().unwrap().to_owned())
+        .filter_map(|s| s.split_once(" -d dbname="))
+        .map(|(_, rest)| rest.split(' ').next().unwrap().to_owned())
         .collect();
     assert_eq!(
         into[..4],

@@ -1,5 +1,5 @@
 use super::{Tuning, start_again::clear_tries};
-use crate::{database::listen::missing, host::Host, registry};
+use crate::{database::listen::missing, host::Host, registry, remote_db::safely};
 use anyhow::{Context, Result, ensure};
 use sokmo_engine::database::{DatabaseKind, POSTGRES_VERSIONS};
 
@@ -201,7 +201,7 @@ fn ask(host: &impl Host, sql: &str) -> Result<bool> {
             "-p",
             "5432",
             "-d",
-            "postgres",
+            &safely("postgres"),
             "-c",
             sql,
         ],
@@ -334,7 +334,7 @@ fn validate_peer(host: &impl Host, mappings: &[(String, String, &str)]) -> Resul
             "-p",
             "5432",
             "-d",
-            "postgres",
+            &safely("postgres"),
             "-v",
             "ON_ERROR_STOP=1",
         ],
