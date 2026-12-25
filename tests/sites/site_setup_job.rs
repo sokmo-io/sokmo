@@ -2576,7 +2576,7 @@ async fn a_new_site_never_gets_the_name_of_a_kept_database(app: Application) -> 
     let web = ready_server(&team, ServerRole::App).await?;
     let host = ready_server(&team, ServerRole::Database).await?;
     for (server, host) in [(&both, None), (&web, Some(&host))] {
-        let first = shop(&app, &owner, server, host).await?;
+        let first = Box::pin(shop(&app, &owner, server, host)).await?;
         assert_eq!(first.database_name(), "shop");
         laravel::model::create!(SiteDatabase {
             site: &first,
@@ -2584,9 +2584,9 @@ async fn a_new_site_never_gets_the_name_of_a_kept_database(app: Application) -> 
             username: "shop"
         })
         .await?;
-        remove(&app, &owner, &first, false).await?;
+        Box::pin(remove(&app, &owner, &first, false)).await?;
 
-        let second = shop(&app, &owner, server, host).await?;
+        let second = Box::pin(shop(&app, &owner, server, host)).await?;
         assert_eq!(second.database_name(), "shop_2");
         // PostgreSQL lets a Linux user in as the role of the same name.
         assert_eq!(second.unix_user() == "shop", host.is_some());
@@ -2609,8 +2609,11 @@ async fn a_new_site_never_gets_the_name_of_a_kept_database(app: Application) -> 
             .equals("kept_databases.0.domain", "shop.example.com");
 
         // One that is deleted with its site leaves its name free.
-        remove(&app, &owner, &second, true).await?;
-        assert_eq!(shop(&app, &owner, server, host).await?.database_name(), "shop_2");
+        Box::pin(remove(&app, &owner, &second, true)).await?;
+        assert_eq!(
+            Box::pin(shop(&app, &owner, server, host)).await?.database_name(),
+            "shop_2"
+        );
         remove(
             &app,
             &owner,
@@ -2618,7 +2621,10 @@ async fn a_new_site_never_gets_the_name_of_a_kept_database(app: Application) -> 
             false,
         )
         .await?;
-        assert_eq!(shop(&app, &owner, server, host).await?.database_name(), "shop_2");
+        assert_eq!(
+            Box::pin(shop(&app, &owner, server, host)).await?.database_name(),
+            "shop_2"
+        );
         remove(
             &app,
             &owner,

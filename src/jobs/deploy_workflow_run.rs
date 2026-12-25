@@ -6,7 +6,7 @@ use laravel::time::{Timestamp, ToSpan};
 use serde_json::json;
 
 use crate::actions;
-use crate::actions::deployments::Build;
+use crate::actions::deployments::{Build, FoundBuild};
 use crate::models::{ActorType, AuditLog, GitHubApp, GitHubDelivery, Release, Site, short_sha};
 use crate::notifications;
 use crate::services::github::GitHub;
@@ -32,6 +32,9 @@ pub struct DeployWorkflowRun {
     /// The branch that was built. `None` in a job queued before this field existed.
     #[serde(default)]
     pub branch: Option<String>,
+    /// The panel found it by asking, without a message. See [`actions::missed_builds`].
+    #[serde(default)]
+    pub found: Option<FoundBuild>,
 }
 
 #[job(name = "github.deploy_run", queue = "high", tries = 480, max_errors = 3, backoff = [30.seconds()], timeout = 2.minutes())]
@@ -62,6 +65,10 @@ impl DeployWorkflowRun {
         let Some(artifact) = artifact else {
             return Ok(());
         };
+        // The run was started again meanwhile. The next check finds out how that ended.
+        if self.found.is_some_and(|found| found.artifact_id != artifact.id) {
+            return Ok(());
+        }
 
         let release = Release::for_artifact(
             site,
@@ -86,7 +93,10 @@ impl DeployWorkflowRun {
                 attempt.release(30.seconds());
                 Ok(())
             }
-            Err(error) if error.is::<actions::deployments::NewerBuildLive>() => {
+            Err(error)
+                if error.is::<actions::deployments::NewerBuildLive>()
+                    || error.is::<actions::deployments::NoLongerWanted>() =>
+            {
                 self.record_once(build, "skipped", &error.to_string()).await?;
                 Ok(())
             }
@@ -136,6 +146,7 @@ impl DeployWorkflowRun {
             run_id: self.run_id,
             run_attempt,
             received_at: self.received_at,
+            found: self.found,
         })
     }
 

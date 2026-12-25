@@ -870,6 +870,7 @@ async fn a_new_branch_counts_from_the_next_build(app: Application) -> laravel::R
         installation_id: 77,
         message: "Build on main".to_owned(),
         branch: Some("main".to_owned()),
+        found: None,
     })
     .await
     .assert_succeeded();

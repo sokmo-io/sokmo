@@ -141,6 +141,10 @@ pub struct Site {
     /// Whether `www.<domain>` (or the apex, when `domain` starts with `www.`) redirects to `domain`...
     #[default]
     pub www_redirect: bool,
+    /// Older builds do not go live when the panel finds them by asking. A new branch and a rollback set it.
+    #[default]
+    #[serde(skip)]
+    pub builds_since: Timestamp,
     /// Who the web server believes when it says who the visitor is.
     #[default]
     #[serde(skip)]

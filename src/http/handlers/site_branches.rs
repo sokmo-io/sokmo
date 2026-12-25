@@ -66,7 +66,8 @@ pub async fn update(
         let old = site.branch.clone();
         if old != input.branch {
             update!(site {
-                branch: input.branch.as_str()
+                branch: input.branch.as_str(),
+                builds_since: laravel::now(),
             })
             .await?;
             let meta = json!({ "from": old, "to": input.branch });

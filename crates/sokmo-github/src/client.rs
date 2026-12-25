@@ -103,6 +103,14 @@ pub struct TokenRequest {
 }
 
 impl TokenRequest {
+    /// A token that can only read Actions of every repository of the installation, to look for builds.
+    pub fn builds() -> Self {
+        Self {
+            repositories: Vec::new(),
+            permissions: BTreeMap::from([("actions".to_owned(), "read".to_owned())]),
+        }
+    }
+
     /// A token that can only read Actions artifacts of one repository: the least a deploy needs.
     pub fn artifacts_for(repo: &RepoName) -> Self {
         Self {
@@ -173,6 +181,29 @@ pub struct RunDetails {
     pub run: crate::webhook::WorkflowRun,
     /// The repository the run belongs to.
     pub repository: crate::webhook::Repository,
+}
+
+/// The unexpired builds of `branch` among `artifacts`, newest first: named `prefix` plus a 40-character commit SHA.
+pub fn branch_builds(artifacts: &[Artifact], prefix: &str, branch: &str) -> Vec<Artifact> {
+    let mut builds: Vec<Artifact> = artifacts
+        .iter()
+        .filter(|artifact| !artifact.expired)
+        .filter(|artifact| {
+            artifact
+                .name
+                .strip_prefix(prefix)
+                .is_some_and(|sha| sha.len() == 40 && sha.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        })
+        .filter(|artifact| {
+            artifact
+                .workflow_run
+                .as_ref()
+                .is_some_and(|run| run.head_branch.as_deref() == Some(branch))
+        })
+        .cloned()
+        .collect();
+    builds.sort_by_key(|artifact| std::cmp::Reverse(artifact.id));
+    builds
 }
 
 #[derive(Deserialize)]
@@ -405,27 +436,11 @@ impl<C: HttpClient> GitHubClient<C> {
         prefix: &str,
         branch: &str,
     ) -> Result<Vec<Artifact>, Error> {
-        let artifacts = self.list_repo_artifacts(token, repo, None).await?;
-
-        let mut builds: Vec<Artifact> = artifacts
-            .into_iter()
-            .filter(|artifact| !artifact.expired)
-            .filter(|artifact| {
-                artifact
-                    .name
-                    .strip_prefix(prefix)
-                    .is_some_and(|sha| sha.len() == 40 && sha.bytes().all(|byte| byte.is_ascii_hexdigit()))
-            })
-            .filter(|artifact| {
-                artifact
-                    .workflow_run
-                    .as_ref()
-                    .is_some_and(|run| run.head_branch.as_deref() == Some(branch))
-            })
-            .collect();
-        builds.sort_by_key(|artifact| std::cmp::Reverse(artifact.id));
-
-        Ok(builds)
+        Ok(branch_builds(
+            &self.list_repo_artifacts(token, repo, None).await?,
+            prefix,
+            branch,
+        ))
     }
 
     /// One workflow run (`GET /repos/{owner}/{repo}/actions/runs/{run_id}`), to check that a build found through
