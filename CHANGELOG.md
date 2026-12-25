@@ -7,6 +7,13 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+**The panel installs with one short line**, `curl -fsSL https://sokmo.io/install.sh | sudo bash`, once the first release is
+out. It looks at the server, asks for the domain, the email and the web server, and says at once when the domain does not
+lead to this server yet. Each part of the work has one line with its time, and the full output is in
+`/var/log/sokmo-install.log`. At the end stands the private link that creates the owner account. On a server that has the
+panel, the same line asks nothing and updates it. All options work as before, and with `--domain` nothing is asked. The
+first screen shows the logo of Sokmo where the terminal has colours and room for it.
+
 **An installation of MySQL or MariaDB that is interrupted** ends with what the server really has. When Sokmo finds the
 other program there, it says so on the sites that wait and in the Diary, and does not say that it installed that one. When
 it finds another version, a new try and the page of the two servers take that version. The reason why an installation

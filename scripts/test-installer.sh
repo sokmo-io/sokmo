@@ -172,3 +172,207 @@ refuses 'status 404'
 page 1 agents
 printf '{"message": "Server Error"}\n502' > "$work/api/2"
 refuses 'status 502'
+
+# The questions, on a pseudo terminal. The installer needs bash 5, which macOS lacks.
+if ((BASH_VERSINFO[0] < 5)) || ! command -v python3 >/dev/null; then
+    echo "Skipped the questions: they need bash 5 and python3."
+    exit 0
+fi
+export ASK=$work/ask TERM=xterm-256color
+unset NO_COLOR
+mkdir -p "$ASK/dns"
+sed -e "s|/var/lib/sokmo-installer|$ASK/state|g" -e "s|/home/sokmo-panel|$ASK/home|g" -e "s|/proc/meminfo|$ASK/meminfo|g" \
+    ops/install.sh > "$ASK/install.sh"
+cat > "$ASK/run.sh" <<'RUN'
+source "$ASK/install.sh"
+check_server() { os_name='Ubuntu 26.04 LTS'; }
+latest_tag() { [[ ! -f $ASK/no-release ]] || fail 3 "sokmo-io/sokmo has no panel release yet."; printf v1.0.0; }
+df() { printf 'Filesystem 1048576-blocks Used Available\n/dev/vda1 40000 1000 %s\n' "$(cat "$ASK/disk")"; }
+hostname() { cat "$ASK/addresses"; }
+timeout() { shift 2; "$@"; }
+# A file `<domain>.<type>` has what a lookup says that fails.
+resolvectl() {
+    local type=${*: -2:1}
+    if [[ -f $ASK/dns/${!#}.${type#--type=} ]]; then cat "$ASK/dns/${!#}.${type#--type=}" >&2; return 1; fi
+    grep " IN ${type#--type=} " "$ASK/dns/${!#}" 2>/dev/null || { echo "${!#}: resolve call failed: Name '${!#}' not found" >&2; return 1; }
+}
+systemctl() { [[ ${!#} == systemd-resolved.service || " $(cat "$ASK/running") " == *" ${!#%.service} "* ]]; }
+ss() { if grep -q apache2 "$ASK/running"; then echo 'LISTEN 0 511 *:80 *:* users:(("apache2",pid=7,fd=4),("apache2",pid=8,fd=4))'; fi; }
+read_args "$@"
+[[ -n $domain ]] || find_domain
+check_args
+echo "RESULT $domain,$email,$web_server,$version"
+RUN
+record() { printf '%s IN %s %s    -- link: eth0\n' "$1" "$2" "$3" >> "$ASK/dns/$1"; }
+empty_server() {
+    rm -rf "${ASK:?}"/{state,home,dns}
+    mkdir "$ASK/dns"
+    echo 'MemTotal:        2010000 kB' > "$ASK/meminfo"
+    echo 38912 > "$ASK/disk"
+    echo '203.0.113.10 10.0.0.5 2001:db8::10 ' > "$ASK/addresses"
+    : > "$ASK/running"
+    record panel.example.com A 203.0.113.10
+    record panel.example.com AAAA 2001:db8::10
+    record old.example.com A 198.51.100.7
+}
+# asks <exit code> <text and answer>… [-- <options>]: what the terminal shows is in $ASK/screen.
+asks() {
+    local expected=$1 status=0 typed=()
+    shift
+    while (($# > 0)) && [[ $1 != -- ]]; do typed+=("$1"); shift; done
+    [[ ${1:-} != -- ]] || shift
+    python3 scripts/on-a-terminal.py ${typed[@]+"${typed[@]}"} -- bash "$ASK/run.sh" "$@" > "$ASK/screen" 2>&1 || status=$?
+    [[ $status == "$expected" ]] || { cat "$ASK/screen" >&2; echo "Exit code $status, expected $expected" >&2; exit 1; }
+}
+shows() {
+    local text
+    for text in "$@"; do
+        grep -Fq -- "$text" "$ASK/screen" || { cat "$ASK/screen" >&2; echo "The terminal does not show: $text" >&2; exit 1; }
+    done
+}
+hides() { if grep -Fq -- "$1" "$ASK/screen"; then cat "$ASK/screen" >&2; echo "The terminal shows: $1" >&2; exit 1; fi; }
+unchanged() { [[ ! -e $ASK/state && ! -e $ASK/home ]] || { echo "Something changed before the questions were over" >&2; exit 1; }; }
+domain=('Domain of the panel' 'panel.example.com\r')
+rest=("Email for Let's Encrypt" 'you@example.com\r' 'Web server ' '\r' 'now? [Y/n]' '\r')
+
+empty_server
+asks 0 "${domain[@]}" "${rest[@]}"
+shows '✓ Ubuntu 26.04 LTS, x86-64' '✓ 2 GB memory, 38 GB of disk free' '✓ No web server runs here yet' \
+    '✓ Points to this server (203.0.113.10)' '› Nginx' 'Install Sokmo 1.0.0 now?' 'RESULT panel.example.com,you@example.com,nginx,v1.0.0'
+unchanged
+
+asks 0 'Domain of the panel' 'https://panel.example.com/\r' 'Type a domain' '\r' 'Type a domain' ' Panel.Example.com \r' \
+    "Email for Let's Encrypt" 'you@example\r' 'Type an address' '\r' 'Web server ' 'apache\r' 'Type nginx or caddy' 'Caddy\r' 'now?' 'yes\r'
+shows 'RESULT panel.example.com,,caddy,v1.0.0'
+
+asks 0 'Domain of the panel' 'old.example.com\r' 'another domain' '\r' 'another domain' 'c\r' 'Domain of the panel' 'new.example.com\r' \
+    'no DNS record for it yet' '' 'another domain' 's\r' "${rest[@]}"
+shows '! Points to 198.51.100.7, and this server is 203.0.113.10' 'record with 203.0.113.10.' 'RESULT new.example.com,'
+[[ $(grep -c 'Points to 198.51.100.7' "$ASK/screen") == 2 ]]
+
+record half.example.com A 203.0.113.10
+record half.example.com AAAA 2001:db8::7
+asks 0 'Domain of the panel' 'half.example.com\r' 'another domain' 's\r' "${rest[@]}"
+shows 'and also to 2001:db8::7'
+
+# Behind NAT the server cannot know, and behind a proxy nobody can.
+echo '10.0.0.5 ' > "$ASK/addresses"
+asks 0 'Domain of the panel' 'old.example.com\r' "${rest[@]}"
+shows '✓ Points to 198.51.100.7' 'knows only its private address'
+hides 'look again'
+empty_server
+record proxied.example.com A 104.21.7.7
+asks 0 'Domain of the panel' 'proxied.example.com\r' "${rest[@]}"
+shows '✓ Goes through Cloudflare (104.21.7.7)' 'there: 203.0.113.10.'
+hides 'look again'
+# One of its addresses may not hide another server, and its networks end somewhere.
+record proxied.example.com A 198.51.100.7
+record near.example.com A 173.245.100.7
+for name in proxied:198.51.100.7 near:173.245.100.7; do
+    asks 0 'Domain of the panel' "${name%:*}.example.com\r" 'another domain' 's\r' "${rest[@]}"
+    shows "! Points to ${name#*:}, and this server is 203.0.113.10"
+done
+# shellcheck disable=SC1091,SC2154
+(
+    source "$ASK/install.sh"
+    networks=$(sed -n '/^impl Default for CloudflareNetworks/,/^}/p' crates/sokmo-engine/src/arrival.rs | grep -oE '[0-9a-f.:]+/[0-9]+')
+    [[ $(grep -v : <<<"$networks") == "$(printf '%s\n' "${cloudflare[@]}")" ]]
+    for network in $networks; do is_cloudflare "${network%/*}"; done
+    for address in 104.15.255.255 104.28.0.0 172.72.0.0 198.41.127.255 2a06:98c8::1 2606:4701::1; do
+        if is_cloudflare "$address"; then exit 1; fi
+    done
+) || { echo "The networks of Cloudflare differ from crates/sokmo-engine/src/arrival.rs" >&2; exit 1; }
+
+# No answer is neither "no record" nor "points here".
+echo 'panel.example.com: resolve call failed: Query timed out' > "$ASK/dns/panel.example.com.AAAA"
+asks 0 "${domain[@]}" 'another domain' 's\r' "${rest[@]}"
+shows '! The DNS did not answer'
+hides 'Points to this server'
+hides 'no DNS record'
+empty_server
+
+for question in 'Domain of the panel' "Email for Let's Encrypt" 'Web server ' 'now? [Y/n]'; do
+    typed=()
+    for ((i = 0; i < 8; i += 2)); do
+        all=("${domain[@]}" "${rest[@]}")
+        [[ ${all[i]} != "$question" ]] || break
+        typed+=("${all[@]:i:2}")
+    done
+    asks 130 "${typed[@]}" "$question" '\x03'
+    shows 'Nothing has changed on this server.'
+    unchanged
+done
+asks 130 "${domain[@]}" "${rest[@]:0:4}" 'now? [Y/n]' 'n\r'
+shows 'Nothing has changed on this server.'
+asks 130 'Domain of the panel' '\x04'
+
+# A web server that is somebody's own, and little room.
+echo nginx > "$ASK/running"
+asks 130 'configuration of Nginx?' '\r'
+asks 0 'configuration of Nginx?' 'y\r' "${domain[@]}" "${rest[@]:0:2}" 'now?' '\r'
+shows 'RESULT panel.example.com,you@example.com,nginx,'
+echo apache2 > "$ASK/running"
+asks 2
+shows 'already: apache2' 'Nothing has changed on this server.'
+empty_server
+echo 3000 > "$ASK/disk"
+asks 130 'only 3000 MB of disk free' '' 'this disk?' '\r'
+echo 1500 > "$ASK/disk"
+asks 2
+shows 'at least 2 GB of free disk'
+empty_server
+echo 'MemTotal:        500000 kB' > "$ASK/meminfo"
+asks 2
+shows 'at least 1 GB of memory'
+unchanged
+
+# What the options say is not asked.
+empty_server
+asks 0 "${domain[@]}" 'now?' '\r' -- --email me@example.com --web-server caddy --version v0.9.0
+shows 'Install Sokmo 0.9.0 now?' 'RESULT panel.example.com,me@example.com,caddy,v0.9.0'
+hides "Let's Encrypt"
+asks 0 -- --domain panel.example.com
+[[ $(<"$ASK/screen") == 'RESULT panel.example.com,,,latest' ]]
+asks 2 -- --domain ''
+[[ $(<"$ASK/screen") == '[err] --domain needs a value.' ]]
+touch "$ASK/no-release"
+asks 3
+[[ $(<"$ASK/screen") == '[err] sokmo-io/sokmo has no panel release yet.' ]]
+rm "$ASK/no-release"
+unchanged
+
+# A first install that stopped offers the same answers. A panel that is here is not asked at all.
+mkdir "$ASK/state"
+printf 'domain=panel.example.com\nemail=you@example.com\nweb_server=caddy\n' > "$ASK/state/settings.asked"
+asks 0 'Enter for panel.example.com' '\r' 'Enter for you@example.com' '\r' 'Enter for Caddy, or type nginx' '\r' 'now?' '\r'
+shows 'optional, Enter for you@example.com' 'RESULT panel.example.com,you@example.com,caddy,'
+printf 'domain=panel.example.com\nemail=you@example.com\nversion=v0.9.0\n' > "$ASK/state/settings"
+asks 0
+[[ $(<"$ASK/screen") == 'RESULT panel.example.com,you@example.com,,latest' ]]
+rm "$ASK/state/settings.asked"
+printf 'domain=\nemail=you@example.com\nversion=v0.9.0\n' > "$ASK/state/settings"
+asks 0 "${domain[@]}" "${rest[@]}"
+shows 'RESULT panel.example.com,'
+empty_server
+
+# Without colours, on the console of a provider, and in 80 columns.
+asks 0 "${domain[@]}" "${rest[@]}"
+shows '▀██████████▀' 'Panel 1.0.0  Install on this server'
+hides 'Sokmo 1.0.0  Install'
+TERM=linux asks 0 "${domain[@]}" "${rest[@]}"
+shows 'Sokmo 1.0.0  Install the panel on this server' '+ Points to this server' '> Nginx'
+python3 scripts/on-a-terminal.py --size 24x60 "${domain[@]}" "${rest[@]}" -- bash "$ASK/run.sh" > "$ASK/screen"
+shows 'Sokmo 1.0.0  Install the panel on this server'
+for name in xterm-256color:'[38;5;43m' xterm:'[36m'; do
+    TERM=${name%%:*} python3 scripts/on-a-terminal.py --raw "$ASK/raw" "${domain[@]}" "${rest[@]}" -- bash "$ASK/run.sh" > "$ASK/screen"
+    grep -Fq $'\e'"${name#*:}▀██████████▀" "$ASK/raw" || { echo "The mark has another colour with TERM=${name%%:*}" >&2; exit 1; }
+done
+NO_COLOR=1 python3 scripts/on-a-terminal.py --raw "$ASK/raw" "${domain[@]}" "${rest[@]}" -- bash "$ASK/run.sh" > "$ASK/screen"
+if grep -q $'\e' "$ASK/raw"; then echo "NO_COLOR still has escape codes" >&2; exit 1; fi
+if awk 'length > 80 { found = 1 } END { exit !found }' "$ASK/screen"; then echo "A line has more than 80 columns" >&2; exit 1; fi
+
+status=0
+python3 scripts/on-a-terminal.py --none -- bash "$ASK/run.sh" > "$ASK/screen" 2>&1 || status=$?
+[[ $status == 2 && $(<"$ASK/screen") == '[err] --domain is required (for example --domain panel.example.com).' ]]
+unchanged
+echo "ok: the questions"

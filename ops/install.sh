@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 # Install (or upgrade) the Sokmo panel on a fresh Ubuntu 24.04 or 26.04 LTS server.
 #
-#   tag=v0.1.0  # Replace with the reviewed release tag.
-#   curl -fsSL "https://raw.githubusercontent.com/sokmo-io/sokmo/$tag/ops/install.sh" |
-#       sudo bash -s -- --version "$tag" --domain panel.example.com --email you@example.com
+#   curl -fsSL https://sokmo.io/install.sh | sudo bash
+#
+# That script (public/install.sh of the website) runs this file from the newest release. Without --domain,
+# this one asks for what it needs on the terminal. On a server that has the panel it asks nothing and
+# updates it with the settings of the first install.
 #
 # Options:
-#   --domain <host>   the panel's domain; its DNS must point at this server for HTTPS (required)
+#   --domain <host>   the panel's domain; its DNS must point at this server for HTTPS. With it, nothing
+#                     is asked. Required without a terminal
 #   --email <addr>    your contact address for Let's Encrypt (optional); it sends no warning before a
 #                     certificate expires
 #   --web-server <n>  the web server in front of the panel, nginx or caddy (default: nginx). It is
@@ -25,6 +28,9 @@
 # kept, and the last five releases stay on disk. A run that stopped halfway
 # continues where it can: a first install keeps the key and password it made, and
 # an upgrade that never got healthy still knows which release to go back to.
+#
+# The terminal shows a few parts in plain words. What the steps print is in /var/log/sokmo-install.log.
+# An update from the panel prints everything, as its log needs it.
 #
 # Exit codes: 0 ok · 1 unexpected failure · 2 bad input or server not supported
 #             3 a check failed (download checksum, migration, health check)
@@ -65,6 +71,9 @@ site_note=$state_dir/site-before
 web_server_file=$state_dir/web-server
 backup_dir=/var/backups/sokmo
 keep_backups=3
+# What a person answered. A first install that was stopped offers it again.
+answers=$settings.asked
+log=/var/log/sokmo-install.log
 # The updater's scripts, and the progress it shows to the panel.
 updater_dir=/usr/local/lib/sokmo-update
 update_dir=/var/lib/sokmo-update
@@ -100,10 +109,12 @@ check_ubuntu() {
 
 usage() {
     cat <<'USAGE'
-Usage: install.sh --domain <host> [--email <addr>] [--web-server nginx|caddy] [--version <tag>]
+Usage: install.sh [--domain <host>] [--email <addr>] [--web-server nginx|caddy] [--version <tag>]
                   [--repo <owner/name>]
 
-  --domain      the panel's domain; its DNS must point at this server (required)
+  Without --domain it asks for what it needs, or updates the panel that is here.
+
+  --domain      the panel's domain; its DNS must point at this server (required without a terminal)
   --email       your contact address for Let's Encrypt (optional); it sends no warning before a
                 certificate expires
   --web-server  what serves the panel, nginx or caddy (default: nginx); it cannot be changed later
@@ -112,7 +123,21 @@ Usage: install.sh --domain <host> [--email <addr>] [--web-server nginx|caddy] [-
 USAGE
 }
 
+is_domain() { [[ $1 =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$ ]]; }
+
+# No spaces, quotes or braces: the address goes into the web server's configuration as one token.
+is_email() {
+    # shellcheck disable=SC2016 # the backtick is a literal character here
+    local email_re='^[^[:space:]@{}"`]+@[^[:space:]@{}"`]+\.[^[:space:]@{}"`]+$'
+    [[ $1 =~ $email_re ]]
+}
+
 parse_args() {
+    read_args "$@"
+    check_args
+}
+
+read_args() {
     while (($# > 0)); do
         case $1 in
             -h | --help)
@@ -124,7 +149,10 @@ parse_args() {
             --domain | --email | --web-server | --version | --repo | --verified)
                 (($# >= 2)) || fail 2 "$1 needs a value."
                 case $1 in
-                    --domain) domain=$2 ;;
+                    --domain)
+                        [[ -n $2 ]] || fail 2 "--domain needs a value."
+                        domain=$2
+                        ;;
                     --email) email=$2 ;;
                     --web-server) web_server=${2:-none} ;;
                     --version) version=$2 ;;
@@ -140,17 +168,13 @@ parse_args() {
                 ;;
         esac
     done
+}
 
+check_args() {
     domain=${domain,,}
     [[ -n $domain ]] || fail 2 "--domain is required (for example --domain panel.example.com)."
-    [[ $domain =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$ ]] ||
-        fail 2 "--domain is not a hostname: $domain"
-    # No spaces, quotes or braces: the address goes into the web server's configuration as one token.
-    # shellcheck disable=SC2016 # the backtick is a literal character here
-    local email_re='^[^[:space:]@{}"`]+@[^[:space:]@{}"`]+\.[^[:space:]@{}"`]+$'
-    if [[ -n $email && ! $email =~ $email_re ]]; then
-        fail 2 "--email is not an email address: $email"
-    fi
+    is_domain "$domain" || fail 2 "--domain is not a hostname: $domain"
+    [[ -z $email ]] || is_email "$email" || fail 2 "--email is not an email address: $email"
     [[ -z $web_server || $web_server == caddy || $web_server == nginx ]] ||
         fail 2 "--web-server must be caddy or nginx: $web_server"
     [[ $repo =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || fail 2 "--repo must look like owner/name: $repo"
@@ -168,6 +192,494 @@ check_server() {
     for tool in curl sha256sum tar openssl base64 gpgv flock ss; do
         command -v "$tool" >/dev/null || fail 2 "$tool is required but not installed."
     done
+}
+
+# --- What a person sees ----------------------------------------------------------------------
+# The steps print to the log. `screen` is the descriptor of the terminal, or empty in an update from the
+# panel, which has no screen: then everything below does nothing.
+screen=
+
+# Chooses signs and colours for descriptor $1.
+look() {
+    screen=$1
+    redraw='' bold='' dim='' teal='' amber='' red='' underline='' reset=''
+    good=✓ bad=✗ busy=● later=○ prompt=›
+    # The console of a provider often has the font of Linux, without these signs.
+    case ${TERM:-dumb} in dumb | linux) good=+ bad=x busy='*' later=- prompt='>' ;; esac
+    if [[ -t $1 && ${TERM:-dumb} != dumb && -z ${NO_COLOR:-} ]]; then
+        redraw=1 bold=$'\e[1m' dim=$'\e[2m' teal=$'\e[36m' amber=$'\e[33m' red=$'\e[31m' underline=$'\e[4m' reset=$'\e[0m'
+    fi
+}
+say() { [[ -z $screen ]] || printf '  %s\n' "$*" >&"$screen" || true; }
+gap() { [[ -z $screen ]] || echo >&"$screen" || true; }
+# A sentence of any length, with a sign in front of it when $1 is not empty.
+note() {
+    local line lead=${1:+$1 }
+    while IFS= read -r line; do
+        say "$lead${line% }"
+        lead=${1:+  }
+    done < <(fold -s -w 74 <<<"$2")
+}
+passed() { note "$teal$good$reset" "$1"; }
+beware() { note "$amber!$reset" "$1"; }
+
+# The logo, where a terminal has colours, these signs and the room. Else the name in words.
+heading() {
+    local columns row mark=$teal
+    columns=$(stty size <&"$screen" 2>/dev/null) || columns=0
+    if [[ -z $redraw || ${TERM:-} == linux || ${columns#* } -lt 70 ]]; then
+        say "${bold}Sokmo ${version#v}$reset  ${dim}Install the panel on this server$reset"
+        return 0
+    fi
+    [[ $TERM != *256color* ]] || mark=$'\e[38;5;43m'
+    for ((row = 0; row < ${#logo[@]}; row += 2)); do
+        say "$mark${logo[row]}$reset    $bold${logo[row + 1]}$reset"
+    done
+    gap
+    say "${bold}Panel ${version#v}$reset  ${dim}Install on this server$reset"
+}
+logo=(
+    '     ▄██████▄  ' '                  ▄▄'
+    '   ▄██████████▄' ' ▄▄▄▄▄    ▄▄▄▄▄   ██   ▄▄  ▄▄▄▄▄▄▄    ▄▄▄▄▄'
+    '   ▀▀▀▀▀▀▀▀▀▀▀▀' '██   ▀▀  ██   ██  ██ ▄█▀   ██ ██ ██  ██   ██'
+    '▄▄▄▄▄▄▄▄▄▄▄▄   ' ' ▀▀▀▀█▄  ██   ██  ██▀█▄    ██ ██ ██  ██   ██'
+    '▀██████████▀   ' '▀█▄▄▄█▀  ▀█▄▄▄█▀  ██  ▀█▄  ██ ██ ██  ▀█▄▄▄█▀'
+    '  ▀██████▀     ' ''
+)
+
+# --- Questions -------------------------------------------------------------------------------
+stopped_early() {
+    gap
+    say "Stopped. Nothing has changed on this server."
+    gap
+    exit "${1:-130}"
+}
+
+# For a server that the panel cannot run on.
+refuse() {
+    note "$red$bad$reset" "$1"
+    stopped_early 2
+}
+
+# answer <if empty>: reads one line from the terminal into `reply`.
+answer() {
+    printf '  %s ' "$teal$prompt$reset" >&"$screen"
+    IFS=$' \t\r' read -r reply <&"$screen" || stopped_early
+    [[ -z $reply && -n ${1:-} ]] || return 0
+    reply=$1
+    [[ -z $redraw ]] || printf '\e[1A\r\e[K' >&"$screen"
+    say "$teal$prompt$reset $reply"
+}
+
+# yes_or_no <question> <y or n>: the second one is what Enter means.
+yes_or_no() {
+    local choices='[Y/n]'
+    [[ $2 == y ]] || choices='[y/N]'
+    while :; do
+        printf '  %s %s ' "$1" "$dim$choices$reset" >&"$screen"
+        IFS=$' \t\r' read -r reply <&"$screen" || stopped_early
+        case ${reply:-$2} in
+            [Yy] | [Yy][Ee][Ss]) return 0 ;;
+            [Nn] | [Nn][Oo]) return 1 ;;
+        esac
+    done
+}
+
+saved() { sed -n "s/^$1=//p" "$2" 2>/dev/null || true; }
+
+# Below these, step 1 refuses the server. Under 4 GB of disk, step 2 leaves out the swap file.
+look_at_server() {
+    local memory disk
+    memory=$(awk '/^MemTotal:/ { printf "%d", $2 / 1024 }' /proc/meminfo)
+    disk=$(df -Pm / | awk 'NR == 2 { print $4 }')
+    passed "$os_name, x86-64"
+    ((memory >= 900)) || refuse "The panel needs at least 1 GB of memory. This server has $memory MB."
+    ((disk >= 2048)) || refuse "The panel needs at least 2 GB of free disk. This server has $disk MB."
+    if ((disk >= 4096)); then
+        passed "$(((memory + 512) / 1024)) GB memory, $((disk / 1024)) GB of disk free"
+    else
+        beware "$(((memory + 512) / 1024)) GB memory, but only $disk MB of disk free. The panel fits. There may be no room for a swap file, and little for backups before an update."
+        yes_or_no "Go on with this disk?" n || stopped_early
+    fi
+}
+
+# A web server that is somebody's own. Sokmo replaces the configuration of the same one, and cannot
+# share the ports with another.
+look_at_web_server() {
+    local name running
+    running=$({
+        for name in nginx caddy; do ! systemctl is-active --quiet "$name.service" || echo "$name"; done
+        ss -Hltnp '( sport = :80 or sport = :443 )' | sed -nE 's/.*users:\(\("([^"]+)".*/\1/p'
+    } | sort -u | tr '\n' ' ')
+    running=${running% }
+    if [[ -z $running ]]; then
+        was_free=1
+        passed "No web server runs here yet"
+    elif [[ $running == "$(cat "$web_server_file" 2>/dev/null)" ]]; then
+        web_server=${web_server:-$running}
+        passed "$(web_server_name "$running") is here from the run before"
+    elif [[ $running == "$web_server" ]]; then
+        beware "$(web_server_name "$running") runs here already. Sokmo replaces its configuration."
+    elif [[ -z $web_server && ($running == nginx || $running == caddy) ]]; then
+        beware "$(web_server_name "$running") runs here already. Sokmo would replace its configuration, and what it serves now would stop. An empty server is the safe choice."
+        yes_or_no "Replace the configuration of $(web_server_name "$running")?" n || stopped_early
+        web_server=$running
+    else
+        refuse "The panel needs ports 80 and 443 for its web server, and this runs here already: $running. Start with an empty server."
+    fi
+}
+
+# The addresses of this server that the internet can reach. Behind NAT there are none.
+own_addresses() {
+    hostname -I | tr ' ' '\n' |
+        grep -vE '^$|^(10|127)\.|^192\.168\.|^169\.254\.|^172\.(1[6-9]|2[0-9]|3[01])\.|^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.|^f[cdef]' || true
+}
+
+# The addresses of $1 in the DNS. Not from /etc/hosts, where a server often has its own name, and not
+# from a cache, because a person looks again after a change. A lookup without an answer adds `unknown`.
+addresses_of() {
+    local type answer
+    if command -v resolvectl >/dev/null && systemctl is-active --quiet systemd-resolved.service; then
+        for type in A AAAA; do
+            answer=$(LC_ALL=C timeout --foreground 10 resolvectl query --cache=no --synthesize=no --legend=no \
+                --type="$type" "$1" 2>&1) || grep -Eq "not found|does not have any RR" <<<"$answer" || echo unknown
+            sed -nE 's/.* IN (A|AAAA) ([0-9A-Fa-f.:]+).*/\2/p' <<<"$answer"
+        done
+    else
+        answer=$(timeout --foreground 10 getent ahosts "$1") || [[ $? != 124 ]] || echo unknown
+        awk 'NF { print $1 }' <<<"$answer" | sort -u
+    fi
+}
+
+# The networks of Cloudflare's proxy, as in crates/sokmo-engine/src/arrival.rs.
+cloudflare=(173.245.48.0/20 103.21.244.0/22 103.22.200.0/22 103.31.4.0/22 141.101.64.0/18 108.162.192.0/18
+    190.93.240.0/20 188.114.96.0/20 197.234.240.0/22 198.41.128.0/17 162.158.0.0/15 104.16.0.0/13 104.24.0.0/14
+    172.64.0.0/13 131.0.72.0/22)
+is_cloudflare() {
+    local network a b c d e f g h size
+    if [[ $1 == *:* ]]; then
+        [[ ${1,,} =~ ^(2400:cb00|2606:4700|2803:f800|2405:b500|2405:8100|2a06:98c[0-7]|2c0f:f248): ]]
+        return
+    fi
+    IFS=. read -r a b c d <<<"$1"
+    for network in "${cloudflare[@]}"; do
+        IFS=./ read -r e f g h size <<<"$network"
+        (((((a ^ e) << 24 | (b ^ f) << 16 | (c ^ g) << 8 | (d ^ h)) >> (32 - size)) != 0)) || return 0
+    done
+    return 1
+}
+
+# Says where $domain leads. Returns 1 when that is not this server, as far as this server can know, and 2
+# when the DNS did not answer.
+check_dns() {
+    local found own other='' here='' proxy='' address record=A
+    found=$(addresses_of "$domain")
+    own=$(own_addresses)
+    # The first is IPv4 when there is one.
+    server_address=${own%%$'\n'*}
+    if [[ $found == *unknown* ]]; then
+        beware "The DNS did not answer, so it is not clear yet where this domain leads."
+        return 2
+    elif [[ -z $found ]]; then
+        [[ $server_address != *:* ]] || record=AAAA
+        beware "There is no DNS record for it yet. Where you manage the domain, add an $record record with ${server_address:-the public address of this server}."
+        return 1
+    fi
+    for address in $found; do
+        if grep -Fxq "$address" <<<"$own"; then
+            here=${here:-$address}
+        elif is_cloudflare "$address"; then
+            proxy=${proxy:-$address}
+        else
+            other=${other:-$address}
+        fi
+    done
+    if [[ -z $other$proxy ]]; then
+        passed "Points to this server $dim($here)$reset"
+    elif [[ -z $other ]]; then
+        passed "Goes through Cloudflare $dim($proxy)$reset"
+        note ' ' "Make sure that it leads to this server there${server_address:+: $server_address}."
+    elif [[ -z $own ]]; then
+        passed "Points to $other"
+        note ' ' "This server knows only its private address. Compare that with the public one at your provider."
+    elif [[ -n $here ]]; then
+        beware "Points to this server ($here), and also to $other, which is another one."
+        return 1
+    else
+        beware "Points to $other, and this server is $server_address"
+        return 1
+    fi
+}
+
+ask_domain() {
+    local default=$1
+    while :; do
+        say "${bold}Domain of the panel$reset${default:+  ${dim}Enter for $default$reset}"
+        while :; do
+            answer "$default"
+            domain=${reply,,}
+            ! is_domain "$domain" || break
+            beware "Type a domain without https://, such as panel.example.com"
+        done
+        while ! check_dns; do
+            gap
+            say "${bold}Enter$reset  look again"
+            say "${bold}s$reset      skip, and correct the DNS later"
+            say "${bold}c$reset      type another domain"
+            answer
+            case $reply in
+                '') ;;
+                [Ss]) return 0 ;;
+                [Cc]) gap; continue 2 ;;
+            esac
+        done
+        return 0
+    done
+}
+
+ask_email() {
+    local default=$1 enter='to leave out'
+    [[ -z $default ]] || enter="for $default"
+    say "${bold}Email for Let's Encrypt$reset  ${dim}optional, Enter $enter$reset"
+    while :; do
+        answer "$default"
+        # certbot, which works beside Nginx, reads = and # as its own signs.
+        if [[ -z $reply ]] || { is_email "$reply" && [[ $reply != *[=#]* ]]; }; then break; fi
+        beware "Type an address such as you@example.com, or only Enter"
+    done
+    email=$reply
+}
+
+ask_web_server() {
+    local default=${1:-nginx} other=caddy
+    [[ $default == nginx ]] || other=nginx
+    say "${bold}Web server$reset  ${dim}Enter for $(web_server_name "$default"), or type $other$reset"
+    while :; do
+        answer "$(web_server_name "$default")"
+        web_server=${reply,,}
+        [[ $web_server != nginx && $web_server != caddy ]] || return 0
+        beware "Type nginx or caddy"
+    done
+}
+
+# Asks for what the options leave out. Nothing here changes the server.
+ask() {
+    settings_were=$(cat "$settings" 2>/dev/null || true)
+    look 4
+    trap 'stopped_early' INT TERM HUP
+    resolve_version
+    gap
+    heading
+    gap
+    look_at_server
+    # A panel without saved settings keeps its web server, and .env knows its domain.
+    if [[ -L $app_dir/current ]]; then
+        domain=$(sed -n 's|^APP_URL=https://||p' "$app_dir/shared/.env" 2>/dev/null | tail -n 1)
+        is_domain "$domain" || domain=
+    else
+        look_at_web_server
+    fi
+    gap
+    ask_domain "$(saved domain "$answers" | grep . || printf '%s' "$domain")"
+    gap
+    if [[ -z $email ]]; then
+        ask_email "$(saved email "$answers")"
+        gap
+    fi
+    if [[ -z $web_server && ! -L $app_dir/current ]]; then
+        ask_web_server "$(saved web_server "$answers")"
+        gap
+    fi
+    yes_or_no "Install Sokmo ${version#v} now?" y || stopped_early
+    asked=1
+    trap - INT TERM HUP
+    screen=
+    exec 4>&-
+}
+
+# Takes the domain from the first install, or asks for it.
+find_domain() {
+    local known
+    known=$(saved domain "$settings")
+    if is_domain "$known"; then
+        domain=$known
+        email=${email:-$(saved email "$settings")}
+    elif (: <>/dev/tty) 2>/dev/null; then
+        check_server
+        exec 4<>/dev/tty
+        ask
+    fi
+}
+
+# --- Progress --------------------------------------------------------------------------------
+parts=()
+part=-1
+part_started=0
+ticker=
+echo_state=
+
+duration() { if (($1 < 60)); then printf '%d s' "$1"; else printf '%d min %d s' $(($1 / 60)) $(($1 % 60)); fi; }
+
+# draw_part <number> <sign> <style of the name>: writes that line of the list again, with its time.
+draw_part() {
+    local up=$((${#parts[@]} - $1 + 2))
+    printf '\e[%dA\r\e[K  %s %s%-32s%s %s%9s%s\e[%dB\r' "$up" "$2" "$3" "${parts[$1]}" "$reset" \
+        "$dim" "$(duration $((SECONDS - part_started)))" "$reset" "$up" >&"$screen" || true
+}
+
+start_progress() {
+    local new name size rows columns title="Installing Sokmo ${version#v}"
+    # The folder is open to the group syslog, so the file is made under a name that nobody can guess. The
+    # log of the run before stays beside it.
+    rm -f "$log".new.*
+    new=$(mktemp "$log.new.XXXXXX")
+    [[ ! -e $log ]] || mv -fT "$log" "$log.1"
+    exec 3>&1 >>"$new" 2>&1
+    mv -fT "$new" "$log"
+    look 3
+
+    release_before=$(serving_version)
+    if [[ -f $settings && $release_before == "$version" ]]; then
+        title+=" again"
+    elif [[ -f $settings && -n $release_before ]]; then
+        title="Updating Sokmo ${release_before#v} to ${version#v}"
+    fi
+    parts=("Download and check the signature" "Ubuntu packages" "PostgreSQL 18" Firewall
+        "$(web_server_name "$web_server")" "The panel and its database" "Start and check")
+    # Lines that wrap or scroll away cannot be written again.
+    if [[ -n $redraw ]]; then
+        size=$(stty size <&3) || size='24 80'
+        read -r rows columns <<<"$size"
+        ((rows >= 14 && columns >= 60)) || redraw=
+    fi
+
+    gap
+    say "$bold$title$reset"
+    [[ -n $asked ]] || say "${dim}https://$domain, behind $(web_server_name "$web_server")$reset"
+    gap
+    if [[ -z $redraw ]]; then
+        say "Everything it prints is in $log"
+        gap
+        return
+    fi
+    for name in "${parts[@]}"; do say "$dim$later $name$reset"; done
+    gap
+    say "${dim}Everything it prints is in $log$reset"
+    # An Enter would move the list. Only after the questions: a run in the background may not do this.
+    if [[ -n $asked ]] && echo_state=$(stty -g <&3); then stty -echo <&3; fi
+}
+
+stop_ticker() {
+    [[ -n $ticker ]] || return 0
+    kill "$ticker" 2>/dev/null || true
+    wait "$ticker" 2>/dev/null || true
+    ticker=
+}
+
+# end_part <ok or failed>
+end_part() {
+    local sign=$teal$good$reset style='' text
+    ((part >= 0)) || return 0
+    stop_ticker
+    text=$(duration $((SECONDS - part_started)))
+    if [[ $1 == failed ]]; then sign=$red$bad$reset style=$bold text="failed after $text"; fi
+    if [[ -n $redraw ]]; then
+        draw_part "$part" "$sign" "$style"
+    else
+        printf '%9s\n' "$text" >&"$screen" || true
+    fi
+}
+
+# next_part <number>: the one before it is done. The numbers are those of `parts`.
+next_part() {
+    [[ -n $screen ]] || return 0
+    end_part ok
+    part=$1 part_started=$SECONDS
+    if [[ -n $redraw ]]; then
+        draw_part "$part" "$teal$busy$reset" "$bold"
+        # Without the lock, and not longer than this run.
+        while sleep 1 && kill -0 $$; do draw_part "$part" "$teal$busy$reset" "$bold"; done 9>&- &
+        ticker=$!
+    else
+        printf '  %-32s ' "${parts[$part]}" >&"$screen" || true
+    fi
+    ((part != 5)) || log_from=$(stat -c %s "$log")
+}
+
+# What the installer itself warned about. The steps before it warn about things that they then solve.
+show_warnings() {
+    local line
+    while IFS= read -r line; do beware "$line"; done < <(tail -c "+$((log_from + 1))" "$log" | sed -n 's/^\[warn\] //p')
+}
+
+# Prints why this run failed, in the words of the step that stopped it.
+reason() {
+    local line host=
+    # Lines such as `install: line 7: "…" exited with 1` are for the log.
+    line=$(grep -aE '^\[(err|fail)\] ' "$log" | grep -avE '^\[err\] [0-9a-z-]+: line [0-9]+: ' | tail -n 1 | cut -d ' ' -f 2-)
+    case $line in
+        *'apt mirror http'*) host=$(grep -oE 'https?://[^/ ]+' <<<"$line") ;;
+        'apt-get update kept failing'*) host=$(grep -aoE 'Failed to fetch https?://[^/ ]+' "$log" | tail -n 1) ;;
+    esac
+    if [[ -n $host ]]; then
+        line="Ubuntu could not reach ${host##*[/@]}."
+    elif [[ -z $line ]]; then
+        line=$(grep -a '^E: ' "$log" | tail -n 1)
+        line=${line:+Ubuntu says: ${line#E: }}
+    fi
+    printf '%s' "${line:-A command in this part failed.}"
+}
+
+show_failure() {
+    local status=$1 runs
+    gap
+    case $status in
+        129 | 130 | 141 | 143) say "Stopped before it was done." ;;
+        *) note '' "$(reason)" ;;
+    esac
+    show_warnings
+    runs=$(serving_version)
+    if [[ -n $release_before && -n $runs ]]; then
+        say "The panel on this server is Sokmo ${runs#v}."
+    else
+        say "The panel is not installed yet."
+    fi
+    gap
+    # 2 is a server or an option that will be refused again.
+    ((status == 2)) || say "Run the same line again. What is done stays done."
+    say "${dim}Details:$reset sudo less $log"
+    gap
+}
+
+# show_ready <link>: the link opens the first account, so it goes to a terminal and nowhere else.
+show_ready() {
+    local leads=0
+    [[ -n $screen ]] || return 0
+    end_part ok
+    gap
+    say "$teal$good$reset $bold$(printf '%-32s' "Sokmo ${version#v} is ready")$reset $dim$(printf '%9s' "$(duration $((SECONDS - started)))")$reset"
+    show_warnings
+    gap
+    [[ -z $1 ]] || check_dns >/dev/null 3>&1 || leads=$?
+    if ((leads == 1)); then
+        beware "$domain does not lead here yet. Correct its DNS first${server_address:+: this server is $server_address}. If that takes longer than a day, run the same line again for a new link."
+        gap
+    fi
+    if [[ -z $1 ]]; then
+        say "Open $teal${underline}https://$domain$reset"
+    elif [[ -t $screen ]]; then
+        say "Open this private link to create your account:"
+        gap
+        say "$teal$underline$1$reset"
+        gap
+        say "${dim}It works once, for 24 hours. Only you have it.$reset"
+        say "${dim}To see it again:$reset sudo cat /root/sokmo-setup-link"
+    else
+        say "To see the private link that creates your account:"
+        say "sudo cat /root/sokmo-setup-link"
+    fi
+    [[ -z $1 ]] || say "${dim}If the page does not open yet, wait a minute for its certificate.$reset"
+    gap
 }
 
 # Prints the tag of the newest panel release. GitHub's own "latest" is no use here: the server agent
@@ -195,6 +707,12 @@ latest_tag() {
     newest=$(sort -V <<<"$tags" | tail -n 1)
     [[ -n $newest ]] || fail 3 "$repo has no panel release yet. To install a prerelease, name it with --version."
     printf '%s' "$newest"
+}
+
+resolve_version() {
+    [[ $version == latest ]] || return 0
+    version=$(latest_tag) || exit
+    [[ $version =~ ^[0-9A-Za-z][0-9A-Za-z.+-]*$ ]] || fail 3 "Unexpected release tag from GitHub: $version"
 }
 
 # Binary keyring from ops/provision/sokmo-archive-keyring.asc, embedded for curl | bash.
@@ -281,13 +799,8 @@ choose_web_server() {
     ! systemctl is-active --quiet "$other.service" ||
         fail 2 "$(web_server_name "$other") already runs on this server. Use --web-server $other, or start with a fresh server."
     # Its step replaces the main configuration. Without a record this is somebody's own web server.
-    if [[ -z $asked && ! -f $web_server_file ]] && systemctl is-active --quiet "$web_server.service"; then
+    if [[ (-z $asked || -n $was_free) && ! -f $web_server_file ]] && systemctl is-active --quiet "$web_server.service"; then
         fail 2 "$(web_server_name "$web_server") already runs on this server, and its configuration would be replaced. Start with a fresh server, or use --web-server $web_server when nothing here needs it."
-    fi
-    if [[ -n $asked ]]; then
-        info "Web server: $(web_server_name "$web_server")"
-    else
-        info "Web server: $(web_server_name "$web_server") (to choose: --web-server nginx or --web-server caddy)"
     fi
 }
 
@@ -300,6 +813,12 @@ run_provision_steps() {
             sync "$web_server_file.new"
             mv -fT "$web_server_file.new" "$web_server_file"
         fi
+        case $step in
+            01-*) next_part 1 ;;
+            05-*) next_part 2 ;;
+            06-*) next_part 3 ;;
+            07-*) next_part 4 ;;
+        esac
         info "Provision step $step"
         # A daemon started by a step must not hold the installer's lock.
         SOKMO_ACME_EMAIL=$email SOKMO_TLS_ASK=http://127.0.0.1:$port/internal/certificates \
@@ -421,7 +940,7 @@ write_env() {
         info "Keeping the existing $env_file"
         local current_url
         current_url=$(as_sokmo sed -n 's/^APP_URL=//p' "$env_file" | tail -n 1)
-        [[ $current_url == "https://$domain" ]] ||
+        [[ $current_url == "https://$domain" || -n $asked || ! -f $settings ]] ||
             warn "APP_URL in .env is '$current_url', not https://$domain. Edit $env_file if the domain changed."
     else
         local key='' password='' tmp
@@ -480,6 +999,23 @@ EOF
     give_to_user "$env_file"
     as_sokmo chmod 600 "$env_file"
     as_sokmo ln -sfn "$env_file" "$app_dir/releases/$release/.env"
+}
+
+# The panel answers only at APP_URL. Without usable settings, as after a first install that stopped, the
+# domain of this run counts. Called when no earlier release can come back, because that one needs the old one.
+follow_domain() {
+    local env_file=$app_dir/shared/.env tmp
+    [[ -n $asked || ! -f $settings ]] || return 0
+    [[ $(as_sokmo sed -n 's/^APP_URL=//p' "$env_file" | tail -n 1) != "https://$domain" ]] || return 0
+    as_sokmo rm -f "$env_file.installing".*
+    tmp=$(as_sokmo mktemp "$env_file.installing.XXXXXX")
+    { echo "APP_URL=https://$domain" && as_sokmo sed '/^APP_URL=/d' "$env_file"; } | as_sokmo tee "$tmp" >/dev/null
+    as_sokmo sync -f "$tmp"
+    as_sokmo mv -fT "$tmp" "$env_file"
+    restart_services
+    wait_until_up "$release" ||
+        fail 3 "The panel did not start again with the domain $domain: $problem. See: journalctl -u sokmo-web -n 100"
+    ok "The panel answers at https://$domain"
 }
 
 # Saves the database before a migration changes it. A first install has nothing to save.
@@ -624,7 +1160,14 @@ clean_up() {
 on_exit() {
     local status=$?
     trap '' HUP INT TERM PIPE
+    set +e
+    [[ -z $echo_state ]] || stty "$echo_state" <&3
+    if [[ -n $screen && $status != 0 ]]; then
+        end_part failed
+        log_from=$(stat -c %s "$log")
+    fi
     clean_up
+    if [[ -n $screen && $status != 0 ]]; then show_failure "$status"; fi
     exit "$status"
 }
 
@@ -1125,9 +1668,22 @@ staging=
 release=
 previous=
 problem=
+# Whether a person answered the questions, when the work began, and where the installer's own lines begin.
+asked=
+started=0
+log_from=0
+server_address=
+reply=
+# What was here before the questions: the saved settings, and whether ports 80 and 443 were free.
+settings_were=
+was_free=
+# The release that was here before the work began.
+release_before=
 
 main() {
-    parse_args "$@"
+    read_args "$@"
+    [[ -n $domain || -n $verified ]] || find_domain
+    check_args
     check_server
     # postgres and sokmo cannot read root's home; commands run as them start here.
     cd /
@@ -1136,6 +1692,8 @@ main() {
     # The updater already holds the lock. Opening the file again would let go of it for a moment.
     [[ -n $verified ]] || exec 9>"$state_dir/lock"
     flock -n 9 || fail 3 "Another run of the installer is still going. Wait for it to finish, then try again."
+    [[ -z $asked || $settings_were == "$(cat "$settings" 2>/dev/null)" ]] ||
+        fail 3 "Another run installed the panel while the questions were open. This run changed nothing. Run the same line again to update the panel."
     trap 'exit 129' HUP
     trap 'exit 130' INT
     trap 'exit 141' PIPE
@@ -1144,10 +1702,13 @@ main() {
     # The provision steps may load the web server's files.
     put_site_back
     choose_web_server
-    if [[ $version == latest ]]; then
-        version=$(latest_tag)
-        [[ $version =~ ^[0-9A-Za-z][0-9A-Za-z.+-]*$ ]] || fail 3 "Unexpected release tag from GitHub: $version"
+    resolve_version
+    if [[ -n $asked ]]; then
+        (umask 077 && printf 'domain=%s\nemail=%s\nweb_server=%s\n' "$domain" "$email" "$web_server" >"$answers")
     fi
+    started=$SECONDS
+    [[ -n $verified ]] || start_progress
+    next_part 0
     info "Installing Sokmo $version for https://$domain"
 
     if [[ -n $verified ]]; then
@@ -1159,6 +1720,7 @@ main() {
 
     step prepare
     run_provision_steps "$staging"
+    next_part 5
     create_user
     install_release "$staging"
     write_env
@@ -1166,6 +1728,7 @@ main() {
     backup_database
     step migrate
     migrate
+    next_part 6
     remember_previous
     step restart
     switch_current "$release"
@@ -1177,17 +1740,18 @@ main() {
     # First, so that after a power cut the boot unit of this release puts the panel's site back.
     install_updater
     configure_web_server
+    follow_domain
     save_settings
     prune_releases
 
-    local token
+    local token link=
     token=$(cd "$app_dir/releases/$release" && as_sokmo "./$binary" sokmo:setup-token) ||
         fail 3 "Could not check owner setup. Run sokmo:setup-token from the panel release."
     if [[ -n $token ]]; then
-        local link=$staging/setup-link
-        install -m 600 /dev/null "$link"
-        printf 'https://%s/login#setup=%s\n' "$domain" "$token" >"$link"
-        mv -Tf "$link" /root/sokmo-setup-link
+        link="https://$domain/login#setup=$token"
+        install -m 600 /dev/null "$staging/setup-link"
+        printf '%s\n' "$link" >"$staging/setup-link"
+        mv -Tf "$staging/setup-link" /root/sokmo-setup-link
         info "Create the owner account within 24 hours using the private link in /root/sokmo-setup-link."
         info "Run the installer again if the link expires."
     fi
@@ -1199,9 +1763,10 @@ main() {
     fi
     info "Logs: journalctl -u sokmo-web -u sokmo-worker -u sokmo-maintenance -u sokmo-background -f"
     [[ -z $updating ]] || write_status succeeded health
+    show_ready "$link"
 }
 
 # ops/update.sh reads this file for its functions.
 if [[ ${BASH_SOURCE[0]:-$0} != "$0" ]]; then return 0; fi
-# Everything runs from main, so a download cut off halfway through `curl | bash` runs nothing.
-main "$@"
+# Everything runs from main, in braces, so a download cut off halfway through `curl | bash` runs nothing.
+{ main "$@"; }

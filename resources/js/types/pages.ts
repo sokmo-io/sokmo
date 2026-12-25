@@ -1403,7 +1403,6 @@ export interface PanelUpdates {
         notes: string | null;
         published_at: Timestamp | null;
         url: string;
-        installer_url: string;
     } | null;
     checked_at: Timestamp | null;
     check_error: string | null;

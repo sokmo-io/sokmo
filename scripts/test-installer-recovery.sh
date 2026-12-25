@@ -7,7 +7,7 @@
 #   scripts/test-installer-recovery.sh          every scenario
 #   STEP=7 START=3 scripts/test-installer-recovery.sh   stop at commands 3, 10, 17 … only (quicker)
 # The stubs below are called by the installer, which ShellCheck cannot see.
-# shellcheck disable=SC2016,SC2030,SC2031,SC2317,SC2329
+# shellcheck disable=SC2016,SC2030,SC2031,SC2034,SC2317,SC2329
 set -Eeuo pipefail
 
 # --- Stubs -----------------------------------------------------------------------------------
@@ -15,12 +15,19 @@ set -Eeuo pipefail
 # after it defined its own functions (see patch_scripts).
 if [[ ${1:-} == stubs ]]; then
     pg=$ROOT/pg
-    check_server() { :; }
+    check_server() { os_name='Ubuntu 26.04 LTS'; }
+    latest_tag() { printf v1.0.0; }
+    hostname() { echo '203.0.113.10 10.0.0.5 '; }
+    timeout() { shift 2; "$@"; }
+    # `meanwhile` is what somebody else does while the questions are open.
+    # shellcheck disable=SC1091
+    resolvectl() { [[ ! -f $ROOT/meanwhile ]] || source "$ROOT/meanwhile"; [[ $* != *--type=A\ * || -f $ROOT/no-dns ]] || echo "${!#} IN A 203.0.113.10    -- link: eth0"; }
     release_keyring() { cat "$ROOT/release-key.gpg"; }
     id() { if [[ $1 == -nG ]]; then echo sokmo-panel; else [[ -f $ROOT/user ]]; fi; }
     useradd() { touch "$ROOT/user"; }
     chown() { :; }
-    sleep() { :; }
+    # Only the clock on the terminal takes its time.
+    sleep() { [[ ${FUNCNAME[1]:-} != next_part ]] || command sleep "$@"; }
     caddy() { web_config || { echo bad; return 1; }; }
     nginx() { web_config || { printf 'nginx: [emerg] bad\nnginx: test failed\n'; return 1; }; }
     # Whether the web server takes its files. `refuses-new`: not with the site of this installer.
@@ -69,7 +76,10 @@ if [[ ${1:-} == stubs ]]; then
         [[ ! -f $ROOT/dump-fails ]] || return 1
     }
     pg_restore() { grep -q '^dump of base64' "$2"; }
-    df() { printf 'Avail\n%s\n' "$(cat "$ROOT/free" 2>/dev/null || echo 9000000000)"; }
+    df() {
+        if [[ $1 == -Pm ]]; then printf 'Size Used Avail\n0 0 0 38912\n'; return; fi
+        printf 'Avail\n%s\n' "$(cat "$ROOT/free" 2>/dev/null || echo 9000000000)"
+    }
     # Every state of the update's status, in order, and the ones that a power cut cannot take back.
     sync() {
         [[ $1 != */status.json.new ]] || cat "$1" >>"$ROOT/statuses"
@@ -121,6 +131,7 @@ if [[ ${1:-} == stubs ]]; then
         esac
     }
     ss() {
+        [[ $* != *':80 or '* ]] || return 0
         [[ $* == "-Hltnp src 127.0.0.1:8000" ]]
         printf 'LISTEN 0 1024 127.0.0.1:8000 0.0.0.0:* users:(("sokmo",pid=%s,fd=9))\n' \
             "$(cat "$ROOT/listener" 2>/dev/null || echo 4242)"
@@ -187,7 +198,7 @@ gpg --batch --quiet --pinentry-mode loopback --passphrase '' --quick-gen-key 'Te
 patch_scripts() {
     mkdir -p "$1"
     sed -E -e 's|^# ops/update\.sh reads this file.*|source "$SELF" stubs|' \
-        -e 's#/(etc/systemd|etc/cron\.d|etc/caddy|etc/nginx|etc/needrestart|usr/local/lib|var/lib/sokmo|var/backups|home/|proc/)#$ROOT/\1#g' \
+        -e 's#/(etc/systemd|etc/cron\.d|etc/caddy|etc/nginx|etc/needrestart|usr/local/lib|var/lib/sokmo|var/log/|var/backups|home/|proc/)#$ROOT/\1#g' \
         -e 's#/root/#$ROOT/root/#g' ops/install.sh >"$1/install.sh"
     grep -q '^source "$SELF" stubs$' "$1/install.sh"
     cp ops/update.sh "$1/"
@@ -232,6 +243,7 @@ case "$1" in
         [ "$password" = "$(cat "$PG/password")" ] || exit 1
         [ -f "$PG/db/key" ] || printf '%s' "$key" >"$PG/db/key"
         [ "$key" = "$(cat "$PG/db/key")" ] ;;
+    sokmo:setup-token) [ ! -f "$ROOT/token" ] || cat "$ROOT/token" ;;
 esac
 BIN
     chmod 755 "$dir/sokmo"
@@ -246,10 +258,12 @@ pack() { # pack <name> <version>: archive, checksums and signature
 }
 fresh() {
     use "$1"
-    mkdir -p "$root"/{build,dist,root,home,running,pg,usr/local/lib,var/{lib,backups},proc/{4242,sys/kernel/random}} \
+    mkdir -p "$root"/{build,dist,root,home,running,pg,usr/local/lib,var/{lib,log,backups},proc/{4242,sys/kernel/random}} \
         "$root"/etc/{systemd/system,cron.d,caddy/sites,nginx/sites,needrestart/conf.d}
     gpg --batch --export >"$root/release-key.gpg"
     echo 11111111-2222-3333-4444-555555555555 >"$root/proc/sys/kernel/random/boot_id"
+    echo 'MemTotal:        2010000 kB' >"$root/proc/meminfo"
+    touch "$root/running/systemd-resolved.service"
     build good 200
     build rebuilt 200
     build redirects 302
@@ -266,15 +280,18 @@ use() {
 alone() { (set -m; "$@" 2>&1 & wait $!); } 2>/dev/null
 # install_panel <archive> [<signal> <n>]: one run of the installer, as over SSH. It gets the signal
 # at command n. A first install takes Caddy here, unless WEB names another one. WEB= names none.
+# $root/log has what the terminal showed, and after it the installer's own log.
 install_panel() {
-    local web=${WEB-caddy}
+    local web=${WEB-caddy} status=0
     if [[ -z ${WEB+set} && ( -e $root/var/lib/sokmo-installer/web-server || -e $root/var/lib/sokmo-installer/settings || -L $(panel)/current ) ]]; then
         web=
     fi
     rm -f "$root/stopped" "$root/commands"
     ARCHIVE=$1 STOP_SIGNAL=${2:-} STOP_AT=${3:-0} \
         alone bash "$work/ops/install.sh" --version "${VERSION:-v1.0.0}" --domain "${DOMAIN:-panel.example.com}" \
-        ${web:+--web-server "$web"} >"$root/log" 2>&1
+        ${web:+--web-server "$web"} >"$root/log" 2>&1 || status=$?
+    [[ ! -f $root/var/log/sokmo-install.log ]] || cat "$root/var/log/sokmo-install.log" >>"$root/log"
+    return "$status"
 }
 panel() { printf '%s/home/sokmo-panel/panel' "$root"; }
 name() { sed -n "s/^# Sokmo //p" "$root/dist/$1/SHA256SUMS" | tr '\n' -; tail -n 1 "$root/dist/$1/SHA256SUMS" | cut -c1-12; }
@@ -686,6 +703,140 @@ WEB=caddy install_panel good || die "another web server before the first install
 [[ $(cat "$root/var/lib/sokmo-installer/web-server") == caddy && -f $root/etc/caddy/sites/sokmo-panel.caddy ]] || die "not Caddy"
 echo "ok: Nginx on request, kept by updates, never beside or instead of another web server"
 
+# --- What a person sees on the terminal
+if command -v python3 >/dev/null; then
+    export TERM=xterm-256color
+    unset NO_COLOR
+    log=$work/person/var/log/sokmo-install.log
+    link='https://panel.example.com/login#setup=0123456789abcdef'
+    # person <archive> <exit code> <what for> [<option of the terminal> | <text and answer>]…: one run of the
+    # short line, for VERSION. The terminal is wide, because the paths of the test are long. $root/log has
+    # them as on a server.
+    person() {
+        local build=$1 expected=$2 what=$3 status=0
+        shift 3
+        ARCHIVE=$build python3 scripts/on-a-terminal.py --raw "$root/raw" --size 24x200 "$@" -- \
+            bash "$work/ops/install.sh" --version "${VERSION:-v1.0.0}" 2>&1 | sed "s#$root##g" >"$root/log" || status=$?
+        [[ $status == "$expected" ]] || die "$what ended with $status"
+    }
+    shows() {
+        local text
+        for text in "$@"; do grep -Fq -- "$text" "$root/log" || die "the terminal does not show: $text"; done
+    }
+    hides() { ! grep -Fq -- "$1" "$root/log" || die "the terminal shows: $1"; }
+    answers=('Domain of the panel' 'panel.example.com\r' "Email for Let's Encrypt" 'you@example.com\r' 'Web server ' '\r' 'now?' '\r')
+
+    fresh "$work/person"
+    echo 0123456789abcdef >"$root/token"
+    build offline 200
+    cat >"$root/build/offline/ops/provision/02-packages.sh" <<'STEP'
+echo "W: Failed to fetch http://archive.ubuntu.com/ubuntu/dists/resolute/InRelease  Could not connect to archive.ubuntu.com:80"
+echo '[err] apt-get update kept failing. Check the network.' >&2
+exit 1
+STEP
+    pack offline v1.0.0
+    person offline 1 "a server without a network" "${answers[@]}"
+    shows '✗ Ubuntu packages' 'Ubuntu could not reach archive.ubuntu.com.' \
+        'The panel is not installed yet.' 'Run the same line again. What is done stays done.' "sudo less "
+    private "$log" "a failure"
+
+    # Ctrl+C in the middle, and the answers again.
+    touch "$root/hold"
+    person good 130 "Ctrl+C" 'Enter for panel.example.com' '\r' 'Enter for you@example.com' '\r' 'Web server ' '\r' 'now?' '\r' \
+        '● Ubuntu packages' '\r\r\x03'
+    rm "$root/hold"
+    shows '✗ Ubuntu packages' 'Stopped before it was done.' 'The panel is not installed yet.'
+    [[ -f $log.1 ]] || die "the log of the run before is gone"
+    person good 0 "an install" 'Enter for panel.example.com' '\r' 'Enter for you@example.com' '\r' 'Web server ' '\r' 'now?' '\r'
+    shows 'Installing Sokmo 1.0.0' '✓ Sokmo 1.0.0 is ready' "$link" 'sudo cat /root/sokmo-setup-link'
+    for name in 'Download and check the signature' 'Ubuntu packages' 'PostgreSQL 18' Firewall Nginx 'The panel and its database' 'Start and check'; do
+        [[ $(grep -cE "^  ✓ $name +[0-9]+ s$" "$root/log") == 1 ]] || die "not once on the terminal: $name"
+    done
+    hides '[info]'
+    hides '●'
+    hides '○'
+    hides 'does not lead here yet'
+    ! awk 'length > 80 { found = 1 } END { exit !found }' "$root/log" || die "a line has more than 80 columns"
+    serves good "an install with answers"
+    grep -q 'Provision step 02-packages' "$log" || die "the log has no steps"
+    private "$log" "an install"
+    [[ $(cat "$root/root/sokmo-setup-link") == "$link" ]] || die "the file has another link"
+    ! grep -Frq 0123456789abcdef "$root/var/log" || die "the link is in the log"
+    grep -qx 'email=you@example.com' "$root/var/lib/sokmo-installer/settings" || die "the email is not saved"
+    no_leftovers "an install with answers"
+
+    # The short line on a server with a panel asks nothing. Nobody can read a link in a file but root.
+    build next 200 v1.1.0
+    rm "$root/token"
+    touch "$root/no-dns"
+    VERSION=v1.1.0 person next 0 "an update"
+    shows 'Updating Sokmo 1.0.0 to 1.1.0' 'https://panel.example.com, behind Nginx' '✓ Sokmo 1.1.0 is ready' 'Open https://panel.example.com'
+    hides 'Domain of the panel'
+    hides 'private link'
+    hides 'does not lead here yet'
+    grep -qx 'email=you@example.com' "$root/var/lib/sokmo-installer/settings" || die "the update forgot the email"
+    echo 0123456789abcdef >"$root/token"
+    VERSION=v1.1.0 TERM=dumb person next 0 "a plain terminal"
+    shows 'Installing Sokmo 1.1.0 again' "$link" 'panel.example.com does not lead here yet.' 'server is 203.0.113.10.'
+    ! grep -q $'\e' "$root/raw" || die "escape codes on a plain terminal"
+    grep -qE '^  Ubuntu packages +[0-9]+ s$' "$root/log" || die "no plain line"
+    VERSION=v1.1.0 person next 0 "a small terminal" --size 12x50
+    ! grep -qE $'\e\\[[0-9]+A' "$root/raw" || die "a small terminal is written again"
+    ARCHIVE=next python3 scripts/on-a-terminal.py --none -- bash "$work/ops/install.sh" --version v1.1.0 2>&1 | sed "s#$root##g" >"$root/log" || die "no terminal"
+    hides '#setup='
+    shows 'sudo cat /root/sokmo-setup-link'
+
+    # A panel whose settings are lost is still a panel.
+    rm "$root/no-dns" "$root/var/lib/sokmo-installer/settings"
+    person offline 1 "lost settings and no network" 'Enter for panel.example.com' '\r' "Email for Let's Encrypt" '\r' 'now?' '\r'
+    shows 'The panel on this server is Sokmo 1.1.0.'
+    hides 'not installed yet'
+    VERSION=v1.1.0 person next 0 "settings that were lost" 'Enter for panel.example.com' '\r' "Email for Let's Encrypt" '\r' 'now?' '\r'
+
+    # A release that does not start goes back, and the terminal says which one runs.
+    rm -rf "$root/build/next"
+    cp -a "$root/build/broken" "$root/build/next"
+    pack next v1.2.0
+    VERSION=v1.2.0 person next 3 "a broken release"
+    shows '✗ Start and check' 'The panel was not healthy within 30 seconds' 'Database migrations were not' \
+        'The panel on this server is Sokmo 1.1.0.'
+    hides 'not installed yet'
+    # It goes back with its old domain, also when this run had another one.
+    rm "$root/var/lib/sokmo-installer/settings"
+    VERSION=v1.2.0 person next 3 "a broken release with another domain" 'Enter for panel.example.com' 'right.example.com\r' \
+        "Email for Let's Encrypt" '\r' 'now?' '\r'
+    grep -qx 'APP_URL=https://panel.example.com' "$(panel)/shared/.env" || die "the panel that came back has another domain"
+
+    # A first install that stopped, and then the domain without the typing error. The link must open.
+    for stage in no-migrate broken; do
+        fresh "$work/person-$stage"
+        echo 0123456789abcdef >"$root/token"
+        person "$stage" 3 "a first install that stops ($stage)" "${answers[@]}"
+        shows 'The panel is not installed yet.'
+        person good 0 "another domain ($stage)" 'Enter for panel.example.com' 'right.example.com\r' 'Enter for you@example.com' '\r' \
+            'now?' '\r'
+        shows 'https://right.example.com/login#setup='
+        hides 'APP_URL'
+        [[ $(grep '^APP_URL=' "$(panel)/shared/.env") == APP_URL=https://right.example.com ]] || die "the link leads to a missing page"
+        private "$(panel)/shared/.env" "another domain"
+        serves good "another domain"
+        no_leftovers "another domain"
+    done
+
+    # What somebody else did while the questions were open.
+    fresh "$work/person-nginx"
+    echo 'touch "$ROOT/running/nginx.service"' >"$root/meanwhile"
+    person good 2 "a web server that started meanwhile" "${answers[@]}"
+    shows 'Nginx already runs on this server, and its configuration would be replaced.'
+    [[ ! -e $root/web-step ]] || die "somebody's web server was replaced"
+    fresh "$work/person-other"
+    echo 'mkdir -p "$ROOT/var/lib/sokmo-installer"; echo domain=first.example.com >"$ROOT/var/lib/sokmo-installer/settings"' >"$root/meanwhile"
+    person good 3 "another run meanwhile" "${answers[@]}"
+    shows 'Another run installed the panel while the questions were open.'
+    [[ $(cat "$root/var/lib/sokmo-installer/settings") == domain=first.example.com && ! -e $(panel) ]] || die "the other run was overwritten"
+    echo "ok: questions, progress, a failure and the private link on a terminal"
+fi
+
 # --- The updater
 updatable "$work/update"
 [[ $(stat -c %a "$root/var/lib/sokmo-installer/settings") == 600 ]] || die "the settings are not private"
@@ -739,6 +890,7 @@ status_is succeeded health v1.1.0 "request"
     die "steps: $(cat "$root/statuses")"
 cmp "$root/statuses" "$root/statuses-on-disk" || die "a power cut could show an older step"
 grep -q 'Sokmo v1.1.0 is installed' "$root/var/lib/sokmo-update/log" || die "the log is not complete"
+if grep -q 'Download and check the signature' "$root/var/lib/sokmo-update/log"; then die "an update has the look of a terminal"; fi
 for secret in "$(sed -n 's/^APP_KEY=//p' "$(panel)/shared/.env")" "$(cat "$PG/password")"; do
     if grep -qF "$secret" "$root/var/lib/sokmo-update/log"; then die "a secret is in the log"; fi
 done
@@ -750,7 +902,7 @@ updatable "$work/ssh-first"
 touch "$root/hold"
 install_panel rebuilt &
 ssh=$!
-until grep -q 'Provision step' "$root/log" 2>/dev/null; do command sleep 0.05; done
+until grep -q 'Provision step' "$root/var/log/sokmo-install.log" 2>/dev/null; do command sleep 0.05; done
 [[ $(printf 'v1.1.0\n' | bash "$root/usr/local/lib/sokmo-update/current/update.sh" request 2>/dev/null) == 'refused busy' ]] ||
     die "an update started during an install over SSH"
 rm "$root/hold"
