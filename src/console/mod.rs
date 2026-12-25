@@ -6,8 +6,8 @@ use laravel::time::ToSpan;
 
 use crate::actions::{
     backup_plans, backup_retention, backups, builds, cloudflare, connect, database_programs, droplets, favicons,
-    health, metrics, panel_updates, php_versions, recovery, restore_tests, restores, retention, server_changes,
-    server_pairs, status_domains,
+    health, metrics, missed_builds, panel_updates, php_versions, recovery, restore_tests, restores, retention,
+    server_changes, server_pairs, status_domains,
 };
 use crate::jobs::{AskDatabases, CheckSites};
 use crate::notifications;
@@ -171,6 +171,12 @@ fn schedule(schedule: &mut Schedule) {
         .name("panel.sign-of-life")
         .every_minute()
         .without_overlapping_for(1.minute());
+
+    schedule
+        .call(missed_builds::look_everywhere)
+        .name("github.look-for-builds")
+        .every_ten_minutes()
+        .without_overlapping_for(10.minutes());
 
     schedule
         .call(connect::expire_drafts)

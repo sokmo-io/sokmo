@@ -12,8 +12,8 @@ use std::sync::Arc;
 use laravel::container::singleton;
 use laravel::model::update;
 use sokmo_github::{
-    AppAuth, AppCredentials, FakeHttpClient, GitHubClient, HttpClient, HttpRequest, HttpResponse, RepoName,
-    ReqwestClient, Secret, TokenRequest, TransportError,
+    AppAuth, AppCredentials, Artifact, FakeHttpClient, GitHubClient, HttpClient, HttpRequest, HttpResponse, RepoName,
+    ReqwestClient, RunDetails, Secret, TokenRequest, TransportError, branch_builds, webhook::WorkflowRun,
 };
 
 use crate::models::{GitHubApp, Release, Site};
@@ -31,6 +31,9 @@ impl HttpClient for Transport {
         }
     }
 }
+
+/// What the build workflow puts before the commit in the name of its artifact.
+const ARTIFACT_PREFIX: &str = "sokmo-";
 
 /// A branch's newest build, from [`GitHub::latest_build`].
 pub struct LatestBuild {
@@ -170,6 +173,24 @@ impl GitHub {
             .map_err(github_error)
     }
 
+    /// `None`: the team did not install the app.
+    pub async fn builds(&self, app: &GitHubApp) -> laravel::Result<Option<Builds<'_>>> {
+        let Some(installation_id) = app.installation_id else {
+            return Ok(None);
+        };
+        let auth = AppAuth::from_pem(app.jwt_issuer(), &Secret::new(app.private_key.as_str())).map_err(github_error)?;
+        let token = self
+            .client
+            .installation_token(&auth, installation_id, &TokenRequest::builds())
+            .await
+            .map_err(github_error)?;
+        Ok(Some(Builds {
+            client: &self.client,
+            token: token.token,
+            installation_id,
+        }))
+    }
+
     /// The newest unrecorded successful build of the site's branch: the commit and the artifact Sokmo's build
     /// workflow uploaded for it. `None` when the branch has no unexpired build yet.
     ///
@@ -200,7 +221,7 @@ impl GitHub {
 
         let builds = self
             .client
-            .branch_artifacts(&token.token, &repo, "sokmo-", &site.branch)
+            .branch_artifacts(&token.token, &repo, ARTIFACT_PREFIX, &site.branch)
             .await
             .map_err(github_error)?;
 
@@ -210,7 +231,7 @@ impl GitHub {
                 Release::sha.is_in(
                     builds
                         .iter()
-                        .filter_map(|a| a.name.strip_prefix("sokmo-"))
+                        .filter_map(|a| a.name.strip_prefix(ARTIFACT_PREFIX))
                         .collect::<Vec<_>>(),
                 ),
             )
@@ -229,7 +250,7 @@ impl GitHub {
             })
             .take(5)
         {
-            let Some(sha) = artifact.name.strip_prefix("sokmo-").map(str::to_owned) else {
+            let Some(sha) = artifact.name.strip_prefix(ARTIFACT_PREFIX).map(str::to_owned) else {
                 continue;
             };
             if let Ok((run_id, message)) = self
@@ -277,19 +298,8 @@ impl GitHub {
             .await
             .map_err(github_error)?;
         let run = &details.run;
-        if !run.is_deployable(details.repository.id) {
-            return untrusted(
-                "its run did not finish with success from a push or a manual run on this repository (a pull request or a fork cannot deploy).",
-            );
-        }
-        if run.head_sha != sha {
-            return untrusted(&format!("its run built {}, not {sha}.", run.head_sha));
-        }
-        if run.head_branch.as_deref() != Some(branch) {
-            return untrusted(&format!(
-                "its run built the branch {}, not the site's branch {branch}.",
-                run.head_branch.as_deref().unwrap_or("(none)")
-            ));
+        if let Some(why) = distrust(&details, sha, branch) {
+            return untrusted(&why);
         }
 
         Ok((
@@ -352,6 +362,76 @@ impl GitHub {
             Err(sokmo_github::Error::ArtifactNotFound(_)) => Ok(None),
             Err(error) => Err(error),
         }
+    }
+}
+
+/// Why a site of `branch` must not deploy the run as a build of `sha`.
+fn distrust(details: &RunDetails, sha: &str, branch: &str) -> Option<String> {
+    let run = &details.run;
+    if !run.is_deployable(details.repository.id) {
+        return Some(
+            "its run did not finish with success from a push or a manual run on this repository (a pull request or a fork cannot deploy).".into(),
+        );
+    }
+    if run.head_sha != sha {
+        return Some(format!("its run built {}, not {sha}.", run.head_sha));
+    }
+    (run.head_branch.as_deref() != Some(branch)).then(|| {
+        format!(
+            "its run built the branch {}, not the site's branch {branch}.",
+            run.head_branch.as_deref().unwrap_or("(none)")
+        )
+    })
+}
+
+/// Reads the builds of all repositories of a team, with one token.
+pub struct Builds<'a> {
+    client: &'a GitHubClient<Transport>,
+    token: Secret,
+    pub installation_id: u64,
+}
+
+/// What stands behind an artifact.
+pub enum Found {
+    Run(Box<WorkflowRun>),
+    NotFinished,
+    /// It failed, or a pull request or a fork made it. No site deploys such a run.
+    NotForSites,
+}
+
+impl Builds<'_> {
+    /// The newest artifacts of a repository. `None`: the app may not see it, or it is gone.
+    pub async fn artifacts(&self, repository: &str) -> laravel::Result<Option<Vec<Artifact>>> {
+        let repo = RepoName::parse(repository).map_err(github_error)?;
+        match self.client.list_repo_artifacts(&self.token, &repo, None).await {
+            Err(sokmo_github::Error::Api { status: 404, .. }) => Ok(None),
+            artifacts => artifacts.map(Some).map_err(github_error),
+        }
+    }
+
+    /// The builds of a branch among them, newest first.
+    pub fn of_branch(&self, artifacts: &[Artifact], branch: &str) -> Vec<Artifact> {
+        branch_builds(artifacts, ARTIFACT_PREFIX, branch)
+    }
+
+    pub async fn run(&self, repository: &str, artifact: &Artifact, branch: &str) -> laravel::Result<Found> {
+        let (Some(run), Some(sha)) = (&artifact.workflow_run, artifact.name.strip_prefix(ARTIFACT_PREFIX)) else {
+            return Ok(Found::NotForSites);
+        };
+        let repo = RepoName::parse(repository).map_err(github_error)?;
+        let details = self
+            .client
+            .get_workflow_run(&self.token, &repo, run.id)
+            .await
+            .map_err(github_error)?;
+        let unfinished = details.run.status != "completed";
+        Ok(if unfinished && details.run.is_trusted(details.repository.id) {
+            Found::NotFinished
+        } else if distrust(&details, sha, branch).is_some() {
+            Found::NotForSites
+        } else {
+            Found::Run(Box::new(details.run))
+        })
     }
 }
 

@@ -7,6 +7,11 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+A push goes live also when GitHub's message about it never arrives, because the panel was away or the message was lost.
+Every ten minutes Sokmo asks GitHub for builds that it did not hear about, and deploys the newest one of each site. The
+Diary says when it found a build this way. It never deploys a build twice, and it leaves alone what is older than a
+rollback, than a change of the branch, or than seven days. For sites that are there already, it starts with this version.
+
 An upgrade of a panel with a long history no longer stops at a large index. The panel ends every question to its database
 after 30 seconds, and the upgrade had the same limit. It has 40 minutes now. Pages keep their 30 seconds.
 

@@ -30,6 +30,7 @@ pub mod kept_databases;
 pub mod log_sources;
 pub mod metric_alerts;
 pub mod metrics;
+pub mod missed_builds;
 pub mod oauth;
 pub(crate) mod open_logins;
 pub mod own_pairs;

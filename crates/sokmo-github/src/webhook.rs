@@ -376,7 +376,8 @@ impl WorkflowRun {
         self.status == "completed" && self.conclusion == Some(Conclusion::Success) && self.is_trusted(repository_id)
     }
 
-    fn is_trusted(&self, repository_id: u64) -> bool {
+    /// Whether this run may deploy once it finished with success. See [`is_deployable`](Self::is_deployable).
+    pub fn is_trusted(&self, repository_id: u64) -> bool {
         let trusted_trigger = DEPLOYABLE_RUN_EVENTS.contains(&self.event.as_str());
         let same_repository = self
             .head_repository

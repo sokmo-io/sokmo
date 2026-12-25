@@ -1,5 +1,5 @@
 use laravel::db::Builder;
-use laravel::model::create;
+use laravel::model::{create, update};
 use laravel::time::{Timestamp, ToSpan};
 use laravel::{cache, db};
 use serde_json::json;
@@ -85,6 +85,11 @@ pub struct NotSetUp(&'static str);
 #[derive(Debug, thiserror::Error)]
 #[error("A newer build is live already.")]
 pub struct NewerBuildLive;
+
+/// The panel found the build by asking, and meanwhile somebody deployed it, went back, or chose a branch.
+#[derive(Debug, thiserror::Error)]
+#[error("Somebody chose another release or branch after this build.")]
+pub struct NoLongerWanted;
 
 /// Why the site cannot have its first deploy yet. A live site keeps its releases while new settings
 /// are set up.
@@ -288,6 +293,15 @@ pub struct Build {
     pub run_attempt: u64,
     /// When GitHub's message about it arrived, if known.
     pub received_at: Option<Timestamp>,
+    /// The panel found it by asking, without a message. See [`super::missed_builds`].
+    pub found: Option<FoundBuild>,
+}
+
+/// What the panel saw when it found a build by asking.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FoundBuild {
+    pub artifact_id: u64,
+    pub made_at: Timestamp,
 }
 
 #[derive(Clone, Copy)]
@@ -352,6 +366,13 @@ pub async fn resume_build(site: &Site, build: Build) -> laravel::Result<Option<D
 /// starts an old build again on GitHub wants it: then only what went live after that counts, also when its
 /// deploy had begun before.
 async fn newer_build_deployed(site: &Site, build: Build) -> laravel::Result<bool> {
+    // GitHub gives the job of an earlier attempt the artifact of the last one, which had its turn.
+    let next_attempt = site
+        .deployments()
+        .filter(Deployment::github_run_id.eq(build.run_id) & Deployment::github_run_attempt.gt(build.run_attempt));
+    if next_attempt.exists().await? {
+        return Ok(true);
+    }
     let newer = site
         .releases()
         .filter(Release::github_run_id.gt(build.run_id))
@@ -367,6 +388,20 @@ async fn newer_build_deployed(site: &Site, build: Build) -> laravel::Result<bool
         deployed = deployed.filter(Deployment::finished_at.ge(received_at));
     }
     deployed.exists().await
+}
+
+/// Whether a run that a person started again was built after this one, and went live.
+async fn started_again_since(site: &Site, found: FoundBuild) -> laravel::Result<bool> {
+    let later = site
+        .releases()
+        .filter(Release::github_artifact_id.gt(found.artifact_id))
+        .filter(Release::branch.eq(site.branch.as_str()) | Release::branch.is_null())
+        .select_column(Release::id);
+    site.deployments()
+        .filter(Deployment::release_id.is_in(later) & Deployment::github_run_attempt.gt(1_u64))
+        .filter(Deployment::status.eq(DeploymentStatus::Succeeded))
+        .exists()
+        .await
 }
 
 async fn replaced_release(site: &Site, release: &Release) -> laravel::Result<Option<Release>> {
@@ -396,8 +431,12 @@ async fn record_queued(
     deployment: &Deployment,
     actor: Actor<'_>,
     action: &str,
+    found: bool,
 ) -> laravel::Result<()> {
-    let meta = json!({ "sha": release.sha, "deployment_id": deployment.id });
+    let mut meta = json!({ "sha": release.sha, "deployment_id": deployment.id });
+    if found {
+        meta["reason"] = "Sokmo found this build when it asked GitHub for builds that did not go live.".into();
+    }
 
     match actor {
         Actor::User(user) => {
@@ -469,7 +508,7 @@ async fn enqueue(
             .first_or_fail()
             .await?;
         // Lock the site so two clicks cannot queue two deploys at once...
-        let locked = Site::query()
+        let mut locked = Site::query()
             .filter(Site::id.eq(site.id))
             .lock_for_update()
             .first_or_fail()
@@ -497,6 +536,18 @@ async fn enqueue(
             && newer_build_deployed(&locked, build).await?
         {
             return Err(NewerBuildLive.into());
+        }
+        // Nobody chose this build, so what a person did since it was found goes first.
+        if let Operation::Deploy(Some(Build { found: Some(found), .. })) = operation
+            && (found.made_at <= locked.builds_since
+                || started_again_since(&locked, found).await?
+                || locked
+                    .deployments()
+                    .filter(Deployment::release_id.eq(release.id))
+                    .exists()
+                    .await?)
+        {
+            return Err(NoLongerWanted.into());
         }
         // Its migrations would run in the database that the site is about to leave. A rollback has none.
         if matches!(operation, Operation::Deploy(_)) && super::restores::switching(&locked).await? {
@@ -532,7 +583,14 @@ async fn enqueue(
 
         let build = match operation {
             Operation::Deploy(build) => build,
-            Operation::Rollback => None,
+            Operation::Rollback => {
+                // What was built before this would put back what the person leaves.
+                update!(locked {
+                    builds_since: laravel::now()
+                })
+                .await?;
+                None
+            }
         };
         let deployment = create!(Deployment {
             team_id: site.team_id,
@@ -564,7 +622,15 @@ async fn enqueue(
             })
             .await?;
         }
-        record_queued(site, release, &deployment, actor, action).await?;
+        record_queued(
+            site,
+            release,
+            &deployment,
+            actor,
+            action,
+            build.is_some_and(|build| build.found.is_some()),
+        )
+        .await?;
 
         RunDeployment {
             deployment: deployment.clone(),

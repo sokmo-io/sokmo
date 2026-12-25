@@ -90,6 +90,7 @@ fn deploy_run(site: &Site, run_attempt: Option<u64>) -> DeployWorkflowRun {
         installation_id: 77,
         message: "Build on main".to_owned(),
         branch: Some("main".to_owned()),
+        found: None,
     }
 }
 
@@ -210,6 +211,7 @@ async fn one_build_started_twice_at_once_is_one_deployment(app: Application) -> 
         run_id: 555,
         run_attempt: 1,
         received_at: None,
+        found: None,
     };
 
     let start = || deploy_build(&site, &releases[0], build);

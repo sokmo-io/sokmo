@@ -223,6 +223,10 @@ Until then `sites.environment` keeps the old password, and `site_password_change
 
 The app starts from `current/`. The official guides tell you to start the binary from the directory that holds `public/` and `storage/`, or to set `APP_BASE_PATH`.
 
+## Builds that nobody told us about
+
+GitHub tells the panel about a finished build with one message, and does not repeat it by itself. So every ten minutes one job for each connected app asks for builds ([#721](https://github.com/sokmo-io/sokmo/issues/721), `src/actions/missed_builds.rs`). It uses one token that may only read Actions, and one question for each repository, at most 90 in one check; the next check goes on where the one before ended. What it finds goes through `DeployWorkflowRun` like a message, and the run with its attempt lets a site deploy a build only once. The newest push wins, also when an older push finished its build later; a run that a person started again wins over both. A build counts when it is newer than `sites.builds_since` and not older than seven days. `builds_since` is the time when the site or its branch was chosen, or of the last rollback, and for sites from before the time of the update. The deploy checks this once more under the lock of the site, because a person can go back, or start an older run again, while the job waits. A message that comes after a later attempt of its run was deployed changes nothing. The job reads the newest 100 artifacts of a repository.
+
 ## Deploy steps
 
 These follow `docs/deployment.md` in laravel-rust 0.5.0 and go.laravel.com 0.4.0.
