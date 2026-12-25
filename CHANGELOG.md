@@ -7,6 +7,9 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+**A new panel** says on the page for the first owner that only the private link from the server opens it. The installer
+explains `--email` as what it is, a contact address for Let's Encrypt, which sends no warning before a certificate expires.
+
 **A PHP site that goes back to an older release** has as much time for the caching of its settings as the agent gives it,
 five minutes instead of two. On a very slow server, Sokmo could give up while the server still worked.
 

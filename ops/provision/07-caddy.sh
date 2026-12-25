@@ -5,7 +5,7 @@
 # where Sokmo writes one file per site. Checks that Caddy's log files are
 # rotated once (by Caddy) and not also by logrotate. Safe to rerun.
 #
-# Input:  SOKMO_ACME_EMAIL  optional; the address Let's Encrypt writes to about certificates
+# Input:  SOKMO_ACME_EMAIL  optional; the contact address for Let's Encrypt
 #         SOKMO_TLS_ASK     optional; on the panel's server, the URL that says for which other
 #                           names Caddy may get a certificate. Kept when it is not given
 # Run as root: ssh root@<ip> "SOKMO_ACME_EMAIL=you@example.com bash -s" < 07-caddy.sh

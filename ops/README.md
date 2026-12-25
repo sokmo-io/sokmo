@@ -370,7 +370,7 @@ Options:
 | Option | |
 |---|---|
 | `--domain` | The panel's domain. Required |
-| `--email` | The address Let's Encrypt writes to about certificates |
+| `--email` | Your contact address for Let's Encrypt. Optional. Since June 2025 it [sends no warning](https://letsencrypt.org/2025/06/26/expiration-notification-service-has-ended) before a certificate expires |
 | `--web-server` | `nginx` (default) or `caddy`: what serves the panel. Only the first install can choose. Updates keep it. The installer refuses another one, one beside a web server that already runs, and, without this option, a server where Nginx runs already |
 | `--version` | A release tag. Default: the newest release |
 

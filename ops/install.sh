@@ -7,7 +7,8 @@
 #
 # Options:
 #   --domain <host>   the panel's domain; its DNS must point at this server for HTTPS (required)
-#   --email <addr>    the address Let's Encrypt writes to about certificates (optional)
+#   --email <addr>    your contact address for Let's Encrypt (optional); it sends no warning before a
+#                     certificate expires
 #   --web-server <n>  the web server in front of the panel, nginx or caddy (default: nginx). It is
 #                     chosen at the first install, and every later run keeps it
 #   --version <tag>   a release tag such as v0.1.0 (default: the newest panel release)
@@ -103,7 +104,8 @@ Usage: install.sh --domain <host> [--email <addr>] [--web-server nginx|caddy] [-
                   [--repo <owner/name>]
 
   --domain      the panel's domain; its DNS must point at this server (required)
-  --email       the address Let's Encrypt writes to about certificates
+  --email       your contact address for Let's Encrypt (optional); it sends no warning before a
+                certificate expires
   --web-server  what serves the panel, nginx or caddy (default: nginx); it cannot be changed later
   --version     a release tag such as v0.1.0 (default: the newest panel release)
   --repo        the GitHub repository to download from (default: sokmo-io/sokmo)
