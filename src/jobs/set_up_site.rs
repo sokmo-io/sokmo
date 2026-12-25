@@ -72,13 +72,13 @@ impl SetUpSite {
         let mut site = Site::find_or_fail(site.id).await?;
         // A later file or environment failure must not leave a new site reachable.
         if initial_remote
-            && result.is_err()
+            && let Err(first) = &result
             && site.database_network.is_some()
             && let Err(error) = Box::pin(crate::actions::databases::undo_setup(&*remote, &mut site)).await
         {
-            result = Err(laravel::Error::msg(format!(
-                "Could not revoke the new database grant. Retry setup or remove the site. {error}"
-            )));
+            tracing::warn!(site_id = site.id, %error, "could not revoke the database grant of a failed setup");
+            let host = Box::pin(databases::host(&site)).await.map(|host| host.name);
+            result = Err(databases::may_be_open(first, host.as_deref().unwrap_or("its server")));
         }
 
         if initial_remote && site.ssh_keys_version > site.ssh_keys_synced_version {
@@ -87,7 +87,7 @@ impl SetUpSite {
         let reason = result
             .err()
             .map(|error| Redactor::for_site(&site).redact(&error.to_string()));
-        db::transaction(async |_| {
+        Box::pin(db::transaction(async |_| {
             let mut site = Site::query().lock_for_update().find_or_fail(site.id).await?;
             update!(site {
                 setup_status: if reason.is_some() {
@@ -111,7 +111,7 @@ impl SetUpSite {
             })
             .await?;
             Ok(())
-        })
+        }))
         .await
     }
 

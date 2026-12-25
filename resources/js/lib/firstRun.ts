@@ -94,7 +94,7 @@ export function stepCopy({ key, state, started, name = '' }: FirstRunStep, run: 
                       : state === 'blocked'
                         ? { detail: 'Comes after the site. Later, every push deploys by itself.' }
                         : {
-                              detail: `Push to ${name}’s branch, or deploy its latest build now.`,
+                              detail: `Open ${name} to see what its first deploy needs.`,
                               action: 'Deploy now',
                           }),
             };

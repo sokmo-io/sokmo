@@ -417,18 +417,25 @@ async fn the_app_answers_first_and_then_the_public_address() {
 async fn a_public_address_that_fails_is_still_a_failure() {
     let runner = fake_server();
     runner.on_key("site.answer", FakeResponse::ok().stdout("200"));
-    let outcome = run_deploy(
-        &plan_asking(false),
-        &runner,
-        &FakeHealthChecker::always(502),
-        &mut |_| {},
-    )
-    .await;
-    let DeployOutcome::RolledBack { reason, .. } = outcome else {
+    runner.on_key("site.diagnose", FakeResponse::ok().stdout(HEALTHY));
+    let mut events = Vec::new();
+    let health = FakeHealthChecker::always(502);
+    let outcome = run_deploy(&plan_asking(false), &runner, &health, &mut |e| events.push(e)).await;
+    let DeployOutcome::RolledBack { reason, cause, .. } = outcome else {
         panic!("expected a rollback: {outcome:?}")
     };
-    assert!(reason.contains("https://example.com/up did not answer 200"), "{reason}");
-    assert!(reason.contains("The app itself answers on its server"), "{reason}");
+    let public = "The app itself answered on its server, but https://example.com/up did not answer 200 within 30 \
+         seconds (last: answered 502)";
+    assert!(reason.contains(public), "{reason}");
+    let [finding] = cause.findings() else {
+        panic!("expected one finding: {cause:?}")
+    };
+    assert_eq!(finding.message, "The public address answered 502");
+    assert!(
+        finding.action.starts_with("The app itself answered on its server"),
+        "{finding:?}"
+    );
+    assert!(!said(&events).iter().any(|line| line.contains("answered 5xx")));
 }
 
 #[tokio::test(start_paused = true)]

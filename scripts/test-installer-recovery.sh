@@ -798,7 +798,7 @@ STEP
     cp -a "$root/build/broken" "$root/build/next"
     pack next v1.2.0
     VERSION=v1.2.0 person next 3 "a broken release"
-    shows '✗ Start and check' 'The panel was not healthy within 30 seconds' 'Database migrations were not' \
+    shows '✗ Start and check' 'The panel did not pass its health check within 30 seconds' 'Database migrations were not' \
         'The panel on this server is Sokmo 1.1.0.'
     hides 'not installed yet'
     # It goes back with its old domain, also when this run had another one.

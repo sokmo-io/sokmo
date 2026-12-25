@@ -611,7 +611,11 @@ async fn a_run_that_was_started_again_after_the_list_waits_for_its_end(app: Appl
         app.job(job()).await.assert_succeeded();
         assert_eq!(world.started().await?, 0, "{attempt} {status}");
         let plan = app.get(&url).acting_as(&world.owner).await.json();
-        assert_eq!(plan["error"], "No successful build of main yet.");
+        assert_eq!(
+            plan["error"],
+            "Sokmo found no build of main to deploy in the newest runs on GitHub. Look in the Actions tab of the \
+             repository."
+        );
     }
     answers(1, "completed", json!("success"));
     let plan = app.get(&url).acting_as(&world.owner).await.json();

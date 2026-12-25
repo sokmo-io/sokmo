@@ -35,9 +35,10 @@ reachable() {
     fi
 }
 
+# Prints the answer, and a line with its status: "HTTP 200" from curl, "HTTP/1.1 200 OK" from wget.
 send_report() {
     if command -v curl >/dev/null; then
-        curl -q -fs --max-time 30 --proto '=https' -H 'Content-Type: application/json' --data-binary @- -K /dev/fd/3 3<<CONFIG
+        curl -q -fs --max-time 30 --proto '=https' -w '\nHTTP %{http_code}\n' -H 'Content-Type: application/json' --data-binary @- -K /dev/fd/3 3<<CONFIG
 url = "$endpoint/report"
 CONFIG
     else
@@ -45,7 +46,7 @@ CONFIG
         report=$(mktemp) || return 1
         trap 'rm -f "$report"' EXIT
         cat > "$report" || return 1
-        printf '%s\n' "$endpoint/report" | panel_wget -T 30 -O - --header='Content-Type: application/json' --post-file="$report"
+        printf '%s\n' "$endpoint/report" | panel_wget -S -T 30 -O - --header='Content-Type: application/json' --post-file="$report" 2>&1
     fi
 }
 
@@ -148,7 +149,7 @@ main() {
     check "$arch" 'x86-64' 'Choose an x86-64 machine.'
     systemd=false
     if [ "$(cat /proc/1/comm)" = systemd ]; then systemd=true; fi
-    check "$systemd" 'systemd is PID 1' 'Boot with systemd.'
+    check "$systemd" 'systemd is PID 1' 'Use a server that starts Ubuntu with systemd.'
     container=false
     if systemd-detect-virt --container --quiet 2>/dev/null || [ -d /proc/vz ] || [ -e /.dockerenv ]; then
         container=true
@@ -239,12 +240,8 @@ main() {
     installed=false
     asks=false
     if "$passed"; then
-        # A saved copy of an expired script must not reinstall the retired key.
-        if ! reachable "$endpoint"; then
-            echo '[fail] Get a new command from the panel.'
-            exit 1
-        fi
-        # The panel says whether this is the right server before anything changes on it.
+        # The panel says whether this is the right server before anything changes on it. A saved copy of an
+        # expired script ends here, and never puts the retired key back.
         asks=true
         report_to_panel
         asks=false
@@ -260,17 +257,23 @@ main() {
 }
 
 report_to_panel() {
-    if ! reply=$(send_report <<REPORT
+    reply=$(send_report <<REPORT
 {"hostname":"$host","provider":"$provider","ipv4":$ipv4,"private_ipv4":$private_ipv4,"ipv6":$ipv6,"ports":[$ports],"host_key":"$host_key","root_keys":[$fingerprints],
 "root_public_keys":[$public_keys],"signed_in_keys":[$signed_in],
 "ram_mb":$ram,"cpus":$cpus,"disk_mb":$disk,"free_mb":$free,"ubuntu":$ubuntu,"os_name":"$os_name","x86_64":$arch,"systemd":$systemd,
 "container":$container,"panel":$panel,"mirrors":$mirrors,"failed_mirrors":[${failed_mirrors:-}],"agent":$agent,"root_login":$root_login,"installed":$installed,
 "programs":[$programs],"asks":$asks}
 REPORT
-    ); then
-        echo '[fail] Could not send the report. Check HTTPS and retry if the command is still valid.'
-        exit 1
-    fi
+    ) && return
+    # Without an answer, or with one of a gateway, the report may have arrived all the same.
+    case $(printf '%s\n' "$reply" | awk '$1 ~ /^HTTP/ {status=$2} END {print status}') in
+        408 | 429) ;;
+        4??)
+            printf '[fail] The panel did not accept the report. See the state of this server, or get a new command, at %s\n' "$server_url"
+            exit 1 ;;
+    esac
+    printf '[fail] The panel did not confirm that it got the report. Look at this server before you run the command again: %s\n' "$server_url"
+    exit 1
 }
 
 finish() {

@@ -63,7 +63,7 @@ const small = {
     reported: true,
     checks: checks(['Ubuntu 24.04 or 26.04', 'Memory', 'Ubuntu mirrors']),
     failures: [
-        'Sokmo supports Ubuntu 24.04 and 26.04 LTS. This server runs Ubuntu 22.04.5 LTS.',
+        'Sokmo supports Ubuntu 24.04 and 26.04 LTS, and this server runs Ubuntu 22.04.5 LTS. Use a server with one of these versions.',
         'Needs at least 1 GB of RAM (found 481 MiB)',
         'Cannot reach apt mirror http://mirrors.eu-central.provider.example.com/ubuntu-ports/dists/noble-security.',
     ],

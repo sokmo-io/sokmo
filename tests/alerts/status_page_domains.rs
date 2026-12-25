@@ -530,15 +530,15 @@ async fn a_site_cannot_take_the_domain_of_a_page_or_of_the_panel(app: Applicatio
     for taken in [DOMAIN, PANEL] {
         create(taken, json!([]))
             .await
-            .assert_invalid_messages(&[("domain", "This domain is already taken")]);
+            .assert_invalid_messages(&[("domain", "This domain is already in use")]);
         create("blog.example.org", json!([taken]))
             .await
-            .assert_invalid_messages(&[("aliases.0", "This domain is already taken")]);
+            .assert_invalid_messages(&[("aliases.0", "This domain is already in use")]);
         app.post(format!("/sites/{}/domains", site.public_id))
             .acting_as(&user)
             .json(json!({"domain": taken, "role": "serve"}))
             .await
-            .assert_invalid_messages(&[("domain", "This domain is already taken")]);
+            .assert_invalid_messages(&[("domain", "This domain is already in use")]);
     }
     create("blog.example.org", json!([])).await.assert_redirect();
     Ok(())

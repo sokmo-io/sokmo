@@ -118,7 +118,7 @@ export function RootAccess({
                 return false;
             },
             onNetworkError: () => {
-                form.setError('fingerprint', 'Check your connection and try again.');
+                form.setError('fingerprint', 'The panel didn’t answer. Check your connection and try again.');
                 return false;
             },
         });
@@ -433,12 +433,12 @@ function AddKey({
                 setError(
                     response.status === 429
                         ? 'Too many attempts. Try again in a minute.'
-                        : 'Couldn’t add the key. Reload and try again.',
+                        : 'Sokmo couldn’t confirm that the key was added. Reload the page and look before you try again.',
                 );
                 return false;
             },
             onNetworkError: () => {
-                setError('Check your connection and try again.');
+                setError('The panel didn’t answer. Check your connection and try again.');
                 return false;
             },
         });

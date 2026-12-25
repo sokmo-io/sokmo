@@ -134,7 +134,7 @@ async fn aliases_and_queues_are_checked(app: Application) -> laravel::Result<()>
         .assert_invalid(&["aliases"]);
     post(json!({ "aliases": ["taken.example.net"] }))
         .await
-        .assert_invalid_messages(&[("aliases.0", "This domain is already taken")]);
+        .assert_invalid_messages(&[("aliases.0", "This domain is already in use")]);
     post(json!({ "aliases": ["www.shop.example.com"], "www_redirect": true }))
         .await
         .assert_invalid(&["www_redirect"]);
@@ -888,7 +888,7 @@ async fn primary_domains_are_unique_within_a_team_and_on_a_server(app: Applicati
     post(&second, "copy", &foreign.domain)
         .await
         .assert_status(422)
-        .assert_invalid_messages(&[("domain", "This domain is already taken.")]);
+        .assert_invalid_messages(&[("domain", "This domain is already in use.")]);
     let neighbour = Site::factory()
         .recycle(&other)
         .for_(Site::server, &second)
@@ -898,7 +898,7 @@ async fn primary_domains_are_unique_within_a_team_and_on_a_server(app: Applicati
     post(&second, "copy", &neighbour.domain)
         .await
         .assert_status(422)
-        .assert_invalid_messages(&[("domain", "This domain is already taken.")]);
+        .assert_invalid_messages(&[("domain", "This domain is already in use.")]);
     Ok(())
 }
 
@@ -971,7 +971,7 @@ async fn race_for_alias(first: TestRequest, second: TestRequest) -> laravel::Res
     winner.assert_redirect();
     loser
         .assert_status(422)
-        .assert_invalid_messages(&[("aliases.0", "This domain is already taken.")]);
+        .assert_invalid_messages(&[("aliases.0", "This domain is already in use.")]);
     // Both requests share the test writer. Check that a separate writer cannot claim the team.
     let unlocked = observer
         .query("SELECT id FROM teams FOR NO KEY UPDATE SKIP LOCKED")

@@ -101,7 +101,7 @@ recover_dpkg() {
         ((i > 0)) || info "Waiting for another package manager to release the dpkg lock"
         sleep 10
     done
-    fail 1 "The dpkg lock was held for 5 minutes. See: ps aux | grep -E 'apt|dpkg|unattended'"
+    fail 1 "Another program kept Ubuntu's package manager busy for 5 minutes. Wait until it is done, then try again. See: ps aux | grep -E 'apt|dpkg|unattended'"
 }
 # The package mirrors fail now and then; the lists lock has no timeout of its own.
 apt_update() {

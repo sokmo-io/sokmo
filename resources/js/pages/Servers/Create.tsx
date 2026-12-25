@@ -72,7 +72,7 @@ export default function ServersCreate({
             router.visit('/servers/' + command.id);
         } catch {
             focusError();
-            setError('Couldn’t get a command. Try again.');
+            setError('Couldn’t get a command. Reload the page and try again.');
         }
     }
     const roomy = useRoomy();

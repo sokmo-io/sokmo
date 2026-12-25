@@ -302,7 +302,7 @@ async fn a_name_of_somebody_else_is_refused(app: Application) -> laravel::Result
     ] {
         shop.add(&app, name, "redirect")
             .await
-            .assert_invalid_messages(&[("domain", "This domain is already taken.")]);
+            .assert_invalid_messages(&[("domain", "This domain is already in use.")]);
     }
     for name in [OLD, "*.example.org", "example.org/path", ""] {
         shop.add(&app, name, "serve").await.assert_invalid(&["domain"]);

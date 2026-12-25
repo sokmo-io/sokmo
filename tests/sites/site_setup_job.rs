@@ -2975,13 +2975,95 @@ async fn a_database_of_a_setup_that_failed_is_remembered(app: Application) -> la
     Ok(())
 }
 
+/// What a setup adds when it could not take the access back.
+fn may_be_open(host: &Server) -> String {
+    let name = &host.name;
+    format!(" The database on {name} may still be open to this site. If you remove the site, Sokmo closes it.")
+}
+
+#[laravel::test]
+async fn a_database_server_with_another_host_key_is_named(app: Application) -> laravel::Result<()> {
+    let _queue = laravel::queue::fake();
+    let (owner, team) = support::owner().await?;
+    let web = ready_server(&team, ServerRole::App).await?;
+    let mut host = ready_server(&team, ServerRole::Database).await?;
+    update!(host {
+        agent_version: "0.16.0"
+    })
+    .await?;
+    let mut remote = support::FakeRemote::new();
+    remote.rebuilt = Some(host.id);
+    let runner = remote.install(&app);
+    removal_agent(&runner);
+    let mut site = shop(&app, &owner, &web, Some(&host)).await?;
+    let why = format!(
+        "Could not connect to {}. SECURITY: the SSH host key of {} does not match",
+        host.name, host.ip_address
+    );
+    // The second time the site has its database there already, and the setup only asks for the certificate.
+    for placed in [false, true] {
+        if placed {
+            let name = site.database_name();
+            update!(site {
+                database_network: Some("public"),
+                environment: format!(
+                    "DATABASE_URL=postgres://{name}:keepme@{}:5432/{name}\n",
+                    host.ip_address
+                )
+            })
+            .await?;
+        }
+        Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+            .await
+            .assert_succeeded();
+        let error = Site::find_or_fail(site.id).await?.setup_error.unwrap_or_default();
+        assert!(error.starts_with(&why), "{placed}: {error}");
+        // Nothing ran there, so nothing was opened.
+        assert!(!error.contains("may still be open"), "{placed}: {error}");
+    }
+    Ok(())
+}
+
+/// The name belongs to somebody else, so the server opened nothing.
+#[laravel::test]
+async fn a_refused_name_leaves_nothing_open(app: Application) -> laravel::Result<()> {
+    let _queue = laravel::queue::fake();
+    let runner = support::FakeRemote::new().install(&app);
+    removal_agent(&runner);
+    let (owner, team) = support::owner().await?;
+    let web = ready_server(&team, ServerRole::App).await?;
+    let host = ready_server(&team, ServerRole::Database).await?;
+    let site = shop(&app, &owner, &web, Some(&host)).await?;
+    runner.on_key("database.grant", FakeResponse::exit(1).stderr(TAKEN));
+    runner.on_key("database.revoke", FakeResponse::exit(255));
+    Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+        .await
+        .assert_succeeded();
+    let error = Site::find_or_fail(site.id).await?.setup_error.unwrap_or_default();
+    assert!(error.contains("already has a user shop"), "{error}");
+    assert!(!error.contains("may still be open"), "{error}");
+    Ok(())
+}
+
 /// Its firewall failed after the server made the database.
 #[laravel::test]
 async fn a_database_that_the_server_could_not_open_is_remembered(app: Application) -> laravel::Result<()> {
     let _queue = laravel::queue::fake();
     let (owner, team) = support::owner().await?;
     let web = ready_server(&team, ServerRole::App).await?;
-    for left in [true, false] {
+    // 255 is a connection that broke: nobody knows then what the server did.
+    // An agent before 0.15.0 never says that the database is there, so without that word it is open too.
+    let opened = "made the database, but could not open it";
+    let unfinished = "did not finish setting up the database";
+    let silent = "did not say whether it made the database";
+    for (left, exit, cleanup, reason) in [
+        (true, 1, 0, opened),
+        (true, 1, 255, opened),
+        (false, 1, 0, unfinished),
+        (false, 1, 1, unfinished),
+        (false, 255, 0, silent),
+        (false, 255, 255, silent),
+    ] {
         let runner = support::FakeRemote::new().install(&app);
         removal_agent(&runner);
         let host = ready_server(&team, ServerRole::Database).await?;
@@ -2992,16 +3074,57 @@ async fn a_database_that_the_server_could_not_open_is_remembered(app: Applicatio
             "No firewall"
         };
         let said = format!("Error: {words}\n\nCaused by:\n    ufw failed");
-        runner.on_key("database.grant", FakeResponse::exit(1).stdout(said));
+        runner.on_key("database.grant", FakeResponse::exit(exit).stdout(said));
+        runner.on_key("database.revoke", FakeResponse::exit(cleanup));
         Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
             .await
             .assert_succeeded();
         let failed = Site::find_or_fail(site.id).await?;
         assert_eq!(failed.setup_status, SetupStatus::Failed);
         let error = failed.setup_error.clone().unwrap_or_default();
-        assert!(error.contains("Could not create the remote database"), "{error}");
+        assert!(error.starts_with(&format!("{} {reason}", host.name)), "{error}");
+        assert!(!error.contains("ufw failed"), "{error}");
+        assert_eq!(error.ends_with(&may_be_open(&host)), cleanup != 0, "{error}");
+        assert!(runner.keys().contains(&"database.revoke".to_owned()));
         let kept = kept_on(&host).await?;
         assert_eq!(kept.len(), usize::from(left), "{kept:?}");
+        failed.delete().await?;
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_failed_cleanup_never_hides_why_the_setup_failed(app: Application) -> laravel::Result<()> {
+    let _queue = laravel::queue::fake();
+    let (owner, team) = support::owner().await?;
+    let web = ready_server(&team, ServerRole::App).await?;
+    for (step, reason, open) in [
+        (
+            "database.probe",
+            "The app server cannot reach PostgreSQL on port 5432.",
+            false,
+        ),
+        ("site.pg-ca", "no room for it", false),
+        ("site.env", "no room for it", true),
+    ] {
+        let runner = support::FakeRemote::new().install(&app);
+        removal_agent(&runner);
+        let host = ready_server(&team, ServerRole::Database).await?;
+        let site = shop(&app, &owner, &web, Some(&host)).await?;
+        runner.on_key("database.grant", FakeResponse::ok().stdout(CA));
+        runner.on_key(step, FakeResponse::exit(1).stderr("no room for it"));
+        runner.on_key("database.revoke", FakeResponse::exit(255).stderr("connection lost"));
+        Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+            .await
+            .assert_succeeded();
+        let failed = Site::find_or_fail(site.id).await?;
+        let error = failed.setup_error.clone().unwrap_or_default();
+        assert!(error.contains(reason), "{step}: {error}");
+        assert!(!error.contains("connection lost"), "{step}: {error}");
+        let whole = format!("{}.{}", reason.trim_end_matches('.'), may_be_open(&host));
+        assert!(error.ends_with(&whole), "{step}: {error}");
+        // Here the site has its database already, and the panel still counts the grant.
+        assert_eq!(failed.database_network.is_some(), open);
         failed.delete().await?;
     }
     Ok(())

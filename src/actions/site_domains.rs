@@ -175,7 +175,7 @@ pub async fn set(user: &User, site: &Site, name: &str, role: DomainRole) -> lara
                 .await?
                 .is_empty()
         {
-            invalid!(domain => "This domain is already taken.");
+            invalid!(domain => "This domain is already in use. Choose another one.");
         }
         domains.save(&mut site).await?;
         let action = if before.is_some() {

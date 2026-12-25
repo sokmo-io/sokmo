@@ -76,7 +76,7 @@ import { deployMarks } from '@/lib/logDigest';
 import { ariaKeys, withShortcut } from '@/lib/hotkeys';
 import { siteParts, siteTabAsks, siteTabHref, siteTabLabel, siteTabVisit } from '@/lib/siteParts';
 import { siteStory } from '@/lib/siteStory';
-import { isHostKeyMismatch } from '@/lib/hostKey';
+import { hostKeyServer, isHostKeyMismatch } from '@/lib/hostKey';
 import { BackupsPanel, NoBackups } from '@/pages/Sites/Backups';
 import { passwordMoves } from '@/components/database/NewPassword';
 import { DatabaseFile, DatabasePanel } from '@/pages/Sites/Database';
@@ -1973,6 +1973,7 @@ function SetupBanner({
                               : 'pending',
               }));
     const hostKey = failed && isHostKeyMismatch(error);
+    const keyOf = hostKeyServer(error, { id: serverId, name: serverName }, databaseHost);
     const on = serverName ? ` on ${serverName}` : '';
     const server = serverName ?? 'the server';
     const waiting = installing
@@ -2045,7 +2046,7 @@ function SetupBanner({
                 )}
                 {hostKey && (
                     <p className="text-sm font-medium">
-                        Sokmo didn’t connect because {serverName ?? 'the server'} showed a different SSH host key than
+                        Sokmo didn’t connect because {keyOf.name ?? 'the server'} showed a different SSH host key than
                         the one Sokmo trusted. Check the key on the server page before you retry.
                     </p>
                 )}
@@ -2073,8 +2074,8 @@ function SetupBanner({
                             ) : (
                                 <p className="text-xs text-fg-muted">An owner or admin can retry the setup.</p>
                             )}
-                            {hostKey && serverId && (
-                                <Button href={`/servers/${serverId}#host-key`} icon="firewall">
+                            {hostKey && keyOf.id && (
+                                <Button href={`/servers/${keyOf.id}#host-key`} icon="firewall">
                                     Check the host key
                                 </Button>
                             )}

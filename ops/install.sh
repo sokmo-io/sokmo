@@ -78,6 +78,8 @@ log=/var/log/sokmo-install.log
 updater_dir=/usr/local/lib/sokmo-update
 update_dir=/var/lib/sokmo-update
 
+# Why `fail` ended this run. A full disk can take the log too.
+failed=
 # A lost SSH session must not stop a rollback, so a failed write is ignored.
 info() { printf '[info] %s\n' "$*" || true; }
 ok() { printf '[ok] %s\n' "$*" || true; }
@@ -85,6 +87,7 @@ warn() { printf '[warn] %s\n' "$*" || true; }
 fail() {
     local code=$1
     shift
+    failed=$*
     printf '[err] %s\n' "$*" >&2 || true
     exit "$code"
 }
@@ -293,8 +296,8 @@ look_at_server() {
     memory=$(awk '/^MemTotal:/ { printf "%d", $2 / 1024 }' /proc/meminfo)
     disk=$(df -Pm / | awk 'NR == 2 { print $4 }')
     passed "$os_name, x86-64"
-    ((memory >= 900)) || refuse "The panel needs at least 1 GB of memory. This server has $memory MB."
-    ((disk >= 2048)) || refuse "The panel needs at least 2 GB of free disk. This server has $disk MB."
+    ((memory >= 900)) || refuse "The panel needs at least 1 GB of memory, and this server has $memory MB. Give it more, or use another server."
+    ((disk >= 2048)) || refuse "The panel needs at least 2 GB of free disk, and this server has $disk MB. Free some space, or use another server."
     if ((disk >= 4096)); then
         passed "$(((memory + 512) / 1024)) GB memory, $((disk / 1024)) GB of disk free"
     else
@@ -617,6 +620,7 @@ reason() {
     local line host=
     # Lines such as `install: line 7: "…" exited with 1` are for the log.
     line=$(grep -aE '^\[(err|fail)\] ' "$log" | grep -avE '^\[err\] [0-9a-z-]+: line [0-9]+: ' | tail -n 1 | cut -d ' ' -f 2-)
+    line=${failed:-$line}
     case $line in
         *'apt mirror http'*) host=$(grep -oE 'https?://[^/ ]+' <<<"$line") ;;
         'apt-get update kept failing'*) host=$(grep -aoE 'Failed to fetch https?://[^/ ]+' "$log" | tail -n 1) ;;
@@ -688,7 +692,7 @@ latest_tag() {
     local api="https://api.github.com/repos/$repo/releases" page=1 answer status fields tags='' newest
     while :; do
         answer=$(curl -sS --retry 2 --retry-max-time 60 --max-time 30 -H 'Accept: application/vnd.github+json' \
-            -w '\n%{http_code}' "$api?per_page=100&page=$page") || fail 3 "Cannot reach $api."
+            -w '\n%{http_code}' "$api?per_page=100&page=$page") || fail 3 "Cannot reach $api. Check the network and DNS of this server, then try again."
         status=${answer##*$'\n'}
         if [[ $status == 429 || ($status == 403 && $answer == *"rate limit"*) ]]; then
             fail 3 "GitHub allows only a few requests an hour from one address, and this server's address has used them up. Try again in an hour, or name the release with --version."
@@ -734,16 +738,29 @@ new_staging() {
     staging=$(mktemp -d /root/sokmo-release.XXXXXXXX)
 }
 
+# Downloads file $2 of the release into $1.
+download_file() {
+    local url="https://github.com/$repo/releases/download/$version/$2" status code=0
+    # A connection that stalls for a minute counts as failed.
+    status=$(curl -fsSL --retry 3 --connect-timeout 20 --speed-limit 1000 --speed-time 60 \
+        -w '%{http_code}' -o "$1/$2" "$url") || code=$?
+    [[ $code != 0 ]] || return 0
+    [[ $code != 23 ]] || fail 3 "Download failed: cannot write $1/$2. Check the free space of its disk, then try again."
+    case $status in
+        404) fail 3 "Download failed: GitHub has no $url. Check that this release exists, or try again later." ;;
+        4?? | 5??) fail 3 "Download failed: GitHub answered with status $status for $url. Try again in a few minutes." ;;
+        *) fail 3 "Download failed: $url. Check the network and DNS of this server, then try again." ;;
+    esac
+}
+
 # Downloads the release into $1 and verifies it before extraction.
 download_release() {
-    local dir=$1 base="https://github.com/$repo/releases/download/$version"
-    # A connection that stalls for a minute counts as failed.
-    local fetch=(curl -fsSL --retry 3 --connect-timeout 20 --speed-limit 1000 --speed-time 60)
+    local dir=$1
     step download
     info "Downloading Sokmo $version from github.com/$repo"
-    "${fetch[@]}" -o "$dir/$asset" "$base/$asset" || fail 3 "Download failed: $base/$asset"
-    "${fetch[@]}" -o "$dir/SHA256SUMS" "$base/SHA256SUMS" || fail 3 "Download failed: $base/SHA256SUMS"
-    "${fetch[@]}" -o "$dir/SHA256SUMS.sig" "$base/SHA256SUMS.sig" || fail 3 "Missing release signature."
+    download_file "$dir" "$asset"
+    download_file "$dir" SHA256SUMS
+    download_file "$dir" SHA256SUMS.sig
 
     step verify
     release_keyring > "$dir/release.gpg" || fail 3 "Cannot read the pinned release key."
@@ -1055,7 +1072,7 @@ migrate() {
     # The panel ends a question after 30 seconds. An index of a large table takes longer. The limit stays
     # below that of the unit of an update (RuntimeMaxSec=3000), which also downloads and makes a backup.
     (cd "$app_dir/releases/$release" && as_sokmo env SOKMO_DB_STATEMENT_SECONDS=2400 "./$binary" migrate --force) ||
-        fail 3 "Migrations failed. The previous release (if any) is still serving."
+        fail 3 "The database migrations failed. Look for the error in the log before you try again."
 }
 
 # Prints the release `current` points at, or nothing.
@@ -1735,7 +1752,7 @@ main() {
     install_services
     step health
     wait_until_up "$release" ||
-        fail 3 "The panel was not healthy within 30 seconds: $problem. See: journalctl -u sokmo-web -n 100"
+        fail 3 "The panel did not pass its health check within 30 seconds: $problem. Look for the reason with: sudo journalctl -u sokmo-web -n 100"
     forget_previous
     # First, so that after a power cut the boot unit of this release puts the panel's site back.
     install_updater

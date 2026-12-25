@@ -704,7 +704,32 @@ async fn a_failed_build_says_why_and_what_to_press(app: Application) -> laravel:
             "disk",
             json!({ "kind": "again" }),
         ),
+        (
+            json!({ "problem": "code_failed" }),
+            "getting_code",
+            "network",
+            json!({ "kind": "again" }),
+        ),
+        (
+            json!({ "problem": "packages_unreachable" }),
+            "installing_packages",
+            "network",
+            json!({ "kind": "again" }),
+        ),
+        (
+            json!({ "problem": "composer_source" }),
+            "installing_packages",
+            "network",
+            json!({ "kind": "again" }),
+        ),
     ] {
+        let source = match problem["problem"].as_str() {
+            // The agent says the same when its own helper was killed.
+            Some("code_failed") => "could not be downloaded or unpacked",
+            Some("packages_unreachable") => "a source of packages",
+            Some("composer_source") => "getcomposer.org",
+            _ => "",
+        };
         let build = queued(&site, FIRST).await?;
         code(&http);
         now(&remote.runner, [("build.status", answer("running", step, json!({})))]);
@@ -720,6 +745,7 @@ async fn a_failed_build_says_why_and_what_to_press(app: Application) -> laravel:
         assert_eq!(props["build"]["offer"], offer, "{code_name}");
         let text = props["build"]["problem"]["text"].as_str().unwrap();
         assert!(props["cause"].to_string().contains(text), "{}", props["cause"]);
+        assert!(text.contains(source), "{text}");
         if code_name == "extension" {
             assert_eq!(text, "The new release needs ext-gmp, and this site does not have it.");
         }

@@ -92,14 +92,28 @@ fn missing() -> Response {
     "Not found".with_status(404).with_header("cache-control", "no-store")
 }
 
+/// In place of a command that expired, was used or never was, and the same for all of them. curl and wget pass
+/// nothing of an answer with an error on, so `sudo bash` would end well without a word.
+const REFUSED: &str = "echo '[fail] The panel did not accept this command. See the state of this server, or get a new \
+                       command, in the panel.'\nexit 1\n";
+
+fn script(body: String) -> Response {
+    body.with_header("content-type", "text/x-shellscript")
+        .with_header("cache-control", "no-store")
+        .with_header("x-content-type-options", "nosniff")
+}
+
 pub async fn show(Params(secret): Params<String>, request: Request) -> laravel::Result<Response> {
-    if !request.is_secure() || !valid_secret(&secret) {
+    if !request.is_secure() {
         return Ok(missing());
     }
+    if !valid_secret(&secret) {
+        return Ok(script(REFUSED.to_owned()));
+    }
     let Some((token, server, _)) = lookup(&secret, false).await? else {
-        return Ok(missing());
+        return Ok(script(REFUSED.to_owned()));
     };
-    let script = render(
+    Ok(script(render(
         &connect::origin()?,
         &secret,
         request.ip(),
@@ -107,11 +121,7 @@ pub async fn show(Params(secret): Params<String>, request: Request) -> laravel::
         server.ssh_public_key.as_deref().or_abort(404)?,
         server.web_server,
         ((!token.use_hostname).then_some(server.name.as_str()), server.role),
-    )?;
-    Ok(script
-        .with_header("content-type", "text/x-shellscript")
-        .with_header("cache-control", "no-store")
-        .with_header("x-content-type-options", "nosniff"))
+    )?))
 }
 
 fn render(
@@ -396,7 +406,12 @@ timeout() { shift; "$@"; }
 journalctl() { cat journal; }
 curl() {
     case "$*" in
-        *--data-binary*) cat > report; cat <&3 > url; answer ;;
+        *--data-binary*)
+            cat > report
+            cat <&3 > url
+            fails || answer
+            case "$*" in *http_code*) printf '\nHTTP %s\n' "$(status)" ;; esac
+            case "$(status)" in 200) ;; 000) return 28 ;; *) return 22 ;; esac ;;
         *'-K -') cat >/dev/null ;;
         *https://apt.sokmo.io/*) packages ;;
         *)
@@ -406,6 +421,9 @@ curl() {
             [ "$last" != "$DOWN" ] ;;
     esac
 }
+# STATUS is the answer to the first report, or to the second one, after the key is on the server.
+fails() { [ "${STATUS:-200}" != 200 ] && [ "$asks" = "${FIRST:-true}" ]; }
+status() { if fails; then echo "$STATUS"; else echo 200; fi; }
 answer() {
     if [ "$asks" = true ]; then
         cp report question
@@ -432,12 +450,13 @@ if [ "$CLIENT" = wget ]; then
         read -r target
         case "$target" in
             "$panel_url/up") ;;
-            "$endpoint") touch revalidated ;;
             "$endpoint/report")
-                [ -f revalidated ] || return 1
                 cat "${last#--post-file=}" > report || return 1
                 echo "$target" > url
-                answer ;;
+                # Quiet, it prints the headers of an answer only when it is asked to.
+                case "$(status) $*" in 000*) ;; *' -S '*) printf '  HTTP/1.1 %s Words\n  Server: x\n' "$(status)" >&2 ;; esac
+                fails || answer
+                case "$(status)" in 200) ;; 000) return 4 ;; *) return 8 ;; esac ;;
             *) return 1 ;;
         esac
     }
@@ -589,7 +608,13 @@ deb [arch=amd64 signed-by=/etc/apt/key] http://legacy.test/ubuntu/ {codename}-se
             if !supported {
                 let reason = format!("Sokmo supports Ubuntu 24.04 and 26.04 LTS. This server runs Ubuntu {version}.");
                 assert!(String::from_utf8_lossy(&result.stderr).contains(&reason));
-                assert_eq!(report.failures(), [reason]);
+                assert_eq!(
+                    report.failures(),
+                    [format!(
+                        "Sokmo supports Ubuntu 24.04 and 26.04 LTS, and this server runs Ubuntu {version}. Use a server \
+                         with one of these versions."
+                    )]
+                );
             }
             if !down.is_empty() {
                 assert!(!output.contains("user:password"));
@@ -667,6 +692,46 @@ deb [arch=amd64 signed-by=/etc/apt/key] http://legacy.test/ubuntu/ {codename}-se
         let question: Report = serde_json::from_slice(&fs::read(root.join("question")).unwrap()).unwrap();
         question.validate().unwrap();
         assert!(question.failures().is_empty());
+
+        // Only the panel's own refusal says that the command is of no use any more. A gateway can lose the answer
+        // to a report that arrived.
+        for (client, first, status) in [
+            ("curl", "true", "404"),
+            ("curl", "false", "422"),
+            ("curl", "true", "429"),
+            ("curl", "true", "502"),
+            ("curl", "false", "502"),
+            ("curl", "false", "000"),
+            ("wget", "true", "404"),
+            ("wget", "false", "502"),
+            ("wget", "true", "000"),
+        ] {
+            let refused = matches!(status, "404" | "422");
+            let reason = if refused {
+                "The panel did not accept the report."
+            } else {
+                "The panel did not confirm that it got the report."
+            };
+            fs::write(&keys, format!("{owner}\n")).unwrap();
+            let stopped = Command::new("sh")
+                .current_dir(root)
+                .envs([("LOGIN", "yes"), ("DOWN", ""), ("CLIENT", client)])
+                .env("ANSWER", r#"{"add_key":true,"retryable":true}"#)
+                .envs([("FIRST", first), ("STATUS", status)])
+                .args(["-c", &format!("{commands}\n{script}")])
+                .output()
+                .unwrap();
+            let output = String::from_utf8_lossy(&stopped.stdout);
+            assert!(!stopped.status.success());
+            assert!(
+                output.contains(&format!("[fail] {reason}")),
+                "{client} {first} {status}: {output}"
+            );
+            assert_eq!(output.contains("get a new command"), refused, "{output}");
+            assert!(!output.contains(&secret), "{output}");
+            let contents = fs::read_to_string(&keys).unwrap();
+            assert_eq!(contents.contains(&panel), first == "false", "{client} {status}");
+        }
     }
 
     #[cfg(unix)]

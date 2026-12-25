@@ -162,7 +162,10 @@ const failures = {
         again,
         'build_code',
     ],
-    time: [problem('time', 'The build took longer than 15 minutes.'), again],
+    time: [
+        problem('time', 'The build reached its limit of 15 minutes. Try again, or build with GitHub Actions.'),
+        again,
+    ],
     extension: [
         problem('extension', 'The new release needs ext-imagick, and this site does not have it.', {
             missing: ['imagick'],
@@ -191,7 +194,10 @@ const failures = {
         null,
     ],
     node: [
-        problem('node', 'This app builds its frontend with Node.js. A server cannot do that yet.'),
+        problem(
+            'node',
+            'This app builds its frontend with Node.js. A server cannot do that yet, so build with GitHub Actions.',
+        ),
         { kind: 'github' },
         'build_code',
     ],
@@ -205,8 +211,8 @@ const failures = {
         'build_code',
     ],
     command: [problem('command', 'A command of the build failed. The log says why.'), again, 'build_prepare'],
-    code: [problem('code', 'GitHub did not give the code.'), again, 'build_code'],
-    network: [problem('network', 'The server could not reach the package source.'), again],
+    code: [problem('code', 'GitHub did not give the code. Deploy again.'), again, 'build_code'],
+    network: [problem('network', 'The server could not reach a source of packages. Deploy again.'), again],
     user: [
         problem(
             'user',

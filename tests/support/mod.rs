@@ -107,6 +107,8 @@ pub struct FakeRemote {
     pub refuse: Option<String>,
     /// A server that cannot be reached, while the others can.
     pub away: Option<u64>,
+    /// A server that was installed anew, so its host key is not the one that Sokmo trusts.
+    pub rebuilt: Option<u64>,
     pub connect_delay: Option<std::time::Duration>,
     pub panel_offline: bool,
     /// What the panel sees of a server's second address, and which ones it tried.
@@ -123,6 +125,7 @@ impl FakeRemote {
             health: sokmo_engine::FakeHealthChecker::always(200),
             refuse: None,
             away: None,
+            rebuilt: None,
             connect_delay: None,
             panel_offline: false,
             answers: Some(true),
@@ -203,6 +206,7 @@ impl app::services::remote::Remote for FakeRemote {
 
         let runner: std::sync::Arc<dyn sokmo_engine::Runner> = match &self.paused {
             Some(command) => command.clone(),
+            None if self.rebuilt == Some(server.id) => std::sync::Arc::new(Rebuilt(target.host.clone())),
             None => std::sync::Arc::new(self.runner.clone()),
         };
         Ok(app::services::remote::Connection::new(target, runner))
@@ -383,6 +387,25 @@ pub fn workflow_run_json(
         "repository": { "id": 4242, "name": "app", "full_name": "acme/app", "private": true },
     })
     .to_string()
+}
+
+/// ssh refuses its host key, so no command runs there.
+struct Rebuilt(String);
+
+#[async_trait::async_trait]
+impl sokmo_engine::Runner for Rebuilt {
+    async fn run(
+        &self,
+        _: &sokmo_engine::RemoteCommand,
+    ) -> Result<sokmo_engine::RunningCommand, sokmo_engine::RunnerError> {
+        Err(sokmo_engine::RunnerError::HostKeyMismatch { host: self.0.clone() })
+    }
+}
+
+/// Whether this is the script that connects a server with the command at `path`. A command that is of no use any
+/// more gets a script too.
+pub fn connects(response: &laravel::testing::TestResponse, path: &str) -> bool {
+    response.status().as_u16() == 200 && response.text().contains(&format!("endpoint=\"$panel_url{path}\""))
 }
 
 pub struct PausedCommand {
