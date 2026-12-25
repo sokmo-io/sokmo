@@ -37,6 +37,7 @@ use crate::http::server_contents::{ServerContents, ServerLists};
 use crate::http::server_logs::ServerLogs;
 use crate::http::server_programs::ServerPrograms;
 use crate::http::server_security::{self, SecurityReport};
+use crate::http::server_tuning::TuningReport;
 use crate::models::{
     AuditLog, ConnectToken, Droplet, DropletProblem, DropletState, KeptDatabase, OpenDatabaseLogin, POSTGRES_DEFAULT,
     PROVISION_STEPS, PostgresChoice, PostgresVersion, Project, Provider, Server, ServerDatabase, ServerPolicy,
@@ -482,6 +483,7 @@ pub enum ServerTab {
     Access,
     Security,
     Updates,
+    Tuning,
     Logs,
     Settings,
 }
@@ -748,6 +750,11 @@ pub async fn show(
         None if settled => server_security::count_of(&server).await?,
         None => None,
     };
+    let tuning = if tab == Some(ServerTab::Tuning) {
+        Some(Box::pin(TuningReport::of(&server)).await?)
+    } else {
+        None
+    };
     let logs = if tab == Some(ServerTab::Logs) {
         Some(ServerLogs::of(&server, &programs).await?)
     } else {
@@ -799,6 +806,7 @@ pub async fn show(
         Some(ServerTab::Access) => format!("Access to {}", server.name),
         Some(ServerTab::Security) => format!("Security of {}", server.name),
         Some(ServerTab::Updates) => format!("Updates of {}", server.name),
+        Some(ServerTab::Tuning) => format!("Tuning of {}", server.name),
         Some(ServerTab::Logs) => format!("Logs of {}", server.name),
         Some(ServerTab::Settings) => format!("Settings of {}", server.name),
         _ => server.name.clone(),
@@ -847,6 +855,9 @@ pub async fn show(
             }
             if let Some(logs) = logs {
                 logs,
+            }
+            if let Some(tuning) = tuning {
+                tuning,
             }
             security_count,
             if let Some(security) = security {

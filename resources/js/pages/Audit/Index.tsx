@@ -135,6 +135,10 @@ const verbs: Record<string, Verb> = {
     'server.risk_accept': verb('accepted a risk on', 'accept a risk on'),
     'server.risk_change': verb('changed an accepted risk on', 'change an accepted risk on'),
     'server.risk_end': verb('stopped accepting a risk on', 'stop accepting a risk on'),
+    'server.tuning': verb('changed how sites reach PostgreSQL on', 'change how sites reach PostgreSQL on'),
+    server_tuning: verb('checked the tuning of', 'check the tuning of'),
+    apply_server_tuning: verb('changed the tuning of', 'change the tuning of'),
+    'site.database_way': verb('changed the way to the database of', 'change the way to the database of'),
     'server.update': verb('changed the settings of', 'change the settings of'),
     'server.reboot_window': verb('changed the reboot window of', 'change the reboot window of'),
     'panel.update': verb('updated Sokmo to', 'update Sokmo to'),
@@ -297,6 +301,7 @@ function readableTarget(target: string | null | undefined): string {
 }
 
 function sentence(entry: AuditEntry): string {
+    if (entry.meta?.words) return entry.meta.words;
     if (entry.action === 'login' && entry.meta?.method === 'passkey') return 'signed in with a passkey.';
     if (entry.action === 'oauth.grant') {
         return `allowed ${entry.target} with ${entry.meta?.grant_scope} access via ${entry.meta?.redirect_host}.`;
@@ -476,6 +481,20 @@ function sentence(entry: AuditEntry): string {
         return kind === 'failed'
             ? `couldn’t give the database of ${target} a new password. The old one stays.`
             : `gave the database of ${target} a new password.`;
+    }
+    if (entry.action === 'server.tuning') {
+        const back = entry.meta?.direction === 'back';
+        if (entry.result === 'started')
+            return back
+                ? `asked for the old way to PostgreSQL on ${target}.`
+                : `asked to let the sites of ${target} reach PostgreSQL directly.`;
+        if (kind === 'failed')
+            return back
+                ? `stopped before all sites of ${target} had the old way to PostgreSQL.`
+                : `stopped before all sites of ${target} reached PostgreSQL directly.`;
+        return back
+            ? `brought the old way to PostgreSQL back on ${target}.`
+            : `let the sites of ${target} reach PostgreSQL directly.`;
     }
     if (entry.action === 'environment.show') {
         return `made ${entry.meta?.key ?? 'a setting'} readable on ${target}.`;

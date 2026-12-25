@@ -18,6 +18,7 @@ years as on the first day, so every kind of data has a limit, or a reason not to
 | Database programs of a server: version, memory, connections | The newest reading only, and the output of the last installation |
 | Security of a server: ports, users, fingerprints and comments of keys | The newest look only, and since when each finding is there. Goes with the server |
 | Risks that somebody accepted, with the reason and the name | No limit, also after their end. A person writes each one, so there are few. They go with the server |
+| Changes on the page Tuning: which sites, how each one ended, who pressed. No addresses | No limit. A person starts each one, so there are few. They go with the server |
 | Size of each PostgreSQL database | The newest reading only, one every hour |
 | Checks of a site | The last 60, then one row for each hour for 30 days and one for each day for 90 days |
 | What a protected site refused | Sums for each hour, for 90 days, without addresses. The server keeps the addresses for 14 days, at most 1,000 lines for a site. The log of the web server is emptied every 5 minutes |

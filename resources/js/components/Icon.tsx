@@ -39,6 +39,7 @@ export const lineIcons: Record<IconName, GlyphComponent> = {
     filter: G.Filter,
     firewall: G.Firewall,
     folder: G.Folder,
+    gauge: G.Gauge,
     'git-branch': G.GitBranch,
     github: G.GitHub,
     grid: G.Grid,

@@ -7,6 +7,15 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+Each server has a new page, **Tuning**. It shows how the memory is shared, which values are right already, and what can be
+better. The first such value is the way to the database: sites from before still reach PostgreSQL on their own server over
+the network address. **Use the plan** gives them the direct way that new sites have. Sokmo changes one site after the
+other and checks each one. A site that stops answering gets its old address back, and the rest stays as it is. When the
+server does not answer meanwhile, Sokmo tries again until the old address is back. **Go back** brings the old addresses
+back later. PHP sites reload, Rust and Go sites restart for some seconds, and the page names them before you press. No
+other site changes. An address that you wrote yourself stays, also when you wrote it on the server, and the page says why a
+site is left out. Agents use `server_tuning` and `apply_server_tuning`. It needs sokmo-agent 0.10.0.
+
 A Backups page that stays open no longer reads the whole history of the team again and again. On a panel with a long
 history PostgreSQL could change its way of answering after a few minutes, and then read every backup each time the page
 asked for news. The page of a deploy and the list of deleted backups had the same weakness.

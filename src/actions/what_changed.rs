@@ -30,7 +30,7 @@ const BACKUP_MINUTES: i64 = 5;
 const GOOD_MINUTES: i64 = 5;
 const NAMED_KEYS: usize = 3;
 
-const ON_THE_SITE: [&str; 25] = [
+const ON_THE_SITE: [&str; 26] = [
     "deploy",
     "rollback",
     "env.update",
@@ -39,6 +39,7 @@ const ON_THE_SITE: [&str; 25] = [
     "site.php_settings",
     "site.php_extensions",
     "site.database_password",
+    "site.database_way",
     "site.main_domain",
     "site.domain.add",
     "site.domain.remove",
@@ -412,6 +413,14 @@ fn other(entry: &AuditLog) -> Option<(ChangeKind, String, Option<String>)> {
             return Some((ChangeKind::Php, "The PHP settings changed".to_owned(), note));
         }
         "site.database_password" => (ChangeKind::Database, "The database got a new password".to_owned()),
+        "site.database_way" if to == Some("network") => (
+            ChangeKind::Database,
+            "The site reaches its database over the network again".to_owned(),
+        ),
+        "site.database_way" => (
+            ChangeKind::Database,
+            "The site reaches its database directly".to_owned(),
+        ),
         "restore.switched" => (
             ChangeKind::Database,
             "The site changed to the restored database".to_owned(),

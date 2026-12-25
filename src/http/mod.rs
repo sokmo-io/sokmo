@@ -16,5 +16,6 @@ pub mod server_logs;
 pub mod server_marks;
 pub mod server_programs;
 pub mod server_security;
+pub mod server_tuning;
 pub mod site_protection;
 pub mod status_page;

@@ -3,6 +3,7 @@
  * docs/build/CONTRACT.md. Shared props come from ./shared.
  */
 import type { SecurityFleet, SecurityReport } from './security';
+import type { TuningReport } from './tuning';
 import type { PostgresChoice } from '@/components/PostgresVersion';
 import type { PhpDefaults } from '@/lib/findings';
 import type { StatusPageFields } from '@/lib/statusPages';
@@ -384,6 +385,7 @@ export type ServerTab =
     | 'access'
     | 'security'
     | 'updates'
+    | 'tuning'
     | 'logs'
     | 'settings';
 
@@ -587,6 +589,8 @@ export interface ServerShowPageProps {
     security_count?: number | null;
     /** On the security tab. */
     security?: SecurityReport;
+    /** On the tuning tab. */
+    tuning?: TuningReport;
     /** What it installed, on the updates tab. */
     installs?: ServerInstalls;
     metric_limits?: { cpu: number; memory: number; disk: number };

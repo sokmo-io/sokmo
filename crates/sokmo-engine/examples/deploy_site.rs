@@ -3,7 +3,8 @@
 //!
 //! `deploy_site deploy <site.json> <sha> <url>`, `rollback <site.json> <sha>`, or
 //! `write-env <site.json>` and `environment <site.json>` with the new `.env` on standard input. The
-//! last one also makes the running site use it. With `SOKMO_TRY_RELEASE=1`, a release is tried beside the
+//! last one also makes the running site use it. `replace-env <site.json> <old .env>` writes only over that
+//! one, as the page Tuning does. With `SOKMO_TRY_RELEASE=1`, a release is tried beside the
 //! live one first.
 
 use std::io::Read;
@@ -13,7 +14,7 @@ use std::time::Duration;
 use sokmo_engine::agent::{self, SiteSpec};
 use sokmo_engine::{
     DeployOptions, DeployOutcome, DeployPlan, HttpHealthChecker, LocalRunner, Release, RemoteCommand, RollbackOutcome,
-    RollbackPlan, Runner, ServerTarget, StepEvent, env_write_command, run_deploy, run_rollback,
+    RollbackPlan, Runner, ServerTarget, StepEvent, env_replace_command, env_write_command, run_deploy, run_rollback,
 };
 
 type Failure = Box<dyn std::error::Error>;
@@ -81,6 +82,12 @@ async fn main() -> Result<ExitCode, Failure> {
             std::io::stdin().read_to_string(&mut contents)?;
             run(&runner, &env_write_command(&server, &site, &contents)?).await?
                 && (*action == "write-env" || run(&runner, &agent::restart_environment(&site)).await?)
+        }
+        ("replace-env", [old]) => {
+            let old = std::fs::read_to_string(old)?;
+            let mut contents = String::new();
+            std::io::stdin().read_to_string(&mut contents)?;
+            run(&runner, &env_replace_command(&server, &site, &contents, &[&old])?).await?
         }
         _ => return Err("Unknown action".into()),
     };

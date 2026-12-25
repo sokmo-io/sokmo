@@ -1,7 +1,7 @@
 use crate::host::Host;
 use anyhow::{Context, Result, ensure};
 use sokmo_engine::database::DatabaseKind;
-use sokmo_engine::php::room::{database_cache, postgres_buffers, sites_memory_beside};
+use sokmo_engine::php::room::{database_cache, postgres_buffers, postgres_connections, sites_memory_beside};
 
 pub struct Tuning {
     ram: u64,
@@ -48,11 +48,7 @@ impl Tuning {
         // MemTotal excludes some kernel reservations. Use the nearest GiB for the tier,
         // but reserve memory for the OS from the actual amount available.
         let gb = (ram + 512) / 1024;
-        let connections = match gb {
-            0..=3 => 100,
-            4..=7 => 150,
-            _ => 200,
-        };
+        let connections = postgres_connections(ram);
         let buffers = postgres_buffers(ram);
         let work_floor = match gb {
             0..=3 => 4,

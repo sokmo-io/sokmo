@@ -17,13 +17,14 @@ use laravel::testing::prelude::*;
 use serde_json::{Value, json};
 
 const GB: i64 = 1_000_000_000;
-const TABS: [&str; 8] = [
+const TABS: [&str; 9] = [
     "",
     "/sites",
     "/databases",
     "/backups",
     "/access",
     "/updates",
+    "/tuning",
     "/settings",
     "/logs",
 ];

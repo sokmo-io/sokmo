@@ -316,6 +316,7 @@ async fn a_large_old_account_reads_only_what_it_shows(app: Application) -> larav
         "/backups",
         "/access",
         "/updates",
+        "/tuning",
         "/settings",
     ] {
         pages.push(format!("/servers/{}{tab}", server.public_id));

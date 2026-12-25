@@ -256,6 +256,11 @@ pub async fn make_main(
         if site.setup_status != SetupStatus::Ok {
             invalid!(domain => "Finish the setup of this site first.");
         }
+        if choice.app_url
+            && let Some(reason) = Box::pin(super::tuning::address_waits(site.id)).await?
+        {
+            invalid!(domain => reason);
+        }
         domains.make_main(to, choice.old_role);
         if domains.aliases.len() + domains.redirects.len() > MAX_ALIASES {
             invalid!(domain => format!("A site can have {MAX_ALIASES} domains besides the main one. Remove one first."));

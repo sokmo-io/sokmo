@@ -29,6 +29,7 @@ mod start_backup;
 mod start_panel_update;
 mod switch_server_agent;
 mod sync_site_keys;
+mod tune_server;
 
 pub use ask_databases::AskDatabases;
 pub use change_database_password::ChangeDatabasePassword;
@@ -61,6 +62,7 @@ pub use start_backup::StartBackup;
 pub use start_panel_update::StartPanelUpdate;
 pub use switch_server_agent::SwitchServerAgent;
 pub use sync_site_keys::SyncSiteKeys;
+pub use tune_server::TuneServer;
 
 #[cfg(test)]
 mod tests {
@@ -98,6 +100,7 @@ mod tests {
             RunDeployment::options(),
             SetUpSite::options(),
             SyncSiteKeys::options(),
+            TuneServer::options(),
         ] {
             assert_eq!(job.queue, Some("high"));
         }

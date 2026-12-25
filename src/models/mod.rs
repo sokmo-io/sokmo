@@ -36,6 +36,7 @@ mod server_metric;
 mod server_pair;
 mod server_php_report;
 mod server_security;
+mod server_tuning;
 mod server_update;
 mod site;
 mod site_app_reading;
@@ -97,6 +98,7 @@ pub use server_metric::{METRICS_KEPT_DAYS, MetricAlerts, MetricLimits, ServerMet
 pub use server_pair::{Opening, PairNetwork, PairProblem, PairState, ServerPair, ServerPairPolicy};
 pub use server_php_report::{ExtensionReport, ServerPhpReport};
 pub use server_security::{SecurityAcceptance, ServerSecurity};
+pub use server_tuning::{ServerTuning, ServerTuningSite, TunedState, TuningDirection, TuningState};
 pub use server_update::ServerUpdate;
 pub use site::{
     ChosenExtensions, PHP_PROGRAM, Runtime, SetupStatus, Site, SiteFactory, SitePolicy, SiteStatus, environment_key,

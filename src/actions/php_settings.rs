@@ -288,7 +288,8 @@ impl PhpValues {
     }
 }
 
-async fn total_memory(server: &Server) -> laravel::Result<Option<u64>> {
+/// In MiB, from the newest reading.
+pub async fn total_memory(server: &Server) -> laravel::Result<Option<u64>> {
     const MIB: i64 = 1024 * 1024;
     let bytes: Option<Option<i64>> = ServerMetric::query()
         .filter(ServerMetric::server_id.eq(server.id))

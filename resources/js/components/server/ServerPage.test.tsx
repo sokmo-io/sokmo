@@ -14,6 +14,7 @@ import type { SecurityReport } from '@/types/security';
 
 import { ServerFoot } from '../ServerRack';
 import { FixDialog } from './FixDialog';
+import { tuned } from './tuningTesting';
 import { ServerPlace } from './ServerPlace';
 
 const at = new Date().toISOString();
@@ -161,7 +162,7 @@ afterEach(() => {
 it('has a page for each list that has something in it, and no empty ones', () => {
     const of = (lists?: ServerShowPageProps['lists'], tab: ServerTab = 'overview') =>
         parts(tab, 1, { lists }).map((part) => part.tab);
-    const always = ['access', 'security', 'updates', 'logs', 'settings'];
+    const always = ['access', 'security', 'updates', 'tuning', 'logs', 'settings'];
     expect(of()).toEqual(['overview', ...always]);
     expect(of({ sites: true, databases: false, backups: false })).toEqual(['overview', 'sites', ...always]);
     expect(of({ sites: true, databases: true, backups: true })).toEqual([
@@ -302,13 +303,15 @@ it('says the same state on every tab and shows one part at a time', () => {
         access: 'host-key',
         security: 'layers-title',
         updates: 'system-title',
+        tuning: 'changes-title',
         logs: 'a',
         settings: 'remove-server',
     };
     const logs = { sources: ['system' as const], sites_live: true };
     const security = looked;
+    const tuning = tuned({ plan: [{ id: 's1', name: 'site-1', runtime: 'php' }] });
     for (const tab of Object.keys(cards) as ServerTab[]) {
-        const box = page(tab, 8, { databases: [database], backups, logs, security });
+        const box = page(tab, 8, { databases: [database], backups, logs, security, tuning });
         expect(box.querySelector('header')?.textContent).toContain('1 site is down');
         for (const [other, id] of Object.entries(cards)) {
             const found = box.querySelector(
@@ -338,6 +341,7 @@ it('has the same parts in the menu beside the page, with settings last', () => {
         'Access',
         'Security',
         'Updates',
+        'Tuning',
         'Logs',
         'Settings',
     ]);

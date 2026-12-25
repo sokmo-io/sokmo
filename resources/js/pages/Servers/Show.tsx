@@ -31,6 +31,7 @@ import { NoSites, Overview } from '@/components/server/Overview';
 import { ServerBackups } from '@/components/server/ServerBackups';
 import { ServerDatabases } from '@/components/server/ServerDatabases';
 import { ServerLogs } from '@/components/server/ServerLogs';
+import { Tuning } from '@/components/server/Tuning';
 import { openAll, ServerScope, useHasOthers } from '@/components/server/ServerScope';
 import { RemoveServer, RemoveServerButton } from '@/components/server/RemoveServer';
 import { askForProgram } from '@/components/server/ServerPrograms';
@@ -922,6 +923,9 @@ export default function ServersShow(page: ServerShowPageProps) {
             )}
             {ready && (tab === null || tab === 'updates') && (
                 <Updates key={`updates-${server.id}`} page={page} onFix={canManage ? setFix : undefined} />
+            )}
+            {tab === 'tuning' && page.tuning && (
+                <Tuning key={`tuning-${server.id}`} server={server} report={page.tuning} manage={canManage} />
             )}
             {tab === 'logs' && page.logs && <ServerLogs key={`logs-${server.id}`} page={page} logs={page.logs} />}
             {ready && (tab === null || tab === 'settings') && (

@@ -95,6 +95,7 @@ mod tests {
                         | ToolName::GetEnv
                         | ToolName::SetEnv
                         | ToolName::SetVisitors
+                        | ToolName::ApplyServerTuning
                         | ToolName::SetArrival
                         | ToolName::SetProtection
                 ),
