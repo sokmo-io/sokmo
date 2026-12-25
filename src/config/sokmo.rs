@@ -19,8 +19,8 @@ pub struct Sokmo {
 
     /// The panel's public address or addresses (`SOKMO_PANEL_IP`), comma- or space-separated, such
     /// as `198.51.100.7` or `198.51.100.7,2001:db8::/64`. Provisioning passes it to step 6 so
-    /// fail2ban never bans the panel. Sokmo does not guess it: the address a server sees can
-    /// differ from any address the panel can read about itself.
+    /// fail2ban never bans the panel. Only for a panel with several addresses, or one that changes: while
+    /// it is unset, step 6 takes the address that the server sees the panel come from.
     #[env("SOKMO_PANEL_IP")]
     pub panel_ip: Option<String>,
 

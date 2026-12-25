@@ -1429,8 +1429,6 @@ export interface PanelUpdates {
 export interface AboutPageProps {
     /** Null for everyone but the panel's owner. */
     updates?: PanelUpdates | null;
-    /** SOKMO_PANEL_IP is not set, so fail2ban on the servers may ban the panel itself. Only its owner hears of it. */
-    panel_ip_missing?: boolean;
     /** `/licences.txt` is there. Only a release has it. */
     licences?: boolean;
 }

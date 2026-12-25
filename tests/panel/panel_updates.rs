@@ -186,46 +186,6 @@ async fn the_newest_panel_release_is_found_between_other_releases(app: Applicati
     Ok(())
 }
 
-fn with_panel_ip() -> Application {
-    app::testing::configure()
-        .with_env("SOKMO_PANEL_IP", "198.51.100.7")
-        .create()
-}
-
-/// Whether fail2ban may ban the panel is a setting of the panel: only the person who can change it hears of it.
-#[laravel::test]
-async fn the_panels_owner_reads_that_its_address_is_not_set(app: Application) -> laravel::Result<()> {
-    let (owner, team) = support::owner().await?;
-    let (member, _) = support::owner().await?;
-    for (person, missing) in [(&owner, true), (&member, false)] {
-        app.get("/settings/about")
-            .acting_as(person)
-            .await
-            .assert_ok()
-            .assert_inertia()
-            .equals("panel_ip_missing", missing)
-            .equals("licences", false);
-    }
-    let server = app::models::Server::factory().recycle(&team).create().await?;
-    app.get(format!("/servers/{}", server.public_id))
-        .acting_as(&owner)
-        .await
-        .assert_inertia()
-        .missing("panel_ip_missing");
-    Ok(())
-}
-
-#[laravel::test(app = with_panel_ip)]
-async fn the_warning_goes_once_the_address_is_set(app: Application) -> laravel::Result<()> {
-    let (owner, _) = support::owner().await?;
-    app.get("/settings/about")
-        .acting_as(&owner)
-        .await
-        .assert_inertia()
-        .equals("panel_ip_missing", false);
-    Ok(())
-}
-
 #[laravel::test]
 async fn an_older_or_equal_release_is_not_offered(app: Application) -> laravel::Result<()> {
     let (owner, _) = support::owner().await?;
@@ -639,5 +599,17 @@ async fn everyone_learns_that_deploys_wait_and_a_notice_can_be_dismissed(app: Ap
         .await
         .assert_inertia()
         .equals("panel_updating", true);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_panel_built_from_source_has_no_list_of_licences(app: Application) -> laravel::Result<()> {
+    let (owner, _) = support::owner().await?;
+    app.get("/settings/about")
+        .acting_as(&owner)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("licences", false);
     Ok(())
 }
