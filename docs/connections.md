@@ -13,10 +13,14 @@ This page names every other connection. `tests/panel/outside_hosts.rs` fails whe
 | `api.github.com` | A question for Sokmo's newest release. It carries the word `sokmo` and nothing about you | Once a day, and with **Check now** | **Settings → About** |
 | `api.cloudflare.com` | A question for the public list of Cloudflare's networks. It says nothing about you | Once a day, and only while a site has **Through Cloudflare** as the way its visitors arrive | Choose another way in the settings of the site |
 | `github.com`, `1.1.1.1` | A connection that is closed at once, without a word. It shows whether the panel itself is online, before it says that a server or all sites are down | When a server or every site stops answering, and to find out whether IPv6 works | `SOKMO_NETWORK_CHECK=` in the panel's `.env`. Then a panel without a network calls your sites down |
-| Your sites | A page request for the health path, as `sokmo-health` | Every minute | It cannot be turned off: it is how Sokmo knows that a site is up |
+| Your sites | A page request for the health path, as `sokmo-health`. Never to the panel's own machine | Every minute | It cannot be turned off: it is how Sokmo knows that a site is up |
 | Your sites | A page request for the home page and its icon | Once a day | It cannot be turned off |
 | The domains of your sites and status pages | A DNS question through the panel's own resolver, and a page request | When you add a domain or look at its page. For a status page also every hour | Remove the domain |
 | Your servers | SSH: the work you ask for, and a reading of load, memory and disk every 5 minutes | All the time | Remove the server |
+
+Servers and sites may have an address in a private network, such as `10.0.0.5`. When strangers can sign in to your panel, set
+`SOKMO_PRIVATE_SERVERS=false` in its `.env`, so that they cannot look around in its network. Servers that are set up
+already keep working. Sites with a private address then count as not reachable.
 
 The pages of the panel load everything from the panel itself: no fonts, scripts, pictures or counters from elsewhere. A
 link to another website, such as a droplet at `cloud.digitalocean.com`, opens only when you press it.

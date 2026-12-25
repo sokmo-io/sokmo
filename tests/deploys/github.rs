@@ -3,12 +3,13 @@ use crate::support;
 use std::sync::Arc;
 
 use app::jobs::{DeployWorkflowRun, RunDeployment};
-use app::models::{Deployment, GitHubApp, Release, SetupStatus, Site, Trigger};
+use app::models::{AuditLog, Deployment, GitHubApp, Release, SetupStatus, Site, Trigger};
 use app::services::github::GitHub;
 use laravel::model::update;
 use laravel::queue;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
+use laravel::time::ToSpan;
 use serde_json::Value;
 use sokmo_github::FakeHttpClient;
 use sokmo_github::webhook::sign;
@@ -135,8 +136,8 @@ async fn the_run_job_records_the_release_and_starts_the_deploy(app: Application)
     support::github_app(&team).await?;
     let site = Site::factory().recycle(&team).create().await?;
     let http = Arc::new(FakeHttpClient::new());
-    http.respond(201, r#"{"token":"ghs_test","expires_at":"2026-12-19T12:00:00Z"}"#);
-    http.respond(200, support::artifacts_json(SHA));
+    support::github_branch(&http, "main", SHA);
+    support::github_build(&http, 555, SHA);
     app.swap(GitHub::fake(Arc::clone(&http)));
 
     app.job(DeployWorkflowRun {
@@ -170,8 +171,312 @@ async fn the_run_job_records_the_release_and_starts_the_deploy(app: Application)
     assert_eq!(deployment.actor, "GitHub");
     queue.assert_pushed_times::<RunDeployment>(1);
     // The signed download URL is fetched later, right before the download, not here.
-    assert_eq!(http.requests().len(), 2);
+    let asked: Vec<_> = http.requests().iter().map(|request| request.url.clone()).collect();
+    assert_eq!(asked.len(), 4, "{asked:?}");
 
+    Ok(())
+}
+
+/// GitHub gives the runs of a tag its name, and that can be the name of the branch. The branch itself decides.
+#[laravel::test]
+async fn only_a_commit_of_the_sites_branch_goes_live(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (_, team) = support::owner().await?;
+    support::github_app(&team).await?;
+    let tip = "f".repeat(40);
+    let missing = r#"{"message":"Not Found"}"#;
+    for (reference, compared, deployed) in [
+        (200, (200, r#"{"status":"diverged"}"#), false),
+        (200, (200, r#"{"status":"behind"}"#), false),
+        (200, (404, missing), false),
+        // Renamed or deleted on GitHub.
+        (404, (200, r#"{"status":"ahead"}"#), false),
+        // An older push, or a run that somebody started again: the branch went on.
+        (200, (200, r#"{"status":"ahead"}"#), true),
+    ] {
+        let site = Site::factory().recycle(&team).create().await?;
+        let http = Arc::new(FakeHttpClient::new());
+        support::github_branch(&http, "main", &tip);
+        if reference != 200 {
+            http.always("/git/ref/heads/main", reference, missing);
+        }
+        support::github_build(&http, 555, SHA);
+        http.always(format!("/compare/{SHA}...{tip}?"), compared.0, compared.1);
+        app.swap(GitHub::fake(http));
+        app.job(deploy_run(&site, 555)).await.assert_succeeded();
+        assert_eq!(
+            site.deployments().count().await?,
+            u64::from(deployed),
+            "{reference} {compared:?}"
+        );
+        let skipped = AuditLog::query().filter(AuditLog::target.eq(&site.domain) & AuditLog::result.eq("skipped"));
+        let reasons: Vec<_> = skipped
+            .get()
+            .await?
+            .into_iter()
+            .map(|row| row.meta.unwrap()["reason"].clone())
+            .collect();
+        if deployed {
+            assert!(reasons.is_empty());
+        } else {
+            assert_eq!(reasons, ["The branch main on GitHub does not have this commit."]);
+        }
+    }
+    queue.assert_pushed_times::<RunDeployment>(1);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_build_waits_until_github_answers(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (_, team) = support::owner().await?;
+    support::github_app(&team).await?;
+    let site = Site::factory().recycle(&team).create().await?;
+    let http = Arc::new(FakeHttpClient::new());
+    support::github_branch(&http, "main", SHA);
+    support::github_build(&http, 555, SHA);
+    app.swap(GitHub::fake(http.clone()));
+    for (n, (part, status, body)) in (1..).zip([
+        ("/access_tokens", 503, "{}"),
+        ("/runs/555/artifacts", 500, "{}"),
+        ("/git/ref/heads/main", 502, "{}"),
+        ("/git/ref/heads/main", 403, r#"{"message":"API rate limit exceeded"}"#),
+        ("/git/ref/heads/main", 429, "{}"),
+    ]) {
+        let away = Arc::new(FakeHttpClient::new());
+        support::github_branch(&away, "main", SHA);
+        support::github_build(&away, 555, SHA);
+        away.always(part, status, body);
+        app.swap(GitHub::fake(away));
+        // More often than a job may fail.
+        app.job(deploy_run(&site, 555))
+            .attempt(n)
+            .await
+            .assert_released_after(1.minutes());
+    }
+    assert_eq!(
+        AuditLog::query().filter(AuditLog::result.eq("waiting")).count().await?,
+        1
+    );
+    queue.assert_nothing_pushed();
+    app.swap(GitHub::fake(http));
+    app.job(deploy_run(&site, 555)).attempt(6).await.assert_succeeded();
+    queue.assert_pushed_times::<RunDeployment>(1);
+
+    // An answer that stays the same is an error, and somebody hears about it.
+    let refused = Arc::new(FakeHttpClient::new());
+    refused.always("/access_tokens", 403, r#"{"message":"Resource not accessible"}"#);
+    app.swap(GitHub::fake(refused));
+    app.job(deploy_run(&site, 556)).await.assert_failed();
+    Ok(())
+}
+
+/// The token names the repository by its number, so a name that somebody else has now leads nowhere.
+#[laravel::test]
+async fn a_site_keeps_its_repository_and_not_only_its_name(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (_, team) = support::owner().await?;
+    support::github_app(&team).await?;
+    let mut site = Site::factory().recycle(&team).create().await?;
+    update!(site {
+        repository: "acme/shop"
+    })
+    .await?;
+    let token = |repositories: Value| {
+        json!({ "token": "ghs_test", "expires_at": "2026-12-19T12:00:00Z", "repositories": repositories }).to_string()
+    };
+    let github = |app: &Application| {
+        let http = Arc::new(FakeHttpClient::new());
+        support::github_branch(&http, "main", SHA);
+        http.always("/access_tokens", 404, "{}");
+        app.swap(GitHub::fake(http.clone()));
+        http
+    };
+    let asked_for = |http: &FakeHttpClient, n: usize| -> Value {
+        serde_json::from_slice(http.requests()[n].body.as_ref().unwrap()).unwrap()
+    };
+    let reload = async || Site::find_or_fail(site.id).await;
+
+    // The app sits on another account, which has a repository of the same short name.
+    let http = github(&app);
+    http.always(
+        "/access_tokens",
+        201,
+        token(json!([{ "id": 9, "full_name": "other/shop" }])),
+    );
+    app.job(deploy_run(&site, 551)).await.assert_failed();
+    assert_eq!(http.requests().len(), 1);
+    assert_eq!(reload().await?.repository_id, None);
+
+    // The first contact keeps the number.
+    let http = github(&app);
+    http.always(
+        "/access_tokens",
+        201,
+        token(json!([{ "id": 41, "full_name": "Acme/shop" }])),
+    );
+    support::github_build(&http, 552, SHA);
+    app.job(deploy_run(&site, 552)).await.assert_succeeded();
+    assert_eq!(asked_for(&http, 0)["repositories"], json!(["shop"]));
+    let site_now = reload().await?;
+    assert_eq!(
+        (site_now.repository.as_str(), site_now.repository_id),
+        ("acme/shop", Some(41))
+    );
+    queue.assert_pushed_times::<RunDeployment>(1);
+
+    // Its owner gave it another name, and the site follows.
+    let http = github(&app);
+    http.always(
+        "/access_tokens",
+        201,
+        token(json!([{ "id": 41, "full_name": "acme-shops/store" }])),
+    );
+    http.always(
+        "/repos/acme-shops/store/actions/runs/553/artifacts",
+        200,
+        r#"{"total_count":0,"artifacts":[]}"#,
+    );
+    app.job(deploy_run(&site_now, 553)).await.assert_succeeded();
+    let asked = asked_for(&http, 0);
+    assert_eq!(
+        (&asked["repository_ids"], &asked["repositories"]),
+        (&json!([41]), &Value::Null)
+    );
+    let site_now = reload().await?;
+    assert_eq!(
+        (site_now.repository.as_str(), site_now.repository_id),
+        ("acme-shops/store", Some(41))
+    );
+
+    // The app may not read it any more, and another repository has the name now.
+    let http = Arc::new(FakeHttpClient::new());
+    http.respond(
+        422,
+        r#"{"message":"There is at least one repository that does not exist or is not accessible to the parent installation."}"#,
+    );
+    app.swap(GitHub::fake(http.clone()));
+    app.job(deploy_run(&site_now, 554)).await.assert_succeeded();
+    assert_eq!(http.requests().len(), 1);
+    assert_eq!(reload().await?.repository_id, Some(41));
+    queue.assert_pushed_times::<RunDeployment>(1);
+    let row = AuditLog::query().order_by(AuditLog::id.desc()).first_or_fail().await?;
+    assert_eq!(row.result, "skipped");
+    let reason = row.meta.unwrap()["reason"].as_str().unwrap().to_owned();
+    assert!(reason.contains("can no longer reach acme-shops/store"), "{reason}");
+
+    // Asking for something that the app was not allowed is another problem.
+    let http = Arc::new(FakeHttpClient::new());
+    http.respond(
+        422,
+        r#"{"message":"The permissions requested are not granted to this installation."}"#,
+    );
+    app.swap(GitHub::fake(http));
+    app.job(deploy_run(&site_now, 554)).await.assert_failed();
+    Ok(())
+}
+
+/// Two jobs had the site before anybody knew the number. Between their questions the owner gave the name to a new
+/// repository.
+#[laravel::test]
+async fn a_late_first_contact_does_not_change_the_repository(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, team) = support::owner().await?;
+    support::github_app(&team).await?;
+    let mut site = Site::factory().recycle(&team).create().await?;
+    update!(site {
+        repository: "acme/shop"
+    })
+    .await?;
+    let token = |id: u64, name: &str| {
+        json!({ "token": "ghs_x", "expires_at": "2027-01-01T00:00:00Z", "repositories": [{ "id": id, "full_name": name }] })
+            .to_string()
+    };
+    let http = Arc::new(FakeHttpClient::new());
+    support::github_branch(&http, "main", SHA);
+    support::github_build(&http, 552, SHA);
+    http.always("/access_tokens", 201, token(82, "acme/shop"));
+    app.swap(GitHub::fake(http.clone()));
+    http.hold("/access_tokens");
+    let other = async {
+        while http.requests().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        let first = update!(Site::query().filter(Site::id.eq(site.id)) { repository_id: 41_u64 });
+        first.await.unwrap();
+        http.always("/access_tokens", 201, token(41, "acme/shop-before"));
+        http.let_go();
+    };
+    let (job, ()) = tokio::join!(async { app.job(deploy_run(&site, 552)).await }, other);
+    job.assert_succeeded();
+
+    let now = Site::find_or_fail(site.id).await?;
+    assert_eq!(
+        (now.repository.as_str(), now.repository_id),
+        ("acme/shop-before", Some(41))
+    );
+    let requests = http.requests();
+    let asked: Value = serde_json::from_slice(requests[1].body.as_ref().unwrap())?;
+    assert_eq!(asked["repository_ids"], json!([41]));
+    assert!(requests[2..].iter().all(|one| one.url.contains("/acme/shop-before/")));
+    Ok(())
+}
+
+/// The owner gave the repository two new names in a row, and the answer with the first one came late.
+#[laravel::test]
+async fn a_late_answer_does_not_bring_an_older_name_back(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, team) = support::owner().await?;
+    support::github_app(&team).await?;
+    let mut site = Site::factory().recycle(&team).create().await?;
+    update!(site {
+        repository: "acme/shop",
+        repository_id: 41_u64
+    })
+    .await?;
+    let called = |name: &str| {
+        json!({ "token": "ghs_x", "expires_at": "2027-01-01T00:00:00Z", "repositories": [{ "id": 41, "full_name": name }] })
+            .to_string()
+    };
+    let http = Arc::new(FakeHttpClient::new());
+    support::github_branch(&http, "main", SHA);
+    support::github_build(&http, 552, SHA);
+    http.always("/access_tokens", 201, called("acme/store"));
+    app.swap(GitHub::fake(http.clone()));
+    http.hold("/access_tokens");
+    let other = async {
+        while http.requests().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        let newer = update!(Site::query().filter(Site::id.eq(site.id)) { repository: "acme/catalog" });
+        newer.await.unwrap();
+        http.always("/access_tokens", 201, called("acme/catalog"));
+        http.let_go();
+    };
+    let (job, ()) = tokio::join!(async { app.job(deploy_run(&site, 552)).await }, other);
+    job.assert_succeeded();
+    assert_eq!(Site::find_or_fail(site.id).await?.repository, "acme/catalog");
+    let requests = http.requests();
+    assert!(requests[2..].iter().all(|one| one.url.contains("/acme/catalog/")));
+    Ok(())
+}
+
+/// The job has a time limit of its own, and a job that is ended there does not come back by itself.
+#[laravel::test]
+async fn slow_answers_of_github_end_before_the_job_does(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (_, team) = support::owner().await?;
+    support::github_app(&team).await?;
+    let site = Site::factory().recycle(&team).create().await?;
+    let http = Arc::new(FakeHttpClient::new());
+    support::github_branch(&http, "main", SHA);
+    support::github_build(&http, 555, SHA);
+    http.hold("/artifacts");
+    app.swap(GitHub::fake(http).answering_within(std::time::Duration::from_millis(50)));
+    app.job(deploy_run(&site, 555)).await.assert_released_after(1.minutes());
+    queue.assert_nothing_pushed();
+    let row = AuditLog::query().order_by(AuditLog::id.desc()).first_or_fail().await?;
+    assert_eq!(row.result, "waiting");
     Ok(())
 }
 
@@ -182,7 +487,7 @@ async fn a_run_without_the_sites_artifact_is_not_a_build(app: Application) -> la
     support::github_app(&team).await?;
     let site = Site::factory().recycle(&team).create().await?;
     let http = Arc::new(FakeHttpClient::new());
-    http.respond(201, r#"{"token":"ghs_test","expires_at":"2026-12-19T12:00:00Z"}"#);
+    support::github_branch(&http, "main", SHA);
     http.respond(200, r#"{"total_count":0,"artifacts":[]}"#);
     app.swap(GitHub::fake(http));
 
@@ -419,7 +724,7 @@ async fn a_release_from_a_commit_finds_its_build_anywhere_in_the_repository(_app
     let mut release = releases.remove(0);
     assert_eq!(release.github_run_id, None);
     let http = Arc::new(FakeHttpClient::new());
-    http.respond(201, r#"{"token":"ghs_test","expires_at":"2026-12-19T12:00:00Z"}"#);
+    support::github_branch(&http, &site.branch, &release.sha);
     http.respond(
         200,
         json!({
@@ -519,7 +824,7 @@ async fn busy_runs_wait_once_per_site_even_after_a_github_error(app: Application
     })
     .await?;
     let http = Arc::new(FakeHttpClient::new());
-    http.respond(500, "ghs_private");
+    http.respond(400, "ghs_private");
     app.swap(GitHub::fake(http.clone()));
 
     let failed = app.job(deploy_run(&first, 555)).await;
@@ -527,9 +832,9 @@ async fn busy_runs_wait_once_per_site_even_after_a_github_error(app: Application
     assert!(!failed.error().unwrap().to_string().contains("ghs_private"));
     app.assert_database_count("audit_logs", 0).await;
 
+    support::github_branch(&http, "main", SHA);
     for (site, run_id, attempt) in [(&first, 555, 2), (&first, 555, 40), (&second, 555, 1), (&first, 556, 1)] {
-        http.respond(201, r#"{"token":"ghs_test","expires_at":"2026-12-19T12:00:00Z"}"#);
-        http.respond(200, support::artifacts_json(SHA));
+        support::github_build(&http, run_id, SHA);
         app.job(deploy_run(site, run_id))
             .attempt(attempt)
             .await
@@ -551,8 +856,6 @@ async fn busy_runs_wait_once_per_site_even_after_a_github_error(app: Application
         environment_pending_at: None::<laravel::time::Timestamp>
     })
     .await?;
-    http.respond(201, r#"{"token":"ghs_test","expires_at":"2026-12-19T12:00:00Z"}"#);
-    http.respond(200, support::artifacts_json(SHA));
     app.travel(3.hours());
     app.job(deploy_run(&first, 555)).attempt(361).await.assert_succeeded();
     queue.assert_pushed_times::<RunDeployment>(1);
@@ -566,11 +869,11 @@ async fn a_first_push_waits_for_the_setup_and_then_deploys(app: Application) -> 
     support::github_app(&team).await?;
     let mut site = Site::factory().recycle(&team).create().await?;
     let http = Arc::new(FakeHttpClient::new());
+    support::github_branch(&http, "main", SHA);
     app.swap(GitHub::fake(http.clone()));
     for status in [SetupStatus::Pending, SetupStatus::Failed, SetupStatus::Ok] {
         update!(site { setup_status: status }).await?;
-        http.respond(201, r#"{"token":"ghs_test","expires_at":"2026-12-19T12:00:00Z"}"#);
-        http.respond(200, support::artifacts_json(SHA));
+        support::github_build(&http, 555, SHA);
         let ran = app.job(deploy_run(&site, 555)).await;
         if status == SetupStatus::Ok {
             ran.assert_succeeded();
@@ -643,7 +946,7 @@ async fn giving_up_on_a_run_records_and_notifies_once_without_the_raw_error(app:
         (
             555,
             "`github.deploy_run` has been attempted more than its 480 `tries` allow",
-            "stayed busy for too long, so this push was not deployed",
+            "stayed busy for too long, or GitHub did not answer, so this push was not deployed",
         ),
         (556, "GitHub: {\"token\":\"ghs_private\"}", "repeated errors"),
     ] {

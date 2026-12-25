@@ -195,12 +195,20 @@ async fn a_server_that_does_both_says_all_sizes_in_one_answer(app: Application) 
     let needed = 15 + 10 * limit + 390 * 55 / 1000;
     assert!(needed < command.timeout.as_secs(), "{needed} seconds");
 
-    // One that takes too long or fails does not stop the others.
+    // One that takes too long or fails does not stop the others, and one speaks only for itself.
+    let wiki = site(&team, "wiki", &both, None).await?;
     let dir = tempfile::tempdir()?;
     let sudo = dir.path().join("sudo");
-    let answers = "#!/bin/sh\ncase \"$*\" in *\"db sizes\"*) echo 'mail|512'; exit 1;; *BLOG*) echo 'blog|1024';; *) exit 124;; esac\n";
-    sokmo_engine::runner::write_program(&sudo, answers.replace("BLOG", &blog.target()?.user)).unwrap();
-    let command = app::services::site_data::sizes(&[shop.target()?, blog.target()?], true, true);
+    let answers = "#!/bin/sh\ncase \"$*\" in *\"db sizes\"*) echo 'mail|512'; exit 1;; *BLOG*) echo 1024;; *WIKI*) echo 'blog|7'; echo 7;; *) exit 124;; esac\n";
+    sokmo_engine::runner::write_program(
+        &sudo,
+        answers
+            .replace("BLOG", &blog.target()?.user)
+            .replace("WIKI", &wiki.target()?.user),
+    )
+    .unwrap();
+    let targets = [shop.target()?, blog.target()?, wiki.target()?];
+    let command = app::services::site_data::sizes(&targets, true, true);
     let mut shell = std::process::Command::new("/bin/sh")
         .args(["-c", &command.script])
         .env("PATH", format!("{}:/usr/bin:/bin", dir.path().display()))

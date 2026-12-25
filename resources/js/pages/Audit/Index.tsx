@@ -182,6 +182,7 @@ const verbs: Record<string, Verb> = {
     'backup.download': verb('downloaded a backup of', 'download a backup of'),
     'backup.delete': verb('deleted a backup of', 'delete a backup of'),
     'backup.expire': verb('deleted', 'delete'),
+    'backup.check': verb('opened', 'open'),
     'backup.plan': verb('changed the backup schedule of', 'change the backup schedule of'),
     'restore.start': verb('asked to restore a backup of', 'ask to restore a backup of'),
     'restore.finish': verb('restored a backup of', 'restore a backup of'),
@@ -1188,8 +1189,8 @@ function EntryFacts({ entry }: { entry: AuditEntry }) {
     }
     if (meta.changed) rows.push({ label: 'Changed', value: meta.changed.join(', ') });
     if (meta.names) {
-        const label =
-            entry.action === 'site.delete' ? 'Databases' : entry.action.startsWith('backup.') ? 'Sites' : 'Moved';
+        const labels: Record<string, string> = { 'site.delete': 'Databases', 'backup.check': 'Backups' };
+        const label = labels[entry.action] ?? (entry.action.startsWith('backup.') ? 'Sites' : 'Moved');
         rows.push({ label, value: meta.names.join(', ') });
     }
     if (meta.required_scope || meta.held_scope) {

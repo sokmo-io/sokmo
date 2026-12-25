@@ -72,10 +72,9 @@ async fn deliver(app: &Application, event: &str, delivery: &str, body: &str) -> 
 
 fn build_on_github(app: &Application) -> Arc<FakeHttpClient> {
     let http = Arc::new(FakeHttpClient::new());
-    for _ in 0..6 {
-        http.respond(201, r#"{"token":"ghs_test","expires_at":"2026-12-19T12:00:00Z"}"#);
-        http.respond(200, support::artifacts_json(SHA));
-    }
+    support::github_branch(&http, "main", SHA);
+    support::github_runs(&http, &[], &[]);
+    support::github_build(&http, 555, SHA);
     app.swap(GitHub::fake(Arc::clone(&http)));
     http
 }
@@ -136,7 +135,7 @@ async fn a_retried_job_does_not_deploy_its_build_again(app: Application) -> lara
 
     app.assert_database_count("deployments", 1).await;
     queue.assert_pushed_times::<RunDeployment>(1);
-    assert_eq!(http.requests().len(), 2);
+    assert_eq!(http.requests().len(), 4);
 
     // A job that ends for good after it started the deploy has nothing to report.
     deploy_run(&site, Some(1))
@@ -153,10 +152,11 @@ async fn a_re_run_and_a_manual_deploy_of_the_same_release_still_deploy(app: Appl
     let (user, team) = support::owner().await?;
     support::github_app(&team).await?;
     let site = Site::factory().recycle(&team).create().await?;
-    build_on_github(&app);
+    let http = build_on_github(&app);
 
     app.job(deploy_run(&site, Some(1))).await.assert_succeeded();
     finish_deployments().await?;
+    support::github_attempt(&http, 555, 2, SHA);
     app.job(deploy_run(&site, Some(2))).await.assert_succeeded();
     app.assert_database_count("deployments", 2).await;
 
@@ -374,7 +374,8 @@ async fn an_older_build_that_a_person_starts_again_is_deployed(app: Application)
     let _queue = queue::fake();
     let (_, team) = support::owner().await?;
     support::github_app(&team).await?;
-    build_on_github(&app);
+    let http = build_on_github(&app);
+    support::github_attempt(&http, 555, 2, SHA);
     let (site, mut releases) = support::site_with_releases(&team, 1).await?;
     support::built_by_run(&mut releases[0], 556).await?;
     let again = |run_attempt| DeployWorkflowRun {
@@ -391,6 +392,7 @@ async fn an_older_build_that_a_person_starts_again_is_deployed(app: Application)
     app.assert_database_count("deployments", 1).await;
 
     app.travel_to(laravel::now().plus(5.minutes()));
+    support::github_attempt(&http, 555, 3, SHA);
     app.job(again(3)).await.assert_succeeded();
     app.assert_database_count("deployments", 2).await;
     Ok(())
@@ -404,7 +406,7 @@ async fn a_build_started_again_does_not_replace_a_newer_one_that_went_live_while
     let _queue = queue::fake();
     let (owner, team) = support::owner().await?;
     support::github_app(&team).await?;
-    build_on_github(&app);
+    support::github_attempt(&build_on_github(&app), 555, 2, SHA);
     let (site, mut releases) = support::site_with_releases(&team, 1).await?;
     support::built_by_run(&mut releases[0], 556).await?;
     deploy(&site, &releases[0], Trigger::Push, Actor::GitHub).await?;
@@ -523,7 +525,7 @@ async fn a_job_queued_before_the_upgrade_deploys_the_attempt_it_was_queued_for(
     let (_, team) = support::owner().await?;
     support::github_app(&team).await?;
     let site = Site::factory().recycle(&team).create().await?;
-    build_on_github(&app);
+    support::github_attempt(&build_on_github(&app), 555, 2, SHA);
     for delivery_id in ["workflow_run:555:1", "workflow_run:555:2", "workflow_run:5551:3"] {
         create!(GitHubDelivery {
             delivery_id,
@@ -567,6 +569,63 @@ async fn a_repeated_installation_delivery_changes_nothing(app: Application) -> l
     Ok(())
 }
 
+/// The page of the site says that no build arrives, from the message on and until the app is there again.
+#[laravel::test]
+async fn a_site_says_that_the_app_was_removed(app: Application) -> laravel::Result<()> {
+    let (owner, team) = support::owner().await?;
+    support::github_app(&team).await?;
+    let (mut site, _) = support::site_with_releases(&team, 1).await?;
+    update!(site {
+        repository_id: 4242_u64
+    })
+    .await?;
+    let url = format!("/sites/{}", site.public_id);
+    for (delivery, action, lost) in [
+        ("d-1", "created", false),
+        ("d-2", "deleted", true),
+        ("d-3", "created", false),
+        ("d-4", "suspend", true),
+    ] {
+        deliver(&app, "installation", delivery, &installation_body(action))
+            .await
+            .assert_ok();
+        let page = app.get(&url).acting_as(&owner).await.assert_inertia();
+        assert_eq!(page.prop("site.repository_lost"), Some(&json!(lost)), "{action}");
+    }
+    Ok(())
+}
+
+/// GitHub's answer about the run is older than its message. The build is not lost for that.
+#[laravel::test]
+async fn an_older_answer_about_a_run_is_asked_again(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (_, team) = support::owner().await?;
+    support::github_app(&team).await?;
+    let site = Site::factory().recycle(&team).create().await?;
+    let http = build_on_github(&app);
+    app.job(deploy_run(&site, Some(2)))
+        .await
+        .assert_released_after(1.minutes());
+    app.assert_database_count("deployments", 0).await;
+    queue.assert_nothing_pushed();
+
+    // It knows the attempt, but not yet that it is done.
+    let running = support::workflow_run_json(555, SHA, "main", "push", "success", 4242)
+        .replace(r#""run_attempt":1"#, r#""run_attempt":2"#)
+        .replace(r#""status":"completed""#, r#""status":"in_progress""#)
+        .replace(r#""conclusion":"success""#, r#""conclusion":null"#);
+    http.always("/actions/runs/555", 200, running);
+    http.always("/runs/555/artifacts", 200, support::artifacts_json(SHA));
+    app.job(deploy_run(&site, Some(2)))
+        .await
+        .assert_released_after(1.minutes());
+
+    support::github_attempt(&http, 555, 2, SHA);
+    app.job(deploy_run(&site, Some(2))).attempt(2).await.assert_succeeded();
+    app.assert_database_count("deployments", 1).await;
+    Ok(())
+}
+
 #[laravel::test]
 async fn rebuilding_a_commit_records_a_separate_artifact_without_changing_the_first(
     app: Application,
@@ -576,12 +635,12 @@ async fn rebuilding_a_commit_records_a_separate_artifact_without_changing_the_fi
     support::github_app(&team).await?;
     let site = Site::factory().recycle(&team).create().await?;
     let http = Arc::new(FakeHttpClient::new());
-    for id in [9001, 9002, 9002] {
-        http.respond(201, r#"{"token":"example","expires_at":"2026-12-19T12:00:00Z"}"#);
-        http.respond(200, support::artifacts_json(SHA).replace("9001", &id.to_string()));
-    }
-    app.swap(GitHub::fake(http));
-    for attempt in 1..=3 {
+    support::github_branch(&http, "main", SHA);
+    app.swap(GitHub::fake(http.clone()));
+    for (attempt, id) in [(1, "9001"), (2, "9002"), (3, "9002")] {
+        support::github_attempt(&http, 555, attempt, SHA);
+        let artifacts = support::artifacts_json(SHA).replace("9001", id);
+        http.always("/runs/555/artifacts", 200, artifacts);
         let mut job = deploy_run(&site, Some(attempt));
         job.message = format!("Build {attempt}");
         app.job(job).await.assert_succeeded();

@@ -97,26 +97,48 @@ pub struct TokenRequest {
     /// Repository names (without the owner) the token is limited to.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub repositories: Vec<String>,
+    /// IDs of the repositories the token is limited to. They stay when a repository is renamed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub repository_ids: Vec<u64>,
     /// Permission name to level, at most what the app was granted.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub permissions: BTreeMap<String, String>,
 }
 
 impl TokenRequest {
-    /// A token that can only read Actions of every repository of the installation, to look for builds.
+    /// A token to look for builds: it reads Actions, and contents to know which commits a branch has.
     pub fn builds() -> Self {
+        Self::reads(&["actions", "contents"])
+    }
+
+    /// A token that only reads Actions artifacts: the least a download needs.
+    pub fn artifacts() -> Self {
+        Self::reads(&["actions"])
+    }
+
+    fn reads(permissions: &[&str]) -> Self {
         Self {
-            repositories: Vec::new(),
-            permissions: BTreeMap::from([("actions".to_owned(), "read".to_owned())]),
+            permissions: permissions
+                .iter()
+                .map(|name| ((*name).to_owned(), "read".to_owned()))
+                .collect(),
+            ..Self::default()
         }
     }
 
-    /// A token that can only read Actions artifacts of one repository: the least a deploy needs.
-    pub fn artifacts_for(repo: &RepoName) -> Self {
-        Self {
-            repositories: vec![repo.name().to_owned()],
-            permissions: BTreeMap::from([("actions".to_owned(), "read".to_owned())]),
-        }
+    /// The same for one repository, by its short name. The owner is not part of the question: compare
+    /// [`InstallationToken::repositories`].
+    #[must_use]
+    pub fn of_name(mut self, repo: &RepoName) -> Self {
+        self.repositories = vec![repo.name().to_owned()];
+        self
+    }
+
+    /// The same for one repository, whatever its name is now.
+    #[must_use]
+    pub fn of_id(mut self, id: u64) -> Self {
+        self.repository_ids = vec![id];
+        self
     }
 }
 
@@ -130,6 +152,9 @@ pub struct InstallationToken {
     /// `all` or `selected`.
     #[serde(default)]
     pub repository_selection: Option<String>,
+    /// The repositories it reads, when the request named some.
+    #[serde(default)]
+    pub repositories: Vec<crate::webhook::InstallationRepository>,
 }
 
 /// The workflow run an artifact came from.
@@ -143,6 +168,18 @@ pub struct ArtifactRun {
     /// The commit the run built.
     #[serde(default)]
     pub head_sha: Option<String>,
+    /// The repository that has the run.
+    #[serde(default)]
+    pub repository_id: Option<u64>,
+    /// The repository whose code it built: another one for a pull request from a fork.
+    #[serde(default)]
+    pub head_repository_id: Option<u64>,
+}
+
+impl ArtifactRun {
+    fn is_of_fork(&self) -> bool {
+        self.head_repository_id != self.repository_id
+    }
 }
 
 /// An Actions artifact.
@@ -183,27 +220,19 @@ pub struct RunDetails {
     pub repository: crate::webhook::Repository,
 }
 
-/// The unexpired builds of `branch` among `artifacts`, newest first: named `prefix` plus a 40-character commit SHA.
-pub fn branch_builds(artifacts: &[Artifact], prefix: &str, branch: &str) -> Vec<Artifact> {
-    let mut builds: Vec<Artifact> = artifacts
-        .iter()
-        .filter(|artifact| !artifact.expired)
-        .filter(|artifact| {
-            artifact
-                .name
-                .strip_prefix(prefix)
-                .is_some_and(|sha| sha.len() == 40 && sha.bytes().all(|byte| byte.is_ascii_hexdigit()))
-        })
-        .filter(|artifact| {
-            artifact
-                .workflow_run
-                .as_ref()
-                .is_some_and(|run| run.head_branch.as_deref() == Some(branch))
-        })
-        .cloned()
-        .collect();
-    builds.sort_by_key(|artifact| std::cmp::Reverse(artifact.id));
-    builds
+#[derive(Deserialize)]
+struct RunPage {
+    total_count: usize,
+    workflow_runs: Vec<RunDetails>,
+}
+
+/// Runs of a branch, from [`GitHubClient::successful_runs`].
+#[derive(Debug)]
+pub struct BranchRuns {
+    /// The runs that may deploy, the last finished one first.
+    pub runs: Vec<RunDetails>,
+    /// Whether GitHub has more than were read.
+    pub more: bool,
 }
 
 #[derive(Deserialize)]
@@ -399,48 +428,132 @@ impl<C: HttpClient> GitHubClient<C> {
     /// Returns [`Error::ArtifactNotFound`], [`Error::ArtifactExpired`], or the errors of
     /// [`GitHubClient::list_repo_artifacts`].
     pub async fn find_repo_artifact(&self, token: &Secret, repo: &RepoName, name: &str) -> Result<Artifact, Error> {
-        let artifacts = self.list_repo_artifacts(token, repo, Some(name)).await?;
+        let mut artifacts = self.list_repo_artifacts(token, repo, Some(name)).await?;
+        artifacts.retain(|artifact| !artifact.workflow_run.as_ref().is_some_and(ArtifactRun::is_of_fork));
         pick_artifact(artifacts, name)
     }
 
-    /// The newest unexpired artifact named `prefix` plus a 40-character commit SHA that a run on
-    /// `branch` uploaded: the latest build to deploy. `None` when the branch has none.
+    /// The runs that finished with success on what GitHub calls `branch` and that a push or a person started
+    /// (`GET /repos/{owner}/{repo}/actions/runs`), up to `pages` of 100 for each of the two events. GitHub
+    /// leaves out all others, so no number of pull requests can hide one. With `since` (ISO 8601) only runs
+    /// that were created after it.
+    ///
+    /// A tag can have the name of the branch: ask [`GitHubClient::has_commit`] too.
     ///
     /// # Errors
     ///
-    /// Returns the errors of [`GitHubClient::list_repo_artifacts`].
-    pub async fn latest_branch_artifact(
+    /// Returns [`Error::Api`], [`Error::Decode`] or [`Error::Transport`].
+    pub async fn successful_runs(
         &self,
         token: &Secret,
         repo: &RepoName,
-        prefix: &str,
         branch: &str,
-    ) -> Result<Option<Artifact>, Error> {
-        Ok(self
-            .branch_artifacts(token, repo, prefix, branch)
-            .await?
-            .into_iter()
-            .next())
+        since: Option<&str>,
+        pages: usize,
+    ) -> Result<BranchRuns, Error> {
+        let created = since.map(|since| format!(">={since}"));
+        let per_page = PER_PAGE.to_string();
+        let mut found = BranchRuns {
+            runs: Vec::new(),
+            more: false,
+        };
+        for event in crate::webhook::DEPLOYABLE_RUN_EVENTS {
+            let mut read = 0;
+            for page in 1..=pages {
+                let number = page.to_string();
+                let mut query = vec![
+                    ("branch", branch),
+                    ("event", event),
+                    ("status", "success"),
+                    ("per_page", &per_page),
+                    ("page", &number),
+                ];
+                if let Some(created) = &created {
+                    query.push(("created", created));
+                }
+                let url = self.url(&["repos", repo.owner(), repo.name(), "actions", "runs"], &query)?;
+                let response = self
+                    .http
+                    .send(self.request(Method::Get, url, Some(token.clone())))
+                    .await?;
+                let batch: RunPage = decode(&expect_status(response, 200)?)?;
+                let last = batch.workflow_runs.len() < PER_PAGE;
+                read += batch.workflow_runs.len();
+                found.runs.extend(batch.workflow_runs);
+                if last || read >= batch.total_count {
+                    break;
+                }
+                found.more |= page == pages;
+            }
+        }
+        found.runs.retain(|details| {
+            details.run.is_deployable(details.repository.id) && details.run.head_branch.as_deref() == Some(branch)
+        });
+        found.runs.sort_by(|a, b| {
+            let when = |details: &RunDetails| (details.run.updated_at.clone(), details.run.id);
+            when(b).cmp(&when(a))
+        });
+        Ok(found)
     }
 
-    /// Every unexpired build of `branch` among the repository's newest artifacts, newest first, by the same
-    /// rules as [`GitHubClient::latest_branch_artifact`].
+    /// Whether `branch` has the commit `sha`: as its newest one, which takes one question, or further back,
+    /// which takes a second one. `false` too when there is no such branch.
+    ///
+    /// The branch name of a run does not say that. A tag called `main` gives its runs the same name.
     ///
     /// # Errors
     ///
-    /// Returns the errors of [`GitHubClient::list_repo_artifacts`].
-    pub async fn branch_artifacts(
-        &self,
-        token: &Secret,
-        repo: &RepoName,
-        prefix: &str,
-        branch: &str,
-    ) -> Result<Vec<Artifact>, Error> {
-        Ok(branch_builds(
-            &self.list_repo_artifacts(token, repo, None).await?,
-            prefix,
-            branch,
-        ))
+    /// Returns [`Error::Api`], [`Error::Decode`] or [`Error::Transport`].
+    pub async fn has_commit(&self, token: &Secret, repo: &RepoName, branch: &str, sha: &str) -> Result<bool, Error> {
+        #[derive(Deserialize)]
+        struct Reference {
+            #[serde(rename = "ref")]
+            name: String,
+            object: Tip,
+        }
+        #[derive(Deserialize)]
+        struct Tip {
+            sha: String,
+        }
+        #[derive(Deserialize)]
+        struct Comparison {
+            status: String,
+        }
+
+        let mut path = vec!["repos", repo.owner(), repo.name(), "git", "ref", "heads"];
+        path.extend(branch.split('/'));
+        let url = self.url(&path, &[])?;
+        let response = self
+            .http
+            .send(self.request(Method::Get, url, Some(token.clone())))
+            .await?;
+        if response.status == 404 {
+            return Ok(false);
+        }
+        let reference: Reference = decode(&expect_status(response, 200)?)?;
+        if reference.name != format!("refs/heads/{branch}") {
+            return Ok(false);
+        }
+        let tip = reference.object.sha;
+        if tip.eq_ignore_ascii_case(sha) {
+            return Ok(true);
+        }
+
+        // Only the first page names the changed files, and nobody needs them here.
+        let url = self.url(
+            &["repos", repo.owner(), repo.name(), "compare", &format!("{sha}...{tip}")],
+            &[("per_page", "1"), ("page", "2")],
+        )?;
+        let response = self
+            .http
+            .send(self.request(Method::Get, url, Some(token.clone())))
+            .await?;
+        // The two have no commit in common.
+        if response.status == 404 {
+            return Ok(false);
+        }
+        let comparison: Comparison = decode(&expect_status(response, 200)?)?;
+        Ok(matches!(comparison.status.as_str(), "ahead" | "identical"))
     }
 
     /// One workflow run (`GET /repos/{owner}/{repo}/actions/runs/{run_id}`), to check that a build found through

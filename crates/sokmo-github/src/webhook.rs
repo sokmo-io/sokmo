@@ -277,7 +277,7 @@ pub struct WorkflowRun {
     /// The workflow name.
     #[serde(default)]
     pub name: Option<String>,
-    /// The branch the run built.
+    /// The branch the run built, or the tag: GitHub puts both here by their short name.
     #[serde(default)]
     pub head_branch: Option<String>,
     /// The commit the run built; becomes `releases.sha`.
@@ -324,7 +324,7 @@ pub struct HeadRepository {
 
 /// The `workflow_run.event` values that may deploy: a push to the repository and a manual run, which both need
 /// write access. Everything else, `pull_request` above all, can run code from outside the repository.
-const DEPLOYABLE_RUN_EVENTS: [&str; 2] = ["push", "workflow_dispatch"];
+pub(crate) const DEPLOYABLE_RUN_EVENTS: [&str; 2] = ["push", "workflow_dispatch"];
 
 /// The `workflow_run` event.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

@@ -9,7 +9,11 @@ use crate::http::handlers;
 use crate::models::{
     Deployment, DeploymentStatus, DeploymentStep, Release, Site, SitePolicy, StepStatus, Trigger, User,
 };
-use crate::services::github::{GitHub, LatestBuild};
+use crate::services::github::{GitHub, GitHubError, LatestBuild, NotConnected, RepositoryLost};
+
+/// Waiting builds that Deploy now compares with the branch, at most three questions each.
+const COMPARED: usize = 5;
+const ANOTHER_BRANCH: &str = "Somebody chose another branch meanwhile. Review the deploy again.";
 
 #[laravel::query]
 pub struct Preview {
@@ -21,6 +25,39 @@ pub struct Preview {
 enum Found {
     Release(Release),
     Build(LatestBuild),
+}
+
+/// Deploy now offers only a commit that the branch has. The live release is on the server already, so it needs no
+/// question.
+async fn still_wanted(github: &GitHub, site: &Site, release: &Release) -> laravel::Result<bool> {
+    Ok(site.current_release_id == Some(release.id) || github.on_branch(site, &release.sha).await?)
+}
+
+/// The release to offer, and those that the branch has no more.
+async fn target(github: &GitHub, site: &Site) -> laravel::Result<(Option<Release>, Vec<u64>)> {
+    let mut gone = Vec::new();
+    while gone.len() < COMPARED {
+        let Some(release) = deployments::deploy_target_without(site, &gone).await? else {
+            break;
+        };
+        if still_wanted(github, site, &release).await? {
+            return Ok((Some(release), gone));
+        }
+        gone.push(release.id);
+    }
+    Ok((None, gone))
+}
+
+fn could_not_check(error: &laravel::Error) -> String {
+    if error.is::<RepositoryLost>() {
+        error.to_string()
+    } else if error.is::<NotConnected>() {
+        format!("{error} Or choose a release under Deployments.")
+    } else if GitHubError::is_temporary(error) {
+        "GitHub does not answer at the moment. Try again in a minute, or choose a release under Deployments.".to_owned()
+    } else {
+        "Could not check builds. Check the GitHub App and repository access.".to_owned()
+    }
 }
 
 /// Reading the plan must not create a release or change which releases can be restored.
@@ -35,7 +72,7 @@ pub async fn show(
         return Ok(Json(json!({ "error": error.to_string() })));
     }
     site.load((Site::server, Site::current_release)).await?;
-    let release = if input.sha.is_some() || input.release_id.is_some() {
+    let (release, gone) = if input.sha.is_some() || input.release_id.is_some() {
         let mut query = site.releases();
         if let Some(sha) = input.sha {
             query = query.filter(Release::sha.eq(sha));
@@ -43,9 +80,16 @@ pub async fn show(
         if let Some(id) = input.release_id {
             query = query.filter(Release::id.eq(id));
         }
-        Some(query.order_by(Release::id.desc()).first_or_fail().await?)
+        // A person picked this one, and an old commit is fine then.
+        (
+            Some(query.order_by(Release::id.desc()).first_or_fail().await?),
+            Vec::new(),
+        )
     } else {
-        deployments::deploy_target(&site).await?
+        match target(&github, &site).await {
+            Ok(target) => target,
+            Err(error) => return Ok(Json(json!({ "error": could_not_check(&error) }))),
+        }
     };
     let found = match release {
         Some(release) => Found::Release(release),
@@ -53,19 +97,28 @@ pub async fn show(
             Ok(Some(build)) => Found::Build(build),
             // Every build was tried and none is live: the newest one may work now, for example
             // after a missing extension was added. The review says that it failed.
-            Ok(None) => match deployments::last_tried(&site).await? {
-                Some(release) => Found::Release(release),
-                None => {
-                    return Ok(Json(
-                        json!({"error":format!("No successful build of {} yet.",site.branch)}),
-                    ));
+            Ok(None) => {
+                let tried = deployments::last_tried(&site).await?;
+                let nothing = if tried.is_none() && gone.is_empty() {
+                    format!("No successful build of {} yet.", site.branch)
+                } else {
+                    format!(
+                        "The commit of the newest build is not on the branch {} any more. Push a commit, or choose a \
+                         release under Deployments.",
+                        site.branch
+                    )
+                };
+                let wanted = match &tried {
+                    Some(release) if !gone.contains(&release.id) => still_wanted(&github, &site, release).await,
+                    _ => Ok(false),
+                };
+                match (tried, wanted) {
+                    (Some(release), Ok(true)) => Found::Release(release),
+                    (_, Ok(_)) => return Ok(Json(json!({ "error": nothing }))),
+                    (_, Err(error)) => return Ok(Json(json!({ "error": could_not_check(&error) }))),
                 }
-            },
-            Err(_) => {
-                return Ok(Json(
-                    json!({"error":"Could not check builds. Check the GitHub App and repository access."}),
-                ));
             }
+            Err(error) => return Ok(Json(json!({ "error": could_not_check(&error) }))),
         },
     };
     let release_id = match &found {
@@ -142,6 +195,10 @@ pub struct DeploySite {
     pub live_id: Option<u64>,
     pub release_id: Option<u64>,
     pub artifact_id: Option<u64>,
+    /// A person picked this release. Otherwise it is what Deploy now offered.
+    pub chosen: Option<bool>,
+    /// The one that the window showed.
+    pub branch: Option<String>,
 }
 
 pub async fn store(
@@ -157,7 +214,11 @@ pub async fn store(
     {
         invalid!(deploy => "The live release changed. Review the deploy again.");
     }
+    if input.chosen != Some(true) && input.branch.as_ref() != Some(&site.branch) {
+        invalid!(deploy => ANOTHER_BRANCH);
+    }
     let query = site.releases().filter(Release::sha.eq(&input.sha));
+    let mut verified = false;
     let release = if let Some(id) = input.release_id {
         let Some(release) = query.filter(Release::id.eq(id)).first().await? else {
             invalid!(deploy => "The build changed. Review the deploy again.");
@@ -177,12 +238,15 @@ pub async fn store(
         if let Some(release) = matches.pop() {
             release
         } else {
-            let Ok(Some(build)) = github.latest_build(&site).await else {
-                invalid!(deploy => "No verified build found. Check GitHub and try again.");
+            let build = match github.latest_build(&site).await {
+                Ok(Some(build)) => build,
+                Err(error) if error.is::<RepositoryLost>() => invalid!(deploy => error.to_string()),
+                _ => invalid!(deploy => "No verified build found. Check GitHub and try again."),
             };
             if build.sha != input.sha || input.artifact_id.is_some_and(|id| build.artifact.id != id) {
                 invalid!(deploy => "The newest build changed. Review the deploy again.");
             }
+            verified = true;
             Release::for_artifact(
                 &site,
                 &build.sha,
@@ -194,7 +258,27 @@ pub async fn store(
             .await?
         }
     };
-    let deployment = match deployments::deploy(&site, &release, Trigger::Manual, Actor::User(&user)).await {
+    let chosen = input.chosen == Some(true) && !verified;
+    if !verified && !chosen {
+        match still_wanted(&github, &site, &release).await {
+            Ok(true) => {}
+            Ok(false) => invalid!(deploy => format!(
+                "The commit {} is not on the branch {} any more. Review the deploy again.",
+                release.short_sha(), site.branch
+            )),
+            Err(error) => invalid!(deploy => could_not_check(&error)),
+        }
+    }
+    let actor = Actor::User(&user);
+    let started = if chosen {
+        deployments::deploy(&site, &release, Trigger::Manual, actor).await
+    } else {
+        deployments::deploy_suggested(&site, &release, actor).await
+    };
+    let deployment = match started {
+        Err(error) if error.is::<deployments::NoLongerWanted>() => {
+            invalid!(deploy => ANOTHER_BRANCH)
+        }
         Err(error) if error.is::<SiteBusy>() || error.is::<NotSetUp>() || error.is::<deployments::ReleaseChanged>() => {
             invalid!(deploy => error.to_string())
         }

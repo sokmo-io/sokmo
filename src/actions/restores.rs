@@ -23,8 +23,10 @@ use sokmo_engine::restore::{Copy, Download, RESTORE_AGENT, copy_name};
 
 use super::databases::not_yet;
 use super::{
-    agent_updates, backup_plans, backups, database_people, database_programs, deploy_changes, deployments,
-    php_versions, restore_tests, site_data, storage,
+    agent_updates, backup_plans,
+    backup_seals::{self, File},
+    backups, database_people, database_programs, deploy_changes, deployments, php_versions, restore_tests, site_data,
+    storage,
 };
 use crate::jobs::MoveRestore;
 use crate::models::{
@@ -1000,6 +1002,29 @@ async fn prepare(resolver: &Resolver, site: &Site, restore: &BackupRestore) -> R
         };
         Why::of_backup(problem.message())
     })?;
+    if let Some(left) = Box::pin(backup_seals::settle_older(&bucket, &backup))
+        .await
+        .map_err(unexpected)?
+    {
+        return Err(format!(
+            "Sokmo checks the older backups in {} first, and has no answer yet about {}. Try again in a few minutes.",
+            connection.bucket,
+            backup_seals::name(&left)
+        )
+        .into());
+    }
+    let what = match backup_seals::claim(&backup, &file_key).await.map_err(unexpected)? {
+        File::Own => None,
+        File::OfAnother => Some("is the file of another backup"),
+        File::Replaced | File::Unreadable => Some("is not the one that Sokmo put there for this backup"),
+    };
+    if let Some(what) = what {
+        return Err(Why::of_backup(format!(
+            "The file in {} {what}, so it is not restored. Choose another backup, and check who can write to the \
+             bucket.",
+            connection.bucket
+        )));
+    }
     let url = bucket
         .download_url(object, &backup.file_name(), LINK_VALID)
         .map_err(|error| error.to_string())?;

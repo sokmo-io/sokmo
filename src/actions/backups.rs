@@ -23,7 +23,9 @@ use tokio::time::timeout;
 
 use super::status_report::array;
 use super::{
-    agent_updates, backup_plans, database_programs, php_versions, restore_tests, restores, site_data, storage,
+    agent_updates, backup_plans,
+    backup_seals::{self, File},
+    database_programs, php_versions, restore_tests, restores, site_data, storage,
 };
 use crate::jobs::{FollowBackup, StartBackup};
 use crate::models::{
@@ -945,7 +947,17 @@ async fn store(resolver: &Resolver, backup: &Backup) -> Result<Result<(), String
         Err(error) => return Err(error),
     }
     Ok(match bucket.size(key).await? {
-        Some(size) if size == bytes => Ok(()),
+        Some(size) if size == bytes => match Box::pin(backup_seals::claim_stored(&bucket, key, backup)).await? {
+            File::Own => Ok(()),
+            File::Unreadable => Err(
+                "The file in storage does not open with the backup key, so Sokmo threw it away. Try again.".to_owned(),
+            ),
+            File::Replaced | File::OfAnother => Err(
+                "The server sent a file with the key of another backup, so Sokmo threw it away. Check who can sign \
+                     in to this server."
+                    .to_owned(),
+            ),
+        },
         Some(_) => Err("The file in storage does not have the size of the backup, so Sokmo threw it away.".to_owned()),
         None => Err("The backup is not in storage. A clean-up rule of the bucket can remove uploads.".to_owned()),
     })

@@ -940,6 +940,25 @@ export default function SitesShow({
                 </Banner>
             )}
 
+            {site.repository_lost && (
+                <Banner
+                    tone="warning"
+                    title={`Sokmo can no longer reach ${site.repository} on GitHub`}
+                    actions={
+                        canManage && (
+                            <Button size="sm" variant="default" href="/github">
+                                GitHub connection
+                            </Button>
+                        )
+                    }
+                >
+                    The site keeps running, but new builds do not go live.{' '}
+                    {canManage
+                        ? 'Give the GitHub App access to this repository again.'
+                        : 'Ask an owner or admin to give the GitHub App access to this repository again.'}
+                </Banner>
+            )}
+
             {php_limit && tab === 'overview' && <RanOut siteId={site.id} limit={php_limit} />}
 
             {app_news && tab === 'overview' && <AppNews siteId={site.id} news={app_news} canManage={canManage} />}

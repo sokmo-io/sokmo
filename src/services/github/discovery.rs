@@ -191,6 +191,7 @@ impl GitHub {
         let request = TokenRequest {
             repositories: repo.map(|r| vec![r.name().to_owned()]).unwrap_or_default(),
             permissions: [(permission.into(), "read".into())].into(),
+            ..TokenRequest::default()
         };
         let token = self
             .client
@@ -312,6 +313,7 @@ impl GitHub {
         let request = TokenRequest {
             repositories: vec![repo.name().to_owned()],
             permissions: [("contents".into(), "read".into())].into(),
+            ..TokenRequest::default()
         };
         let token = self
             .client
@@ -374,6 +376,7 @@ impl GitHub {
         let request = TokenRequest {
             repositories: vec![repo.name().to_owned()],
             permissions: [("contents".into(), "read".into())].into(),
+            ..TokenRequest::default()
         };
         let token = self
             .client
@@ -560,7 +563,7 @@ fn names(value: &str) -> Vec<String> {
 }
 
 fn rust_binary(contents: &str) -> Option<String> {
-    let cargo: toml::Table = toml::from_str(contents).ok()?;
+    let cargo = crate::support::toml::read(contents)?;
     let name = |item: &toml::Value| binary(item.get("name")?.as_str()?);
     cargo
         .get("bin")

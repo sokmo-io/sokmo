@@ -91,13 +91,14 @@ async fn kept_on(server: &Server) -> laravel::Result<Vec<Site>> {
         .await
 }
 
-/// Lines of `name|bytes`. Anything else is left out.
+/// Lines of `name|bytes`. Anything else is left out, also a number that has no room in the table: it would
+/// stop the others too.
 pub fn parse(lines: &[String]) -> HashMap<String, u64> {
     lines
         .iter()
         .filter_map(|line| {
             let (name, bytes) = line.split_once('|')?;
-            Some((name.to_owned(), bytes.parse().ok()?))
+            Some((name.to_owned(), bytes.parse::<i64>().ok()?.try_into().ok()?))
         })
         .collect()
 }
@@ -138,7 +139,16 @@ mod tests {
 
     #[test]
     fn only_lines_with_a_name_and_a_number_count() {
-        let lines = ["shop|2048", "psql: error", "blog|much", "api|0"].map(str::to_owned);
+        let lines = [
+            "shop|2048",
+            "psql: error",
+            "blog|much",
+            "api|0",
+            "docs|99999999999999999999",
+            "wiki|9999999999999999999",
+            "news|-1",
+        ]
+        .map(str::to_owned);
         assert_eq!(parse(&lines), HashMap::from([("shop".into(), 2048), ("api".into(), 0)]));
     }
 }

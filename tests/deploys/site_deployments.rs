@@ -16,6 +16,7 @@ async fn deploying_a_commit_queues_a_deployment_with_its_steps(app: Application)
     let (user, team) = support::owner().await?;
     let (site, mut releases) = support::site_with_releases(&team, 2).await?;
     support::built_by_run(&mut releases[0], 901).await?;
+    has_every_commit(&app, &site).await?;
     let plan = app
         .get(format!("/sites/{}/deploy", site.public_id))
         .acting_as(&user)
@@ -34,7 +35,7 @@ async fn deploying_a_commit_queues_a_deployment_with_its_steps(app: Application)
     let response = app
         .post(format!("/sites/{}/deploy", site.public_id))
         .acting_as(&user)
-        .form([("sha", sha), ("live_sha", releases[1].sha.as_str())])
+        .form([("sha", sha), ("live_sha", releases[1].sha.as_str()), ("branch", "main")])
         .await;
 
     let deployment = Deployment::query()
@@ -104,13 +105,21 @@ async fn redeploy_is_identified_and_a_missing_sha_cannot_queue_work(app: Applica
     app.post(&url)
         .acting_as(&user)
         .from("/sites")
-        .form([("sha", &releases[1].sha), ("live_sha", &releases[0].sha)])
+        .form([
+            ("sha", &releases[1].sha),
+            ("live_sha", &releases[0].sha),
+            ("branch", &site.branch),
+        ])
         .await
         .assert_redirect_back_with_errors(&["deploy"]);
     queue.assert_nothing_pushed();
     app.post(&url)
         .acting_as(&user)
-        .form([("sha", &releases[1].sha), ("live_sha", &releases[1].sha)])
+        .form([
+            ("sha", &releases[1].sha),
+            ("live_sha", &releases[1].sha),
+            ("branch", &site.branch),
+        ])
         .await
         .assert_redirect();
     queue.assert_pushed_times::<RunDeployment>(1);
@@ -123,19 +132,12 @@ async fn a_site_without_a_release_deploys_the_latest_build_of_its_branch(app: Ap
     let (user, team) = support::owner().await?;
     support::github_app(&team).await?;
     let (site, _) = support::site_with_releases(&team, 0).await?;
-    let http = Arc::new(FakeHttpClient::new());
-    http.respond(201, r#"{"token":"ghs_test","expires_at":"2026-12-19T12:00:00Z"}"#);
-    http.respond(200, branch_artifacts(&site.branch));
-    // The newest build's run checks out: a push to this repository that succeeded.
-    http.respond(
-        200,
-        support::workflow_run_json(702, NEWEST, &site.branch, "push", "success", 4242),
-    );
+    let http = branch_with(&site, &[(NEWEST, "push", 4242), (OLDEST, "push", 4242)]);
     app.swap(GitHub::fake(Arc::clone(&http)));
 
     app.post(format!("/sites/{}/deploy", site.public_id))
         .acting_as(&user)
-        .form([("sha", NEWEST)])
+        .form([("sha", NEWEST), ("branch", "main")])
         .await
         .assert_redirect();
 
@@ -162,17 +164,7 @@ async fn builds_from_pull_requests_or_forks_are_skipped(app: Application) -> lar
     // The newest build came from a pull request, and the oldest one from a fork. Neither may be deployed,
     // also not when somebody asks for its commit.
     for sha in [NEWEST, OLDEST] {
-        let http = Arc::new(FakeHttpClient::new());
-        http.respond(201, r#"{"token":"ghs_test","expires_at":"2026-12-19T12:00:00Z"}"#);
-        http.respond(200, branch_artifacts(&site.branch));
-        http.respond(
-            200,
-            support::workflow_run_json(702, NEWEST, &site.branch, "pull_request", "success", 4242),
-        );
-        http.respond(
-            200,
-            support::workflow_run_json(700, OLDEST, &site.branch, "push", "success", 999),
-        );
+        let http = branch_with(&site, &[(NEWEST, "pull_request", 4242), (OLDEST, "push", 999)]);
         app.swap(GitHub::fake(Arc::clone(&http)));
 
         app.post(format!("/sites/{}/deploy", site.public_id))
@@ -189,15 +181,267 @@ async fn builds_from_pull_requests_or_forks_are_skipped(app: Application) -> lar
     Ok(())
 }
 
+/// A tag can be called like the branch, and GitHub gives its runs the same name. Its commit is not on the branch.
+#[laravel::test]
+async fn deploy_now_takes_only_a_commit_of_the_branch(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    support::github_app(&team).await?;
+    let (site, _) = support::site_with_releases(&team, 0).await?;
+    let http = branch_with(&site, &[(NEWEST, "push", 4242), (OLDEST, "workflow_dispatch", 4242)]);
+    support::github_branch(&http, &site.branch, OLDEST);
+    http.always(
+        format!("/compare/{NEWEST}...{OLDEST}?"),
+        200,
+        r#"{"status":"diverged"}"#,
+    );
+    app.swap(GitHub::fake(Arc::clone(&http)));
+    let url = format!("/sites/{}/deploy", site.public_id);
+    let plan = app.get(&url).acting_as(&user).await.json();
+    assert_eq!(plan["sha"], OLDEST);
+
+    http.always("/compare/", 503, "{}");
+    let plan = app.get(&url).acting_as(&user).await.json();
+    assert_eq!(
+        plan["error"],
+        "GitHub does not answer at the moment. Try again in a minute, or choose a release under Deployments."
+    );
+    http.always("/compare/", 403, "{}");
+    let plan = app.get(&url).acting_as(&user).await.json();
+    assert_eq!(
+        plan["error"],
+        "Could not check builds. Check the GitHub App and repository access."
+    );
+    Ok(())
+}
+
+/// A forced push took the commit away while its build waited for the site.
+#[laravel::test]
+async fn deploy_now_leaves_a_waiting_build_whose_commit_is_gone(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (user, team) = support::owner().await?;
+    support::github_app(&team).await?;
+    let (mut site, mut releases) = support::site_with_releases(&team, 2).await?;
+    for (release, run) in releases.iter_mut().zip([701, 702]) {
+        support::built_by_run(release, run).await?;
+    }
+    let (live, waiting) = (&releases[0], &releases[1]);
+    succeeded(&site, live).await?;
+    laravel::model::update!(site {
+        current_release_id: live.id
+    })
+    .await?;
+    let http = branch_with(&site, &[]);
+    support::github_branch(&http, &site.branch, NEWEST);
+    app.swap(GitHub::fake(Arc::clone(&http)));
+    let compared = |release: &Release, status: u16, body: &str| {
+        http.always(format!("/compare/{}...{NEWEST}?", release.sha), status, body);
+    };
+    let url = format!("/sites/{}/deploy", site.public_id);
+    let plan = async |query: String| app.get(format!("{url}{query}")).acting_as(&user).await.json();
+    let press = async |chosen: &str| {
+        app.post(&url)
+            .acting_as(&user)
+            .from("/sites")
+            .form([
+                ("sha", waiting.sha.as_str()),
+                ("release_id", &waiting.id.to_string()),
+                ("live_sha", &live.sha),
+                ("live_id", &live.id.to_string()),
+                ("chosen", chosen),
+            ])
+            .await
+    };
+
+    compared(waiting, 200, r#"{"status":"ahead"}"#);
+    assert_eq!(plan(String::new()).await["sha"], waiting.sha);
+
+    // The live one needs no question. It is on the server already.
+    compared(waiting, 200, r#"{"status":"diverged"}"#);
+    assert_eq!(plan(String::new()).await["sha"], live.sha);
+    press("0").await.assert_redirect_back_with_errors(&["deploy"]);
+    queue.assert_nothing_pushed();
+
+    compared(waiting, 503, "{}");
+    let said = plan(String::new()).await["error"].as_str().unwrap().to_owned();
+    assert!(said.starts_with("GitHub does not answer at the moment."), "{said}");
+    press("0").await.assert_redirect_back_with_errors(&["deploy"]);
+    queue.assert_nothing_pushed();
+
+    // Who picks it from the list wants this one.
+    let asked = http.requests().len();
+    let chosen = plan(format!("?release_id={}", waiting.id)).await;
+    assert_eq!(
+        (&chosen["sha"], &chosen["redeploy"]),
+        (&json!(waiting.sha), &json!(false))
+    );
+    press("1").await.assert_redirect();
+    queue.assert_pushed_times::<RunDeployment>(1);
+    let compared = http.requests()[asked..]
+        .iter()
+        .filter(|one| one.url.contains("/compare/"))
+        .count();
+    assert_eq!(compared, 0);
+    Ok(())
+}
+
+/// A person confirms what Deploy now offered. While GitHub answers about it, another one chooses another branch.
+#[laravel::test]
+async fn deploy_now_does_not_start_a_build_of_the_branch_from_before(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (user, team) = support::owner().await?;
+    support::github_app(&team).await?;
+    let (mut site, mut releases) = support::site_with_releases(&team, 2).await?;
+    support::built_by_run(&mut releases[1], 702).await?;
+    let (live, waiting) = (&releases[0], &releases[1]);
+    succeeded(&site, live).await?;
+    laravel::model::update!(site {
+        current_release_id: live.id
+    })
+    .await?;
+    let http = branch_with(&site, &[]);
+    http.always("/compare/", 200, r#"{"status":"ahead"}"#);
+    app.swap(GitHub::fake(Arc::clone(&http)));
+    let press = async |chosen: &str| {
+        app.post(format!("/sites/{}/deploy", site.public_id))
+            .acting_as(&user)
+            .from("/sites")
+            .form([
+                ("sha", waiting.sha.as_str()),
+                ("release_id", &waiting.id.to_string()),
+                ("live_sha", &live.sha),
+                ("live_id", &live.id.to_string()),
+                ("chosen", chosen),
+                ("branch", &site.branch),
+            ])
+            .await
+    };
+    http.hold("/compare/");
+    let choose = async {
+        while !http.requests().iter().any(|one| one.url.contains("/compare/")) {
+            tokio::task::yield_now().await;
+        }
+        let other = laravel::model::update!(Site::query().filter(Site::id.eq(site.id)) { branch: "production" });
+        other.await.unwrap();
+        http.let_go();
+    };
+    let (answer, ()) = tokio::join!(press("0"), choose);
+    answer.assert_redirect_back_with_errors(&["deploy"]);
+    queue.assert_nothing_pushed();
+
+    // The window still shows the branch from before, and the new one has the commit too.
+    support::github_branch(&http, "production", NEWEST);
+    press("0").await.assert_redirect_back_with_errors(&["deploy"]);
+    queue.assert_nothing_pushed();
+
+    // Who picks it from the list wants this one.
+    press("1").await.assert_redirect();
+    queue.assert_pushed_times::<RunDeployment>(1);
+    Ok(())
+}
+
+/// The owner removed the app, so nobody can say what is on the branch. That is not a yes.
+#[laravel::test]
+async fn deploy_now_needs_an_answer_about_the_branch(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (user, team) = support::owner().await?;
+    let mut connected = support::github_app(&team).await?;
+    laravel::model::update!(connected {
+        installation_id: None::<u64>
+    })
+    .await?;
+    let (mut site, mut releases) = support::site_with_releases(&team, 2).await?;
+    support::built_by_run(&mut releases[1], 702).await?;
+    let (live, waiting) = (&releases[0], &releases[1]);
+    succeeded(&site, live).await?;
+    laravel::model::update!(site {
+        current_release_id: live.id
+    })
+    .await?;
+    app.swap(GitHub::fake(Arc::new(FakeHttpClient::new())));
+    let url = format!("/sites/{}/deploy", site.public_id);
+    let press = async |release: &Release, chosen: &str| {
+        app.post(&url)
+            .acting_as(&user)
+            .from("/sites")
+            .form([
+                ("sha", release.sha.as_str()),
+                ("release_id", &release.id.to_string()),
+                ("live_sha", &live.sha),
+                ("live_id", &live.id.to_string()),
+                ("chosen", chosen),
+                ("branch", "main"),
+            ])
+            .await
+    };
+    let plan = app.get(&url).acting_as(&user).await.json();
+    let said = plan["error"].as_str().unwrap();
+    assert!(said.contains("The GitHub App is not connected"), "{said}");
+    press(waiting, "0").await.assert_redirect_back_with_errors(&["deploy"]);
+    queue.assert_nothing_pushed();
+
+    press(waiting, "1").await.assert_redirect();
+    queue.assert_pushed_times::<RunDeployment>(1);
+    Deployment::query().delete().await?;
+    // The live one is on the server already.
+    press(live, "0").await.assert_redirect();
+    queue.assert_pushed_times::<RunDeployment>(2);
+    Ok(())
+}
+
+/// Nothing is live, and the only build is of a commit that is gone.
+#[laravel::test]
+async fn deploy_now_says_that_the_only_build_is_not_on_the_branch(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    support::github_app(&team).await?;
+    let (mut site, mut releases) = support::site_with_releases(&team, 1).await?;
+    support::built_by_run(&mut releases[0], 702).await?;
+    laravel::model::update!(site {
+        current_release_id: None::<u64>,
+        setup_status: app::models::SetupStatus::Ok
+    })
+    .await?;
+    let http = branch_with(&site, &[]);
+    http.always("/compare/", 200, r#"{"status":"diverged"}"#);
+    app.swap(GitHub::fake(http));
+    let url = format!("/sites/{}/deploy", site.public_id);
+    let plan = app.get(&url).acting_as(&user).await.json();
+    let said = plan["error"].as_str().unwrap();
+    assert!(said.contains("not on the branch main any more"), "{said}");
+    Ok(())
+}
+
+/// A push starts a workflow for the tests, one for the style and so on. They have no build.
+#[laravel::test]
+async fn deploy_now_looks_behind_the_runs_of_other_workflows(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    support::github_app(&team).await?;
+    let (site, _) = support::site_with_releases(&team, 0).await?;
+    let http = Arc::new(FakeHttpClient::new());
+    support::github_branch(&http, &site.branch, NEWEST);
+    let runs: Vec<_> = (700..712)
+        .rev()
+        .map(|id| {
+            let run = support::workflow_run_json(id, NEWEST, &site.branch, "push", "success", 4242);
+            serde_json::from_str(&run).unwrap()
+        })
+        .collect();
+    support::github_runs(&http, &runs, &[(700, 9100, "2026-12-19T12:00:00Z".to_owned())]);
+    // What others upload to the repository is not asked for.
+    http.always("/actions/artifacts?", 500, "");
+    app.swap(GitHub::fake(http));
+    let url = format!("/sites/{}/deploy", site.public_id);
+    let plan = app.get(&url).acting_as(&user).await.json();
+    assert_eq!((&plan["sha"], &plan["artifact_id"]), (&json!(NEWEST), &json!(9100)));
+    Ok(())
+}
+
 #[laravel::test]
 async fn a_branch_without_a_build_cannot_be_deployed_yet(app: Application) -> laravel::Result<()> {
     let queue = queue::fake();
     let (user, team) = support::owner().await?;
     support::github_app(&team).await?;
     let (site, _) = support::site_with_releases(&team, 0).await?;
-    let http = Arc::new(FakeHttpClient::new());
-    http.respond(201, r#"{"token":"ghs_test","expires_at":"2026-12-19T12:00:00Z"}"#);
-    http.respond(200, branch_artifacts("some-other-branch"));
+    let http = branch_with(&site, &[]);
     app.swap(GitHub::fake(http));
 
     app.post(format!("/sites/{}/deploy", site.public_id))
@@ -247,12 +491,20 @@ async fn a_second_deploy_waits_for_the_first(app: Application) -> laravel::Resul
 
     app.post(format!("/sites/{}/deploy", site.public_id))
         .acting_as(&user)
-        .form([("sha", &releases[0].sha), ("live_sha", &releases[0].sha)])
+        .form([
+            ("sha", &releases[0].sha),
+            ("live_sha", &releases[0].sha),
+            ("branch", &site.branch),
+        ])
         .await
         .assert_redirect();
     app.post(format!("/sites/{}/deploy", site.public_id))
         .acting_as(&user)
-        .form([("sha", &releases[0].sha), ("live_sha", &releases[0].sha)])
+        .form([
+            ("sha", &releases[0].sha),
+            ("live_sha", &releases[0].sha),
+            ("branch", &site.branch),
+        ])
         .from(&format!("/sites/{}", site.public_id))
         .await
         .assert_redirect_back_with_errors(&["deploy"]);
@@ -334,28 +586,32 @@ const OLDEST: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 /// GitHub's list of the repository's artifacts: an older and a newer build of `branch`, an
 /// expired one, and a test report that is not a build.
-fn branch_artifacts(branch: &str) -> String {
-    let built = |id: u64, sha: &str, expired: bool| {
-        json!({
-            "id": id,
-            "name": format!("sokmo-{sha}"),
-            "size_in_bytes": 18_400_000,
-            "expired": expired,
-            "archive_download_url": format!("https://api.github.com/repos/acme/app/actions/artifacts/{id}/zip"),
-            "workflow_run": { "id": id - 8400, "head_branch": branch, "head_sha": sha },
+/// The site's branch with a build of each commit, the first one is the newest. Runs 702, 701 and so on have the
+/// artifacts 9102, 9101 and so on.
+/// The team's GitHub App, and a branch that has the commit of each release.
+async fn has_every_commit(app: &Application, site: &Site) -> laravel::Result<()> {
+    support::github_app(&site.team().first_or_fail().await?).await?;
+    let http = branch_with(site, &[]);
+    http.always("/compare/", 200, r#"{"status":"ahead"}"#);
+    app.swap(GitHub::fake(http));
+    Ok(())
+}
+
+fn branch_with(site: &Site, builds: &[(&str, &str, u64)]) -> Arc<FakeHttpClient> {
+    let http = Arc::new(FakeHttpClient::new());
+    support::github_branch(&http, &site.branch, builds.first().map_or(NEWEST, |(sha, ..)| sha));
+    let runs: Vec<_> = (0..)
+        .zip(builds)
+        .map(|(n, (sha, event, repository))| {
+            let run = support::workflow_run_json(702 - n, sha, &site.branch, event, "success", *repository);
+            serde_json::from_str(&run).unwrap()
         })
-    };
-    json!({
-        "total_count": 4,
-        "artifacts": [
-            built(9103, "cccccccccccccccccccccccccccccccccccccccc", true),
-            built(9102, NEWEST, false),
-            { "id": 9101, "name": "coverage", "size_in_bytes": 10, "expired": false,
-              "archive_download_url": "https://api.github.com/repos/acme/app/actions/artifacts/9101/zip" },
-            built(9100, OLDEST, false),
-        ],
-    })
-    .to_string()
+        .collect();
+    let artifacts: Vec<_> = (0..runs.len() as u64)
+        .map(|n| (702 - n, 9102 - n, "2026-12-19T12:00:00Z".to_owned()))
+        .collect();
+    support::github_runs(&http, &runs, &artifacts);
+    http
 }
 
 fn deployment_is_queued(deployment: &Deployment, actor: &str, team_id: u64) {
@@ -430,6 +686,7 @@ async fn preview_skips_failed_attempts_and_warns_on_an_explicit_retry(app: Appli
     for (i, release) in releases.iter_mut().enumerate() {
         support::built_by_run(release, 901 + i as u64).await?;
     }
+    has_every_commit(&app, &site).await?;
     for (release, status) in [
         (&releases[0], DeploymentStatus::Succeeded),
         (&releases[2], DeploymentStatus::RolledBack),
@@ -527,13 +784,8 @@ async fn github_fallback_does_not_suggest_a_failed_sha_again(app: Application) -
         status: DeploymentStatus::Failed
     })
     .await?;
-    let http = Arc::new(FakeHttpClient::new());
-    http.respond(201, r#"{"token":"ghs_test","expires_at":"2026-12-19T12:00:00Z"}"#);
-    http.respond(200, branch_artifacts(&site.branch));
-    http.respond(
-        200,
-        support::workflow_run_json(700, OLDEST, &site.branch, "push", "success", 4242),
-    );
+    let http = branch_with(&site, &[(NEWEST, "push", 4242), (OLDEST, "push", 4242)]);
+    http.always(format!("/compare/{OLDEST}...{NEWEST}?"), 200, r#"{"status":"ahead"}"#);
     app.swap(GitHub::fake(http));
     let preview = app
         .get(format!("/sites/{}/deploy", site.public_id))
@@ -555,12 +807,7 @@ async fn the_newest_build_is_offered_again_when_none_is_live(app: Application) -
     })
     .await?;
     let url = format!("/sites/{}/deploy", site.public_id);
-    let no_new_build = || {
-        let http = Arc::new(FakeHttpClient::new());
-        http.respond(201, r#"{"token":"ghs_test","expires_at":"2026-12-19T12:00:00Z"}"#);
-        http.respond(200, r#"{"total_count":0,"artifacts":[]}"#);
-        GitHub::fake(http)
-    };
+    let no_new_build = || GitHub::fake(branch_with(&site, &[]));
     app.swap(no_new_build());
     let nothing = app.get(&url).acting_as(&user).await.json();
     assert_eq!(nothing["error"], format!("No successful build of {} yet.", site.branch));
@@ -611,7 +858,11 @@ async fn the_newest_build_is_offered_again_when_none_is_live(app: Application) -
 
     app.post(&url)
         .acting_as(&user)
-        .form([("sha", NEWEST), ("release_id", &release.id.to_string())])
+        .form([
+            ("sha", NEWEST),
+            ("release_id", &release.id.to_string()),
+            ("branch", "main"),
+        ])
         .await
         .assert_redirect();
     queue.assert_pushed_times::<RunDeployment>(1);
@@ -675,6 +926,7 @@ async fn same_commit_previews_pin_both_the_chosen_and_live_build(app: Applicatio
             ("sha", first.sha.clone()),
             ("live_id", live_id.to_string()),
             ("live_sha", first.sha.clone()),
+            ("chosen", "1".to_owned()),
         ])
     };
     post(first.id).await.assert_redirect_back_with_errors(&["deploy"]);

@@ -4,6 +4,7 @@ pub mod backup_coverage;
 pub mod backup_keys;
 pub mod backup_plans;
 pub mod backup_retention;
+pub mod backup_seals;
 pub mod backups;
 pub mod builds;
 pub mod cloudflare;

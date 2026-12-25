@@ -278,6 +278,19 @@ async fn a_certificate_is_only_for_a_published_page_whose_record_is_right(app: A
     for host in [PANEL, DOMAIN, "127.0.0.1:8000"] {
         at(&app, host, "/internal/certificates?all=1").await.assert_not_found();
     }
+    // Also not in another spelling of the path.
+    for path in [
+        "/internal/certificates/",
+        "//internal/certificates",
+        "/internal//certificates",
+        "/internal/./certificates",
+        "/internal/%63ertificates",
+        "/internal%2Fcertificates",
+        "/INTERNAL/certificates",
+    ] {
+        let answer = at(&app, PANEL, &format!("{path}?all=1")).await;
+        assert_eq!(answer.status(), 404, "{path}");
+    }
     let url = format!("/internal/certificates?domain={DOMAIN}");
     for host in [PANEL, DOMAIN, "127.0.0.1:8000"] {
         at(&app, host, &url).await.assert_not_found();

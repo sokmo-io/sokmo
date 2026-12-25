@@ -28,6 +28,12 @@ use crate::http::handlers::{
 };
 use crate::http::middleware::require_confirmation;
 
+/// The form says when another page has the address, also a draft of another team, so nobody tries very many.
+/// A person who saves the same page again and again stays far below it.
+fn few_addresses() -> Throttle {
+    Throttle::per_minute(20).bucket("status-pages")
+}
+
 /// Looking at a pasted `.env` and saving it share one limit, because both say whether a value is the
 /// current one. A person who moves an app does it a few times.
 fn few_imports() -> Throttle {
@@ -493,7 +499,8 @@ pub fn routes(route: &mut Router) {
         route.get("/status-pages/create", status_pages::create);
         route
             .post("/status-pages", status_pages::store)
-            .middleware(LimitUploads::megabytes(4));
+            .middleware(LimitUploads::megabytes(4))
+            .middleware(few_addresses());
         route
             .post("/status-pages/preview", status_pages::previews::store)
             .middleware(Throttle::per_minute(60).bucket("status-page-previews"));
@@ -506,7 +513,8 @@ pub fn routes(route: &mut Router) {
         route.get("/status-pages/{status_page}/images/{file}", status_pages::images::show);
         route
             .put("/status-pages/{status_page}", status_pages::update)
-            .middleware(LimitUploads::megabytes(4));
+            .middleware(LimitUploads::megabytes(4))
+            .middleware(few_addresses());
         route.delete("/status-pages/{status_page}", status_pages::destroy);
         route.put(
             "/status-pages/{status_page}/publication",

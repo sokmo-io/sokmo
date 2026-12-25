@@ -50,6 +50,11 @@ pub struct Sokmo {
     #[env("SOKMO_STORAGE_ALLOW_PRIVATE_ENDPOINTS", default = false)]
     pub allow_private_storage: bool,
 
+    /// Lets servers and sites have an address in a private network (`SOKMO_PRIVATE_SERVERS`), such as `10.0.0.5`.
+    /// On by default. Turn it off for a panel that strangers can sign in to.
+    #[env("SOKMO_PRIVATE_SERVERS", default = true)]
+    pub private_servers: bool,
+
     /// A stand-in for the DigitalOcean API (`SOKMO_DIGITALOCEAN_API`), to work on the panel without an
     /// account. Read only when `APP_ENV` is `local` or `testing`.
     #[env("SOKMO_DIGITALOCEAN_API")]

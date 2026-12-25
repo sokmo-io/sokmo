@@ -172,6 +172,7 @@ One key opens every backup of the team.
 
 - Servers only have the public half. It can encrypt, but not decrypt.
 - The panel keeps the private half, encrypted, so the owner can download it again.
+- Every file also has a key of its own, closed inside it. The panel remembers a mark of that key when the backup is complete. A file that somebody put in its place later is not restored, and a server cannot pass off the file of another backup as its own. A new backup that does not open with your key counts as failed. For old ones that do not open, the Diary has a line with their sites and dates.
 - **If the panel is lost,** the file you saved opens every backup.
 - **If the panel and your file are both lost, nobody can open the backups.**
 

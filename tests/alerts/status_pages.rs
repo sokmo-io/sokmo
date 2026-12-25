@@ -737,6 +737,22 @@ async fn a_page_needs_a_free_address_and_sites_of_the_team(app: Application) -> 
             .assert_invalid(&["sites"]);
     }
     app.assert_database_count("status_pages", 1).await;
+
+    // Eleven were tried. After twenty in a minute nobody learns more about the addresses of others.
+    for n in 11..20 {
+        let answer = app
+            .post("/status-pages")
+            .acting_as(&user)
+            .json(form(&site, "acme"))
+            .await;
+        assert_eq!(answer.status(), 422, "{n}");
+    }
+    let answer = app
+        .post("/status-pages")
+        .acting_as(&user)
+        .json(form(&site, "acme"))
+        .await;
+    assert_eq!(answer.status(), 429);
     Ok(())
 }
 

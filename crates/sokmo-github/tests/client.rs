@@ -54,7 +54,7 @@ async fn token_exchange_sends_the_jwt_and_parses_the_token() {
     let repo = RepoName::parse("acme/shop").unwrap();
 
     let token = client
-        .installation_token(&app(), 1_234_567, &TokenRequest::artifacts_for(&repo))
+        .installation_token(&app(), 1_234_567, &TokenRequest::artifacts().of_name(&repo))
         .await
         .unwrap();
 
@@ -421,57 +421,162 @@ fn built(id: u64, sha: &str, branch: &str, expired: bool) -> serde_json::Value {
 
 const SHA_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const SHA_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-const SHA_C: &str = "cccccccccccccccccccccccccccccccccccccccc";
 
-#[tokio::test]
-async fn the_latest_build_is_the_newest_unexpired_sokmo_artifact_on_the_branch() {
-    let client = client();
-    client.http().respond(
-        200,
-        json!({
-            "total_count": 5,
-            "artifacts": [
-                built(50, SHA_C, "main", true),
-                built(49, SHA_B, "feature", false),
-                artifact(48, "coverage", false),
-                built(47, SHA_A, "main", false),
-                built(46, SHA_B, "main", false)
-            ]
-        })
-        .to_string(),
-    );
-    let repo = RepoName::parse("acme/shop").unwrap();
-    let token = Secret::new("ghs_token");
+fn run(id: u64, branch: &str, event: &str, finished: &str) -> serde_json::Value {
+    json!({
+        "id": id, "head_branch": branch, "head_sha": SHA_A, "event": event, "status": "completed",
+        "conclusion": "success", "updated_at": finished, "run_attempt": 1, "run_number": 7,
+        "artifacts_url": "https://api.github.com/x", "html_url": "https://github.com/x",
+        "head_repository": { "id": 42, "full_name": "acme/shop" },
+        "repository": { "id": 42, "name": "shop", "full_name": "acme/shop" },
+    })
+}
 
-    let found = client
-        .latest_branch_artifact(&token, &repo, "sokmo-", "main")
-        .await
-        .unwrap()
-        .unwrap();
-
-    assert_eq!(found.id, 47);
-    assert_eq!(found.workflow_run.unwrap().head_sha.as_deref(), Some(SHA_A));
-    assert_eq!(
-        client.http().requests()[0].url,
-        "https://api.github.com/repos/acme/shop/actions/artifacts?per_page=100"
-    );
+fn page(total: usize, runs: &[serde_json::Value]) -> String {
+    json!({ "total_count": total, "workflow_runs": runs }).to_string()
 }
 
 #[tokio::test]
-async fn a_branch_without_builds_has_no_latest_build() {
+async fn the_runs_of_a_branch_are_those_that_may_deploy_last_finished_first() {
     let client = client();
-    client.http().respond(
-        200,
-        json!({ "total_count": 1, "artifacts": [built(49, SHA_B, "feature", false)] }).to_string(),
-    );
+    let mut fork = run(9, "main", "push", "2026-12-19T09:00:00Z");
+    fork["head_repository"]["id"] = json!(777);
+    let mut failed = run(8, "main", "push", "2026-12-19T08:00:00Z");
+    failed["conclusion"] = json!("failure");
+    let pushes = [
+        fork,
+        failed,
+        run(7, "main", "pull_request", "2026-12-19T07:30:00Z"),
+        run(6, "next", "push", "2026-12-19T07:00:00Z"),
+        run(5, "main", "push", "2026-12-19T03:00:00Z"),
+        run(4, "main", "push", "2026-12-19T05:00:00Z"),
+    ];
+    let by_hand = [run(3, "main", "workflow_dispatch", "2026-12-19T04:00:00Z")];
+    client
+        .http()
+        .respond(200, page(6, &pushes))
+        .respond(200, page(1, &by_hand));
     let repo = RepoName::parse("acme/shop").unwrap();
 
+    let since = Some("2026-12-12T00:00:00Z");
     let found = client
-        .latest_branch_artifact(&Secret::new("ghs_token"), &repo, "sokmo-", "main")
+        .successful_runs(&Secret::new("ghs_token"), &repo, "main", since, 3)
         .await
         .unwrap();
 
-    assert!(found.is_none());
+    assert_eq!(found.runs.iter().map(|one| one.run.id).collect::<Vec<_>>(), [4, 3, 5]);
+    assert!(!found.more);
+    let asked: Vec<_> = client.http().requests().iter().map(|one| one.url.clone()).collect();
+    let url = |event: &str| {
+        format!(
+            "https://api.github.com/repos/acme/shop/actions/runs?branch=main&event={event}&status=success\
+             &per_page=100&page=1&created=%3E%3D2026-12-12T00%3A00%3A00Z"
+        )
+    };
+    assert_eq!(asked, [url("push"), url("workflow_dispatch")]);
+}
+
+#[tokio::test]
+async fn a_long_list_of_runs_is_read_up_to_a_limit_and_says_so() {
+    let repo = RepoName::parse("acme/shop").unwrap();
+    let full: Vec<_> = (0..100)
+        .map(|id| run(id, "main", "push", "2026-12-19T03:00:00Z"))
+        .collect();
+    for (total, more) in [(250, true), (200, false)] {
+        let client = client();
+        client
+            .http()
+            .respond(200, page(total, &full))
+            .respond(200, page(total, &full))
+            .respond(200, page(0, &[]));
+        let found = client
+            .successful_runs(&Secret::new("ghs_token"), &repo, "main", None, 2)
+            .await
+            .unwrap();
+        assert_eq!((found.runs.len(), found.more), (200, more));
+        assert_eq!(client.http().requests().len(), 3);
+    }
+}
+
+#[tokio::test]
+async fn a_branch_has_its_newest_commit_and_those_before_it() {
+    let repo = RepoName::parse("acme/shop").unwrap();
+    let token = Secret::new("ghs_token");
+    let tip = |name: &str| json!({ "ref": name, "object": { "type": "commit", "sha": SHA_B } }).to_string();
+    let missing = r#"{"message":"Not Found"}"#;
+    // The newest one takes one question.
+    let client = client();
+    client.http().respond(200, tip("refs/heads/release/web"));
+    assert!(client.has_commit(&token, &repo, "release/web", SHA_B).await.unwrap());
+    let asked: Vec<_> = client.http().requests().iter().map(|one| one.url.clone()).collect();
+    assert_eq!(
+        asked,
+        ["https://api.github.com/repos/acme/shop/git/ref/heads/release/web"]
+    );
+
+    for (status, body, has) in [
+        (200, r#"{"status":"ahead"}"#, true),
+        (200, r#"{"status":"behind"}"#, false),
+        (200, r#"{"status":"diverged"}"#, false),
+        (404, missing, false),
+    ] {
+        client.http().respond(200, tip("refs/heads/main")).respond(status, body);
+        assert_eq!(
+            client.has_commit(&token, &repo, "main", SHA_A).await.unwrap(),
+            has,
+            "{body}"
+        );
+    }
+    assert_eq!(
+        client.http().requests().last().unwrap().url,
+        format!("https://api.github.com/repos/acme/shop/compare/{SHA_A}...{SHA_B}?per_page=1&page=2")
+    );
+
+    client.http().respond(404, missing);
+    assert!(!client.has_commit(&token, &repo, "gone", SHA_A).await.unwrap());
+    client.http().respond(503, "{}");
+    let away = client.has_commit(&token, &repo, "main", SHA_A).await.unwrap_err();
+    assert!(away.is_temporary());
+}
+
+#[test]
+fn only_an_error_that_can_pass_is_temporary() {
+    let api = |status, message: &str| Error::Api {
+        status,
+        message: message.to_owned(),
+    };
+    for error in [
+        api(500, ""),
+        api(503, ""),
+        api(429, ""),
+        api(403, "You have exceeded a secondary rate limit."),
+        Error::Transport(sokmo_github::TransportError("no answer".to_owned())),
+    ] {
+        assert!(error.is_temporary(), "{error}");
+    }
+    for error in [
+        api(403, "Resource not accessible by integration"),
+        api(404, ""),
+        api(422, ""),
+        Error::InvalidManifestCode,
+    ] {
+        assert!(!error.is_temporary(), "{error}");
+    }
+}
+
+#[tokio::test]
+async fn an_artifact_from_a_fork_does_not_hide_the_one_of_the_repository() {
+    let client = client();
+    let name = format!("sokmo-{SHA_A}");
+    let mut fork = built(48, SHA_A, "main", false);
+    fork["workflow_run"]["head_repository_id"] = json!(777);
+    let artifacts = [fork, built(47, SHA_A, "main", false)];
+    client
+        .http()
+        .respond(200, json!({ "total_count": 2, "artifacts": artifacts }).to_string());
+    let repo = RepoName::parse("acme/shop").unwrap();
+    let found = client.find_repo_artifact(&Secret::new("ghs_token"), &repo, &name).await;
+    assert_eq!(found.unwrap().id, 47);
 }
 
 #[tokio::test]

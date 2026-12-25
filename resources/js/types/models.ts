@@ -743,6 +743,8 @@ export interface SiteDetail {
     server_ip?: string;
     server_unreachable?: boolean;
     server_status?: ServerStatus;
+    /** The GitHub App may not read it any more. */
+    repository_lost?: boolean;
     release_sha?: string | null;
     /** What compiled the live release, such as `Go 1.27.1`, when its build said so. */
     built_with?: string | null;

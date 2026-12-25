@@ -68,6 +68,12 @@ pub struct Site {
     pub database_role: Option<String>,
     pub shared_with: Option<Uuid>,
     pub repository: String,
+    /// GitHub's number of the repository, from the first contact. It stays when the name changes.
+    #[serde(skip)]
+    pub repository_id: Option<u64>,
+    /// Since when the GitHub App may not read that repository any more.
+    #[serde(skip)]
+    pub repository_lost_at: Option<Timestamp>,
     #[default]
     pub branch: String,
     pub runtime: Runtime,

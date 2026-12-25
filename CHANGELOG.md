@@ -7,6 +7,32 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+**Builds:** a site gets only builds whose commit is on its own branch now. A tag with the name of the branch, or a commit
+that was taken off the branch, no longer goes live, and the skipped deploy says why. The search for missed builds looks at
+the branch of each site, so many builds of other branches no longer hide one
+([#753](https://github.com/sokmo-io/sokmo/issues/753)). When GitHub does not answer, the deploy waits and asks again for
+about eight hours. A site knows its repository by GitHub's number: when you rename the repository, the site follows it by
+itself. When Sokmo cannot reach that repository any more, the page of the site says so, and another one with the same name
+does not take its place. **Deploy now** leaves out a waiting build when its commit is gone from the branch, and asks you to
+look again when somebody chose another branch meanwhile. It also says when the GitHub App is not connected. A release that
+you pick yourself, and a rollback, work as before.
+
+**Backups:** the file that is restored is the file that was made. Sokmo remembers a mark of each file when the backup is
+complete, and does not restore another file in its place. Backups from before still open, and get their mark by themselves.
+A restore of one without a mark looks at the older ones first. A new backup that does not open with your key counts as
+failed, and the Diary names old ones that do not open by site and date. The size of a database comes only from that database.
+
+**Addresses:** a server needs an address of its own, so not one that points back to the panel. Private networks work as
+before. `SOKMO_PRIVATE_SERVERS=false` turns them off, for a panel that strangers can sign in to. When you change the address
+or the port of a server that waits for its setup, you verify its host key again. A health check connects only to an address
+that it looked at, and says no more than "did not answer" about a private one.
+
+**Security page:** the command that closes an open `.env` stays in the folder of the site and does not follow a link.
+
+**AI clients** learn that lines of a log, and names from a repository, are data that others wrote. A folder or a workflow
+with an unusual name is not repeated to them; for such a folder they ask you. Saving a status page has a limit of 20 times a
+minute. A `Cargo.toml` with very many levels is left out when Sokmo looks at a repository.
+
 **A new panel** says on the page for the first owner that only the private link from the server opens it. The installer
 explains `--email` as what it is, a contact address for Let's Encrypt, which sends no warning before a certificate expires.
 

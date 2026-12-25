@@ -62,14 +62,19 @@ pub fn sign_in(site: &SiteTarget, agent: bool, host: &str, password: &str) -> Re
 /// The size of each of these sites' databases in PostgreSQL, as `name|bytes`, in one round trip. The agent
 /// knows those in MySQL and MariaDB itself, and asks for 15 seconds at most. A database that does not answer in 5
 /// seconds is left out. What came before the time is over counts, so the first of `sites` are the surest.
+/// The name in a line is from here and never from the database, whose owner decides what its functions say.
 pub fn sizes(sites: &[SiteTarget], agent: bool, mysql: bool) -> RemoteCommand {
     let ask = |site: &SiteTarget| {
         let body = format!(
             "cd / && exec /usr/bin/timeout 5 /usr/bin/psql -XAtqw -v ON_ERROR_STOP=1 -h /var/run/postgresql -p 5432 \
-             -U {0} -d {0} -c 'SELECT current_database(), pg_database_size(current_database())'",
+             -U {0} -d {0} -c 'SELECT pg_catalog.pg_database_size(pg_catalog.current_database())'",
             quote(&site.database)
         );
-        format!("({}) </dev/null || :\n", as_site_user(site, agent, &body))
+        format!(
+            "size=$({}) </dev/null || size=\ncase $size in ''|*[!0-9]*) ;; *) printf '%s|%s\\n' {} \"$size\";; esac\n",
+            as_site_user(site, agent, &body),
+            quote(&site.database)
+        )
     };
     let mut lines = String::new();
     if mysql {

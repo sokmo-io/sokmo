@@ -11,6 +11,7 @@ mod found_programs;
 mod install_command;
 mod own_pairs;
 mod provision_server_job;
+mod server_addresses;
 mod server_agents;
 mod server_databases;
 mod server_host_keys;

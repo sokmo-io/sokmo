@@ -9,13 +9,15 @@ use crate::actions;
 use crate::actions::deployments::{Build, FoundBuild};
 use crate::models::{ActorType, AuditLog, GitHubApp, GitHubDelivery, Release, Site, short_sha};
 use crate::notifications;
-use crate::services::github::GitHub;
+use crate::services::github::{GitHub, GitHubError, RepositoryLost, RunBuild};
 
 /// Turns a successful GitHub Actions run into a deploy of the site.
 ///
 /// The run must have uploaded `sokmo-<sha>`: a successful run of another workflow in the
-/// repository has no such artifact and is not a build to deploy. While another deploy of the site
-/// is running, the job waits and tries again. However often it runs, a build is deployed once.
+/// repository has no such artifact and is not a build to deploy. The site's branch must have the
+/// commit: a run names its branch, but a tag can have the same name. While another deploy of the
+/// site is running, or GitHub does not answer, the job waits and tries again. However often it
+/// runs, a build is deployed once.
 #[derive(Queueable)]
 pub struct DeployWorkflowRun {
     pub site: Site,
@@ -53,21 +55,52 @@ impl DeployWorkflowRun {
         let Some(app) = GitHubApp::first_where(GitHubApp::team_id.eq(site.team_id)).await? else {
             return Ok(());
         };
-        let name = format!("sokmo-{}", self.sha);
 
-        let artifact = github
-            .run_has_artifact(&app, self.installation_id, &site.repository, self.run_id, &name)
+        let artifact = match github
+            .build_of_run(
+                &app,
+                self.installation_id,
+                site,
+                (build.run_id, build.run_attempt),
+                &self.sha,
+            )
             .await
-            .map_err(|error| {
+        {
+            Ok(RunBuild::Ready(artifact)) => artifact,
+            Ok(RunBuild::None) => return actions::missed_builds::forget(site, build.run_id, build.run_attempt).await,
+            Ok(RunBuild::NotYet) => {
+                self.record_once(build, "waiting", "GitHub does not show this build yet.")
+                    .await?;
+                attempt.release(1.minutes());
+                return Ok(());
+            }
+            Ok(RunBuild::NotOnBranch) => {
+                let reason = format!("The branch {} on GitHub does not have this commit.", site.branch);
+                self.record_once(build, "skipped", &reason).await?;
+                return Ok(());
+            }
+            Ok(RunBuild::StartedAgain) => {
+                self.record_once(build, "skipped", "Somebody started this build again on GitHub.")
+                    .await?;
+                return Ok(());
+            }
+            Err(error) if error.is::<RepositoryLost>() => {
+                self.record_once(build, "skipped", &error.to_string()).await?;
+                return Ok(());
+            }
+            Err(error) => {
                 tracing::warn!(site_id = site.id, run_id = self.run_id, %error, "could not check the build on GitHub");
-                laravel::Error::msg("Could not check the build on GitHub.")
-            })?;
-        let Some(artifact) = artifact else {
-            return Ok(());
+                if !GitHubError::is_temporary(&error) {
+                    return Err(laravel::Error::msg("Could not check the build on GitHub."));
+                }
+                self.record_once(build, "waiting", "GitHub does not answer at the moment.")
+                    .await?;
+                attempt.release(1.minutes());
+                return Ok(());
+            }
         };
-        // The run was started again meanwhile. The next check finds out how that ended.
         if self.found.is_some_and(|found| found.artifact_id != artifact.id) {
-            return Ok(());
+            return actions::missed_builds::forget(site, build.run_id, build.run_attempt).await;
         }
 
         let release = Release::for_artifact(
@@ -110,14 +143,15 @@ impl DeployWorkflowRun {
         if actions::deployments::resume_build(&self.site, build).await?.is_some() {
             return Ok(());
         }
-        // Laravel 0.4 reports exhausted attempts after a release as a message.
+        // Laravel reports exhausted attempts after a release as a message.
         let reason = if !error.to_string().contains("`tries`") {
             "Sokmo couldn’t start the deploy after repeated errors. Check the GitHub build and try again."
         } else if actions::restores::switching(&self.site).await? {
             "The databases of the site changed places for too long, so this push was not deployed. When the Backups \
              tab says that it is done, press Deploy now."
         } else {
-            "The site stayed busy for too long, so this push was not deployed. Press Deploy now when it is free."
+            "The site stayed busy for too long, or GitHub did not answer, so this push was not deployed. Press Deploy \
+             now to try again."
         };
         if self.record_once(build, "failed", reason).await? {
             notifications::deploy_start_failed(&self.site, short_sha(&self.sha), reason).await;

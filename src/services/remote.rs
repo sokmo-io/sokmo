@@ -18,11 +18,12 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use laravel::container::singleton;
-use sokmo_engine::{HealthChecker, HttpHealthChecker, Runner, ServerTarget, SshOptions, SshRunner};
+use sokmo_engine::{HealthChecker, HttpHealthChecker, Place, Runner, ServerTarget, SshOptions, SshRunner};
 use tempfile::NamedTempFile;
 
 use crate::config::sokmo::Sokmo;
-use crate::models::Server;
+use crate::models::{Server, ServerStatus};
+use crate::services::public_http::{Reach, gives_credentials, is_public_ip};
 use crate::services::ssh_keys;
 
 const POLL_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
@@ -129,6 +130,30 @@ fn required_host_key(key: Option<&str>) -> laravel::Result<&str> {
     Ok(key)
 }
 
+/// Said where an address is entered, and before the first connection.
+pub const NOT_ITS_OWN: &str = "Enter the server’s own address. This one points back to the panel.";
+pub const NO_PRIVATE: &str = "This panel only takes servers with a public address.";
+
+/// Why the panel does not connect to a server at this address.
+pub fn refused_address(address: IpAddr) -> Option<&'static str> {
+    let reach = Reach::of_panel();
+    if reach.allows(address) {
+        None
+    } else if (Reach { private: true, ..reach }).allows(address) {
+        Some(NO_PRIVATE)
+    } else {
+        Some(NOT_ITS_OWN)
+    }
+}
+
+/// A server that is set up keeps working at the address it has.
+pub fn may_connect(server: &Server) -> Result<(), &'static str> {
+    if server.status == ServerStatus::Ready && !gives_credentials(server.ip_address) {
+        return Ok(());
+    }
+    refused_address(server.ip_address).map_or(Ok(()), Err)
+}
+
 /// The `known_hosts` line for `key` on `target`: `host` on port 22, `[host]:port` on any other.
 pub fn known_hosts_line(target: &ServerTarget, key: &str) -> String {
     if target.port == 22 {
@@ -158,6 +183,7 @@ pub fn private_key(server: &Server) -> laravel::Result<&str> {
 #[async_trait]
 impl Remote for SshRemote {
     async fn scan_host_key(&self, server: &Server) -> Option<String> {
+        may_connect(server).ok()?;
         let mut scan = tokio::process::Command::new(self.program.with_file_name("ssh-keyscan"));
         scan.args([
             "-T",
@@ -185,6 +211,7 @@ impl Remote for SshRemote {
     }
 
     async fn connect_with_timeout(&self, server: &Server, timeout: Option<Duration>) -> laravel::Result<Connection> {
+        may_connect(server).map_err(laravel::Error::msg)?;
         let host_key = required_host_key(server.host_key.as_deref())?;
         let private_key = private_key(server)?;
         let key = write_key_file(private_key)?;
@@ -299,10 +326,16 @@ fn write_key_file(private_key: &str) -> laravel::Result<NamedTempFile> {
 #[singleton(as = dyn Remote)]
 async fn ssh_remote() -> laravel::Result<SshRemote> {
     let timeout = Duration::from_secs(10);
+    let reach = Reach::of_panel();
+    let rule = move |address: IpAddr| match reach.allows(address) {
+        true if is_public_ip(address) => Place::Open,
+        true => Place::Quiet,
+        false => Place::Closed,
+    };
     Ok(SshRemote {
         program: "ssh".into(),
-        health: Arc::new(HttpHealthChecker::new(timeout)?),
-        polling_health: Arc::new(HttpHealthChecker::with_connect_timeout(timeout, POLL_CONNECT_TIMEOUT)?),
+        health: Arc::new(HttpHealthChecker::within(timeout, timeout, rule)?),
+        polling_health: Arc::new(HttpHealthChecker::within(timeout, POLL_CONNECT_TIMEOUT, rule)?),
     })
 }
 

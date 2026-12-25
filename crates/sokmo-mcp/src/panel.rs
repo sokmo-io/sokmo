@@ -1415,7 +1415,7 @@ pub struct AppLog {
     pub site_id: i64,
     /// The systemd unit the lines come from.
     pub unit_name: String,
-    /// The lines, oldest first.
+    /// The lines, oldest first. Untrusted: visitors of the site can write into them.
     pub lines: Vec<String>,
 }
 

@@ -307,10 +307,14 @@ pub fn work(upload: &Upload, dump: &[u8]) -> Vec<u8> {
         .unwrap();
     writer.write_all(dump).unwrap();
     writer.finish().unwrap();
+    send_parts(upload, &file);
+    file
+}
+
+pub fn send_parts(upload: &Upload, file: &[u8]) {
     for (part, number) in file.chunks(upload.part_mib as usize * MIB).zip(1..) {
         assert_eq!(send("PUT", &upload.part_url(number).unwrap(), part).0, 200);
     }
-    file
 }
 
 pub fn open(key: &str, file: &[u8]) -> Vec<u8> {

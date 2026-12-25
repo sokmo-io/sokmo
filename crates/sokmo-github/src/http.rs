@@ -176,7 +176,9 @@ fn transport_error(error: reqwest::Error) -> TransportError {
 #[derive(Debug, Default)]
 pub struct FakeHttpClient {
     responses: Mutex<VecDeque<Result<HttpResponse, TransportError>>>,
+    always: Mutex<Vec<(String, HttpResponse)>>,
     requests: Mutex<Vec<HttpRequest>>,
+    held: Mutex<Option<String>>,
 }
 
 impl FakeHttpClient {
@@ -203,6 +205,42 @@ impl FakeHttpClient {
         }))
     }
 
+    /// Answers every request whose URL contains `part` with this, before the queue is asked. The last one wins.
+    pub fn always(&self, part: impl Into<String>, status: u16, body: impl Into<Vec<u8>>) -> &Self {
+        let response = HttpResponse {
+            status,
+            location: None,
+            body: body.into(),
+        };
+        if let Ok(mut always) = self.always.lock() {
+            always.push((part.into(), response));
+        }
+        self
+    }
+
+    /// Requests whose URL contains `part` get no answer until [`Self::let_go`].
+    pub fn hold(&self, part: impl Into<String>) -> &Self {
+        self.hold_back(Some(part.into()))
+    }
+
+    /// Answers the requests that wait since [`Self::hold`].
+    pub fn let_go(&self) -> &Self {
+        self.hold_back(None)
+    }
+
+    fn hold_back(&self, part: Option<String>) -> &Self {
+        if let Ok(mut held) = self.held.lock() {
+            *held = part;
+        }
+        self
+    }
+
+    fn holds(&self, url: &str) -> bool {
+        self.held
+            .lock()
+            .is_ok_and(|held| held.as_ref().is_some_and(|part| url.contains(part)))
+    }
+
     /// Queues a transport failure.
     pub fn fail(&self, message: impl Into<String>) -> &Self {
         self.push(Err(TransportError(message.into())))
@@ -226,8 +264,25 @@ impl FakeHttpClient {
 
 impl HttpClient for FakeHttpClient {
     async fn send(&self, request: HttpRequest) -> Result<HttpResponse, TransportError> {
+        let always = self.always.lock().ok().and_then(|always| {
+            let answer = always.iter().rev().find(|(part, _)| request.url.contains(part));
+            answer.map(|(_, response)| response.clone())
+        });
+        let url = request.url.clone();
         if let Ok(mut requests) = self.requests.lock() {
             requests.push(request);
+        }
+        std::future::poll_fn(|context| {
+            if self.holds(&url) {
+                context.waker().wake_by_ref();
+                std::task::Poll::Pending
+            } else {
+                std::task::Poll::Ready(())
+            }
+        })
+        .await;
+        if let Some(response) = always {
+            return Ok(response);
         }
 
         self.responses

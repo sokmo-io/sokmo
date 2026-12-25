@@ -5,9 +5,9 @@ use laravel::schedule::{self, Schedule};
 use laravel::time::ToSpan;
 
 use crate::actions::{
-    backup_plans, backup_retention, backups, builds, cloudflare, connect, database_programs, droplets, favicons,
-    health, metrics, missed_builds, panel_updates, php_versions, recovery, restore_tests, restores, retention,
-    server_changes, server_pairs, status_domains,
+    backup_plans, backup_retention, backup_seals, backups, builds, cloudflare, connect, database_programs, droplets,
+    favicons, health, metrics, missed_builds, panel_updates, php_versions, recovery, restore_tests, restores,
+    retention, server_changes, server_pairs, status_domains,
 };
 use crate::jobs::{AskDatabases, CheckSites};
 use crate::notifications;
@@ -138,6 +138,12 @@ fn schedule(schedule: &mut Schedule) {
     schedule
         .call(backup_retention::delete_old)
         .name("backups.delete-old")
+        .hourly()
+        .without_overlapping_for(5.minutes());
+
+    schedule
+        .call(backup_seals::seal_old)
+        .name("backups.seal-old")
         .hourly()
         .without_overlapping_for(5.minutes());
 

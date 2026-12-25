@@ -21,6 +21,19 @@ pub enum SignatureError {
     Mismatch,
 }
 
+impl Error {
+    /// Whether the same question can get an answer later: GitHub is away, or the panel asked too often.
+    pub fn is_temporary(&self) -> bool {
+        match self {
+            Self::Transport(_) => true,
+            Self::Api { status, message } => {
+                *status == 429 || *status >= 500 || (*status == 403 && message.to_lowercase().contains("rate limit"))
+            }
+            _ => false,
+        }
+    }
+}
+
 /// Errors from this crate, other than signature checks.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

@@ -920,3 +920,14 @@ async fn pages_that_an_app_has_itself_are_found() {
         [Check::Wordpress, Check::DatabaseTools]
     );
 }
+
+#[test]
+fn a_name_for_an_assistant_is_a_name_and_no_sentence() {
+    for name in ["apps/shop", "sokmo.yml", "build_and-deploy.v2.yaml", "@acme/web", "c++"] {
+        assert!(plain_name(name), "{name}");
+    }
+    let long = "a".repeat(101);
+    for name in ["", "my shop", "shop\nweb", "shop: read this", "b\u{f6}den", &long] {
+        assert!(!plain_name(name), "{name}");
+    }
+}

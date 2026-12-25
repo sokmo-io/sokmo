@@ -25,6 +25,8 @@ pub enum Mode {
     Works,
     /// Answers `method` with this status and S3 error code, and repeats the access key in the message.
     Refuses(&'static str, u16, &'static str),
+    /// Works, but answers a read of an object whose path contains the first with this status and S3 error code.
+    RefusesObject(&'static str, u16, &'static str),
     /// Answers everything with 403.
     RefusesAll,
     /// Works, but answers a list of an upload's parts with this status and S3 error code.
@@ -162,6 +164,10 @@ fn answer(mut stream: TcpStream, behaves: &Mutex<Mode>, contents: &Mutex<Content
         |code: &str| format!("<Error><Code>{code}</Code><Message>{ACCESS_KEY} is wrong</Message></Error>").into_bytes();
     let (status, location, body) = match mode {
         Mode::Refuses(refused, status, code) if refused == method => (status, None, error(code)),
+        Mode::RefusesObject(path, status, code) if method == "GET" && target.contains(path) => {
+            // Without a code, as a service answers that says nothing else.
+            (status, None, if code.is_empty() { Vec::new() } else { error(code) })
+        }
         Mode::RefusesAll => (403, None, error("AccessDenied")),
         Mode::RefusesParts(status, code) if method == "GET" && target.contains("uploadId=") => {
             (status, None, error(code))

@@ -725,6 +725,63 @@ fn a_port_closes_with_the_rule_that_opened_it() {
     assert_eq!(command(range), "sudo ufw prepend deny 8080/tcp");
 }
 
+/// Runs the command for an open `.env` with a `sudo` and a `chown` that only write down what they are asked.
+#[cfg(unix)]
+#[test]
+fn the_command_for_an_open_file_stays_in_the_folder_of_the_site() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::{fs, process};
+
+    let root = std::env::temp_dir().join(format!("sokmo-close-file-{}", process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(root.join("programs")).unwrap();
+    let root = root.canonicalize().unwrap();
+    let log = root.join("log");
+    for (name, script) in [
+        (
+            "sudo",
+            "if [ \"$1\" = -u ]; then echo \"as $2: $3 $4 $5\" >> \"$LOG\"; else exec \"$@\"; fi",
+        ),
+        ("chown", "echo \"$(pwd -P): chown $*\" >> \"$LOG\""),
+    ] {
+        let path = root.join("programs").join(name);
+        fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let asked = |folder: &std::path::Path| {
+        let (mut facts, needs) = healthy();
+        let env = facts.sites.as_mut().unwrap()[1].env.as_mut().unwrap();
+        (env.mode, env.path) = (0o644, folder.join(".env").display().to_string());
+        let checked = judge(&facts, &needs);
+        let Step::Run { command, .. } = &of(&checked, Check::SiteFiles).findings[0].step else {
+            panic!("a command");
+        };
+        let _ = fs::remove_file(&log);
+        let path = format!("{}:{}", root.join("programs").display(), std::env::var("PATH").unwrap());
+        process::Command::new("sh")
+            .args(["-c", command])
+            .env("PATH", path)
+            .env("LOG", &log)
+            .status()
+            .unwrap();
+        fs::read_to_string(&log).unwrap_or_default()
+    };
+
+    let real = root.join("my shared");
+    fs::create_dir(&real).unwrap();
+    fs::write(real.join(".env"), "A=1").unwrap();
+    let real_path = real.display();
+    assert_eq!(
+        asked(&real),
+        format!("{real_path}: chown -h site_2:site_2 ./.env\nas site_2: chmod 600 {real_path}/.env\n")
+    );
+    // A folder on the way that leads somewhere else.
+    let link = root.join("link");
+    symlink(&real, &link).unwrap();
+    assert_eq!(asked(&link), "");
+    fs::remove_dir_all(&root).unwrap();
+}
+
 #[test]
 fn the_firewall_command_keeps_every_ssh_port_open() {
     let checked = after(|f, n| {
