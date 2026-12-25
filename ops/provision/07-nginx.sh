@@ -5,7 +5,7 @@
 # which includes /etc/nginx/sites/*.conf, where Sokmo writes one file per site.
 # sokmo-certificates gets a certificate for each name in them. Safe to rerun.
 #
-# Input:  SOKMO_ACME_EMAIL      optional; the address Let's Encrypt writes to about certificates
+# Input:  SOKMO_ACME_EMAIL      optional; the contact address for Let's Encrypt
 #         SOKMO_ACME_DIRECTORY  optional; another certificate authority, such as one for tests.
 #         SOKMO_TLS_ASK         optional; on the panel's server, the URL that lists the other names
 #                               that may have a certificate: the domains of status pages.

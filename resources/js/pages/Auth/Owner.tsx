@@ -25,7 +25,12 @@ export default function Owner() {
                     });
                 }}
             >
-                <h1 className="text-display">Create the owner account</h1>
+                <div className="flex flex-col gap-1.5">
+                    <h1 className="text-display">Create the owner account</h1>
+                    <p className="text-ui text-fg-muted">
+                        Only the private link from your server opens this page, so nobody else can take the panel.
+                    </p>
+                </div>
                 {(
                     [
                         ['name', 'Your name'],
