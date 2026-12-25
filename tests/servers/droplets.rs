@@ -806,7 +806,7 @@ async fn a_droplet_that_never_connects_offers_a_new_command(app: Application) ->
         .await
         .assert_redirect();
     let secure = |path: &str| app.get(path).header("x-forwarded-proto", "https");
-    secure(&first).await.assert_ok();
+    assert!(support::connects(&secure(&first).await, &first));
 
     let stalled = async |expected: bool| {
         app.get(&page)
@@ -823,7 +823,11 @@ async fn a_droplet_that_never_connects_offers_a_new_command(app: Application) ->
 
     let renewed = app.post(&renew).acting_as(&user).await;
     renewed.assert_ok();
-    secure(&first).await.assert_status(404);
+    // It ends with an error, so the droplet tries again as it does without an answer.
+    secure(&first)
+        .await
+        .assert_see("The panel did not accept this command.")
+        .assert_see("exit 1");
     let command = renewed.json()["command"].as_str().unwrap().to_owned();
     assert!(renewed.json().get("url").is_none());
     let path = command

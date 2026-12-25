@@ -54,7 +54,7 @@ function request(options: PublicKeyCredentialRequestOptionsJSON): PublicKeyCrede
 }
 
 function serialize(credential: Credential | null) {
-    if (!(credential instanceof PublicKeyCredential)) throw new Error('No passkey was selected.');
+    if (!(credential instanceof PublicKeyCredential)) throw new Error('No passkey was selected. Try again.');
     if (credential.toJSON) return JSON.stringify(credential.toJSON());
     const response = credential.response as AuthenticatorAttestationResponse | AuthenticatorAssertionResponse;
     return JSON.stringify({
@@ -116,8 +116,8 @@ export function passkeyError(error: unknown) {
     if (error instanceof DOMException && error.name === 'InvalidStateError')
         return 'That passkey is already registered.';
     if (error instanceof DOMException && error.name === 'NotAllowedError')
-        return 'Passkey request cancelled or timed out.';
+        return 'The request ended without a passkey. Try again.';
     return error instanceof Error && error.name === 'Error'
         ? error.message
-        : 'Couldn’t use that passkey. Please try again.';
+        : 'Couldn’t use that passkey. Try again, or choose another way.';
 }

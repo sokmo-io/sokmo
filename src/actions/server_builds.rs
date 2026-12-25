@@ -1286,7 +1286,10 @@ fn explain(status: &JobStatus, build: &SiteBuild, site: &Site, server: &Server) 
                  that nobody needs and try again, or build with GitHub Actions."
             ),
         ),
-        JobProblem::TimeLimit => (TroubleCode::Time, "The build took longer than 15 minutes.".to_owned()),
+        JobProblem::TimeLimit => (
+            TroubleCode::Time,
+            "The build reached its limit of 15 minutes. Try again, or build with GitHub Actions.".to_owned(),
+        ),
         JobProblem::MissingExtensions => {
             let missing = status.missing.clone();
             let text = match missing.as_slice() {
@@ -1320,10 +1323,7 @@ fn explain(status: &JobStatus, build: &SiteBuild, site: &Site, server: &Server) 
             "composer.lock does not fit composer.json. Run composer update on your computer and push both files."
                 .to_owned(),
         ),
-        JobProblem::NeedsNode => (
-            TroubleCode::Node,
-            "This app builds its frontend with Node.js. A server cannot do that yet.".to_owned(),
-        ),
+        JobProblem::NeedsNode => (TroubleCode::Node, problem.message_for_build().to_owned()),
         JobProblem::NotLaravel => (
             TroubleCode::App,
             "The code is not a Laravel app with its files at the top.".to_owned(),
@@ -1346,11 +1346,10 @@ fn explain(status: &JobStatus, build: &SiteBuild, site: &Site, server: &Server) 
             TroubleCode::Command,
             "A command of the build failed. The log says why.".to_owned(),
         ),
-        JobProblem::CodeRefused => (TroubleCode::Code, "GitHub did not give the code.".to_owned()),
-        JobProblem::PackagesUnreachable | JobProblem::ComposerSource | JobProblem::CodeFailed => (
-            TroubleCode::Network,
-            "The server could not reach the source of the code or its packages.".to_owned(),
-        ),
+        JobProblem::CodeRefused => (TroubleCode::Code, problem.message_for_build().to_owned()),
+        JobProblem::PackagesUnreachable | JobProblem::ComposerSource | JobProblem::CodeFailed => {
+            (TroubleCode::Network, problem.message_for_build().to_owned())
+        }
         JobProblem::Interrupted => (
             TroubleCode::Interrupted,
             "The build was cut off, for example by a restart of the server.".to_owned(),

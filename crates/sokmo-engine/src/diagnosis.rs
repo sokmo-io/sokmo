@@ -279,14 +279,22 @@ impl Cause {
         }
     }
 
-    pub(crate) fn add_health_response(&mut self, path: &str, status: u16) {
-        let finding = match status {
-            200..=299 => return,
-            500..=599 => Finding::new(
+    /// `path` is what the release was asked for. Without one only the public address gave this status, right after
+    /// the app itself had answered. A failure of the app that is found after that explains it.
+    pub(crate) fn add_health_response(&mut self, path: Option<&str>, status: u16) {
+        let finding = match (status, path) {
+            (200..=299, _) => return,
+            (_, None) if matches!(self, Self::Unknown) => Finding::new(
+                format!("The public address answered {status}"),
+                "The app itself answered on its server, so check the DNS record, the web server and any proxy in front \
+                 of it.",
+            ),
+            (_, None) => return,
+            (500..=599, _) => Finding::new(
                 "The new release answered 5xx",
                 "Check the app log for the failing request.",
             ),
-            _ if matches!(self, Self::Unknown) => Finding::new(
+            (_, Some(path)) if matches!(self, Self::Unknown) => Finding::new(
                 format!("{path} answered {status}"),
                 "Check the site's health path and that the app serves it.",
             ),
@@ -924,15 +932,30 @@ mod tests {
     fn health_path_advice_only_applies_when_no_other_finding_explains_the_failure() {
         for status in [301, 401, 404] {
             let mut cause = Cause::Unknown;
-            cause.add_health_response("/ready", status);
+            cause.add_health_response(Some("/ready"), status);
             assert_eq!(cause.findings()[0].message, format!("/ready answered {status}"));
         }
         let mut cause = Cause::Unknown;
-        cause.add_health_response("/ready", 204);
+        cause.add_health_response(Some("/ready"), 204);
         assert_eq!(cause, Cause::Unknown);
-        cause.add_health_response("/ready", 503);
-        cause.add_health_response("/ready", 404);
+        cause.add_health_response(Some("/ready"), 503);
+        cause.add_health_response(Some("/ready"), 404);
         assert_eq!(cause.findings().len(), 1);
         assert_eq!(cause.findings()[0].message, "The new release answered 5xx");
+    }
+
+    /// The app answered at first and crashed then. That explains the public address, and the proxy does not.
+    #[test]
+    fn a_crash_says_more_than_the_public_address() {
+        let mut d = healthy();
+        d.web.active_state = "failed".into();
+        d.web.sub_state = "failed".into();
+        d.web.result = "signal".into();
+        d.web.exec_main_status = 11;
+        let crashed = classify(&d);
+        let mut cause = crashed.clone();
+        cause.add_health_response(None, 502);
+        assert_eq!(cause, crashed);
+        assert!(matches!(crashed, Cause::App(_)), "{crashed:?}");
     }
 }

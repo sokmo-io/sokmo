@@ -604,7 +604,11 @@ impl Report {
     fn requirements(&self) -> [(&'static str, bool, &'static str); 9] {
         [
             ("x86-64 processor", self.x86_64, "Use an x86-64 server."),
-            ("systemd", self.systemd, "Boot the server with systemd as PID 1."),
+            (
+                "systemd",
+                self.systemd,
+                "Sokmo needs systemd. Use a server that starts Ubuntu with it.",
+            ),
             (
                 "Virtual or physical server",
                 !self.container,
@@ -674,11 +678,14 @@ impl Report {
     pub(crate) fn failures(&self) -> Vec<String> {
         let mut failures = Vec::new();
         if !self.ubuntu {
-            let mut reason = "Sokmo supports Ubuntu 24.04 and 26.04 LTS.".to_owned();
-            if !self.os_name.is_empty() {
-                reason.push_str(&format!(" This server runs {}.", self.os_name));
-            }
-            failures.push(reason);
+            let found = if self.os_name.is_empty() {
+                String::new()
+            } else {
+                format!(", and this server runs {}", self.os_name)
+            };
+            failures.push(format!(
+                "Sokmo supports Ubuntu 24.04 and 26.04 LTS{found}. Use a server with one of these versions."
+            ));
         }
         failures.extend(
             self.requirements()

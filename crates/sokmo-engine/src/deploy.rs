@@ -520,10 +520,10 @@ where
             }
             continue;
         }
-        let mut last_status = None;
+        let mut answered = None;
         let result = if planned.key == keys::HEALTH_CHECK {
             let mut check = health_check(plan.site(), &plan.options, runner, health, observer, planned).await;
-            last_status = check.last_status;
+            answered = check.answered(plan.site());
             if check.result.is_ok()
                 && let Some(reload) = plan.reload_command()
                 && let Err(error) = step::run_command(runner, observer, planned, &reload).await.result
@@ -575,7 +575,6 @@ where
         let cause = if new_or_unknown == LiveRelease::Unchanged {
             Cause::Unknown
         } else {
-            let answered = last_status.map(|status| (plan.site().health_path.as_str(), status));
             plan.scripts
                 .diagnose(runner, observer, planned, since, answered, false)
                 .await
@@ -1004,6 +1003,15 @@ fn built_with(control: &[String]) -> Option<String> {
 struct HealthReport {
     result: Result<(), String>,
     last_status: Option<u16>,
+    /// The app itself answered on its server, so the status is only about the public address.
+    app_answers: bool,
+}
+
+impl HealthReport {
+    fn answered<'a>(&self, site: &'a SiteTarget) -> Option<(Option<&'a str>, u16)> {
+        let path = (!self.app_answers).then_some(site.health_path.as_str());
+        self.last_status.map(|status| (path, status))
+    }
 }
 
 /// Checks the site after a switch. When the agent can, the app itself has to answer on its own server
@@ -1031,6 +1039,7 @@ where
             return HealthReport {
                 result: Err(error.to_string()),
                 last_status: None,
+                app_answers: false,
             };
         }
     };
@@ -1053,9 +1062,10 @@ where
         planned,
     )
     .await;
+    report.app_answers = true;
     match &mut report.result {
         Ok(()) => step::say(observer, planned, "The public address answers.".into()),
-        Err(reason) => reason.push_str(". The app itself answers on its server"),
+        Err(reason) => reason.insert_str(0, "The app itself answered on its server, but "),
     }
     report
 }
@@ -1176,7 +1186,11 @@ where
         }
         tokio::time::sleep(options.health_interval).await;
     };
-    HealthReport { result, last_status }
+    HealthReport {
+        result,
+        last_status,
+        app_answers: false,
+    }
 }
 
 /// A curl config file line that sets `url`. Inside double quotes, curl reads `\\` and `\"` as
@@ -1483,8 +1497,8 @@ impl Scripts {
         since: u64,
     ) -> Result<(), (String, Cause)> {
         let check = health_check(&self.site, options, runner, health, observer, planned).await;
+        let answered = check.answered(&self.site);
         if let Err(error) = check.result {
-            let answered = check.last_status.map(|status| (self.site.health_path.as_str(), status));
             let cause = self.diagnose(runner, observer, planned, since, answered, true).await;
             return Err((format!("{RESTORED_FAILED}. {error}"), cause));
         }
@@ -1498,7 +1512,7 @@ impl Scripts {
         observer: &mut (impl Observer + ?Sized),
         planned: &PlannedStep,
         since: u64,
-        answered: Option<(&str, u16)>,
+        answered: Option<(Option<&str>, u16)>,
         restored: bool,
     ) -> Cause {
         let trial = planned.key == keys::TRY_RELEASE;
@@ -1569,7 +1583,7 @@ impl Scripts {
             step::finish(observer, planned, started, &Ok(()));
             return Ok(());
         };
-        let answered = page.status.map(|status| (page.path.as_str(), status));
+        let answered = page.status.map(|status| (Some(page.path.as_str()), status));
         let cause = self
             .diagnose(runner, observer, planned, *since, answered, tried.kept)
             .await;

@@ -57,8 +57,7 @@ async fn halves() -> laravel::Result<(ServerPair, Server, Server)> {
 }
 
 async fn works(app: &Application, path: &str) -> bool {
-    let response = app.get(path).header("x-forwarded-proto", "https").await;
-    response.status().as_u16() == 200
+    support::connects(&app.get(path).header("x-forwarded-proto", "https").await, path)
 }
 
 /// A machine that passes every check, with a key of its owner.
@@ -689,6 +688,43 @@ async fn two_setups_at_once_agree_on_the_address_of_a_server(app: Application) -
     }
     ways.sort_unstable();
     assert_eq!(ways, [false, true]);
+    Ok(())
+}
+
+/// The private way opened and did not work, and the connection broke while Sokmo closed it.
+#[laravel::test]
+async fn a_private_way_that_may_be_open_is_told_until_the_server_says_more(_app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    for (said, told) in [
+        // The server takes no second grant, so the first one is gone. The page compares this message.
+        (
+            "Error: Restart PostgreSQL to use it",
+            "Restart PostgreSQL on db-1 to bind its public address, then retry setup.",
+        ),
+        // Closing it failed once more. Why the setup failed is still that the private way did not work.
+        (
+            "Error: Revoke the previous database grant first",
+            "The app server cannot reach PostgreSQL on port 5432. The database on db-1 may still be open to this \
+             site. If you remove the site, Sokmo closes it.",
+        ),
+    ] {
+        let world = World::new("postgresql", "18", [Some("net-1"); 2]).await?;
+        let public = |command: &RemoteCommand| {
+            command.key == "database.grant"
+                && String::from_utf8_lossy(command.stdin.as_deref().unwrap_or_default()).contains("\"public\":true")
+        };
+        world.remote.data.runner.on(public, FakeResponse::exit(1).stderr(said));
+        world
+            .remote
+            .data
+            .runner
+            .on_key("database.revoke", FakeResponse::exit(255));
+        world.remote.app.runner.on_key("database.probe", FakeResponse::exit(1));
+        let mut site = site_between(&world, "postgresql", Runtime::Rust).await?;
+        let error = connect_site(&world, &mut site).await.unwrap_err().to_string();
+        assert_eq!(grants(&world), [false, true]);
+        assert_eq!(error, told);
+    }
     Ok(())
 }
 

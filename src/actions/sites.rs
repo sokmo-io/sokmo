@@ -11,7 +11,7 @@ use laravel::validation::{InvalidInput, Rule, Rules, invalid};
 use laravel::{cache, db};
 use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::php::{PhpState, PhpVersion};
-use sokmo_engine::{RemoteCommand, Runner, RunnerError, www_counterpart};
+use sokmo_engine::{RemoteCommand, Runner, www_counterpart};
 
 use crate::actions::build_settings;
 use crate::actions::database_programs::{self, Asked, Standing};
@@ -109,14 +109,7 @@ impl Turn {
     pub(crate) async fn run(&mut self, runner: &dyn Runner, command: &RemoteCommand) -> laravel::Result<Captured> {
         match commands::capture(runner, command).await {
             Ok(answer) if !answer.disconnected && !answer.timed_out => Ok(answer),
-            Err(error)
-                if matches!(
-                    error.downcast_ref::<RunnerError>(),
-                    Some(RunnerError::Spawn { .. } | RunnerError::Invalid(_) | RunnerError::HostKeyMismatch { .. })
-                ) =>
-            {
-                Err(error)
-            }
+            Err(error) if commands::never_ran(&error) => Err(error),
             _ => {
                 self.lost = true;
                 Err(NoAnswer.into())
@@ -940,13 +933,13 @@ pub(crate) async fn check_hostnames(
     let used = taken_names(site_id, server_id, team_id, &names).await?;
 
     if site_id.is_none() && used.iter().any(|name| name == domain) {
-        invalid!(domain => "This domain is already taken.");
+        invalid!(domain => "This domain is already in use. Choose another one.");
     }
     if let Some(index) = aliases.iter().position(|alias| used.contains(alias)) {
-        invalid!(format!("aliases.{index}") => "This domain is already taken.");
+        invalid!(format!("aliases.{index}") => "This domain is already in use. Choose another one.");
     }
     if let Some(from) = redirect.filter(|from| used.contains(from)) {
-        invalid!(www_redirect => format!("The domain {from} is already taken."));
+        invalid!(www_redirect => format!("{from} is already in use. Choose another domain, or turn this redirect off."));
     }
 
     Ok(())

@@ -10,7 +10,7 @@ use std::time::Duration;
 use sokmo_engine::agent::{HELPER, ServerLog, SiteDatabaseRequest, follow};
 use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::shell::quote;
-use sokmo_engine::{OutputLine, OutputRoom, OutputStream, RemoteCommand, Runner, SiteTarget};
+use sokmo_engine::{OutputLine, OutputRoom, OutputStream, RemoteCommand, Runner, RunnerError, SiteTarget};
 
 use crate::models::DaemonKind;
 
@@ -78,6 +78,14 @@ async fn capture_output(runner: &dyn Runner, command: &RemoteCommand, data: bool
         disconnected: matches!(exit.code, None | Some(255)),
         timed_out: exit.code == Some(124),
     })
+}
+
+/// Whether this error came before the command could run. After any other one, nobody knows what the server did.
+pub fn never_ran(error: &laravel::Error) -> bool {
+    matches!(
+        error.downcast_ref::<RunnerError>(),
+        Some(RunnerError::Spawn { .. } | RunnerError::Invalid(_) | RunnerError::HostKeyMismatch { .. })
+    )
 }
 
 pub async fn require(connection: &super::remote::Connection, command: &RemoteCommand) -> laravel::Result<Captured> {

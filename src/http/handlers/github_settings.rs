@@ -195,11 +195,15 @@ pub async fn callback(
         Ok(credentials) => credentials,
         Err(error) => {
             AuditLog::user(&user, "github.register", "GitHub App", "failed", None).await?;
-            return fail(format!("GitHub did not accept the registration: {error}"));
+            return fail(format!(
+                "Could not finish the registration: {error}. Check on GitHub whether the new app is there before you register again."
+            ));
         }
     };
     let Some(webhook_secret) = &credentials.webhook_secret else {
-        return fail("GitHub returned no webhook secret, so Sokmo could not verify deliveries.");
+        return fail(
+            "GitHub did not give the secret that Sokmo needs to check its messages. Look at the new app on GitHub before you register again.",
+        );
     };
 
     let app = db::transaction(async |_| {
@@ -271,7 +275,7 @@ pub async fn installed(
     AuditLog::user(&user, "github.install", &app.name, "succeeded", None).await?;
     inertia::flash(
         "success",
-        "The GitHub App is installed. Pushes to a site's branch now deploy it.",
+        "The GitHub App is installed. You can now create a site from the repositories you chose.",
     )?;
 
     if let Some((team, expiry, params)) = session.pull::<(u64, u64, String)>(SITE_RETURN)

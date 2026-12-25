@@ -179,6 +179,16 @@ it('asks before the answer and shows values after it', () => {
     ]);
 });
 
+it.each([
+    'Sokmo supports Ubuntu 24.04 and 26.04 LTS, and this server runs Ubuntu 22.04. Use a server with one of these versions.',
+    // A report from before an update of the panel keeps its words.
+    'Sokmo supports Ubuntu 24.04 and 26.04 LTS. This server runs Ubuntu 22.04.',
+])('reads the system of a refused server from its hint: %s', (hint) => {
+    const checks: typeof passed = [['Ubuntu 24.04 or 26.04', 'failed']];
+    const connection = { ...waiting, reported: true, checks, failures: [hint] };
+    expect(checkGroups({ ...server, connection })[0]).toMatchObject({ state: 'failed', value: 'Ubuntu 22.04' });
+});
+
 it('shows a viewer the picture and the steps, and nothing to press', () => {
     const html = renderToStaticMarkup(<WaitingFor server={server} />);
     expect(html).toContain('Waiting for your server');

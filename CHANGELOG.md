@@ -20,6 +20,14 @@ servers too ([#799](https://github.com/sokmo-io/sokmo/issues/799), [#801](https:
 [#804](https://github.com/sokmo-io/sokmo/issues/804), [#805](https://github.com/sokmo-io/sokmo/issues/805),
 [#807](https://github.com/sokmo-io/sokmo/issues/807)).
 
+**Error messages say what to do next**, from the install of the panel to the first live site. Each says what happened, then
+one thing to do, and only what Sokmo knows at that place. A download that fails tells a missing file, a full disk and a
+network problem apart. A connect command that expired says so: with `wget` it ended without a word. A build on your server
+names what it could not get: the code, a package or Composer. A database on another server says whether it was not finished,
+could not be opened, or gave no answer. When Sokmo cannot clean up after it, the message adds that the access may still be
+open, and on which server. When only the public address of a site fails, the deploy says that the app itself answered, and
+no longer sends you to the log of the app ([#796](https://github.com/sokmo-io/sokmo/issues/796)).
+
 **A server knows the panel's address by itself.** Setup turns on a guard that blocks an address after failed SSH logins,
 and it must never block the panel. Until now the owner had to write the address into the panel's `.env` and restart it.
 Now each new server takes the address that the panel comes from. `SOKMO_PANEL_IP` stays for a panel with several addresses

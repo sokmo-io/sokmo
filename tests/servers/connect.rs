@@ -18,6 +18,9 @@ fn panel() -> Application {
         .create()
 }
 
+/// What the script says that takes the place of a command that is of no use.
+const REFUSED: &str = "[fail] The panel did not accept this command.";
+
 async fn command(app: &Application, user: &User) -> laravel::Result<(Server, String)> {
     let response = app
         .post("/servers/connect")
@@ -102,7 +105,8 @@ async fn a_second_server_leaves_the_command_of_the_first_alone(app: Application)
     let (second, _) = order(json!({"name":"db-1","role":"database"})).await;
     let (third, _) = order(json!({"name":"app-2","role":"app"})).await;
     assert_eq!(Server::query().count().await?, 3);
-    app.get(&command).header("x-forwarded-proto", "https").await.assert_ok();
+    let script = app.get(&command).header("x-forwarded-proto", "https").await;
+    assert!(support::connects(&script, &command));
 
     // The form again for one of them, and the last one again without its name.
     assert_eq!(order(json!({"name":"db-1","role":"database"})).await.0, second);
@@ -141,7 +145,8 @@ async fn requesting_another_command_rotates_the_token_at_the_same_url(app: Appli
     app.get(&original)
         .header("x-forwarded-proto", "https")
         .await
-        .assert_status(404);
+        .assert_ok()
+        .assert_see(REFUSED);
 
     app.travel(61.minutes());
     let replacement = app.post("/servers/connect").acting_as(&user).json(json!({})).await;
@@ -268,22 +273,37 @@ async fn command_is_scoped_revocable_and_expires(app: Application) -> laravel::R
         .nth(2)
         .unwrap()
         .trim_start_matches("https://panel.test");
-    app.get(next).header("x-forwarded-proto", "https").await.assert_ok();
+    let renewed = app.get(next).header("x-forwarded-proto", "https").await;
+    assert!(support::connects(&renewed, next));
     app.get(&url)
         .header("x-forwarded-proto", "https")
         .await
-        .assert_status(404);
+        .assert_ok()
+        .assert_see(REFUSED);
     app.travel(61.minutes());
-    for path in [url.as_str(), next, "/connect/unknown"] {
-        let missing = app.get(path).header("x-forwarded-proto", "https").await;
-        missing.assert_status(404);
-        assert_eq!(missing.text(), "Not found");
+    // One that expired, one that was replaced, one that never was and one that was cut off all say the same.
+    let never = format!("/connect/{}", "a".repeat(48));
+    let mut answers = std::collections::HashSet::new();
+    for path in [url.as_str(), next, &never, "/connect/unknown"] {
+        let refused = app.get(path).header("x-forwarded-proto", "https").await;
+        // curl -f and wget keep the body of an error to themselves, and `sudo bash` then ends well with nothing.
+        refused
+            .assert_ok()
+            .assert_header("content-type", "text/x-shellscript")
+            .assert_header_contains("cache-control", "no-store");
+        answers.insert(refused.text());
         app.post(format!("{path}/report"))
             .header("x-forwarded-for", "203.0.113.4")
             .header("x-forwarded-proto", "https")
             .json(json!({}))
             .await
             .assert_status(404);
+    }
+    assert_eq!(answers.len(), 1, "{answers:?}");
+    for script in answers {
+        let ran = std::process::Command::new("bash").args(["-c", &script]).output()?;
+        assert_eq!(ran.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&ran.stdout).starts_with(REFUSED), "{script}");
     }
     Ok(())
 }
@@ -304,7 +324,8 @@ async fn a_report_cannot_cross_teams(app: Application) -> laravel::Result<()> {
     app.get(&url)
         .header("x-forwarded-proto", "https")
         .await
-        .assert_status(404);
+        .assert_ok()
+        .assert_see(REFUSED);
     app.post(format!("{url}/report"))
         .header("x-forwarded-for", "203.0.113.4")
         .header("x-forwarded-proto", "https")
@@ -372,7 +393,8 @@ async fn validated_report_pins_once_and_starts_for_matching_owner(app: Applicati
     app.get(&url)
         .header("x-forwarded-proto", "https")
         .await
-        .assert_status(404);
+        .assert_ok()
+        .assert_see(REFUSED);
     app.post(&endpoint)
         .header("x-forwarded-for", "203.0.113.4")
         .header("x-forwarded-proto", "https")
@@ -565,7 +587,8 @@ async fn failed_checks_allow_the_same_command_until_success_or_original_expiry(
             .await
             .assert_ok()
             .assert_json(json!({"connected":false,"retryable":true}));
-        app.get(path).header("x-forwarded-proto", "https").await.assert_ok();
+        let again = app.get(path).header("x-forwarded-proto", "https").await;
+        assert!(support::connects(&again, path));
     }
     app.get(format!("/servers/{}", server.public_id))
         .acting_as(&user)
@@ -595,7 +618,8 @@ async fn failed_checks_allow_the_same_command_until_success_or_original_expiry(
     app.get(&url)
         .header("x-forwarded-proto", "https")
         .await
-        .assert_status(404);
+        .assert_ok()
+        .assert_see(REFUSED);
     app.travel(6.minutes());
     app.post(format!("{expiring}/report"))
         .header("x-forwarded-for", "203.0.113.4")
@@ -632,7 +656,8 @@ async fn a_changed_host_key_consumes_the_retry_and_preserves_the_pin(app: Applic
     app.get(&url)
         .header("x-forwarded-proto", "https")
         .await
-        .assert_status(404);
+        .assert_ok()
+        .assert_see(REFUSED);
     Ok(())
 }
 
@@ -761,7 +786,8 @@ async fn manual_connection_keeps_the_draft_key_and_revokes_the_command(app: Appl
     app.get(url)
         .header("x-forwarded-proto", "https")
         .await
-        .assert_status(404);
+        .assert_ok()
+        .assert_see(REFUSED);
     assert!(ConnectToken::for_server(server.id).await?.is_none());
     Ok(())
 }
@@ -788,8 +814,7 @@ async fn public_routes_throttle_by_ip_before_looking_up_tokens(app: Application)
         if i == 30 {
             response.assert_status(429);
         } else {
-            response.assert_status(404);
-            assert_eq!(response.text(), "Not found");
+            response.assert_ok().assert_see(REFUSED);
         }
         if i <= 20 {
             let report = app
@@ -804,7 +829,8 @@ async fn public_routes_throttle_by_ip_before_looking_up_tokens(app: Application)
         .header("x-forwarded-proto", "https")
         .header("x-forwarded-for", "203.0.113.17")
         .await
-        .assert_status(404);
+        .assert_ok()
+        .assert_see(REFUSED);
     Ok(())
 }
 

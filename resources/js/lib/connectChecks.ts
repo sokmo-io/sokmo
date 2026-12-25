@@ -75,7 +75,7 @@ export function checkGroups(server: Checked): CheckGroup[] {
     // "3.8 GB · 2 vCPU · 85 GB"
     const measured = formatServerSize(server.size_label).split(' · ');
     const [memory, , disk] = measured.length === 3 ? measured : [];
-    const runs = failures.map((hint) => /This server runs (.+)\.$/.exec(hint)?.[1]).find(Boolean);
+    const runs = failures.map((hint) => /this server runs (.+?)\.(?: |$)/i.exec(hint)?.[1]).find(Boolean);
     const has: Record<string, string | undefined> = {
         system: server.os_version ? `Ubuntu ${server.os_version}` : undefined,
         memory,

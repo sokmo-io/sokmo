@@ -126,7 +126,11 @@ pub async fn show(
                      release under Deployments."
                         .to_owned()
                 } else if tried.is_none() && gone.is_empty() {
-                    format!("No successful build of {} yet.", site.branch)
+                    format!(
+                        "Sokmo found no build of {} to deploy in the newest runs on GitHub. Look in the Actions tab \
+                         of the repository.",
+                        site.branch
+                    )
                 } else {
                     format!(
                         "The commit of the newest build is not on the branch {} any more. Push a commit, or choose a \

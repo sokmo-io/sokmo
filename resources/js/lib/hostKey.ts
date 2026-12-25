@@ -7,5 +7,14 @@ export function isHostKeyMismatch(text: string | null | undefined): boolean {
     return typeof text === 'string' && /SECURITY: the SSH host key/i.test(text);
 }
 
+/** The server that this error is about: that of the site, unless the error names the one of its database. */
+export function hostKeyServer(
+    text: string | null | undefined,
+    server: { id?: string; name?: string },
+    database?: { id: string; name: string } | null,
+): { id?: string; name?: string } {
+    return database && text?.startsWith(`Could not connect to ${database.name}. `) ? database : server;
+}
+
 /** The command that prints a server's host key fingerprint, to run on its console. */
 export const FINGERPRINT_COMMAND = 'ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub';

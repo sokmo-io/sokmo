@@ -237,7 +237,7 @@ it('only renders a fresh command for the right draft, then shows the failed chec
     handoff();
 });
 it.each(['22.04', '25.10'])('shows the refused Ubuntu %s release without offering provisioning', (version) => {
-    const reason = `Sokmo supports Ubuntu 24.04 and 26.04 LTS. This server runs Ubuntu ${version}.`;
+    const reason = `Sokmo supports Ubuntu 24.04 and 26.04 LTS, and this server runs Ubuntu ${version}. Use a server with one of these versions.`;
     const html = view({ connection: { expires_at, reported: true, active: true, failures: [reason] } });
     expect(html).toContain(reason);
     expect(html).not.toContain('Continue setup');

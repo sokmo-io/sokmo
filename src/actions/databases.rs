@@ -6,7 +6,7 @@ use laravel::model::{create, update};
 use laravel::time::Timestamp;
 use laravel::validation::invalid;
 use sokmo_engine::{
-    RemoteCommand,
+    RemoteCommand, RunnerError,
     agent::{self, RemoteDatabase},
     database::DatabaseKind,
     look::LoginLook,
@@ -256,6 +256,17 @@ pub async fn refresh_public(
     site: &mut Site,
 ) -> laravel::Result<()> {
     let mut server = host(site).await?;
+    let refreshed = Box::pin(refresh_on(&mut server, remote, app, connection, site)).await;
+    refreshed.map_err(|error| name_host(error, &server))
+}
+
+async fn refresh_on(
+    server: &mut Server,
+    remote: &dyn Remote,
+    app: &mut Server,
+    connection: &Connection,
+    site: &mut Site,
+) -> laravel::Result<()> {
     if server.status != ServerStatus::Ready || server.switching_agent {
         return Err(laravel::Error::msg("Database server is not ready."));
     }
@@ -278,23 +289,23 @@ pub async fn refresh_public(
             kind.name()
         )));
     }
-    let db = remote.connect(&server).await?;
-    Box::pin(ready_for(&db, &mut server, kind)).await?;
+    let db = remote.connect(server).await?;
+    Box::pin(ready_for(&db, server, kind)).await?;
     Box::pin(ready_for(connection, app, kind)).await?;
-    tls_agent(&db, &mut server).await?;
-    tls_agent(connection, app).await?;
+    Box::pin(tls_agent(&db, server)).await?;
+    Box::pin(tls_agent(connection, app)).await?;
     let command = RemoteDatabase::Certificate {
         site: site.database_identity(),
     }
     .command()?;
-    let output = commands::capture_data(&*db.runner, &command).await?;
+    let output = Box::pin(commands::capture_data(&*db.runner, &command)).await?;
     if !output.succeeded {
         return Err(laravel::Error::msg(format!(
             "Could not verify the existing public {} grant.",
             kind.name()
         )));
     }
-    install_ca(connection, &mut server, site, output).await?;
+    Box::pin(install_ca(connection, server, site, output)).await?;
     for key in keys {
         // The second one can be a reference to the first, which is right by then.
         let Some(url) = super::environments::last_value(super::environments::contents(site), key).flatten() else {
@@ -373,6 +384,35 @@ fn address_changed(app: &Server, server: &Server) -> laravel::Error {
     ))
 }
 
+/// The same error, and that `host` may still let the site in. What a retry finds there is not known, but removing
+/// the site closes it.
+pub fn may_be_open(error: &laravel::Error, host: &str) -> laravel::Error {
+    let first = error.to_string();
+    let first = first.trim_end();
+    let stop = if first.ends_with('.') { "" } else { "." };
+    laravel::Error::msg(format!(
+        "{first}{stop} The database on {host} may still be open to this site. If you remove the site, Sokmo closes it."
+    ))
+}
+
+/// An error about the host key has only the address, and the setup has two servers.
+fn name_host(error: laravel::Error, server: &Server) -> laravel::Error {
+    match error.downcast_ref() {
+        Some(RunnerError::HostKeyMismatch { host }) if *host == server.ip_address.to_string() => {
+            laravel::Error::msg(format!("Could not connect to {}. {error}", server.name))
+        }
+        _ => error,
+    }
+}
+
+fn cannot_reach(kind: DatabaseKind) -> laravel::Error {
+    laravel::Error::msg(format!(
+        "The app server cannot reach {} on port {}.",
+        kind.name(),
+        kind.port()
+    ))
+}
+
 pub async fn create(
     remote: &dyn Remote,
     app: &mut Server,
@@ -380,10 +420,27 @@ pub async fn create(
     site: &mut Site,
 ) -> laravel::Result<()> {
     let mut server = host(site).await?;
+    let mut open = false;
+    let made = Box::pin(create_on(&mut server, &mut open, remote, app, connection, site)).await;
+    made.map_err(|error| {
+        let error = name_host(error, &server);
+        if open { may_be_open(&error, &server.name) } else { error }
+    })
+}
+
+/// `open` says after an error whether the server may still let the site in.
+async fn create_on(
+    server: &mut Server,
+    open: &mut bool,
+    remote: &dyn Remote,
+    app: &mut Server,
+    connection: &Connection,
+    site: &mut Site,
+) -> laravel::Result<()> {
     if server.status != ServerStatus::Ready || server.switching_agent {
         return Err(laravel::Error::msg("Database server is not ready."));
     }
-    let db = remote.connect(&server).await?;
+    let db = remote.connect(server).await?;
     if server
         .agent_version
         .as_deref()
@@ -392,7 +449,7 @@ pub async fn create(
     {
         let version = Box::pin(super::agent_updates::keep_current_now(
             &db,
-            &mut server,
+            server,
             agent::REMOTE_DATABASE_AGENT,
         ))
         .await?;
@@ -405,12 +462,12 @@ pub async fn create(
     }
     let kind = site.database_program();
     // Before a request that an older agent cannot read, and before the first change.
-    Box::pin(ready_for(&db, &mut server, kind)).await?;
+    Box::pin(ready_for(&db, server, kind)).await?;
     Box::pin(ready_for(connection, app, kind)).await?;
     let password = laravel::str::random(32);
     // Its driver takes the authority of MySQL only from the code of the app, not from an address.
     let only_private = kind != DatabaseKind::Postgresql && site.runtime == Runtime::Go;
-    let private = Box::pin(private_way([connection, &db], app, &mut server, only_private)).await?;
+    let private = Box::pin(private_way([connection, &db], app, server, only_private)).await?;
     let mut candidates =
         private
             .into_iter()
@@ -418,17 +475,13 @@ pub async fn create(
             .chain([(app.ip_address, server.ip_address, true)]);
     let (source, address, public) = loop {
         let Some((source, address, public)) = candidates.next() else {
-            return Err(laravel::Error::msg(format!(
-                "The app server cannot reach {} on port {}.",
-                kind.name(),
-                kind.port()
-            )));
+            return Err(cannot_reach(kind));
         };
         if public && only_private {
-            return Err(no_private_way(app, &server, kind, private.is_some()));
+            return Err(no_private_way(app, server, kind, private.is_some()));
         }
         if public {
-            Box::pin(tls_agent(&db, &mut server)).await?;
+            Box::pin(tls_agent(&db, server)).await?;
             Box::pin(tls_agent(connection, app)).await?;
         }
         let grant = RemoteDatabase::Grant {
@@ -439,27 +492,40 @@ pub async fn create(
             public,
         }
         .command()?;
-        let mut result = commands::capture_data(&*db.runner, &grant).await;
+        let mut result = Box::pin(commands::capture_data(&*db.runner, &grant)).await;
         // Perhaps an earlier setup of this site opened its database on another address and was cut off. The
         // server keeps its name then, so no other one would work.
         if result
             .as_ref()
             .is_ok_and(|output| !output.succeeded && output.last_line().contains(super::kept_databases::STILL_GRANTED))
         {
-            revoke(&db, site.database_identity(), false).await?;
-            result = commands::capture_data(&*db.runner, &grant).await;
+            *open = true;
+            if let Err(error) = Box::pin(revoke(&db, site.database_identity(), false)).await {
+                if !public || private.is_none() {
+                    return Err(error);
+                }
+                // The private way did not work, and that is why the setup came here.
+                tracing::warn!(site_id = site.id, %error, "could not close the database for another address");
+                return Err(cannot_reach(kind));
+            }
+            *open = false;
+            result = Box::pin(commands::capture_data(&*db.runner, &grant)).await;
         }
         let output = match result {
             Ok(output) if output.succeeded => output,
+            Err(error) if commands::never_ran(&error) => return Err(error),
             failure => {
                 let wanted = format!("Restart {}", kind.name());
                 let left = failure
                     .as_ref()
                     .is_ok_and(|out| out.lines.iter().any(|line| line.contains(agent::DATABASE_LEFT)));
+                let silent = failure.as_ref().map_or(true, |out| out.disconnected || out.timed_out);
                 let said = failure.map(|out| out.last_line().to_owned()).unwrap_or_default();
                 let pending = said.contains(&wanted);
                 let refused = super::kept_databases::refused(&said);
                 if pending {
+                    // It takes no second grant, so an earlier one is closed. The page looks for exactly this message.
+                    *open = false;
                     if kind == DatabaseKind::Postgresql {
                         update!(server {
                             postgres_restart_pending: true
@@ -472,13 +538,11 @@ pub async fn create(
                             .restart_pending(true)
                             .await?;
                     }
-                    return Err(laravel::Error::msg(restart_message(&server, kind)));
+                    return Err(laravel::Error::msg(restart_message(server, kind)));
                 }
-                if left {
-                    give_up(&db, site).await?;
-                } else {
-                    revoke(&db, site.database_identity(), false).await?;
-                }
+                let closed = Box::pin(clean_up(&db, site, left)).await;
+                // A name of somebody else opens nothing.
+                *open = !closed && (*open || !refused);
                 if refused {
                     return Err(laravel::Error::msg(format!(
                         "{} already has a user {} that is not of this site.",
@@ -486,20 +550,34 @@ pub async fn create(
                         site.database_name()
                     )));
                 }
-                return Err(laravel::Error::msg(
-                    "Could not create the remote database. Check the agent version, role ownership, TLS and ufw.",
-                ));
+                let (name, kind) = (&server.name, kind.name());
+                return Err(laravel::Error::msg(if left {
+                    format!(
+                        "{name} made the database, but could not open it for this site. Check the firewall of {name}, \
+                         then retry setup."
+                    )
+                } else if silent {
+                    format!(
+                        "{name} did not say whether it made the database. Check that it is online, then retry setup."
+                    )
+                } else {
+                    // An agent before 0.15.0 never says that the database is there.
+                    format!(
+                        "{name} did not finish setting up the database. Check on its page that {kind} is running, then \
+                         retry setup."
+                    )
+                }));
             }
         };
-        let probe = commands::capture(&*connection.runner, &probe(kind, address)).await;
+        let probe = Box::pin(commands::capture(&*connection.runner, &probe(kind, address))).await;
         if probe.is_ok_and(|out| out.succeeded) {
-            if public && let Err(error) = Box::pin(install_ca(connection, &mut server, site, output)).await {
-                give_up(&db, site).await?;
+            if public && let Err(error) = Box::pin(install_ca(connection, server, site, output)).await {
+                *open = !Box::pin(clean_up(&db, site, true)).await;
                 return Err(error);
             }
             break (source, address, public);
         }
-        give_up(&db, site).await?;
+        *open = !Box::pin(clean_up(&db, site, true)).await;
     };
     let name = site.database_name();
     let network = if public { "public" } else { "private" };
@@ -509,9 +587,9 @@ pub async fn create(
     } else {
         base
     };
-    let saved = db::transaction(async |_| {
-        if !public && !Box::pin(super::pair_network::keep(app, &mut server, (source, address))).await? {
-            return Err(address_changed(app, &server));
+    let saved = Box::pin(db::transaction(async |_| {
+        if !public && !Box::pin(super::pair_network::keep(app, server, (source, address))).await? {
+            return Err(address_changed(app, server));
         }
         create!(SiteDatabase {
             site: &*site,
@@ -526,22 +604,33 @@ pub async fn create(
         super::kept_databases::forget(server.id, site).await?;
         Box::pin(super::environments::set_database_url(site, &url)).await?;
         Box::pin(super::site_keys::placement_changed(site)).await
-    })
+    }))
     .await;
     if saved.is_err() {
-        give_up(&db, site).await?;
+        *open = !Box::pin(clean_up(&db, site, true)).await;
     }
     saved
 }
 
-/// The server made the database, but the site cannot use it from there. It stays for the next try.
-async fn give_up(connection: &Connection, site: &Site) -> laravel::Result<()> {
-    db::transaction(async |_| {
-        let server_id = super::kept_databases::lock_server(site).await?;
-        super::kept_databases::remember(server_id, site).await
-    })
-    .await?;
-    revoke(connection, site.database_identity(), false).await
+/// Closes the way to a database that the site cannot use from there. One that is `there` stays for the next try,
+/// which also closes what this one could not. The setup already failed for a reason, and that one counts. Returns
+/// whether the way is certainly closed.
+async fn clean_up(connection: &Connection, site: &Site, there: bool) -> bool {
+    let remembered = if there {
+        db::transaction(async |_| {
+            let server_id = super::kept_databases::lock_server(site).await?;
+            super::kept_databases::remember(server_id, site).await
+        })
+        .await
+    } else {
+        Ok(())
+    };
+    let revoked = revoke(connection, site.database_identity(), false).await;
+    let closed = revoked.is_ok();
+    for error in [remembered, revoked].into_iter().filter_map(Result::err) {
+        tracing::warn!(site_id = site.id, %error, "could not clean up after a failed database setup");
+    }
+    closed
 }
 
 pub(super) fn probe(kind: DatabaseKind, address: IpAddr) -> RemoteCommand {

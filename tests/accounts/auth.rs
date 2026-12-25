@@ -137,7 +137,7 @@ async fn login_attempts_are_throttled_per_email_and_ip(app: Application) -> lara
         app.post("/login")
             .form([("email", user.email.as_str()), ("password", "wrong-password")])
             .await
-            .assert_invalid_messages(&[("email", "do not match our records")]);
+            .assert_invalid_messages(&[("email", "email or password is not right")]);
     }
 
     app.post("/login")
@@ -169,7 +169,7 @@ async fn login_attempts_from_one_ipv6_network_count_together(app: Application) -
     for host in 1..=5 {
         attempt([0x2001, 0xdb8, 0, 1, 0, 0, 0, host].into(), "wrong-password")
             .await
-            .assert_invalid_messages(&[("email", "do not match our records")]);
+            .assert_invalid_messages(&[("email", "email or password is not right")]);
     }
     attempt([0x2001, 0xdb8, 0, 1, 9, 9, 9, 9].into(), "password")
         .await
@@ -194,7 +194,7 @@ async fn login_attempts_are_throttled_per_email_across_ips(app: Application) -> 
             .form([("email", user.email.as_str()), ("password", "wrong-password")])
             .await;
         let message = if attempt < 5 {
-            "do not match our records"
+            "email or password is not right"
         } else {
             "Too many login attempts"
         };
@@ -208,7 +208,7 @@ async fn login_attempts_are_throttled_per_email_across_ips(app: Application) -> 
                 .with_ip([198, 51, 100, ip])
                 .form([("email", user.email.as_str()), ("password", "wrong-password")])
                 .await
-                .assert_invalid_messages(&[("email", "do not match our records")]);
+                .assert_invalid_messages(&[("email", "email or password is not right")]);
         }
     }
 
@@ -242,7 +242,7 @@ async fn the_per_email_limit_does_not_reveal_accounts(app: Application) -> larav
                 .with_ip([198, 51, 100, ip])
                 .form([("email", "nobody@example.com"), ("password", "wrong-password")])
                 .await
-                .assert_invalid_messages(&[("email", "do not match our records")]);
+                .assert_invalid_messages(&[("email", "email or password is not right")]);
         }
     }
 
@@ -277,14 +277,14 @@ async fn failed_logins_of_one_network_count_together(app: Application) -> larave
         }
         attempt(office, &format!("person-{person}@example.com"), "not-a-real-secret")
             .await
-            .assert_invalid_messages(&[("email", "do not match our records")]);
+            .assert_invalid_messages(&[("email", "email or password is not right")]);
     }
     attempt(office, "person-31@example.com", "not-a-real-secret")
         .await
         .assert_invalid_messages(&[("email", "Too many login attempts")]);
     attempt([198, 51, 100, 8], "person-31@example.com", "not-a-real-secret")
         .await
-        .assert_invalid_messages(&[("email", "do not match our records")]);
+        .assert_invalid_messages(&[("email", "email or password is not right")]);
     Ok(())
 }
 
@@ -328,7 +328,7 @@ async fn a_browser_that_signed_in_before_has_its_own_limit(app: Application) -> 
             .with_cookies_from(&known)
             .with_cookies_from(&signed_out)
             .await
-            .assert_invalid_messages(&[("email", "do not match our records")]);
+            .assert_invalid_messages(&[("email", "email or password is not right")]);
     }
     sign_in(&user.email, "password")
         .with_cookies_from(&known)

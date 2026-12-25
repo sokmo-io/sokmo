@@ -814,7 +814,14 @@ async fn the_newest_build_is_offered_again_when_none_is_live(app: Application) -
     let no_new_build = || GitHub::fake(branch_with(&site, &[]));
     app.swap(no_new_build());
     let nothing = app.get(&url).acting_as(&user).await.json();
-    assert_eq!(nothing["error"], format!("No successful build of {} yet.", site.branch));
+    assert_eq!(
+        nothing["error"],
+        format!(
+            "Sokmo found no build of {} to deploy in the newest runs on GitHub. Look in the Actions tab of the \
+             repository.",
+            site.branch
+        )
+    );
 
     let release = laravel::model::create!(Release {
         site: &site,

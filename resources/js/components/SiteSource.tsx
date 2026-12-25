@@ -69,7 +69,7 @@ export function GitHubError({ status, retry }: { status: number; retry: () => vo
                 ? 'There is no answer for now. Try again in a few minutes, or check your GitHub connection.'
                 : status === 409 || status === 404
                   ? 'Check your GitHub connection and repository access.'
-                  : 'Couldn’t reach GitHub.'}
+                  : 'Couldn’t load this from GitHub. Try again, or check your GitHub connection.'}
             <Button variant="default" size="sm" onClick={retry}>
                 Try again
             </Button>

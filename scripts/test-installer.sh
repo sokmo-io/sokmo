@@ -77,9 +77,17 @@ touch "$work"/stage/{sokmo,ops/install.sh,ops/update.sh}
 tar -czf "$work/dist/$asset" -C "$work/stage" .
 (cd "$work/dist" && { echo "# Sokmo $version"; sha256sum "$asset"; } > SHA256SUMS)
 
+# A file that is not there is what GitHub answers with 404. ANSWER and EXIT are another end. As the real one, it
+# only prints the status when it is asked to.
 curl() {
-    local url=${!#}
-    cp "$work/dist/${url##*/}" "${*: -2:1}"
+    local url=${!#} status=200 code=0
+    if [[ -n ${EXIT:-} ]]; then
+        status=$ANSWER code=$EXIT
+    elif ! cp "$work/dist/${url##*/}" "${*: -2:1}" 2>/dev/null; then
+        status=404 code=22
+    fi
+    [[ " $* " != *' -w %{http_code} '* ]] || printf '%s' "$status"
+    return "$code"
 }
 
 refuse() {
@@ -93,7 +101,20 @@ refuse() {
     [[ ! -e $dir/release ]]
 }
 
-refuse 'Missing release signature'
+refuse "GitHub has no https://github.com/sokmo-io/sokmo/releases/download/v0.1.0/SHA256SUMS.sig."
+ANSWER=503 EXIT=22 refuse 'GitHub answered with status 503'
+# A download that stalls has the status of its beginning.
+for ANSWER in 000 200; do EXIT=28 refuse 'Check the network and DNS of this server'; done
+ANSWER=200 EXIT=23 refuse 'Check the free space of its disk'
+# A full disk can take the log too, and the person at the terminal still has to see why. A closed descriptor fails
+# as such a log does.
+(
+    log=$work/full.log ANSWER=200 EXIT=23
+    printf '[err] Download fai' >"$log"
+    trap reason EXIT
+    download_file "$work" "$asset" 2>&-
+) >"$work/said" || true
+grep -Fq 'Check the free space of its disk' "$work/said" || { cat "$work/said" >&2; exit 1; }
 echo invalid > "$work/dist/SHA256SUMS.sig"
 refuse 'Invalid SHA256SUMS signature'
 

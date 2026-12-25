@@ -81,7 +81,7 @@ pub async fn store(auth: Auth<User>, login: ValidRequest<Login>) -> laravel::Res
         for (key, limit) in &failed {
             rate_limit::hit(key, *limit).await?;
         }
-        invalid!(email => "These credentials do not match our records.");
+        invalid!(email => "The email or password is not right. Check both and try again.");
     };
     // Only this client's count is cleared. The per-email count stays, so the owner signing in
     // does not hand someone guessing from elsewhere a fresh allowance.

@@ -410,6 +410,23 @@ it.each([390, 1440])('confirms a failed setup restart on the database host at %i
     );
 });
 
+it.each([
+    ['db-east', '/servers/db#host-key'],
+    ['web-east', '/servers/web#host-key'],
+])('sends a changed host key of %s to the page of that server', (name, href) => {
+    const site = {
+        ...props.site,
+        server_id: 'web',
+        server_name: 'web-east',
+        setup_status: 'failed' as const,
+        setup_error: `Could not connect to ${name}. SECURITY: the SSH host key of 203.0.113.9 does not match`,
+    };
+    const database = { id: 'db', name: 'db-east', database: 'store', network: null, restart_required: false };
+    act(() => root.render(<Show {...props} site={site} can_manage database_host={database} />));
+    expect(document.body.textContent).toContain(`because ${name} showed a different SSH host key`);
+    expect(document.querySelector('a[href$="#host-key"]')?.getAttribute('href')).toBe(href);
+});
+
 it('shows a stopped scheduler with its last run and opens its log', () => {
     history.replaceState(null, '', '/sites/shop');
     mock.request.mockReturnValue(new Promise(() => {}));

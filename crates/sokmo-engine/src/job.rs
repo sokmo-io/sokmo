@@ -601,7 +601,7 @@ pub enum JobProblem {
     RemoveFailed,
     /// GitHub did not give the code: its address was too old, or the commit is gone.
     CodeRefused,
-    /// The code did not arrive whole.
+    /// The code did not arrive whole, or could not be unpacked.
     CodeFailed,
     /// The code is larger, or has more files, than a build takes.
     CodeTooLarge,
@@ -779,7 +779,7 @@ impl JobProblem {
             Self::CopyMissing => "This copy of the database is no longer on the server.",
             Self::RemoveFailed => "PostgreSQL could not remove the copy. Try again.",
             Self::CodeRefused => "GitHub did not give the code. Deploy again.",
-            Self::CodeFailed => "The code did not arrive whole from GitHub. Deploy again.",
+            Self::CodeFailed => "The code could not be downloaded or unpacked. Deploy again.",
             Self::CodeTooLarge => "The code is too large to build on a server.",
             Self::CodeUnsafe => "A path or a link in the code leads out of its folder, so it was not unpacked.",
             Self::CodeUsesLfs => {
@@ -794,7 +794,9 @@ impl JobProblem {
             Self::NeedsNode => {
                 "This app builds its frontend with Node.js. A server cannot do that yet, so build with GitHub Actions."
             }
-            Self::ComposerSource => "The server could not get Composer from getcomposer.org.",
+            Self::ComposerSource => {
+                "The server could not get Composer from getcomposer.org. Check its network, then try again."
+            }
             Self::ComposerNotSaved => "The server could not save Composer. Check its disk, then try again.",
             Self::LockMismatch => {
                 "composer.lock does not fit composer.json. Run composer update on your computer and push both files."
