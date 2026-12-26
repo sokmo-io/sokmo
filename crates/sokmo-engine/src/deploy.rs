@@ -523,7 +523,7 @@ where
         let mut answered = None;
         let result = if planned.key == keys::HEALTH_CHECK {
             let mut check = health_check(plan.site(), &plan.options, runner, health, observer, planned).await;
-            answered = check.answered(plan.site());
+            answered = check.answered(plan.site(), health).await;
             if check.result.is_ok()
                 && let Some(reload) = plan.reload_command()
                 && let Err(error) = step::run_command(runner, observer, planned, &reload).await.result
@@ -1007,10 +1007,24 @@ struct HealthReport {
     app_answers: bool,
 }
 
+/// What a health check says about the reason.
+enum Answered<'a> {
+    /// The app was asked for this path. Without one, only the public address gave this status.
+    Status(Option<&'a str>, u16),
+    /// The app is fine, and its domain leads somewhere else or nowhere.
+    Domain(Finding),
+}
+
 impl HealthReport {
-    fn answered<'a>(&self, site: &'a SiteTarget) -> Option<(Option<&'a str>, u16)> {
+    async fn answered<'a>(&self, site: &'a SiteTarget, health: &(impl HealthChecker + ?Sized)) -> Option<Answered<'a>> {
+        if self.app_answers
+            && self.result.is_err()
+            && let Some(problem) = health.domain_problem().await
+        {
+            return Some(Answered::Domain(problem));
+        }
         let path = (!self.app_answers).then_some(site.health_path.as_str());
-        self.last_status.map(|status| (path, status))
+        self.last_status.map(|status| Answered::Status(path, status))
     }
 }
 
@@ -1497,7 +1511,7 @@ impl Scripts {
         since: u64,
     ) -> Result<(), (String, Cause)> {
         let check = health_check(&self.site, options, runner, health, observer, planned).await;
-        let answered = check.answered(&self.site);
+        let answered = check.answered(&self.site, health).await;
         if let Err(error) = check.result {
             let cause = self.diagnose(runner, observer, planned, since, answered, true).await;
             return Err((format!("{RESTORED_FAILED}. {error}"), cause));
@@ -1512,7 +1526,7 @@ impl Scripts {
         observer: &mut (impl Observer + ?Sized),
         planned: &PlannedStep,
         since: u64,
-        answered: Option<(Option<&str>, u16)>,
+        answered: Option<Answered<'_>>,
         restored: bool,
     ) -> Cause {
         let trial = planned.key == keys::TRY_RELEASE;
@@ -1530,8 +1544,10 @@ impl Scripts {
             step::say(observer, planned, "Diagnosis unavailable.".into());
             Cause::Unknown
         });
-        if let Some((path, status)) = answered {
-            cause.add_health_response(path, status);
+        match answered {
+            Some(Answered::Status(path, status)) => cause.add_health_response(path, status),
+            Some(Answered::Domain(problem)) if cause == Cause::Unknown => cause = Cause::Domain(problem),
+            _ => {}
         }
         if restored && let Cause::App(findings) = &mut cause {
             for finding in findings {
@@ -1583,7 +1599,9 @@ impl Scripts {
             step::finish(observer, planned, started, &Ok(()));
             return Ok(());
         };
-        let answered = page.status.map(|status| (Some(page.path.as_str()), status));
+        let answered = page
+            .status
+            .map(|status| Answered::Status(Some(page.path.as_str()), status));
         let cause = self
             .diagnose(runner, observer, planned, *since, answered, tried.kept)
             .await;

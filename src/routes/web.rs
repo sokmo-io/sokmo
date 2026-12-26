@@ -356,6 +356,9 @@ pub fn routes(route: &mut Router) {
             .get("/sites/{site}/deploy", site_deployments::show)
             .middleware(Throttle::per_minute(60).bucket("deploy-previews"));
         route
+            .get("/sites/{site}/deploy/domain", site_deployments::domain::show)
+            .middleware(Throttle::per_minute(60).bucket("deploy-domains"));
+        route
             .post("/sites/{site}/deploy", site_deployments::store)
             .middleware(Throttle::per_minute(60).bucket("site-deploys"));
         route.get("/sites/{site}/rollback", site_rollbacks::show);

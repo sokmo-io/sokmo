@@ -266,6 +266,8 @@ pub enum Cause {
     Server(Vec<Finding>),
     /// The release failed without evidence of a server problem.
     App(Vec<Finding>),
+    /// The app answers on its server, and its domain leads somewhere else or nowhere. Handled like `Unknown`.
+    Domain(Finding),
     /// Insufficient evidence to change the rollback policy.
     Unknown,
 }
@@ -275,6 +277,7 @@ impl Cause {
     pub fn findings(&self) -> &[Finding] {
         match self {
             Self::Server(items) | Self::App(items) => items,
+            Self::Domain(item) => std::slice::from_ref(item),
             Self::Unknown => &[],
         }
     }
@@ -301,7 +304,7 @@ impl Cause {
             _ => return,
         };
         match self {
-            Self::Server(_) => {}
+            Self::Server(_) | Self::Domain(_) => {}
             Self::App(items) => items.push(finding),
             Self::Unknown => *self = Self::App(vec![finding]),
         }

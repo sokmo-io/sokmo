@@ -6,12 +6,14 @@ use serde_json::{Value, json};
 
 use crate::actions::deployments::{self, Actor, NotSetUp, SiteBusy};
 use crate::actions::server_builds::{self, Help};
+use crate::actions::site_domains;
 use crate::http::handlers;
 use crate::jobs::CheckLiveRelease;
 use crate::models::{
-    BuildsOn, Deployment, DeploymentStatus, DeploymentStep, NextPush, Release, Site, SitePolicy, StepStatus, Trigger,
-    User,
+    BuildsOn, Deployment, DeploymentStatus, DeploymentStep, NextPush, Release, Server, Site, SitePolicy, SiteStatus,
+    StepStatus, Trigger, User,
 };
+use crate::services::dns;
 use crate::services::github::{GitHub, GitHubError, LatestBuild, NotConnected, RepositoryLost};
 
 /// Waiting builds that Deploy now compares with the branch, at most three questions each.
@@ -249,6 +251,30 @@ pub async fn show(
         "failed_at": failed_at,
         "failed_step": failed_step,
     })))
+}
+
+pub mod domain {
+    use super::*;
+
+    /// Where the main domain leads, or null when nobody can say or it does not matter. An answer can take seconds,
+    /// so the window asks for it beside the plan and does not wait.
+    pub async fn show(
+        Authenticated(user): Authenticated<User>,
+        site: Site,
+        resolver: Inject<dyn dns::Resolver>,
+    ) -> laravel::Result<Json<Option<dns::DnsStatus>>> {
+        user.authorize(SitePolicy::deploy, &site).await?;
+        // A site that is up is reached, whatever stands in front of it.
+        if site.status == SiteStatus::Up {
+            return Ok(Json(None));
+        }
+        let server = Server::find_or_fail(site.server_id).await?.public_addresses();
+        Ok(Json(match dns::status(&*resolver, &site.domain, &server).await {
+            Ok(found) if found.status == "matches" => Some(found),
+            Ok(found) => site_domains::leads_away(&site, found).await?,
+            Err(_) => None,
+        }))
+    }
 }
 
 fn attempt_of(build: &LatestBuild) -> deployments::Build {

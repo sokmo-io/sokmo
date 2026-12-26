@@ -2,7 +2,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use super::*;
-use crate::health::{FakeHealth, FakeHealthChecker};
+use crate::HealthError;
+use crate::health::{FakeHealth, FakeHealthChecker, HealthResponse};
 use crate::runner::{FakeResponse, FakeRunner, LocalRunner};
 use crate::step::{StepEvent, StepStatus};
 
@@ -436,6 +437,69 @@ async fn a_public_address_that_fails_is_still_a_failure() {
         "{finding:?}"
     );
     assert!(!said(&events).iter().any(|line| line.contains("answered 5xx")));
+}
+
+/// A public address that never answers, and what the panel knows about its domain when it is asked.
+struct NoDomain {
+    health: FakeHealthChecker,
+    problem: Finding,
+    asked: AtomicU32,
+}
+
+#[async_trait::async_trait]
+impl HealthChecker for NoDomain {
+    async fn check(&self, url: &str) -> Result<HealthResponse, HealthError> {
+        assert_eq!(
+            self.asked.load(Ordering::Relaxed),
+            0,
+            "the domain is looked at after the checks"
+        );
+        self.health.check(url).await
+    }
+
+    async fn domain_problem(&self) -> Option<Finding> {
+        self.asked.fetch_add(1, Ordering::Relaxed);
+        Some(self.problem.clone())
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_domain_that_leads_away_is_the_reason_only_when_the_app_answers() {
+    let problem = Finding {
+        message: "example.com has no DNS record yet".into(),
+        action: "Add an A record for it to 203.0.113.10.".into(),
+    };
+    let crashed = HEALTHY.replace(r#""ActiveState":"active""#, r#""ActiveState":"failed""#);
+    assert_ne!(crashed, HEALTHY);
+    for (answer, diagnosis, named) in [
+        ("200", HEALTHY, true),
+        ("500", HEALTHY, false),
+        ("200", &crashed, false),
+    ] {
+        // Nothing answers at a name without a record, not even with a status.
+        let health = NoDomain {
+            health: FakeHealthChecker::new([FakeHealth::Error("dns error: no record found".into())]),
+            problem: problem.clone(),
+            asked: AtomicU32::new(0),
+        };
+        // The first deploy: there is no release to go back to.
+        let runner = FakeRunner::new();
+        runner.on_key(
+            "deploy.switch",
+            FakeResponse::ok().stdout("sokmo:previous=").stdout("sokmo:switched"),
+        );
+        runner.on_key("site.answer", FakeResponse::ok().stdout(answer));
+        runner.on_key("site.diagnose", FakeResponse::ok().stdout(diagnosis));
+        let mut events = Vec::new();
+        let outcome = run_deploy(&plan_asking(true), &runner, &health, &mut |e| events.push(e)).await;
+        let DeployOutcome::Failed { cause, .. } = outcome else {
+            panic!("expected a failure: {outcome:?}")
+        };
+        assert_eq!(cause == Cause::Domain(problem.clone()), named, "{answer}: {cause:?}");
+        let asked = health.asked.load(Ordering::Relaxed);
+        assert_eq!(asked, u32::from(answer == "200"), "{answer}");
+        assert_eq!(said(&events).contains(&problem.message), named, "{answer}");
+    }
 }
 
 #[tokio::test(start_paused = true)]

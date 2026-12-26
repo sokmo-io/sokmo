@@ -17,7 +17,7 @@ This page names every other connection. `tests/panel/outside_hosts.rs` fails whe
 | `getcomposer.org` | A question for the newest version of Composer. It carries the word `sokmo` and nothing about you | Twice a day, and only when a server has built a site | Build your sites with GitHub Actions. A server that built one before is still asked for |
 | Your sites | A page request for the health path, as `sokmo-health`. Never to the panel's own machine | Every minute | It cannot be turned off: it is how Sokmo knows that a site is up |
 | Your sites | A page request for the home page and its icon | Once a day | It cannot be turned off |
-| The domains of your sites and status pages | A DNS question through the panel's own resolver, and a page request | When you add a domain or look at its page. For a status page also every hour | Remove the domain |
+| The domains of your sites and status pages | A DNS question through the panel's own resolver, and a page request | When you add a domain, look at its page or deploy its site. For a status page also every hour | Remove the domain |
 | Your servers | SSH: the work you ask for, and a reading of load, memory and disk every 5 minutes | All the time | Remove the server |
 
 Servers and sites may have an address in a private network, such as `10.0.0.5`. When strangers can sign in to your panel, set

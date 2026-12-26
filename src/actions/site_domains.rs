@@ -11,8 +11,9 @@ use laravel::task;
 use laravel::validation::invalid;
 use serde::Serialize;
 use serde_json::json;
+use sokmo_engine::arrival::Arrival;
 use sokmo_engine::target::MAX_ALIASES;
-use sokmo_engine::{CloudflareNetworks, HealthChecker, agent, www_counterpart};
+use sokmo_engine::{CloudflareNetworks, Finding, HealthChecker, agent, www_counterpart};
 use tokio::time::{Instant, timeout_at};
 use url::Url;
 
@@ -395,6 +396,50 @@ impl DomainCheck {
     }
 }
 
+/// All that leads away leads to Cloudflare, which hides the server behind it.
+fn behind_cloudflare(found: &dns::DnsStatus, cloudflare: &CloudflareNetworks) -> bool {
+    let mut wrong = found.wrong.iter().map(|record| record.address).peekable();
+    wrong.peek().is_some() && wrong.all(|address| cloudflare.contains(address))
+}
+
+/// The same answer when it surely keeps visitors away from the server: there is no record, or one leads somewhere
+/// else. Behind Cloudflare and behind the team's own proxies nobody can say, and a name below sslip.io has its address
+/// in it and needs no record.
+pub async fn leads_away(site: &Site, found: dns::DnsStatus) -> laravel::Result<Option<dns::DnsStatus>> {
+    let by_own_proxy = match &site.arrival.0 {
+        Arrival::Proxies(proxies) => {
+            let mut wrong = found.wrong.iter();
+            wrong.any(|record| proxies.iter().any(|proxy| proxy.contains(record.address)))
+        }
+        Arrival::Direct | Arrival::Cloudflare => false,
+    };
+    if found.status == "matches"
+        || by_own_proxy
+        || found.name.ends_with(".sslip.io")
+        || behind_cloudflare(&found, &CloudflareList::current().await?.list())
+    {
+        return Ok(None);
+    }
+    Ok(Some(found))
+}
+
+/// The reason of a deploy whose app answered on its server, but not at this domain.
+pub fn domain_finding(found: &dns::DnsStatus) -> Finding {
+    let name = &found.name;
+    let (message, action) = match &found.advice {
+        Some(advice) if found.partly() => (format!("Some visitors of {name} reach another server"), advice.clone()),
+        Some(advice) => (format!("{name} does not lead to this server"), advice.clone()),
+        None => (
+            format!("{name} has no DNS record yet"),
+            format!("Add an {} record for it to {}.", found.record_type, found.value),
+        ),
+    };
+    Finding {
+        message,
+        action: format!("{action} The app itself answered on its server."),
+    }
+}
+
 /// Looks at these names of the site, a few at a time.
 pub async fn check_all(
     site: &Site,
@@ -425,10 +470,7 @@ async fn check(
     health: &dyn HealthChecker,
 ) -> DomainCheck {
     let found = dns::status(dns, &name, server).await.ok();
-    let by_cloudflare = found.as_ref().is_some_and(|found| {
-        let mut wrong = found.wrong.iter().map(|record| record.address).peekable();
-        wrong.peek().is_some() && wrong.all(|address| cloudflare.contains(address))
-    });
+    let by_cloudflare = found.as_ref().is_some_and(|found| behind_cloudflare(found, cloudflare));
     let role = Domains::of(site).role(&name);
     // Laravel for Rust and Go answer 400 to a host they do not trust. PHP takes every host.
     let refuses = |status| status == 400 && site.runtime != Runtime::Php;
