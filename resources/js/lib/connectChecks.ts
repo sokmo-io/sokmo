@@ -20,6 +20,7 @@ const others: Record<string, { icon: IconName; name: string; value: string }> = 
     'Sokmo agent for this web server': { icon: 'agent', name: 'Agent', value: 'Not for this web server yet' },
     'Not in Sokmo yet': { icon: 'server', name: 'Server', value: 'In Sokmo already' },
     'Room for Sokmo': { icon: 'terminal', name: 'Programs', value: 'Another program is in the way' },
+    'Programs on this server': { icon: 'terminal', name: 'Programs', value: 'Could not be checked' },
 };
 
 /** The checks of the server's report, under the five things a person knows. */

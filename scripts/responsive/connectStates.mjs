@@ -78,7 +78,14 @@ const inUse = {
         found('acme-logistics-tracking-events-1', 'other', 'closed', [3000, 3001, 8080, 8443, 9000]),
     ],
 };
-const blocked = { asks: true, programs: [found('nginx', 'web', 'in_the_way', [80, 443])] };
+const blocked = {
+    asks: true,
+    programs: [
+        { ...found('nginx', 'web', 'in_the_way', [80, 443]), blocks: [80, 443] },
+        // Only its own server reaches it.
+        { ...found('acme-logistics-postgres-tunnel-1', 'other', 'in_the_way', []), blocks: [5432] },
+    ],
+};
 const measured = { ip_address: '203.0.113.24', size_label: '3915 MB · 2 vCPU · 79 GB', os_version: '26.04' };
 
 const droplet = {
@@ -224,6 +231,18 @@ export function connectStates(path) {
                 checks: checks([], [['Room for Sokmo', 'failed']]),
                 failures: [
                     'Nginx has the ports 80 and 443, which Caddy needs. Use another server, or stop Nginx there first.',
+                    'acme-logistics-postgres-tunnel-1 has port 5432, which PostgreSQL needs. Use another server, or stop acme-logistics-postgres-tunnel-1 there first.',
+                ],
+            },
+        }),
+        state('not-looked', {
+            ...pinned,
+            connection: {
+                ...waits,
+                reported: true,
+                checks: checks([], [['Programs on this server', 'failed']]),
+                failures: [
+                    'Sokmo could not see which programs run on this server. The command says how to find out why.',
                 ],
             },
         }),

@@ -221,6 +221,33 @@ async fn what_stands_in_the_way_is_said_before_the_key_is_added(app: Application
     Ok(())
 }
 
+/// Step 5 of a server with databases needs port 5432, also when nobody outside reaches what has it.
+#[laravel::test(app=panel)]
+async fn a_program_on_the_port_of_postgresql_is_in_the_way_of_a_database(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (user, _) = support::owner().await?;
+    let mut body = report(&user, json!([])).await?;
+    body["installed"] = json!(false);
+    body["asks"] = json!(true);
+    let (server, url) = draft(&app, &user, "database", "caddy").await?;
+    for (ports, inside) in [(json!([5432]), json!([])), (json!([]), json!([5432]))] {
+        body["programs"] = json!([{"name":"haproxy","kind":"other","running":true,"ports":ports,"local_ports":inside}]);
+        let reply = send(&app, &url, &body).await;
+        assert!(reply.get("add_key").is_none(), "{reply}");
+        assert_eq!(
+            reply["message"],
+            "haproxy has port 5432, which PostgreSQL needs. Use another server, or stop haproxy there first."
+        );
+        app.get(format!("/servers/{}", server.public_id))
+            .acting_as(&user)
+            .await
+            .assert_inertia()
+            .equals("server.found.programs.0.blocks", json!([5432]));
+    }
+    queue.assert_nothing_pushed();
+    Ok(())
+}
+
 #[laravel::test(app=panel)]
 async fn one_machine_is_one_server_of_a_team(app: Application) -> laravel::Result<()> {
     let queue = queue::fake();
@@ -326,8 +353,52 @@ async fn a_server_that_was_typed_in_is_looked_at_by_the_first_step(app: Applicat
     Ok(())
 }
 
+#[laravel::test(app=panel)]
+async fn a_server_that_could_not_be_looked_at_is_not_an_empty_one(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (user, _) = support::owner().await?;
+    let (server, url) = draft(&app, &user, "app", "caddy").await?;
+    let mut body = report(&user, json!([])).await?;
+    body["looked"] = json!(false);
+    body["installed"] = json!(false);
+    let reply = send(&app, &url, &body).await;
+    assert_eq!(reply["proceed"], false);
+    queue.assert_nothing_pushed();
+    app.get(format!("/servers/{}", server.public_id))
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals(
+            "server.connection.failures.0",
+            "Sokmo could not see which programs run on this server. The command says how to find out why.",
+        );
+    Ok(())
+}
+
 /// The first step itself, up to where it would go on, with these programs on the server.
 fn first_step(sockets: &str, processes: &str, agreed: &str, role: &str, own: &str) -> (Option<i32>, String) {
+    first_step_on(
+        std::path::Path::new("."),
+        [
+            &format!("printf '{sockets}'"),
+            &format!("printf '{processes}'"),
+            "return 1",
+        ],
+        agreed,
+        role,
+        own,
+    )
+}
+
+/// `answers` are what ss, ps and dpkg-query do.
+fn first_step_on(
+    dir: &std::path::Path,
+    answers: [&str; 3],
+    agreed: &str,
+    role: &str,
+    own: &str,
+) -> (Option<i32>, String) {
+    let [ss, ps, packages] = answers;
     let script = include_str!("../../ops/provision/01-connect.sh");
     let find = script.split("# Who serves the network").nth(1).unwrap();
     // Not the programs of the machine that runs this test.
@@ -343,22 +414,16 @@ fn first_step(sockets: &str, processes: &str, agreed: &str, role: &str, own: &st
     let guard = guard.split("hosts=()").next().unwrap();
     let program = format!(
         r#"set -Eeuo pipefail
-ss() {{ printf '{sockets}'; }}
-ps() {{ printf '{processes}'; }}
+ss() {{ {ss}; }}
+ps() {{ {ps}; }}
+dpkg-query() {{ {packages}; }}
 fail() {{ echo "$2"; exit "$1"; }}
 SOKMO_AGREED_PROGRAMS='{agreed}' SOKMO_SERVER_ROLE='{role}' SOKMO_WITHOUT_AGENT='{own}'
 #{find}
 {guard}
 echo on"#
     );
-    let output = std::process::Command::new("bash")
-        .args(["-c", &program])
-        .output()
-        .unwrap();
-    (
-        output.status.code(),
-        String::from_utf8_lossy(&output.stdout).trim().to_owned(),
-    )
+    bash(dir, &program)
 }
 
 const MYSQL: &str = r#"LISTEN 0 1 *:3306 *:* users:(("mysqld",pid=2,fd=1))\n"#;
@@ -375,6 +440,87 @@ fn the_first_step_stops_only_at_what_nobody_agreed_to() {
     // One that is gone since the answer is nothing new.
     assert_eq!(run("nginx mysql node", "database", ""), (Some(0), "on".to_owned()));
     assert_eq!(run("", "app", "1"), (Some(0), "on".to_owned()));
+}
+
+/// Step 5 refuses these, so step 1 does it first, also when somebody agreed before.
+#[test]
+fn the_first_step_says_what_step_five_would_refuse() {
+    let empty = tempfile::tempdir().unwrap();
+    let on = |address: &str, program: &str| {
+        format!(r#"printf 'LISTEN 0 1 {address}:5432 *:* users:(("{program}",pid=1,fd=1))\n'"#)
+    };
+    let run = |answers: [&str; 3], role: &str| {
+        first_step_on(empty.path(), answers, "haproxy docker-proxy postgresql", role, "")
+    };
+    let met = |what: &str| {
+        let said = format!("Programs run here already: {what}. Nothing was changed on this server.");
+        (Some(3), said)
+    };
+    let goes_on = (Some(0), "on".to_owned());
+    let none = "return 1";
+    let (proxy, tunnel) = (on("0.0.0.0", "haproxy"), on("127.0.0.1", "docker-proxy"));
+    let six = on("[::1]", "docker-proxy");
+    let package = "echo 'installed postgresql-16'";
+    for role in ["app_database", "database"] {
+        assert_eq!(run([&proxy, ":", none], role), met("haproxy other running 5432"));
+        for local in [&tunnel, &six] {
+            assert_eq!(run([local, ":", none], role), met("docker-proxy other running - 5432"));
+        }
+        for state in ["installed", "unpacked"] {
+            let package = format!("echo '{state} postgresql-16'");
+            assert_eq!(run([":", ":", &package], role), met("postgresql database stopped -"));
+        }
+        // Only the programs that connect to one, and what is left of one that was removed.
+        let left = "printf 'installed postgresql-client-16\ninstalled postgresql-common\nconfig-files postgresql-16\n'";
+        assert_eq!(run([":", ":", left], role), goes_on);
+    }
+    // An app server gets no PostgreSQL.
+    for answers in [[&proxy, ":", none], [&tunnel, ":", none], [":", ":", package]] {
+        assert_eq!(run(answers, "app"), goes_on);
+    }
+
+    // Sokmo's own, by each of its two signs.
+    let own = [
+        &on("127.0.0.1", "postgres"),
+        r"printf 'postgres\n'",
+        "echo 'installed postgresql-18'",
+    ];
+    assert_eq!(run(own, "database"), met("postgresql database running -"));
+    for (file, text) in [
+        ("none/apt/sources.list.d/pgdg.sources", "# Managed by Sokmo.\n"),
+        ("none/postgresql/18/main/pg_ident.conf", "sokmo postgres postgres\n"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+        assert_eq!(first_step_on(dir.path(), own, "", "database", ""), goes_on);
+        // Another program on its port is still in the way.
+        let (code, said) = first_step_on(dir.path(), [&tunnel, ":", own[2]], "docker-proxy", "database", "");
+        assert_eq!((code, said), met("docker-proxy other running - 5432"));
+    }
+}
+
+#[test]
+fn the_first_step_stops_when_a_question_failed() {
+    let dir = tempfile::tempdir().unwrap();
+    // ss can end with 0 and say only why it could not ask.
+    for (answers, what) in [
+        (["return 1", ":", "return 1"], "ss -ltnp"),
+        (["echo 'Cannot open netlink socket' >&2", ":", "return 1"], "ss -ltnp"),
+        ([":", "return 1", "return 1"], "ps -e"),
+        ([":", ":", "return 2"], "dpkg --audit"),
+    ] {
+        let (code, said) = first_step_on(dir.path(), answers, "", "app", "");
+        assert_eq!(code, Some(2), "{said}");
+        assert!(said.starts_with("Sokmo could not "), "{said}");
+        assert!(
+            said.ends_with(&format!(
+                "See why with: {what}, then try again. Nothing was changed on this server."
+            )),
+            "{said}"
+        );
+    }
 }
 
 /// The answer for the first program still counts when a second one starts before the setup begins.
@@ -482,20 +628,123 @@ fn step_five_does_not_take_over_a_postgresql_of_somebody_else() {
     let script = include_str!("../../ops/provision/05-postgresql.sh");
     let part = script.split("# BEGIN FOREIGN CHECK").nth(1).unwrap();
     let part = part.split("# END FOREIGN CHECK").next().unwrap().replace("/etc/", "./");
-    let program = format!("set -Eeuo pipefail\nfail() {{ echo \"$2\"; exit \"$1\"; }}\n{part}\necho on");
+    let (_, call) = script.split_once("# END FOREIGN CHECK\n").unwrap();
+    let call = call.split("\n\n").next().unwrap();
+    let program = format!(
+        r#"set -Eeuo pipefail
+trap 'echo "stopped by: $BASH_COMMAND"' ERR
+fail() {{ echo "$2"; exit "$1"; }}
+dpkg-query() {{ [[ ! -f unreadable ]] || return 2; cat packages 2>/dev/null; }}
+ss() {{ [[ ! -f no-answer ]] || {{ cat no-answer >&2; return 0; }}; }}
+{part}
+{call}
+echo on"#
+    );
     let dir = tempfile::tempdir().unwrap();
     assert_eq!(bash(dir.path(), &program), (Some(0), "on".into()));
+    let packages = dir.path().join("packages");
+    std::fs::write(&packages, "installed postgresql-client-16\n").unwrap();
+    assert_eq!(bash(dir.path(), &program), (Some(0), "on".into()));
+    std::fs::write(&packages, "installed postgresql-16\n").unwrap();
+    let (code, said) = bash(dir.path(), &program);
+    assert_eq!(code, Some(2));
+    assert!(said.contains("Sokmo did not install it"), "{said}");
+    std::fs::write(&packages, "").unwrap();
 
     let cluster = dir.path().join("postgresql/16/main");
     std::fs::create_dir_all(&cluster).unwrap();
     std::fs::write(cluster.join("postgresql.conf"), "").unwrap();
     std::fs::write(cluster.join("pg_ident.conf"), "# MAPNAME\n").unwrap();
     let (code, said) = bash(dir.path(), &program);
-    assert_eq!(code, Some(3));
+    assert_eq!(code, Some(2));
     assert!(said.contains("Sokmo did not install it"), "{said}");
 
     std::fs::write(cluster.join("pg_ident.conf"), "sokmo postgres postgres\n").unwrap();
     assert_eq!(bash(dir.path(), &program), (Some(0), "on".into()));
+
+    // A question that failed is not an empty server.
+    let dir = tempfile::tempdir().unwrap();
+    for (file, what) in [("no-answer", "sudo ss -ltnp"), ("unreadable", "sudo dpkg --audit")] {
+        std::fs::write(dir.path().join(file), "Cannot open netlink socket\n").unwrap();
+        let (code, said) = bash(dir.path(), &program);
+        assert_eq!(code, Some(2));
+        assert!(said.starts_with("Sokmo could not ") && said.contains(what), "{said}");
+    }
+}
+
+/// Exit code 2 says that nothing changed, so the port of a cluster that is there comes before the first change.
+#[test]
+fn step_five_looks_at_the_port_before_it_changes_anything() {
+    let script = include_str!("../../ops/provision/05-postgresql.sh");
+    let (before, part) = script.split_once("# BEGIN PORT\n").unwrap();
+    let (part, after) = part.split_once("# END PORT\n").unwrap();
+    for change in ["install -d", "apt_get -y", "/etc/apt/apt.conf.d/", "systemctl "] {
+        assert!(
+            !before.contains(&format!("\n{change}")) && after.contains(change),
+            "{change}"
+        );
+    }
+    let last = after.split("# A new cluster gets the next port").nth(1).unwrap();
+    let last = last.split_once('\n').unwrap().1.split("\n\n").next().unwrap();
+    let run = |first: &str, then: &str| {
+        let program = format!(
+            r#"set -Eeuo pipefail
+fail() {{ echo "$2"; exit "$1"; }}
+pg_version=18
+pg_lsclusters() {{ printf '{first}'; }}
+{part}
+echo changed
+pg_lsclusters() {{ printf '{then}'; }}
+{last}
+echo on"#
+        );
+        bash(std::path::Path::new("."), &program)
+    };
+    let old = "16 main 5432 online postgres\\n";
+    let good = "18 main 5432 online postgres\\n";
+    let moved = "18 main 5433 down postgres\\n";
+    assert_eq!(run("", good), (Some(0), "changed\non".into()));
+    assert_eq!(run(good, good), (Some(0), "changed\non".into()));
+    let (code, said) = run(moved, moved);
+    assert_eq!(code, Some(2));
+    assert!(said.starts_with("PostgreSQL 18/main is set to port 5433,"), "{said}");
+    assert!(!said.contains("changed"), "{said}");
+    // The new one got another port, after the packages. Only the port that was seen is said.
+    let (code, said) = run(old, &format!("{old}{moved}"));
+    assert_eq!(code, Some(3));
+    assert!(said.contains("PostgreSQL 18/main has port 5433,"), "{said}");
+    assert!(!said.contains("holds"), "{said}");
+}
+
+/// Somebody can run the step by hand while the installer runs it.
+#[test]
+fn two_runs_of_step_five_do_not_write_into_one_file() {
+    let script = include_str!("../../ops/provision/05-postgresql.sh");
+    let (_, part) = script
+        .split_once("# On the disk as a whole before the first package")
+        .unwrap();
+    let (part, _) = part.split_once("\n    apt_update\n").unwrap();
+    let part = part.split_once('\n').unwrap().1.replace("/etc/apt/", "./");
+    let program = format!(
+        r#"set -Eeuo pipefail
+VERSION_CODENAME=noble key_file=key
+dpkg() {{ echo amd64; }}
+# macOS has no -T.
+mv() {{ command mv -f "${{@: -2}}"; }}
+write() {{
+{part}
+}}
+# The second run opens its file and is killed there.
+sync() {{ [[ -n ${{again:-}} ]] || {{ again=1; (cat() {{ exit 1; }}; write) || true; }}; }}
+mkdir sources.list.d
+write
+cat sources.list.d/pgdg.sources"#
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let (code, text) = bash(dir.path(), &program);
+    assert_eq!(code, Some(0));
+    assert!(text.starts_with("# Managed by Sokmo.\nTypes: deb\n"), "{text:?}");
+    assert!(text.ends_with("Signed-By: key"), "{text:?}");
 }
 
 /// The language of a server can be `C`, which gives SQL_ASCII, or one that is not installed, which gives no cluster.

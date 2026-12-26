@@ -297,6 +297,8 @@ export interface FoundProgram {
     ports: number[];
     /** What a setup does to it. */
     effect: 'stays' | 'closed' | 'replaced' | 'in_the_way';
+    /** The ports of it that Sokmo needs, when it is in the way for them. */
+    blocks?: number[];
     /** It started after the last answer. */
     new?: boolean;
 }

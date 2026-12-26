@@ -190,17 +190,26 @@ main() {
             hint='The one this web server needs is not released yet. Pick Caddy in the panel, or try again later.'; fi
         check "$agent_ok" 'Sokmo agent for this web server' "$hint"
     fi
-    found=$(find_programs)
-    printf '%s\n' "$found" | awk 'NF == 4 {
-        printf "[found] %s %s here already", $1, ($3 == "running" ? "runs" : "is")
-        if ($4 != "-") printf ", on port %s", $4
-        print "."
-    }'
-    programs=$(printf '%s\n' "$found" | awk 'NF == 4 {
-        printf "%s{\"name\":\"%s\",\"kind\":\"%s\",\"running\":%s,\"ports\":[%s]}", sep, $1, $2,
-            ($3 == "running" ? "true" : "false"), ($4 == "-" ? "" : $4)
-        sep = ","
-    }')
+    looked=true
+    found=$(find_programs) || looked=false
+    if "$looked"; then
+        printf '%s\n' "$found" | awk 'NF >= 4 {
+            printf "[found] %s %s here already", $1, ($3 == "running" ? "runs" : "is")
+            if ($4 != "-") printf ", on port %s", $4
+            if (NF == 5) printf "%s port %s for this server only", ($4 == "-" ? ", on" : ", and on"), $5
+            print "."
+        }'
+        programs=$(printf '%s\n' "$found" | awk 'NF >= 4 {
+            printf "%s{\"name\":\"%s\",\"kind\":\"%s\",\"running\":%s,\"ports\":[%s]", sep, $1, $2,
+                ($3 == "running" ? "true" : "false"), ($4 == "-" ? "" : $4)
+            if (NF == 5) printf ",\"local_ports\":[%s]", $5
+            printf "}"
+            sep = ","
+        }')
+    else
+        check false 'Programs on this server' "$found"
+        programs=
+    fi
 
     host=$(hostname | tr -cd 'a-zA-Z0-9._-')
     provider=$(detect_provider)
@@ -272,7 +281,7 @@ report_to_panel() {
 "root_public_keys":[$public_keys],"signed_in_keys":[$signed_in],
 "ram_mb":$ram,"cpus":$cpus,"disk_mb":$disk,"free_mb":$free,"ubuntu":$ubuntu,"os_name":"$os_name","x86_64":$arch,"systemd":$systemd,
 "container":$container,"panel":$panel,"mirrors":$mirrors,"failed_mirrors":[${failed_mirrors:-}],"agent":$agent,"root_login":$root_login,"installed":$installed,
-"programs":[$programs],"asks":$asks}
+"programs":[$programs],"looked":$looked,"asks":$asks}
 REPORT
     ) && return
     # Without an answer, or with one of a gateway, the report may have arrived all the same.

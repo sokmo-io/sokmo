@@ -101,11 +101,15 @@ install, **the setup waits for your answer**. It waits as long as you need. The 
 | A web server, on a server that only keeps databases | It keeps running, but the new firewall closes the ports 80 and 443, so its sites go offline |
 | Another program with an open port | It keeps running. The new firewall closes its port |
 
-Two things stop the setup before anything changes:
+Three things stop the setup before anything changes:
 
 - **Another program has port 80 or 443**, and the server should have sites. Stop that program, or use another server.
-- **PostgreSQL is there already**, also when it is stopped, and the server should have databases. Sokmo does not take over a
-  database. Use another server.
+- **Another program has port 5432**, and the server should have databases. PostgreSQL needs that port, so this counts also
+  when only the server itself reaches the program, as with a tunnel or a container. Stop it, or use another server.
+- **PostgreSQL is there already**, also when it is stopped or has no databases yet, and the server should have databases.
+  Sokmo does not take over a database. Use another server.
+
+When the server cannot say what runs on it, the setup stops too, and names the command that shows why.
 
 **Use another server** takes Sokmo's SSH key off the machine again and removes it from the panel. Everything else on the machine
 stays as it is. When Sokmo cannot log in to do that, it says which line to delete.

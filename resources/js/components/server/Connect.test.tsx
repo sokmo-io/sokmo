@@ -177,6 +177,12 @@ it('asks before the answer and shows values after it', () => {
         'failed',
         'Not for this web server yet',
     ]);
+    const programs = ['Programs on this server', 'failed'] as [string, 'failed'];
+    expect(values({ ...answered, connection: { ...connection, checks: [...passed, programs] } }).at(-1)).toEqual([
+        'Programs',
+        'failed',
+        'Could not be checked',
+    ]);
 });
 
 it.each([

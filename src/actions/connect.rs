@@ -443,6 +443,7 @@ const PUBLIC_IP: &str = "Public IP";
 /// Checks that the panel does itself.
 const TWICE: &str = "Not in Sokmo yet";
 const IN_THE_WAY: &str = "Room for Sokmo";
+const NOT_LOOKED: &str = "Programs on this server";
 
 /// Whether the package source has the agent that the chosen web server needs. Asked only for one
 /// that the first agents do not know.
@@ -499,9 +500,16 @@ pub(crate) struct Report {
     /// Left out by a script from before Sokmo looked for them. That says nothing, so nothing changes.
     #[serde(default)]
     programs: Option<Vec<FoundProgram>>,
+    /// False when the server could not say what runs there, which is not the same as nothing.
+    #[serde(default = "yes")]
+    looked: bool,
     /// The first of two reports: it asks whether the key may be added.
     #[serde(default)]
     asks: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 fn public_key_lines<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
@@ -678,6 +686,9 @@ impl Report {
         if let Some(offer) = self.agent {
             checks.push(("Sokmo agent for this web server", state(offer == AgentOffer::Ok)));
         }
+        if !self.looked {
+            checks.push((NOT_LOOKED, Failed));
+        }
         for (key, label) in [("twice", TWICE), ("in_the_way", IN_THE_WAY)] {
             if found(key) {
                 checks.push((label, Failed));
@@ -742,6 +753,12 @@ impl Report {
                     "Cannot read apt.sokmo.io, where the Sokmo agent comes from. Check the network and DNS.".to_owned(),
                 );
             }
+        }
+        if !self.looked {
+            failures.push(
+                "Sokmo could not see which programs run on this server. The command says how to find out why."
+                    .to_owned(),
+            );
         }
         if failures.is_empty() && !self.installed && !self.asks {
             failures.push("Check permissions on /root/.ssh.".to_owned());
