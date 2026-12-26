@@ -202,6 +202,12 @@ Route::get('/cut', function () {
     file_put_contents(storage_path('logs/cut'), 'x', FILE_APPEND);
     posix_kill(getmypid(), 9);
 });
+// 24 KB of headers, as an app with many cookies has.
+Route::get('/room', function () {
+    $answer = response('room');
+    foreach (range(1, 20) as $n) $answer->header("X-Room-$n", str_repeat('x', 1200));
+    return $answer;
+});
 Route::get('/put', function () {
     Storage::disk('public')->put('put.txt', 'public');
     Storage::disk('local')->put('private.txt', 'private');
@@ -234,6 +240,7 @@ Schedule::call(function () {
 })->everyMinute();
 EOF
     echo asset >"$app/public/build/app.css"
+    echo 'export default 1' >"$app/public/build/app.mjs"
     echo planted >"$app/public/.hidden"
     echo planted >"$app/public/.well-known/.hidden"
     echo proof >"$app/public/.well-known/proof.txt"
@@ -598,6 +605,10 @@ all() {
     echo "== What visitors see"
     same "a page" "$(code 1 /up)" 200
     same "a file" "$(get 1 /build/app.css)" asset
+    # Browsers run a module only with the right type.
+    check "a file .mjs is JavaScript" \
+        grep -qE '^text/javascript(; ?charset=utf-8)?$' <<<"$(get 1 /build/app.mjs -o /dev/null -w '%{content_type}')"
+    same "an answer with 24 KB of headers" "$(get 1 /room -D - | grep -ci '^x-room-')" 20
     same "a missing page is the app's" "$(get 1 /nothing | grep -c '<title>Not Found')" 1
     same "the app wrote files" "$(get 1 /put)" ok
     same "a public one is shown" "$(get 1 /storage/put.txt)" public

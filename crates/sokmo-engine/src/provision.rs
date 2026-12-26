@@ -948,6 +948,104 @@ echo "$desired""#
         }
     }
 
+    /// A port that is missing here locks everybody out of the server.
+    #[cfg(unix)]
+    #[test]
+    fn the_firewall_opens_every_port_that_ssh_has() {
+        let script = include_str!("../../../ops/provision/06-firewall.sh");
+        let (_, find) = script.split_once("install -d -m 755 /run/sshd\n").unwrap();
+        let (find, _) = find.split_once("wanted_ports=").unwrap();
+        let root = std::env::temp_dir().join(format!("sokmo-ssh-ports-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("default")).unwrap();
+        std::fs::write(root.join("default/ufw"), "IPV6=yes\n").unwrap();
+        let program = format!(
+            r#"set -Eeuo pipefail
+# The bash of macOS has no mapfile.
+type mapfile >/dev/null 2>&1 || mapfile() {{ eval "$2=()"; while IFS= read -r line; do eval "$2+=(\"\$line\")"; done; }}
+info() {{ :; }}; warn() {{ :; }}; fail() {{ echo "$2"; exit "$1"; }}
+sshd() {{ [[ $* == -T && -n $READS ]] || return 255; printf '%b' "$READS"; }}
+systemctl() {{
+  case $* in
+    "is-active --quiet ssh.socket") [[ -n $SOCKET ]] ;;
+    # systemd tells what a stopped socket would open too.
+    "show -p Listen --value ssh.socket") printf '%b' "${{SOCKET:-0.0.0.0:9999 (Stream)}}" ;;
+  esac
+}}
+# Without -p it names no program.
+ss() {{ [[ $* == -Hltnp ]] || return 1; printf '%b' "$LISTENS"; }}
+exec 3>&1
+ufw() {{ echo "$1 $2" >&3; }}
+{}"#,
+            find.replace("/usr/sbin/sshd", "sshd").replace("/etc/", "./")
+        );
+        // sshd's own answer, the two files, ssh.socket, what listens now, and the connection of this session.
+        let opens = |[reads, main, extra, socket, listens, connection]: [&str; 6]| {
+            std::fs::create_dir_all(root.join("ssh/sshd_config.d")).unwrap();
+            std::fs::write(root.join("ssh/sshd_config"), main).unwrap();
+            std::fs::write(root.join("ssh/sshd_config.d/50-port.conf"), extra).unwrap();
+            let mut bash = std::process::Command::new("bash");
+            bash.current_dir(&root)
+                .args(["-c", &program])
+                .env_remove("SSH_CONNECTION");
+            bash.envs([("READS", reads), ("SOCKET", socket), ("LISTENS", listens)]);
+            if !connection.is_empty() {
+                bash.env("SSH_CONNECTION", connection);
+            }
+            let output = bash.output().unwrap();
+            assert!(output.stderr.is_empty(), "{}", String::from_utf8_lossy(&output.stderr));
+            (
+                output.status.code(),
+                String::from_utf8(output.stdout).unwrap().trim_end().replace('\n', ", "),
+            )
+        };
+        let listens = "LISTEN 0 128 [::]:2022 [::]:* users:((\"sshd\",pid=7,fd=3))\n\
+                       LISTEN 0 511 0.0.0.0:8080 0.0.0.0:* users:((\"nginx\",pid=8,fd=6))\n";
+        let session = "198.51.100.7 50000 203.0.113.9 2023";
+        for (from, ports) in [
+            // What sshd itself says counts, and not the files.
+            (
+                ["port 2222\naddressfamily any\n", "Port 22", "", "", "", ""],
+                "allow 2222/tcp",
+            ),
+            // Without its answer, the files count.
+            (["", "#Port 22\nPort 2222\n", "", "", "", ""], "allow 2222/tcp"),
+            (["", "UsePAM yes\n", "port 2200\n", "", "", ""], "allow 2200/tcp"),
+            (
+                ["port 22\nport 2222\n", "", "", "", "", ""],
+                "allow 22/tcp, allow 2222/tcp",
+            ),
+            (
+                ["", "Port 2222\n", "Port 2200\n", "", "", ""],
+                "allow 2200/tcp, allow 2222/tcp",
+            ),
+            (
+                [
+                    "port 22\n",
+                    "",
+                    "",
+                    "0.0.0.0:2222 (Stream)\n[::]:2222 (Stream)\n2223 (Stream)\n/run/ssh (Stream)\n",
+                    "",
+                    "",
+                ],
+                "allow 22/tcp, allow 2222/tcp, allow 2223/tcp",
+            ),
+            (["port 22\n", "", "", "", listens, ""], "allow 22/tcp, allow 2022/tcp"),
+            (["port 22\n", "", "", "", "", session], "allow 22/tcp, allow 2023/tcp"),
+            (
+                ["port 22\n", "", "", "[::]:2222 (Stream)\n", listens, session],
+                "allow 22/tcp, allow 2022/tcp, allow 2023/tcp, allow 2222/tcp",
+            ),
+            (["", "", "", "", "", ""], "allow 22/tcp"),
+        ] {
+            assert_eq!(opens(from), (Some(0), ports.into()), "{from:?}");
+        }
+        let (code, said) = opens(["port 22\nport 5432\n", "", "", "", "", ""]);
+        assert_eq!(code, Some(3));
+        assert!(said.contains("Move SSH off PostgreSQL port 5432"), "{said}");
+        assert!(!said.contains("allow 5432"), "{said}");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     #[cfg(unix)]
     #[test]
     fn the_firewall_keeps_a_port_open_only_for_an_address() {
@@ -1405,6 +1503,47 @@ echo "$desired""#
         let outcome = run_provision(&plan, &runner, &mut |_| {}, 0).await;
         assert!(matches!(outcome, ProvisionOutcome::Failed { position: 2, .. }));
         assert!(!runner.keys().contains(&"provision.boot".to_owned()));
+    }
+
+    /// A new server installs its own updates first, and apt refuses everybody else meanwhile.
+    #[cfg(unix)]
+    #[test]
+    fn step_two_waits_for_the_first_start_of_the_server_before_apt() {
+        let script = include_str!("../../../ops/provision/02-packages.sh");
+        let (_, part) = script.split_once("# A fresh droplet runs cloud-init").unwrap();
+        let (part, _) = part.split_once("\n# The programs of a database").unwrap();
+        let run = |has: &str, ends: &str| {
+            let output = std::process::Command::new("bash")
+                .env("HAS", has)
+                .env("ENDS", ends)
+                .args([
+                    "-c",
+                    &format!(
+                        r#"set -Eeuo pipefail
+exec 3>&1
+info() {{ :; }}; warn() {{ echo "[warn] $*"; }}
+command() {{ [[ "$*" == "-v $HAS" ]]; }}
+timeout() {{ echo "$*" >&3; return "$ENDS"; }}
+wait_for_apt() {{ echo wait_for_apt; }}; recover_dpkg() {{ echo recover_dpkg; }}; apt_update() {{ echo apt_update; }}
+#{part}"#
+                    ),
+                ])
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            String::from_utf8(output.stdout).unwrap()
+        };
+        let (waits, apt) = (
+            "600 cloud-init status --wait\n",
+            "wait_for_apt\nrecover_dpkg\napt_update\n",
+        );
+        assert_eq!(run("cloud-init", "0"), format!("{waits}{apt}"));
+        // 2 is a finish with complaints, and 124 the end of the ten minutes.
+        for ends in ["2", "124"] {
+            let warned = "[warn] cloud-init did not report a clean finish; continuing.\n";
+            assert_eq!(run("cloud-init", ends), format!("{waits}{warned}{apt}"));
+        }
+        assert_eq!(run("", "0"), apt);
     }
 
     /// The end of the real step 2, on a machine made of files in a folder.

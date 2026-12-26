@@ -21,6 +21,8 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 server=${1:-}
 domain=${3:-shop.internal}
 alias=${4:-store.internal}
+# 200 characters. A name may have 253.
+long=$(printf '%063d.%063d.%063d.internal' 0 0 0)
 second=blog.internal
 owner=web-server-test
 agent=/usr/sbin/sokmo-agent
@@ -93,7 +95,7 @@ apply() { # <id> <domain> <aliases as a JSON list> <redirect www>
 }
 as_site() { (cd / && umask 027 && exec runuser -u wstest -- "$@"); }
 make_site() {
-    apply 9001 "$domain" "[\"$alias\"]" true >&2
+    apply 9001 "$domain" "[\"$alias\",\"$long\"]" true >&2
     as_site mkdir -p "$base/releases/one" "$base/releases/two" "$base/shared"
     as_site tee "$base/releases/one/app" >/dev/null <<'APP'
 #!/usr/bin/python3
@@ -128,6 +130,9 @@ class App(BaseHTTPRequestHandler):
         if self.path == "/own":
             headers["Strict-Transport-Security"] = "max-age=60"
             headers["Referrer-Policy"] = "no-referrer"
+        if self.path == "/room":
+            # 24 KB, as an app with many cookies has.
+            headers |= {f"X-Room-{n}": "x" * 1200 for n in range(20)}
         if self.path == "/headers":
             names = ["X-Forwarded-For", "X-Forwarded-Proto", "X-Forwarded-Host"]
             body = json.dumps([self.headers.get_all(name) for name in names])
@@ -196,7 +201,7 @@ deploy() { # <release>: what a deploy does while visitors are there
 }
 
 resolve=()
-for name in "$domain" "www.$domain" "$alias" "$second" nobody.internal; do
+for name in "$domain" "www.$domain" "$alias" "$long" "$second" nobody.internal; do
     resolve+=(--resolve "$name:443:127.0.0.1" --resolve "$name:80:127.0.0.1")
 done
 if [[ $domain == *.internal ]]; then resolve+=(-k); fi
@@ -218,6 +223,25 @@ serves() { [[ $(get "https://$domain/a") == "$1 /a" ]]; } # <release>
 has_certificate() { # <name>: one that is valid for it
     [[ $(openssl s_client -connect 127.0.0.1:443 -servername "$1" </dev/null 2>/dev/null |
         openssl x509 -noout -checkhost "$1" 2>/dev/null) == *'does match'* ]]
+}
+refuses() { # <openssl options>: the web server ends the handshake and shows no certificate
+    local said
+    said=$(timeout 20 openssl s_client -connect 127.0.0.1:443 "$@" </dev/null 2>&1 || true)
+    [[ $said == *' alert '* && $said == *'no peer certificate available'* ]]
+}
+many_names() { # what Nginx says about 400 more sites with three long names each. It only looks at them
+    local n
+    mkdir -p "$work/many"
+    for n in {1..1200}; do
+        printf 'server { listen 443 ssl; server_name %063d.%063d.internal; }\n' "$n" 0
+    done >"$work/many/all.conf"
+    sed "s|^    include $folder/sites/|&*.conf;\n    include $work/many/|" "$folder/nginx.conf" >"$folder/ws-many.conf"
+    if grep -qF "include $work/many/" "$folder/ws-many.conf"; then
+        nginx -q -t -c "$folder/ws-many.conf" 2>&1 || echo "Nginx refused them"
+    else
+        echo "The names are not in the settings"
+    fi
+    rm -f "$folder/ws-many.conf"
 }
 web_socket() { # prints what comes back for "hello"
     python3 - "$domain" <<'CLIENT'
@@ -323,7 +347,7 @@ long_request() { # <release>: deploys it. Each second one visitor looks at a pag
 
 clean() {
     local id
-    rm -f "$work/go"
+    rm -f "$work/go" "$folder/ws-many.conf"
     if [[ -e $work/broken ]]; then
         rm -f "$(site_file ws-broken)" "$work/broken"
     fi
@@ -347,7 +371,7 @@ all() {
     mkdir -p "$work"
     if [[ $server == nginx && $domain == *.internal ]]; then
         : >"$work/authority"
-        "$here/test-authority.sh" start "$domain" "www.$domain" "$alias" "$second" "www.$second"
+        "$here/test-authority.sh" start "$domain" "www.$domain" "$alias" "$long" "$second" "www.$second"
     fi
     before=$(files)
     make_site
@@ -363,6 +387,14 @@ all() {
     check "HTTP redirects to HTTPS, with its path and query" \
         grep -qxF -e "301 https://$domain/a/b?c=1" -e "308 https://$domain/a/b?c=1" <<<"$(goes_to "http://$domain/a/b?c=1")"
     check "a name that no site has does not show one" fails grep -q '^one ' <<<"$(get https://nobody.internal/a -k || true)"
+    check "and gets no certificate" refuses -servername nobody.internal
+    check "nor does a visitor who gives no name" refuses -noservername
+    # No public authority knows it.
+    if [[ $domain == *.internal ]]; then
+        check "a name of ${#long} characters has its certificate" wait_for 120 has_certificate "$long"
+        same "and serves the app" "$(get "https://$long/a")" "one /a"
+    fi
+    if [[ $server == nginx ]]; then same "and hundreds more fit beside it" "$(many_names)" ""; fi
 
     echo "Protocols"
     same "HTTP/2" "$(get "https://$domain/up" --http2 -o /dev/null -w '%{http_version}')" 2
@@ -370,6 +402,8 @@ all() {
     same "and the same page inside" "$(get "https://$domain/big" --compressed | sha256sum)" "$(get "https://$domain/big" | sha256sum)"
     same "plain for the others" "$(header /big content-encoding)" ""
     same "WebSockets" "$(web_socket 2>&1 || true)" HELLO
+
+    same "an answer with 24 KB of headers" "$(code "https://$domain/room") $(header /room 'x-room-[0-9]*' | wc -c)" "200 24020"
 
     echo "What the app sees"
     same "the visitor's address, scheme and host" "$(get "https://$domain/headers" --interface 127.0.0.2)" \
@@ -453,6 +487,7 @@ all() {
     if [[ $server == nginx ]]; then
         systemctl start sokmo-certificates.service
         check "its certificate stays for an hour" test -e "$folder/certificates/$domain.pem"
+        check "but nobody gets it" refuses -servername "$domain"
         find /var/lib/sokmo-certificates/gone -type f -exec touch -d '61 minutes ago' {} +
         systemctl start sokmo-certificates.service
         same "and then goes" "$(find "$folder/certificates" /etc/letsencrypt/{live,archive,renewal} -name "*$domain*" -o -name "$alias*")" ""
