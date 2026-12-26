@@ -1693,6 +1693,12 @@ server {
     add_header Strict-Transport-Security \$sokmo_hsts always;
     add_header Referrer-Policy \$sokmo_referrer always;
 
+    # Here too, because a proxy in front can send the certificate authority to HTTPS.
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
     location / {
         js_header_filter sokmo.quiet;
         proxy_pass http://sokmo-panel;
@@ -1734,6 +1740,11 @@ server {
     listen [::]:443 ssl;
     server_name $any;
 
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
     location / {
         js_header_filter sokmo.quiet;
         proxy_pass http://sokmo-panel;

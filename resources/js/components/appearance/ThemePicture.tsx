@@ -1,7 +1,7 @@
 import type { CSSProperties, ReactNode } from 'react';
 
 import { cn } from '@/lib/cn';
-import { paintOf, type Theme } from '@/lib/theme';
+import { menuLook, paintOf, type Theme } from '@/lib/theme';
 
 interface Picture {
     theme: Theme;
@@ -56,12 +56,48 @@ const cellColour: Record<string, string> = {
 };
 const bars = [38, 62, 46, 80, 58, 92, 70];
 
+/** The menu alone, beside a strip of the page, large enough to read its colours. */
+export function MenuPicture(theme: Picture) {
+    const look = menuLook(theme.theme);
+    return (
+        <Painted {...theme}>
+            <span className="grid h-[104px] grid-cols-[62%_minmax(0,1fr)]">
+                <span
+                    data-theme={look?.base}
+                    style={look?.set as CSSProperties}
+                    className="flex flex-col gap-1.5 border-r border-(--s-line) bg-(--s-menu) px-2 pt-3"
+                >
+                    <i className="mb-1 block h-1.5 w-1/2 rounded-full bg-(--s-fg)" />
+                    <span className="-mx-1 flex h-4 items-center gap-1.5 rounded-sm bg-(--s-accent-muted) px-1">
+                        <i className="size-2 shrink-0 rounded-[2px] bg-(--s-accent-fg)" />
+                        <Words className="w-1/2 bg-(--s-fg)" />
+                    </span>
+                    {['w-2/5', 'w-1/2'].map((width) => (
+                        <span key={width} className="flex h-3 items-center gap-1.5">
+                            <i className="size-2 shrink-0 rounded-[2px] bg-(--s-fg-2)" />
+                            <Words className={cn('bg-(--s-fg-2)', width)} />
+                        </span>
+                    ))}
+                </span>
+                <span className="flex min-w-0 flex-col p-2 pt-3">
+                    <Face className="h-14">{null}</Face>
+                </span>
+            </span>
+        </Painted>
+    );
+}
+
 /** The menu, the main button, a card with a field and the states, and two smaller cards. */
 export function ThemePicture(theme: Picture) {
+    const look = menuLook(theme.theme);
     return (
         <Painted {...theme}>
             <span className="grid h-[132px] grid-cols-[24%_minmax(0,1fr)] max-sm:h-[116px]">
-                <span className="flex flex-col gap-1 border-r border-(--s-line) bg-(--s-menu) p-1.5">
+                <span
+                    data-theme={look?.base}
+                    style={look?.set as CSSProperties}
+                    className="flex flex-col gap-1 border-r border-(--s-line) bg-(--s-menu) p-1.5"
+                >
                     <i className="mb-1.5 block h-1.5 w-3/5 rounded-full bg-(--s-fg)" />
                     <span className="-mx-0.5 flex h-3 items-center gap-1 rounded-[calc(var(--radius-sm)-1px)] bg-(--s-accent-muted) px-0.5">
                         <i className="size-1.5 shrink-0 rounded-[2px] bg-(--s-accent-fg)" />

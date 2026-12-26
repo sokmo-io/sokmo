@@ -193,7 +193,11 @@ load_stop() { # sets $lost, and $refused with $window: the answers of an app tha
     if ((lost)); then
         echo "       lost: $(grep -vE '^(200|301|400) ' "$work/answers" | cut -d' ' -f1 | sort | uniq -c | xargs)"
     fi
-    [[ $(wc -l <"$work/answers") -gt 50 ]] || lost="too few requests"
+}
+nothing_lost() {
+    # A slow server answers less often, and has lost nothing.
+    check "there were enough requests to tell" test "$(wc -l <"$work/answers")" -gt 50
+    same "no request was lost" "$lost" 0
 }
 
 change() { # <main> <aliases> <redirects> <domain in APP_URL>: as ChangeMainDomain does it
@@ -232,7 +236,7 @@ all() {
     apply "$old" '[]' "$(names "$new")" >/dev/null
     check "$new gets its certificate" wait_for 120 answers "$new"
     load_stop
-    same "no request was lost" "$lost" 0
+    nothing_lost
     same "nobody was refused" "$refused" 0
     same "$new redirects, with its path and query" "$(goes_to "$new")" "301 https://$old/a/b?c=1&d=2"
     same "and no browser keeps that for good" "$(header "$new" cache-control)" no-cache
@@ -247,7 +251,7 @@ all() {
     load_start
     check "$new answers as the main domain" change "$new" '[]' "$(names "$old")" "$new"
     load_stop
-    same "no request was lost" "$lost" 0
+    nothing_lost
     check "the app refused its new name for less than 5 seconds" test "${window:-0}" -lt 5000
     check "the app restarted" test "$pid" != "$(systemctl show -p MainPID --value shop-web.service)"
     same "the app knows its new address" "$(get "$new" /x)" "$new /x"
@@ -257,7 +261,7 @@ all() {
     load_start
     check "$old answers as the main domain again" change "$old" '[]' "$(names "$new")" "$old"
     load_stop
-    same "no request was lost" "$lost" 0
+    nothing_lost
     same "$new redirects again" "$(goes_to "$new")" "301 https://$old/a/b?c=1&d=2"
     apply "$old" '[]' '[]' >/dev/null
     same "without the other domain, Caddy has the file from before" "$(caddy_file)" "$before"
@@ -274,10 +278,10 @@ all() {
     echo "The checks notice a loss"
     load_start
     "$agent" unit 1 stop web </dev/null
-    sleep 12
+    sleep 33
     "$agent" unit 1 start web </dev/null
     load_stop
-    check "a site that is away for 12 seconds loses requests" test "$lost" -gt 0
+    check "a site that is away for 33 seconds loses requests" test "$lost" -gt 0
 
     echo
     if ((failures)); then

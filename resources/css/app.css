@@ -331,6 +331,8 @@
 :root,
 [data-theme='dark'] {
     color-scheme: dark;
+    --s-logo: #2bccb4;
+    --s-logo-words: #ffffff;
     --s-canvas: #07090c;
     --s-sunken: #07090c;
     --s-menu: #0b0d10;
@@ -375,20 +377,25 @@
 
     --s-success-fg: #45cc8a;
     --s-success-emphasis: #2b9464;
+    /* `chosen`: a badge on a row that has a colour itself. */
     --s-success-muted: rgb(69 204 138 / 0.12);
+    --s-success-chosen: color-mix(in srgb, var(--s-success-fg) 12%, var(--s-panel));
     --s-success-line: rgb(69 204 138 / 0.32);
     --s-attention-fg: #e3b055;
     --s-attention-emphasis: #b98a2f;
     --s-attention-muted: rgb(227 176 85 / 0.12);
+    --s-attention-chosen: color-mix(in srgb, var(--s-attention-fg) 12%, var(--s-panel));
     --s-attention-line: rgb(227 176 85 / 0.32);
     --s-danger-fg: #f2646a;
     --s-danger-emphasis: #d04a50;
     --s-danger-muted: rgb(242 100 106 / 0.12);
+    --s-danger-chosen: color-mix(in srgb, var(--s-danger-fg) 12%, var(--s-panel));
     --s-danger-line: rgb(242 100 106 / 0.36);
     --s-danger-glow: rgb(242 100 106 / 0.35);
     --s-info-fg: #7cb0ff;
     --s-info-emphasis: #3e74d0;
     --s-info-muted: rgb(124 176 255 / 0.12);
+    --s-info-chosen: color-mix(in srgb, var(--s-info-fg) 12%, var(--s-panel));
     --s-info-line: rgb(124 176 255 / 0.34);
     --s-violet-fg: #b69cf5;
     --s-done-fg: #c3c9d5;
@@ -528,6 +535,8 @@
    compares them); the states have darker words than in the dark, so that they hold on every surface. */
 [data-theme='light'] {
     color-scheme: light;
+    --s-logo: #028779;
+    --s-logo-words: #171819;
     --s-canvas: #e8ebef;
     --s-sunken: #edf0f4;
     --s-menu: #eef1f5;
@@ -568,20 +577,25 @@
 
     --s-success-fg: #0f6a38;
     --s-success-emphasis: #2f9467;
+    /* `chosen`: a badge on a row that has a colour itself. */
     --s-success-muted: #e3f3ea;
+    --s-success-chosen: var(--s-success-muted);
     --s-success-line: rgb(43 148 100 / 0.32);
     --s-attention-fg: #794e00;
     --s-attention-emphasis: #b07b12;
     --s-attention-muted: #faeed3;
+    --s-attention-chosen: var(--s-attention-muted);
     --s-attention-line: rgb(176 123 18 / 0.35);
     --s-danger-fg: #ab2530;
     --s-danger-emphasis: #d4434a;
     --s-danger-muted: #fce8e8;
+    --s-danger-chosen: var(--s-danger-muted);
     --s-danger-line: rgb(212 67 74 / 0.35);
     --s-danger-glow: rgb(212 67 74 / 0.3);
     --s-info-fg: #2857b0;
     --s-info-emphasis: #3e74d0;
     --s-info-muted: #e5edfb;
+    --s-info-chosen: var(--s-info-muted);
     --s-info-line: rgb(62 116 208 / 0.33);
     --s-violet-fg: #6a46c4;
     --s-done-fg: #3a404c;
@@ -609,6 +623,81 @@
     --s-shadow-strong: rgb(18 21 26 / 0.14);
     --s-backdrop: rgb(18 21 26 / 0.3);
     --s-topbar: color-mix(in srgb, var(--s-canvas) 86%, transparent);
+}
+
+/* A part of the page with colours of its own, such as the side menu. Tailwind's names are worked out once, on <html>,
+   so they are worked out again here. The same list as in @theme; a test compares them. */
+.own-colours {
+    color: var(--s-fg);
+    --color-canvas: var(--s-canvas);
+    --color-sunken: var(--s-sunken);
+    --color-menu: var(--s-menu);
+    --color-panel: var(--s-panel);
+    --color-head: var(--s-head);
+    --color-subtle: var(--s-subtle);
+    --color-raised: var(--s-raised);
+    --color-inset: var(--s-inset);
+    --color-overlay: var(--s-overlay);
+    --color-control: var(--s-control);
+    --color-control-hover: var(--s-control-hover);
+    --color-hover: var(--s-hover);
+    --color-selected: var(--s-selected);
+    --color-fg: var(--s-fg);
+    --color-fg-2: var(--s-fg-2);
+    --color-fg-muted: var(--s-fg-muted);
+    --color-fg-subtle: var(--s-fg-subtle);
+    --color-fg-on-accent: var(--s-on-accent);
+    --color-line: var(--s-line);
+    --color-line-muted: var(--s-line-muted);
+    --color-line-strong: var(--s-line-strong);
+    --color-card-line: var(--s-card-line);
+    --color-control-line: var(--s-control-line);
+    --color-mark: var(--s-brand-mark);
+    --color-accent: var(--s-accent);
+    --color-accent-hover: var(--s-accent-hover);
+    --color-accent-active: var(--s-accent-active);
+    --color-accent-fg: var(--s-accent-fg);
+    --color-accent-muted: var(--s-accent-muted);
+    --color-accent-line: var(--s-accent-line);
+    --color-ring: var(--s-ring);
+    --color-success-fg: var(--s-success-fg);
+    --color-success-emphasis: var(--s-success-emphasis);
+    --color-success-muted: var(--s-success-muted);
+    --color-success-line: var(--s-success-line);
+    --color-attention-fg: var(--s-attention-fg);
+    --color-attention-emphasis: var(--s-attention-emphasis);
+    --color-attention-muted: var(--s-attention-muted);
+    --color-attention-line: var(--s-attention-line);
+    --color-danger-fg: var(--s-danger-fg);
+    --color-danger-emphasis: var(--s-danger-emphasis);
+    --color-danger-muted: var(--s-danger-muted);
+    --color-danger-line: var(--s-danger-line);
+    --color-info-fg: var(--s-info-fg);
+    --color-info-emphasis: var(--s-info-emphasis);
+    --color-info-muted: var(--s-info-muted);
+    --color-info-line: var(--s-info-line);
+    --color-violet-fg: var(--s-violet-fg);
+    --color-done-fg: var(--s-done-fg);
+    --color-done-emphasis: var(--s-done-emphasis);
+    --color-done-muted: var(--s-raised);
+    --color-done-line: var(--s-line);
+    --color-neutral-emphasis: var(--s-neutral-emphasis);
+    --color-cell-ok: var(--s-cell-ok);
+    --color-cell-warn: var(--s-cell-warn);
+    --color-cell-bad: var(--s-cell-bad);
+    --color-cell-info: var(--s-cell-info);
+    --color-cell-info-2: var(--s-cell-info-2);
+    --color-cell-quiet: var(--s-cell-quiet);
+    --color-cell-neutral: var(--s-cell-neutral);
+    --color-cell-none: var(--s-cell-none);
+    --color-on-cell: var(--s-on-cell);
+    --color-track: var(--s-line);
+    --color-code: var(--s-code);
+    --color-code-fg: var(--s-code-fg);
+    --color-code-muted: var(--s-code-muted);
+    --color-code-line: var(--s-code-line);
+    --color-code-option: var(--s-code-option);
+    --color-code-root: var(--s-code-root);
 }
 
 /* The corners of a theme, as inherited variables too. Normal is here for a small picture inside another theme. */
@@ -991,12 +1080,13 @@
         --color-code-muted: var(--s-fg-muted);
     }
     /* The words of a state are too weak on a chosen row, red ones first of all. There they come closer to the main
-       text. In the dark a badge there has its tint on the colour of the card, as everywhere else. */
+       text, and a badge has a colour that nothing shines through. The same for a count in the menu under the pointer. */
     :where(
         .bg-accent-muted,
         .bg-selected,
         [aria-pressed='true'],
         [aria-current='page'],
+        [aria-label='Main'] .hover\:bg-hover:hover,
         .has-checked\:bg-accent-muted:has(:checked),
         .has-checked\:tint-chosen:has(:checked)
     ) {
@@ -1005,20 +1095,10 @@
         --color-success-fg: color-mix(in srgb, var(--s-success-fg) 80%, var(--s-fg));
         --color-danger-fg: color-mix(in srgb, var(--s-danger-fg) 65%, var(--s-fg));
         --color-info-fg: color-mix(in srgb, var(--s-info-fg) 70%, var(--s-fg));
-    }
-    [data-theme='dark']
-        :where(
-            .bg-accent-muted,
-            .bg-selected,
-            [aria-pressed='true'],
-            [aria-current='page'],
-            .has-checked\:bg-accent-muted:has(:checked),
-            .has-checked\:tint-chosen:has(:checked)
-        ) {
-        --color-success-muted: color-mix(in srgb, var(--s-success-fg) 12%, var(--s-panel));
-        --color-attention-muted: color-mix(in srgb, var(--s-attention-fg) 12%, var(--s-panel));
-        --color-danger-muted: color-mix(in srgb, var(--s-danger-fg) 12%, var(--s-panel));
-        --color-info-muted: color-mix(in srgb, var(--s-info-fg) 12%, var(--s-panel));
+        --color-success-muted: var(--s-success-chosen);
+        --color-attention-muted: var(--s-attention-chosen);
+        --color-danger-muted: var(--s-danger-chosen);
+        --color-info-muted: var(--s-info-chosen);
     }
 }
 

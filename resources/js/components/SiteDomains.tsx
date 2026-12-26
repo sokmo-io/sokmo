@@ -132,7 +132,10 @@ export function domainLook(
                 return {
                     ...(check.certificate.waits
                         ? { tone: 'info', label: 'Certificate on its way' }
-                        : { tone: 'warn', label: 'No certificate yet' }),
+                        : {
+                              tone: 'warn',
+                              label: check.certificate.expired ? 'Certificate expired' : 'No certificate yet',
+                          }),
                     help: certificateText(check.certificate),
                 };
             }

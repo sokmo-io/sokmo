@@ -121,6 +121,28 @@ it('has the corners before the first paint, for a ready theme and for an own one
     expect(kept()).not.toHaveProperty('corners');
 });
 
+it('keeps the menu for the ready themes together, and for each own theme alone', async () => {
+    const theme = await load();
+    theme.startTheme();
+    theme.editTheme({ menu: 'accent' });
+    theme.chooseTheme('harbour');
+    expect(kept().menu).toBe('accent');
+    theme.addTheme(kopi);
+    expect(kept().dark.theme).not.toHaveProperty('menu');
+    theme.editTheme({ menu: '#14213a' });
+    expect(kept()).toMatchObject({ menu: 'accent', dark: { theme: { menu: '#14213a' } } });
+    theme.undoTheme();
+    expect(kept().dark.theme).not.toHaveProperty('menu');
+    theme.chooseTheme('raised');
+    theme.editTheme({ menu: undefined });
+    expect(kept()).not.toHaveProperty('menu');
+    // Nothing of it is in the colours that are painted before the panel runs: the menu is not there yet.
+    theme.editTheme({ menu: '#14213a' });
+    expect(kept().paint).toEqual({ dark: null, light: null });
+    expect(theme.lookState(kept()).menu).toBe('#14213a');
+    for (const menu of ['url(x)', 'quiet', 5]) expect(theme.lookState({ ...kept(), menu })).not.toHaveProperty('menu');
+});
+
 it('starts with the default when the store is broken or shut', async () => {
     localStorage.setItem('sokmo:look', '{"dark":');
     beforePaint();

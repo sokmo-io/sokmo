@@ -55,8 +55,6 @@ marker=harmless-marker-5d1e
 token=planted-token-93ab
 failures=0
 release_folder=''
-# `load_stop` of the helpers sets it.
-lost=''
 
 # The web server with the code
 
@@ -281,7 +279,7 @@ with_visitors() { # as `under_load`, for something with checks of its own
     sleep 1
     "$@"
     load_stop
-    same "no request was lost" "$lost" 0
+    nothing_lost
 }
 disk() { df --output="$1" -m "$builds" | tail -1 | tr -d ' '; } # <avail|size>: in MiB
 with_least_space() { # inside `with_visitors`, which waits for all: sets $least to the least room meanwhile, in MiB

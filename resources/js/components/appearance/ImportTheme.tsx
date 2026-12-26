@@ -6,7 +6,7 @@ import { Field, TextArea, TextInput } from '@/components/Field';
 import { Clipboard, Download } from '@/components/icons';
 import { cn } from '@/lib/cn';
 import { formatList } from '@/lib/format';
-import { derive, movedAccent, readyThemes, toOklch, type Move, type Problem, type Theme } from '@/lib/theme';
+import { derive, menuLook, movedAccent, readyThemes, toOklch, type Move, type Problem, type Theme } from '@/lib/theme';
 import { freeName, MOST_THEMES, nameProblem, readTheme, readThemeFile, type Read } from '@/lib/themeFile';
 
 import { Became } from './ColourField';
@@ -238,6 +238,7 @@ function Preview({
     const theme = { ...read.theme, name };
     const { moved } = derive(theme, true);
     const accent = movedAccent(theme, true)[0];
+    const menu = menuLook(theme)?.moved;
     const problem = nameProblem(name, names);
     const came = read.theme.name;
     const renamed = !problem && name !== came && freeName(came, [...names, ...readyNames]) !== came;
@@ -259,13 +260,18 @@ function Preview({
                     />
                 )}
             </Field>
-            {(moved.length > 0 || accent) && (
+            {(moved.length > 0 || menu || accent) && (
                 <Notes title="Changed by Sokmo">
                     {moved.map(({ part, to, now, why }) => (
                         <Became key={part} colour={to}>
                             {part === 'page' ? 'Page' : 'Card'} made {now}, {because[why]}
                         </Became>
                     ))}
+                    {menu && (
+                        <Became colour={menu.to}>
+                            Menu made {menu.now}, {because[menu.why]}
+                        </Became>
+                    )}
                     {accent && (
                         <Became colour={accent.colour}>
                             Accent made {toOklch(accent.colour)[0] > toOklch(theme.accent)[0] ? 'lighter' : 'darker'},

@@ -3588,6 +3588,41 @@ fn an_upgrade_gives_php_sites_the_new_pool_with_a_reload() -> Result<()> {
 }
 
 #[test]
+fn an_upgrade_teaches_php_sites_to_stop_without_touching_php() -> Result<()> {
+    for web_server in [WebServer::Caddy, WebServer::Nginx] {
+        let host = if web_server == WebServer::Nginx {
+            nginx_server()?
+        } else {
+            Machine::default()
+        };
+        host.php.set(true);
+        let mut spec = php_spec(1);
+        spec.web_server = web_server;
+        crate::apply(&host, spec, &[])?;
+        let unit = "/etc/systemd/system/app-1-web.service";
+        let new = host.config(unit)?.unwrap();
+        // As an older agent wrote it.
+        let old: String = new
+            .split_inclusive('\n')
+            .filter(|line| !line.starts_with("ExecStop="))
+            .collect();
+        assert_ne!(old, new);
+        let mut record = registry::one(&host, 1)?.unwrap();
+        host.install(unit, Some(&old))?;
+        record.installed.insert(unit.into(), old);
+        host.calls.take();
+
+        reconcile(&host, &record, std::slice::from_ref(&record), None)?;
+        assert_eq!(host.config(unit)?, Some(new));
+        let calls = host.calls.take();
+        assert!(calls.iter().any(|call| call.ends_with("daemon-reload")), "{calls:?}");
+        let touched = |call: &&String| call.contains("restart") || call.contains(" stop ") || call.contains(" reload ");
+        assert_eq!(calls.iter().find(touched), None);
+    }
+    Ok(())
+}
+
+#[test]
 fn a_new_main_domain_reaches_caddy_right_before_the_app_restarts() -> Result<()> {
     let host = Machine::default();
     let site = || sokmo_engine::agent::SiteSpec {
@@ -4306,6 +4341,73 @@ mod protected {
                 host.install(&new.path, Some(&mine))?;
                 configure_server(&host, ProvisionRole::AppDatabase, Ok((vec![record], None)));
                 assert_eq!(host.config(&new.path)?, Some(mine), "{form}");
+            }
+        }
+        Ok(())
+    }
+
+    /// Before 0.17.0, only port 80 of a site on Nginx answered a certificate authority.
+    #[test]
+    fn a_site_on_nginx_gets_the_place_for_the_certificate_authority_with_the_update() -> Result<()> {
+        const COMMENT: &str = "    # Here too, because a proxy in front can send the certificate authority to HTTPS.\n";
+        let older = |new: &str| -> String {
+            let servers = new.split("\nserver {\n").map(|server| {
+                let Some((before, rest)) = server.split_once("    location ^~ /.well-known/acme-challenge/ {\n") else {
+                    return server.to_owned();
+                };
+                if before.contains("listen 80;") {
+                    return server.to_owned();
+                }
+                let (_, after) = rest.split_once("    }\n").unwrap();
+                format!("{}{after}", before.replace(COMMENT, ""))
+            });
+            servers.collect::<Vec<_>>().join("\nserver {\n")
+        };
+        for php in [false, true] {
+            for arrival in [Arrival::Direct, Arrival::Cloudflare] {
+                for protection in [None, Some(all_on())] {
+                    let form = format!("php {php} {arrival:?} {protection:?}");
+                    let host = nginx_server()?;
+                    let mut request = php_spec(1);
+                    if !php {
+                        (request.runtime, request.php) = (None, None);
+                    }
+                    request.web_server = WebServer::Nginx;
+                    request.arrival = Some(arrival.clone());
+                    request.www_redirect = true;
+                    crate::apply(&host, request, &[])?;
+                    host.known.set(true);
+                    if let Some(protection) = &protection {
+                        set(&host, protection)?;
+                    }
+
+                    let mut record = host.records()?.remove(0);
+                    let new = registry::render(&host, &record.site.target()?)?.site;
+                    let place = "location ^~ /.well-known/acme-challenge/";
+                    let old = older(&new.contents);
+                    // The site, the redirecting name and port 80.
+                    assert_eq!(new.contents.matches(place).count(), 3, "{form}");
+                    assert_eq!(old.matches(place).count(), 1, "{form}\n{old}");
+                    host.install(&new.path, Some(&old))?;
+                    record.installed.insert(new.path.clone(), old.clone());
+                    record.save(&host)?;
+
+                    host.calls.take();
+                    configure_server(&host, ProvisionRole::App, Ok((vec![record], None)));
+                    assert_eq!(host.config(&new.path)?.as_ref(), Some(&new.contents), "{form}");
+                    let calls = host.calls.take().join("\n");
+                    assert!(calls.contains("reload nginx"), "{form}\n{calls}");
+                    for word in ["restart app-", "reload app-", "restart nginx"] {
+                        assert!(!calls.contains(word), "{form}\n{calls}");
+                    }
+
+                    // Somebody else's change is still not overwritten.
+                    let record = host.records()?.remove(0);
+                    let mine = format!("{old}# mine\n");
+                    host.install(&new.path, Some(&mine))?;
+                    configure_server(&host, ProvisionRole::App, Ok((vec![record], None)));
+                    assert_eq!(host.config(&new.path)?, Some(mine), "{form}");
+                }
             }
         }
         Ok(())

@@ -206,7 +206,7 @@ killed() { # <step or seconds> <signal, or "stop">
     answer=$(status "$id")
     echo "       $answer"
     unloaded
-    same "no request was lost" "$lost" 0
+    nothing_lost
     version=$(version_of 1)
     if [[ $(field state <<<"$answer") == succeeded ]]; then
         check "it was done already" fails test "$version" = "$from"
@@ -247,7 +247,7 @@ all() {
     loaded
     check "acme changes" changes_well 1 8.5
     unloaded
-    same "no request was lost" "$lost" 0
+    nothing_lost
     same "visitors get 8.5" "$(get 1 /who)" "aaaaaaa php8.5 https 127.0.0.1"
     whole 1 8.5
     check "the job counts the login's process on 8.4" grep -qE '"other":1' <<<"$answer"
@@ -264,7 +264,7 @@ all() {
         check "to 8.5" changes_well 1 8.5
     done
     unloaded
-    same "no request was lost" "$lost" 0
+    nothing_lost
     whole 1 8.5
 
     echo "== The trial is closed"
@@ -324,7 +324,7 @@ all() {
     loaded
     change 1 8.5
     unloaded
-    same "no request was lost" "$lost" 0
+    nothing_lost
     same "the change is refused" "$(field problem <<<"$answer")" missing_extensions
     check "and names it" has "$answer" '"missing":["acme"]'
     whole 1 8.4
@@ -338,7 +338,7 @@ all() {
     loaded
     change 1 8.5
     unloaded
-    same "no request was lost" "$lost" 0
+    nothing_lost
     same "the trial finds it" "$(field problem <<<"$answer")" trial_failed
     check "with the answer" has "$answer" '"health":500'
     same "the web server was not touched" "$(main_pid acme-web.service)" "$pid"
@@ -465,7 +465,7 @@ values() {
     loaded
     check "acme gets them" gives_well "$all"
     unloaded
-    same "no request was lost" "$lost" 0
+    nothing_lost
     same "PHP has them" "$(values_of 1)" "$chosen"
     same "the worker went on" "$(main_pid acme-worker@1.service)" "$pid"
     same "an upload of 90 MB arrives now" "$(sends 90) $(<"$work/answer")" "200 $chosen got 94371840"
@@ -481,7 +481,7 @@ values() {
         check "to other values" gives_well "$all"
     done
     unloaded
-    same "no request was lost" "$lost" 0
+    nothing_lost
     whole 1 8.4
 
     echo "== They stay"
@@ -504,7 +504,7 @@ values() {
     loaded
     gives '{"memory":64,"upload":100}'
     unloaded
-    same "no request was lost" "$lost" 0
+    nothing_lost
     same "the trial finds it" "$(field problem <<<"$answer")" trial_failed
     same "nothing changed" "$(values_of 1) $(sends 90)" "192M 30 1000 64M 413"
     same "PHP was not touched" "$(main_pid acme-web.service)" "$pid"
@@ -533,7 +533,7 @@ values() {
         check "the job ends" wait_for 120 ended "$id"
         echo "       $(status "$id")"
         unloaded
-        same "no request was lost" "$lost" 0
+        nothing_lost
         if in_record '"memory":256'; then
             same "PHP has what the record says" "$(values_of 1) $(sends 90)" "$chosen 200"
         else
@@ -610,7 +610,7 @@ more() {
     loaded
     check "acme gets them" gives_well "$all"
     unloaded
-    same "no request was lost" "$lost" 0
+    nothing_lost
     same "PHP has them" "$(get 1 /more/all/0)" "$chosen"
     same "30 files arrive" "$(got_files 30)" 30
     check "the pool file has the number of requests" grep -qx 'pm.max_requests = 500' "$units/acme-web.conf"
@@ -647,7 +647,7 @@ more() {
     loaded
     gives '{"block_commands":true}'
     unloaded
-    same "no request was lost" "$lost" 0
+    nothing_lost
     same "the trial finds it" "$(field problem <<<"$answer")" trial_failed
     same "PHP was not touched" "$(main_pid acme-web.service)" "$pid"
     same "a page can still start a program" "$(get 1 /more/command/0)" "it ran"
@@ -771,7 +771,7 @@ extensions() {
     loaded
     check "acme gets it" gets_well 1 imagick
     unloaded
-    same "no request was lost" "$lost" 0
+    nothing_lost
     has_extension 1 imagick
     lacks_extension 2 imagick
     same "the PHP of blog was not touched" "$(main_pid blog-web.service)" "$pid"
@@ -792,7 +792,7 @@ extensions() {
         check "without soap" gets_well 1 imagick
     done
     unloaded
-    same "no request was lost" "$lost" 0
+    nothing_lost
     lacks_extension 1 soap
     whole 1 8.4
 
@@ -805,7 +805,7 @@ extensions() {
     loaded
     gets 1 imagick,gmp
     unloaded
-    same "no request was lost" "$lost" 0
+    nothing_lost
     same "the trial finds it" "$(field problem <<<"$answer")" extensions_not_loaded
     check "and names it" has "$answer" '"missing":["gmp"]'
     same "PHP was not touched" "$(main_pid acme-web.service)" "$pid"
@@ -822,7 +822,7 @@ extensions() {
     loaded
     check "one more try repairs it" again_well 1 imagick,gmp gmp
     unloaded
-    same "no request was lost" "$lost" 0
+    nothing_lost
     has_extension 1 gmp
     has_extension 1 imagick
     lacks_extension 2 gmp
@@ -841,7 +841,7 @@ extensions() {
     loaded
     check "one more try brings the site back" again_well 1 imagick,gmp gmp
     unloaded
-    same "no request was lost" "$lost" 0
+    nothing_lost
     has_extension 1 gmp
     whole 1 8.4
 
@@ -855,7 +855,7 @@ extensions() {
     loaded
     again 1 imagick,gmp gmp
     unloaded
-    same "no request was lost" "$lost" 0
+    nothing_lost
     same "the trial finds it" "$(field problem <<<"$answer")" extensions_not_loaded
     check "and names it" has "$answer" '"missing":["gmp"]'
     same "PHP was not touched" "$(main_pid acme-web.service)" "$pid"
@@ -874,7 +874,7 @@ extensions() {
     loaded
     check "gmp comes back all the same" again_well 1 imagick,gmp gmp
     unloaded
-    same "no request was lost" "$lost" 0
+    nothing_lost
     check "the web pages have it" wait_for 40 loads acme-web.service gmp
     check "nothing is held back" fails in_record php_extensions_held
     same "the page answers as before" "$(code 1 /up)" 503
@@ -894,7 +894,7 @@ extensions() {
         check "the job ends" wait_for 120 ended "$id"
         echo "       $(status "$id")"
         unloaded
-        same "no request was lost" "$lost" 0
+        nothing_lost
         whole 1 8.4
         if in_record '"gmp"'; then has_extension 1 gmp; else lacks_extension 1 gmp; fi
     done
@@ -908,7 +908,7 @@ extensions() {
     loaded
     change 1 8.5
     unloaded
-    same "no request was lost" "$lost" 0
+    nothing_lost
     same "the change to 8.5 is refused" "$(field problem <<<"$answer")" extensions_unavailable
     check "and names what is missing" has "$answer" '"missing":["soap"]'
     whole 1 8.4
@@ -916,7 +916,7 @@ extensions() {
     loaded
     check "with both there, acme changes" changes_well 1 8.5
     unloaded
-    same "no request was lost" "$lost" 0
+    nothing_lost
     has_extension 1 imagick
     has_extension 1 soap
     whole 1 8.5
@@ -950,7 +950,7 @@ extensions() {
     sed -i 's/"php_extensions_until":[0-9]*/"php_extensions_until":1/' "$registry/1.json"
     check "it goes" wait_for 120 fails loads acme-web.service xdebug
     unloaded
-    same "no request was lost" "$lost" 0
+    nothing_lost
     lacks_extension 1 xdebug
     has_extension 1 soap
     whole 1 8.4

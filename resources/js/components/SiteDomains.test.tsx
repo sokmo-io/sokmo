@@ -146,10 +146,19 @@ it('says why a certificate does not come, and quotes only what it does not know'
     const facts = { name: 'a.example.com', addresses: [], records: [], wrong: [], advice: null };
     const why = (certificate: DomainCheck['certificate']) =>
         domainLook({ ...facts, state: 'certificate', certificate });
-    const reason = { waits: false, text: 'Open the port.', said: null, until: null, tried: null, next: null };
+    const reason = {
+        waits: false,
+        expired: false,
+        text: 'Open the port.',
+        said: null,
+        until: null,
+        tried: null,
+        next: null,
+    };
 
     expect(why(reason)).toEqual({ tone: 'warn', label: 'No certificate yet', help: 'Open the port.' });
     expect(why({ ...reason, waits: true })).toMatchObject({ tone: 'info', label: 'Certificate on its way' });
+    expect(why({ ...reason, expired: true })).toMatchObject({ tone: 'warn', label: 'Certificate expired' });
     expect(why({ ...reason, text: 'It says:', said: 'no <b>' }).help).toBe('It says: “no <b>”');
     // An older agent does not know why.
     expect(why(null)).toEqual(why(undefined));
@@ -158,7 +167,7 @@ it('says why a certificate does not come, and quotes only what it does not know'
 
 it('shows when the server asks again, and until when nobody gives a certificate', () => {
     const at = (minutes: number) => new Date(Date.now() + minutes * 60_000).toISOString();
-    const reason = { waits: false, text: '', said: null, until: null, tried: null, next: null };
+    const reason = { waits: false, expired: false, text: '', said: null, until: null, tried: null, next: null };
     const times = (more: Partial<CertificateReason>) =>
         render(<CertificateTimes reason={{ ...reason, ...more }} />).replace(/<[^>]*>/g, ' ');
 

@@ -316,9 +316,10 @@ load_stop() { # sets $lost and $twice
     twice=$(as_site cat "$base/shared/forms" | sort | uniq -d | wc -l)
     echo "       $(wc -l <"$work/answers") requests, $(wc -l <"$work/refused") connected at the second try"
     if ((lost)); then echo "       lost: $(grep -v '^200$' "$work/answers" | sort | uniq -c | xargs)"; fi
-    [[ $(wc -l <"$work/answers") -gt 50 ]] || lost="too few requests"
 }
 nothing_lost() {
+    # A slow server answers less often, and has lost nothing.
+    check "there were enough requests to tell" test "$(wc -l <"$work/answers")" -gt 50
     same "no request was lost" "$lost" 0
     same "no form arrived twice" "$twice" 0
 }

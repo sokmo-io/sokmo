@@ -262,7 +262,10 @@ it('says what it changes so that the theme can be read, without a value of a col
     expect(lines[0]).toBe('Card made darker, so that all words can be read');
     expect(lines[1]).toMatch(/^Accent made lighter, so that .+ can be (read|seen)$/);
     press('Back');
-    await choose(themeText({ ...readyTheme('harbour'), name: 'Calm', accent: '#e0e0e0' }));
+    await choose(themeText({ ...readyTheme('harbour'), name: 'Menu', menu: '#1b2a4a' }));
+    expect(text()).toContain('Changed by SokmoMenu made darker, so that all words can be read');
+    press('Back');
+    await choose(themeText({ ...readyTheme('harbour'), name: 'Calm', accent: '#e0e0e0', menu: '#14213a' }));
     expect(text()).not.toContain('Changed by Sokmo');
 });
 
@@ -386,6 +389,69 @@ it('has three kinds of corners, and an own theme keeps its own in the text', () 
     press('Normal');
     expect(chosen()).toBe('Normal');
     expect(themeText(kept().dark.theme)).not.toContain('corners');
+});
+
+it('has a quiet menu, one in the accent, or one in a colour of your own', () => {
+    const kept = () => JSON.parse(localStorage.getItem('sokmo:look')!);
+    const group = '[role="group"][aria-labelledby="menu-colour"]';
+    const chosen = () => document.querySelector(`${group} [aria-pressed="true"]`)?.textContent;
+    const field = () => document.querySelector<HTMLInputElement>('input[aria-label="Menu colour"]');
+    const write = (value: string) => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field(), value);
+        act(() => void field()!.dispatchEvent(new Event('input', { bubbles: true })));
+    };
+    const pick = (name: string) =>
+        act(() =>
+            [...document.querySelectorAll<HTMLButtonElement>(`${group} button`)]
+                .find((one) => one.textContent === name)!
+                .click(),
+        );
+    const note = () => document.getElementById(field()!.getAttribute('aria-describedby') ?? '')?.textContent;
+    expect([chosen(), field()]).toEqual(['Quiet', null]);
+    pick('Accent');
+    expect([chosen(), kept().menu, field()]).toEqual(['Accent', 'accent', null]);
+    // The pictures of the ready themes have it too: five of them, and nothing else in that card has a second theme.
+    const inside = document.querySelectorAll('[aria-labelledby="themes"] [data-theme] [data-theme="dark"]');
+    expect(inside).toHaveLength(readyThemes.length);
+
+    // It starts with a colour that does not have to move.
+    pick('Custom');
+    expect([chosen(), kept().menu, field()!.value, note()]).toEqual(['Custom', '#14213a', '#14213a', undefined]);
+    write('#1b2a4');
+    expect([kept().menu, note(), field()!.getAttribute('aria-invalid')]).toEqual([
+        '#14213a',
+        'Write it like #1a2b3c.',
+        'true',
+    ]);
+    // Another choice forgets what was typed wrongly, and Custom comes back with the last colour that was one.
+    pick('Quiet');
+    expect(kept()).not.toHaveProperty('menu');
+    pick('Custom');
+    expect([kept().menu, note()]).toEqual(['#14213a', undefined]);
+    write('#1B2A4A');
+    expect(kept().menu).toBe('#1b2a4a');
+    expect(note()).toMatch(/^Made darker, so that all words can be read: #[0-9a-f]{6}$/);
+    pick('Accent');
+    pick('Custom');
+    expect(kept().menu).toBe('#1b2a4a');
+    press('Make your own');
+    expect(themeText(kept().dark.theme)).toContain('menu = "#1b2a4a"');
+});
+
+it('takes the word about a wrong menu colour away when Undo brings another colour', () => {
+    const custom = [...document.querySelectorAll<HTMLButtonElement>('[aria-labelledby="menu-colour"] button')].at(-1)!;
+    act(() => custom.click());
+    const field = () => document.querySelector<HTMLInputElement>('input[aria-label="Menu colour"]')!;
+    const write = (value: string) => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field(), value);
+        act(() => void field().dispatchEvent(new Event('input', { bubbles: true })));
+    };
+    write('#0f1b34');
+    write('#0f1b3');
+    expect(document.getElementById('menu-note')?.textContent).toBe('Write it like #1a2b3c.');
+    press('Undo');
+    expect([field().value, field().getAttribute('aria-invalid')]).toEqual(['#14213a', null]);
+    expect(document.getElementById('menu-note')).toBeNull();
 });
 
 it('says light or dark to whoever cannot see the picture', () => {

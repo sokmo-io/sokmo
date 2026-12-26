@@ -1,11 +1,11 @@
 import { useEffect, useState, type ReactNode } from 'react';
 
 import { AccountSwitch, WhichTheme } from '@/components/appearance/AccountTheme';
-import { Became, ColourField } from '@/components/appearance/ColourField';
+import { Became, ColourField, ColourInHeading } from '@/components/appearance/ColourField';
 import { ExportTheme } from '@/components/appearance/ExportTheme';
 import { ImportTheme } from '@/components/appearance/ImportTheme';
 import { RenameTheme } from '@/components/appearance/RenameTheme';
-import { CardPicture, CornerPicture, ThemePicture } from '@/components/appearance/ThemePicture';
+import { CardPicture, CornerPicture, MenuPicture, ThemePicture } from '@/components/appearance/ThemePicture';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { ChoiceBadge } from '@/components/ChoiceBadge';
@@ -33,11 +33,13 @@ import { formatList, formatNumber } from '@/lib/format';
 import {
     cardStyles,
     derive,
+    menuLook,
     movedAccent,
     readyAccents,
     readyThemes,
     withoutKey,
     type CardStyle,
+    type MenuColour,
     type Move,
     type OwnTheme,
     type Theme,
@@ -121,7 +123,12 @@ export default function Appearance({ themes }: { themes: OwnTheme[] }) {
                         <Tile
                             key={id}
                             on={picked.some((one) => one.id === id)}
-                            theme={{ ...ready, accent: state.accent ?? ready.accent, corners: state.corners }}
+                            theme={{
+                                ...ready,
+                                accent: state.accent ?? ready.accent,
+                                corners: state.corners,
+                                menu: state.menu,
+                            }}
                             badge={id === 'raised'}
                             onClick={() => chooseTheme(id)}
                         />
@@ -250,7 +257,7 @@ export default function Appearance({ themes }: { themes: OwnTheme[] }) {
                         </div>
                     )}
                 </Card>
-                <Card as="section" aria-labelledby="corners" className="@container min-[1400px]:col-span-2">
+                <Card as="section" aria-labelledby="corners" className="@container">
                     <CardHeader id="corners" title="Corners" />
                     <div role="group" aria-labelledby="corners" className="grid grid-cols-3 gap-2.5 px-4 pt-1 pb-4">
                         {cornerNames.map(([label, corners]) => (
@@ -263,6 +270,7 @@ export default function Appearance({ themes }: { themes: OwnTheme[] }) {
                         ))}
                     </div>
                 </Card>
+                <MenuCard theme={theme} own={own} />
             </div>
             <ImportTheme open={importing} onClose={() => setImporting(false)} names={names} onAdd={addTheme} />
             <RenameTheme theme={renaming} names={names} onClose={() => setRenaming(null)} />
@@ -392,6 +400,64 @@ function Accents({ value }: { value: string }) {
                 </button>
             ))}
         </div>
+    );
+}
+
+/** The side menu, and the bar at the bottom of a phone. */
+function MenuCard({ theme, own }: { theme: Theme; own: boolean }) {
+    const { menu } = theme;
+    const colour = menu && menu !== 'accent' ? menu : null;
+    // What "Custom" starts with, and comes back to.
+    const [last, setLast] = useState<MenuColour>(colour ?? '#14213a');
+    if (colour && colour !== last) setLast(colour);
+    const [typo, setWrong] = useState(false);
+    const wrong = typo && colour !== null;
+    const moved = menuLook(theme)?.moved;
+    const ways = [
+        ['Quiet', undefined, !menu],
+        ['Accent', 'accent', menu === 'accent'],
+        ['Custom', last, colour !== null],
+    ] as const;
+    return (
+        <Card as="section" aria-labelledby="menu-colour">
+            <CardHeader
+                id="menu-colour"
+                title="Menu"
+                actions={
+                    colour && (
+                        <ColourInHeading
+                            label="Menu colour"
+                            value={colour}
+                            describedBy={wrong || moved ? 'menu-note' : undefined}
+                            onWrong={setWrong}
+                            onChange={(next) => editTheme({ menu: next as MenuColour }, 'menu')}
+                        />
+                    )
+                }
+            />
+            <div className="@container">
+                <div role="group" aria-labelledby="menu-colour" className="grid grid-cols-3 gap-2.5 px-4 pt-1 pb-4">
+                    {ways.map(([label, way, on]) => (
+                        <Choice key={label} on={on} onClick={() => (setWrong(false), editTheme({ menu: way }))}>
+                            <MenuPicture theme={{ ...theme, menu: way }} own={own} />
+                            <Name on={on} third>
+                                {label}
+                            </Name>
+                        </Choice>
+                    ))}
+                </div>
+            </div>
+            {(wrong || moved) && (
+                <p
+                    id="menu-note"
+                    className={cn('-mt-1.5 px-4 pb-3.5 text-[12px]', wrong ? 'text-danger-fg' : 'text-fg-muted')}
+                >
+                    {wrong
+                        ? 'Write it like #1a2b3c.'
+                        : moved && `Made ${moved.now}, ${because[moved.why]}: ${moved.to}`}
+                </p>
+            )}
+        </Card>
     );
 }
 

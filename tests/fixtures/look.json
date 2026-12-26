@@ -15,7 +15,8 @@
             "card": "#3b3056",
             "accent": "#c58af9",
             "cards": "raised",
-            "corners": "sharp"
+            "corners": "sharp",
+            "menu": "accent"
         }
     },
     "light": {
@@ -24,6 +25,7 @@
     },
     "accent": "#ab76f0",
     "corners": "round",
+    "menu": "#14213a",
     "paint": {
         "dark": {
             "cards": "raised",

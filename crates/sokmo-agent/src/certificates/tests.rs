@@ -93,6 +93,10 @@ fn nginx_answers_from_the_files_of_the_names_and_nothing_else() {
                     .to_owned(),
             ),
             (file("new.example.com"), "here=no\nnext=1700021600\n".to_owned()),
+            (
+                file("old.example.com"),
+                "here=no\ncloudflare=526\nexpired=yes\nnext=1700021600\n".to_owned(),
+            ),
             (file("odd.example.com"), "\u{fffd}\0".to_owned()),
         ]),
         ..Server::default()
@@ -100,24 +104,30 @@ fn nginx_answers_from_the_files_of_the_names_and_nothing_else() {
     let asked = names(&[
         "shop.example.com",
         "new.example.com",
+        "old.example.com",
         "odd.example.com",
         "unsafe.example.com",
         "none.example.com",
     ]);
     let known = why(&server, &asked).unwrap();
-    assert_eq!(known.len(), 2, "{known:?}");
+    assert_eq!(known.len(), 3, "{known:?}");
     keep("certificates-why", &known);
     assert_eq!(
         (known[0].tried, known[0].next),
         (Some(1_700_000_000), Some(1_700_000_900))
     );
     assert_eq!(
-        known[0].obstacle(|_| true),
+        known[0].obstacle(|_| true, |_| false),
         Obstacle::Caa {
             at: Some("example.com".into())
         }
     );
-    assert_eq!(known[1].obstacle(|_| true), Obstacle::NotHere);
+    assert_eq!(known[1].obstacle(|_| true, |_| false), Obstacle::NotHere);
+    assert_eq!(
+        known[2].obstacle(|_| true, |_| false),
+        Obstacle::Cloudflare { status: Some(526) }
+    );
+    assert!(known[2].expired);
     assert!(server.calls.borrow().is_empty(), "no program and no log");
 }
 

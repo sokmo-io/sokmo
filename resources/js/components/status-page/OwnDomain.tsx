@@ -193,7 +193,7 @@ function describe(
                 return {
                     ...(certificate.waits
                         ? { tone: 'info', title: 'The record is right' }
-                        : { tone: 'warn', title: 'No certificate yet' }),
+                        : { tone: 'warn', title: certificate.expired ? 'Certificate expired' : 'No certificate yet' }),
                     text: certificateText(certificate),
                     reason: certificate,
                 };

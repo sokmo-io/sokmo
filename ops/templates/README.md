@@ -11,6 +11,7 @@ The agent embeds these templates and renders them locally on the server. For ser
 | `{{addresses}}` | `Caddyfile.site` | The domain, then its aliases, joined by `, `: `app.example.com, app.example.net` | each a hostname as for `{{domain}}` (no `*` wildcards), at most 20 aliases and redirecting names together, no name twice |
 | `{{names}}` | `nginx-site.conf`, `nginx-php.conf` | The same names, joined by spaces | as above |
 | `{{redirects}}` | site files of both web servers | Empty, or a second site block that sends the `www` counterpart of the domain (`www.` added, or removed when the domain starts with it) to the domain with a 301, keeping the path and query, and one more for the other names that redirect | the engine builds it from the checked domain; the counterpart must be a valid hostname that is not also an alias |
+| `{{challenge}}` | `nginx-site.conf`, `nginx-php.conf` | Where Nginx answers a certificate authority by itself, also over HTTPS | the engine's own text, the same for every site |
 | `{{protection}}`, `{{protection_maps}}`, `{{protection_app}}`, `{{protection_places}}` | site files of both web servers; Caddy has only the first | Empty while the site's protection is Off, so its file is as before. Otherwise what the web server refuses | `crates/sokmo-engine/src/web_server/protection.rs` builds it from checked values |
 | `{{user}}` | services | Managed Unix account, possibly shared | `^[a-z][a-z0-9_-]{2,31}$` with reserved names excluded and legacy `site_<id>` retained |
 | `{{base_dir}}` | services | The site's directory, `/home/{{user}}/{{site}}` | an absolute path of `[A-Za-z0-9/_.-]` characters, no trailing slash |
@@ -81,7 +82,7 @@ Check the file after a change with `caddy adapt --validate --adapter caddyfile -
 
 ## PHP sites
 
-The agent renders these; the old root setup refuses them. systemd holds the socket, so a request waits during a restart, and `systemctl reload` replaces the processes after they finish what they have, for up to 10 s. The worker and scheduler are the same templates as for other sites. Trusted hosts and proxies need no setting: PHP sees the visitor's address itself.
+The agent renders these; the old root setup refuses them. systemd holds the socket, so a request waits during a restart, and `systemctl reload` replaces the processes after they finish what they have, for up to 10 s. At the end of a reload PHP can miss the signal to stop, so `ExecStop` sends it again until PHP is gone. A reload that waits for PHP would not help: systemd leaves `ExecStop` out while a reload runs. The worker and scheduler are the same templates as for other sites. Trusted hosts and proxies need no setting: PHP sees the visitor's address itself.
 
 Caddy serves files, so its user gets ACLs: pass through the home, the site, `releases` and `shared`, and read `shared/storage/app/public`. A default ACL closes everything else, also files the app makes world-readable. `site apply` sets this up. A deploy then opens each release with `setfacl -m u:caddy:x <release>` and `setfacl -R -m u:caddy:rX,d:u:caddy:rx <release>/public`. It refuses a release with a link that leads out of the site, because Caddy would follow it. Nginx has the user `nginx` in these commands, and follows only links whose target has the same owner. Keep `shared/.env` at mode 600: the default ACL replaces the umask.
 

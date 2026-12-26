@@ -33,13 +33,13 @@ The module is the better design: nothing to run beside Nginx, and it knows when 
 ### How it works
 
 1. `/usr/local/sbin/sokmo-certificates` reads the `server_name` lines in `/etc/nginx/sites`. It starts when that folder changes, and every minute. The agent has no code for certificates and no new right.
-2. For a name without a certificate it first visits `http://<name>/.well-known/acme-challenge/<random>`. If that does not lead here, it only asks again a minute later. This costs nothing at Let's Encrypt, which allows 5 failed tries per name in an hour.
-3. Then certbot orders. After a failure it waits 15 minutes, then 30, up to 6 hours. A name that never leads here by our own check is still tried every 6 hours, for servers that cannot reach themselves by name.
+2. For a name without a certificate it first visits `http://<name>/.well-known/acme-challenge/<random>`. If that does not lead here, it only asks again a minute later. An answer of Cloudflare with an error in place of the server's is noted as that. This costs nothing at Let's Encrypt, which allows 5 failed tries per name in an hour.
+3. Then certbot orders. After a failure it waits 15 minutes, then 30, up to 6 hours. A name that never leads here by our own check is still tried every 6 hours, for servers that cannot reach themselves by name. What fails in that time is not counted: once the name leads here, the order goes out at the next look. Failures from before that time count as one, so a name that comes and goes is ordered at most 4 times in an hour.
 4. The certificate and its key go into one file, `/etc/nginx/certificates/<name>.pem`, in one step. Only root and Nginx can read it.
 5. Nginx picks the file by the name in the handshake. **A missing or broken file affects that name alone**: Nginx still starts and reloads. A new certificate is served within a minute, without a reload.
 6. A name that no site has any more loses its certificate after an hour. Not at once, because a change of a site that fails takes its names away for a moment.
 
-Port 80 answers the challenge and sends everything else to HTTPS, also while the first certificate is on its way.
+Port 80 answers the challenge and sends everything else to HTTPS, also while the first certificate is on its way. Port 443 answers it too, before the app and before every rule of the site, because a proxy in front can send the authority to HTTPS (Cloudflare's "Always Use HTTPS"). That works while the old certificate is valid. An expired one counts as missing: the file stays, and `sokmo-certificates` orders a new one within a minute after the name leads here again. Nginx keeps the old one in memory for up to another minute.
 
 ## Holding visitors
 
@@ -149,4 +149,4 @@ The same server and method, both with Sokmo's own configuration. Each was measur
 - **A site that takes longer than 10 seconds to start** shows a 502. An app that is stopped shows it after 10 seconds. Caddy waits for 30 seconds in both cases, because it cannot tell an old process that still works from an app that is away.
 - **A server with IPv6 switched off in the kernel** cannot start Nginx, because it listens on both.
 - **Every process of Nginx can read every certificate's key**, as every process of Caddy can.
-- **A server whose `sokmo-certificates` is older than sokmo-agent 0.17.0** does not tell the panel why a name has no certificate. The reason is in `journalctl -u sokmo-certificates`.
+- **A server whose `sokmo-certificates` is older than sokmo-agent 0.17.0** does not tell the panel why a name has no certificate. The reason is in `journalctl -u sokmo-certificates`. The agent does not replace this program, so such a server also does not tell Cloudflare from another server, and an expired certificate waits for `certbot.timer`. Its sites still get the place on port 443 with the agent.

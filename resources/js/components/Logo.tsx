@@ -35,12 +35,12 @@ export function Logo({ size = 20, wordmark = true, className }: LogoProps) {
             height={size}
             className={cn('shrink-0', className)}
         >
-            <g className="fill-[#028779] dark:fill-[#2BCCB4]">
+            <g className="fill-(--s-logo)">
                 {MARK.map((d) => (
                     <path key={d} d={d} />
                 ))}
             </g>
-            {wordmark && <path d={WORDMARK} className="fill-[#171819] dark:fill-white" />}
+            {wordmark && <path d={WORDMARK} className="fill-(--s-logo-words)" />}
         </svg>
     );
 }

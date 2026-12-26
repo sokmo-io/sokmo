@@ -14,6 +14,13 @@ Accepted, 2026-12-26 ([#228](https://github.com/sokmo-io/sokmo/issues/228)), the
 
 **Corners are sharp, normal or rounder**, and no number of one's own. Buttons, fields, cards and dialogs each have a step, and the steps go together, so a button still fits its card. Every box takes a step (`rounded-md`, `rounded-lg` and so on) and none has a fixed number; a test holds this. Marks of 3px and less, and what is round (switches, dots, badges), stay as they are. A checkbox and the squares of the uptime grid become sharper, but not rounder: round ones would look like another control or a dot. Like the accent, corners go along when somebody changes between the ready themes, and an own theme has its own.
 
+**The side menu is quiet, a deep shade of the accent, or a colour of one's own.** Quiet is close to the page, as it always was. With a colour, the menu is worked out as a small theme of its own: its words, lines, chosen row and badges come from that colour with the same maths and the same limits. So a dark menu can stand beside a light page, and the other way round. A colour moves only when words could not be read on it or when it is too strong, and the page says so. A menu has no cards, so nothing has to stand out from it.
+
+- *The colour is also on the bar at the bottom of a phone*, because that is the menu there. The second menu, of a site or a server, belongs to the page and keeps its colours.
+- *What opens over the page has the colours of the page*: the account menu, the dialogs for teams and the tips. The list of teams that opens inside the menu has those of the menu.
+- *Like corners, the menu goes along* between the ready themes, and an own theme has its own.
+- *Only the choice is saved*, a word or one colour. The browser works out the rest when it draws the menu, so nothing more has to be painted before the panel runs.
+
 **The card is always lighter than its page**, in the dark and by day. When both cannot be as chosen, the page gives way.
 
 **On a coloured area quiet text becomes stronger.** A chosen card or row, a row under the pointer, and the red, amber, green and blue areas take away contrast. Quiet text there gets the colour of muted text, which is worked out to hold on all of them. The tests look at the colours that arrive on the page: the stylesheet with the painted ones over it.
@@ -66,4 +73,4 @@ Accepted, 2026-12-26 ([#228](https://github.com/sokmo-io/sokmo/issues/228)), the
 
 ## Not yet
 
-A theme that belongs to a team, a theme file on the server for everybody, and colours for text, lines and the side menu in the text of a theme.
+A theme that belongs to a team, a theme file on the server for everybody, and colours for text and lines in the text of a theme.

@@ -14,6 +14,7 @@ import type { TeamOption, TeamRole } from '@/types/shared';
 
 import { Button } from './Button';
 import { Dialog } from './Dialog';
+import { OnThePage } from './MenuColours';
 import { Field, TextInput } from './Field';
 import { FormAlert } from './FormAlert';
 import { SwitcherMenu } from './SwitcherMenu';
@@ -147,9 +148,11 @@ export function TeamSwitcher({ rail, tip }: TeamSwitcherProps) {
                         <TeamMark name={team.name} />
                         <span className="sr-only">Team: {team.name}. Switch team</span>
                     </button>
-                    <Dialog open={open} onClose={() => setOpen(false)} title="Switch team" icon="team">
-                        {list}
-                    </Dialog>
+                    <OnThePage>
+                        <Dialog open={open} onClose={() => setOpen(false)} title="Switch team" icon="team">
+                            {list}
+                        </Dialog>
+                    </OnThePage>
                 </div>
             ) : (
                 <div ref={rootRef} {...row} className="relative mx-2 flex flex-col">
@@ -172,7 +175,9 @@ export function TeamSwitcher({ rail, tip }: TeamSwitcherProps) {
                     </SwitcherMenu>
                 </div>
             )}
-            <CreateTeamDialog open={creating} onClose={() => setCreating(false)} />
+            <OnThePage>
+                <CreateTeamDialog open={creating} onClose={() => setCreating(false)} />
+            </OnThePage>
         </>
     );
 }

@@ -21,6 +21,7 @@ import { usePermissions } from '@/hooks/usePermissions';
 import { cn } from '@/lib/cn';
 import { plural } from '@/lib/format';
 import { isFirstVisit, markVisited, trackInputModality } from '@/lib/motion';
+import { useMenuColours } from '@/components/MenuColours';
 import { MobileNavigation } from '@/components/MobileNavigation';
 import { ariaKeys, dispatchHotkey, setHotkeysOn } from '@/lib/hotkeys';
 import { useFleetCounts } from '@/hooks/useFleetCounts';
@@ -136,6 +137,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
         return () => window.removeEventListener('keydown', shortcut);
     }, [toggleRail]);
     useGlobalHotkeys();
+    const menu = useMenuColours();
 
     return (
         <TopbarSlot.Provider value={crumbSlot}>
@@ -150,11 +152,13 @@ export default function AppLayout({ children }: { children: ReactNode }) {
                 {/* Desktop sidebar */}
                 <aside
                     aria-label="Sidebar"
+                    {...menu.props}
                     className={cn(
                         // Pinned to the viewport at full height: the rule runs top to bottom and the
                         // account menu stays at the bottom while the page scrolls.
                         'sticky top-0 z-20 hidden h-screen supports-[height:100dvh]:h-dvh shrink-0 self-start overflow-y-auto overscroll-contain border-r border-line bg-menu lg:block',
                         rail ? 'w-[52px]' : 'w-[232px]',
+                        menu.own && 'own-colours',
                     )}
                 >
                     <AppSidebar rail={rail} onToggleRail={place ? undefined : () => setCollapsed(!collapsed)} />

@@ -527,6 +527,18 @@ it.each([
     }
 });
 
+it('has the quiet menu of the account, and does not send the one of this browser back', async () => {
+    const theme = await open({ user: 1, at: 90, look: looks.harbour });
+    await theme.followAccount(false);
+    theme.editTheme({ menu: '#14213a' });
+    newest({ user: 1, at: 95, look: looks.harbour });
+    await theme.followAccount(true);
+    expect(people().people[1]).toEqual({ at: 95, ask: true });
+    theme.pickForAll('account');
+    expect(kept()).not.toHaveProperty('menu');
+    for (const sent of sends()) expect(JSON.parse(sent.look)).not.toHaveProperty('menu');
+});
+
 it('asks the server for the newest theme before it is on again', async () => {
     const theme = await open({ user: 1, at: 90, look: looks.paper });
     await theme.followAccount(false);

@@ -6,6 +6,7 @@ import { isCurrent, mainTabs, menu, useHints } from './AppSidebar';
 import { ShowFirstRun } from './FirstRun';
 import { Icon } from './Icon';
 import { Menu } from './icons';
+import { useMenuColours } from './MenuColours';
 import { MobileMenu, useMobileMenu } from './MobileMenu';
 import { settingsPages } from './SettingsNav';
 import { TeamSwitcher } from './TeamSwitcher';
@@ -28,12 +29,17 @@ export function MobileNavigation() {
         { label: 'Settings', links: settingsPages.map((page) => ({ ...page, match: [page.href] })) },
     ];
     const user = auth?.user;
+    const colours = useMenuColours();
 
     return (
         <>
             <nav
                 aria-label="Sections"
-                className="mobile-tabs fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 border-t border-line bg-panel/95 backdrop-blur-md lg:hidden"
+                {...colours.props}
+                className={cn(
+                    'mobile-tabs fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 border-t border-line backdrop-blur-md lg:hidden',
+                    colours.own ? 'own-colours bg-menu' : 'bg-panel/95',
+                )}
             >
                 {mainTabs.map((tab) => {
                     const hint = tab.hint && hints[tab.hint];
@@ -51,7 +57,8 @@ export function MobileNavigation() {
                                     <span
                                         aria-hidden="true"
                                         className={cn(
-                                            'absolute -top-1 -right-2 size-2 rounded-full ring-2 ring-panel',
+                                            'absolute -top-1 -right-2 size-2 rounded-full ring-2',
+                                            colours.own ? 'ring-menu' : 'ring-panel',
                                             hint.tone === 'bad'
                                                 ? 'bg-danger-fg'
                                                 : hint.tone === 'info'

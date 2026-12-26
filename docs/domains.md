@@ -46,6 +46,15 @@ says "Goes in circles" under **Domains** when the answers of Cloudflare and of y
 **Before the server has a certificate for the domain**, "Full (strict)" gives error 525. Set the record at Cloudflare to
 **DNS only** first. When Sokmo shows the domain as **Live**, turn the proxy on, with the mode "Full (strict)".
 
+**Afterwards the certificate renews by itself**, also with **Always Use HTTPS** on. That switch sends the certificate
+authority to HTTPS too, and Caddy and Nginx answer it there. With Nginx this needs sokmo-agent 0.17.0 or newer on the
+server. Before that, the renewal fails while the switch is on.
+
+**When the certificate has expired**, visitors get error 526. With **Always Use HTTPS** on, no new one can come, with Caddy
+or with Nginx: Cloudflare sends the certificate authority to HTTPS and then refuses your server. Set the record to **DNS
+only**, wait until Sokmo shows the domain as **Live**, and turn the proxy on again. Sokmo says so under **Domains** when
+the server saw that Cloudflare stands in between.
+
 **To make a domain behind Cloudflare the main one**, set its record at Cloudflare to **DNS only** first. Cloudflare hides
 which server a domain leads to, and an old server can answer as well as the new one. When the record leads straight to your
 server, **Make main** works. Turn the proxy on again when the change is done. The same goes for a domain that redirects:

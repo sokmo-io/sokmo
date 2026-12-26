@@ -114,6 +114,20 @@ async fn only_known_names_and_plain_colours_are_saved(app: Application) -> larav
             "corners with a script",
             with(|look| look["paint"]["dark"]["corners"] = json!("\"><script>")),
         ),
+        ("another word for the menu", with(|look| look["menu"] = json!("quiet"))),
+        ("a menu colour by its name", with(|look| look["menu"] = json!("red"))),
+        (
+            "CSS as the menu of a theme",
+            with(|look| look["dark"]["theme"]["menu"] = json!("url(https://example.com)")),
+        ),
+        (
+            "more than a colour for the menu",
+            with(|look| look["menu"] = json!("#14213a;x:y")),
+        ),
+        (
+            "a menu in what is painted",
+            with(|look| look["paint"]["dark"]["menu"] = json!("#14213a")),
+        ),
         ("another theme", with(|look| look["light"]["id"] = json!("neon"))),
         (
             "a theme in a theme",
@@ -569,6 +583,7 @@ async fn an_own_theme_is_only_a_name_and_plain_colours(app: Application) -> lara
         ("a tag", theme(|theme| theme["name"] = json!("<img src=x>"))),
         ("another name", theme(|theme| theme["css"] = json!("x"))),
         ("a style", theme(|theme| theme["cards"] = json!("glass"))),
+        ("a menu", theme(|theme| theme["menu"] = json!("#14213a;x:y"))),
         ("a key with a sign", json!([{ "key": "a b", "theme": own("Plum") }])),
         ("a long key", json!([{ "key": "a".repeat(37), "theme": own("Plum") }])),
         ("no key", json!([{ "theme": own("Plum") }])),
@@ -629,6 +644,32 @@ fn a_record_from_before_the_list_is_read() {
     });
     let look: Look = serde_json::from_value(old.clone()).unwrap();
     assert_eq!(serde_json::to_value(look).unwrap(), old);
+}
+
+#[laravel::test]
+async fn the_menu_of_an_own_theme_is_in_the_list_and_one_without_it_stays_without(
+    app: Application,
+) -> laravel::Result<()> {
+    let user = User::factory().with_role(TeamRole::Viewer).create().await?;
+    let mut colours = own("Colour");
+    colours["menu"] = json!("#14213a");
+    let mut accent = own("Accent");
+    accent["menu"] = json!("accent");
+    let sent = [("a", own("Quiet")), ("b", colours), ("c", accent)];
+    let changes: Vec<_> = sent
+        .iter()
+        .map(|(key, theme)| json!({ "key": key, "theme": theme }))
+        .collect();
+    change(&app, &user, json!(changes)).await.assert_ok();
+    let whole: Vec<_> = sent
+        .into_iter()
+        .map(|(key, mut theme)| {
+            theme["key"] = json!(key);
+            theme
+        })
+        .collect();
+    assert_eq!(list(&app, &user).await, json!(whole));
+    Ok(())
 }
 
 #[test]
