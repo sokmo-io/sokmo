@@ -2,9 +2,11 @@
 
 use crate::support;
 
-use app::models::{Deployment, DeploymentStatus, ProtectionNeed, Server, Site, TeamRole, User};
+use app::models::{
+    BackupEvery, BackupPlan, Deployment, DeploymentStatus, ProtectionNeed, Server, Site, TeamRole, User,
+};
 use app::seeders;
-use laravel::model::update;
+use laravel::model::{create, update};
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
 
@@ -1082,6 +1084,35 @@ async fn every_part_of_a_site_has_an_address(app: Application) -> laravel::Resul
         .acting_as(&other)
         .await
         .assert_not_found();
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_schedule_of_a_site_has_the_fields_of_the_page(app: Application) -> laravel::Result<()> {
+    let owner = demo_owner(&app).await?;
+    let shop = site("shop.example.com").await?;
+    create!(BackupPlan {
+        team_id: shop.team_id,
+        site_id: shop.id,
+        every: BackupEvery::Daily,
+        keep_days: 14,
+        time_zone: "UTC",
+        turned_on_at: Some(laravel::now().timestamp()),
+    })
+    .await?;
+    app.get(format!("/sites/{}/backups", shop.public_id))
+        .acting_as(&owner)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals(
+            "backups.plan",
+            json!({
+                "every": "daily", "keep_days": 14, "storage": null, "storage_name": null, "time_zone": "UTC",
+                "next_run_at": null, "turned_on_by": null, "state": "pending", "failing": false,
+                "failing_because": null, "keeps_old": null
+            }),
+        );
     Ok(())
 }
 

@@ -1,33 +1,22 @@
-import { useMemo, useState, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 
-import { Card } from '@/components/Card';
-import { TableToggle } from '@/components/charts/ChartTable';
-import { Icon, type IconSource } from '@/components/Icon';
-import { Shield, Warning } from '@/components/icons';
+import { Icon } from '@/components/Icon';
 import { Time } from '@/components/Time';
-import { enoughNights, lastNight, nightNote, nightsWithout } from '@/lib/backups';
-import { cn } from '@/lib/cn';
+import { lastNight, nightNote, nightsWithout, placeName, planPlace } from '@/lib/backups';
 import { formatBytes, plural } from '@/lib/format';
+import { refusedAdvice, refusedCopy } from '@/lib/refusedCopy';
 import type { Safety } from '@/lib/safety';
 import type { Backup } from '@/types/models';
 import type { SiteBackups } from '@/types/pages';
 
-import { NightStrip } from './NightStrip';
-import { SafeFacts } from './Safe';
-
-type Tone = 'ok' | 'warn' | 'bad' | 'plain';
-
-const looks: Record<Tone, { tile: string; icon: IconSource }> = {
-    ok: { tile: 'border-success-line bg-subtle text-success-fg', icon: Shield },
-    warn: { tile: 'border-attention-line bg-attention-muted text-attention-fg', icon: Warning },
-    bad: { tile: 'border-danger-line bg-danger-muted text-danger-fg', icon: Warning },
-    plain: { tile: 'border-line-strong bg-subtle text-fg-2', icon: 'history' },
-};
+import { AnswerCard, type AnswerTone } from './AnswerCard';
+import type { WayState } from './WayPicture';
 
 interface Words {
-    tone: Tone;
+    tone: AnswerTone;
+    way: WayState;
     title: string;
-    text: ReactNode;
+    text?: ReactNode;
 }
 
 interface Gap {
@@ -38,16 +27,70 @@ interface Gap {
     missed: boolean;
 }
 
+/**
+ * What storage said when it refuses new copies: backing up again only fails again. The own reason of a schedule
+ * that fails counts first, whatever it is. Without one, the newest try that ended says it.
+ */
+function refusalOf({ plan, nights, rows, last_good }: SiteBackups) {
+    // The card names the place of the newest copy, which can be another one.
+    const refusal = (error: string | null, storage: string | null) => {
+        const refused = refusedCopy(error);
+        return refused && { ...refused, place: storage === last_good?.storage ? null : storage };
+    };
+    if (plan?.failing && plan.failing_because) return refusal(plan.failing_because, plan.storage_name);
+    const newest = rows.find(({ status }) => !['queued', 'running', 'stopped'].includes(status));
+    if (newest?.status === 'failed') return refusal(newest.error, newest.storage);
+    const last = nights[lastNight(nights.map(({ state }) => state))];
+    return last?.state === 'failed' ? refusal(last.reason, null) : null;
+}
+
+function Refused({ refusal, canManage }: { refusal: NonNullable<ReturnType<typeof refusalOf>>; canManage: boolean }) {
+    return (
+        <>
+            The bucket {refusal.place && `of ${refusal.place} `}refused the copy. {refusedAdvice(canManage)}
+            {refusal.detail && (
+                <span className="mt-1 block text-[12px] leading-[18px] text-fg-muted">{refusal.detail}</span>
+            )}
+        </>
+    );
+}
+
+/** Why Sokmo opens no copy, neither now nor by itself. */
+function noTestWords({ tests, needs_agent }: SiteBackups): string | null {
+    // The restore test below says why.
+    if (tests.refused) return 'Sokmo cannot test the newest one here.';
+    return needs_agent && `Sokmo can test one once ${needs_agent.name} has the Sokmo agent.`;
+}
+
+/** What to do about copies that nobody opened. It names "Test now" only to who can press it. */
+function testWords(backups: SiteBackups, toSee: string) {
+    const { tests, can_start } = backups;
+    if (tests.running) {
+        return tests.running.waiting
+            ? 'Sokmo opens the newest one as soon as the server is free.'
+            : 'Sokmo opens the newest one now.';
+    }
+    const never = noTestWords(backups);
+    if (never) return never;
+    return can_start ? `Press Test now to see that ${toSee}.` : 'Ask a deployer or admin of this team to test one.';
+}
+
 /** What there is to say about the last nights when they have no copy. */
 function gapOf({ plan, nights, rows }: SiteBackups): Gap | null {
     const states = nights.map((night) => night.state);
     const without = nightsWithout(states);
     if (without === 0) {
         if (!plan?.failing && plan?.state !== 'problem') return null;
-        return { title: 'New copies fail', also: 'New copies fail too', why: rows[0]?.error ?? null, missed: false };
+        return {
+            title: 'New copies fail',
+            also: 'New copies fail too',
+            why: plan?.failing_because ?? rows[0]?.error ?? null,
+            missed: false,
+        };
     }
     const last = nights[lastNight(states)];
-    const more = { why: nightNote(last), missed: last.state === 'missed' };
+    const own = plan?.failing ? plan.failing_because : null;
+    const more = { why: own && own !== last.reason ? own : nightNote(last), missed: last.state === 'missed' };
     if (without > 1) {
         const time = plural(without, 'night');
         return { title: `No copy for ${time}`, also: `There is no copy for ${time} either`, ...more };
@@ -60,50 +103,64 @@ function gapOf({ plan, nights, rows }: SiteBackups): Gap | null {
 function wordsOf(safety: Safety, backups: SiteBackups): Words {
     const { plan, tests, last_good } = backups;
     const on = plan !== null && plan.every !== 'off';
-    const newest = last_good && (
-        <>
-            The newest copy is from <Time at={last_good.started_at ?? last_good.created_at} mode="near" />.
-        </>
-    );
     const gap = gapOf(backups);
+    const refused = refusalOf(backups);
     const ask = !backups.can_start && 'Ask a deployer or admin of this team to make one now.';
     switch (safety) {
         case 'other':
-            return { tone: 'bad', title: 'These copies are of another database', text: backups.other_database };
+            return {
+                tone: 'bad',
+                way: 'other',
+                title: 'These copies are of another database',
+                text: backups.other_database,
+            };
         case 'missing':
             return {
                 tone: gap?.missed ? 'warn' : 'bad',
+                way: refused ? 'refused' : gap?.missed ? 'missed' : 'failed',
                 title: gap?.title ?? 'New copies fail',
-                text: (
-                    <>
-                        {gap?.why} {newest} {ask}
-                    </>
+                text: refused ? (
+                    <Refused refusal={refused} canManage={backups.can_manage} />
+                ) : (
+                    (gap?.why || ask) && (
+                        <>
+                            {gap?.why} {ask}
+                        </>
+                    )
                 ),
             };
         case 'broken': {
             const older = tests.failed?.of_last_good === false;
             const untested = older && last_good?.tested_at === null;
+            const never = noTestWords(backups);
             return {
                 tone: 'bad',
+                way: 'broken',
                 title: older ? 'The last copy that was tested does not open' : 'The copy does not open',
                 text: (
                     <>
-                        {older ? (
+                        {older && (
                             <>
                                 The copy from <Time at={tests.failed?.backup_at} mode="near" /> did not restore
-                                {untested && ', and nobody opened the newest one yet'}.
+                                {untested && ', and nobody opened the newest one yet'}.{' '}
                             </>
-                        ) : (
-                            'It was sent, but it did not restore.'
-                        )}{' '}
+                        )}
                         {gap && (
                             <>
                                 {gap.also}
-                                {tests.passed === null && ', so perhaps no copy works'}. {gap.why} {ask}{' '}
+                                {tests.passed === null && ', so perhaps no copy works'}.{' '}
+                                {!refused && (
+                                    <>
+                                        {gap.why} {ask}
+                                    </>
+                                )}{' '}
                             </>
                         )}
-                        {!on ? (
-                            'Make a new copy and test that one.'
+                        {!gap && 'Do not rely on it yet. '}
+                        {!on && !never ? (
+                            !refused && 'Make a new copy and test that one.'
+                        ) : never ? (
+                            never
                         ) : tests.next_at ? (
                             <>
                                 Sokmo opens the newest copy {!untested && 'again '}
@@ -112,7 +169,11 @@ function wordsOf(safety: Safety, backups: SiteBackups): Words {
                         ) : (
                             'Sokmo opens the next copy by itself.'
                         )}{' '}
-                        {!gap && 'Do not rely on it yet.'}
+                        {refused && (
+                            <span className="mt-1 block">
+                                <Refused refusal={refused} canManage={backups.can_manage} />
+                            </span>
+                        )}
                     </>
                 ),
             };
@@ -120,12 +181,18 @@ function wordsOf(safety: Safety, backups: SiteBackups): Words {
         case 'outside':
             return {
                 tone: 'warn',
+                way: 'outside',
                 title: 'Sokmo cannot reach the copy',
-                text: 'Its storage connection was removed. Connect the bucket again, or make a new copy.',
+                text: `Its storage connection was removed. ${
+                    backups.can_manage
+                        ? 'Connect the bucket again, or make a new copy.'
+                        : 'Ask an admin or owner of this team to connect the bucket again.'
+                }`,
             };
         case 'key':
             return {
                 tone: 'warn',
+                way: 'key',
                 title: 'Almost safe: download your backup key',
                 text: backups.can_download_key
                     ? 'Only this key opens the copies. If this panel is lost, nobody can open them without your file.'
@@ -134,132 +201,137 @@ function wordsOf(safety: Safety, backups: SiteBackups): Words {
         case 'unopened':
             return {
                 tone: 'plain',
+                way: tests.running && !tests.running.waiting ? 'opening' : 'unopened',
                 title: 'Copied, not opened yet',
                 text: tests.running ? (
                     'Sokmo restores it into a database of its own now, to see that it works.'
                 ) : tests.refused || tests.last ? (
                     // The restore test below says why.
                     'Sokmo could not open it, so nobody knows if it restores.'
-                ) : on && tests.next_at ? (
+                ) : on && tests.next_at && !backups.needs_agent ? (
                     <>
                         Sokmo restores it to see that it works <Time at={tests.next_at} mode="near" />.
                     </>
                 ) : (
-                    'Nobody knows if it restores. Press Test now to see that it works.'
+                    `Nobody knows if it restores. ${testWords(backups, 'it works')}`
                 ),
             };
         case 'overdue':
             return {
                 tone: 'warn',
+                way: 'overdue',
                 title: 'Almost safe: no copy was opened lately',
-                text: 'New copies come, but none was restored for more than 3 weeks.',
+                text: `New copies come, but nobody knows if they restore. ${testWords(backups, 'they work')}`,
             };
-        case 'unplanned':
+        case 'unplanned': {
+            const place = planPlace(backups);
             return {
                 tone: 'warn',
+                way: 'unplanned',
                 title: 'Almost safe: no new copies come',
-                text: <>{newest} Turn on daily backups, so that there is always a fresh one.</>,
+                text: backups.can_start
+                    ? `Turn on daily backups, so that there is always a fresh one${place ? ` in ${placeName(place)}` : ''}.`
+                    : 'Ask a deployer or admin of this team to turn on daily backups.',
             };
+        }
         default:
-            return {
-                tone: 'ok',
-                title: 'Your database is safe',
-                text: <>{newest} Sokmo opened one and counted its tables.</>,
-            };
+            return { tone: 'ok', way: 'safe', title: 'Your database is backed up' };
     }
 }
 
-/** Is the data of this site safe? The answer first, then the three facts and the nights behind it. */
+/** The one step that leads out of a state. In a state without a problem it is a new copy. */
+export type Lead = 'none' | 'backup' | 'test' | 'key' | 'schedule' | 'storage' | 'environment';
+
+export function leadOf(safety: Safety, backups: SiteBackups): Lead {
+    const { tests, last_good, can_manage, needs_agent } = backups;
+    const testable = !tests.running && !tests.refused && !needs_agent;
+    // Without the key no copy can start, and one of another database helps nobody.
+    if (safety !== 'other' && safety !== 'key' && refusalOf(backups)) return can_manage ? 'storage' : 'none';
+    switch (safety) {
+        case 'other':
+            return 'environment';
+        case 'key':
+            return 'key';
+        case 'outside':
+            return can_manage ? 'storage' : 'backup';
+        case 'unopened':
+        case 'overdue':
+            return testable ? 'test' : 'backup';
+        case 'unplanned':
+            return 'schedule';
+        case 'broken':
+            // Perhaps the newest one is fine: a test of it says so.
+            return testable && tests.failed?.of_last_good === false && last_good?.tested_at === null
+                ? 'test'
+                : 'backup';
+        default:
+            return 'backup';
+    }
+}
+
+/** Why somebody misses a button that others have. */
+function roleWords({ can_start, can_manage, plan, nights }: SiteBackups): string | null {
+    if (can_manage) return null;
+    if (can_start) return 'An admin or owner of this team can restore a copy.';
+    // Then the sentence above says whom to ask.
+    if (nightsWithout(nights.map(({ state }) => state)) > 0 || plan?.failing) return null;
+    return 'You can look at the copies. A deployer or admin makes a new one, an admin or owner restores one.';
+}
+
+/** Is the data of this site safe? The answer, the newest copy, and the way out when something is wrong. */
 export function StateCard({
     safety,
     backups,
-    known,
+    copy,
     actions,
-    missing,
-    byHand,
     test,
-    onOpen,
 }: {
     safety: Safety;
     backups: SiteBackups;
-    known: Backup[];
+    /** The newest good one. */
+    copy: Backup;
     actions: ReactNode;
-    /** The button for the fact that is missing. */
-    missing: ReactNode;
-    /** Opens the way to restore a copy that Sokmo cannot bring back itself. */
-    byHand: ReactNode;
     test: ReactNode;
-    onOpen: (id: string) => void;
 }) {
-    const [table, setTable] = useState(false);
-    const { plan, last_good, rows } = backups;
-    const { tone, title, text } = wordsOf(safety, backups);
-    const { tile, icon } = looks[tone];
-    // A copy that is no longer in the list cannot be opened.
-    const nights = useMemo(
-        () =>
-            backups.nights.map((night) =>
-                known.some(({ id }) => id === night.backup_id) ? night : { ...night, backup_id: null },
-            ),
-        [backups.nights, known],
-    );
-    const running = rows.find(({ status }) => status === 'running');
-    const keeps =
-        plan?.keeps_old === 'restore_test'
-            ? 'Until a restore test works, Sokmo deletes no old copies.'
-            : plan?.keeps_old === 'backup'
-              ? plan.state === 'good' && plan.storage_name
-                  ? // The newest copy is in another place, and the schedule brings none.
-                    `Until a new copy reaches ${plan.storage_name}, Sokmo deletes no old ones.`
-                  : 'Until a new copy works, Sokmo deletes no old ones.'
-              : null;
+    const { tone, way, title, text } = wordsOf(safety, backups);
+    const running = backups.rows.find(({ status }) => status === 'running');
+    const role = roleWords(backups);
+    // In the other states the sentence above has it, or something else comes first.
+    const newer = ['missing', 'broken', 'other'].includes(safety) ? null : refusalOf(backups);
+    const place = copy.bucket ?? copy.storage;
     return (
-        <Card
-            as="section"
-            aria-labelledby="safety-title"
-            className={cn('flex flex-col', tone === 'bad' && 'border-danger-line')}
-        >
-            <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-3 px-4 py-4 sm:px-5">
-                <div className="flex min-w-0 flex-[1_1_20rem] gap-3.5">
-                    <span
-                        aria-hidden="true"
-                        className={cn('grid size-11 shrink-0 place-items-center rounded-tile border', tile)}
-                    >
-                        <Icon name={icon} size={20} />
+        <AnswerCard id="safety-title" tone={tone} way={way} title={title} actions={actions} below={test}>
+            {text && <p>{text}</p>}
+            <p className="nums">
+                {safety !== 'safe' && 'Newest copy: '}
+                <Time
+                    at={copy.started_at ?? copy.created_at}
+                    mode="near"
+                    className={safety === 'safe' ? 'inline-block first-letter:uppercase' : undefined}
+                />
+                {`\u00a0· ${formatBytes(copy.bytes)}`}
+            </p>
+            {copy.storage !== null && (
+                <p className="text-fg-muted">
+                    Stored outside your server in{' '}
+                    <span className="inline-block max-w-full font-medium text-fg-2">
+                        <Icon name="backup" size={14} className="mr-1 inline-block align-[-2px]" />
+                        {place}
                     </span>
-                    <div className="flex min-w-0 flex-col gap-1" role="status">
-                        <h2 id="safety-title" className="text-[14px] leading-5 font-medium text-pretty text-fg">
-                            {title}
-                        </h2>
-                        <p className="text-[12.5px] leading-relaxed text-pretty [overflow-wrap:anywhere] text-fg-2">
-                            {text}
-                        </p>
-                        {keeps && <p className="text-[12.5px] leading-relaxed text-fg-muted">{keeps}</p>}
-                        {running && (
-                            <p className="nums text-[12.5px] leading-relaxed text-fg-muted">
-                                A new copy is on its way
-                                {running.bytes !== null && `, ${formatBytes(running.bytes)} so far`}.
-                            </p>
-                        )}
-                    </div>
-                </div>
-                <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
-                    {actions}
-                    {missing}
-                </div>
-            </div>
-            {last_good && <SafeFacts backups={backups} />}
-            {byHand}
-            {enoughNights(nights.map((night) => night.state)) && (
-                <div className="flex flex-col gap-1 border-t border-line px-4 py-4 sm:px-5">
-                    <div className="flex items-center justify-between gap-3">
-                        <h3 className="text-[12px] text-fg-muted">Last {nights.length} nights</h3>
-                        <TableToggle on={table} onChange={setTable} />
-                    </div>
-                    <NightStrip nights={nights} table={table} onOpen={onOpen} />
-                </div>
+                </p>
             )}
-            {test}
-        </Card>
+            {newer && (
+                <p>
+                    A newer copy failed. <Refused refusal={newer} canManage={backups.can_manage} />
+                </p>
+            )}
+            {running && (
+                <p className="nums text-fg-muted">
+                    A new copy is on its way
+                    {running.bytes !== null && `, ${formatBytes(running.bytes)} so far`}.
+                </p>
+            )}
+            {role && <p className="text-fg-muted">{role}</p>}
+        </AnswerCard>
     );
 }

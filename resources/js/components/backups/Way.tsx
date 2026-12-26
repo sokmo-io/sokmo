@@ -5,6 +5,7 @@ import { StepIcon, type StepState } from '@/components/Steps';
 import { madeBy } from '@/lib/backups';
 import { cn } from '@/lib/cn';
 import { formatBytes, formatDuration } from '@/lib/format';
+import { stoppedAt } from '@/lib/refusedCopy';
 import type { Backup } from '@/types/models';
 
 interface Stop {
@@ -94,13 +95,17 @@ const reached = { server: 0, database: 0, bucket: 2 } as const;
 
 export function BackupWay({ backup }: { backup: Backup }) {
     const good = backup.status === 'succeeded' || backup.status === 'expired';
-    const stop = backup.status === 'failed' && backup.stopped_at !== null ? reached[backup.stopped_at] : null;
+    const part = backup.status === 'failed' ? stoppedAt(backup) : null;
+    const stop = part && reached[part];
+    // The panel asks the bucket before the server begins, so a refusal can come before anything is read.
+    const never = part === 'server' || (part !== null && backup.started_at === null);
     const state = (index: number): StepState => {
         if (good) return 'ok';
         // While it runs, all three work at once: the copy is encrypted and sent as it is read.
         if (backup.status === 'running') return 'running';
         if (stop === null) return 'pending';
-        return index < stop ? 'ok' : index === stop ? 'failed' : 'pending';
+        if (index === stop) return 'failed';
+        return index < stop && !never ? 'ok' : 'pending';
     };
     const took =
         good && backup.started_at && backup.finished_at
@@ -117,7 +122,7 @@ export function BackupWay({ backup }: { backup: Backup }) {
                         <span className="font-mono text-[11px]">
                             <Broken name={backup.database} />
                         </span>,
-                        backup.stopped_at === 'server' && backup.status === 'failed'
+                        never
                             ? 'It was never read'
                             : (backup.postgres_version !== null || backup.release !== null) && madeBy(backup),
                     ],

@@ -10,6 +10,7 @@
 import { readFileSync } from 'node:fs';
 
 import { arrivalPages } from './arrivalStates.mjs';
+import { backupStates } from './backupStates.mjs';
 import { buildCreatePages, buildDeployPages, buildServerPages, buildSettingsPages } from './buildStates.mjs';
 import { connectStates } from './connectStates.mjs';
 import { deployPages } from './deployChanges.mjs';
@@ -1437,6 +1438,7 @@ const mysqlBackups = (state, tests = {}) => ({
     rows: [mysqlCopy],
     total: 1,
     nights: nights.map((night, day) => ({ ...night, state: 'saved', backup_id: day === 13 ? mysqlCopy.id : null })),
+    other_database: null,
     tests: { ...restoreTests(state), ...tests },
     disk: disk(null),
     restore: null,
@@ -1491,6 +1493,17 @@ const firstCopies = (path) => {
         page('copying', { rows: [{ ...first, status: 'running', sent: false }] }),
         page('opening', { rows: [first], last_good: first, tests: restoreTests('running') }),
         page('failed', { rows: [retry, { ...failed, first: true }], total: 2 }),
+        page('refused', {
+            rows: [
+                {
+                    ...failed,
+                    first: true,
+                    started_at: null,
+                    stopped_at: 'server',
+                    error: 'The key may not write to acme-logistics-europe. Give it the right PutObject.',
+                },
+            ],
+        }),
         page('unopened', { rows: [first], last_good: first, tests: { ...restoreTests('skipped'), passed: null } }),
         page('no-key-left', { rows: [first], last_good: first, backup_key: null, tests: restoreTests('passed') }),
         page('safe', { rows: [first], last_good: first, tests: { ...restoreTests('passed'), weeks: [] } }),
@@ -2767,7 +2780,7 @@ export function pages({
         ...['saved', 'kept', 'changing', 'waiting', 'unclear'].map((app_key) => ({
             name: `site-backups-app-key-${app_key}`,
             path: `/sites/${longSite}/backups`,
-            open: ['App key'],
+            open: ['Recovery keys'],
             props: { backups: { app_key, can_download_key: true } },
         })),
         { name: 'deployments', path: '/deployments' },
@@ -2808,6 +2821,17 @@ export function pages({
             },
         },
         ...firstCopies(`/sites/${longSite}/backups`),
+        ...backupStates(
+            { longSite, shop },
+            {
+                copy: backupRows[1],
+                setup: backupSetup,
+                plan: mysqlBackups('passed').plan,
+                tests: restoreTests,
+                reason: longText,
+                refused: 'The key may not write to acme-logistics-europe. Give it the right PutObject.',
+            },
+        ),
         {
             name: 'backups-history',
             path: '/backups?view=history',
@@ -2841,6 +2865,7 @@ export function pages({
                     last_good: backupRows[1],
                     needs_agent: null,
                     can_start: true,
+                    other_database: null,
                     ...backupSetup,
                 },
             },
@@ -2860,6 +2885,7 @@ export function pages({
                     last_good: backupRows[1],
                     needs_agent: null,
                     can_start: true,
+                    other_database: null,
                     ...backupSetup,
                 },
             },
@@ -2889,6 +2915,7 @@ export function pages({
                     last_good: manyBackups[0],
                     needs_agent: null,
                     can_start: true,
+                    other_database: null,
                     ...backupSetup,
                 },
             },
@@ -2925,6 +2952,7 @@ export function pages({
                     last_good: manyBackups[0],
                     needs_agent: null,
                     can_start: true,
+                    other_database: null,
                     ...backupSetup,
                 },
             },

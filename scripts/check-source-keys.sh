@@ -12,7 +12,7 @@ trap 'rm -rf "$work"' EXIT
 
 # Fingerprint and end of each primary key. Whoever has subkeys for signing signs with the last of them.
 keys() { # <file>
-    gpg --batch --quiet --trust-model always --homedir "$work" --no-keyring --show-keys --with-colons "$1" | awk -F: '
+    gpg --batch --quiet --trust-model direct --homedir "$work" --no-keyring --show-keys --with-colons "$1" | awk -F: '
         function put() { if (id != "") print id, (signs == "" || (end != "never" && end + 0 < signs + 0) ? end : signs) }
         function later(a, b) { return a == "" || (a != "never" && (b == "never" || b + 0 > a + 0)) ? b : a }
         $1 == "pub" { put(); id = signs = ""; end = $7 == "" ? "never" : $7 }

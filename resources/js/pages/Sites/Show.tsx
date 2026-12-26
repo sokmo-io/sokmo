@@ -669,7 +669,9 @@ export default function SitesShow({
 
     // One white button on a screen: a card has the next step.
     const cardLeads =
-        tab === 'protection' || (tab === 'settings' && canManage && arrival !== undefined && asksToSetUp(arrival));
+        tab === 'protection' ||
+        tab === 'backups' ||
+        (tab === 'settings' && canManage && arrival !== undefined && asksToSetUp(arrival));
     const story = siteStory({
         site,
         latest,

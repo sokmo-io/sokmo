@@ -31,6 +31,8 @@ pub struct PlanState {
     turned_on_by: Option<String>,
     state: Coverage,
     failing: bool,
+    /// Why, in the place where the schedule sends its backups.
+    failing_because: Option<String>,
     /// Old backups stay for now, until this works again.
     keeps_old: Option<WaitsFor>,
 }
@@ -170,6 +172,10 @@ impl SiteBackups {
             Some(plan) => backup_plans::last_good_of(site, plan, &recent).await?,
             None => None,
         };
+        let failing_because = match &plan {
+            Some(plan) => backup_plans::failing_because(site, plan).await?,
+            None => None,
+        };
         let plan = plan.map(|plan| {
             let connection = storage
                 .iter()
@@ -181,6 +187,7 @@ impl SiteBackups {
                     Coverage::of(plan.every, plan.failing_since, plan.turned_on_at, last_good_at)
                 },
                 failing: plan.failing_since.is_some(),
+                failing_because,
                 keeps_old: backup_retention::paused(&plan, last_planned_at),
                 every: plan.every,
                 keep_days: plan.keep_days,

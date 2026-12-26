@@ -396,11 +396,11 @@ it('says why a restore ended, and shows the others only what they may do', () =>
     expect(buttons('Restore')).toHaveLength(0);
 });
 
-it('shows ten of many backups first', () => {
+it('shows five of many backups first', () => {
     show(null, { rows: Array.from({ length: 60 }, (_, id) => ({ ...saved, id: String(id) })), total: 360 });
     const rows = () => document.querySelectorAll('[aria-label="Backup of shop.example.com"]').length;
-    expect(rows()).toBe(10);
+    expect(rows()).toBe(5);
     expect(text()).toContain('These are the newest 60 of 360.');
-    act(() => buttons('Show 50 more backups')[0].click());
+    act(() => buttons('Show 55 more copies')[0].click());
     expect(rows()).toBe(60);
 });

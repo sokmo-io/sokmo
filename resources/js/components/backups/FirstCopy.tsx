@@ -1,19 +1,18 @@
 import type { ReactNode } from 'react';
 
 import { Button } from '@/components/Button';
-import { Card } from '@/components/Card';
-import { Icon, type IconSource } from '@/components/Icon';
-import { Cloud } from '@/components/icons';
+import { Icon } from '@/components/Icon';
 import { PartMark } from '@/components/icons/Chips';
 import { Time } from '@/components/Time';
 import { madeBy } from '@/lib/backups';
 import { cn } from '@/lib/cn';
 import { formatBytes } from '@/lib/format';
+import { refusedAdvice, refusedCopy, stoppedAt } from '@/lib/refusedCopy';
 import type { FirstRun } from '@/lib/safety';
 import type { Backup, BackupPlan, RestoreTests } from '@/types/models';
 
+import { AnswerCard } from './AnswerCard';
 import { Tile, type TileState } from './Tile';
-import { BackupWay } from './Way';
 
 interface Step {
     key: string;
@@ -34,7 +33,7 @@ function firstSteps(copy: Backup, running: RestoreTests['running'], opens: boole
     const place = copy.storage ?? 'your bucket';
     const sent: Step = {
         key: 'send',
-        picture: <Icon name={Cloud} size={22} />,
+        picture: <Icon name="backup" size={22} />,
         title: saved ? 'Packed, locked and sent' : 'Pack, lock and send',
         state: saved ? 'ok' : started ? 'running' : 'todo',
         note: saved
@@ -157,29 +156,24 @@ export function FirstCopyCard({
     action: ReactNode;
 }) {
     return (
-        <Card as="section" aria-labelledby="first-copy-title">
-            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3 border-b border-line px-4 py-3.5 sm:px-5">
-                <div className="flex min-w-0 flex-[1_1_16rem] flex-col gap-0.5">
-                    <h2 id="first-copy-title" className="text-[14px] leading-5 font-medium text-fg">
-                        Making the first copy
-                    </h2>
-                    <p className="text-[12.5px] leading-relaxed text-pretty [overflow-wrap:anywhere] text-fg-muted">
-                        {domain} keeps running. You can close this page, Sokmo goes on.
-                        {elsewhere && ` The database is on ${elsewhere}: the copy is made there.`}
-                    </p>
+        <AnswerCard
+            id="first-copy-title"
+            tone="busy"
+            way={run.copy.status === 'succeeded' ? 'opening' : 'making'}
+            title="Making the first copy"
+            actions={action}
+            below={
+                <div className="border-t border-line">
+                    <Steps steps={firstSteps(run.copy, running, run.opens)} />
                 </div>
-                {action}
-            </div>
-            <Steps steps={firstSteps(run.copy, running, run.opens)} />
-            {waits && (
-                <p
-                    role="status"
-                    className="border-t border-line px-4 py-3 text-[12.5px] leading-relaxed text-fg-2 sm:px-5"
-                >
-                    {waits}
-                </p>
-            )}
-        </Card>
+            }
+        >
+            <p>
+                {domain} keeps running. You can close this page, Sokmo goes on.
+                {elsewhere && ` The database is on ${elsewhere}: the copy is made there.`}
+            </p>
+            {waits && <p>{waits}</p>}
+        </AnswerCard>
     );
 }
 
@@ -199,63 +193,46 @@ export function FirstCopyFailed({
     run: FirstRun;
     plan: BackupPlan | null;
     /** Try again, for somebody who may. */
-    actions: ReactNode;
+    actions: (variant: 'primary' | 'default') => ReactNode;
     canManage: boolean;
 }) {
     const { copy, retry } = run;
-    const again: { at: string | null; icon: IconSource } | null = retry
-        ? { at: retry.start_after, icon: 'refresh' }
-        : plan && plan.every !== 'off'
-          ? { at: plan.next_run_at, icon: 'clock' }
-          : null;
+    const refused = refusedCopy(copy.error);
+    const part = stoppedAt(copy);
+    // Without a repaired connection, another try is refused too.
+    const tryAgain = actions(refused ? 'default' : 'primary');
+    const again = retry ? { at: retry.start_after } : plan && plan.every !== 'off' ? { at: plan.next_run_at } : null;
     return (
-        <Card as="section" aria-labelledby="first-failed-title" className="border-danger-line">
-            <div className="flex gap-4 px-4 pt-4 sm:px-5">
-                <Tile state="failed">
-                    <Icon name={Cloud} size={20} />
-                </Tile>
-                <div className="flex min-w-0 flex-1 flex-col gap-1">
-                    <h2 id="first-failed-title" className="text-[14px] leading-5 font-medium text-fg">
-                        The first copy failed
-                    </h2>
-                    <p
-                        role="status"
-                        className="text-[13px] leading-relaxed text-pretty [overflow-wrap:anywhere] text-danger-fg"
-                    >
-                        {copy.error ?? 'The server did not say why.'}
-                    </p>
-                    <p className="text-[12.5px] leading-relaxed text-pretty text-fg-2">
-                        Your site and its database are untouched, but there is no copy yet.{' '}
-                        {actions && copy.stopped_at && advice[copy.stopped_at]}
-                    </p>
-                </div>
-            </div>
-            <div className="mx-4 my-4 rounded-md border border-line bg-subtle px-3 py-4 sm:mx-5">
-                <BackupWay backup={copy} />
-            </div>
-            {(again || actions) && (
-                <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3 border-t border-line px-4 py-3 sm:px-5">
-                    {again ? (
-                        <p className="flex min-w-0 items-center gap-2 text-[12.5px] leading-5 text-fg-muted">
-                            <Icon name={again.icon} size={14} />
-                            <span>
-                                Sokmo tries again by itself{' '}
-                                {again.at ? <Time at={again.at} mode="near" fallback="soon" /> : 'soon'}.
-                            </span>
-                        </p>
-                    ) : (
-                        <span />
+        <AnswerCard
+            id="first-failed-title"
+            tone="bad"
+            way={part === 'bucket' ? 'unsent' : part === null ? 'lost' : 'unread'}
+            title="The first copy failed"
+            actions={
+                <>
+                    {canManage && part === 'bucket' && (
+                        <Button size="sm" variant={refused ? 'primary' : 'default'} href="/storage">
+                            Open Storage
+                        </Button>
                     )}
-                    <div className="ml-auto flex flex-wrap justify-end gap-2">
-                        {canManage && copy.stopped_at === 'bucket' && (
-                            <Button size="sm" variant="default" href="/storage">
-                                Open Storage
-                            </Button>
-                        )}
-                        {actions}
-                    </div>
-                </div>
+                    {tryAgain}
+                </>
+            }
+        >
+            <p className="text-danger-fg">
+                {refused ? 'The bucket refused the copy.' : (copy.error ?? 'The server did not say why.')}
+            </p>
+            {refused?.detail && <p className="text-[12px] text-fg-muted">{refused.detail}</p>}
+            <p>
+                Your site and its database are untouched, but there is no copy yet.{' '}
+                {refused ? refusedAdvice(canManage) : tryAgain && part && advice[part]}
+            </p>
+            {again && (
+                <p className="text-fg-muted">
+                    Sokmo tries again by itself {again.at ? <Time at={again.at} mode="near" fallback="soon" /> : 'soon'}
+                    .
+                </p>
             )}
-        </Card>
+        </AnswerCard>
     );
 }

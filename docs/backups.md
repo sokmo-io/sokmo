@@ -51,29 +51,31 @@ Sites have no schedule until you turn it on.
 
 ## Is everything safe?
 
-**One site.** The top of its **Backups** tab says it in one sentence. "Your database is safe" stands there only when three things are true, and each has its own place below the sentence:
+**One site.** The first card of its **Backups** tab says it in one sentence, with a picture of the way from your server to your bucket. "Your database is backed up" stands there only when three things are true:
 
 1. The newest copy is outside your server, in your bucket.
-2. Sokmo opened a copy and counted its tables.
+2. Sokmo restored a copy and counted its tables. The [restore test](#the-weekly-restore-test) in the same card says which copy that was: often not the newest one.
 3. The owner downloaded the backup key. Sokmo cannot see whether you still have the file, so keep it in a safe place.
 
-When one is missing, the page names it, such as "Copied, not opened yet" or "Almost safe: download your backup key". If last night has no copy, it says whether that one failed or was missed, why, and what to do. When the newest copy does not open either, the page says that first, because then perhaps no copy works. Nights before you turned backups on never count against a site.
+When one is missing, the card names it, such as "Copied, not opened yet" or "Almost safe: download your backup key". The picture shows the same place, and one button stands out: the one that helps. If last night has no copy, the card says whether that one failed or was missed, why, and what to do. If the bucket refused the copy, look at its connection in **Storage** first: another backup would be refused too. When the newest copy does not open either, the card says that first, because then perhaps no copy works. Nights before you turned backups on never count against a site.
 
-**What is in the copy** stands right below: the database is, uploaded files and `.env` are not, and the code is on GitHub. Tables and rows are named only for a copy that was opened itself.
-
-From the third night on, the card also shows the last 14 nights. Each has a shape, with a bar for the size of the copy, so you see when a database suddenly grows or shrinks:
+From the third night on, the last 14 nights stand below it:
 
 | Mark | Meaning |
 |---|---|
-| Green square | Saved |
-| Green square with a check | Saved, and a restore of it had every table |
-| Red diamond | Failed |
-| Amber bar | Missed: the schedule was on, but no copy was made |
-| Blue half disc | Running now |
-| Square with a dot | Still to come |
-| Dashed square | Not known: the schedule was off, or that copy is no longer kept |
+| Tick | Saved |
+| Shield with a tick | Saved, and a restore of it had every table |
+| Cross | Failed |
+| Dash | Missed: the schedule was on, but no copy was made |
+| Backup sign | Running now |
+| Clock | Still to come |
+| Empty box | Not known: the schedule was off, or that copy is no longer kept |
 
-Point at a night, tap it or use the arrow keys to read it. A press opens its copy: the way it went, where it stopped if it failed, and what you can do with it. When its size is at least 20% other than that of the one before, it says so and shows the sizes before it. **Table** shows the same nights as text. Below the nights stands the [restore test](#the-weekly-restore-test).
+Point at a night or go to it with the arrow keys to read it. A press opens its copy: the way it went, where it stopped if it failed, and what you can do with it. When its size is at least 20% other than that of the one before, it says so and shows the sizes before it. **Table** shows the same nights as text, with their sizes. Below the nights stand the next backup, how often it runs, how long copies are kept and **Change schedule**. The list of copies has the same marks.
+
+**What is in each backup** stands below the copies: the database is, uploaded files and `.env` are not, and the code is on GitHub.
+
+**Recovery keys** is the last row. It opens the backup key and the [app key](#the-app-key) of the site. If one of them needs somebody, the row says so while it is closed. Only the owner can download them.
 
 **Another database.** Sokmo backs up only the database that it made for the site. If the site's **Environment** leads the app to another one, by address, port or name, the site is not green any more: "The app uses another database. Sokmo backs up `shop_12`, not that one." The schedule goes on. To have a backup of the data that the app uses, make your own copies of that database, or go back to the one from Sokmo. Sokmo reads `DATABASE_URL`, and for Laravel PHP also `DB_URL` and the other `DB_` keys. It does not see an address that is written in the app's code, and it says nothing when it cannot read one.
 
@@ -105,7 +107,7 @@ A backup is only good if it can be restored. So once a week Sokmo takes the newe
 - **Your own restore counts too.** If you restore the newest backup within 3 days before the test, that is the test of this week.
 - **It reads the whole backup** from your bucket each time. Some storage services charge for that.
 
-The tab says when a test last passed, what it found and how long it took, with a mark for each of the last 8 weeks:
+The tab says when a test last passed, what it found and how long it took. If one of the last 8 weeks went another way, it has a mark for each of them:
 
 | The test | Meaning | What happens |
 |---|---|---|
@@ -159,7 +161,7 @@ A database in MySQL or MariaDB has the same backups, on the site's own server or
 - **From one moment, without locks.** The backup shows every table as it was when it began, and the app goes on. Both programs can do that only for tables in **InnoDB**, the usual kind. Tables of another kind are named in the details of the copy: what the app wrote during the backup may be there in part. `ALTER TABLE … ENGINE = InnoDB` solves it.
 - **A migration in the middle** of a backup can end it with "A table was changed while the backup ran". The schedule tries again 10 minutes later. Deploys through Sokmo stop the backup first.
 - **Routines, triggers, views and events** are in it, without the name of the login that made them, so it can be read on a server where that login does not exist.
-- **Bringing it back** is by hand for now. Sokmo tests the copies, but it cannot put one in the place of the database yet. The page says so, and **See how** shows the steps.
+- **Bringing it back** is by hand for now. Sokmo tests the copies, but it cannot put one in the place of the database yet. **Restore by hand** on the page shows the steps.
 - **The test** reads it with a login that can only reach the temporary database, so nothing in a backup can change another one. Events are left out of a test, because the program would run them.
 - **The version** stands on each copy, such as MySQL 9.7.4 or MariaDB 12.3.2. A backup of 9.7 cannot be tested on a server with 8.4, and one of 12.3 not on a server with 11.8. A backup of one program is never read by the other.
 - **Old rows** of tables with system versioning are in a backup of MariaDB too.
@@ -183,10 +185,10 @@ Anyone with this file and a backup can read your data. Each download is in the D
 
 An app encrypts some fields with a key of its own, the `APP_KEY` in `shared/.env`: two-factor secrets, and everything that the app marks as encrypted. A backup has these fields as they are, so a restored database needs the same key. The first deploy makes it on the server, and Sokmo keeps a copy, encrypted.
 
-The owner of the team can save it as a file. Open the site, choose **Backups** and press **Download app key**. The file `shop.example.com-app-key.txt` has the line `APP_KEY`, `APP_PREVIOUS_KEYS` if the site has older keys there, and `APP_CIPHER` if its environment names one. Keep it with your backup key. Each download is in the Diary, without the key.
+The owner of the team can save it as a file. Open the site, choose **Backups**, open **Recovery keys** and press **Download app key**. The file `shop.example.com-app-key.txt` has the line `APP_KEY`, `APP_PREVIOUS_KEYS` if the site has older keys there, and `APP_CIPHER` if its environment names one. Keep it with your backup key. Each download is in the Diary, without the key.
 
 - **If you change the key,** keep the old file too. A backup from before the change needs the old key.
-- **If the server may have other keys,** or the app did not restart since you saved a change of these lines, the card and the file say which ones you get.
+- **If the server may have other keys,** or the app did not restart since you saved a change of these lines, **Recovery keys** and the file say which ones you get.
 - **If `APP_KEY` points to another value** in `.env`, or is there twice with different values or one of them empty, there is no file. Write the key that the app uses under **Environment** first.
 - **A site with SQLite** has no such button yet. Copy the lines from `shared/.env` on the server.
 - **If somebody changed the key on the server by hand,** or you brought back an older copy of Sokmo, Sokmo sees the key of the server only the next time it writes the environment. Until then, the file can have the key from before.

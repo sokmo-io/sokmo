@@ -1852,6 +1852,8 @@ export interface BackupPlan {
     state: BackupCoverage;
     /** The last one failed twice. */
     failing: boolean;
+    /** Why, in the place where the schedule sends its copies. A copy somewhere else says nothing about that. */
+    failing_because: string | null;
     /** Nothing is deleted for now, because there is no recent good backup. */
     keeps_old: 'backup' | 'restore_test' | null;
 }
