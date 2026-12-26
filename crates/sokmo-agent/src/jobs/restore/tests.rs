@@ -342,7 +342,8 @@ impl Fixture {
             version: (version.trim().parse::<u32>().unwrap() / 10_000) as u16,
             database: DatabaseIdentity {
                 name: format!("sokmo_5r_{name}"),
-                owner: "owner-1".into(),
+                // Every site has its own, and the tests share one server.
+                owner: format!("owner-{name}"),
                 kind: Default::default(),
             },
             id: format!(
@@ -352,11 +353,11 @@ impl Fixture {
             ),
         };
         fixture.remove();
-        let name = &fixture.database.name;
+        let DatabaseIdentity { name, owner, .. } = &fixture.database;
         fixture.sql(
             "postgres",
             &format!(
-                "CREATE ROLE \"{name}\" LOGIN; COMMENT ON ROLE \"{name}\" IS 'sokmo:owner-1';
+                "CREATE ROLE \"{name}\" LOGIN; COMMENT ON ROLE \"{name}\" IS 'sokmo:{owner}';
                  CREATE DATABASE \"{name}\" OWNER \"{name}\";
                  ALTER DATABASE \"{name}\" SET timezone = 'Asia/Kuala_Lumpur';
                  ALTER DATABASE \"{name}\" SET search_path = public, \"Odd, name\";
@@ -1202,9 +1203,10 @@ fn agreed(name: &str, job: &str) -> sokmo_engine::copies::AgreedCopy {
 fn the_last_step_deletes_no_copy_of_another_job() {
     let fixture = Fixture::new("last");
     let live = fixture.database.name.clone();
+    let owner = &fixture.database.owner;
     let name = copy_name(&live, Copy::Restored, NAMES[0]);
     let made = format!(
-        "CREATE DATABASE \"{name}\" OWNER \"{live}\"; COMMENT ON DATABASE \"{name}\" IS 'sokmo:owner-1:{OTHER_JOB}';"
+        "CREATE DATABASE \"{name}\" OWNER \"{live}\"; COMMENT ON DATABASE \"{name}\" IS 'sokmo:{owner}:{OTHER_JOB}';"
     );
     fixture.sql("postgres", &made);
     // The role cannot go before the copy, so this ends with an error.
@@ -1226,12 +1228,13 @@ fn a_removal_stops_at_a_copy_that_nobody_confirmed() {
 
     let fixture = Fixture::new("agreed");
     let live = fixture.database.name.clone();
+    let owner = &fixture.database.owner;
     let [seen, unseen] = NAMES.map(|time| copy_name(&live, Copy::Restored, time));
     let make = |name: &str| {
         fixture.sql("postgres", &format!("CREATE DATABASE \"{name}\" OWNER \"{live}\";"));
     };
     let mark = |name: &str| {
-        let sql = format!("COMMENT ON DATABASE \"{name}\" IS 'sokmo:owner-1:{}';", fixture.id);
+        let sql = format!("COMMENT ON DATABASE \"{name}\" IS 'sokmo:{owner}:{}';", fixture.id);
         fixture.sql("postgres", &sql);
     };
     for name in [&seen, &unseen] {
@@ -1247,7 +1250,7 @@ fn a_removal_stops_at_a_copy_that_nobody_confirmed() {
         crate::copies::confirmed(&fixture.host, &fixture.database, &of(names)).map_err(|error| error.to_string())
     };
     let revoke = |names: &[&String]| {
-        crate::revoke_database(&fixture.host, &live, "owner-1", Some(&of(names))).map_err(|error| error.to_string())
+        crate::revoke_database(&fixture.host, &live, owner, Some(&of(names))).map_err(|error| error.to_string())
     };
     let refused = format!("{COPIES_NOT_CONFIRMED}: {unseen}");
     assert_eq!(confirmed(&[&seen]), Err(refused.clone()));
@@ -1257,7 +1260,7 @@ fn a_removal_stops_at_a_copy_that_nobody_confirmed() {
     let before = [agreed(&seen, &fixture.id), agreed(&unseen, OTHER_JOB)];
     let changed = crate::copies::confirmed(&fixture.host, &fixture.database, &before).unwrap_err();
     assert_eq!(changed.to_string(), refused);
-    let changed = crate::revoke_database(&fixture.host, &live, "owner-1", Some(&before)).unwrap_err();
+    let changed = crate::revoke_database(&fixture.host, &live, owner, Some(&before)).unwrap_err();
     assert_eq!(changed.to_string(), refused);
     assert_eq!(fixture.left(), there);
     // One that is gone meanwhile is no reason to stop.
@@ -1307,8 +1310,8 @@ fn a_finished_copy_is_not_cleared_whatever_its_name_is() {
         "postgres",
         &format!(
             "CREATE DATABASE \"{name}\" OWNER \"{live}\";
-             COMMENT ON DATABASE \"{name}\" IS 'sokmo:owner-1:{}';",
-            fixture.id
+             COMMENT ON DATABASE \"{name}\" IS 'sokmo:{}:{}';",
+            fixture.database.owner, fixture.id
         ),
     );
     let look = || crate::copies::execute(&fixture.host, &ask(&fixture.database, None)).unwrap();
@@ -1328,7 +1331,7 @@ fn a_finished_copy_is_not_cleared_whatever_its_name_is() {
         clear(&fixture.host, &fixture.id, &fixture.database).unwrap(),
         Cleared::Unproven
     );
-    let mark = unfinished_by("owner-1", &fixture.id);
+    let mark = unfinished_by(&fixture.database.owner, &fixture.id);
     fixture.sql("postgres", &format!("COMMENT ON ROLE \"{name}\" IS '{mark}';"));
     assert_eq!(look().unfinished, std::slice::from_ref(&fixture.id));
     assert_eq!(
@@ -1417,8 +1420,8 @@ fn what_a_job_left_is_cleared_for_its_own_site_and_only_when_it_is_over() {
     // A finished copy has the mark of its job too, and stays.
     let copy = copy_name(&live, Copy::Restored, NAMES[0]);
     let made = format!(
-        "CREATE DATABASE \"{copy}\" OWNER \"{live}\"; COMMENT ON DATABASE \"{copy}\" IS 'sokmo:owner-1:{}';",
-        fixture.id
+        "CREATE DATABASE \"{copy}\" OWNER \"{live}\"; COMMENT ON DATABASE \"{copy}\" IS 'sokmo:{}:{}';",
+        fixture.database.owner, fixture.id
     );
     fixture.sql("postgres", &made);
     let there = fixture.left();
@@ -1459,7 +1462,7 @@ fn what_a_job_left_is_cleared_for_its_own_site_and_only_when_it_is_over() {
     for comment in [
         "a note of a person".into(),
         unfinished_by("owner-2", &fixture.id),
-        unfinished_by("owner-1", "019b4d3c-7a00-7c3e-9b1a-0123456789ac"),
+        unfinished_by(&fixture.database.owner, "019b4d3c-7a00-7c3e-9b1a-0123456789ac"),
     ] {
         assert_eq!(clear(&fixture.database).unwrap(), Cleared::Unproven, "{comment}");
         let found = look();
@@ -1469,7 +1472,7 @@ fn what_a_job_left_is_cleared_for_its_own_site_and_only_when_it_is_over() {
     }
     assert_eq!(clear(&fixture.database).unwrap(), Cleared::Unproven);
     assert_eq!(fixture.left().len(), 3);
-    let mark = unfinished_by("owner-1", &fixture.id);
+    let mark = unfinished_by(&fixture.database.owner, &fixture.id);
     fixture.sql("postgres", &format!("COMMENT ON DATABASE \"{name}\" IS '{mark}';"));
     let found = look();
     assert_eq!(found.unfinished, std::slice::from_ref(&fixture.id));
