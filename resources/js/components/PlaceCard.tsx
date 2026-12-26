@@ -52,7 +52,7 @@ export function PlaceCard({ name, look, mark, switcher, foot }: PlaceCardProps) 
     );
     const box = 'grid w-full grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2.5 p-2.5 text-left';
     return (
-        <div className="rounded-lg border border-line bg-panel">
+        <div className="card-face">
             {switcher ? (
                 <CrumbSwitcher
                     {...switcher}

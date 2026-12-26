@@ -2,6 +2,7 @@ import '../css/app.css';
 import { createInertiaApp, http, router } from '@inertiajs/react';
 
 import AppLayout from './layouts/AppLayout';
+import { startTheme } from './hooks/useTheme';
 import { confirmingClient } from './lib/confirmIdentity';
 import { watchFocus } from './lib/focus';
 import { trackInputModality } from './lib/motion';
@@ -13,6 +14,7 @@ import { watchWorkspace } from './lib/workspace';
 
 trackInputModality();
 if (typeof window !== 'undefined') {
+    startTheme();
     watchFocus();
     watchPageLoading();
     watchTimeZone();

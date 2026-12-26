@@ -65,7 +65,7 @@ export function CodeInput({
                     aria-describedby={describedBy}
                     aria-invalid={invalid}
                     className={cn(
-                        'h-12 min-w-0 flex-1 rounded-md border border-line-strong bg-control text-center font-mono text-xl text-fg focus:border-accent-line focus:outline-2 focus:outline-offset-1 focus:outline-accent-line aria-invalid:border-danger-line',
+                        'h-12 min-w-0 flex-1 rounded-md border border-control-line bg-control text-center font-mono text-xl text-fg focus:outline-2 focus:outline-offset-1 focus:outline-ring aria-invalid:border-danger-line',
                         index === 3 && 'ml-2',
                     )}
                     inputMode="numeric"

@@ -1,12 +1,12 @@
 import { Link, usePage } from '@inertiajs/react';
 import { useId, useRef, useState, type ComponentType } from 'react';
 
-import { darkTones, useDarkTone, useIsDark, useTheme, type DarkTone, type ThemeChoice } from '@/hooks/useTheme';
+import { useTheme, type ThemeChoice } from '@/hooks/useTheme';
 import { cn } from '@/lib/cn';
 import { initials } from '@/lib/format';
 import type { AuthUser } from '@/types/shared';
 
-import { ChevronUp, LogOut, Monitor, Moon, Settings, Shield, Sun, User } from './icons';
+import { ChevronUp, LogOut, Monitor, Moon, Palette, Settings, Shield, Sun, User } from './icons';
 
 type IconComponent = ComponentType<{ size?: number; className?: string }>;
 
@@ -15,10 +15,6 @@ const themes: { value: ThemeChoice; label: string; Icon: IconComponent }[] = [
     { value: 'dark', label: 'Dark', Icon: Moon },
     { value: 'system', label: 'System', Icon: Monitor },
 ];
-
-/** Swatch colours: each tone's canvas, as in app.css. */
-const toneSwatch: Record<DarkTone, string> = { dimmed: '#1c2128', dark: '#07080a', black: '#000000' };
-const toneLabel: Record<DarkTone, string> = { dimmed: 'Dimmed', dark: 'Dark', black: 'Black' };
 
 const row = 'flex h-8 w-full items-center gap-2.5 rounded-md px-2 text-fg-2 hover:bg-hover hover:text-fg';
 
@@ -67,6 +63,9 @@ export function AccountMenu({ user, rail, tip }: { user: AuthUser; rail: boolean
                 <nav aria-label="Account" className="py-1">
                     <MenuLink href="/settings/profile" Icon={User} onClick={close}>
                         Profile
+                    </MenuLink>
+                    <MenuLink href="/settings/appearance" Icon={Palette} onClick={close}>
+                        Appearance
                     </MenuLink>
                     <MenuLink href="/settings/security" Icon={Shield} onClick={close}>
                         Security
@@ -142,11 +141,9 @@ function MenuLink({
     );
 }
 
-/** Theme as three icon buttons, and the dark tone as swatches while dark is showing. */
+/** Light, dark or as the device. The themes themselves are on the page Appearance. */
 export function ThemePicker() {
     const [theme, setTheme] = useTheme();
-    const [tone, setTone] = useDarkTone();
-    const dark = useIsDark();
     const id = useId();
     return (
         <div className="grid gap-2.5">
@@ -173,32 +170,6 @@ export function ThemePicker() {
                     ))}
                 </div>
             </div>
-            {dark && (
-                <div className="flex items-center justify-between gap-3">
-                    <span id={`${id}-tone`} className="text-fg-2">
-                        Dark tone
-                    </span>
-                    <div role="radiogroup" aria-labelledby={`${id}-tone`} className="flex items-center gap-2.5 pr-1">
-                        {darkTones.map((choice) => (
-                            <label key={choice} className="tap-compact cursor-pointer" title={toneLabel[choice]}>
-                                <input
-                                    className="peer sr-only"
-                                    type="radio"
-                                    name={`${id}-tone`}
-                                    value={choice}
-                                    aria-label={toneLabel[choice]}
-                                    checked={tone === choice}
-                                    onChange={() => setTone(choice)}
-                                />
-                                <span
-                                    className="block size-[18px] rounded-full border border-line-strong ring-offset-2 ring-offset-overlay transition-shadow duration-150 peer-checked:ring-2 peer-checked:ring-accent-fg peer-focus-visible:outline-2 peer-focus-visible:outline-offset-4 peer-focus-visible:outline-accent-fg"
-                                    style={{ background: toneSwatch[choice] }}
-                                />
-                            </label>
-                        ))}
-                    </div>
-                </div>
-            )}
         </div>
     );
 }

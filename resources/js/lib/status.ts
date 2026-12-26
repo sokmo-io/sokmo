@@ -56,6 +56,7 @@ export type IconName =
     | 'more'
     | 'network'
     | 'overview'
+    | 'palette'
     | 'pause'
     | 'pending'
     | 'php'

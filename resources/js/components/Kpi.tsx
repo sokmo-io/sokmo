@@ -75,8 +75,10 @@ export function Kpi({
     return (
         <div
             className={cn(
-                'ui-lift min-w-0 rounded-lg border bg-panel px-3.5 pt-[13px] pb-3 max-sm:px-3 max-sm:pt-2.5 max-sm:pb-2.5',
-                alarm ? 'border-danger-line bg-danger-muted' : 'border-line hover:border-line-strong hover:bg-subtle',
+                'ui-lift min-w-0 px-3.5 pt-[13px] pb-3 max-sm:px-3 max-sm:pt-2.5 max-sm:pb-2.5',
+                alarm
+                    ? 'rounded-lg border border-danger-line bg-danger-muted'
+                    : 'card-face hover:border-line-strong hover:[--card-tint:var(--color-subtle)]',
                 className,
             )}
         >

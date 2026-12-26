@@ -161,7 +161,7 @@ export function DataTable<T>({
                     ref={head}
                     role="rowgroup"
                     className={cn(
-                        'block border-b border-line bg-panel',
+                        'block border-b border-line bg-head',
                         headLook === 'read' && 'sr-only',
                         headLook === 'stays' &&
                             cn(

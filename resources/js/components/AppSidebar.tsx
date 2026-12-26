@@ -307,7 +307,7 @@ export function AppSidebar({
     const { bind, node: tipNode } = useRailTip(rail);
 
     return (
-        <div className="flex h-full min-h-0 flex-col bg-sunken">
+        <div className="flex h-full min-h-0 flex-col bg-menu">
             {/* The logo */}
             <div
                 className={cn(

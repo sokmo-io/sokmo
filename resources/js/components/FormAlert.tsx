@@ -34,7 +34,7 @@ export function FormAlert({ messages, title, className }: FormAlertProps) {
         >
             <span
                 aria-hidden="true"
-                className="grid size-6 shrink-0 place-items-center rounded-md bg-danger-muted text-danger-fg"
+                className="grid size-6 shrink-0 place-items-center rounded-md bg-danger-muted text-danger-fg light:bg-panel"
             >
                 <Alert size={14} />
             </span>
@@ -60,17 +60,17 @@ const bannerLook: Record<BannerTone, { box: string; chip: string; icon: GlyphCom
     },
     success: {
         box: 'border-success-line bg-success-muted',
-        chip: 'bg-success-muted text-success-fg',
+        chip: 'bg-success-muted text-success-fg light:bg-panel',
         icon: Check,
     },
     warning: {
         box: 'border-attention-line bg-attention-muted',
-        chip: 'bg-attention-muted text-attention-fg',
+        chip: 'bg-attention-muted text-attention-fg light:bg-panel',
         icon: Alert,
     },
     danger: {
         box: 'border-danger-line bg-danger-muted',
-        chip: 'bg-danger-muted text-danger-fg',
+        chip: 'bg-danger-muted text-danger-fg light:bg-panel',
         icon: Alert,
     },
 };

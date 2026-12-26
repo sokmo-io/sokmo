@@ -12,7 +12,7 @@ import { StatusMark } from './StatusLed';
  * draws the green ring; an invalid control has a red border.
  */
 export const control =
-    'block w-full min-h-8 rounded-md border border-line-strong/80 bg-control px-2.5 py-[5px] text-base text-fg transition-[border-color] duration-[120ms] hover:border-line-strong sm:text-[12.5px] sm:leading-5 pointer-coarse:min-h-10 focus-visible:border-accent-line focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-(--color-accent-muted) focus-visible:shadow-[0_0_0_1px_var(--color-ring)] aria-[invalid=true]:border-danger-line aria-[invalid=true]:focus-visible:ring-danger-muted aria-[invalid=true]:focus-visible:shadow-[0_0_0_1px_var(--color-danger-fg)] disabled:cursor-not-allowed disabled:border-line disabled:bg-subtle disabled:text-fg-muted light:border-line-strong';
+    'block w-full min-h-8 rounded-md border border-control-line bg-control px-2.5 py-[5px] text-base text-fg transition-[border-color] duration-[120ms] hover:border-fg-subtle sm:text-[12.5px] sm:leading-5 pointer-coarse:min-h-10 focus-visible:border-accent-line focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-(--color-accent-muted) focus-visible:shadow-[0_0_0_1px_var(--color-ring)] aria-[invalid=true]:border-danger-line aria-[invalid=true]:focus-visible:ring-danger-muted aria-[invalid=true]:focus-visible:shadow-[0_0_0_1px_var(--color-danger-fg)] disabled:cursor-not-allowed disabled:border-line disabled:bg-subtle disabled:text-fg-muted';
 
 interface FieldProps {
     label: ReactNode;

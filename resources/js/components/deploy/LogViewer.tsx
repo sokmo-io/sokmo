@@ -314,7 +314,7 @@ const LineRow = memo(function LineRow({
                 href={`#L${n}`}
                 onClick={(event) => onGutter(event, n)}
                 aria-label={`Line ${n}`}
-                className="tap-compact nums rounded-sm text-right after:h-full! text-code-muted/80 select-none hover:text-code-fg hover:underline"
+                className="tap-compact nums rounded-sm text-right after:h-full! text-code-muted select-none hover:text-code-fg hover:underline"
             >
                 {n}
             </a>
@@ -376,7 +376,7 @@ function FoldRow({
                 href={lineHash({ from, to })}
                 onClick={(event) => onGutter(event, from, to)}
                 aria-label={`Lines ${from} to ${to}`}
-                className="tap-compact nums rounded-sm text-right after:h-full! text-code-muted/80 select-none hover:text-code-fg hover:underline"
+                className="tap-compact nums rounded-sm text-right after:h-full! text-code-muted select-none hover:text-code-fg hover:underline"
             >
                 {from}
             </a>
@@ -1047,7 +1047,7 @@ export const LogViewer = memo(function LogViewer({
             ref={root}
             className={cn(
                 'relative flex min-w-0 flex-col overflow-hidden max-lg:[--touch-gutter:44px] pointer-coarse:[--touch-gutter:44px]',
-                flush ? 'rounded-b-[7px]' : 'rounded-lg border border-line bg-panel',
+                flush ? 'rounded-b-[7px]' : 'card-face',
                 className,
             )}
         >

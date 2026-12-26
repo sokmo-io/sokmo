@@ -439,6 +439,7 @@ pub fn routes(route: &mut Router) {
         route.get("/settings", settings::index);
         route.get("/settings/profile", settings::show);
         route.patch("/settings/profile", settings::update);
+        route.get("/settings/appearance", settings::appearance::show);
         route.get("/settings/about", settings::about::show);
         route
             .get("/settings/about/update", panel_updates::show)
