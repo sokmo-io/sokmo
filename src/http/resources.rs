@@ -791,6 +791,8 @@ pub struct SiteDetail {
     pub environment_restart: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub environment_error: Option<String>,
+    /// The server had another `APP_KEY`, and nobody decided yet.
+    pub app_key_kept: bool,
     /// The program of its database, wherever that is, or `sqlite` when it is a file.
     pub database_kind: String,
     pub removing: bool,
@@ -978,6 +980,7 @@ impl From<&Site> for SiteDetail {
             environment_claimed: site.environment_claimed,
             environment_restart: site.environment_restart,
             environment_error: site.environment_error.clone(),
+            app_key_kept: site.app_key_kept_at.is_some(),
             removing: site.removing(),
             removal_error: site.removal_error.clone(),
             release_id: site.current_release_id,
@@ -1627,7 +1630,9 @@ fn target_of(entry: &AuditLog) -> Option<(TargetKind, TargetKey)> {
             TargetKind::Environment
         }
         "daemon.restart" | "site_status" | "deploy_log" | "app_log" | "deploy_site" | "rollback_site"
-        | "restart_daemon" | "queue_status" | "retry_failed_job" | "site.app_key" => TargetKind::Site,
+        | "restart_daemon" | "queue_status" | "retry_failed_job" | "site.app_key" | "site.app_key.keep" => {
+            TargetKind::Site
+        }
         "token.create" | "token.revoke" => TargetKind::Token,
         "team.invite" | "team.invite.cancel" | "team.join" | "team.leave" | "team.role" | "team.remove" => {
             return Some((TargetKind::User, TargetKey::Unnamed));
@@ -2293,6 +2298,7 @@ fn describe(entry: &AuditLog, may_manage: bool) -> String {
         ("restore.tested", "failed") => format!("tested the newest backup of {target}, and it does not restore."),
         ("restore.tested", _) => format!("did not finish the restore test of {target}."),
         ("site.app_key", _) => format!("saved the app key of {target} in Sokmo."),
+        ("site.app_key.keep", _) => format!("kept the app key that the server of {target} has."),
         ("env.update", "queued") => format!("queued an environment update for {target}."),
         ("env.update", "failed") => format!("couldn’t apply the environment for {target}."),
         ("env.update", _) if entry.meta.as_ref().is_some_and(|m| m["restarted"] == true) => {

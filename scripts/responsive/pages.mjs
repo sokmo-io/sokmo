@@ -2757,6 +2757,11 @@ export function pages({
         ...firstDeploys(longSite),
         ...browserValues(longSite),
         { name: 'environment', path: `/sites/${longSite}/environment`, open: ['Add key', 'Add variable'] },
+        {
+            name: 'environment-kept-app-key',
+            path: `/sites/${longSite}/environment`,
+            props: { site: { app_key_kept: true } },
+        },
         { name: 'deployments', path: '/deployments' },
         { name: 'deployment-long', path: `/deployments/${longDeploy}` },
         { name: 'deployment-rolled-back', path: `/deployments/${deploy}` },

@@ -284,29 +284,6 @@ runs() {{
     }
 }
 
-/// Prints the `APP_KEY=` line of the site's `shared/.env`, if it has one. Its output is a secret:
-/// read it, never log it. It reads as the site's user, never as root: the site owns the file, so
-/// it could be a link to a file only root may read.
-pub fn read_app_key(site: &SiteTarget, agent: bool) -> RemoteCommand {
-    let body = format!(
-        // grep exits 1 for no match, which is fine, and 2 when it cannot read the file, which must
-        // fail the command: the caller would otherwise save a new .env without the server's key.
-        "set -eu\nf={}/shared/.env\n[ ! -L \"$f\" ] || exit 3\nif [ -f \"$f\" ]; then\n  line=$(grep -E '^APP_KEY=' \"$f\" || [ $? -eq 1 ])\n  printf '%s\\n' \"$line\" | tail -n 1\nfi\n",
-        quote(&site.base_dir)
-    );
-    RemoteCommand {
-        key: "site.app_key".to_owned(),
-        script: format!(
-            "set -eu\nexec {} -c {}\n",
-            sokmo_engine::deploy::as_user_prefix(!agent, &site.user),
-            quote(&body)
-        ),
-        display: "read APP_KEY from shared/.env (not shown)".to_owned(),
-        stdin: None,
-        timeout: Duration::from_secs(30),
-    }
-}
-
 /// `systemctl restart` for the web unit or every worker instance, then one state line: `active`
 /// when all of them are, otherwise the first other state.
 pub fn restart_unit(site: &SiteTarget, kind: DaemonKind, agent: bool) -> laravel::Result<RemoteCommand> {

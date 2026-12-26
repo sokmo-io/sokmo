@@ -27,5 +27,6 @@ mod site_protection;
 mod site_setup_job;
 mod site_sources;
 mod sites_domains_and_workers;
+mod unseen_app_key;
 mod unsure_logins;
 mod what_changed;

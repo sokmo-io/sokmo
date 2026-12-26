@@ -226,7 +226,7 @@ it('compares a pasted .env first and saves only what is ticked, once', async () 
     await press('Save 1 key and restart');
     expect(mock.post).toHaveBeenCalledExactlyOnceWith(
         '/sites/shop/environment/import',
-        { entries: [{ key: 'MAIL_TOKEN', value: 'hunter2', expand: false }], restart: true },
+        { entries: [{ key: 'MAIL_TOKEN', value: 'hunter2', expand: false }], restart: true, replace_app_key: null },
         expect.anything(),
     );
 });

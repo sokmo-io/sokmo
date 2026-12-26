@@ -4,6 +4,7 @@
 use std::collections::HashSet;
 
 use laravel::prelude::*;
+use laravel::str::Uuid;
 use laravel::validation::invalid;
 use serde::Serialize;
 
@@ -97,7 +98,8 @@ pub fn compare(site: &Site, pasted: &[PastedKey]) -> Vec<Comparison> {
             let own_database = site.database != "none"
                 && (key == "DATABASE_URL" || (site.runtime == Runtime::Php && PHP_DATABASE.contains(&key)));
             // The first deploy makes this key on the server, where the panel may not have seen it.
-            let own_key = key == "APP_KEY" && site.current_release_id.is_some();
+            let own_key = key == "APP_KEY"
+                && (site.current_release_id.is_some() || environments::knows_another_app_key(site, &entry.written()));
             let state = match same {
                 Some(true) => Difference::Same,
                 Some(false) => Difference::Changed,
@@ -126,14 +128,23 @@ pub fn compare(site: &Site, pasted: &[PastedKey]) -> Vec<Comparison> {
 }
 
 /// Saves the keys that differ, as one update with one restart. Returns how many there were.
-pub async fn save(user: &User, site: &Site, pasted: &[PastedKey], restart: bool) -> laravel::Result<(Site, usize)> {
+pub async fn save(
+    user: &User,
+    site: &Site,
+    pasted: &[PastedKey],
+    restart: bool,
+    replace_app_key: Option<Uuid>,
+) -> laravel::Result<(Site, usize)> {
     admit(user, site, pasted).await?;
     let mut changes: Vec<UpdateEnvironment> = Vec::new();
     for (entry, comparison) in pasted.iter().zip(compare(site, pasted)) {
         // A key that setup only will add is saved too: the person chose it.
         let kept = comparison.state == Difference::Same && site.setup_status == SetupStatus::Ok;
         if !kept {
-            changes.push(entry.change(restart));
+            changes.push(UpdateEnvironment {
+                replace_app_key,
+                ..entry.change(restart)
+            });
         }
     }
     if changes.is_empty() {
@@ -151,6 +162,7 @@ impl PastedKey {
             kind: None,
             remove: false,
             restart,
+            replace_app_key: None,
             written: Some(self.written()),
         }
     }

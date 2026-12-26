@@ -121,6 +121,9 @@ pub struct SetEnv {
     /// always restarts a deployed site whose managed database is on another server.
     #[serde(default)]
     pub restart: bool,
+    /// Only for `APP_KEY`, and only when a person agreed: the app can't read any more what it encrypted with the key
+    /// that it has. Without it the answer names the value to send, which counts only for that key.
+    pub replace_app_key: Option<String>,
     /// Site from list_sites.
     pub site_id: i64,
     /// Uppercase variable name.

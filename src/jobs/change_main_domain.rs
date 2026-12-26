@@ -256,7 +256,10 @@ async fn change_over(remote: &dyn Remote, options: &DeployOptions, change: &Site
 /// What the server gets.
 struct Version {
     site: Site,
-    environment: String,
+    /// The site as it was, with the environment that this version comes from.
+    old: Site,
+    /// The host in its `APP_URL`, when that changes.
+    host: Option<String>,
     agent: Option<(u64, u64, u64)>,
 }
 
@@ -270,32 +273,28 @@ async fn prepare(remote: &dyn Remote, change: &SiteDomainChange, site: &Site) ->
     let mut server = Server::find_or_fail(site.server_id).await?;
     let connection = remote.connect(&server).await?;
     let mut before = site.clone();
-    environments::take_app_key(&connection, &mut before).await?;
+    Box::pin(environments::take_app_key(&connection, &mut before)).await?;
 
     let mut after = before.clone();
     let mut domains = Domains::of(&before);
     domains.make_main(&change.to_domain, change.old_role);
     domains.apply(&mut after);
-    let environment = environments::on_server(&before, environments::contents(&before));
-    let changed = if change.app_url {
-        environments::on_server(&before, &environments::with_app_url_host(&before, &change.to_domain))
-    } else {
-        environment.clone()
-    };
     Box::pin(agent_updates::ready_for(&connection, &mut server, &after))
         .await
         .map_err(laravel::Error::msg)?;
     let agent = agent_version(&server);
     Ok(Ready {
         connection: connection.of_site(None, site),
-        before: Version {
-            site: before,
-            environment,
-            agent,
-        },
         after: Version {
             site: after,
-            environment: changed,
+            old: before.clone(),
+            host: change.app_url.then(|| change.to_domain.clone()),
+            agent,
+        },
+        before: Version {
+            old: before.clone(),
+            site: before,
+            host: None,
             agent,
         },
     })
@@ -308,9 +307,13 @@ async fn put(connection: &Connection, version: &Version, app_url: bool) -> Resul
     // Nothing runs before the first deploy, and the folder may not be there.
     let live = site.current_release_id.is_some();
     if app_url && live {
-        environments::write(connection, site, &version.environment)
+        let text = |old: &Site| match &version.host {
+            Some(host) => environments::on_server(old, &environments::with_app_url_host(old, host)),
+            None => environments::whole(old),
+        };
+        Box::pin(environments::put(connection, &mut version.old.clone(), None, text))
             .await
-            .map_err(|_| "Could not write shared/.env.")?;
+            .map_err(|error| environments::told(&error).unwrap_or_else(|| "Could not write shared/.env.".to_owned()))?;
     }
     let clean = |error: laravel::Error| Redactor::for_site(site).redact(&error.to_string());
     let target = site.target().map_err(|error| error.to_string())?;

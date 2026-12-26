@@ -935,6 +935,51 @@ fn sha(n: usize) -> String {
     format!("{n:07x}abcdef")
 }
 
+/// With a second key behind it, the app reads another one than before.
+#[tokio::test]
+async fn a_deploy_makes_a_key_only_when_no_line_gives_one() {
+    let lab = Lab::new("one-key");
+    let runner = lab.runner();
+    let health = FakeHealthChecker::always(200);
+    let env = lab.root.join("site/shared/.env");
+    for (n, (line, makes)) in [
+        ("export APP_KEY=base64:b2xk", false),
+        ("  APP_KEY = base64:b2xk", false),
+        ("APP_KEY='base64:b2xk' # production", false),
+        ("'APP_KEY'=base64:b2xk", false),
+        ("APP_KEY=#b2xk", false),
+        ("APP_KEY=\" # b2xk\"", false),
+        ("export APP_KEY=", true),
+        ("export APP_KEY= # run key:generate", true),
+        ("APP_KEY=\"\" # run key:generate", true),
+        ("# APP_KEY=base64:b2xk", true),
+        ("MY_APP_KEY=base64:b2xk", true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let old = format!("APP_ENV=production\n{line}\n");
+        std::fs::write(&env, &old).unwrap();
+        let release = lab.artifact(&sha(n + 1), Runtime::Rust, true);
+        let plan = lab.plan(Runtime::Rust, release, fast());
+        let outcome = run_deploy(&plan, &runner, &health, &mut |_| {}).await;
+        assert!(
+            matches!(outcome, DeployOutcome::Succeeded { .. }),
+            "{line}: {outcome:?}"
+        );
+        let now = std::fs::read_to_string(&env).unwrap();
+        if makes {
+            assert!(
+                now.ends_with("\nAPP_KEY=base64:dGVzdC1rZXktMzItYnl0ZXMtbG9uZy1lbm91Z2g=\n"),
+                "{now}"
+            );
+            assert!(!now.contains("export"), "{now}");
+        } else {
+            assert_eq!(now, old);
+        }
+    }
+}
+
 #[tokio::test]
 async fn real_scripts_deploy_link_switch_and_keep_5_releases() {
     let lab = Lab::new("keep5");
