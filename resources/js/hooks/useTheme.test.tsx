@@ -13,7 +13,7 @@ const scripts = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map((fo
 /** The script that runs before the first paint, as the server sends it. */
 const first = scripts.find((code) => code.includes('sokmo:look'))!;
 // oxlint-disable-next-line typescript/no-implied-eval -- our own file, run as the browser runs it
-const beforePaint = () => new Function(first)();
+const beforePaint = () => new Function(first.replace(/\{\{.*\}\}/, 'null'))();
 
 const root = document.documentElement;
 const look = () => ({

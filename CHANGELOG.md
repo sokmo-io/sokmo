@@ -101,7 +101,13 @@ panel: Raised, Dark, Harbour, Light and Paper ([#228](https://github.com/sokmo-i
 - You pick an accent and a style for the cards, or make your own theme from three colours. Sokmo works out the rest, so
   that every text can be read, and says when a colour had to move. The main button stays neutral in the five themes, and
   has your accent in a theme of your own or after you change the accent.
-- A theme can be copied and pasted as a short text, and Undo goes back. The choice stays in the browser.
+- A theme can be copied and pasted as a short text, and Undo goes back.
+- **Your theme follows your account.** A new browser has it from the first page after you sign in, and a change on one
+  device comes to the others with their next page. "Follow this device" is part of it: each device then goes by its own
+  day and dark. When a browser and the account had different themes before, nothing changes until you choose one under
+  Appearance. With "Same on all your devices" off, a browser keeps its own; when you turn it on again, Sokmo asks your
+  account for its newest theme first. After you sign out, the browser has the default look, so the next person on a
+  shared computer does not see your theme.
 - The light mode is new: a grey page, white cards with a soft shadow, and stronger colours for the states.
 
 **Sokmo asks the server which copies of a database there are, and which restore made them.** This needs sokmo-agent 0.17.0

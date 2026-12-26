@@ -1,8 +1,11 @@
 // @vitest-environment happy-dom
+import { http, router } from '@inertiajs/react';
 import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
+import { followAccount, leaveAccount, meetAccount } from '@/hooks/useAccountTheme';
+import { lookState } from '@/hooks/useTheme';
 import Appearance from '@/pages/Settings/Appearance';
 
 vi.mock('@/layouts/SettingsLayout', () => ({ SettingsLayout: ({ children }: { children: ReactNode }) => children }));
@@ -173,4 +176,64 @@ it('names a wrong line of a pasted theme and takes it only when it is right', ()
     expect(button('Use this theme').disabled).toBe(false);
     press('Use this theme');
     expect(pressed()).toEqual([expect.stringContaining('Plum')]);
+});
+
+it('says how the theme stands in the account, and nothing to a guest', () => {
+    expect(text()).not.toContain('Same on all your devices');
+    act(() => meetAccount({ user: 1, at: 0, look: null }));
+    const same = () => [...document.querySelectorAll<HTMLElement>('[role="switch"]')].at(-1)!;
+    expect(text()).toContain('A new browser has your theme as soon as you sign in.');
+    act(() => same().click());
+    expect(text()).toContain('This browser keeps its own theme.');
+    // Somebody else signed in, in another tab.
+    localStorage.setItem('sokmo:account', JSON.stringify({ owner: 2, people: { 2: { at: 60 } } }));
+    press('Paper');
+    expect(text()).not.toContain('Same on all your devices');
+    act(() => leaveAccount());
+});
+
+it('says when the account did not get the theme', async () => {
+    const request = vi.fn().mockRejectedValue(new Error('offline'));
+    vi.spyOn(http, 'getClient').mockReturnValue({ request });
+    act(() => meetAccount({ user: 1, at: 0, look: null }));
+    vi.spyOn(router, 'reload').mockImplementation((options) => {
+        options!.onSuccess!({} as never);
+        options!.onFinish!(options as never);
+    });
+    press('Paper');
+    await act(async () => followAccount(false));
+    await act(async () => followAccount(true));
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(text()).toContain('Not saved in your account yet. Sokmo tries again with the next page.');
+    act(() => leaveAccount());
+});
+
+it('is on again only after the server said what the account has now', () => {
+    let end = () => {};
+    vi.spyOn(router, 'reload').mockImplementation((options) => {
+        end = () => options!.onFinish!(options as never);
+    });
+    act(() => meetAccount({ user: 1, at: 0, look: null }));
+    const same = () => [...document.querySelectorAll<HTMLButtonElement>('[role="switch"]')].at(-1)!;
+    act(() => same().click());
+    act(() => same().click());
+    // It moves at once, and cannot be pressed twice.
+    expect([same().getAttribute('aria-checked'), same().disabled]).toEqual(['true', true]);
+    act(() => leaveAccount());
+    act(() => end());
+    expect(text()).not.toContain('Same on all your devices');
+});
+
+it('asks which theme it is when this browser and the account had one, and Undo goes back', () => {
+    press('Paper');
+    act(() => meetAccount({ user: 1, at: 90, look: lookState({ mode: 'dark', dark: { id: 'harbour' } }) }));
+    expect(text()).toContain('Which theme everywhere?');
+    expect(text()).not.toContain('Same on all your devices');
+    expect(pressed()).toEqual([expect.stringContaining('Paper')]);
+    press('Use this: Harbour, your account');
+    expect(text()).not.toContain('Which theme');
+    expect(pressed()).toEqual([expect.stringContaining('Harbour')]);
+    press('Undo');
+    expect(pressed()).toEqual([expect.stringContaining('Paper')]);
+    act(() => leaveAccount());
 });

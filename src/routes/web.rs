@@ -1,5 +1,5 @@
 use laravel::auth::{Authenticate, RedirectIfAuthenticated};
-use laravel::http::middleware::{LimitUploads, Throttle, Timeout};
+use laravel::http::middleware::{LimitBody, LimitUploads, Throttle, Timeout};
 use laravel::prelude::*;
 use laravel::rate_limit::Limit;
 use laravel::time::ToSpan;
@@ -455,6 +455,10 @@ pub fn routes(route: &mut Router) {
         route.get("/settings/profile", settings::show);
         route.patch("/settings/profile", settings::update);
         route.get("/settings/appearance", settings::appearance::show);
+        route
+            .put("/settings/appearance", settings::appearance::update)
+            .middleware(LimitBody::bytes(32 * 1024))
+            .middleware(Throttle::per_minute(120).bucket("appearance"));
         route.get("/settings/about", settings::about::show);
         route
             .get("/settings/about/update", panel_updates::show)

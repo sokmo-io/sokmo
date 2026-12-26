@@ -1,0 +1,687 @@
+// @vitest-environment happy-dom
+import { readFileSync } from 'node:fs';
+import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
+
+import type { Sent } from './useAccountTheme';
+
+const { request, on, reload } = vi.hoisted(() => ({ request: vi.fn(), on: vi.fn(), reload: vi.fn() }));
+vi.mock('@inertiajs/react', () => ({ http: { getClient: () => ({ request }) }, router: { on, reload } }));
+
+const html = readFileSync('resources/views/app.html', 'utf8');
+const script = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)]
+    .map((found) => found[1])
+    .find((code) => code.includes('sokmo:look'))!;
+const given = /window\.sokmoLook = \{\{.*\}\};/;
+/** The script before the first paint, with what the server writes into the page. */
+function beforePaint(sent: Sent | null) {
+    expect(script).toMatch(given);
+    const code = script.replace(given, () => `window.sokmoLook = ${JSON.stringify(sent)};`);
+    // oxlint-disable-next-line typescript/no-implied-eval -- our own file, run as the browser runs it
+    new Function(code)();
+}
+
+const root = document.documentElement;
+const shows = () => [root.dataset.theme, root.dataset.cards, root.dataset.tone, root.getAttribute('style') ?? ''];
+/** The old tones have the same colours in the stylesheet as their themes have (useTheme.test.tsx). */
+const colours = ([theme, cards, tone, style]: (string | undefined)[]) =>
+    tone === 'black' || style?.includes('--s-canvas: #000000') ? [theme, cards, 'black'] : [theme, cards, tone, style];
+const kept = () => JSON.parse(localStorage.getItem('sokmo:look') ?? 'null');
+const people = () => JSON.parse(localStorage.getItem('sokmo:account') ?? 'null');
+
+/** Opens the page as a browser does: the script, then the app. Says what was painted first. */
+async function open(sent: Sent | null) {
+    for (const { name } of Array.from(root.attributes)) root.removeAttribute(name);
+    beforePaint(sent);
+    const first = shows();
+    vi.resetModules();
+    on.mockClear();
+    const theme = await import('./useTheme');
+    const own = await import('./useAccountTheme');
+    theme.startTheme();
+    own.watchAccountTheme();
+    return { first, ...theme, ...own };
+}
+/** Another page of the panel arrives without a load. `method` is what asked for it. */
+function visit(props: object, method = 'get') {
+    const heard = (name: string) => on.mock.calls.find(([event]) => event === name)![1] as (event: object) => void;
+    const [asked, polled] = [{ method }, { method: 'get' }];
+    heard('start')({ detail: { visit: asked } });
+    heard('start')({ detail: { visit: polled } });
+    heard('finish')({ detail: { visit: polled } });
+    heard('beforeUpdate')({ detail: { page: { props } } });
+    heard('finish')({ detail: { visit: asked } });
+}
+const user = { auth: { user: { id: 1 } } };
+const guest = { auth: { user: null } };
+/** The server answers the question for the newest theme, or null: nothing answers. */
+function newest(look: Sent | null) {
+    reload.mockImplementationOnce(({ only, onSuccess, onFinish }) => {
+        expect(only).toEqual(['look']);
+        if (look) {
+            visit({ ...user, look });
+            onSuccess();
+        }
+        onFinish();
+    });
+}
+/** What the server really sends after the account started over: tests/accounts/team_invitations.rs has it too. */
+const startedOver = JSON.parse(readFileSync('tests/fixtures/look-started-over.json', 'utf8')) as Sent;
+/** A server that never answers. The browser can still give up. */
+const silent = () =>
+    request.mockImplementationOnce(
+        ({ signal }) => new Promise((_, no) => signal?.addEventListener('abort', () => no(new Error('aborted')))),
+    );
+/** Another tab of this browser wrote both records. */
+function otherTab(look: unknown, account: object) {
+    for (const [key, value] of Object.entries({ 'sokmo:look': look, 'sokmo:account': account })) {
+        if (value === null) localStorage.removeItem(key);
+        else localStorage.setItem(key, JSON.stringify(value));
+        window.dispatchEvent(new StorageEvent('storage', { key }));
+    }
+}
+
+/** The records of some themes, as a browser writes them. */
+const looks: Record<string, unknown> = {};
+async function record(id: 'harbour' | 'paper' | 'light' | 'dark') {
+    localStorage.clear();
+    vi.resetModules();
+    const theme = await import('./useTheme');
+    theme.chooseTheme(id);
+    looks[id] = kept();
+    localStorage.clear();
+}
+const sends = () =>
+    request.mock.calls.map(([config]) => config.data as { user: number; look: string; over: number | null });
+const idOf = (look: unknown) => {
+    const { mode, dark, light } = JSON.parse(typeof look === 'string' ? look : JSON.stringify(look));
+    return mode === 'light' ? light.id : dark.id;
+};
+const answers = (...list: object[]) => {
+    for (const data of list) request.mockResolvedValueOnce({ status: 200, data: JSON.stringify(data), headers: {} });
+};
+const settled = () => vi.waitFor(() => expect(people().people[1].pending).toBeUndefined());
+
+beforeEach(async () => {
+    vi.spyOn(window, 'matchMedia').mockImplementation(
+        () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }) as unknown as MediaQueryList,
+    );
+    document.head.innerHTML = '<meta name="theme-color" content="">';
+    request.mockReset();
+    reload.mockReset();
+    request.mockRejectedValue(new Error('offline'));
+    for (const id of ['harbour', 'paper', 'light', 'dark'] as const) if (!looks[id]) await record(id);
+    localStorage.clear();
+});
+afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+});
+
+/** Everything a browser can have, against everything an account can have. */
+const browsers: Record<string, () => object> = {
+    'a new browser': () => ({}),
+    'light from before there were themes': () => ({ 'sokmo:theme': 'light' }),
+    'black from before there were themes': () => ({ 'sokmo:tone': 'black' }),
+    'a theme from before the account had one': () => ({ 'sokmo:look': looks.dark }),
+    ...Object.fromEntries(
+        [1, 2].flatMap((owner) =>
+            Object.entries({ saved: {}, pending: { pending: true }, asked: { ask: true }, off: { off: true } }).flatMap(
+                ([name, how]) => [
+                    [
+                        `${name}, of person ${owner}`,
+                        () => ({
+                            'sokmo:look': looks.dark,
+                            'sokmo:account': { owner, people: { [owner]: { at: 50, ...how } } },
+                        }),
+                    ],
+                    [
+                        `${name}, of person ${owner}, and person ${3 - owner} is off`,
+                        () => ({
+                            'sokmo:look': looks.dark,
+                            'sokmo:account': {
+                                owner,
+                                people: {
+                                    [owner]: { at: 50, ...how },
+                                    [3 - owner]: { at: 40, off: true, look: JSON.stringify(looks.harbour) },
+                                },
+                            },
+                        }),
+                    ],
+                ],
+            ),
+        ),
+    ),
+    'off, after another person signed out': () => ({
+        'sokmo:account': { owner: null, people: { 1: { at: 50, off: true, look: JSON.stringify(looks.dark) } } },
+    }),
+    'the default, and off': () => ({ 'sokmo:account': { owner: 1, people: { 1: { at: 0, off: true } } } }),
+    'a broken book': () => ({ 'sokmo:look': looks.dark, 'sokmo:account': 'x' }),
+};
+const accounts: Record<string, () => Sent | null> = {
+    'a guest': () => null,
+    'no theme': () => ({ user: 1, at: 0, look: null }),
+    'the same moment': () => ({ user: 1, at: 50, look: looks.dark }),
+    'a newer theme': () => ({ user: 1, at: 90, look: looks.paper }),
+    'an older theme': () => ({ user: 1, at: 20, look: looks.paper }),
+    'started over': () => startedOver,
+};
+it.each(Object.keys(browsers).flatMap((a) => Object.keys(accounts).map((b) => [a, b])))(
+    'does not flash with %s and %s in the account, now and on the next load',
+    async (browser, account) => {
+        for (const [key, value] of Object.entries(browsers[browser]()))
+            localStorage.setItem(key, typeof value === 'string' ? value : JSON.stringify(value));
+        for (const load of [1, 2]) {
+            const { first } = await open(accounts[account]());
+            expect(colours(shows()), `load ${load}`).toEqual(colours(first));
+        }
+    },
+);
+
+it('gives a new device the theme of the account, and sends nothing', async () => {
+    const { first } = await open({ user: 1, at: 90, look: looks.paper });
+    expect(first[0]).toBe('light');
+    expect(kept().light.id).toBe('paper');
+    expect(people()).toEqual({ owner: 1, people: { 1: { at: 90 } } });
+    expect(request).not.toHaveBeenCalled();
+});
+
+it('gives it on the first page after signing in, before that page shows', async () => {
+    const theme = await open(null);
+    visit({ ...user, look: { user: 1, at: 90, look: looks.paper } }, 'post');
+    expect(theme.lookTheme(theme.lookState(theme.browserLook())).name).toBe('Paper');
+    expect(root.dataset.theme).toBe('light');
+});
+
+it('keeps the default of whoever never chose, and saves nothing for them', async () => {
+    await open({ user: 1, at: 0, look: null });
+    visit(user);
+    expect(kept()).toBeNull();
+    expect(request).not.toHaveBeenCalled();
+});
+
+it('fills an account without a theme from what this browser had before, only when it is still empty', async () => {
+    localStorage.setItem('sokmo:theme', 'light');
+    answers({ saved: true, at: 70 });
+    await open({ user: 1, at: 0, look: null });
+    await settled();
+    expect(sends()).toHaveLength(1);
+    expect(sends()[0].over).toBe(0);
+    expect(idOf(sends()[0].look)).toBe('light');
+    expect(people().people[1]).toEqual({ at: 70 });
+});
+
+it('asks when another browser filled the account a moment earlier', async () => {
+    localStorage.setItem('sokmo:theme', 'light');
+    answers({ saved: false, at: 70, look: looks.harbour });
+    await open({ user: 1, at: 0, look: null });
+    await settled();
+    expect(people().people[1]).toEqual({ at: 70, ask: true });
+    expect(idOf(kept())).toBe('light');
+});
+
+it('changes nothing, here or in the account, when both had a theme from before', async () => {
+    localStorage.setItem('sokmo:look', JSON.stringify(looks.dark));
+    const theme = await open({ user: 1, at: 90, look: looks.paper });
+    visit({ ...user, look: { user: 1, at: 95, look: looks.harbour } });
+    theme.chooseTheme('light');
+    expect(idOf(kept())).toBe('light');
+    expect(people().people[1]).toEqual({ at: 95, ask: true });
+    expect(request).not.toHaveBeenCalled();
+});
+
+it.each(['browser', 'account'] as const)('uses the one of the %s on all devices, and Undo goes back', async (which) => {
+    localStorage.setItem('sokmo:look', JSON.stringify(looks.dark));
+    const theme = await open({ user: 1, at: 90, look: looks.paper });
+    answers({ saved: true, at: 100 }, { saved: true, at: 101 });
+    theme.pickForAll(which);
+    await settled();
+    expect(idOf(kept())).toBe(which === 'browser' ? 'dark' : 'paper');
+    expect(idOf(sends()[0].look)).toBe(idOf(kept()));
+    expect(people().people[1]).toEqual({ at: 100 });
+    if (which === 'browser') return;
+    theme.undoTheme();
+    await settled();
+    expect(idOf(sends()[1].look)).toBe('dark');
+});
+
+it('saves a press at once, whatever another device did, and a drag once it rests', async () => {
+    const theme = await open({ user: 1, at: 90, look: looks.paper });
+    vi.useFakeTimers();
+    answers({ saved: true, at: 100 }, { saved: true, at: 101 });
+    theme.chooseTheme('harbour');
+    expect(sends()).toEqual([{ user: 1, look: JSON.stringify(kept()), over: null }]);
+    await vi.runAllTimersAsync();
+    for (const accent of ['#ab76f0', '#ab76f1', '#ab76f2']) theme.editTheme({ accent }, 'accent');
+    expect(request).toHaveBeenCalledTimes(1);
+    // A page that comes in the middle changes nothing and sends nothing of a half step.
+    visit({ ...user, look: { user: 1, at: 95, look: looks.light } });
+    expect(kept().accent).toBe('#ab76f2');
+    expect(request).toHaveBeenCalledTimes(1);
+    await vi.runAllTimersAsync();
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(sends()[1].look).accent).toBe('#ab76f2');
+    expect(people().people[1]).toEqual({ at: 101 });
+});
+
+it('sends what was pressed while a save was on its way', async () => {
+    const theme = await open({ user: 1, at: 90, look: looks.paper });
+    let answer: (data: object) => void = () => {};
+    request.mockImplementationOnce(
+        () => new Promise((done) => (answer = (data) => done({ data: JSON.stringify(data) }))),
+    );
+    answers({ saved: true, at: 101 });
+    theme.chooseTheme('harbour');
+    theme.chooseTheme('light');
+    expect(request).toHaveBeenCalledTimes(1);
+    answer({ saved: true, at: 100 });
+    await settled();
+    expect(sends().map(({ look }) => idOf(look))).toEqual(['harbour', 'light']);
+    expect(people().people[1]).toEqual({ at: 101 });
+});
+
+it('does not send again what another tab saved, so a choice after that stays', async () => {
+    const theme = await open({ user: 1, at: 90, look: looks.paper });
+    let answer: (data: object) => void = () => {};
+    request.mockImplementationOnce(
+        () => new Promise((done) => (answer = (data) => done({ data: JSON.stringify(data) }))),
+    );
+    theme.chooseTheme('harbour');
+    // Saved there with an answer. After that a phone saved another one, which this browser has not heard of.
+    otherTab(looks.light, { owner: 1, people: { 1: { at: 101 } } });
+    answer({ saved: true, at: 100 });
+    await new Promise((done) => setTimeout(done));
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(idOf(kept())).toBe('light');
+    expect(people().people[1]).toEqual({ at: 101 });
+    visit({ ...user, look: { user: 1, at: 102, look: looks.paper } });
+    expect(idOf(kept())).toBe('paper');
+});
+
+it.each([
+    ['somebody else signed in there', { owner: 2, people: { 2: { at: 60 } } }],
+    ['this person signed out there', { owner: null, people: {} }],
+])('changes and saves nothing in an old tab after %s', async (_, account) => {
+    const theme = await open({ user: 1, at: 90, look: looks.paper });
+    vi.useFakeTimers();
+    theme.editTheme({ accent: '#ab76f0' }, 'accent');
+    const look = account.owner ? looks.harbour : null;
+    otherTab(look, account);
+    await vi.runAllTimersAsync();
+    theme.chooseTheme('light');
+    theme.undoTheme();
+    theme.pickForAll('browser');
+    await theme.followAccount(false);
+    const { getToasts } = await import('@/lib/toasts');
+    expect(getToasts().map(({ message }) => message)).toEqual([expect.stringMatching(/Load this page again/)]);
+    await vi.runAllTimersAsync();
+    expect(kept()).toEqual(look);
+    expect(people()).toEqual(account);
+    expect(request).not.toHaveBeenCalled();
+});
+
+it('undoes nothing in an old tab, also when both people have the same theme', async () => {
+    const theme = await open({ user: 1, at: 90, look: looks.paper });
+    answers({ saved: true, at: 100 });
+    theme.chooseTheme('harbour');
+    await settled();
+    otherTab(kept(), { owner: 2, people: { 2: { at: 60 } } });
+    theme.undoTheme();
+    expect(idOf(kept())).toBe('harbour');
+    expect(request).toHaveBeenCalledTimes(1);
+});
+
+it('goes on when somebody emptied the store of this browser', async () => {
+    const theme = await open({ user: 1, at: 90, look: looks.paper });
+    otherTab(null, null as never);
+    answers({ saved: true, at: 100 });
+    theme.chooseTheme('harbour');
+    await settled();
+    expect(people()).toEqual({ owner: 1, people: { 1: { at: 100 } } });
+});
+
+it('leaves a press in another tab to that tab, and says what was saved before it', async () => {
+    const theme = await open({ user: 1, at: 90, look: looks.paper });
+    let answer: (data: object) => void = () => {};
+    request.mockImplementationOnce(
+        () => new Promise((done) => (answer = (data) => done({ data: JSON.stringify(data) }))),
+    );
+    theme.chooseTheme('harbour');
+    otherTab(looks.light, { owner: 1, people: { 1: { at: 90, pending: true } } });
+    answer({ saved: true, at: 100 });
+    await vi.waitFor(() => expect(people().people[1]).toEqual({ at: 100, pending: true }));
+    expect(request).toHaveBeenCalledTimes(1);
+});
+
+it.each([{}, { pending: true }, { ask: true }, { off: true }])(
+    'lets go of everything from before when the account started over (%j)',
+    async (how) => {
+        localStorage.setItem('sokmo:look', JSON.stringify(looks.harbour));
+        localStorage.setItem('sokmo:account', JSON.stringify({ owner: 1, people: { 1: { at: 90, ...how } } }));
+        await open(startedOver);
+        expect(kept()).toBeNull();
+        expect(people()).toEqual({ owner: 1, people: { 1: { at: 120 } } });
+        // The new owner chooses for themselves, also to turn it off, and keeps that.
+        const theme = await open(startedOver);
+        await theme.followAccount(false);
+        theme.chooseTheme('light');
+        await open(startedOver);
+        expect(idOf(kept())).toBe('light');
+        expect(request).not.toHaveBeenCalled();
+    },
+);
+
+it('lets go of a save that waited when its answer says that the account started over', async () => {
+    localStorage.setItem('sokmo:look', JSON.stringify(looks.harbour));
+    localStorage.setItem('sokmo:account', JSON.stringify({ owner: 1, people: { 1: { at: 90, pending: true } } }));
+    answers({ saved: false, at: startedOver.at, look: startedOver.look });
+    await open({ user: 1, at: 90, look: looks.paper });
+    await settled();
+    expect(kept()).toBeNull();
+    expect(people().people[1]).toEqual({ at: 120 });
+});
+
+it('gives up a save without an answer, and sends the newer choice', async () => {
+    const theme = await open({ user: 1, at: 90, look: looks.paper });
+    vi.useFakeTimers();
+    silent();
+    answers({ saved: true, at: 100 });
+    theme.chooseTheme('harbour');
+    theme.chooseTheme('light');
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(request).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(sends().map(({ look }) => idOf(look))).toEqual(['harbour', 'light']);
+    expect(people().people[1]).toEqual({ at: 100 });
+    // And one that nothing came after waits for the next page.
+    silent();
+    theme.chooseTheme('paper');
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(request).toHaveBeenCalledTimes(3);
+    expect(people().people[1]).toEqual({ at: 100, pending: true });
+    answers({ saved: true, at: 110 });
+    visit(user);
+    visit({ ...user, look: { user: 1, at: 100, look: looks.light } });
+    await vi.runAllTimersAsync();
+    expect(people().people[1]).toEqual({ at: 110 });
+});
+
+it('takes a newer theme of the account, and never an answer from before', async () => {
+    const theme = await open({ user: 1, at: 90, look: looks.paper });
+    visit({ ...user, look: { user: 1, at: 95, look: looks.harbour } });
+    expect(idOf(kept())).toBe('harbour');
+    answers({ saved: true, at: 100 });
+    theme.chooseTheme('light');
+    await settled();
+    visit({ ...user, look: { user: 1, at: 95, look: looks.harbour } });
+    expect(idOf(kept())).toBe('light');
+    // The account starts over: nothing is left of it.
+    visit({ ...user, look: startedOver });
+    expect(kept()).toBeNull();
+});
+
+it('keeps what could not be saved, says so, and tries again on the next page', async () => {
+    const theme = await open({ user: 1, at: 90, look: looks.paper });
+    theme.chooseTheme('harbour');
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(people().people[1]).toEqual({ at: 90, pending: true }));
+    await Promise.resolve();
+    // Another load: still this one, and only when nobody saved another one since.
+    answers({ saved: true, at: 100 });
+    await open({ user: 1, at: 90, look: looks.paper });
+    expect(idOf(kept())).toBe('harbour');
+    await settled();
+    expect(sends()[1].over).toBe(90);
+    expect(people().people[1]).toEqual({ at: 100 });
+});
+
+it('asks when another device saved a theme while this one could not', async () => {
+    (await open({ user: 1, at: 90, look: looks.paper })).chooseTheme('harbour');
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+    answers({ saved: false, at: 95, look: looks.light });
+    await open({ user: 1, at: 95, look: looks.light });
+    await settled();
+    expect(sends()[1].over).toBe(90);
+    expect(idOf(kept())).toBe('harbour');
+    expect(people().people[1]).toEqual({ at: 95, ask: true });
+});
+
+it('leaves nothing for the next person after signing out, and keeps what only this browser has', async () => {
+    let theme = await open({ user: 1, at: 90, look: looks.paper });
+    visit(guest, 'post');
+    expect(kept()).toBeNull();
+    expect(root.dataset.theme).toBe('dark');
+    expect(people()).toEqual({ owner: null, people: {} });
+
+    theme = await open({ user: 1, at: 90, look: looks.paper });
+    await theme.followAccount(false);
+    theme.chooseTheme('harbour');
+    visit(guest, 'post');
+    // Not on the page to sign in either, now or when it loads again.
+    expect(kept()).toBeNull();
+    expect(root.dataset.theme).toBe('dark');
+    expect((await open(null)).first).toEqual(['dark', 'raised', undefined, '']);
+    // Another person has their own theme, or the default, and the first one finds theirs again.
+    visit({ ...user, look: { user: 2, at: 0, look: null } }, 'post');
+    expect(kept()).toBeNull();
+    visit(guest, 'post');
+    visit({ ...user, look: { user: 1, at: 95, look: looks.light } }, 'post');
+    expect(idOf(kept())).toBe('harbour');
+    expect(people().people).toEqual({ 1: { at: 90, off: true } });
+    expect(request).not.toHaveBeenCalled();
+});
+
+it('keeps the theme on the page to sign in when the session ran out', async () => {
+    await open({ user: 1, at: 90, look: looks.paper });
+    visit(guest);
+    expect(idOf(kept())).toBe('paper');
+});
+
+it('keeps its own theme while it is off, and asks when it is turned on again', async () => {
+    const theme = await open({ user: 1, at: 90, look: looks.paper });
+    await theme.followAccount(false);
+    theme.chooseTheme('harbour');
+    visit({ ...user, look: { user: 1, at: 95, look: looks.light } });
+    expect(idOf(kept())).toBe('harbour');
+    newest({ user: 1, at: 95, look: looks.light });
+    await theme.followAccount(true);
+    expect(people().people[1]).toEqual({ at: 95, ask: true });
+    expect(idOf(kept())).toBe('harbour');
+    expect(request).not.toHaveBeenCalled();
+});
+
+it('asks the server for the newest theme before it is on again', async () => {
+    const theme = await open({ user: 1, at: 90, look: looks.paper });
+    await theme.followAccount(false);
+    // Without an answer it stays off.
+    newest(null);
+    await theme.followAccount(true);
+    expect(people().people[1]).toEqual({ at: 90, off: true });
+    // The same theme as before here, and a phone saved another one meanwhile.
+    newest({ user: 1, at: 100, look: looks.harbour });
+    await theme.followAccount(true);
+    expect(people().people[1]).toEqual({ at: 100, ask: true });
+    expect(idOf(kept())).toBe('paper');
+    expect(request).not.toHaveBeenCalled();
+    // Both the same: there is nothing to ask and nothing to save.
+    await theme.followAccount(false);
+    newest({ user: 1, at: 110, look: looks.paper });
+    await theme.followAccount(true);
+    expect(people().people[1]).toEqual({ at: 110 });
+    expect(request).not.toHaveBeenCalled();
+});
+
+it('stays off when the server does not answer in time', async () => {
+    const theme = await open({ user: 1, at: 90, look: looks.paper });
+    await theme.followAccount(false);
+    vi.useFakeTimers();
+    reload.mockImplementationOnce(({ onCancelToken, onFinish }) => onCancelToken({ cancel: onFinish }));
+    const on = theme.followAccount(true);
+    await vi.advanceTimersByTimeAsync(20_000);
+    await on;
+    expect(people().people[1]).toEqual({ at: 90, off: true });
+});
+
+it('stops a save when the person signs out, so the next one does not wait for it', async () => {
+    const theme = await open({ user: 1, at: 90, look: looks.paper });
+    silent();
+    theme.chooseTheme('harbour');
+    visit(guest, 'post');
+    expect(request.mock.calls[0][0].signal.aborted).toBe(true);
+    visit({ ...user, look: { user: 2, at: 50, look: looks.dark } }, 'post');
+    answers({ saved: true, at: 60 });
+    theme.chooseTheme('light');
+    await vi.waitFor(() => expect(people().people[2]).toEqual({ at: 60 }));
+    expect(sends().map((one) => one.user)).toEqual([1, 2]);
+    // The first one finds their choice again, and it still waits.
+    expect(people().people[1]).toMatchObject({ at: 90, pending: true });
+    expect(idOf(people().people[1].look)).toBe('harbour');
+});
+
+it('fills an account without a theme when it is turned on, only when it is still empty', async () => {
+    const theme = await open({ user: 1, at: 0, look: null });
+    await theme.followAccount(false);
+    theme.chooseTheme('harbour');
+    newest({ user: 1, at: 0, look: null });
+    answers({ saved: false, at: 70, look: looks.light });
+    await theme.followAccount(true);
+    await settled();
+    expect(sends()[0].over).toBe(0);
+    expect(people().people[1]).toEqual({ at: 70, ask: true });
+});
+
+it('sends nothing after it is turned off, also not what waited', async () => {
+    const theme = await open({ user: 1, at: 90, look: looks.paper });
+    vi.useFakeTimers();
+    theme.editTheme({ accent: '#ab76f0' }, 'accent');
+    await theme.followAccount(false);
+    expect(vi.getTimerCount()).toBe(0);
+    theme.chooseTheme('harbour');
+    await vi.runAllTimersAsync();
+    expect(request).not.toHaveBeenCalled();
+    // Turned off in another tab.
+    newest({ user: 1, at: 90, look: looks.harbour });
+    await theme.followAccount(true);
+    theme.editTheme({ accent: '#ab76f1' }, 'accent');
+    otherTab(kept(), { owner: 1, people: { 1: { at: 90, off: true } } });
+    await vi.runAllTimersAsync();
+    expect(request).not.toHaveBeenCalled();
+});
+
+it('says which theme it has, so that a page does not bring it again', async () => {
+    const theme = await open(null);
+    const client = theme.accountClient({ request });
+    const header = async () => {
+        request.mockClear().mockResolvedValueOnce({ data: '{}' });
+        await client.request({ method: 'get', url: '/' });
+        return request.mock.calls[0][0].headers?.['X-Sokmo-Look'];
+    };
+    expect(await header()).toBeUndefined();
+    visit({ ...user, look: { user: 1, at: 90, look: looks.paper } });
+    expect(await header()).toBe('1.90');
+    await theme.followAccount(false);
+    expect(await header()).toBeUndefined();
+});
+
+it('saves in the account also when the browser keeps nothing', async () => {
+    const store = window.localStorage;
+    vi.stubGlobal('localStorage', {
+        getItem: (key: string) => store.getItem(key),
+        removeItem: (key: string) => store.removeItem(key),
+        setItem: () => {
+            throw new DOMException('full', 'QuotaExceededError');
+        },
+    });
+    const theme = await open({ user: 1, at: 90, look: looks.paper });
+    expect(root.dataset.theme).toBe('light');
+    answers({ saved: true, at: 100 });
+    theme.chooseTheme('harbour');
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+    expect(idOf(sends()[0].look)).toBe('harbour');
+});
+
+it('calls no theme the newest one that the browser could not keep', async () => {
+    const store = window.localStorage;
+    await open({ user: 1, at: 90, look: looks.paper });
+    // Full for a whole theme, and not for a few words.
+    vi.stubGlobal('localStorage', {
+        getItem: (key: string) => store.getItem(key),
+        removeItem: (key: string) => store.removeItem(key),
+        setItem: (key: string, value: string) => {
+            if (key === 'sokmo:look') throw new DOMException('full', 'QuotaExceededError');
+            store.setItem(key, value);
+        },
+    });
+    const newer = { user: 1, at: 100, look: looks.harbour };
+    visit({ ...user, look: newer });
+    expect(root.dataset.theme).toBe('dark');
+    // The next load has the old one, and the page brings the new one again.
+    expect(JSON.parse(store.getItem('sokmo:account')!).people[1].at).toBe(90);
+    const { first, ...theme } = await open(newer);
+    expect(first[0]).toBe('dark');
+    // Also for a choice that only the account could keep.
+    answers({ saved: true, at: 110 });
+    theme.chooseTheme('light');
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+    await new Promise((done) => setTimeout(done));
+    expect(JSON.parse(store.getItem('sokmo:account')!).people[1]).toEqual({ at: 90 });
+    expect(root.dataset.theme).toBe('light');
+});
+
+it('says that a theme is not saved only when neither the browser nor the account has it', async () => {
+    const store = window.localStorage;
+    const theme = await open({ user: 1, at: 90, look: looks.paper });
+    const { getToasts } = await import('@/lib/toasts');
+    const said = () => getToasts().filter(({ message }) => message.includes('did not save your theme')).length;
+    vi.stubGlobal('localStorage', {
+        getItem: (key: string) => store.getItem(key),
+        removeItem: (key: string) => store.removeItem(key),
+        setItem: () => {
+            throw new DOMException('full', 'QuotaExceededError');
+        },
+    });
+    answers({ saved: true, at: 100 });
+    theme.chooseTheme('harbour');
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+    await new Promise((done) => setTimeout(done));
+    expect(said()).toBe(0);
+    theme.chooseTheme('light');
+    await vi.waitFor(() => expect(said()).toBe(1));
+});
+
+it('gives a person their theme back when somebody else signed in after their session ran out', async () => {
+    await open({ user: 1, at: 90, look: looks.paper });
+    visit(guest);
+    visit({ ...user, look: { user: 2, at: 50, look: looks.harbour } }, 'post');
+    expect(idOf(kept())).toBe('harbour');
+    visit(guest);
+    visit({ ...user, look: { user: 1, at: 90, look: looks.paper } }, 'post');
+    expect(idOf(kept())).toBe('paper');
+});
+
+it('has nothing to ask when this browser and the account have the same theme', async () => {
+    localStorage.setItem('sokmo:look', JSON.stringify(looks.paper));
+    await open({ user: 1, at: 90, look: looks.paper });
+    expect(people().people[1]).toEqual({ at: 90 });
+});
+
+it('does not go back to an older theme of the account while it asks', async () => {
+    localStorage.setItem('sokmo:look', JSON.stringify(looks.dark));
+    await open({ user: 1, at: 90, look: looks.paper });
+    visit({ ...user, look: { user: 1, at: 80, look: looks.harbour } });
+    expect(people().people[1]).toEqual({ at: 90, ask: true });
+});
+
+it('sends what the server knows', async () => {
+    const example = JSON.parse(readFileSync('tests/fixtures/look.json', 'utf8'));
+    localStorage.setItem('sokmo:look', JSON.stringify({ ...example, paint: null }));
+    await open(null);
+    expect(kept()).toEqual(example);
+    const { derive, readyThemes } = await import('@/lib/theme');
+    const known = [
+        .../const TOKENS[^=]*= \[([^\]]+)\]/
+            .exec(readFileSync('src/support/look.rs', 'utf8'))![1]
+            .matchAll(/"([^"]+)"/g),
+    ].map((found) => `--s-${found[1]}`);
+    for (const theme of readyThemes) expect(Object.keys(derive(theme).set).sort()).toEqual(known);
+});

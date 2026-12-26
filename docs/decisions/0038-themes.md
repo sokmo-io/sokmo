@@ -22,7 +22,20 @@ Accepted, 2026-12-26 ([#228](https://github.com/sokmo-io/sokmo/issues/228)), the
 
 **The main button is neutral in the ready themes** and has the accent in an own theme, also when that accent is Sokmo's. A ready theme with another accent has it on the button too: whoever changes the accent wants to see it. "Dimmed" and "Black" stay as they were until somebody changes a colour.
 
-**The choice stays in the browser**, one theme for the day and one for the dark. It is one record, saved in one go, so a full store leaves the old choice whole. A page that opens only reads it, so it cannot take away what another tab just saved. A small script sets it before the first paint, so that nothing flashes. The colours are worked out when somebody chooses, not when a page opens.
+**The browser paints from its own copy**, one theme for the day and one for the dark. It is one record, saved in one go, so a full store leaves the old choice whole. A page that opens only reads it, so it cannot take away what another tab just saved. A small script sets it before the first paint, so that nothing flashes. The colours are worked out when somebody chooses, not when a page opens.
+
+**The choice belongs to the account.** The table `user_looks` has one row for each person who chose something. It holds the same record as the browser, with the worked-out colours, because the first page on a new device paints with them before any script of the panel runs. A page brings the row only when the browser does not have it: the browser says "user.at" with each request.
+
+- *The last press wins*, on whatever device. The database gives each save a number that always goes up, so every browser agrees on which one is newer.
+- *What was not just pressed never writes over something newer.* That is a theme from before the account had one, and a save that failed and is tried again. The browser names the moment that it knows, and the server refuses when the account has moved on.
+- *Two themes from before are a question, not a guess.* The browser keeps its own, the account keeps its own, and Appearance shows both. A browser without any choice counts as a new device and takes the theme of the account. That is also so for somebody who never chose there.
+- *"Follow this device" is saved for the account*, with both themes. Each device then goes by its own day and dark. Whoever wants another theme on one device turns "Same on all your devices" off there.
+- *Signing out gives the browser the default look.* What only this browser has, turned off or not saved yet, is put away for that person until they sign in there again. A session that ran out keeps the theme on the screen.
+- *A save names the person it is for*, and the server refuses it for anybody else. A tab that is older than the session cannot change the theme of whoever signed in after it.
+- *An account that starts over with another owner keeps its row*, with a new number and no theme. A browser that still has the old theme sees the higher number and lets go of it, also of a save that waited. A deleted row would look like an account that never had a theme.
+- *Turning "Same on all your devices" on asks the server first*, and shows both themes when they differ. Turning it off stops a save that waits.
+- *The browser writes down the number of a theme only when it could keep the theme itself.* A full store would otherwise call the old one the newest.
+- *The server checks every name and colour again*, as strictly as a pasted theme and with the same rule for names, and nothing else can be in the record. A row that this version cannot read is left alone, and the browser keeps what it has.
 
 **A theme from somebody else is only data.** The text can hold known names and colours like `#1a2b3c`. It can never hold CSS or an address. A name that Sokmo does not know is named and left out, so that a file from a later version still opens. A wrong colour is named with its line, and nothing is used.
 
@@ -35,4 +48,4 @@ Accepted, 2026-12-26 ([#228](https://github.com/sokmo-io/sokmo/issues/228)), the
 
 ## Not yet
 
-A theme that belongs to the account or to a team, more than one theme of your own, a theme file on the server for everybody, and colours for text, lines and the side menu in the text of a theme.
+A theme that belongs to a team, more than one theme of your own, a theme file on the server for everybody, and colours for text, lines and the side menu in the text of a theme.

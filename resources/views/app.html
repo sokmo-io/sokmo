@@ -8,16 +8,32 @@
         <link rel="icon" type="image/svg+xml" href="/favicon.svg">
         <link rel="apple-touch-icon" href="/apple-touch-icon.png">
         <script>
-            // The theme before first paint: the saved choice, else dark. useTheme.ts worked its colours out when
-            // it was chosen, and only names and plain colours are read here (useTheme.test.tsx runs this script).
+            // The theme before first paint: the choice in this browser, or the one of the account when that is newer.
+            // Else dark. useTheme.ts worked its colours out when it was chosen, and only names and plain colours are
+            // read here (useTheme.test.tsx runs this script).
+            window.sokmoLook = {{ page.props.look|default(none)|tojson }};
             (function () {
                 var root = document.documentElement, saved = null, tone = null, look = null, kept = null;
+                var sent = window.sokmoLook, book = null;
                 try {
                     saved = localStorage.getItem('sokmo:theme');
                     tone = localStorage.getItem('sokmo:tone');
                     look = localStorage.getItem('sokmo:look');
-                    kept = JSON.parse(look);
+                    book = JSON.parse(localStorage.getItem('sokmo:account'));
                 } catch (e) {}
+                if (sent) {
+                    var me = book && book.people && book.people[sent.user];
+                    // As meetAccount in useAccountTheme.ts, which also keeps what is decided here.
+                    if (book && book.owner !== sent.user && (book.owner || me)) {
+                        saved = tone = null;
+                        look = me ? me.look || null : null;
+                    }
+                    if (me ? sent.at > me.at && (!sent.look || !(me.off || me.ask || me.pending)) : look === null && saved === null && tone === null) {
+                        saved = tone = null;
+                        look = sent.look ? JSON.stringify(sent.look) : null;
+                    }
+                }
+                try { kept = JSON.parse(look); } catch (e) {}
                 // One record. Before there were themes, there were two.
                 var mode = look === null ? saved : kept && kept.mode;
                 var dark = mode === 'system' ? window.matchMedia('(prefers-color-scheme: dark)').matches : mode !== 'light';

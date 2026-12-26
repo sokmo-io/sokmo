@@ -2,6 +2,7 @@ import '../css/app.css';
 import { createInertiaApp, http, router } from '@inertiajs/react';
 
 import AppLayout from './layouts/AppLayout';
+import { accountClient, watchAccountTheme } from './hooks/useAccountTheme';
 import { startTheme } from './hooks/useTheme';
 import { confirmingClient } from './lib/confirmIdentity';
 import { watchFocus } from './lib/focus';
@@ -15,6 +16,7 @@ import { watchWorkspace } from './lib/workspace';
 trackInputModality();
 if (typeof window !== 'undefined') {
     startTheme();
+    watchAccountTheme();
     watchFocus();
     watchPageLoading();
     watchTimeZone();
@@ -36,7 +38,7 @@ const standalonePages = new Set([
 ]);
 
 void createInertiaApp({
-    http: teamClient(confirmingClient(http.getClient())),
+    http: accountClient(teamClient(confirmingClient(http.getClient()))),
     serverHead: true,
     layout: (name) => (standalonePages.has(name) ? undefined : AppLayout),
     // The panel draws its own: lib/pageLoading.ts.

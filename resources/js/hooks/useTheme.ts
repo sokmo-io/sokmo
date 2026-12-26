@@ -27,7 +27,7 @@ import { notify } from '@/lib/toasts';
  *
  * The script in resources/views/app.html sets `paint` before the first paint, so it needs no maths and
  * nothing flashes. This hook keeps <html> in step after that, also when the device goes dark or another
- * tab picks a theme.
+ * tab picks a theme. hooks/useAccountTheme.ts keeps the record in step with the account.
  */
 
 export type ThemeChoice = 'system' | 'light' | 'dark';
@@ -48,7 +48,7 @@ export interface Picks {
     accent: string | null;
 }
 
-interface State extends Picks {
+export interface State extends Picks {
     mode: ThemeChoice;
 }
 
@@ -196,14 +196,61 @@ function recordOf(state: State): string {
 }
 
 /** For what a person does. The start of a page saves without a word. */
-function write(state: State): void {
+function write(state: State, what?: string): void {
     const kept = store(recordOf(state));
     left = stored(LOOK);
     tell();
-    if (kept || told) return;
+    // With the account it comes back when the page loads again.
+    if (!pressed(what) && !kept) sayNotSaved();
+}
+
+/** Once, until this browser saves again. */
+export function sayNotSaved(): void {
+    if (unsaved === null || told) return;
     told = true;
     notify('error', NOT_SAVED);
 }
+
+let pressed: (what?: string) => boolean = () => false;
+let may: () => boolean = () => true;
+/**
+ * Hears of everything that somebody chooses here, also of Undo. `what` as in `change`. Says whether it goes to the
+ * account; when that fails, the listener calls `sayNotSaved`. `allowed` is asked first, before anything changes.
+ */
+export function onThemePressed(listener: (what?: string) => boolean, allowed: () => boolean): void {
+    pressed = listener;
+    may = allowed;
+}
+
+const asText = (look: unknown) => (typeof look === 'string' ? look : JSON.stringify(look));
+/** Whether the record that shows is really in the store: a full one refuses. */
+export const lookIsStored = () => unsaved === null;
+/** The record of this browser, or null for whoever never chose. */
+export const browserLook = () => stored(LOOK);
+/** The same, but always one. */
+export const currentLook = () => stored(LOOK) ?? recordOf(read());
+/** Whether two records are the same choice. The colours worked out from it may be from two versions of Sokmo. */
+export const sameLook = (a: unknown, b: unknown) => same(asState(asText(a)), asState(asText(b)));
+
+/** Puts another record here that nobody pressed for just now. Null is the default. */
+export function showLook(look: unknown): void {
+    if (look !== null) store(recordOf(asState(asText(look))));
+    else {
+        unsaved = null;
+        try {
+            for (const key of [LOOK, OLD_MODE, OLD_TONE]) window.localStorage.removeItem(key);
+        } catch {
+            // Nothing was kept there either.
+        }
+    }
+    past = [];
+    latest = null;
+    left = stored(LOOK);
+    tell();
+}
+
+/** The same as a press, so Undo goes back from it. */
+export const chooseLook = (look: unknown) => change(asState(asText(look)));
 
 /**
  * Once for each load of the page. A record that is there is only read. It is written when it comes from before
@@ -244,6 +291,10 @@ function subscribe(listener: () => void): () => void {
     };
 }
 
+/** A record as the page of themes shows it. */
+export const lookState = (look: unknown): State => asState(asText(look));
+export const lookTheme = (state: State): Theme => pickedTheme(state, baseNow(state.mode));
+
 /** The saved choice and a setter. The server renders as "dark". */
 export function useTheme(): [ThemeChoice, (next: ThemeChoice) => void] {
     const mode = useSyncExternalStore(subscribe, readMode, () => 'dark' as ThemeChoice);
@@ -277,6 +328,7 @@ function dragged(what?: string): State | null {
 
 /** `what` names a field that is dragged or typed in: its steps count as one. */
 function change(next: Partial<State>, what?: string): void {
+    if (!may()) return;
     const before = read();
     const after = asState(JSON.stringify({ ...before, ...next }));
     if (!dragged(what)) past = [...steps(), before].slice(-STEPS);
@@ -286,12 +338,12 @@ function change(next: Partial<State>, what?: string): void {
         past = past.slice(0, -1);
         latest = null;
     }
-    write(after);
+    write(after, what);
 }
 
 export function undoTheme(): void {
     const before = steps().at(-1);
-    if (!before) return;
+    if (!before || !may()) return;
     past = past.slice(0, -1);
     latest = null;
     write(before);

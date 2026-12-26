@@ -5549,6 +5549,7 @@ dependencies = [
  "laravel-rust",
  "mimalloc",
  "qrcodegen",
+ "regex",
  "serde",
  "serde_json",
  "serde_urlencoded",
