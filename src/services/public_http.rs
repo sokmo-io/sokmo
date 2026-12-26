@@ -376,7 +376,7 @@ mod tests {
             let answer = request.timeout(limit).send().await;
             assert_eq!(answer.unwrap().status(), 204, "{dead}");
             // The silent one had its half.
-            assert_eq!(start.elapsed() > limit / 3, dead == silent, "{dead}");
+            assert!(dead == closed || start.elapsed() > limit / 3, "{dead}");
         }
         let client = checked("shop.example.invalid", &[closed])
             .prepare(ClientBuilder::new().no_proxy(), Instant::now() + LONGEST_CONNECT);

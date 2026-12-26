@@ -1,29 +1,35 @@
 import { useCallback, useSyncExternalStore } from 'react';
 
 import {
+    asOwnTheme,
     asTheme,
     baseOf,
     BRAND,
     cardStyles,
     defaults,
     isHex,
+    newKey,
     oldTones,
     paintOf,
     readyTheme,
     readyThemes,
+    withOldKey,
+    withoutKey,
     type Base,
     type CardStyle,
+    type OwnTheme,
     type Paint,
     type ReadyId,
     type Theme,
+    type ThemeChange,
 } from '@/lib/theme';
 import { notify } from '@/lib/toasts';
 
 /*
  * Which theme shows. The choice is one record in this browser, `sokmo:look`: light, dark or system, one theme
- * for the dark and one for the light, the theme somebody made, the accent, and `paint`, the colours worked
- * out from them by lib/theme.ts. It is saved in one go, so it is the old choice or the new one, never half of
- * each. Whoever never chose has no record and gets Raised.
+ * for the dark and one for the light, the accent, and `paint`, the colours worked out from them by lib/theme.ts.
+ * An own theme is in it as a whole, because the list of them is only on the page of themes. It is saved in one go,
+ * so it is the old choice or the new one, never half of each. Whoever never chose has no record and gets Raised.
  *
  * The script in resources/views/app.html sets `paint` before the first paint, so it needs no maths and
  * nothing flashes. This hook keeps <html> in step after that, also when the device goes dark or another
@@ -38,12 +44,14 @@ interface ReadyPick {
     cards: CardStyle | null;
 }
 /** `instead` is what was picked before the own theme took its place. It comes back when that one leaves. */
-type Pick = ReadyPick | { id: 'own'; cards: null; instead: ReadyPick };
+type OwnPick = { id: 'own'; cards: null; instead: ReadyPick; theme: OwnTheme };
+type Pick = ReadyPick | OwnPick;
 
 export interface Picks {
     dark: Pick;
     light: Pick;
-    own: Theme | null;
+    /** From before there was a list. It is here until it is in the list (`leaveOldOwn`). */
+    own?: Theme;
     /** Another accent than Sokmo's, for the ready themes. */
     accent: string | null;
 }
@@ -104,8 +112,9 @@ function asReady(value: unknown, base: Base): ReadyPick {
 }
 
 function asPick(value: unknown, base: Base, own: Theme | null): Pick {
-    const { id, instead } = fields(value);
-    if (id === 'own' && own?.base === base) return { id, cards: null, instead: asReady(instead, base) };
+    const { id, instead, theme: kept } = fields(value);
+    const theme = asOwnTheme(kept) ?? (own && withOldKey(own));
+    if (id === 'own' && theme?.base === base) return { id, cards: null, instead: asReady(instead, base), theme };
     return asReady(value, base);
 }
 
@@ -121,7 +130,7 @@ function asState(record: string | null): State {
         mode: asMode(kept.mode),
         dark: asPick(kept.dark, 'dark', own),
         light: asPick(kept.light, 'light', own),
-        own,
+        ...(own && { own }),
         accent: isHex(kept.accent) && kept.accent !== BRAND ? kept.accent : null,
     };
 }
@@ -158,10 +167,10 @@ const isOwn = (picks: Picks, base: Base) => picks[base].id === 'own';
 
 /** The whole theme that somebody picked for the dark or the light, with their accent and card style. */
 export function pickedTheme(picks: Picks, base: Base): Theme {
-    const { id, cards } = picks[base];
-    if (id === 'own' && picks.own) return picks.own;
-    const { id: _, ...ready } = readyTheme(id === 'own' ? defaults[base] : id);
-    return { ...ready, accent: picks.accent ?? ready.accent, cards: cards ?? ready.cards };
+    const pick = picks[base];
+    if (pick.id === 'own') return withoutKey(pick.theme);
+    const { id: _, ...ready } = readyTheme(pick.id);
+    return { ...ready, accent: picks.accent ?? ready.accent, cards: pick.cards ?? ready.cards };
 }
 
 function apply(): void {
@@ -196,12 +205,13 @@ function recordOf(state: State): string {
 }
 
 /** For what a person does. The start of a page saves without a word. */
-function write(state: State, what?: string): void {
+function write(state: State, what?: string, list?: ThemeChange[]): void {
+    const only = list !== undefined && same(state, read());
     const kept = store(recordOf(state));
     left = stored(LOOK);
     tell();
     // With the account it comes back when the page loads again.
-    if (!pressed(what) && !kept) sayNotSaved();
+    if (!pressed(what, list, only) && !kept) sayNotSaved();
 }
 
 /** Once, until this browser saves again. */
@@ -211,13 +221,15 @@ export function sayNotSaved(): void {
     notify('error', NOT_SAVED);
 }
 
-let pressed: (what?: string) => boolean = () => false;
+/** `list` is what it did to the list of own themes, and `only` that nothing else changed. */
+type Pressed = (what?: string, list?: ThemeChange[], only?: boolean) => boolean;
+let pressed: Pressed = () => false;
 let may: () => boolean = () => true;
 /**
  * Hears of everything that somebody chooses here, also of Undo. `what` as in `change`. Says whether it goes to the
  * account; when that fails, the listener calls `sayNotSaved`. `allowed` is asked first, before anything changes.
  */
-export function onThemePressed(listener: (what?: string) => boolean, allowed: () => boolean): void {
+export function onThemePressed(listener: Pressed, allowed: () => boolean): void {
     pressed = listener;
     may = allowed;
 }
@@ -227,10 +239,30 @@ const asText = (look: unknown) => (typeof look === 'string' ? look : JSON.string
 export const lookIsStored = () => unsaved === null;
 /** The record of this browser, or null for whoever never chose. */
 export const browserLook = () => stored(LOOK);
-/** The same, but always one. */
-export const currentLook = () => stored(LOOK) ?? recordOf(read());
+/** The same, but always one, and without an own theme from before: that one is for the list. */
+export function currentLook(): string {
+    const [record, { own, ...state }] = [stored(LOOK), read()];
+    return record === null || own ? recordOf(state) : record;
+}
 /** Whether two records are the same choice. The colours worked out from it may be from two versions of Sokmo. */
-export const sameLook = (a: unknown, b: unknown) => same(asState(asText(a)), asState(asText(b)));
+export function sameLook(a: unknown, b: unknown): boolean {
+    const [one, two] = [a, b].map((look) => ({ ...asState(asText(look)), own: undefined }));
+    return same(one, two);
+}
+
+/** The own theme from before there was a list, as it is in the list. */
+export function oldOwnTheme(): OwnTheme | null {
+    const { own } = read();
+    return own ? withOldKey(own) : null;
+}
+
+/** Takes it out of the record. Only once it is somewhere else for sure. */
+export function leaveOldOwn(): void {
+    if (!read().own) return;
+    store(currentLook());
+    left = stored(LOOK);
+    tell();
+}
 
 /** Puts another record here that nobody pressed for just now. Null is the default. */
 export function showLook(look: unknown): void {
@@ -244,13 +276,14 @@ export function showLook(look: unknown): void {
         }
     }
     past = [];
-    latest = null;
+    latest = drag = null;
     left = stored(LOOK);
     tell();
 }
 
-/** The same as a press, so Undo goes back from it. */
-export const chooseLook = (look: unknown) => change(asState(asText(look)));
+/** The same as a press, so Undo goes back from it, with `back` for the list. The own theme from before is the list's. */
+export const chooseLook = (look: unknown, back: ThemeChange[] = []) =>
+    change({ ...asState(asText(look)), own: undefined }, undefined, back.length > 0 ? { now: [], back } : undefined);
 
 /**
  * Once for each load of the page. A record that is there is only read. It is written when it comes from before
@@ -304,115 +337,159 @@ export function useTheme(): [ThemeChoice, (next: ThemeChoice) => void] {
 
 // ------------------------------------------------------------ the page of themes
 
-let past: State[] = [];
+/** Where Undo goes back to, and what has to happen to the list for it. */
+interface Step {
+    state: State;
+    list?: ThemeChange[];
+}
+let past: Step[] = [];
 let latest: { what: string; at: number } | null = null;
+/**
+ * The page colour of an own theme can go from dark to light and back, and the theme then stands in the place of another
+ * one meanwhile. `from` is how it was before, for as long as nothing else changes.
+ */
+let drag: { what: string; key: string; from: State } | null = null;
 /** What this tab saved last. */
 let left: string | null = null;
 
 /** The steps that can be undone. None of them is left once another tab saved something: it would be lost. */
-function steps(): State[] {
-    if (past.length > 0 && stored(LOOK) !== left) {
+function steps(): Step[] {
+    if (stored(LOOK) !== left) {
         past = [];
-        latest = null;
+        latest = drag = null;
+        left = stored(LOOK);
     }
     return past;
 }
 
-const same = (a: State | undefined, b: State) => JSON.stringify(a) === JSON.stringify(b);
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
 /** The state before the field that is still dragged or typed in, or null when this is a new step. */
 function dragged(what?: string): State | null {
     const goesOn = what && latest?.what === what && Date.now() - latest.at <= TOGETHER_MS;
-    return (goesOn && steps().at(-1)) || null;
+    return (goesOn && steps().at(-1)?.state) || null;
 }
 
 /** `what` names a field that is dragged or typed in: its steps count as one. */
-function change(next: Partial<State>, what?: string): void {
+function change(next: Partial<State>, what?: string, list?: { now: ThemeChange[]; back: ThemeChange[] }): void {
     if (!may()) return;
     const before = read();
     const after = asState(JSON.stringify({ ...before, ...next }));
-    if (!dragged(what)) past = [...steps(), before].slice(-STEPS);
+    if (!dragged(what)) past = [...steps(), { state: before, ...(list && { list: list.back }) }].slice(-STEPS);
     latest = what ? { what, at: Date.now() } : null;
+    if (drag?.what !== what) drag = null;
     // The same choice again, or dragged away and back: there is nothing to undo.
-    if (same(past.at(-1), after)) {
+    const from = past.at(-1);
+    if (same(from?.state, after) && same(from?.list, list?.now)) {
         past = past.slice(0, -1);
         latest = null;
     }
-    write(after, what);
+    write(after, what, list?.now);
 }
 
 export function undoTheme(): void {
     const before = steps().at(-1);
     if (!before || !may()) return;
     past = past.slice(0, -1);
-    latest = null;
-    write(before);
+    latest = drag = null;
+    write(before.state, undefined, before.list);
 }
 
 /** The ready theme of this half of the day, also while the own theme is in its place. */
-function readyPick(base: Base): ReadyPick {
-    const pick = read()[base];
+function readyPick(base: Base, state = read()): ReadyPick {
+    const pick = state[base];
     return pick.id === 'own' ? pick.instead : pick;
 }
 
 /** The mode that shows this base now: following the device stays as it is. */
 const showing = (base: Base): ThemeChoice => (read().mode === 'system' ? 'system' : base);
 
-export function chooseTheme(id: ReadyId | 'own'): void {
-    const { own } = read();
-    if (id === 'own' && !own) return;
-    const base = id === 'own' ? own!.base : readyTheme(id).base;
-    const pick: Pick = id === 'own' ? { id, cards: null, instead: readyPick(base) } : { id, cards: null };
-    change({ mode: showing(base), [base]: pick });
+export function chooseTheme(id: ReadyId): void {
+    const { base } = readyTheme(id);
+    change({ mode: showing(base), [base]: { id, cards: null } });
 }
 
-/** A theme that somebody made or pasted. There is one, and it takes the place of the one before. */
-export function takeTheme(theme: Theme, what?: string, mode = showing(theme.base)): void {
-    const other = theme.base === 'dark' ? 'light' : 'dark';
-    change(
-        {
-            own: theme,
-            mode,
-            [theme.base]: { id: 'own', cards: null, instead: readyPick(theme.base) },
-            // Perhaps it was the light one and is dark now.
-            [other]: readyPick(other),
-        },
-        what,
-    );
+const picksOf = (key: string, state = read()) => {
+    return (['dark', 'light'] as const).filter((base) => {
+        const pick = state[base];
+        return pick.id === 'own' && pick.theme.key === key;
+    });
+};
+
+/** What changes when this own theme shows. The other half of the day keeps its theme, unless it was this one. */
+function place(theme: OwnTheme, mode = showing(theme.base), from = read()): Partial<State> {
+    return {
+        mode,
+        dark: from.dark,
+        light: from.light,
+        ...Object.fromEntries(picksOf(theme.key, from).map((base) => [base, readyPick(base, from)])),
+        [theme.base]: { id: 'own', cards: null, instead: readyPick(theme.base, from), theme },
+    };
+}
+
+export const chooseOwn = (theme: OwnTheme) => change(place(theme));
+
+/** Adds a theme to the list, and shows it. It never takes the place of another one. */
+export function addTheme(theme: Theme): void {
+    const key = newKey();
+    change(place({ key, ...theme }), undefined, { now: [{ key, theme, add: true }], back: [{ key, theme: null }] });
 }
 
 /** Starts a theme of one's own from the one that shows. */
-export function ownTheme(): void {
+export function ownTheme(name: string): void {
     const { mode, ...picks } = read();
-    takeTheme({ ...pickedTheme(picks, baseNow(mode)), name: 'My theme' });
+    addTheme({ ...pickedTheme(picks, baseNow(mode)), name });
 }
+
+export function renameTheme(theme: OwnTheme, name: string): void {
+    const state = read();
+    const next = { ...theme, name };
+    change(
+        Object.fromEntries(picksOf(theme.key).map((base) => [base, { ...state[base], theme: next }])),
+        undefined,
+        listed(next, theme),
+    );
+}
+
+/** Where it showed, the theme from before comes back. Returns what brings it back. */
+export function removeTheme(theme: OwnTheme): () => void {
+    const { key } = theme;
+    const [now, back] = [[{ key, theme: null }], [{ key, theme: withoutKey(theme) }]];
+    change(Object.fromEntries(picksOf(key).map((base) => [base, readyPick(base)])), undefined, { now, back });
+    const step = past.at(-1);
+    return () => (step && steps().at(-1) === step ? undoTheme() : change({}, undefined, { now: back, back: now }));
+}
+
+const listed = (now: OwnTheme, back: OwnTheme) => ({
+    now: [{ key: now.key, theme: withoutKey(now) }],
+    back: [{ key: back.key, theme: withoutKey(back) }],
+});
 
 export function editTheme(next: Partial<Omit<Theme, 'base'>>, what?: string): void {
     const { mode, ...picks } = read();
     const base = baseNow(mode);
-    const { page, card, name, accent, cards } = next;
-    const own = picks[base].id === 'own' ? picks.own : null;
-    if (own || page || card || name) {
+    const pick = picks[base];
+    const { page, accent, cards } = next;
+    if (pick.id === 'own') {
         const to = page ? baseOf(page) : base;
+        const { key } = pick.theme;
+        steps();
+        if (!what) drag = null;
+        else if (drag?.what !== what || drag.key !== key) drag = { what, key, from: read() };
+        const from = drag?.from ?? read();
+        const theme = { ...pick.theme, ...next, base: to };
         // Follows the device, and is for the other half of the day now: whoever edits it has to see it. A page
         // colour that is dragged there and back follows it again.
-        const start = dragged(what)?.mode ?? mode;
-        const shown = to === baseNow(start) ? start : to;
-        takeTheme({ ...(own ?? { ...pickedTheme(picks, base), name: 'My theme' }), ...next, base: to }, what, shown);
-    } else {
-        change(
-            {
-                ...(accent && { accent: accent === BRAND ? null : accent }),
-                ...(cards && {
-                    [base]: {
-                        ...picks[base],
-                        cards: cards === readyTheme(picks[base].id as ReadyId).cards ? null : cards,
-                    },
-                }),
-            },
-            what,
-        );
+        change(place(theme, to === baseNow(from.mode) ? from.mode : to, from), what, listed(theme, pick.theme));
+        return;
     }
+    change(
+        {
+            ...(accent && { accent: accent === BRAND ? null : accent }),
+            ...(cards && { [base]: { ...pick, cards: cards === readyTheme(pick.id).cards ? null : cards } }),
+        },
+        what,
+    );
 }
 
 /** What the page of themes shows. */

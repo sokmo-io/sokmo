@@ -657,3 +657,36 @@ export function asTheme(value: unknown): Theme | null {
     if ((base !== 'dark' && base !== 'light') || !cardStyles.includes(cards as CardStyle)) return null;
     return { name, base, page, card, accent, cards: cards as CardStyle };
 }
+
+/** One of the list of somebody's own themes. */
+export interface OwnTheme extends Theme {
+    key: string;
+}
+
+/** What somebody did with one theme of the list. No theme: it is removed. */
+export interface ThemeChange {
+    key: string;
+    theme: Theme | null;
+    /** Only when the list has none with this key: for one from an older record, which may be behind. */
+    add?: true;
+}
+
+export function asOwnTheme(value: unknown): OwnTheme | null {
+    const theme = asTheme(value);
+    const { key } = (theme ? value : {}) as { key?: unknown };
+    return theme && typeof key === 'string' && /^[a-z0-9-]{1,36}$/.test(key) ? { key, ...theme } : null;
+}
+
+/** `crypto.randomUUID` is only there with https, and a panel can be opened by its address. */
+export const newKey = () =>
+    Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('');
+
+/** From before there was a list. Every browser that has this theme gives it the same key, so it is there once. */
+export const withOldKey = (theme: Theme): OwnTheme => ({
+    key: `old-${[theme.page, theme.card, theme.accent].join('').replaceAll('#', '').toLowerCase()}${theme.cards[0]}`,
+    ...theme,
+});
+
+export function withoutKey({ name, base, page, card, accent, cards }: OwnTheme): Theme {
+    return { name, base, page, card, accent, cards };
+}

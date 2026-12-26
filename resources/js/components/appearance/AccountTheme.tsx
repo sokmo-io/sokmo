@@ -7,6 +7,7 @@ import { lookState, lookTheme, useLook, type State } from '@/hooks/useTheme';
 
 const says: Partial<Record<AccountState, string>> = {
     failed: 'Not saved in your account yet. Sokmo tries again with the next page.',
+    full: 'Only in this browser: your account has no room for this theme.',
     off: 'This browser keeps its own theme.',
 };
 

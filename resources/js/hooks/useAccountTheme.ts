@@ -1,18 +1,24 @@
 import type { HttpClient } from '@inertiajs/core';
 import { http, router } from '@inertiajs/react';
-import { useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useSyncExternalStore } from 'react';
 
+import { withOldKey, type OwnTheme, type ThemeChange } from '@/lib/theme';
+import { MOST_THEMES } from '@/lib/themeFile';
 import { notify } from '@/lib/toasts';
 
 import {
     browserLook,
     chooseLook,
     currentLook,
+    leaveOldOwn,
     lookIsStored,
+    lookState,
+    oldOwnTheme,
     onThemePressed,
     sameLook,
     sayNotSaved,
     showLook,
+    type Picks,
 } from './useTheme';
 
 /*
@@ -25,10 +31,14 @@ import {
  *   on Appearance which one it is.
  * - off: this browser keeps its own theme.
  *
+ * The list of own themes is the account's, also while the theme of this browser is off. Only the page of themes has
+ * it. What somebody does with it waits in `themes` until the server has it. It goes along with the choice, and the
+ * server saves both or refuses both. Only new themes always go in.
+ *
  * An account that starts over with another owner has no theme and a higher `at`. That ends all of these.
  *
- * What was pressed just now is saved in any case: the last press wins, on whatever device. What waited is only
- * saved when nobody saved something else since `at`.
+ * What was pressed just now (`fresh`) is saved in any case: the last press wins, on whatever device. A choice that
+ * waited is only saved when nobody saved something else since `at`, and a press on the list does not take it along.
  *
  * The script in app.html decides the same way before the first paint. useAccountTheme.test.tsx compares them.
  */
@@ -39,8 +49,17 @@ export interface Sent {
     at: number;
     look: unknown;
 }
+type Waiting = Omit<ThemeChange, 'key'> & {
+    /** The list has no room for it. It stays here until something else changes in the list. */
+    full?: true;
+    /** The server refused it together with the choice. It waits for the answer to the question (`ask`). */
+    held?: true;
+    /** A new theme that the server surely does not have: it never left this browser, or found no room. */
+    here?: true;
+};
 interface Person {
     at: number;
+    themes?: Record<string, Waiting>;
     pending?: true;
     ask?: true;
     off?: true;
@@ -59,17 +78,21 @@ const URL = '/settings/appearance';
 const REST_MS = 900;
 /** A save without an answer has failed after this. */
 const PATIENCE_MS = 15_000;
+/** So many characters of the list go at once. The server takes 12,288. */
+const MOST_AT_ONCE = 12_000;
 
 /** What the server said last, in this tab. Null for a guest. */
 let account: Sent | null = null;
 let failed = false;
 /** The save that is on its way. */
 let busy: AbortController | null = null;
-/** Something was pressed here after that one was sent. */
-let again = false;
+/** Pressed in this tab and not sent yet. */
+const fresh = { look: false, keys: new Set<string>() };
 /** Turned on, and the server is asked for its newest theme. */
 let asking = false;
 let timer: ReturnType<typeof setTimeout> | undefined;
+/** The page of themes is open, the only one that has the list. */
+let listed = false;
 /** When the browser cannot keep the book, it counts until the page loads again. */
 let unsaved: string | null = null;
 const listeners = new Set<() => void>();
@@ -127,27 +150,101 @@ function drop(): void {
     timer = undefined;
     busy?.abort();
     busy = null;
-    again = failed = false;
+    failed = fresh.look = false;
+    fresh.keys.clear();
 }
 
-/** Leaves the look of this person where it is and writes down how it stands. */
+/** Leaves the look of this person where it is and writes down how it stands. The list goes on waiting. */
 function stand(person: Person): void {
     if (!account) return;
     const { people } = book();
-    keep({ owner: account.user, people: { ...people, [account.user]: person } });
+    const { themes = {}, ...rest } = {
+        ...(people[account.user]?.themes && { themes: people[account.user].themes }),
+        ...person,
+    };
+    // Without a question nothing waits for its answer.
+    const waiting = Object.entries(themes).map(([key, { held, ...one }]) => [
+        key,
+        held && person.ask ? { ...one, held } : one,
+    ]);
+    keep({
+        owner: account.user,
+        people: {
+            ...people,
+            [account.user]: { ...rest, ...(waiting.length > 0 && { themes: Object.fromEntries(waiting) }) },
+        },
+    });
 }
+
+/** Whether the browser really wrote it down, and not only this tab. */
+function isKept(key: string): boolean {
+    try {
+        const { people } = JSON.parse(window.localStorage.getItem(KEY) ?? '{}') as Partial<Book>;
+        return people?.[account!.user]?.themes?.[key] !== undefined;
+    } catch {
+        return false;
+    }
+}
+
+/** Only this browser has something of this person. */
+const waits = (person: Person) => person.off || person.pending || person.ask || person.themes;
+
+type Entry = [string, Waiting];
+const waitingOf = (person: Person | null): Entry[] => Object.entries(person?.themes ?? {});
+/** Without what only this browser has to know about it. */
+const asChange = ([key, { theme, add }]: Entry): ThemeChange => ({ key, theme, ...(add && { add }) });
+
+/** The own themes that show with a choice, by day and in the dark. */
+function ownKeys(look: unknown): string[] {
+    const { dark, light } = lookState(look);
+    return [dark, light].flatMap((pick) => (pick.id === 'own' ? [pick.theme.key] : []));
+}
+
+/** The theme that shows found no room in the list, so the account cannot have the choice either. */
+const isHomeless = (person: Person | null) =>
+    waitingOf(person).some(([key, { full }]) => full && ownKeys(currentLook()).includes(key));
 
 /** A page came, and with it perhaps the theme of the account. Before the page shows, so nothing flashes. */
 export function meetAccount(sent: Sent | null | undefined): void {
+    if (sent) compare(sent);
+    const me = mine();
+    if (!me) return;
+    const stays = me.off || me.ask;
+    const here = oldOwnTheme();
+    if (adopt(here, stays ? null : oldOwn(account?.look))) {
+        // It leaves its old place only when the browser has it in the new one. Until then every page does this again.
+        if (here && isKept(here.key)) leaveOldOwn();
+        // Saved again without it. Else a browser that comes later would bring back a theme that was removed meanwhile.
+        if (!stays) stand({ ...mine()!, pending: true });
+    }
+    void send();
+}
+
+function oldOwn(look: unknown): OwnTheme | null {
+    const { own } = lookState(look ?? null);
+    return own ? withOldKey(own) : null;
+}
+
+/** Puts the own themes from before there was a list into it. Says whether there was one. */
+function adopt(...old: (OwnTheme | null)[]): boolean {
+    const found = old.filter((one) => one !== null);
+    const me = mine();
+    if (!me || found.length === 0) return false;
+    const themes = Object.fromEntries(found.map(({ key, ...theme }): [string, Waiting] => [key, { theme, add: true }]));
+    stand({ ...me, themes: { ...themes, ...me.themes } });
+    return true;
+}
+
+function compare(sent: Sent): void {
     // An answer that was on its way while something newer was saved.
-    if (!sent || (account?.user === sent.user && sent.at < account.at)) return;
+    if (account?.user === sent.user && sent.at < account.at) return;
     if (account && account.user !== sent.user) drop();
     account = sent;
     const { owner, people } = book();
     if (owner !== sent.user && (owner !== null || people[sent.user])) {
         // Another person was here. What only this browser has waits for them, the rest is in their account.
         const before = owner === null ? null : people[owner];
-        if (before && (before.off || before.pending || before.ask)) before.look = browserLook();
+        if (before && waits(before)) before.look = browserLook();
         else if (owner !== null) delete people[owner];
         const { look = null, ...me } = people[sent.user] ?? {};
         if (people[sent.user]) people[sent.user] = me as Person;
@@ -156,10 +253,10 @@ export function meetAccount(sent: Sent | null | undefined): void {
     }
     const me = book().people[sent.user];
     // It started over, and all of this is from the owner before.
-    if (me && sent.look === null && sent.at > me.at) return take(sent);
+    if (me && sent.look === null && sent.at > me.at) return startOver(sent);
     if (me?.off) return tell();
     const here = browserLook();
-    if (me?.pending) return void (timer === undefined && send(me.at));
+    if (me?.pending) return;
     if (me && !me.ask) {
         if (sent.at > me.at) take(sent);
         return;
@@ -169,7 +266,11 @@ export function meetAccount(sent: Sent | null | undefined): void {
     if (sent.look !== null) return stand({ at: sent.at, ask: true });
     // Chosen before the account had a theme.
     stand({ at: sent.at, pending: true });
-    void send(sent.at);
+}
+
+function startOver(sent: Sent): void {
+    take(sent);
+    stand({ at: sent.at, themes: undefined });
 }
 
 function take({ at, look }: Sent): void {
@@ -177,52 +278,149 @@ function take({ at, look }: Sent): void {
     stand({ at });
 }
 
-/** `over`: only when the account still has the theme of that moment. */
-async function send(over?: number): Promise<void> {
-    // Another tab may have turned it off, saved it, or signed out.
-    if (!account || !mine()?.pending) return;
-    if (busy) {
-        again ||= over === undefined;
-        return;
+interface Part {
+    look: string | null;
+    /** Only when the account still has the choice of that moment. Null: it was just pressed. */
+    over: number | null;
+    changes: ThemeChange[];
+}
+
+/** What goes to the server now: first what was just pressed, then what waited. Null when there is nothing. */
+function nextPart(): Part | null {
+    const me = mine();
+    // A colour that is still dragged comes later.
+    if (!account || !me || timer !== undefined) return null;
+    const waiting = waitingOf(me);
+    // Another tab may have saved it, or turned it off.
+    if (!me.pending) fresh.look = false;
+    for (const key of fresh.keys) if (!me.themes?.[key]) fresh.keys.delete(key);
+    const all = Boolean(me.pending && fresh.look);
+    const some = !all && waiting.some(([key]) => fresh.keys.has(key));
+    const list = waiting.filter(
+        ([key, { full, held }]) => all || (some ? fresh.keys.has(key) || full : !full && !held),
+    );
+    const look = all || (!some && Boolean(me.pending) && !isHomeless(me)) ? currentLook() : null;
+    if (look === null && list.length === 0) return null;
+    // The themes of the choice go with it, then what makes room. What does not fit goes next.
+    const chosen = look === null ? [] : ownKeys(look);
+    const order = ([key, { theme }]: Entry) => (chosen.includes(key) ? 0 : theme ? 2 : 1);
+    const changes: ThemeChange[] = [];
+    let size = 2;
+    for (const change of list.sort((a, b) => order(a) - order(b)).map(asChange)) {
+        size += JSON.stringify(change).length + 1;
+        if (changes.length > 0 && size > MOST_AT_ONCE) break;
+        changes.push(change);
     }
-    const stop = new AbortController();
-    busy = stop;
-    again = false;
-    // What is sent now is compared with what shows when the answer is there.
-    const [{ user }, look] = [account, currentLook()];
-    const answer = await put({ user, look, over: over ?? null }, stop);
-    // Signed out meanwhile.
-    if (busy !== stop) return;
-    busy = null;
-    failed = answer === null;
-    if (!answer) {
-        // It stays pending. What was pressed after it is tried now, the rest with the next page.
-        if (again) return void send();
-        sayNotSaved();
-        return tell();
+    return { look, over: all || look === null ? null : me.at, changes };
+}
+
+/** From now on the server may have it, also when no answer comes. */
+function leaves({ look, changes }: Part): void {
+    if (look !== null) fresh.look = false;
+    const me = mine()!;
+    const themes = { ...me.themes };
+    for (const { key } of changes) {
+        fresh.keys.delete(key);
+        const { here, ...rest } = themes[key];
+        if (here) themes[key] = rest;
     }
-    const now = answer.saved ? JSON.parse(look) : (answer.look ?? null);
-    if (answer.at >= account.at) account = { user, at: answer.at, look: now };
+    if (changes.some(({ key }) => me.themes![key].here)) stand({ ...me, themes });
+}
+
+async function send(): Promise<void> {
+    // What was pressed meanwhile goes after the one that is on its way.
+    if (busy) return;
+    let before = '';
+    for (let part = nextPart(); part; part = nextPart()) {
+        // An answer that settled nothing: once is enough.
+        if (JSON.stringify(part) === before) break;
+        before = JSON.stringify(part);
+        const stop = new AbortController();
+        busy = stop;
+        leaves(part);
+        const { look, over, changes } = part;
+        const answer = await put(
+            {
+                user: account!.user,
+                over,
+                ...(look !== null && { look }),
+                ...(changes.length > 0 && { themes: JSON.stringify(changes) }),
+            },
+            stop,
+        );
+        // Signed out meanwhile.
+        if (busy !== stop) return;
+        busy = null;
+        failed = answer === null;
+        if (answer) {
+            if (answer.themes) heardList(changes, answer.themes, answer.full ?? [], answer.held ?? []);
+            if (look !== null && answer.at !== undefined)
+                if (!heardLook(look, answer.saved, answer.at, answer.look ?? null)) break;
+        } else if (!fresh.look && fresh.keys.size === 0) {
+            // It stays, and is tried again with the next page.
+            sayNotSaved();
+            break;
+        }
+    }
+    tell();
+}
+
+/** Says whether to go on: what was chosen in another tab is sent by that one. */
+function heardLook(look: string, saved: boolean, at: number, other: unknown): boolean {
+    const now = saved ? JSON.parse(look) : other;
+    if (at >= account!.at) account = { ...account!, at, look: now };
     // Another tab has its answer already, or turned it off.
-    if (!mine()?.pending) return tell();
+    if (!mine()?.pending) return true;
     if (currentLook() !== look) {
-        // Pressed after this one was sent. Another tab sends its own.
-        if (answer.saved) stand({ at: answer.at, pending: true });
-        return again ? void send() : tell();
+        // Pressed after this one was sent.
+        if (saved) stand({ at, pending: true });
+        return fresh.look;
     }
-    if (answer.saved || sameLook(look, now)) stand({ at: answer.at });
-    else if (now === null) take(account);
-    else stand({ at: answer.at, ask: true });
+    if (saved || sameLook(look, now)) stand({ at });
+    else if (now === null) startOver(account!);
+    else {
+        // A change of a theme that is there waits for the answer too. A new theme writes over nothing.
+        const themes = waitingOf(mine()).map(([key, one]): Entry => [
+            key,
+            one.add || fresh.keys.has(key) ? one : { ...one, held: true },
+        ]);
+        stand({ at, ask: true, themes: Object.fromEntries(themes) });
+    }
+    return true;
+}
+
+/** What was sent waits no more, unless the same theme changed again meanwhile. */
+function heardList(changes: ThemeChange[], list: OwnTheme[], full: string[], held: string[]): void {
+    const me = mine();
+    if (!me) return;
+    const themes = { ...me.themes };
+    for (const change of changes) {
+        const { key } = change;
+        if (!themes[key] || JSON.stringify(asChange([key, themes[key]])) !== JSON.stringify(change)) continue;
+        if (full.includes(key)) themes[key] = { ...themes[key], full: true, here: true };
+        else if (!held.includes(key)) delete themes[key];
+    }
+    // There is room again, for whatever waited for it.
+    if (list.length < MOST_THEMES) for (const [key, { full: _, ...one }] of Object.entries(themes)) themes[key] = one;
+    stand({ ...me, themes });
+    // The account has the own theme from before, so this is the time when it leaves at the latest.
+    const old = oldOwnTheme()?.key;
+    if (old && list.some(({ key }) => key === old)) leaveOldOwn();
+    // Also in the history of the browser, for whoever comes back to the page.
+    if (listed) router.replaceProp('themes', list);
 }
 
 interface Answer {
-    saved?: boolean;
-    at: number;
+    saved: boolean;
+    at?: number;
     look?: unknown;
+    themes?: OwnTheme[];
+    full?: string[];
+    held?: string[];
 }
 
 /** Null: no connection, no answer in time, or signed out. */
-async function put(data: { user: number; look: string; over: number | null }, stop: AbortController) {
+async function put(data: { user: number; over: number | null; look?: string; themes?: string }, stop: AbortController) {
     const late = setTimeout(() => stop.abort(), PATIENCE_MS);
     try {
         const response = await http.getClient().request({
@@ -233,7 +431,7 @@ async function put(data: { user: number; look: string; over: number | null }, st
             signal: stop.signal,
         });
         const answer = JSON.parse(response.data) as Answer;
-        return typeof answer.at === 'number' ? answer : null;
+        return typeof answer.saved === 'boolean' ? answer : null;
     } catch {
         return null;
     } finally {
@@ -242,10 +440,22 @@ async function put(data: { user: number; look: string; over: number | null }, st
 }
 
 /** Somebody chose something here. `what` names a field that is dragged or typed in. */
-function pressed(what?: string): boolean {
-    const me = mine();
-    if (!account || me?.off || me?.ask) return false;
-    stand({ at: me?.at ?? account.at, pending: true });
+function pressed(what?: string, list: ThemeChange[] = [], only = false): boolean {
+    if (!account) return false;
+    const me = mine() ?? { at: account.at };
+    const stays = Boolean(me.off || me.ask || only);
+    if (stays && list.length === 0) return false;
+    const themes = { ...me.themes };
+    for (const { key, ...change } of list) {
+        const { here } = themes[key] ?? {};
+        // The server never heard of it: it stays a new one, and when it goes there is nothing to say.
+        if (here && !change.theme) delete themes[key];
+        else if (here) themes[key] = { theme: change.theme, add: true, here };
+        else themes[key] = { ...change, ...(change.add && !themes[key] ? { here: true } : {}) };
+        fresh.keys.add(key);
+    }
+    if (!stays) fresh.look = true;
+    stand({ ...(stays ? me : { at: me.at, pending: true }), themes });
     clearTimeout(timer);
     timer = undefined;
     if (what)
@@ -254,7 +464,7 @@ function pressed(what?: string): boolean {
             void send();
         }, REST_MS);
     else void send();
-    return true;
+    return !stays;
 }
 
 /** Signed out here: on a shared computer the next person does not find the theme of this one. */
@@ -266,7 +476,7 @@ export function leaveAccount(): void {
     // Another tab did it already.
     if (!me) return tell();
     // What only this browser has waits for this person, and does not show.
-    if (me.off || me.pending || me.ask) people[user] = { ...me, look: browserLook() };
+    if (waits(me)) people[user] = { ...me, look: browserLook() };
     else delete people[user];
     showLook(null);
     keep({ owner: null, people });
@@ -300,6 +510,10 @@ export function watchAccountTheme(): void {
         if (event.key === null || event.key === KEY) {
             unsaved = null;
             tell();
+            // Another tab brought something of the list to the server.
+            const count = (text: string | null) => (text?.match(/"theme":/g) ?? []).length;
+            if (listed && !isOver() && count(event.newValue) < count(event.oldValue))
+                router.reload({ only: ['themes'] });
         }
     });
     meetAccount(window.sokmoLook);
@@ -311,20 +525,21 @@ export function watchAccountTheme(): void {
         const { auth, look } = page.props as { auth?: { user: unknown }; look?: Sent | null };
         // Something was sent and nobody is signed in after it. A session that just ran out keeps the theme.
         if (auth && !auth.user && changes.size > 0) leaveAccount();
-        else meetAccount(look);
+        else if (auth?.user) meetAccount(look);
     });
 }
 
 // ------------------------------------------------------------ the page of themes
 
-export type AccountState = 'guest' | 'saved' | 'saving' | 'failed' | 'ask' | 'off' | 'asking';
+export type AccountState = 'guest' | 'saved' | 'saving' | 'failed' | 'full' | 'ask' | 'off' | 'asking';
 
 function state(): AccountState {
     if (!account || isOver()) return 'guest';
     const me = mine();
     if (me?.off) return asking ? 'asking' : 'off';
     if (me?.ask) return 'ask';
-    if (me?.pending) return failed ? 'failed' : 'saving';
+    if (me?.pending && isHomeless(me)) return 'full';
+    if (me?.pending || waitingOf(me).some(([, { full }]) => !full)) return failed ? 'failed' : 'saving';
     return 'saved';
 }
 
@@ -344,12 +559,48 @@ export function useAccountTheme(): { state: AccountState; look: unknown } {
     return { state: now, look };
 }
 
+/**
+ * The own themes, with what the server has not heard yet. One that shows here is there as it shows, also when
+ * another device changed or removed it.
+ */
+export function useOwnThemes(sent: OwnTheme[], picks: Picks): OwnTheme[] {
+    useEffect(() => {
+        listed = true;
+        return () => void (listed = false);
+    }, []);
+    const waiting = useSyncExternalStore(
+        subscribe,
+        () => JSON.stringify(mine()?.themes ?? {}),
+        () => '{}',
+    );
+    return useMemo(() => {
+        const list = new Map(sent.map((theme) => [theme.key, theme]));
+        for (const [key, { theme, add }] of Object.entries(JSON.parse(waiting) as Record<string, Waiting>))
+            if (!theme) list.delete(key);
+            else if (!add || !list.has(key)) list.set(key, { key, ...theme });
+        for (const pick of [picks.dark, picks.light]) if (pick.id === 'own') list.set(pick.theme.key, pick.theme);
+        return [...list.values()];
+    }, [sent, waiting, picks.dark, picks.light]);
+}
+
 /** Which of the two themes it is, for all devices. Undo brings the other one back. */
 export function pickForAll(which: 'browser' | 'account'): void {
     if (!account || !mayPress()) return;
+    const held = which === 'account' ? letGo() : [];
     stand({ at: account.at });
-    if (which === 'account') chooseLook(account.look);
+    // The one that is not chosen can have an own theme too.
+    adopt(oldOwn(account.look));
+    if (which === 'account') chooseLook(account.look, held);
     else pressed();
+}
+
+/** The account stays as it is, so what was refused with the choice does not go there. Returns it, for Undo. */
+function letGo(): ThemeChange[] {
+    const me = mine();
+    if (!me) return [];
+    const [held, rest] = [true, false].map((one) => waitingOf(me).filter(([, { held }]) => Boolean(held) === one));
+    if (held.length > 0) stand({ ...me, themes: Object.fromEntries(rest) });
+    return held.map(asChange);
 }
 
 /** On: this browser has the theme of the account. Off: it keeps its own, and the account stays as it is. */
@@ -358,7 +609,11 @@ export async function followAccount(on: boolean): Promise<void> {
     if (!on) {
         clearTimeout(timer);
         timer = undefined;
-        return stand({ at: account.at, off: true });
+        fresh.look = false;
+        letGo();
+        stand({ at: account.at, off: true });
+        // The list does not stop.
+        return send();
     }
     // Another device may have saved one since this page came.
     asking = true;
@@ -371,7 +626,7 @@ export async function followAccount(on: boolean): Promise<void> {
     if (here === null) return take(account);
     if (account.look !== null) return stand({ at: account.at, ...(!sameLook(here, account.look) && { ask: true }) });
     stand({ at: account.at, pending: true });
-    await send(account.at);
+    await send();
 }
 
 /** Its answer comes as every page does, through meetAccount. */

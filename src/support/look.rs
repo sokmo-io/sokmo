@@ -1,7 +1,7 @@
 //! The theme that somebody chose, as resources/js/hooks/useTheme.ts keeps it in the browser. The page paints with
 //! it before anything else runs, so it can hold known names and plain colours and nothing else.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::LazyLock;
 
 use laravel::db;
@@ -16,10 +16,22 @@ pub struct Look {
     mode: Mode,
     dark: Pick,
     light: Pick,
+    /// From before there was a list of own themes. The browser moves it there and does not send it again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     own: Option<Theme>,
     accent: Option<Hex>,
     /// The colours that the browser worked out from the choice. The first page on a new device needs them.
     paint: Paints,
+}
+
+impl Look {
+    /// The own themes that show with this choice, by day and in the dark.
+    fn own_keys(&self) -> impl Iterator<Item = &Key> {
+        [&self.dark, &self.light]
+            .into_iter()
+            .filter(|pick| pick.id == Picked::Own)
+            .filter_map(|pick| pick.theme.as_ref().map(|theme| &theme.key))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -74,6 +86,9 @@ struct Pick {
     /// What the own theme took the place of.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     instead: Option<ReadyPick>,
+    /// The own theme itself, so that no page needs the list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    theme: Option<OwnTheme>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -92,6 +107,30 @@ struct Theme {
     card: Hex,
     accent: Hex,
     cards: Cards,
+}
+
+/// One of the list, with the key that it has there.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OwnTheme {
+    key: Key,
+    name: Name,
+    base: Base,
+    page: Hex,
+    card: Hex,
+    accent: Hex,
+    cards: Cards,
+}
+
+/// What a browser did with one theme of the list. No theme: it is removed.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Change {
+    key: Key,
+    theme: Option<Theme>,
+    /// Only when the list has none with this key: for one that comes from an older record, which may be behind.
+    #[serde(default)]
+    add: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -119,9 +158,9 @@ enum Tone {
 /// A text that passes this check.
 macro_rules! checked {
     ($name:ident, $check:path, $what:literal) => {
-        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+        #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
         #[serde(try_from = "String")]
-        struct $name(String);
+        pub struct $name(String);
 
         impl TryFrom<String> for $name {
             type Error = &'static str;
@@ -137,6 +176,14 @@ checked!(Hex, is_hex, "not a colour");
 checked!(Colour, is_colour, "not a colour");
 checked!(Name, is_name, "not a name");
 checked!(Token, is_token, "not a part of a theme");
+checked!(Key, is_key, "not a key");
+
+fn is_key(text: &str) -> bool {
+    (1..=36).contains(&text.len())
+        && text
+            .bytes()
+            .all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'-'))
+}
 
 /// `#1a2b3c`
 fn is_hex(text: &str) -> bool {
@@ -255,32 +302,129 @@ impl AccountLook {
     }
 }
 
-/// Saves the theme of the account, and says since when it is there. With `over` only when nobody saved another one
-/// since that moment: `None` then. Without it the last press wins, on whatever device. A request from before the
-/// account got another owner saves nothing more.
-pub async fn save(user: &User, look: &Look, over: Option<i64>) -> laravel::Result<Option<i64>> {
-    let look = serde_json::to_string(look)?;
-    db::transaction(async |_| write(&user.lock_for_security().await?, Some(&look), over).await).await
+/// What became of a save.
+#[derive(Debug, Default)]
+pub struct Saved {
+    /// Since when the account has the choice that was sent. `None` when it was not saved.
+    pub at: Option<i64>,
+    /// Another device chose something since `over`.
+    pub refused: bool,
+    /// The list has no room for these. A choice that shows one of them is not saved.
+    pub full: Vec<Key>,
+    /// Changes of themes that are there, refused together with the choice.
+    pub held: Vec<Key>,
+}
+
+/// Saves what a browser sends: the choice, what was done with own themes, or both. All of it is one step for
+/// everybody else, so the theme that shows and the same one in the list never differ.
+///
+/// With `over` the choice is only saved when nobody saved another one since that moment. When somebody did, new themes
+/// still go into the list, because nothing is lost by them. A change or a removal does not: it would write over what the
+/// other device did. Without `over` the last press wins. A request from before the account got another owner saves
+/// nothing more.
+pub async fn save(user: &User, look: Option<&Look>, changes: &[Change], over: Option<i64>) -> laravel::Result<Saved> {
+    let text = look.map(serde_json::to_string).transpose()?;
+    db::transaction(async |_| {
+        // Everything that writes here holds this lock, so two devices are here one after the other.
+        let user = user.lock_for_security().await?;
+        let id = i64::try_from(user.id)?;
+        let now = db::query!("SELECT at FROM user_looks WHERE user_id = {id}")
+            .select_as::<i64>()
+            .await?
+            .pop();
+        let mut saved = Saved {
+            refused: over.is_some() && now.is_some() && now != over,
+            ..Saved::default()
+        };
+        change_themes(id, changes, &mut saved).await?;
+        let homeless = look.is_some_and(|look| look.own_keys().any(|key| saved.full.contains(key)));
+        if let (Some(text), false, false) = (&text, saved.refused, homeless) {
+            saved.at = Some(write(id, Some(text)).await?);
+        }
+        Ok(saved)
+    })
+    .await
 }
 
 /// The account starts over with another owner, and this was the choice of the one before. The row stays, with a new
 /// time and no look: a browser that still has the old theme sees that it is over.
 pub async fn forget(user: &User) -> laravel::Result<()> {
-    write(user, None, None).await?;
+    let id = i64::try_from(user.id)?;
+    write(id, None).await?;
+    db::query!("DELETE FROM user_themes WHERE user_id = {id}")
+        .delete()
+        .await?;
     Ok(())
 }
 
-async fn write(user: &User, look: Option<&str>, over: Option<i64>) -> laravel::Result<Option<i64>> {
-    let id = i64::try_from(user.id)?;
-    Ok(db::query!(
+async fn write(id: i64, look: Option<&str>) -> laravel::Result<i64> {
+    db::query!(
         "INSERT INTO user_looks (user_id, look, at)
          VALUES ({id}, {look}::text::jsonb, (extract(epoch FROM clock_timestamp()) * 1000)::bigint)
          ON CONFLICT (user_id) DO UPDATE
          SET look = EXCLUDED.look, at = GREATEST(EXCLUDED.at, user_looks.at + 1)
-         WHERE {over}::bigint IS NULL OR user_looks.at = {over}
          RETURNING at"
     )
     .select_as::<i64>()
     .await?
-    .pop())
+    .pop()
+    .ok_or_else(|| laravel::abort(500))
+}
+
+/// So many own themes at most. The page says the same number.
+pub const MOST_THEMES: usize = 20;
+
+/// The themes that this person made or imported, the oldest first. One from a later version is left out here.
+pub async fn themes(user: &User) -> laravel::Result<Vec<OwnTheme>> {
+    let id = i64::try_from(user.id)?;
+    let rows = db::query!(
+        "SELECT (theme || jsonb_build_object('key', key))::text FROM user_themes WHERE user_id = {id} ORDER BY id"
+    )
+    .select_as::<String>()
+    .await?;
+    Ok(rows.iter().filter_map(|row| serde_json::from_str(row).ok()).collect())
+}
+
+/// What a browser did with own themes, one after the other. The account is locked, so the number counts.
+async fn change_themes(id: i64, changes: &[Change], saved: &mut Saved) -> laravel::Result<()> {
+    if changes.is_empty() {
+        return Ok(());
+    }
+    let mut kept: HashSet<String> = db::query!("SELECT key FROM user_themes WHERE user_id = {id}")
+        .select_as::<String>()
+        .await?
+        .into_iter()
+        .collect();
+    // Removals first, whatever the order was: they make the room for the others.
+    let (gone, rest): (Vec<_>, Vec<_>) = changes.iter().partition(|change| change.theme.is_none());
+    for Change { key, theme, add } in gone.into_iter().chain(rest) {
+        let known = kept.contains(&key.0);
+        if known && *add {
+            continue;
+        }
+        if known && saved.refused {
+            saved.held.push(key.clone());
+            continue;
+        }
+        let Some(theme) = theme else {
+            db::query!("DELETE FROM user_themes WHERE user_id = {id} AND key = {key.0}")
+                .delete()
+                .await?;
+            kept.remove(&key.0);
+            continue;
+        };
+        if !known && kept.len() >= MOST_THEMES {
+            saved.full.push(key.clone());
+            continue;
+        }
+        let theme = serde_json::to_string(theme)?;
+        db::query!(
+            "INSERT INTO user_themes (user_id, key, theme) VALUES ({id}, {key.0}, {theme}::text::jsonb)
+             ON CONFLICT (user_id, key) DO UPDATE SET theme = EXCLUDED.theme"
+        )
+        .statement()
+        .await?;
+        kept.insert(key.0.clone());
+    }
+    Ok(())
 }

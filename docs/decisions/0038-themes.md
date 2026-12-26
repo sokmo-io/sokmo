@@ -37,6 +37,22 @@ Accepted, 2026-12-26 ([#228](https://github.com/sokmo-io/sokmo/issues/228)), the
 - *The browser writes down the number of a theme only when it could keep the theme itself.* A full store would otherwise call the old one the newest.
 - *The server checks every name and colour again*, as strictly as a pasted theme and with the same rule for names, and nothing else can be in the record. A row that this version cannot read is left alone, and the browser keeps what it has.
 
+**Own themes are a list, and the list belongs to the account.** The table `user_themes` has one row for each, at most 20 for a person. Only Appearance gets the list. The choice carries the own theme that shows as a whole, so no other page needs the list, and the dark and the light can each have an own one.
+
+- *A browser sends what was done, not its list*: this theme is new, changed or gone. Two devices or tabs that add one at the same moment both keep theirs. The account is locked meanwhile, so the limit holds. Removals go first, because they make the room.
+- *The list and the choice are saved in one step*, so the theme that shows and the same one in the list never differ.
+- *When a choice that waited is refused, a new theme still goes in*, because it writes over nothing. A change or a removal of a theme that is there waits with the choice for the answer on Appearance. "This browser" saves it. "Your account" and "Keep both" let go of it, and Undo after "Your account" brings it back.
+- *A press on the list does not take along a choice that waits.* That one goes after it, and only when nobody chose something else since.
+- *What the server has not heard yet waits in the browser* and shows there already. A theme that found no room stays in the browser that made it, and Sokmo tries it again when something changes in the list. A choice that shows it stays there too: the account keeps the one before, and the page says so. A new theme that is removed before it was sent is not mentioned at all, and a long list goes in parts.
+- *The browser makes the key of a new theme*, so a change that is sent twice is still one.
+- *With "Same on all your devices" off, only the choice stays in the browser.* The list is still the account's.
+- *A theme that another device removed goes on where it shows*, in a browser with that switch off. An edit there brings it back into the list.
+- *The own theme from before the list* gets a key from its colours. Every browser that has it finds the same key, so it is in the list once. It leaves its old place only when the browser or the account has it in the list.
+- *A name is only for people.* Sokmo gives a new theme a free one, such as "Harbour 2". Two devices that add "Harbour" at the same moment can still have two with this name, and none is lost.
+- *Remove has no question but an Undo*, because nothing else depends on a theme.
+
+**A theme is shared as a small file**, `harbour.toml`, or as its text. The first line says what it is and the version of the format. That number goes up only when an older Sokmo could read a file wrongly; a new name alone does not need it. The size is checked before anything is read, then that it is text without control signs. The ending does not count, because file pickers on phones do not know `.toml`. The same dialog shows the theme, and nothing changes before "Add theme".
+
 **A theme from somebody else is only data.** The text can hold known names and colours like `#1a2b3c`. It can never hold CSS or an address. A name that Sokmo does not know is named and left out, so that a file from a later version still opens. A wrong colour is named with its line, and nothing is used.
 
 ## Turned down
@@ -48,4 +64,4 @@ Accepted, 2026-12-26 ([#228](https://github.com/sokmo-io/sokmo/issues/228)), the
 
 ## Not yet
 
-A theme that belongs to a team, more than one theme of your own, a theme file on the server for everybody, and colours for text, lines and the side menu in the text of a theme.
+A theme that belongs to a team, a theme file on the server for everybody, and colours for text, lines and the side menu in the text of a theme.

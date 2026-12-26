@@ -4,8 +4,10 @@ import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
-import { followAccount, leaveAccount, meetAccount } from '@/hooks/useAccountTheme';
-import { lookState } from '@/hooks/useTheme';
+import { followAccount, leaveAccount, meetAccount, watchAccountTheme } from '@/hooks/useAccountTheme';
+import { chooseOwn, lookState, onThemePressed } from '@/hooks/useTheme';
+import { readyTheme, type OwnTheme } from '@/lib/theme';
+import { themeText } from '@/lib/themeFile';
 import Appearance from '@/pages/Settings/Appearance';
 
 vi.mock('@/layouts/SettingsLayout', () => ({ SettingsLayout: ({ children }: { children: ReactNode }) => children }));
@@ -26,17 +28,24 @@ function type(label: string, value: string) {
     return field;
 }
 const pressed = () =>
-    [...document.querySelectorAll('[aria-labelledby="themes"] [aria-pressed="true"]')].map((one) => one.textContent);
+    [...document.querySelectorAll(':is([aria-labelledby="themes"], [aria-labelledby="mine"]) [aria-pressed="true"]')]
+        // The own themes are inside the card of all themes.
+        .map((one) => one.textContent);
 
 beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.spyOn(http, 'getClient').mockReturnValue({ request: () => Promise.reject(new Error('offline')) });
     root = createRoot(document.body.appendChild(document.createElement('div')));
-    act(() => root.render(<Appearance />));
+    act(() => root.render(<Appearance themes={[]} />));
 });
 afterEach(() => {
     act(() => root.unmount());
     document.body.replaceChildren();
     localStorage.clear();
+    onThemePressed(
+        () => false,
+        () => true,
+    );
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
 });
@@ -129,17 +138,15 @@ it('names a colour that hardly moved, and says nothing about one that did not', 
 it.each([
     ['refuses', { writeText: () => Promise.reject(new Error('no')) }],
     ['has no clipboard', undefined],
-])('shows the text of the theme, selected, when the browser %s', async (_, clipboard) => {
+])('still shows the text of the theme when the browser %s', async (_, clipboard) => {
     vi.stubGlobal('navigator', Object.create(navigator, { clipboard: { value: clipboard } }));
     press('Raised');
-    await act(async () => button('Copy this theme as text').click());
-    const field = document.querySelector('textarea')!;
-    expect(field.readOnly).toBe(true);
-    expect(field.value).toContain('name = "Raised"');
-    expect(field.value).toContain('style = "raised"');
-    expect(field.value.slice(field.selectionStart, field.selectionEnd)).toBe(field.value);
-    press('Close');
-    expect(document.querySelector('textarea')).toBeNull();
+    press('Export');
+    await act(async () => button('Copy as text').click());
+    // The text stands in the dialog, for whoever copies it by hand.
+    const shown = document.querySelector('pre')!.textContent;
+    for (const line of ['# Sokmo theme, format 1', 'name = "Raised"', 'style = "raised"'])
+        expect(shown).toContain(line);
 });
 
 it('says where a colour went and which state it looks like', () => {
@@ -159,23 +166,214 @@ it('keeps the last good colour while another one is typed', () => {
     expect(localStorage.getItem('sokmo:look')).toBe(before);
 });
 
-it('names a wrong line of a pasted theme and takes it only when it is right', () => {
-    press('Paste');
-    const theme = (card: string) =>
-        `name = "Plum"\nglow = "9px"\n[colors]\nbackground = "#15101f"\ncard = "${card}"\naccent = "#c58af9"`;
-    type('Theme', theme('url(https://example.com/x)'));
+const plum = (card = '#231a33') =>
+    `name = "Plum"\nglow = "9px"\n[colors]\nbackground = "#15101f"\ncard = "${card}"\naccent = "#c58af9"`;
+const tiles = () =>
+    [...document.querySelectorAll('[aria-labelledby="mine"] [aria-pressed]')].map((one) => one.textContent);
+const own = (names: string[]): OwnTheme[] =>
+    names.map((name, index) => ({
+        key: `t${index}`,
+        name,
+        base: 'dark',
+        page: '#15101f',
+        card: '#231a33',
+        accent: '#c58af9',
+        cards: 'raised',
+    }));
+const show = (names: string[]) => act(() => root.render(<Appearance themes={own(names)} />));
+/** Opens the menu of an own theme and presses something in it. */
+function more(name: string, item: string) {
+    press(`More for ${name}`);
+    act(() =>
+        [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+            .find((one) => one.textContent.startsWith(item))!
+            .click(),
+    );
+}
+async function choose(content: string, name = 'plum.toml') {
+    const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+    Object.defineProperty(input, 'files', { value: [new File([content], name)], configurable: true });
+    await act(async () => {
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+        await new Promise((done) => setTimeout(done, 20));
+    });
+}
+
+it('names a wrong line of a pasted theme, shows a right one, and changes nothing before it is added', () => {
+    press('Harbour');
+    const before = localStorage.getItem('sokmo:look');
+    press('Import');
+    type('Or paste the text', plum('url(https://example.com/x)'));
+    press('Show theme');
+    expect(text()).toContain('This text is not a theme: one thing in it is wrong.');
     expect(text()).toContain('Line 5: “url(https://example.com/…” is not a colour.');
-    expect(text()).toContain('Line 2: Sokmo does not know “glow”. It is left out.');
-    expect(button('Use this theme').disabled).toBe(true);
     // Whoever comes back to the field hears it too.
     const field = document.querySelector('textarea')!;
     expect(field.getAttribute('aria-invalid')).toBe('true');
     expect(document.getElementById(field.getAttribute('aria-describedby')!)?.textContent).toContain('is not a colour.');
-    type('Theme', theme('#231a33'));
-    expect(field.getAttribute('aria-invalid')).toBeNull();
-    expect(button('Use this theme').disabled).toBe(false);
-    press('Use this theme');
+    type('Or paste the text', plum());
+    press('Show theme');
+    expect(text()).toContain('Add this theme?');
+    expect(text()).toContain('Line 2: Sokmo does not know “glow”.');
+    press('Back');
+    expect(document.querySelector('textarea')!.value).toBe(plum());
+    press('Show theme');
+    expect(localStorage.getItem('sokmo:look')).toBe(before);
+    press('Add theme');
     expect(pressed()).toEqual([expect.stringContaining('Plum')]);
+    expect(document.querySelectorAll('dialog[open]')).toHaveLength(0);
+});
+
+it('reads a file whatever its ending is, and says why another one is no theme', async () => {
+    press('Import');
+    await choose('x'.repeat(16 * 1024 + 1), 'film.mov');
+    expect(text()).toContain('film.mov is not a theme: it is larger than 16 KB.');
+    await choose(`${plum()}\u0007`, 'bell.toml');
+    expect(text()).toContain('bell.toml is not a theme: it is not a text file.');
+    await choose(plum(), 'plum.txt');
+    expect(text()).toContain('Add this theme?');
+    expect(text()).not.toContain('is not a theme');
+});
+
+it('never puts an imported theme in the place of one that is there', async () => {
+    show(['Plum']);
+    press('Import');
+    await choose(plum());
+    const name = () => [...document.querySelectorAll('input')].find((one) => one.maxLength === 40)!;
+    expect(name().value).toBe('Plum 2');
+    expect(text()).toContain('There is a “Plum” already.');
+    type('Name', 'Plum');
+    expect(text()).toContain('You have another theme with this name.');
+    expect(button('Add theme').disabled).toBe(true);
+    type('Name', 'Plum 2');
+    press('Add theme');
+    expect(tiles()).toEqual([expect.stringContaining('Plum'), expect.stringContaining('Plum 2')]);
+    expect(pressed()).toEqual([expect.stringContaining('Plum 2')]);
+});
+
+it('says what it changes so that the theme can be read, without a value of a colour', async () => {
+    press('Import');
+    await choose(plum('#3b3056').replace('#c58af9', '#3a3040'));
+    const said = [...document.querySelectorAll('dialog[open] p')].find(
+        (one) => one.textContent === 'Changed by Sokmo',
+    )!;
+    const lines = [...said.parentElement!.children].slice(1).map((one) => one.textContent);
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toBe('Card made darker, so that all words can be read');
+    expect(lines[1]).toMatch(/^Accent made lighter, so that .+ can be (read|seen)$/);
+    press('Back');
+    await choose(themeText({ ...readyTheme('harbour'), name: 'Calm', accent: '#e0e0e0' }));
+    expect(text()).not.toContain('Changed by Sokmo');
+});
+
+it('renames, copies and removes an own theme, and Undo brings it back', () => {
+    watchAccountTheme();
+    show(['Kopi', 'Teh']);
+    act(() => meetAccount({ user: 1, at: 0, look: null }));
+    more('Kopi', 'Rename');
+    type('Name', 'Teh');
+    expect(text()).toContain('You have another theme with this name.');
+    type('Name', 'Milo');
+    // The one of the dialog, not of the menu.
+    act(() => document.querySelector<HTMLButtonElement>('dialog[open] [type="submit"]')!.click());
+    expect(tiles()).toEqual([expect.stringContaining('Milo'), expect.stringContaining('Teh')]);
+    more('Milo', 'Make a copy');
+    expect(tiles()[2]).toContain('Milo 2');
+    expect(pressed()).toEqual([expect.stringContaining('Milo 2')]);
+    more('Milo 2', 'Remove');
+    expect(tiles()).toHaveLength(2);
+    expect(pressed()).not.toEqual([expect.stringContaining('Milo 2')]);
+    press('Undo');
+    expect(tiles()[2]).toContain('Milo 2');
+    act(() => leaveAccount());
+});
+
+const waitsFor = (themes: object) =>
+    localStorage.setItem('sokmo:account', JSON.stringify({ owner: 1, people: { 1: { at: 0, themes } } }));
+
+it('says that a change of the list is not saved, and gives the page the new list when it is', async () => {
+    const replaceProp = vi.spyOn(router, 'replaceProp').mockImplementation(() => {});
+    watchAccountTheme();
+    show(['Kopi']);
+    act(() => meetAccount({ user: 1, at: 0, look: null }));
+    more('Kopi', 'Rename');
+    type('Name', 'Teh');
+    await act(async () => document.querySelector<HTMLButtonElement>('dialog[open] [type="submit"]')!.click());
+    expect(text()).toContain('Not saved in your account yet. Sokmo tries again with the next page.');
+    expect(replaceProp).not.toHaveBeenCalled();
+    const list = own(['Teh']);
+    const request = () =>
+        Promise.resolve({ status: 200, data: JSON.stringify({ saved: true, themes: list }), headers: {} });
+    vi.spyOn(http, 'getClient').mockReturnValue({ request });
+    await act(async () => meetAccount(null));
+    expect(replaceProp).toHaveBeenCalledWith('themes', list);
+    expect(text()).not.toContain('Not saved');
+    act(() => leaveAccount());
+});
+
+it('says that a theme without a place in the account is only here', () => {
+    act(() => meetAccount({ user: 1, at: 0, look: null }));
+    show(Array.from({ length: 20 }, (_, index) => `Theme ${index + 1}`));
+    const [late] = own(['Late']);
+    act(() => chooseOwn(late));
+    localStorage.setItem(
+        'sokmo:account',
+        JSON.stringify({
+            owner: 1,
+            people: { 1: { at: 0, pending: true, themes: { [late.key]: { theme: late, add: true, full: true } } } },
+        }),
+    );
+    show(Array.from({ length: 20 }, (_, index) => `Theme ${index + 2}`));
+    expect(text()).toContain('Only in this browser: your account has no room for this theme.');
+    expect(text()).not.toContain('A new browser has your theme');
+    act(() => leaveAccount());
+});
+
+it('shows the list as the account has it, with the changes of this browser over it', () => {
+    act(() => meetAccount({ user: 1, at: 0, look: null }));
+    const theme = { ...own(['Older'])[0], key: undefined };
+    waitsFor({ t0: { theme, add: true }, t1: { theme: null }, t2: { theme: { ...theme, name: 'Edited' } } });
+    show(['Kopi', 'Gone', 'Milo']);
+    expect(tiles()).toEqual(['Kopi, dark', 'Edited, dark']);
+    act(() => leaveAccount());
+});
+
+it('asks for the list again when another tab brought something of it to the account', () => {
+    const reload = vi.spyOn(router, 'reload').mockImplementation(() => {});
+    watchAccountTheme();
+    act(() => meetAccount({ user: 1, at: 0, look: null }));
+    const event = (oldValue: string | null) =>
+        act(
+            () =>
+                void window.dispatchEvent(
+                    new StorageEvent('storage', { key: 'sokmo:account', oldValue, newValue: '{}' }),
+                ),
+        );
+    event('{}');
+    expect(reload).not.toHaveBeenCalled();
+    event('{"themes":{"a":{"theme":null}}}');
+    expect(reload).toHaveBeenCalledWith({ only: ['themes'] });
+    // Somebody else signed in there: their list is not for this tab.
+    reload.mockClear();
+    localStorage.setItem('sokmo:account', JSON.stringify({ owner: 2, people: { 2: { at: 60 } } }));
+    event('{"themes":{"a":{"theme":null}}}');
+    expect(reload).not.toHaveBeenCalled();
+    act(() => leaveAccount());
+});
+
+it('has room for twenty', async () => {
+    show(Array.from({ length: 20 }, (_, index) => `Theme ${index + 1}`));
+    expect(text()).toContain('20 of 20');
+    expect(button('Make your own').disabled).toBe(true);
+    press('Import');
+    await choose(plum());
+    expect(text()).toContain('You have 20 themes. Remove one first.');
+    expect(button('Add theme').disabled).toBe(true);
+});
+
+it('says light or dark to whoever cannot see the picture', () => {
+    show(['Kopi']);
+    expect(tiles()).toEqual(['Kopi, dark']);
 });
 
 it('says how the theme stands in the account, and nothing to a guest', () => {

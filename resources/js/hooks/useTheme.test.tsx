@@ -4,7 +4,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
-import { readyTheme, type Theme } from '@/lib/theme';
+import { readyTheme, type OwnTheme, type Theme } from '@/lib/theme';
 
 const css = readFileSync('resources/css/app.css', 'utf8');
 
@@ -179,10 +179,11 @@ it('goes back one step at a time, and a colour that is dragged is one step', asy
 
 it('moves a theme of one’s own to the light when its page becomes light', async () => {
     const theme = await load();
-    theme.ownTheme();
-    expect(kept()).toMatchObject({ dark: { id: 'own' }, own: { name: 'My theme', base: 'dark' } });
+    theme.ownTheme('My theme');
+    expect(kept()).toMatchObject({ dark: { id: 'own', theme: { name: 'My theme', base: 'dark' } } });
+    const { key } = kept().dark.theme;
     theme.editTheme({ page: '#f6efe6' });
-    expect(kept()).toMatchObject({ dark: { id: 'raised' }, light: { id: 'own' }, own: { base: 'light' } });
+    expect(kept()).toMatchObject({ dark: { id: 'raised' }, light: { id: 'own', theme: { key, base: 'light' } } });
     expect(look()).toMatchObject({ theme: 'light', page: '#f6efe6' });
 });
 
@@ -199,19 +200,19 @@ it.each([
     const at: Root = createRoot(document.createElement('div'));
     if (told) act(() => at.render(<Probe />));
     act(() => here.chooseTheme('paper'));
-    there.takeTheme(kopi);
+    there.addTheme(kopi);
     if (told) act(() => void fromAnotherTab('sokmo:look'));
     else act(() => at.render(<Probe />));
     expect(canUndo).toBe(false);
     here.undoTheme();
-    expect(kept().own.name).toBe('Kopi');
+    expect(kept().dark.theme.name).toBe('Kopi');
 
     // Its next step goes back to what the other tab left, not past it.
     act(() => here.chooseTheme('harbour'));
     expect(canUndo).toBe(true);
     here.undoTheme();
     here.undoTheme();
-    expect(kept()).toMatchObject({ own: { name: 'Kopi' }, dark: { id: 'own' } });
+    expect(kept()).toMatchObject({ dark: { id: 'own', theme: { name: 'Kopi' } } });
     act(() => at.unmount());
 });
 
@@ -354,7 +355,7 @@ it.each([
     theme.chooseTheme('paper');
     theme.editTheme({ cards: 'flat' });
     theme.chooseTheme('harbour');
-    theme.ownTheme();
+    theme.ownTheme('My theme');
     const { dark, light } = kept();
     const start = Date.now();
     const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
@@ -367,9 +368,43 @@ it.each([
     expect(light).toEqual({ id: 'paper', cards: 'flat' });
 });
 
+it.each([0, 5000])(
+    'gives both halves their own theme back after a page colour went to the light (rest: %s ms)',
+    async (rest) => {
+        const theme = await load();
+        theme.addTheme({ ...readyTheme('paper'), name: 'Sand' });
+        theme.addTheme(kopi);
+        const { dark, light } = kept();
+        expect([dark.theme.name, light.theme.name]).toEqual(['Kopi', 'Sand']);
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(1e12);
+        for (const [step, page] of ['#ffffff', '#fffffe', kopi.page].entries()) {
+            clock.mockReturnValue(1e12 + step * rest);
+            theme.editTheme({ page }, 'page');
+            if (page !== kopi.page)
+                expect(kept()).toMatchObject({ light: { theme: { name: 'Kopi' } }, dark: { id: 'raised' } });
+        }
+        expect(kept()).toMatchObject({ mode: 'dark', dark, light });
+    },
+);
+
+it('ends the drag of a page colour with any other choice', async () => {
+    const theme = await load();
+    theme.addTheme({ ...readyTheme('paper'), name: 'Sand' });
+    theme.addTheme(kopi);
+    theme.editTheme({ page: '#ffffff' }, 'page');
+    theme.chooseTheme('harbour');
+    theme.chooseOwn(kept().light.theme);
+    theme.editTheme({ page: kopi.page }, 'page');
+    // Harbour was chosen for the dark after the drag began, and Sand is not waiting any more.
+    expect(kept()).toMatchObject({
+        dark: { theme: { name: 'Kopi' }, instead: { id: 'harbour' } },
+        light: { id: 'light' },
+    });
+});
+
 it('follows the device again when a page colour is dragged to the light and back', async () => {
     const theme = await load();
-    theme.takeTheme(kopi);
+    theme.addTheme(kopi);
     followDevice();
     theme.editTheme({ page: '#ffffff' }, 'page');
     expect(kept().mode).toBe('light');
@@ -380,7 +415,7 @@ it('follows the device again when a page colour is dragged to the light and back
 it('shows a theme that is edited from dark to light, also while it follows the device', async () => {
     const theme = await load();
     const { result, stop } = watch(() => theme.useLook());
-    act(() => theme.takeTheme(kopi));
+    act(() => theme.addTheme(kopi));
     act(followDevice);
     act(() => void fromAnotherTab('sokmo:look'));
     act(() => theme.editTheme({ card: '#1b2231' }));
@@ -445,7 +480,7 @@ it('shows the page of themes in step with every change', async () => {
     expect(shown).toBe('Raised dark raised false');
     act(() => theme.chooseTheme('light'));
     expect(shown).toBe('Light light raised true');
-    act(() => theme.takeTheme({ ...readyTheme('paper'), name: 'Sand' }));
+    act(() => theme.addTheme({ ...readyTheme('paper'), name: 'Sand' }));
     expect(shown).toBe('Sand light outlined true');
     act(() => {
         theme.undoTheme();
@@ -453,4 +488,129 @@ it('shows the page of themes in step with every change', async () => {
     });
     expect(shown).toBe('Raised dark raised false');
     act(() => at.unmount());
+});
+
+/** Hears what every step does to the list, as the account does. */
+async function withList() {
+    const theme = await load();
+    const list = new Map<string, Theme>();
+    theme.onThemePressed(
+        (_, changes) => {
+            for (const { key, theme: now } of changes ?? [])
+                if (now) list.set(key, now);
+                else list.delete(key);
+            return true;
+        },
+        () => true,
+    );
+    const names = () => [...list.values()].map((one) => one.name);
+    const own = (name: string): OwnTheme => {
+        const [key, found] = [...list].find(([, one]) => one.name === name)!;
+        return { key, ...found };
+    };
+    return { ...theme, names, own };
+}
+const sand: Theme = { ...readyTheme('paper'), name: 'Sand' };
+const plum: Theme = { ...kopi, name: 'Plum', page: '#15101f' };
+
+it('adds a theme beside the ones that are there, and never over one', async () => {
+    const theme = await withList();
+    theme.addTheme(kopi);
+    theme.addTheme(plum);
+    theme.addTheme(plum);
+    expect(theme.names()).toEqual(['Kopi', 'Plum', 'Plum']);
+    expect(kept().dark.theme.name).toBe('Plum');
+    // Undo takes away only the last one.
+    theme.undoTheme();
+    expect(theme.names()).toEqual(['Kopi', 'Plum']);
+    theme.chooseOwn(theme.own('Kopi'));
+    expect(look().page).toBe('#0a0d14');
+    expect(theme.names()).toEqual(['Kopi', 'Plum']);
+});
+
+it('has an own theme for the dark and another one for the light', async () => {
+    const theme = await withList();
+    theme.addTheme(sand);
+    theme.addTheme(kopi);
+    followDevice();
+    beforePaint();
+    expect(look().page).toBe('#0a0d14');
+    freshPage();
+    night = false;
+    beforePaint();
+    expect(look().page).toBe(sand.page);
+});
+
+it('takes a theme that is removed off the screen, and Undo brings back both', async () => {
+    const theme = await withList();
+    theme.chooseTheme('harbour');
+    theme.addTheme(kopi);
+    const { key } = theme.own('Kopi');
+    const back = theme.removeTheme(theme.own('Kopi'));
+    expect(theme.names()).toEqual([]);
+    expect(kept().dark).toEqual({ id: 'harbour', cards: null });
+    back();
+    expect(theme.own('Kopi').key).toBe(key);
+    expect(kept().dark).toMatchObject({ id: 'own', theme: { key } });
+    // The step is used up, so Undo of the page goes on before it.
+    theme.undoTheme();
+    expect(kept().dark.id).toBe('harbour');
+    expect(theme.names()).toEqual([]);
+});
+
+it('brings a removed theme back into the list when something else was chosen meanwhile', async () => {
+    const theme = await withList();
+    theme.addTheme(kopi);
+    const back = theme.removeTheme(theme.own('Kopi'));
+    theme.chooseTheme('paper');
+    back();
+    expect(theme.names()).toEqual(['Kopi']);
+    expect(kept().light.id).toBe('paper');
+});
+
+it('removes and renames a theme that does not show without a change on the screen', async () => {
+    const theme = await withList();
+    theme.addTheme(kopi);
+    theme.addTheme(sand);
+    const before = kept();
+    theme.chooseTheme('harbour');
+    const shown = kept();
+    theme.renameTheme(theme.own('Sand'), 'Dune');
+    expect(theme.names()).toEqual(['Kopi', 'Dune']);
+    expect(kept()).toMatchObject({ dark: { id: 'harbour' }, light: { theme: { name: 'Dune' } } });
+    theme.undoTheme();
+    expect(theme.names()).toEqual(['Kopi', 'Sand']);
+    expect(kept()).toEqual(shown);
+    theme.renameTheme(theme.own('Kopi'), 'Teh');
+    expect(kept()).toEqual(shown);
+    theme.undoTheme();
+    expect(theme.names()).toEqual(['Kopi', 'Sand']);
+    theme.undoTheme();
+    expect(kept()).toEqual(before);
+});
+
+it('saves an own theme with every edit, and one Undo takes back a colour that was dragged', async () => {
+    const theme = await withList();
+    theme.addTheme(kopi);
+    for (const card of ['#1a2131', '#1a2132', '#1a2133']) theme.editTheme({ card }, 'card');
+    expect(theme.own('Kopi').card).toBe('#1a2133');
+    theme.undoTheme();
+    expect(theme.own('Kopi').card).toBe('#1a2130');
+    expect(kept().dark.theme.card).toBe('#1a2130');
+});
+
+it('takes the own theme from before out of the record once, and it still shows', async () => {
+    localStorage.setItem('sokmo:tone', 'black');
+    const theme = await load();
+    theme.startTheme();
+    const old = theme.oldOwnTheme()!;
+    // Looking at it takes nothing away.
+    expect(kept()).toHaveProperty('own');
+    theme.leaveOldOwn();
+    expect(old).toMatchObject({ name: 'Black', page: '#000000' });
+    expect(old.key).toMatch(/^old-[0-9a-f]{18}[a-z]$/);
+    expect(kept()).not.toHaveProperty('own');
+    expect(kept().dark.theme).toEqual(old);
+    expect(look().page).toBe('#000000');
+    expect(theme.oldOwnTheme()).toBeNull();
 });

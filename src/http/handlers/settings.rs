@@ -114,15 +114,16 @@ pub mod password {
 
 pub mod appearance {
     use super::*;
-    use crate::support::look::{self, AccountLook, Look};
+    use crate::support::look::{self, AccountLook, Change, Key, Look, OwnTheme};
     use laravel::validation::invalid;
     use serde::Serialize;
 
-    /// The theme comes with every page (`HandleInertiaRequests`), so this one needs nothing more.
+    /// The theme that shows comes with every page (`HandleInertiaRequests`). Only this one needs the whole list.
     pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
         Team::current(&user).await?;
         head::merge(Head::new().title("Appearance"));
-        Ok(inertia::render("Settings/Appearance", props! {}))
+        let themes = look::themes(&user).await?;
+        Ok(inertia::render("Settings/Appearance", props! { themes => themes }))
     }
 
     #[laravel::input]
@@ -131,20 +132,34 @@ pub mod appearance {
         /// Whose theme it is: a tab can be older than the session, and somebody else signed in since.
         #[validate(required)]
         user: u64,
-        /// The record as the browser keeps it. Real ones have two to four kilobytes.
-        #[validate(required, max_length(12288))]
-        look: String,
-        /// Save only when the account still has the choice of that moment: for one that was not just pressed.
+        /// The record as the browser keeps it. Real ones have two to four kilobytes. Not there: only themes changed.
+        #[validate(max_length(12288))]
+        look: Option<String>,
+        /// What was done with own themes, as a list of [`Change`].
+        #[validate(max_length(12288))]
+        themes: Option<String>,
+        /// Save only when the account still has the choice of that moment: for what was not just pressed.
         over: Option<i64>,
     }
 
     #[derive(Serialize)]
     pub struct Kept {
         saved: bool,
-        at: i64,
+        /// Not there when no look was sent, or when its own theme found no room.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        at: Option<i64>,
         /// What another device saved in the meantime.
         #[serde(skip_serializing_if = "Option::is_none")]
         look: Option<Look>,
+        /// The whole list, after a change of it.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        themes: Option<Vec<OwnTheme>>,
+        /// The ones that the list has no room for. They stay in the browser that sent them.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        full: Vec<Key>,
+        /// Changes of themes that wait in that browser, together with the choice, until somebody says which one it is.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        held: Vec<Key>,
     }
 
     /// Belongs to the person and not to a team, so it is not in the diary.
@@ -155,22 +170,41 @@ pub mod appearance {
         if input.user != user.id {
             return Err(laravel::abort(409));
         }
-        let Ok(chosen) = serde_json::from_str::<Look>(&input.look) else {
+        // Both are read before one of them is saved.
+        let Ok(chosen) = input.look.as_deref().map(serde_json::from_str::<Look>).transpose() else {
             invalid!(look => "This is not a theme that Sokmo knows.");
         };
-        if let Some(at) = look::save(&user, &chosen, input.over).await? {
-            return Ok(Json(Kept {
-                saved: true,
-                at,
-                look: None,
-            }));
+        let Ok(changes) = input
+            .themes
+            .as_deref()
+            .map(serde_json::from_str::<Vec<Change>>)
+            .transpose()
+        else {
+            invalid!(themes => "This is not a theme that Sokmo knows.");
+        };
+        let done = look::save(
+            &user,
+            chosen.as_ref(),
+            changes.as_deref().unwrap_or_default(),
+            input.over,
+        )
+        .await?;
+        let mut kept = Kept {
+            saved: !done.refused && (chosen.is_none() || done.at.is_some()),
+            at: done.at,
+            look: None,
+            themes: None,
+            full: done.full,
+            held: done.held,
+        };
+        if done.refused {
+            let now = AccountLook::of(&user).await?.or_abort(409)?;
+            (kept.at, kept.look) = (Some(now.at), now.look);
         }
-        let now = AccountLook::of(&user).await?.or_abort(409)?;
-        Ok(Json(Kept {
-            saved: false,
-            at: now.at,
-            look: now.look,
-        }))
+        if changes.is_some() {
+            kept.themes = Some(look::themes(&user).await?);
+        }
+        Ok(Json(kept))
     }
 }
 

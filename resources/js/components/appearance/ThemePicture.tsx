@@ -7,13 +7,15 @@ interface Picture {
     theme: Theme;
     /** Somebody made it. */
     own?: boolean;
+    /** For a dialog: everything twice as large. */
+    large?: boolean;
 }
 
 /*
  * A small panel in the real colours of a theme: the same variables as <html> has when the theme is on, set
  * on a box. It reads --s-* itself, because Tailwind's own names are worked out once, on <html>.
  */
-function Painted({ theme, own, children }: Picture & { children: ReactNode }) {
+function Painted({ theme, own, large, children }: Picture & { children: ReactNode }) {
     const paint = paintOf(theme, own);
     return (
         <span
@@ -22,7 +24,10 @@ function Painted({ theme, own, children }: Picture & { children: ReactNode }) {
             data-cards={theme.cards}
             data-tone={paint?.tone}
             style={paint?.set as CSSProperties}
-            className="block overflow-hidden rounded-md border border-(--s-card-line) bg-(--s-canvas)"
+            className={cn(
+                'block overflow-hidden rounded-md border border-(--s-card-line) bg-(--s-canvas)',
+                large && '[zoom:1.8] max-sm:[zoom:1.4]',
+            )}
         >
             {children}
         </span>
