@@ -83,6 +83,13 @@ export function DatabaseChoice({
     const id = useId();
     const chosen = cards.find((card) => card.kind === value);
     const remote = place === 'server';
+    /** Where the database is when that is not the usual place. A file is always with the site. */
+    const elsewhere =
+        place === places[0] || value === 'sqlite'
+            ? null
+            : place === 'none'
+              ? 'No database from Sokmo'
+              : host && `On ${host.name}`;
     return (
         <Card as="section" aria-labelledby={`${id}-title`} className="@container">
             <CardHeader id={`${id}-title`} title="Database" icon="database" />
@@ -119,7 +126,7 @@ export function DatabaseChoice({
                         />
                     ))}
                 </Wired>
-                <Elsewhere place={place} places={places} onPlace={onPlace} />
+                <Elsewhere place={place} places={places} says={elsewhere} onPlace={onPlace} />
                 {error && <ValidationMessage id={`${id}-error`}>{error}</ValidationMessage>}
             </fieldset>
             {place === 'none' ? (
@@ -427,33 +434,46 @@ const placeWords: Record<DatabasePlace, { label: string; text: string }> = {
     none: { label: 'Somewhere else, or none', text: 'You enter its address yourself, or the app needs none.' },
 };
 
-/** One row, because most sites do not need it. It stays open while the database is not in its usual place. */
+/** One row, because most sites do not need it. Closed, it says when the database is not in its usual place. */
 function Elsewhere({
     place,
     places,
+    says,
     onPlace,
 }: {
     place: DatabasePlace;
     places: DatabasePlace[];
+    says?: string | null;
     onPlace: (place: DatabasePlace) => void;
 }) {
-    const [opened, setOpened] = useState(false);
-    const open = opened || place !== places[0];
+    const [open, setOpen] = useState(place !== places[0]);
     const id = useId();
+    const chosen = open ? null : says;
     return (
         <div className="mt-2 ml-7 rounded-[10px] border border-line @min-[44rem]:mt-2.5 @min-[44rem]:ml-0">
             <button
                 type="button"
                 aria-expanded={open}
                 aria-controls={open ? id : undefined}
-                onClick={() => {
-                    if (open && place !== places[0]) onPlace(places[0]);
-                    setOpened(!open);
-                }}
+                aria-labelledby={`${id}-name`}
+                aria-describedby={chosen ? `${id}-chosen` : undefined}
+                onClick={() => setOpen(!open)}
                 className="flex min-h-12 w-full cursor-pointer items-center gap-2.5 rounded-[10px] px-3 py-1.5 text-left text-[13px] leading-[17px] font-medium text-fg-2 transition-colors duration-100 hover:bg-hover @min-[44rem]:px-3.5 @3xl:min-h-[42px]"
             >
                 <Icon name="link" size={16} className="shrink-0 text-fg-muted" />
-                <span className="min-w-0 flex-1">A database somewhere else, or none</span>
+                <span className="min-w-0 flex-1">
+                    <span id={`${id}-name`} className="block">
+                        A database somewhere else, or none
+                    </span>
+                    {chosen && (
+                        <span
+                            id={`${id}-chosen`}
+                            className="mt-0.5 block text-[12px] leading-4 font-normal [overflow-wrap:anywhere] text-accent-fg"
+                        >
+                            {chosen}
+                        </span>
+                    )}
+                </span>
                 <ChevronRight
                     size={16}
                     aria-hidden="true"
@@ -472,10 +492,7 @@ function Elsewhere({
                                 name="database_place"
                                 value={one}
                                 checked={place === one}
-                                onChange={() => {
-                                    setOpened(true);
-                                    onPlace(one);
-                                }}
+                                onChange={() => onPlace(one)}
                                 className="mt-0.5 size-4 shrink-0 accent-accent-fg focus-visible:outline-none"
                             />
                             <span className="min-w-0">

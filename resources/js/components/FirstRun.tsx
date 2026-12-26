@@ -269,6 +269,9 @@ const finished: Partial<Record<FirstRunKey, string>> = {
     storage: 'Storage is connected.',
 };
 
+/** The card below, for a page that moves the focus there. */
+export const NEXT_STEP = 'next-step';
+
 /** On the page of a step that is done, or that goes on without you: where to go next. */
 export function NextStep({ after, id }: { after: FirstRunKey; id?: PublicId }) {
     const run = useFirstRun();
@@ -277,13 +280,27 @@ export function NextStep({ after, id }: { after: FirstRunKey; id?: PublicId }) {
     if (!run || run.hidden || !current || !next?.allowed || next.key === after) return null;
     if (current.state !== 'done' && current.state !== 'running') return null;
     return (
-        <Banner
-            tone={current.state === 'done' ? 'ok' : 'info'}
-            title={current.state === 'done' ? finished[after] : 'This goes on without you.'}
-            actions={<StepButton step={next} run={run} variant="default" size="sm" />}
+        <div
+            id={NEXT_STEP}
+            role="group"
+            tabIndex={-1}
+            aria-labelledby={`${NEXT_STEP}-title ${NEXT_STEP}-text`}
+            className="rounded-lg"
         >
-            <span className="text-fg-2">Next: {midSentence(next, stepCopy(next, run).detail)}</span>
-        </Banner>
+            <Banner
+                tone={current.state === 'done' ? 'ok' : 'info'}
+                title={
+                    <span id={`${NEXT_STEP}-title`}>
+                        {current.state === 'done' ? finished[after] : 'This goes on without you.'}
+                    </span>
+                }
+                actions={<StepButton step={next} run={run} variant="default" size="sm" />}
+            >
+                <span id={`${NEXT_STEP}-text`} className="text-fg-2">
+                    Next: {midSentence(next, stepCopy(next, run).detail)}
+                </span>
+            </Banner>
+        </div>
     );
 }
 

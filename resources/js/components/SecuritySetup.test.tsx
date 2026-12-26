@@ -5,15 +5,19 @@ import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
 import SettingsSecurity from '@/pages/Settings/Security';
 
-const mock = vi.hoisted(() => ({ post: vi.fn() }));
+const mock = vi.hoisted(() => ({ post: vi.fn(), page: { props: {} as object, flash: {} as object } }));
 vi.mock('@inertiajs/react', async (original) => ({
     ...(await original<object>()),
     Link: ({ children }: { children?: React.ReactNode }) => <a>{children}</a>,
     router: { post: mock.post, on: () => () => {} },
-    usePage: () => ({ props: {}, url: '/settings/security', component: 'Settings/Security' }),
+    usePage: () => ({ ...mock.page, url: '/settings/security', component: 'Settings/Security' }),
 }));
 vi.mock('@/layouts/SettingsLayout', () => ({
-    SettingsLayout: ({ children }: { children?: React.ReactNode }) => <main>{children}</main>,
+    SettingsLayout: ({ children }: { children?: React.ReactNode }) => (
+        <main id="main" tabIndex={-1}>
+            {children}
+        </main>
+    ),
 }));
 
 const start = new Date('2026-12-25T10:00:00Z');
@@ -34,6 +38,7 @@ const show = (secret: string) =>
 beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.useFakeTimers({ now: start });
+    mock.page = { props: {}, flash: {} };
     root = createRoot(document.body.appendChild(document.createElement('div')));
 });
 afterEach(() => {
@@ -92,4 +97,45 @@ it('goes on with a setup that waits for a confirmation', () => {
         [...document.querySelectorAll('button')].find((item) => item.textContent?.includes('Continue setup'))!.click(),
     );
     expect(mock.post.mock.lastCall![0]).toBe('/settings/two-factor/continue');
+});
+
+const press = (label: string) =>
+    act(() => [...document.querySelectorAll('button')].find((item) => item.textContent?.includes(label))!.click());
+const withCodes = (recovery_codes: string[], first_run: object | null) => {
+    mock.page = { props: { first_run }, flash: { recovery_codes } };
+    const on = { enabled: true, totp: true, pending: false, recovery_codes_left: 8 };
+    act(() => root.render(<SettingsSecurity two_factor={on} passkeys={[]} devices={[]} />));
+};
+
+it('shows the next step where the recovery codes were, and reading goes on there', () => {
+    const step = { optional: false, allowed: true, started: false };
+    withCodes(['NOTA-CODE'], {
+        hidden: false,
+        next: 'server',
+        steps: [
+            { ...step, key: 'security', state: 'done', href: '/settings/security' },
+            { ...step, key: 'server', state: 'todo', href: '/servers/create' },
+        ],
+    });
+    expect(text()).toContain('NOTA-CODE');
+    expect(text()).not.toContain('Next:');
+    press('I saved them');
+    expect(text()).not.toContain('NOTA-CODE');
+    expect(text()).toContain('Next: ');
+    const card = document.activeElement!;
+    expect(card.querySelector('a, button')).not.toBeNull();
+    const name = card.getAttribute('aria-labelledby')!.split(' ');
+    expect(name.map((id) => document.getElementById(id)?.textContent).join(' ')).toMatch(
+        /^Your sign-in has a second factor\. Next: /,
+    );
+});
+
+it('ends with the page when there is no next step, and shows codes that come later', () => {
+    withCodes(['OLDER-CODE'], null);
+    press('I saved them');
+    expect(text()).not.toContain('OLDER-CODE');
+    expect(text()).not.toContain('Next:');
+    expect(document.activeElement?.id).toBe('main');
+    withCodes(['NEWER-CODE'], null);
+    expect(text()).toContain('NEWER-CODE');
 });

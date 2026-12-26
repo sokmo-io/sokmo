@@ -7,7 +7,7 @@ import { EnvironmentPanel as Environment } from '@/pages/Sites/Environment';
 
 vi.mock('@inertiajs/react', async (original) => ({
     ...(await original<typeof import('@inertiajs/react')>()),
-    usePage: () => ({ url: '/sites/site/environment', props: {} }),
+    usePage: () => ({ url: location.pathname + location.search, props: {} }),
 }));
 
 let root: Root;
@@ -30,6 +30,7 @@ function render(manage = true) {
 beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.useFakeTimers();
+    history.replaceState(null, '', '/sites/site/environment');
     root = createRoot(document.body.appendChild(document.createElement('div')));
 });
 
@@ -262,4 +263,68 @@ it('shows progress, the plain save prompt, health and a retry without any values
     expect(document.body.textContent).toContain('Environment applied');
     expect(document.body.textContent).toContain('/up returned HTTP 200');
     expect(button('Retry')).toBeUndefined();
+});
+
+const dialog = () => document.querySelector<HTMLDialogElement>('dialog[open]');
+const link = (key: string) => history.replaceState(null, '', `/sites/site/environment?key=${key}`);
+const type = (field: HTMLTextAreaElement, text: string) =>
+    act(() => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, text);
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+const cancel = () =>
+    act(() => [...dialog()!.querySelectorAll('button')].find((item) => item.textContent?.trim() === 'Cancel')!.click());
+
+it('opens the editor with the name from a failed deploy, and the cursor in the value', () => {
+    const post = vi.spyOn(router, 'post').mockImplementation(() => {});
+    link('STRIPE_KEY');
+    render();
+    expect(dialog()?.textContent).toContain('Add a key');
+    expect(dialog()!.querySelector<HTMLInputElement>('input[placeholder]')!.value).toBe('STRIPE_KEY');
+    expect(document.activeElement).toBe(dialog()!.querySelector('textarea'));
+    type(dialog()!.querySelector('textarea')!, 'not-a-real-value');
+    act(() => dialog()!.querySelector('form')!.requestSubmit());
+    expect(post.mock.lastCall?.slice(0, 2)).toEqual([
+        '/sites/site/environment',
+        expect.objectContaining({ key: 'STRIPE_KEY', value: 'not-a-real-value' }),
+    ]);
+});
+
+it('opens the own editor of a name that is there already', () => {
+    link('LEGACY');
+    render();
+    expect(dialog()?.textContent).toContain('Secret: enter a new value to replace it.');
+    expect(document.activeElement).toBe(dialog()!.querySelector('textarea'));
+});
+
+it('opens the editor from the address once', () => {
+    link('STRIPE_KEY');
+    render();
+    cancel();
+    expect(location.search).toBe('');
+    render();
+    expect(dialog()).toBeNull();
+    act(() => root.unmount());
+    root = createRoot(document.body.appendChild(document.createElement('div')));
+    render();
+    expect(dialog()).toBeNull();
+    // Inertia writes the address once more after a first load.
+    link('STRIPE_KEY');
+    act(() => void document.dispatchEvent(new CustomEvent('inertia:navigate', { detail: {} })));
+    expect(dialog()).toBeNull();
+    expect(location.search).toBe('');
+});
+
+it('opens no editor for a person who may only look, nor for a name that cannot be one', () => {
+    link('STRIPE_KEY');
+    render(false);
+    expect(document.querySelector('dialog')).toBeNull();
+    expect(location.search).toBe('');
+    for (const key of ['STRIPE-KEY', '1KEY', 'A%20B', 'A%3DB', '%3Cb%3E', '']) {
+        act(() => root.unmount());
+        root = createRoot(document.body.appendChild(document.createElement('div')));
+        link(key);
+        render();
+        expect(dialog(), key).toBeNull();
+    }
 });

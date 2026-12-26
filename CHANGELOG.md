@@ -7,6 +7,18 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+**Three gaps in the first day with Sokmo are closed.**
+
+- After **I saved them** the page of the recovery codes shows the next step at once: **Add a server**, or what comes next
+  for you. Before, it came only after loading the page again
+  ([#904](https://github.com/sokmo-io/sokmo/issues/904)).
+- "A database somewhere else, or none" can be closed again without losing the choice. The closed row says what you
+  picked, such as "On db-east". Before, closing it put the database back in its usual place, and nothing said so
+  ([#905](https://github.com/sokmo-io/sokmo/issues/905)).
+- **Add to environment** on a failed deploy opens the editor with the name of the missing key filled in, so only the
+  value is left to type. When the key is there by now, its own editor opens
+  ([#906](https://github.com/sokmo-io/sokmo/issues/906)).
+
 **One message for a site that goes up and down.** One good answer was enough to say that a site is back, so a site that
 came and went sent "down" and "back" again and again. Now "back" comes after three good checks in a row. The page of the
 site says at once that it answers again, for whoever repairs it. Another failure in this time belongs to the same outage:

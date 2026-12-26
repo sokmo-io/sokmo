@@ -1,5 +1,5 @@
 import { FormLayout } from '@/layouts/FormLayout';
-import { NextStep } from '@/components/FirstRun';
+import { NEXT_STEP, NextStep } from '@/components/FirstRun';
 import { ActionBar } from '@/components/ActionBar';
 import { Link, router, useForm, usePage } from '@inertiajs/react';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
@@ -39,11 +39,19 @@ function setupEnd({ secret, setup_seconds_left }: TwoFactorState): number {
 
 export default function SettingsSecurity({ two_factor, passkeys, devices }: SettingsSecurityPageProps) {
     const totp = two_factor.totp ?? two_factor.enabled;
-    const { recovery_codes } = useFlash();
+    const codes = useFlash().recovery_codes?.join('\n') ?? null;
+    /** The codes that somebody saved. Others can come later on the same page. */
+    const [saved, setSaved] = useState<string | null>(null);
+    const showCodes = codes !== null && codes !== saved;
     /** The setup was asked for here, not found half done on opening the page. */
     const [started, setStarted] = useState(false);
     const now = useNow(1000, two_factor.pending);
     const ended = two_factor.pending && now >= setupEnd(two_factor);
+
+    // The button that was pressed is gone. Reading goes on with the next step, when there is one.
+    useEffect(() => {
+        if (saved) (document.getElementById(NEXT_STEP) ?? document.getElementById('main'))?.focus();
+    }, [saved]);
 
     return (
         <SettingsLayout title="Security" description="Manage sign-in and recovery for your account.">
@@ -63,8 +71,11 @@ export default function SettingsSecurity({ two_factor, passkeys, devices }: Sett
                     </Banner>
                 )}
 
-                {!recovery_codes && <NextStep after="security" />}
-                {recovery_codes && <RecoveryCodes codes={recovery_codes} />}
+                {showCodes ? (
+                    <RecoveryCodes text={codes} onSaved={() => setSaved(codes)} />
+                ) : (
+                    <NextStep after="security" />
+                )}
 
                 <Passkeys keys={passkeys} keepLast={Boolean(two_factor.must_keep_factor && !totp)} />
                 {totp ? (
@@ -489,10 +500,9 @@ function DisableDialog({ open, onClose, hasPasskey }: { hasPasskey: boolean; ope
 
 // ---------------------------------------------------------- recovery codes
 
-function RecoveryCodes({ codes }: { codes: string[] }) {
+/** `text` has one code in each line. */
+function RecoveryCodes({ text, onSaved }: { text: string; onSaved: () => void }) {
     const headingRef = useRef<HTMLHeadingElement>(null);
-    const [hidden, setHidden] = useState(false);
-    const text = codes.join('\n');
 
     // Take the user straight to the codes: they are shown this once.
     useEffect(() => {
@@ -512,10 +522,6 @@ function RecoveryCodes({ codes }: { codes: string[] }) {
         link.click();
         link.remove();
         window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    }
-
-    if (hidden) {
-        return null;
     }
 
     return (
@@ -547,7 +553,7 @@ function RecoveryCodes({ codes }: { codes: string[] }) {
                     aria-label="Recovery codes"
                     className="grid grid-cols-1 gap-x-4 gap-y-1 rounded-md border border-line bg-panel p-3 font-mono text-[12.5px] text-fg min-[380px]:grid-cols-2 sm:grid-cols-4"
                 >
-                    {codes.map((code) => (
+                    {text.split('\n').map((code) => (
                         <li key={code} className="px-1 py-0.5 select-all">
                             {code}
                         </li>
@@ -561,8 +567,7 @@ function RecoveryCodes({ codes }: { codes: string[] }) {
                     <Button
                         variant="primary"
                         onClick={() => {
-                            setHidden(true);
-                            document.getElementById('main')?.focus();
+                            onSaved();
                             notify('success', 'Recovery codes hidden. They won’t be shown again.');
                         }}
                     >
