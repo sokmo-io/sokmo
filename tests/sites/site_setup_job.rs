@@ -453,7 +453,10 @@ async fn remote_setup_probes_falls_back_reads_and_revokes_on_confirmed_delete(ap
             assert_eq!(stdin(&commands[index]), CA);
             assert_eq!(
                 commands[index].script,
-                format!("sudo -n /usr/sbin/sokmo-agent site pg-ca {}", site.id)
+                format!(
+                    "sudo -n /usr/sbin/sokmo-agent --owner {} site pg-ca {}",
+                    site.public_id, site.id
+                )
             );
             assert!(
                 commands[index + 1..]
@@ -1797,7 +1800,7 @@ async fn only_managers_of_the_site_can_retry_setup_or_delete_it(app: Application
         .await
         .assert_succeeded();
     app.assert_model_missing(&site).await;
-    assert_eq!(runner.keys(), ["agent.version", "site.remove"]);
+    assert_eq!(runner.keys(), ["agent.version", "site.owner", "site.remove"]);
     Ok(())
 }
 
@@ -1854,6 +1857,7 @@ async fn removal(site: &Site) -> laravel::Result<RemoveSite> {
     Ok(RemoveSite {
         site_id: site.id,
         removal_id: Site::find_or_fail(site.id).await?.removal_id.expect("queued removal"),
+        instead: None,
     })
 }
 
@@ -1871,8 +1875,166 @@ async fn enable_site_agent(site: &Site) -> laravel::Result<()> {
 fn removal_agent(runner: &sokmo_engine::FakeRunner) {
     runner.on_key(
         "agent.version",
-        FakeResponse::ok().stdout("sokmo-agent 0.9.0 protocol 1 configured"),
+        FakeResponse::ok().stdout("sokmo-agent 0.17.0 protocol 1 configured"),
     );
+}
+
+/// After the panel went back to an older database, a new site can get the number of one that is on the server.
+#[laravel::test]
+async fn a_removal_leaves_the_other_site_that_has_the_number(app: Application) -> laravel::Result<()> {
+    let _queue = laravel::queue::fake();
+    let (owner, team) = support::owner().await?;
+    let says = |text: &str| FakeResponse::exit(1).stderr(text.to_owned());
+    // The agent, what it says to the question whose the number is, and what comes of it.
+    let cases = [
+        (
+            "0.17.0",
+            says("Error: The server has another site under this number"),
+            Ok(true),
+        ),
+        (
+            "0.17.0",
+            says("sudo: a password is required"),
+            Err("nothing was removed"),
+        ),
+        ("0.16.0", FakeResponse::ok(), Err("0.17.0 or later")),
+        ("0.17.0", FakeResponse::ok(), Ok(false)),
+    ];
+    // Its database is on the server of the site, or on another one.
+    for elsewhere in [false, true] {
+        for (version, answer, comes) in cases.clone() {
+            let runner = support::FakeRemote::new().install(&app);
+            let mut site = Site::factory().recycle(&team).create().await?;
+            enable_site_agent(&site).await?;
+            // The panel's row is from before the restore.
+            let mut server = Server::find_or_fail(site.server_id).await?;
+            update!(server {
+                agent_version: Some("0.16.0")
+            })
+            .await?;
+            if elsewhere {
+                let mut host = Server::factory().recycle(&team).create().await?;
+                update!(host {
+                    role: app::models::ServerRole::Database
+                })
+                .await?;
+                update!(site {
+                    database: "server",
+                    database_server_id: Some(host.id)
+                })
+                .await?;
+                create!(app::models::SiteDatabase {
+                    site_id: site.id,
+                    name: site.database_name(),
+                    username: site.database_name(),
+                })
+                .await?;
+            }
+            // What visitors see changes with the removal.
+            create!(app::models::VisitorAnswer {
+                server_id: site.server_id,
+                question: app::models::VisitorQuestion::ALL[0],
+                answer: app::models::VisitorChoice::Page,
+            })
+            .await?;
+            let agent = format!("sokmo-agent {version} protocol 1 configured");
+            runner.on_key("agent.version", FakeResponse::ok().stdout(agent));
+            runner.on_key("site.owner", answer);
+            Box::pin(ask_and_remove(&app, &owner, &site, true)).await?;
+            let ran = runner.history();
+            let keys: Vec<_> = ran.iter().map(|command| command.key.as_str()).collect();
+            if comes != Ok(false) {
+                // Nothing of the removal went to a server.
+                let asked = keys
+                    .iter()
+                    .filter(|key| !["agent.version", "agent.update"].contains(key));
+                assert!(asked.eq((version == "0.17.0").then_some(&"site.owner")), "{keys:?}");
+            }
+            for command in &ran {
+                let named = command.script.contains(&format!("--owner {} site ", site.public_id));
+                assert_eq!(named, command.key.starts_with("site."), "{}", command.script);
+            }
+            match comes {
+                Ok(taken) => {
+                    app.assert_model_missing(&site).await;
+                    let entry = AuditLog::query()
+                        .filter(AuditLog::target.eq(&site.domain) & AuditLog::result.eq("succeeded"))
+                        .first_or_fail()
+                        .await?;
+                    let meta = entry.meta.unwrap();
+                    assert_eq!(meta["number_taken"] == true, taken);
+                    let database = match (taken, elsewhere) {
+                        (true, true) => "left",
+                        (true, false) => "none",
+                        (false, _) => "dropped",
+                    };
+                    assert_eq!(meta["database"], database);
+                    // The next minute would close a login there, and nothing was to change on any server.
+                    let logins = app::models::OpenDatabaseLogin::query()
+                        .filter(app::models::OpenDatabaseLogin::domain.eq(&site.domain));
+                    assert!(!logins.exists().await?);
+                }
+                Err(reason) => {
+                    let kept = Site::find_or_fail(site.id).await?;
+                    let error = kept.removal_error.unwrap();
+                    assert!(error.contains(reason), "{error}");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// What the panel saved about the agent can be older than the agent.
+#[laravel::test]
+async fn a_command_names_the_owner_by_what_the_server_says_now(app: Application) -> laravel::Result<()> {
+    use app::services::remote::Remote;
+    let (_, team) = support::owner().await?;
+    let site = Site::factory().recycle(&team).create().await?;
+    enable_site_agent(&site).await?;
+    let mut server = Server::find_or_fail(site.server_id).await?;
+    for (saved, says, named) in [
+        ("0.16.0", "sokmo-agent 0.17.0 protocol 1", true),
+        ("0.17.0", "sokmo-agent 0.16.0 protocol 1", false),
+        ("0.16.0", "", true),
+    ] {
+        update!(server {
+            agent_version: Some(saved)
+        })
+        .await?;
+        let remote = support::FakeRemote::new();
+        let runner = remote.runner();
+        runner.on_key("agent.version", FakeResponse::ok().stdout(says));
+        let connection = remote.connect(&server).await?.of_site(None, &site);
+        let states = app::services::commands::unit_states(&site.target()?, true);
+        for _ in 0..2 {
+            app::services::commands::require(&connection, &states).await?;
+        }
+        assert_eq!(runner.keys(), ["agent.version", "site.status", "site.status"]);
+        let owner = format!("--owner {} unit", site.public_id);
+        assert_eq!(runner.history()[2].script.contains(&owner), named, "{saved} {says}");
+    }
+    let _ = app;
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_setup_says_that_the_number_belongs_to_another_site(app: Application) -> laravel::Result<()> {
+    for said in ["The server has another site under this number", "Site identity changed"] {
+        let runner = support::FakeRemote::new().install(&app);
+        let site = Site::factory().create().await?;
+        enable_site_agent(&site).await?;
+        runner.on_key("site.apply", FakeResponse::exit(1).stderr(format!("Error: {said}")));
+        Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
+            .await
+            .assert_succeeded();
+        let site = Site::find_or_fail(site.id).await?;
+        assert_eq!(site.setup_status, SetupStatus::Failed);
+        let error = site.setup_error.unwrap();
+        assert!(error.contains("Remove this site and add it again"), "{error}");
+        assert_eq!(runner.keys().last().unwrap(), "site.apply");
+    }
+    Ok(())
 }
 
 #[laravel::test]
@@ -1948,11 +2110,14 @@ async fn local_removal_requires_confirmation_and_records_only_the_database_decis
             .assert_succeeded();
         app.assert_model_missing(&site).await;
         app.assert_model_missing(&releases[0]).await;
-        assert_eq!(&runner.keys()[before..], ["agent.version", "site.remove"]);
+        assert_eq!(&runner.keys()[before..], ["agent.version", "site.owner", "site.remove"]);
         let flag = if drop_database { " --drop-database" } else { "" };
         assert_eq!(
-            runner.history()[before + 1].script,
-            format!("sudo -n /usr/sbin/sokmo-agent site remove {}{flag}", site.id)
+            runner.history()[before + 2].script,
+            format!(
+                "sudo -n /usr/sbin/sokmo-agent --owner {} site remove {}{flag}",
+                site.public_id, site.id
+            )
         );
         let log = AuditLog::query()
             .filter(AuditLog::action.eq("site.delete") & AuditLog::target.eq(&site.domain))
@@ -2065,7 +2230,7 @@ async fn an_old_agent_blocks_removal_before_even_a_remote_database_is_revoked(ap
     assert_eq!(runner.keys(), ["agent.version", "agent.update", "agent.version"]);
     let failed = Site::find_or_fail(site.id).await?;
     assert!(!failed.removing());
-    assert!(failed.removal_error.as_deref().unwrap().contains("0.9.0"));
+    assert!(failed.removal_error.as_deref().unwrap().contains("0.17.0"));
     app.assert_database_has(
         "audit_logs",
         json!({"action":"site.delete","result":"failed","target":site.domain}),
@@ -2092,6 +2257,7 @@ async fn an_old_agent_blocks_removal_before_even_a_remote_database_is_revoked(ap
             "agent.version",
             "agent.update",
             "agent.version",
+            "site.owner",
             "database.revoke",
             "site.remove"
         ]
@@ -2665,6 +2831,12 @@ async fn logins(site: &Site) -> laravel::Result<serde_json::Value> {
 }
 
 async fn remove(app: &Application, owner: &User, site: &Site, drop_database: bool) -> laravel::Result<()> {
+    ask_and_remove(app, owner, site, drop_database).await?;
+    app.assert_model_missing(site).await;
+    Ok(())
+}
+
+async fn ask_and_remove(app: &Application, owner: &User, site: &Site, drop_database: bool) -> laravel::Result<()> {
     app.delete(format!("/sites/{}", site.public_id))
         .signed_in_as(owner)
         .json(json!({
@@ -2675,7 +2847,6 @@ async fn remove(app: &Application, owner: &User, site: &Site, drop_database: boo
     Box::pin(app.job(removal(site).await?).into_future())
         .await
         .assert_succeeded();
-    app.assert_model_missing(site).await;
     Ok(())
 }
 

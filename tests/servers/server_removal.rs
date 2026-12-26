@@ -870,7 +870,7 @@ async fn one_site_is_removed_without_its_dead_database_server(app: Application) 
     let runner = support::FakeRemote::new().install(&app);
     runner.on_key(
         "agent.version",
-        FakeResponse::ok().stdout("sokmo-agent 0.9.0 protocol 1 configured"),
+        FakeResponse::ok().stdout("sokmo-agent 0.17.0 protocol 1 configured"),
     );
     let (owner, team) = support::owner().await?;
     let (mut site, _) = support::site_with_releases(&team, 1).await?;
@@ -903,12 +903,13 @@ async fn one_site_is_removed_without_its_dead_database_server(app: Application) 
         app.job(RemoveSite {
             site_id: site.id,
             removal_id,
+            instead: None,
         })
         .into_future(),
     )
     .await
     .assert_succeeded();
-    assert_eq!(runner.keys(), ["agent.version", "site.remove"]);
+    assert_eq!(runner.keys(), ["agent.version", "site.owner", "site.remove"]);
     app.assert_model_missing(&site).await;
     let entry = diary("site.delete").await?.pop().unwrap();
     assert_eq!(entry.2, Some(json!({"database": "left", "drop_database": false})));

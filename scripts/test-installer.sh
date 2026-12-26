@@ -46,6 +46,7 @@ if mv --version >/dev/null 2>&1; then
     unset -f install
     cmp ops/install.sh "$work/lib/sokmo-update/current/install.sh"
     cmp ops/update.sh "$work/lib/sokmo-update/current/update.sh"
+    cmp ops/restore.sh "$work/lib/sokmo-update/current/restore.sh"
     grep -Fxq 'enable sokmo-update.socket sokmo-update-boot.service' "$work/systemctl"
     grep -Fxq 'restart sokmo-update.socket' "$work/systemctl"
     for line in 'ListenStream=/run/sokmo-update.sock' 'SocketUser=root' 'SocketGroup=sokmo-panel' 'SocketMode=0660' 'Accept=yes' 'MaxConnections=1'; do
@@ -73,7 +74,7 @@ gpg --batch --dearmor < ops/provision/sokmo-archive-keyring.asc | cmp - "$work/p
 
 version=v0.1.0
 mkdir -p "$work"/stage/{public,resources/views,ops/provision} "$work/dist"
-touch "$work"/stage/{sokmo,ops/install.sh,ops/update.sh}
+touch "$work"/stage/{sokmo,ops/install.sh,ops/update.sh,ops/restore.sh}
 tar -czf "$work/dist/$asset" -C "$work/stage" .
 (cd "$work/dist" && { echo "# Sokmo $version"; sha256sum "$asset"; } > SHA256SUMS)
 

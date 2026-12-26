@@ -7,6 +7,32 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+**Going back to a backup of the panel is one command, and it leaves your other sites alone.** The guide had a block to
+paste, which started the panel also when the backup was only half restored.
+
+- `restore.sh`, which the installer puts on the server, restores a backup beside the panel's database while the panel goes
+  on. Only a whole one takes its place, in one step, and the version of the backup has to work with it before anybody
+  reaches the panel again. When anything fails, the panel runs as before, also after a power cut in the middle. When Sokmo
+  cannot make sure of that, the panel stays off and the script says what to do. The database from before stays, and the
+  script says how to remove it ([#839](https://github.com/sokmo-io/sokmo/issues/839)).
+- After that, the panel can know a site by a number that another site on the server has by now. Every command that changes
+  a site by its number now names whose site it means, and the server refuses it for another one. Removing such a site
+  changes nothing on any server and takes it out of the panel only, and the Diary says so. A removal needs
+  sokmo-agent 0.17.0 ([#837](https://github.com/sokmo-io/sokmo/issues/837)).
+- A password change that goes on after a restore no longer writes an older `.env` over a newer one. It stops, says that the
+  server has other settings, and changes nothing there ([#838](https://github.com/sokmo-io/sokmo/issues/838)).
+
+**An update of the panel that goes wrong no longer leaves something behind:**
+
+- The backup from before the first failed try stays until an upgrade works, also on a panel that had no saved settings
+  ([#840](https://github.com/sokmo-io/sokmo/issues/840)).
+- When the disk is full, the last whole report of an update stays. A report that cannot be read ends the update after an
+  hour, so deploys go on ([#841](https://github.com/sokmo-io/sokmo/issues/841)).
+- `--domain` with another domain on a server that has the panel also changes `APP_URL`, so you can sign in there.
+  When that run is cut off, the next one finishes the change ([#842](https://github.com/sokmo-io/sokmo/issues/842)).
+- When the network is away for a moment during a step, the update ends at once as failed, and deploys no longer wait for
+  an hour ([#843](https://github.com/sokmo-io/sokmo/issues/843)).
+
 **Restore tests and second tries survive an interruption.** A restore test that Sokmo stops for a deploy, an
 installation or your own restore goes back in line, also when the server's answer gets lost. It has four hours again to
 start, for up to a day. A test that you stop stays stopped
@@ -1855,6 +1881,11 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 
 ### 0.17.0 — not published
 
+- `sokmo-agent --owner <public ID> <command>` runs a command that changes a site by its number only when that number belongs
+  to the site with this public ID. Otherwise it changes nothing and says that the server has another site under this number.
+  It holds for `unit`, `site remove`, `site keys`, `site release`, `site try`, `site command`, `site pg-ca`,
+  `site database-ca`, `db create`, `db login` and `protection apply`, and without `--owner` they work as before.
+  `site owner <id>` only asks whose the number is.
 - `database status` also names MySQL or MariaDB that is only partly installed: `kind`, `version` and `"unfinished": true`. The
   server takes no other program or version before that one is complete. An older panel leaves this entry out. When the
   agent cannot read the packages of the server, the command fails and does not say that nothing is unfinished.

@@ -76,7 +76,7 @@ it('says why the old password stays, and does not cheer', () => {
     show(change('undoing', { error: 'The app did not restart.', waiting: true }));
     expect(text()).toContain('Sokmo tries again by itself');
     show(change('kept', { error: 'The old password is back.' }));
-    expect(text()).toContain('The app kept its old password');
+    expect(text()).toContain('The password change did not finish');
     expect(button('Try again')).toBeDefined();
     expect(mock.notify).not.toHaveBeenCalled();
 });

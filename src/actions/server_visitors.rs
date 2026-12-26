@@ -10,6 +10,7 @@ use laravel::model::{create, update};
 use laravel::str::Uuid;
 use laravel::time::ToSpan;
 use laravel::validation::{InvalidInput, invalid};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sokmo_engine::agent;
 use sokmo_engine::visitors::{self, Answer, LOGO_LIMIT, OwnPage, VISITORS_AGENT, Visitors};
@@ -19,7 +20,8 @@ use super::status_domains;
 use super::status_images;
 use crate::models::visitor_answer::visitors as all;
 use crate::models::{
-    AuditLog, ImageKind, Server, ServerStatus, SetupStatus, Site, User, VisitorAnswer, VisitorChoice, VisitorQuestion,
+    ActorType, AuditLog, ImageKind, Server, ServerStatus, SetupStatus, Site, User, VisitorAnswer, VisitorChoice,
+    VisitorQuestion,
 };
 use crate::services::commands;
 use crate::services::dns::Resolver;
@@ -45,14 +47,15 @@ pub struct Wish {
 }
 
 /// An answer that was checked, ready for its row.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Checked {
     answer: VisitorChoice,
     site_id: Option<u64>,
     address: Option<String>,
     title: Option<String>,
     text: Option<String>,
-    logo: Option<(Vec<u8>, String)>,
+    /// In base64, with its version.
+    logo: Option<(String, String)>,
 }
 
 /// The server has a web server, and an agent new enough to change what it answers.
@@ -148,7 +151,7 @@ impl Wish {
                         Ok((own, logo)) => {
                             checked.title = Some(own.title);
                             checked.text = Some(own.text).filter(|text| !text.is_empty());
-                            checked.logo = logo;
+                            checked.logo = logo.map(|(bytes, version)| (Base64::encode_string(&bytes), version));
                             None
                         }
                     }
@@ -377,25 +380,40 @@ pub async fn start(server: &Server) -> laravel::Result<()> {
     Ok(())
 }
 
-/// Puts this answer in the place of a site that goes. Its server gets it before the site leaves.
-pub async fn replace(user: &User, server: &Server, site: &Site, answer: &Checked) -> laravel::Result<()> {
-    let questions = VisitorAnswer::by_site(site.id).await?;
-    for question in &questions {
-        answer.keep(server.id, *question, false).await?;
+/// Puts this answer in the place of a site that goes, and gives it to the server before the site leaves.
+pub async fn replace(
+    connection: &Connection,
+    server: &Server,
+    site: &Site,
+    answer: Option<&Checked>,
+) -> laravel::Result<()> {
+    if let Some(answer) = answer {
+        db::transaction(async |_| {
+            let questions = VisitorAnswer::by_site(site.id).await?;
+            if questions.is_empty() {
+                return Ok(());
+            }
+            for question in &questions {
+                answer.keep(server.id, *question, false).await?;
+            }
+            let answers: Vec<_> = questions.iter().map(|question| (*question, answer.clone())).collect();
+            let mut meta = described(&answers).await?;
+            meta["instead_of"] = json!(site.domain);
+            create!(AuditLog {
+                team_id: server.team_id,
+                actor_type: ActorType::Sokmo,
+                actor_name: "Sokmo",
+                action: "server.visitors",
+                target: &server.name,
+                result: "started",
+                meta,
+            })
+            .await?;
+            Ok::<_, laravel::Error>(())
+        })
+        .await?;
     }
-    let answers: Vec<_> = questions.iter().map(|question| (*question, answer.clone())).collect();
-    let mut meta = described(&answers).await?;
-    meta["instead_of"] = json!(site.domain);
-    AuditLog::for_team(
-        user,
-        server.team_id,
-        "server.visitors",
-        &server.name,
-        "started",
-        Some(meta),
-    )
-    .await?;
-    Ok(())
+    apply_waiting(connection, server).await
 }
 
 impl Checked {
@@ -408,7 +426,7 @@ impl Checked {
                 own: self.title.as_ref().map(|title| OwnPage {
                     title: title.clone(),
                     text: self.text.clone().unwrap_or_default(),
-                    logo: self.logo.as_ref().map(|(bytes, _)| Base64::encode_string(bytes)),
+                    logo: self.logo.as_ref().map(|(text, _)| text.clone()),
                 }),
             },
         }
@@ -420,6 +438,7 @@ impl Checked {
 
     async fn keep(&self, server_id: u64, question: VisitorQuestion, applied: bool) -> laravel::Result<()> {
         let (logo, logo_version) = self.logo.clone().unzip();
+        let logo = logo.map(|text| Base64::decode_vec(&text)).transpose()?;
         let applied_at = applied.then(laravel::now);
         let row = VisitorAnswer::query()
             .filter(VisitorAnswer::server_id.eq(server_id) & VisitorAnswer::question.eq(question))

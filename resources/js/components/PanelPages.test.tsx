@@ -839,6 +839,7 @@ it('shows the domain and database outcome in the Diary after site removal', () =
                     },
                     { ...entry, id: 4, target: 'shop.test', meta: { database: 'dropped' } },
                     { ...entry, id: 3, target: 'blog.test', meta: { database: 'kept' } },
+                    { ...entry, id: 2, target: 'docs.test', meta: { database: 'none', number_taken: true } },
                 ]}
                 activity={[]}
                 next_page={null}
@@ -848,6 +849,9 @@ it('shows the domain and database outcome in the Diary after site removal', () =
     expect(document.body.textContent).toContain('store.test and deleted its databases store and store_2.');
     expect(document.body.textContent).toContain('shop.test and deleted its database and role');
     expect(document.body.textContent).toContain('blog.test and kept its database with access revoked');
+    expect(document.body.textContent).toContain(
+        'docs.test from the panel. It was not on its server, so nothing was removed there.',
+    );
 });
 
 it('shows a waiting GitHub deploy and the reason it gave up in the Diary', () => {

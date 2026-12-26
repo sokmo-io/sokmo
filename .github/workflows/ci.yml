@@ -152,9 +152,12 @@ jobs:
               # Every 10th command keeps this short; without STEP it stops at every one.
               run: STEP=10 bash scripts/test-installer-recovery.sh
 
+            - name: Go back to a backup of the panel
+              run: bash scripts/test-restore.sh
+
             - name: bash -n
               run: |
-                  for script in ops/install.sh ops/update.sh ops/provision/*.sh ops/provision/health/*.sh; do
+                  for script in ops/install.sh ops/update.sh ops/restore.sh ops/provision/*.sh ops/provision/health/*.sh; do
                       bash -n "$script"
                   done
 
@@ -162,7 +165,7 @@ jobs:
               run: |
                   command -v shellcheck >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q shellcheck; }
                   shellcheck --version
-                  shellcheck ops/install.sh ops/update.sh ops/provision/*.sh ops/provision/health/*.sh scripts/*.sh crates/sokmo-agent/src/php/*.sh crates/sokmo-agent/src/database/*.sh
+                  shellcheck ops/install.sh ops/update.sh ops/restore.sh ops/provision/*.sh ops/provision/health/*.sh scripts/*.sh crates/sokmo-agent/src/php/*.sh crates/sokmo-agent/src/database/*.sh
 
             # Render the templates as the deploy engine does (crates/sokmo-engine/src/site.rs), with
             # every placeholder in ops/templates/README.md set, then let systemd check the units.

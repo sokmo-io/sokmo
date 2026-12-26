@@ -14,6 +14,7 @@ use app::models::{
     VisitorAnswer, VisitorChoice, VisitorQuestion,
 };
 use app::services::dns::Resolver;
+use app::services::remote::Remote;
 use app::services::ssh_keys;
 use base64ct::{Base64, Encoding};
 use laravel::http::client::Attachment;
@@ -27,6 +28,16 @@ use sokmo_engine::{FakeResponse, FakeRunner};
 
 const HERE: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(203, 0, 113, 10));
 const ELSEWHERE: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(198, 51, 100, 7));
+
+/// The last removal, as a worker reads it from the queue.
+fn from_queue(queue: &queue::QueueFake) -> laravel::Result<RemoveSite> {
+    let pushed = queue.pushed::<RemoveSite>().pop().unwrap();
+    Ok(RemoveSite {
+        site_id: pushed.site_id,
+        removal_id: pushed.removal_id,
+        instead: serde_json::from_value(serde_json::to_value(&pushed.instead)?)?,
+    })
+}
 
 /// Names that a test does not mention lead elsewhere.
 struct FakeDns(HashMap<&'static str, Vec<IpAddr>>);
@@ -400,10 +411,10 @@ async fn a_new_server_starts_with_the_short_page(app: Application) -> laravel::R
 #[laravel::test]
 async fn a_site_that_answers_leaves_another_answer_behind(app: Application) -> laravel::Result<()> {
     let queue = queue::fake();
-    let shop = Shop::new(app, "0.15.0").await?;
+    let shop = Shop::new(app, "0.17.0").await?;
     shop.runner.on_key(
         "agent.version",
-        FakeResponse::ok().stdout("sokmo-agent 0.15.0 protocol 1 configured"),
+        FakeResponse::ok().stdout("sokmo-agent 0.17.0 protocol 1 configured"),
     );
     let site = shop.site("shop.example.com").await?;
     let other = shop.site("blog.example.com").await?;
@@ -442,18 +453,21 @@ async fn a_site_that_answers_leaves_another_answer_behind(app: Application) -> l
     remove(json!({ "answer": "site", "site": other.public_id }))
         .await
         .assert_redirect();
-    let leaving = Site::find_or_fail(site.id).await?;
+    // The upkeep would send what waits, and nobody has asked the server yet whether it is this site.
     let answers = shop.answers().await?;
     assert!(
         answers
             .iter()
-            .all(|answer| answer.site_id == Some(other.id) && answer.applied_at.is_none())
+            .all(|answer| answer.site_id == Some(site.id) && answer.applied_at.is_some())
     );
-    let job = RemoveSite {
-        site_id: site.id,
-        removal_id: leaving.removal_id.or_abort(404)?,
-    };
+    let job = from_queue(&queue)?;
     shop.app.job(job).await.assert_succeeded();
+    let answers = shop.answers().await?;
+    assert!(
+        answers
+            .iter()
+            .all(|answer| answer.site_id == Some(other.id) && answer.applied_at.is_some())
+    );
     let keys = shop.runner.keys();
     let place = |key: &str| keys.iter().rposition(|ran| ran == key);
     assert!(place("visitors.apply") < place("site.remove"), "{keys:?}");
@@ -469,6 +483,41 @@ async fn a_site_that_answers_leaves_another_answer_behind(app: Application) -> l
         .json(json!({ "confirmation": quiet.name, "forget": false }))
         .await
         .assert_redirect();
+    Ok(())
+}
+
+/// After the panel went back to an older database, the number can belong to another site there.
+#[laravel::test]
+async fn a_removal_in_the_panel_only_leaves_what_visitors_see(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let shop = Shop::new(app, "0.17.0").await?;
+    shop.runner.on_key(
+        "agent.version",
+        FakeResponse::ok().stdout("sokmo-agent 0.17.0 protocol 1 configured"),
+    );
+    shop.runner.on_key(
+        "site.owner",
+        FakeResponse::exit(1).stderr("Error: The server has another site under this number"),
+    );
+    let site = shop.site("shop.example.com").await?;
+    let show = json!({ "answer": "site", "site": site.public_id });
+    shop.put(&shop.owner, json!({ "domain": show })).await.assert_redirect();
+    let sent = shop.sent().len();
+    shop.app
+        .delete(format!("/sites/{}", site.public_id))
+        .acting_as(&shop.owner)
+        .with_session(support::backups::confirmed())
+        .json(json!({ "confirmation": site.name, "instead": { "answer": "page" }, "forget": false }))
+        .await
+        .assert_redirect();
+    let job = from_queue(&queue)?;
+    shop.app.job(job).await.assert_succeeded();
+    assert!(Site::find(site.id).await?.is_none());
+    // Without a row, the server keeps the answer that it has, whatever is changed next.
+    assert!(shop.answers().await?.is_empty());
+    let connection = shop.app.resolve::<dyn Remote>().await.connect(&shop.server).await?;
+    server_visitors::apply_waiting(&connection, &shop.server).await?;
+    assert_eq!(shop.sent().len(), sent);
     Ok(())
 }
 

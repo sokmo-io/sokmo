@@ -286,7 +286,7 @@ async fn prepare(remote: &dyn Remote, change: &SiteDomainChange, site: &Site) ->
         .map_err(laravel::Error::msg)?;
     let agent = agent_version(&server);
     Ok(Ready {
-        connection,
+        connection: connection.of_site(None, site),
         before: Version {
             site: before,
             environment,

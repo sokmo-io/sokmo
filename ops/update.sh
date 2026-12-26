@@ -7,7 +7,8 @@
 #                     busy, version (not a version, or not newer) or setup (no saved settings).
 #   run <version>     downloads and checks that release, then lets the release's own installer work.
 #   finish [version]  after a run, however it ended, and at boot: goes back to the release that
-#                     worked if the new one was not proven healthy, and ends the status.
+#                     worked if the new one was not proven healthy, and ends the status. It also ends a
+#                     restore (restore.sh) that was cut off.
 #
 # The panel is not trusted here. It sends a version number and nothing else. The repository and the
 # signing key are the ones in the installed copy of install.sh.
@@ -16,9 +17,10 @@ set -Eeuo pipefail
 # shellcheck source=/dev/null
 source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/install.sh"
 # install.sh sets these.
-: "${user:?}" "${state_dir:?}" "${update_dir:?}" "${rollback_dir:?}" "${settings:?}" "${updating=}" "${staging=}"
+: "${user:?}" "${state_dir:?}" "${update_dir:?}" "${rollback_dir:?}" "${settings:?}" "${restore_note:?}" "${updating=}" "${staging=}"
 
-# The exit code of a run that did not start, so that `finish` leaves the status of another run alone.
+# The exit code of a run that did not start, so that `finish` leaves the status of another run alone. The
+# installer never ends an update with it.
 not_started=75
 
 # Whether an install or update runs now. The lock is free again at once.
@@ -105,6 +107,8 @@ finish() {
     # Another update can have started since. Its status is not ours to end.
     [[ -z $asked || $(status_field to) == "$asked" ]] || return 0
     [[ $state != running ]] || exec >>"$update_dir/log" 2>&1
+    # The same for a restore. It takes the lock itself, and says what is wrong when it cannot finish.
+    [[ ! -f $restore_note ]] || bash "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/restore.sh" finish || true
     exec 9>"$state_dir/lock"
     # When an install over SSH has the lock, it also takes care of the rollback.
     if flock -n 9; then

@@ -4,21 +4,31 @@ use laravel::model::{create, update};
 use laravel::queue::{Queueable, job};
 use laravel::str::Uuid;
 use serde_json::json;
-use sokmo_engine::{RemoteCommand, agent};
+use sokmo_engine::RemoteCommand;
+use sokmo_engine::agent;
 
+use crate::actions::server_visitors::Checked;
 use crate::actions::{
     agent_updates, backups, databases, kept_databases, open_logins, restores, server_builds, server_visitors,
     site_alerts,
 };
-use crate::models::{ActorType, AuditLog, Server, Site};
+use crate::models::{ActorType, AuditLog, Server, Site, VisitorAnswer};
 use crate::notifications;
-use crate::services::{commands, public_http::Resolver, remote::Remote};
+use crate::services::{
+    commands,
+    public_http::Resolver,
+    remote::{Connection, Remote},
+};
 use crate::support::writes::won;
 
 #[derive(Queueable)]
 pub struct RemoveSite {
     pub site_id: u64,
     pub removal_id: Uuid,
+    /// What visitors without a site get in the place of this one. Saved and sent only when the server
+    /// confirmed that the number is of this site.
+    #[serde(default)]
+    pub instead: Option<Checked>,
 }
 
 impl RemoveSite {
@@ -47,13 +57,7 @@ impl RemoveSite {
             return Ok(());
         }
         let site = Site::find_or_fail(self.site_id).await?;
-        if let Err(error) = Box::pin(backups::stop_for_removal(&*remote, &resolver, &site)).await {
-            tracing::warn!(site_id = site.id, %error, "could not stop the backup before the removal");
-        }
-        let result = match Box::pin(end_restores(&*remote, &site)).await {
-            Ok(()) => Box::pin(remove(&*remote, &site)).await,
-            Err(reason) => Err(reason),
-        };
+        let result = Box::pin(self.carry_out(&*remote, &resolver, &site)).await;
         Box::pin(self.finish(result, true)).await
     }
 
@@ -64,6 +68,18 @@ impl RemoveSite {
 }
 
 impl RemoveSite {
+    async fn carry_out(&self, remote: &dyn Remote, resolver: &Resolver, site: &Site) -> Result<Removed, &'static str> {
+        // Before anything else: the number can belong to another site.
+        let Some((app, connection)) = Box::pin(reach(remote, site)).await? else {
+            return Ok(Removed::NumberTaken);
+        };
+        if let Err(error) = Box::pin(backups::stop_for_removal(remote, resolver, site)).await {
+            tracing::warn!(site_id = site.id, %error, "could not stop the backup before the removal");
+        }
+        Box::pin(end_restores(remote, site)).await?;
+        Box::pin(remove(remote, &app, &connection, site, self.instead.as_ref())).await
+    }
+
     pub(crate) fn command(site_id: u64, drop_database: bool) -> RemoteCommand {
         let flag = if drop_database { " --drop-database" } else { "" };
         RemoteCommand {
@@ -80,7 +96,7 @@ impl RemoveSite {
         self.finish(Err(reason), false).await
     }
 
-    async fn finish(&self, result: Result<bool, &'static str>, claimed: bool) -> laravel::Result<()> {
+    async fn finish(&self, result: Result<Removed, &'static str>, claimed: bool) -> laravel::Result<()> {
         db::transaction(async |_| {
             let Some(site) = Site::find(self.site_id).await? else {
                 return Ok(());
@@ -95,13 +111,18 @@ impl RemoveSite {
             else {
                 return Ok(());
             };
-            let left = match result {
-                Ok(left) => left,
+            let removed = match result {
+                Ok(removed) => removed,
                 Err(reason) => return Self::record_failure(&mut site, reason).await,
             };
+            let number_taken = removed == Removed::NumberTaken;
+            // One on a server of its own has the mark of its site, not the number. Nobody touched it.
+            let elsewhere = site.database_server_id.is_some() && site.databases().exists().await?;
+            let left = removed == Removed::DatabaseLeft || (number_taken && elsewhere);
 
             let database = match site.database.as_str() {
                 "none" => "none",
+                _ if number_taken && !elsewhere => "none",
                 // It stood in the folder of the site.
                 "file" => "dropped",
                 _ if left => "left",
@@ -114,10 +135,18 @@ impl RemoveSite {
             {
                 meta["names"] = json!([restore.database_name, restore.copies_named()]);
             }
-            if left {
+            if number_taken {
+                meta["number_taken"] = true.into();
+                // The server shows the site that has the number now. A question without a row keeps its answer.
+                VisitorAnswer::query()
+                    .filter(VisitorAnswer::site_id.eq(site.id))
+                    .delete()
+                    .await?;
+            }
+            if removed == Removed::DatabaseLeft {
                 open_logins::remember(keeper, &site).await?;
             }
-            if site.uses_program() {
+            if site.uses_program() && database != "none" {
                 if database == "dropped" {
                     kept_databases::forget(keeper, &site).await?;
                 } else if site.databases().exists().await? {
@@ -189,8 +218,18 @@ async fn end_restores(remote: &dyn Remote, site: &Site) -> Result<(), &'static s
     }
 }
 
-/// Returns whether the database and its access were left on a server that does not answer.
-async fn remove(remote: &dyn Remote, site: &Site) -> Result<bool, &'static str> {
+/// How a removal ended.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Removed {
+    All,
+    /// The database and its access were left on a server that does not answer.
+    DatabaseLeft,
+    /// The number of the site belongs to another one on its server, so nothing was there to remove.
+    NumberTaken,
+}
+
+/// The server and a connection for this site only, or `None` when its number belongs to another site there.
+async fn reach(remote: &dyn Remote, site: &Site) -> Result<Option<(Server, Connection)>, &'static str> {
     let mut app = Server::query()
         .filter(Server::id.eq(site.server_id) & Server::team_id.eq(site.team_id))
         .first_or_fail()
@@ -209,14 +248,38 @@ async fn remove(remote: &dyn Remote, site: &Site) -> Result<bool, &'static str> 
         agent::REMOVE_SITE_AGENT,
     ))
     .await;
-    if !matches!(version, Ok(Some(v)) if v >= agent::REMOVE_SITE_AGENT) || app.agent_update_error.is_some() {
-        return Err("Removal requires a configured sokmo-agent 0.9.0 or later. Check the server page and retry.");
+    let version = match version {
+        Ok(Some(version)) if version >= agent::REMOVE_SITE_AGENT && app.agent_update_error.is_none() => version,
+        _ => {
+            return Err("Removal requires a configured sokmo-agent 0.17.0 or later. Check the server page and retry.");
+        }
+    };
+    let connection = connection.of_site(Some(version), site);
+    let failed = "Could not ask the server which site this is, so nothing was removed. Check the server and retry.";
+    let said = commands::capture(&*connection.runner, &agent::owner(site.id))
+        .await
+        .map_err(|_| failed)?;
+    if said.succeeded {
+        Ok(Some((app, connection)))
+    } else if said.lines.iter().any(|line| line.contains(agent::NUMBER_TAKEN)) {
+        Ok(None)
+    } else {
+        Err(failed)
     }
-    Box::pin(server_builds::clear_for_removal(&connection, site))
+}
+
+async fn remove(
+    remote: &dyn Remote,
+    app: &Server,
+    connection: &Connection,
+    site: &Site,
+    instead: Option<&Checked>,
+) -> Result<Removed, &'static str> {
+    Box::pin(server_builds::clear_for_removal(connection, site))
         .await
         .map_err(|_| "Could not stop the build of this site. Check the server and retry.")?;
     // What took its place has to be there before it goes.
-    Box::pin(server_visitors::apply_waiting(&connection, &app))
+    Box::pin(server_visitors::replace(connection, app, site, instead))
         .await
         .map_err(|_| "Could not change what visitors without a site see. Check the server and retry.")?;
     let mut left = false;
@@ -241,8 +304,13 @@ async fn remove(remote: &dyn Remote, site: &Site) -> Result<bool, &'static str> 
         }
     }
     let command = RemoveSite::command(site.id, site.drop_database && site.database == "local");
-    commands::require(&connection, &command)
+    let failed = "Could not remove the site on its server. Check the agent and retry.";
+    let removed = commands::capture(&*connection.runner, &command)
         .await
-        .map_err(|_| "Could not remove the site on its server. Check the agent and retry.")?;
-    Ok(left)
+        .map_err(|_| failed)?;
+    match (removed.succeeded, left) {
+        (false, _) => Err(failed),
+        (true, true) => Ok(Removed::DatabaseLeft),
+        (true, false) => Ok(Removed::All),
+    }
 }

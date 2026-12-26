@@ -43,6 +43,14 @@ if [[ ${1:-} == stubs ]]; then
             command cat "$@"
         }
     fi
+    # No room for the last report of an update.
+    if [[ -f $ROOT/no-room-for-report ]]; then
+        printf() {
+            [[ ${FUNCNAME[1]:-} != write_status || ${4:-} != failed ]] || return 1
+            # shellcheck disable=SC2059
+            builtin printf "$@"
+        }
+    fi
     install() {
         local args=()
         while (($# > 0)); do
@@ -146,6 +154,7 @@ if [[ ${1:-} == stubs ]]; then
         fi
         [[ $* != *" -L"* && $url == http://127.0.0.1:8000/up ]]
         [[ ! -f $ROOT/die-at-health ]] || kill -KILL 0
+        [[ ! -f $ROOT/die-at-domain ]] || ! grep -q "$(cat "$ROOT/die-at-domain")" "$app_dir/shared/.env" || kill -KILL 0
         cat "$ROOT/proc/4242/exe.status" 2>/dev/null || cat "$(dirname "$(readlink "$ROOT/proc/4242/exe")")/status"
     }
     # GUARD=1 lists what root itself writes in the panel's home, where it could follow a symlink.
@@ -197,11 +206,11 @@ gpg --batch --quiet --pinentry-mode loopback --passphrase '' --quick-gen-key 'Te
 # Copies install.sh and update.sh to $1, with their absolute paths under $ROOT and the stubs above.
 patch_scripts() {
     mkdir -p "$1"
-    sed -E -e 's|^# ops/update\.sh reads this file.*|source "$SELF" stubs|' \
+    sed -E -e 's|^# ops/update\.sh and ops/restore\.sh read this file.*|source "$SELF" stubs|' \
         -e 's#/(etc/systemd|etc/cron\.d|etc/caddy|etc/nginx|etc/needrestart|usr/local/lib|var/lib/sokmo|var/log/|var/backups|home/|proc/)#$ROOT/\1#g' \
         -e 's#/root/#$ROOT/root/#g' ops/install.sh >"$1/install.sh"
     grep -q '^source "$SELF" stubs$' "$1/install.sh"
-    cp ops/update.sh "$1/"
+    cp ops/update.sh ops/restore.sh "$1/"
 }
 patch_scripts "$work/ops"
 
@@ -228,6 +237,8 @@ build() {
     echo 'printf "%s %s" "$SOKMO_WEB_SERVER" "$SOKMO_WITHOUT_AGENT" >"$ROOT/first-step"' >>"$dir/ops/provision/01-connect.sh"
     echo "$2" >"$dir/status"
     echo "$1" >"$dir/public/name"
+    # A mirror of Ubuntu that does not answer for a moment.
+    echo '[ ! -e "$ROOT/no-network" ] || exit 75' >>"$dir/ops/provision/01-connect.sh"
     cat >"$dir/sokmo" <<'BIN'
 #!/bin/sh
 case "$1" in
@@ -282,13 +293,14 @@ alone() { (set -m; "$@" 2>&1 & wait $!); } 2>/dev/null
 # at command n. A first install takes Caddy here, unless WEB names another one. WEB= names none.
 # $root/log has what the terminal showed, and after it the installer's own log.
 install_panel() {
-    local web=${WEB-caddy} status=0
+    local web=${WEB-caddy} status=0 domain=(--domain "${DOMAIN:-panel.example.com}")
+    [[ -z ${NO_DOMAIN:-} ]] || domain=()
     if [[ -z ${WEB+set} && ( -e $root/var/lib/sokmo-installer/web-server || -e $root/var/lib/sokmo-installer/settings || -L $(panel)/current ) ]]; then
         web=
     fi
     rm -f "$root/stopped" "$root/commands"
     ARCHIVE=$1 STOP_SIGNAL=${2:-} STOP_AT=${3:-0} \
-        alone bash "$work/ops/install.sh" --version "${VERSION:-v1.0.0}" --domain "${DOMAIN:-panel.example.com}" \
+        alone bash "$work/ops/install.sh" --version "${VERSION:-v1.0.0}" "${domain[@]}" \
         ${web:+--web-server "$web"} >"$root/log" 2>&1 || status=$?
     [[ ! -f $root/var/log/sokmo-install.log ]] || cat "$root/var/log/sokmo-install.log" >>"$root/log"
     return "$status"
@@ -496,6 +508,14 @@ status_is() {
         die "the status is $(cat "$file"), not $1 $2 $3 ($4)"
     [[ $(basename "$(readlink "$(panel)/current")") == "$3"-* ]] || die "the status names a release that does not serve ($4)"
     [[ $(stat -c %a "$file") == 640 && $(stat -c %a "$root/var/lib/sokmo-update/log") == 640 ]] || die "modes ($4)"
+}
+backups() { find "$root/var/backups/sokmo" -type f -printf '%f\n' | sort | cut -c7-14 | paste -sd' '; }
+# rename_newest <n>: gives the newest backup the date 2021-01-0n, also where the installer has it on record.
+rename_newest() {
+    local newest name=sokmo-2021010${1}T000000Z-v1.0.0.dump record=$root/var/lib/sokmo-installer/first-backup
+    newest=$(find "$root/var/backups/sokmo" -type f -printf '%f\n' | sort | tail -n 1)
+    mv "$root/var/backups/sokmo/$newest" "$root/var/backups/sokmo/$name"
+    [[ ! -f $record ]] || sed -i "s/^$newest\$/$name/" "$record"
 }
 # A server on v1.0.0 with the updater, and releases of v1.1.0.
 updatable() {
@@ -973,12 +993,101 @@ rm "$root"/var/backups/sokmo/*
 # Two from before the last good install, then five from tries that failed since.
 touch -d 2020-01-01 "$root"/var/backups/sokmo/sokmo-2020010{1,2}T000000Z-v0.1.0.dump
 touch "$root"/var/backups/sokmo/sokmo-2021010{1,2,3,4,5}T000000Z-v1.0.0.dump
-backups() { find "$root/var/backups/sokmo" -type f -printf '%f\n' | sort | cut -c7-14 | paste -sd' '; }
 install_panel rebuilt || die "an upgrade over SSH"
 [[ $(backups) == "20210101 20210104 20210105 $(date -u +%Y)"* ]] || die "kept after failed tries: $(backups)"
 install_panel rebuilt || die "a second upgrade over SSH"
 [[ $(backups) != *20210101* && $(backups | wc -w) -eq 3 ]] || die "kept after a good install: $(backups)"
 echo "ok: no backup, no migration; a bad release goes back; the last three backups and the clean one stay"
+
+# A panel that moved here has its database and .env, and no settings until its first good upgrade.
+updatable "$work/moved"
+rm "$root/var/lib/sokmo-installer/settings"
+for try in 1 2 3 4 5; do
+    if install_panel no-migrate; then die "no-migrate was accepted"; fi
+    # The names have seconds in them.
+    rename_newest "$try"
+done
+[[ $(backups) == '20210101 20210103 20210104 20210105' ]] || die "kept without settings: $(backups)"
+install_panel rebuilt || die "an upgrade without settings"
+[[ ! -e $root/var/lib/sokmo-installer/first-backup ]] || die "the record of the clean backup stays"
+install_panel rebuilt || die "a second upgrade"
+[[ $(backups) != *20210101* ]] || die "the clean backup stays for ever: $(backups)"
+echo "ok: the clean backup of a panel without settings stays until an upgrade worked"
+
+# A restore (scripts/test-restore.sh) that was cut off after it had stopped the panel.
+serving=$(readlink "$(panel)/current")
+printf 'stage=switching\n' >"$root/var/lib/sokmo-installer/restoring"
+if install_panel new; then die "an install during a restore was accepted"; fi
+grep -q 'A restore of the panel was cut off. Run this first: .*restore.sh finish' "$root/log" || die "it does not say what to run"
+[[ $(readlink "$(panel)/current") == "$serving" ]] || die "an install went on during a restore"
+# This one never touched the panel, so an upgrade goes on.
+printf 'stage=filling\n' >"$root/var/lib/sokmo-installer/restoring"
+install_panel rebuilt || die "an install after a restore that changed nothing"
+rm "$root/var/lib/sokmo-installer/restoring"
+echo "ok: no install over a restore that was cut off"
+
+# Somebody corrects the domain of a panel that is there.
+updatable "$work/domain"
+DOMAIN=right.example.com install_panel rebuilt || die "another domain"
+[[ $(grep '^APP_URL=' "$(panel)/shared/.env") == APP_URL=https://right.example.com ]] || die "the panel still answers at the old domain"
+grep -q '^right.example.com {' "$root/etc/caddy/sites/sokmo-panel.caddy" || die "the web server has the old domain"
+grep -qx 'domain=right.example.com' "$root/var/lib/sokmo-installer/settings" || die "the settings have the old domain"
+private "$(panel)/shared/.env" "another domain"
+no_leftovers "another domain"
+# A release that does not start keeps the panel at its old one.
+if DOMAIN=wrong.example.com install_panel broken; then die "broken was accepted"; fi
+[[ $(grep '^APP_URL=' "$(panel)/shared/.env") == APP_URL=https://right.example.com ]] || die "a failed run changed the domain"
+# An update from the panel leaves an address that somebody wrote into .env, and says so.
+sed -i 's|^APP_URL=.*|APP_URL=https://own.example.com|' "$(panel)/shared/.env"
+build new 200 v1.1.0
+update_panel new v1.1.0 || die "an update beside another APP_URL"
+[[ $(grep '^APP_URL=' "$(panel)/shared/.env") == APP_URL=https://own.example.com ]] || die "an update changed APP_URL"
+grep -q 'Run the installer again with --domain' "$root/var/lib/sokmo-update/log" || die "the update does not say that the domains differ"
+echo "ok: --domain on a panel that is there changes the web server, APP_URL and the settings together"
+
+# Cut off between APP_URL and the settings. The next run, over SSH without --domain or from the panel, ends that.
+for next in ssh panel; do
+    updatable "$work/domain-cut-$next"
+    echo right.example.com >"$root/die-at-domain"
+    if DOMAIN=right.example.com install_panel rebuilt; then die "the run was not cut off"; fi
+    rm "$root/die-at-domain"
+    grep -qx 'domain=panel.example.com' "$root/var/lib/sokmo-installer/settings" || die "cut off too late"
+    if [[ $next == ssh ]]; then
+        NO_DOMAIN=1 install_panel rebuilt || die "a run after the cut"
+        grep -q 'changed the domain to right.example.com' "$root/log" || die "it does not say which domain it takes"
+    else
+        build new 200 v1.1.0
+        update_panel new v1.1.0 || die "an update after the cut"
+    fi
+    [[ $(grep '^APP_URL=' "$(panel)/shared/.env") == APP_URL=https://right.example.com ]] || die "APP_URL has the old domain ($next)"
+    grep -q '^right.example.com {' "$root/etc/caddy/sites/sokmo-panel.caddy" || die "the web server has the old domain ($next)"
+    grep -qx 'domain=right.example.com' "$root/var/lib/sokmo-installer/settings" || die "the settings have the old domain ($next)"
+    [[ ! -e $root/var/lib/sokmo-installer/domain-change ]] || die "the note stays ($next)"
+done
+echo "ok: a change of the domain that was cut off is finished by the next run"
+
+updatable "$work/no-network"
+touch "$root/no-network"
+fails_at prepare "a step without a network"
+rm "$root/no-network"
+update_panel new v1.1.0 || die "the network is back"
+echo "ok: a network that is away for a moment ends the update at once"
+
+# The disk is full until the end, so the last good report has to stay.
+updatable "$work/no-room"
+rm -rf "$root/build/new"
+cp -a "$root/build/no-migrate" "$root/build/new"
+pack new v1.1.0
+touch "$root/no-room-for-report"
+ARCHIVE=new updater run v1.1.0 && die "no-migrate was accepted"
+EXIT_STATUS=3 updater finish v1.1.0 && die "a report that was not written went unnoticed"
+serves good "no room for the report"
+status_is running migrate v1.0.0 "no room for the report"
+no_leftovers "no room for the report"
+rm "$root/no-room-for-report"
+boot || die "boot"
+status_is failed migrate v1.0.0 "room again"
+echo "ok: a full disk keeps the last whole report"
 
 # The panel's user plants symlinks. Root must not write through them.
 updatable "$work/links"

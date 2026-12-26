@@ -1387,6 +1387,8 @@ export interface AuditMeta {
     database?: 'dropped' | 'kept' | 'left' | 'none';
     /** Only the panel’s records went, because the server did not answer. */
     panel_only?: boolean;
+    /** The server had another site under the number of this one, and kept it. */
+    number_taken?: boolean;
     sites?: number;
     /** The PHP version that was removed from a server, or the version of `program`. */
     version?: string;

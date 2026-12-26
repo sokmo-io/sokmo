@@ -85,7 +85,7 @@ function News({ change }: { change?: PasswordChange | null }) {
             );
         case 'kept':
             return (
-                <Line mark={<StatusMark tone="warn" size={9} />} title="The app kept its old password">
+                <Line mark={<StatusMark tone="warn" size={9} />} title="The password change did not finish">
                     {change.error}
                 </Line>
             );

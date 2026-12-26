@@ -652,6 +652,34 @@ async fn an_update_never_stays_running_for_ever(app: Application) -> laravel::Re
     Ok(())
 }
 
+/// A disk that was full when the updater wrote its last words.
+#[laravel::test]
+async fn a_report_that_cannot_be_read_does_not_hold_deploys_back_for_ever(app: Application) -> laravel::Result<()> {
+    let processes = process::fake();
+    let server = Server::new(&app, "")?;
+    let (owner, _) = support::owner().await?;
+    let updater = server.updater();
+    for damaged in [Some(""), Some("{\"from\":\"v0.1.0\",\"to\""), None] {
+        run(Running).await?;
+        match damaged {
+            Some(text) => std::fs::write(server.directory.path().join("status.json"), text)?,
+            // Whole, with a time that does not exist.
+            None => server.report(json!({ "updated_at": i64::MAX }))?,
+        }
+        app.travel(59.minutes());
+        panel_updates::follow_up(&updater).await?;
+        assert_eq!(latest().await?.status, Running);
+        app.get("/settings/about").acting_as(&owner).await.assert_ok();
+        app.travel(2.minutes());
+        panel_updates::follow_up(&updater).await?;
+        let ended = latest().await?;
+        assert_eq!((ended.status, ended.queues_paused), (Failed, false));
+        assert!(ended.error.unwrap().contains("went silent"));
+    }
+    assert_eq!(queue_commands(&processes), [&RESUMED[2..]; 3].concat());
+    Ok(())
+}
+
 #[laravel::test]
 async fn a_waiting_update_is_queued_again_and_gives_up_after_four_hours(app: Application) -> laravel::Result<()> {
     let queue = queue::fake();

@@ -880,6 +880,7 @@ impl Run {
             _ => return Err(away()),
         };
         Box::pin(agent_updates::ready_for(&app, &mut server, site)).await?;
+        let app = app.of_site(Some(version), site);
         let target = site
             .target()
             .map_err(|_| format!("The settings of {} are not complete.", site.name))?;

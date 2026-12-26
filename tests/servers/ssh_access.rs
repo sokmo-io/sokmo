@@ -33,6 +33,43 @@ async fn agent_site(team: &app::models::Team) -> laravel::Result<Site> {
     Ok(site)
 }
 
+/// Until its setup worked, the number of a site can belong to another one on the server.
+#[laravel::test]
+async fn keys_go_only_to_the_site_that_has_the_number(app: Application) -> laravel::Result<()> {
+    use app::models::SetupStatus::{self, Failed, Ok as Done};
+    let (_, team) = support::owner().await?;
+    for (version, setup, sent) in [
+        ("0.16.0", Failed, false),
+        ("0.16.0", Done, true),
+        ("0.17.0", Failed, true),
+        ("0.17.0", Done, true),
+    ] {
+        let remote = support::FakeRemote::new();
+        let runner = remote.runner();
+        let agent = format!("sokmo-agent {version} protocol 1 configured");
+        runner.on_key("agent.version", sokmo_engine::FakeResponse::ok().stdout(agent));
+        let mut site = agent_site(&team).await?;
+        let setup: SetupStatus = setup;
+        update!(site {
+            setup_status: setup,
+            ssh_keys_version: 1i64,
+        })
+        .await?;
+        let done = app::actions::site_keys::sync(&remote, &site).await;
+        assert_eq!(done.is_ok(), sent, "{version} {setup:?}");
+        let history = runner.history();
+        let keys = history.iter().find(|command| command.key == "site.keys");
+        assert_eq!(keys.is_some(), sent);
+        // By what the server says, not by the older version that the panel saved.
+        if let Some(keys) = keys {
+            let owner = format!("--owner {} site keys", site.public_id);
+            assert_eq!(keys.script.contains(&owner), version == "0.17.0");
+        }
+    }
+    let _ = app;
+    Ok(())
+}
+
 fn sent_version(runner: &FakeRunner) -> u64 {
     let command = runner
         .history()

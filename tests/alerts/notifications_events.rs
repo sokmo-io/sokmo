@@ -637,6 +637,7 @@ async fn removal_failure_notifies_subscribed_channels_without_ssh_details(app: A
     app.job(app::jobs::RemoveSite {
         site_id: site.id,
         removal_id: queued.removal_id.unwrap(),
+        instead: None,
     })
     .await
     .assert_succeeded();

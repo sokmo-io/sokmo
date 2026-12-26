@@ -93,6 +93,7 @@ async fn bring(connection: &Connection, server: &Server, sites: &mut [Site]) -> 
             let Some(mut now) = Site::find(id).await? else {
                 return Ok(());
             };
+            let connection = &connection.of_site(None, &now);
             match now.setup_status {
                 _ if now.setup_waiting_at.is_some() => {}
                 SetupStatus::Ok => {

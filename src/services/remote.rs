@@ -18,11 +18,15 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use laravel::container::singleton;
-use sokmo_engine::{HealthChecker, HttpHealthChecker, Place, Runner, ServerTarget, SshOptions, SshRunner};
+use sokmo_engine::{
+    HealthChecker, HttpHealthChecker, Place, RemoteCommand, Runner, RunnerError, RunningCommand, ServerTarget,
+    SshOptions, SshRunner, agent,
+};
 use tempfile::NamedTempFile;
+use tokio::sync::OnceCell;
 
 use crate::config::sokmo::Sokmo;
-use crate::models::{Server, ServerStatus};
+use crate::models::{Server, ServerStatus, Site};
 use crate::services::public_http::{Reach, gives_credentials, is_public_ip};
 use crate::services::ssh_keys;
 
@@ -35,7 +39,47 @@ pub struct Connection {
     pub runner: Arc<dyn Runner>,
     /// Holds the decrypted key file and the server's `known_hosts` file; dropping them deletes
     /// the files.
-    _files: Vec<NamedTempFile>,
+    _files: Arc<Vec<NamedTempFile>>,
+}
+
+/// Names the owner of one site in every command that knows the site only by its number.
+struct Owned {
+    runner: Arc<dyn Runner>,
+    owner: String,
+    /// Whether the agent can compare owners.
+    compares: OnceCell<bool>,
+}
+
+impl Owned {
+    async fn command(&self, command: &RemoteCommand) -> Result<RemoteCommand, RunnerError> {
+        let owned = agent::owned(command.clone(), &self.owner).map_err(RunnerError::Invalid)?;
+        if owned.script == command.script || *self.compares.get_or_try_init(|| self.ask()).await? {
+            return Ok(owned);
+        }
+        Ok(command.clone())
+    }
+
+    /// Only an agent that says it is older gets a command without the owner.
+    async fn ask(&self) -> Result<bool, RunnerError> {
+        let mut running = self.runner.run(&agent::version()).await?;
+        let mut version = None;
+        while let Some(line) = running.next_line().await {
+            version = version.or_else(|| agent::parse_version(&line.text));
+        }
+        running.wait().await?;
+        Ok(version.is_none_or(|version| version >= agent::OWNER_AGENT))
+    }
+}
+
+#[async_trait]
+impl Runner for Owned {
+    async fn run(&self, command: &RemoteCommand) -> Result<RunningCommand, RunnerError> {
+        self.runner.run(&self.command(command).await?).await
+    }
+
+    async fn follow(&self, command: &RemoteCommand) -> Result<RunningCommand, RunnerError> {
+        self.runner.follow(&self.command(command).await?).await
+    }
 }
 
 impl Connection {
@@ -48,7 +92,28 @@ impl Connection {
         Self {
             target,
             runner,
-            _files: Vec::new(),
+            _files: Arc::default(),
+        }
+    }
+
+    /// The same connection for work on one site: the agent changes nothing when the site's number belongs to
+    /// another one. An older agent cannot compare them, but it did so at the end of the site's setup. `reported` is
+    /// the version that the server just said. Without it, the server is asked before the first such command: what
+    /// the panel saved can be older.
+    pub fn of_site(&self, reported: Option<(u64, u64, u64)>, site: &Site) -> Self {
+        let runner = if self.agent() {
+            Arc::new(Owned {
+                runner: Arc::clone(&self.runner),
+                owner: site.public_id.to_string(),
+                compares: OnceCell::new_with(reported.map(|version| version >= agent::OWNER_AGENT)),
+            })
+        } else {
+            Arc::clone(&self.runner)
+        };
+        Self {
+            target: self.target.clone(),
+            runner,
+            _files: Arc::clone(&self._files),
         }
     }
 }
@@ -237,7 +302,7 @@ impl Remote for SshRemote {
         Ok(Connection {
             target,
             runner: Arc::new(runner),
-            _files: vec![key, known_hosts],
+            _files: Arc::new(vec![key, known_hosts]),
         })
     }
 

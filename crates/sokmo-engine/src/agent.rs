@@ -625,6 +625,33 @@ mod version_tests {
     }
 
     #[test]
+    fn a_command_for_a_site_names_its_owner_wherever_it_has_only_the_number() {
+        let command = |script: &str| RemoteCommand {
+            script: script.into(),
+            ..version()
+        };
+        for name in BY_NUMBER {
+            let plain = command(&format!("set -eu\n{HELPER} {name} 41 x\n{HELPER} {name} 41 y\n"));
+            assert_eq!(
+                owned(plain, "owner-1").unwrap().script,
+                format!("set -eu\n{HELPER} --owner owner-1 {name} 41 x\n{HELPER} --owner owner-1 {name} 41 y\n")
+            );
+        }
+        for other in [
+            "version",
+            "site apply",
+            "site look 41 /up 5",
+            "job start",
+            "db remote",
+            "build start",
+        ] {
+            let plain = command(&format!("{HELPER} {other}"));
+            assert_eq!(owned(plain.clone(), "owner-1").unwrap().script, plain.script);
+        }
+        assert!(owned(version(), "x; id").is_err());
+    }
+
+    #[test]
     fn a_request_without_a_web_server_means_caddy_and_an_unknown_one_is_refused() {
         // What panels before this field send, and what agents before it accept.
         let plain = r#"{"id":1,"owner":"owner-1","slug":"shop","domain":"shop.example.com","aliases":[],"www_redirect":false,"port":8001,"binary_name":"shop","workers":1,"queues":[]}"#;
@@ -858,8 +885,59 @@ pub fn restart_environment(site: &SiteTarget) -> RemoteCommand {
     command
 }
 
-/// Full site cleanup and optional removal of the local database.
-pub const REMOVE_SITE_AGENT: (u64, u64, u64) = (0, 9, 0);
+/// Full site cleanup and optional removal of the local database, of no other site: see [`owned`].
+pub const REMOVE_SITE_AGENT: (u64, u64, u64) = OWNER_AGENT;
+
+/// Compare the owner of a site before a command changes it: see [`owned`].
+pub const OWNER_AGENT: (u64, u64, u64) = (0, 17, 0);
+
+/// What the agent says when a site has another owner than the panel thinks. After the panel went back to an
+/// older database, a new site can get the number of one that is still on the server.
+pub const NUMBER_TAKEN: &str = "The server has another site under this number";
+
+/// The commands that change a site and know it only by its number, which comes next, and the one that only asks:
+/// see [`owner`].
+pub const BY_NUMBER: [&str; 12] = [
+    "unit",
+    "site owner",
+    "site remove",
+    "site keys",
+    "site release",
+    "site try",
+    "site command",
+    "site pg-ca",
+    "site database-ca",
+    "db create",
+    "db login",
+    "protection apply",
+];
+
+/// The same command, for the site of this owner only. The agent changes nothing when the number belongs to
+/// another one, and says [`NUMBER_TAKEN`]. Needs [`OWNER_AGENT`].
+pub fn owned(mut command: RemoteCommand, owner: &str) -> Result<RemoteCommand, ValidationError> {
+    if !crate::database::valid_owner(owner) {
+        return Err(ValidationError::Registration);
+    }
+    for name in BY_NUMBER {
+        let plain = format!("{HELPER} {name} ");
+        let checked = format!("{HELPER} --owner {owner} {name} ");
+        command.script = command.script.replace(&plain, &checked);
+    }
+    Ok(command)
+}
+
+/// Asks whether the number belongs to another site, and changes nothing. It says [`NUMBER_TAKEN`] then. Only with
+/// the owner, see [`owned`]. Needs [`OWNER_AGENT`].
+pub fn owner(site_id: u64) -> RemoteCommand {
+    RemoteCommand {
+        key: "site.owner".into(),
+        script: format!("{HELPER} site owner {site_id}"),
+        display: format!("See whose number {site_id} is"),
+        stdin: None,
+        // It waits for its turn, as a removal does.
+        timeout: std::time::Duration::from_secs(180),
+    }
+}
 
 /// Give a site that has no database yet another name for it. Older agents hold a site to its first one.
 pub const DATABASE_NAME_AGENT: (u64, u64, u64) = (0, 15, 0);

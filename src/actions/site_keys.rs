@@ -16,7 +16,7 @@ use sokmo_engine::agent;
 
 use super::agent_updates;
 use crate::jobs::SyncSiteKeys;
-use crate::models::{AuditLog, Server, Site, SiteSshKey, SshKey, User};
+use crate::models::{AuditLog, Server, SetupStatus, Site, SiteSshKey, SshKey, User};
 use crate::services::commands::require;
 use crate::services::remote::{Connection, Remote};
 
@@ -155,13 +155,22 @@ pub async fn placement_changed(site: &mut Site) -> laravel::Result<()> {
 async fn sync_over(connection: &Connection, server: &mut Server, site: &Site, now: bool) -> laravel::Result<usize> {
     may_take_keys(server)?;
     // The agent first: an update can take minutes, and the list must be read after it.
+    let needs = agent_for(site);
     let version = if now {
-        agent_updates::keep_current_now(connection, server, agent::REQUIRED_AGENT).await?
+        agent_updates::keep_current_now(connection, server, needs).await?
     } else {
-        agent_updates::keep_current_for_keys(connection, server).await?
+        agent_updates::keep_current_for_keys(connection, server, needs).await?
     };
     new_enough(server, version)?;
-    send_keys(connection, site).await
+    send_keys(connection, version, site).await
+}
+
+/// A setup that worked compared the owner of the site's number. Before that it can be the number of another site.
+fn agent_for(site: &Site) -> (u64, u64, u64) {
+    match site.setup_status {
+        SetupStatus::Ok => agent::REQUIRED_AGENT,
+        _ => agent::OWNER_AGENT,
+    }
 }
 
 fn may_take_keys(server: &Server) -> laravel::Result<()> {
@@ -182,11 +191,17 @@ fn new_enough(server: &Server, version: Option<(u64, u64, u64)>) -> laravel::Res
     Ok(())
 }
 
-async fn send_keys(connection: &Connection, site: &Site) -> laravel::Result<usize> {
+/// `agent` is the version that the server just said.
+async fn send_keys(connection: &Connection, agent: Option<(u64, u64, u64)>, site: &Site) -> laravel::Result<usize> {
     // The version is read before the list. The agent refuses a version older than the last it
     // applied, so if a later change was applied meanwhile this list is ignored, never applied
     // over it.
     let site = Site::find_or_fail(site.id).await?;
+    if agent.is_none_or(|agent| agent < agent_for(&site)) {
+        return Err(laravel::Error::msg(
+            "The setup of this site did not finish, so no SSH key was changed. Finish the setup first.",
+        ));
+    }
     let version = site.ssh_keys_version;
     let lines = granted_lines(&site).await?;
     let count = lines.len();
@@ -197,7 +212,8 @@ async fn send_keys(connection: &Connection, site: &Site) -> laravel::Result<usiz
         database_address: super::databases::tunnel_address(&site),
         database_kind: site.database_program(),
     };
-    require(connection, &agent::site_keys(site.id, request)?).await?;
+    let connection = connection.of_site(agent, &site);
+    require(&connection, &agent::site_keys(site.id, request)?).await?;
     Site::query()
         .filter(Site::id.eq(site.id) & Site::ssh_keys_synced_version.lt(version))
         .update()
@@ -258,7 +274,11 @@ pub async fn reconcile(
         Some(found) if found >= needs => Ok(version),
         _ => agent_updates::keep_current(connection, server).await,
     };
-    let agent = may_take_keys(server).and_then(|()| new_enough(server, version?));
+    let agent = may_take_keys(server).and_then(|()| {
+        let version = version?;
+        new_enough(server, version)?;
+        Ok(version)
+    });
     let started = std::time::Instant::now();
     for site in behind {
         // Leave two minutes for the last write. Outstanding grants stay pending for the next poll.
@@ -266,7 +286,7 @@ pub async fn reconcile(
             break;
         }
         let result = match &agent {
-            Ok(()) => send_keys(connection, &site).await,
+            Ok(version) => send_keys(connection, *version, &site).await,
             Err(error) => Err(error.clone()),
         };
         if let Err(error) = result {

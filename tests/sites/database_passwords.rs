@@ -17,7 +17,7 @@ use laravel::db;
 use laravel::model::{create, update};
 use laravel::queue;
 use laravel::testing::prelude::*;
-use sokmo_engine::{FakeHealth, FakeHealthChecker, FakeResponse, FakeRunner, RemoteCommand};
+use sokmo_engine::{ENV_NOT_KNOWN, FakeHealth, FakeHealthChecker, FakeResponse, FakeRunner, RemoteCommand};
 
 const OLD: &str = "OldOldOldOldOldOldOldOldOldOld12";
 const SWITCH: &str = "site.database.password";
@@ -187,6 +187,7 @@ async fn the_app_gets_a_new_password_everywhere_and_nobody_reads_it(app: Applica
         runner.keys(),
         [
             "agent.version",
+            "site.env",
             "site.command",
             "site.database",
             "site.env",
@@ -199,9 +200,9 @@ async fn the_app_gets_a_new_password_everywhere_and_nobody_reads_it(app: Applica
     assert_places(&runner, &new);
     let history = runner.history();
     // The old one is set first, to see that the way back works.
-    assert!(stdin(&history[2]).contains(OLD));
+    assert!(stdin(&history[3]).contains(OLD));
     // No other command, and no other connection, between the password and the restart.
-    let switch = &history[4];
+    let switch = &history[5];
     let id = site.id;
     let set = switch.script.find(&format!("db create {id}\n")).unwrap();
     assert!(
@@ -492,7 +493,8 @@ async fn nothing_changes_when_postgresql_refuses_or_the_app_is_down(app: Applica
     runner.on_key("site.database", FakeResponse::exit(1).stderr(OLD));
     let (first, _) = asked(&app, &owner, &site).await?;
     run(&app, &first).await;
-    assert!(!runner.keys().iter().any(|key| key == "site.env" || key == SWITCH));
+    assert!(!runner.keys().iter().any(|key| key == SWITCH));
+    assert_eq!(last_places(&runner).1.as_deref(), Some(OLD));
     assert_kept(
         &site,
         "PostgreSQL did not take a password from Sokmo. Nothing was changed.",
@@ -535,7 +537,8 @@ async fn a_failure_at_any_step_puts_the_old_password_back(app: Application) -> l
     ] {
         let runner = support::FakeRemote::new().install(&app);
         agent(&runner, "0.15.0");
-        at_time(&runner, key, 1, answer);
+        // The first time, the environment is only compared.
+        at_time(&runner, key, if key == "site.env" { 2 } else { 1 }, answer);
         takes_it(&runner);
         let (first, _) = asked(&app, &owner, &site).await?;
         run(&app, &first).await;
@@ -693,6 +696,53 @@ async fn a_run_that_died_is_taken_up_and_goes_back(app: Application) -> laravel:
         "Sokmo stopped before the new password was in use. The old password is back",
     )
     .await
+}
+
+/// The panel's database can come from a copy of the moment when a password changed. The server went on since.
+#[laravel::test]
+async fn a_change_from_an_older_copy_of_the_panel_leaves_newer_settings_alone(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    for state in [
+        PasswordChangeState::Queued,
+        PasswordChangeState::Running,
+        PasswordChangeState::Undoing,
+    ] {
+        let (owner, site) = live().await?;
+        let runner = support::FakeRemote::new().install(&app);
+        agent(&runner, "0.15.0");
+        takes_it(&runner);
+        runner.on(
+            |command| command.key == "site.env" && command.script.contains(ENV_NOT_KNOWN),
+            FakeResponse::exit(6).stderr(ENV_NOT_KNOWN),
+        );
+        let (mut first, new) = asked(&app, &owner, &site).await?;
+        update!(first { state: state }).await?;
+        app.travel(1.minute());
+        recovery::recover_lost_runs().await?;
+        run(&app, &first).await;
+
+        // Neither the login nor the app is touched, and the script knows only what the panel wrote itself.
+        let keys = runner.keys();
+        assert!(
+            !keys.iter().any(|key| key == SWITCH || key == "site.database"),
+            "{state:?} {keys:?}"
+        );
+        let env = runner
+            .history()
+            .into_iter()
+            .find(|command| command.key == "site.env")
+            .unwrap();
+        let known = if state == PasswordChangeState::Queued { 1 } else { 2 };
+        assert_eq!(env.script.matches(":none|").count(), known, "{state:?}");
+        assert!(!env.script.contains(OLD) && !env.script.contains(&new));
+        assert_kept(&site, "The .env on the server has other settings than Sokmo.").await?;
+        let commands = runner.keys().len();
+        app.travel(1.hour());
+        recovery::recover_lost_runs().await?;
+        run(&app, &first).await;
+        assert_eq!(runner.keys().len(), commands);
+    }
+    Ok(())
 }
 
 #[laravel::test]
@@ -933,7 +983,8 @@ async fn a_database_server_that_closed_the_access_opens_it_again(app: Applicatio
     let (first, _) = asked(&app, &owner, &site).await?;
     run(&app, &first).await;
     assert_kept(&site, "Nothing was changed.").await?;
-    assert!(!runner.keys().iter().any(|key| key == "site.env"));
+    assert_eq!(runner.keys().iter().filter(|key| *key == "site.env").count(), 1);
+    assert_eq!(last_places(&runner).1.as_deref(), Some(OLD));
 
     let runner = support::FakeRemote::new().install(&app);
     agent(&runner, "0.15.0");
@@ -1036,6 +1087,8 @@ async fn a_run_that_was_taken_over_never_sets_the_new_password(app: Application)
     let (first, new) = asked(&app, &owner, &site).await?;
     let other = laravel::str::uuid();
     let taken = async {
+        paused.started.notified().await;
+        paused.resume.notify_one();
         paused.started.notified().await;
         let mut change = change(&site).await?;
         update!(change {

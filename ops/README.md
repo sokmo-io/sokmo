@@ -115,7 +115,7 @@ The root script installs `/usr/sbin/sokmo-agent` (root, 0755, from the package; 
 
 If the connection drops during the final key removal, check which key is still authorized before retrying. Restore only the panel’s bootstrap public key from the server page if needed. The panel retains the encrypted candidate during this transition. Once switched, verify that the old key fails on both accounts, your own login still works, and `sudo -l -U sokmo` lists only the agent as root and dash as members of `sokmo-sites`. Keep that group exclusive to managed site users.
 
-Server-level operations include `reboot-window on|off` and `postgres restart`. From 0.11.0, `job start` (a JSON `sokmo_engine::job::JobRequest` on stdin), `job status <id>` and `job stop <id>` handle [jobs](../docs/architecture.md#jobs-on-a-server); test them on a disposable server with `scripts/test-agent-jobs.sh`. From 0.12.0, jobs also install and remove [PHP versions](../docs/architecture.md#php-on-a-server). `php status` prints them as JSON; `php terminal <version>` (0.14.0) chooses what `php` is outside the folders of sites; `php refresh` moves running sites to updated PHP files and is called by apt. Test those with `scripts/test-agent-php.sh`. From 0.15.0, jobs also restore a backup into a new database, switch to it and remove a copy; test them with `scripts/test-agent-restore.sh`. Also from 0.15.0, `log web-server|postgresql|mysql|system|agent <lines> json|follow [cursor]` reads a [log of the server](#logs-of-the-server); test it with `scripts/test-agent-logs.sh`. A job installs [MySQL](../docs/architecture.md#mysql-on-a-server), `database status` lists the database programs and `database restart postgresql|mysql` restarts one that waits for it; test them with `scripts/test-agent-mysql.sh`. The agent reads at most 64 KiB of JSON, and 1 MiB for `job start`, because a backup brings one signature per part. `site apply` accepts the settings in `sokmo_engine::agent::SiteSpec`. `db create <id>` accepts a JSON object containing a password. `version`, `unit <id> restart|start|stop|is-active web|workers|all`, `journal <id> web|worker|scheduler <lines>` and `site remove <id> [--drop-database]` take no stdin. From 0.9.0, removal deletes the entire site directory, including shared storage and secrets. It also deletes the last site's Unix account, group and home. The optional flag permanently drops the owned local PostgreSQL database and role. Without it the database stays and login is disabled. No backup is made. The panel can update the agent package through this interface. It can install and remove the packages of PHP 8.3 to 8.6, and install MySQL. It cannot change other packages, except for what these need, change the firewall or run arbitrary root scripts.
+Server-level operations include `reboot-window on|off` and `postgres restart`. From 0.11.0, `job start` (a JSON `sokmo_engine::job::JobRequest` on stdin), `job status <id>` and `job stop <id>` handle [jobs](../docs/architecture.md#jobs-on-a-server); test them on a disposable server with `scripts/test-agent-jobs.sh`. From 0.12.0, jobs also install and remove [PHP versions](../docs/architecture.md#php-on-a-server). `php status` prints them as JSON; `php terminal <version>` (0.14.0) chooses what `php` is outside the folders of sites; `php refresh` moves running sites to updated PHP files and is called by apt. Test those with `scripts/test-agent-php.sh`. From 0.15.0, jobs also restore a backup into a new database, switch to it and remove a copy; test them with `scripts/test-agent-restore.sh`. Also from 0.15.0, `log web-server|postgresql|mysql|system|agent <lines> json|follow [cursor]` reads a [log of the server](#logs-of-the-server); test it with `scripts/test-agent-logs.sh`. A job installs [MySQL](../docs/architecture.md#mysql-on-a-server), `database status` lists the database programs and `database restart postgresql|mysql` restarts one that waits for it; test them with `scripts/test-agent-mysql.sh`. The agent reads at most 64 KiB of JSON, and 1 MiB for `job start`, because a backup brings one signature per part. `site apply` accepts the settings in `sokmo_engine::agent::SiteSpec`. `db create <id>` accepts a JSON object containing a password. `version`, `unit <id> restart|start|stop|is-active web|workers|all`, `journal <id> web|worker|scheduler <lines>` and `site remove <id> [--drop-database]` take no stdin. From 0.17.0, a command that changes a site by its number takes `--owner <public ID>` before its name, as `sokmo-agent --owner <public ID> site remove <id>`. When the number belongs to another site, it changes nothing and says so. `sokmo-agent --owner <public ID> site owner <id>` only asks that. From 0.9.0, removal deletes the entire site directory, including shared storage and secrets. It also deletes the last site's Unix account, group and home. The optional flag permanently drops the owned local PostgreSQL database and role. Without it the database stays and login is disabled. No backup is made. The panel can update the agent package through this interface. It can install and remove the packages of PHP 8.3 to 8.6, and install MySQL. It cannot change other packages, except for what these need, change the firewall or run arbitrary root scripts.
 
 ### Logs of the server
 
@@ -369,7 +369,7 @@ That script is `public/install.sh` of the [website](https://github.com/sokmo-io/
 
 - **Server.** Less than 900 MB of memory or 2 GB of free disk is refused, as in step 1. With less than 4 GB of disk it asks first, because step 2 may then leave out the swap file. It also asks before it replaces the configuration of an Nginx or Caddy that runs there, and refuses when another program has port 80 or 443.
 - **Domain.** The A and AAAA records are compared with the public addresses of the server's interfaces. A server that has only a private address is told where the domain leads, without a verdict, and so is a domain behind Cloudflare's proxy. A person can look again, go on or type another domain.
-- **Later runs.** With `/var/lib/sokmo-installer/settings` there are no questions: the domain and the email come from there, and the run is an update. A first install that did not finish offers its answers again (`settings.asked`, root only). With another domain than before, `APP_URL` in `.env` follows once the new release is healthy. Settings without a usable domain count as missing.
+- **Later runs.** With `/var/lib/sokmo-installer/settings` there are no questions: the domain and the email come from there, and the run is an update. When a run with another `--domain` was cut off, the next one finishes that change. A first install that did not finish offers its answers again (`settings.asked`, root only). With another domain than before, which a person typed or gave with `--domain`, `APP_URL` in `.env` follows once the new release is healthy. Settings without a usable domain count as missing.
 
 With `--domain` nothing is asked. Without it and without a terminal, the installer stops with exit code 2.
 
@@ -379,7 +379,7 @@ Options:
 
 | Option | |
 |---|---|
-| `--domain` | The panel's domain. Required without a terminal |
+| `--domain` | The panel's domain. Required without a terminal. On a server that has the panel, it moves the panel to that domain |
 | `--email` | Your contact address for Let's Encrypt. Optional. Since June 2025 it [sends no warning](https://letsencrypt.org/2025/06/26/expiration-notification-service-has-ended) before a certificate expires |
 | `--web-server` | `nginx` (default) or `caddy`: what serves the panel. Only the first install can choose. Updates keep it. The installer refuses another one, one beside a web server that already runs, and, without this option, a server where Nginx runs already |
 | `--version` | A release tag. Default: the newest release |
@@ -405,7 +405,7 @@ An owner starts it in Settings, About. The panel has no root rights: it sends a 
 | `/run/sokmo-update.sock` | Only root and `sokmo-panel` can connect. Takes one line, such as `v0.2.0`, and answers `accepted`, `refused busy`, `refused version` or `refused setup` |
 | `sokmo-update@.service` | Reads the line and answers it |
 | `sokmo-update-run@.service` | The update. It goes on when the panel restarts or the connection is lost, and stops after 50 minutes at the latest |
-| `sokmo-update-boot.service` | At boot, goes back to the old release if a restart cut an update or an install off |
+| `sokmo-update-boot.service` | At boot, goes back to the old release if a restart cut an update or an install off, and finishes or undoes a [restore](#database-backups) |
 | `/usr/local/lib/sokmo-update/current/` | The updater and its own copy of the installer, with the signing key it trusts. Root only |
 | `/var/lib/sokmo-update/status.json` | The progress, which the panel shows. The panel can read it, not change it |
 | `/var/lib/sokmo-update/log` | Everything the last update printed |
@@ -436,28 +436,40 @@ It takes the domain, the email and the web server of the first install. Without 
 
 ### Database backups
 
-Every upgrade, from the panel or over SSH, saves the database before the migrations run. The files are in `/var/backups/sokmo` (root only), such as `sokmo-20261222T081500Z-v0.1.0.dump`: the time in UTC, and the version that ran. The last three stay, and so does the first one since the last upgrade that worked, because later copies can hold half of a failed migration. The upgrade stops before the migrations if the disk has less free space than the size of the database plus 200 MB.
+Every upgrade, from the panel or over SSH, saves the database before the migrations run. The files are in `/var/backups/sokmo` (root only), such as `sokmo-20261222T081500Z-v0.1.0.dump`: the time in UTC, and the version that ran. The last three stay, and so does the first one since the last upgrade that worked, because later copies can hold half of a failed migration. Its name is in `/var/lib/sokmo-installer/first-backup` until an upgrade works. The upgrade stops before the migrations if the disk has less free space than the size of the database plus 200 MB.
 
 These copies are on the same disk and exist only for updates. They do not replace a backup of the server.
 
-To go back to one, restore it and start the version in its name. Everything saved in the panel after that time is lost, so the old database is kept under another name:
+To go back to one, with the version in its name:
 
 ```sh
-sudo ls /var/backups/sokmo /home/sokmo-panel/panel/releases
-backup=sokmo-20261222T081500Z-v0.1.0.dump  # The file to restore.
-release=v0.1.0-0123456789ab                # The folder of the same version.
-
-sudo systemctl stop cron sokmo-web sokmo-worker sokmo-maintenance sokmo-background
-cd /
-sudo -u postgres psql -c 'ALTER DATABASE sokmo RENAME TO sokmo_before_restore'
-sudo -u postgres createdb --owner=sokmo sokmo
-sudo cat "/var/backups/sokmo/$backup" | sudo -u postgres pg_restore --exit-on-error --dbname=sokmo
-sudo -u sokmo-panel ln -sfn "releases/$release" /home/sokmo-panel/panel/current
-sudo systemctl start cron sokmo-web sokmo-worker sokmo-maintenance sokmo-background
-curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8000/up  # 200
+sudo bash /usr/local/lib/sokmo-update/current/restore.sh                                    # Lists the backups.
+sudo bash /usr/local/lib/sokmo-update/current/restore.sh sokmo-20261222T081500Z-v0.1.0.dump
 ```
 
-Stopping the workers waits for their current jobs. When the panel works again, remove the old database with `sudo -u postgres dropdb sokmo_before_restore`.
+1. It restores the backup into a new database, `sokmo_restoring_<time>`, while the panel goes on. A backup that is not whole ends here.
+2. It stops the panel and waits until its current jobs are done. From here on the panel is also off after a restart of the server, until the script is done.
+3. It exchanges the two databases in one step and switches to the version of the backup. That version has to find all of its migrations and answer `/up` before a worker runs.
+4. When anything fails, the database and the version from before are back, and the panel runs as it did.
+
+That look happens on a port of its own (18000 to 18020), only from the server itself. People reach the restored panel only when it stays.
+
+`/var/lib/sokmo-installer/restoring` says what the script is doing. After a power cut, `sokmo-update-boot.service` finishes or undoes the restore from it before the panel starts. When that is not possible, for example because PostgreSQL does not run, the panel stays off and `journalctl -u sokmo-update-boot` says why. Then repair that and run:
+
+```sh
+sudo bash /usr/local/lib/sokmo-update/current/restore.sh finish
+```
+
+Everything saved in the panel after the backup is lost there, so the database from before stays, as `sokmo_before_<time>`. The last line of the script says how to remove it when all is well.
+
+The servers do not go back. After a restore:
+
+- Sites and servers that were added after the backup still run, and the panel does not know them. Their numbers are not given to new sites, because the script takes the counters along.
+- The panel has the settings from the time of the backup. Compare the Environment tab of a site with its server before you save it.
+- Work that waited in the panel at the time of the backup, such as a deploy, runs again.
+- When a server has another site under a number, Sokmo leaves that one alone: a setup stops with the reason, and a removal takes the site out of the panel only. A removal needs sokmo-agent 0.17.0, which compares them.
+
+`scripts/test-restore.sh` tries all of this with a PostgreSQL of its own.
 
 ### Panel queue workers
 

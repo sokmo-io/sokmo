@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use laravel::container::singleton;
+use laravel::time::Timestamp;
 use serde::Deserialize;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::net::UnixStream;
@@ -95,7 +96,9 @@ impl PanelUpdater {
         let Some(text) = self.read_end("status.json", MAX_STATUS_BYTES).await? else {
             return Ok(None);
         };
-        Ok(Some(serde_json::from_str(&text)?))
+        let report: Report = serde_json::from_str(&text)?;
+        Timestamp::from_second(report.updated_at)?;
+        Ok(Some(report))
     }
 
     pub async fn log(&self) -> laravel::Result<String> {

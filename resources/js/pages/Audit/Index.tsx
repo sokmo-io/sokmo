@@ -447,6 +447,8 @@ function sentence(entry: AuditEntry): string {
     }
     if (entry.action === 'site.delete' && entry.result === 'succeeded') {
         if (entry.meta?.panel_only) return `removed the site ${target} from the panel only.`;
+        if (entry.meta?.number_taken)
+            return `removed the site ${target} from the panel. It was not on its server, so nothing was removed there.${entry.meta.database === 'left' ? ' Its database on another server was not deleted.' : ''}`;
         if (entry.meta?.database === 'left')
             return `removed the site ${target}. Its database stays on a server that did not answer.`;
         if (entry.meta?.database === 'dropped' && entry.meta.names)
@@ -484,7 +486,7 @@ function sentence(entry: AuditEntry): string {
     if (entry.action === 'site.database_password') {
         if (entry.result === 'started') return `asked for a new database password for ${target}.`;
         return kind === 'failed'
-            ? `couldn’t give the database of ${target} a new password. The old one stays.`
+            ? `couldn’t give the database of ${target} a new password.`
             : `gave the database of ${target} a new password.`;
     }
     if (entry.action === 'server.tuning') {

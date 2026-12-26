@@ -4921,6 +4921,8 @@ mod protected {
         let mut more = fs::OpenOptions::new().append(true).open(host.uploads_log())?;
         std::io::Write::write_all(&mut more, line.as_bytes())?;
         assert_eq!(refused(&host)?, (2, 4));
+        // A program that another test starts can hold a copy of the open file for a moment.
+        php.unlock()?;
         drop(php);
         assert_eq!(refused(&host)?, (2, 4));
         assert_eq!(fs::read_to_string(host.uploads_log())?, "");
@@ -5595,4 +5597,62 @@ mod protected {
         );
         Ok(())
     }
+}
+
+/// After the panel went back to an older database, a new site can get the number of one that is still here.
+#[test]
+fn a_command_for_another_owner_of_the_number_is_refused() -> Result<()> {
+    use sokmo_engine::agent::{BY_NUMBER, NUMBER_TAKEN};
+    let (host, shop) = upgrade();
+    let records = [shop.clone()];
+    crate::same_owner(&host, &records, 1, Some("owner-1"))?;
+    // An older panel names nobody.
+    crate::same_owner(&host, &records, 1, None)?;
+    crate::same_owner(&host, &records, 2, Some("docs"))?;
+    let refused = |records: &[registry::Record]| {
+        let error = crate::same_owner(&host, records, 1, Some("docs")).unwrap_err();
+        assert_eq!(error.to_string(), NUMBER_TAKEN);
+    };
+    refused(&records);
+    // Its setup was cut off before it had a record.
+    host.save(&registry::creating(1), &serde_json::to_vec(&shop.site)?)?;
+    refused(&[]);
+
+    let mut docs = crate::tests::spec(1);
+    docs.owner = "docs".into();
+    docs.database = Some("docs".into());
+    host.calls.borrow_mut().clear();
+    let before = host.files.borrow().clone();
+    let error = crate::apply(&host, docs, &records).unwrap_err();
+    assert_eq!(error.to_string(), NUMBER_TAKEN);
+    assert!(host.calls.borrow().is_empty() && *host.files.borrow() == before);
+
+    for name in BY_NUMBER {
+        let words: Vec<_> = ["--owner", "docs"]
+            .into_iter()
+            .chain(name.split(' '))
+            .chain(["1"])
+            .collect();
+        assert_eq!(crate::owner_in(&words)?, (Some("docs"), &words[2..]));
+        assert!(crate::owner_in(&words[..words.len() - 1]).is_err(), "{name}");
+    }
+    assert_eq!(
+        crate::owner_in(&["site", "remove", "1"])?,
+        (None, &["site", "remove", "1"][..])
+    );
+    // They would not look at it.
+    for other in [
+        &["site", "look", "1"][..],
+        &["configure"],
+        &["job", "start"],
+        &["site", "apply"],
+        &[],
+    ] {
+        assert!(
+            crate::owner_in(&[&["--owner", "docs"], other].concat()).is_err(),
+            "{other:?}"
+        );
+    }
+    assert!(crate::owner_in(&["--owner", "a b", "site", "remove", "1"]).is_err());
+    Ok(())
 }
