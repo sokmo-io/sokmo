@@ -41,7 +41,7 @@ async fn still_wanted(github: &GitHub, site: &Site, release: &Release) -> larave
 }
 
 /// The release to offer, and those that the branch has no more.
-async fn target(github: &GitHub, site: &Site) -> laravel::Result<(Option<Release>, Vec<u64>)> {
+pub(super) async fn target(github: &GitHub, site: &Site) -> laravel::Result<(Option<Release>, Vec<u64>)> {
     let mut gone = Vec::new();
     while gone.len() < COMPARED {
         let Some(release) = deployments::deploy_target_without(site, &gone).await? else {
@@ -128,11 +128,12 @@ pub async fn show(
                     Some(release) => deployments::is_before_live(&site, release).await?,
                     None => false,
                 };
+                let no_build = old.is_none() && tried.is_none() && gone.is_empty();
                 let nothing = if old.is_some() || before {
                     "The newest build on GitHub is older than what is live or on its way. Push a commit, or choose a \
                      release under Deployments."
                         .to_owned()
-                } else if tried.is_none() && gone.is_empty() {
+                } else if no_build {
                     format!(
                         "Sokmo found no build of {} to deploy in the newest runs on GitHub. Look in the Actions tab \
                          of the repository.",
@@ -153,7 +154,12 @@ pub async fn show(
                 };
                 match (tried, wanted) {
                     (Some(release), Ok(true)) => Found::Release(release),
-                    (_, Ok(_)) => return Ok(Json(json!({ "error": nothing }))),
+                    (_, Ok(_)) => {
+                        let can_manage = user.can(SitePolicy::update, &site).await?;
+                        return Ok(Json(
+                            json!({ "error": nothing, "no_build": no_build, "can_manage": can_manage }),
+                        ));
+                    }
                     (_, Err(error)) => return Ok(Json(json!({ "error": could_not_check(&error) }))),
                 }
             }

@@ -2,6 +2,7 @@ import { useEffect, type ReactNode } from 'react';
 
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
+import { BuildActions, BuildFound, buildStep, useFirstBuild } from '@/components/FirstBuild';
 import { DnsAnswer, useLookup, type Answer } from '@/components/SiteSource';
 import { StepIcon, type StepState } from '@/components/Steps';
 import { plural } from '@/lib/format';
@@ -34,6 +35,9 @@ export function FirstDeploy({ site, keys, canManage, canDeploy, onEnvironment, o
         return () => window.removeEventListener('focus', retry);
     }, [query, retry]);
     const points = dns.data?.status === 'matches';
+    const onGitHub = site.builds_on !== 'server';
+    // The panel answers this for the people who may deploy.
+    const build = useFirstBuild(onGitHub && canDeploy ? site.id : null);
 
     return (
         <Card as="section" aria-labelledby="first-deploy-title">
@@ -51,6 +55,19 @@ export function FirstDeploy({ site, keys, canManage, canDeploy, onEnvironment, o
                             ? 'It stopped. The reason is above.'
                             : null}
                 </Step>
+                {onGitHub && (
+                    <Step
+                        state={buildStep(build)}
+                        title="Build file on GitHub"
+                        action={canDeploy && <BuildActions {...build} canManage={canManage} />}
+                    >
+                        {canDeploy ? (
+                            <BuildFound {...build} canManage={canManage} />
+                        ) : (
+                            'GitHub builds your app with a file in the repository.'
+                        )}
+                    </Step>
+                )}
                 <Step
                     state="pending"
                     title="Environment"
@@ -141,7 +158,7 @@ function Step({
                 </h3>
                 {children && <div className="text-fg-muted [overflow-wrap:anywhere]">{children}</div>}
             </div>
-            {action && <div className="ml-auto flex justify-end">{action}</div>}
+            {action && <div className="ml-auto flex flex-wrap justify-end gap-2 empty:hidden">{action}</div>}
         </li>
     );
 }

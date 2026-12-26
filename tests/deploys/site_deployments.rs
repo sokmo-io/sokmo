@@ -828,6 +828,8 @@ async fn the_newest_build_is_offered_again_when_none_is_live(app: Application) -
             site.branch
         )
     );
+    // The dialog shows what is missing.
+    assert_eq!(nothing["no_build"], true);
 
     let release = laravel::model::create!(Release {
         site: &site,

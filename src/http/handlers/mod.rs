@@ -72,6 +72,7 @@ pub mod site_deployments;
 pub mod site_domains;
 pub mod site_environments;
 pub mod site_favicons;
+pub mod site_first_builds;
 pub mod site_health_paths;
 pub mod site_log_streams;
 pub mod site_logs;
