@@ -7,6 +7,7 @@ import { partName } from '@/components/icons/Chips';
 import { formatList, plural, shortSha } from '@/lib/format';
 import { isHostKeyMismatch } from '@/lib/hostKey';
 import { stepName } from '@/lib/status';
+import { checkEnvKey } from '@/lib/validate';
 import { changeSentence, nearestChange } from '@/lib/whatChanged';
 import type {
     Daemon,
@@ -328,7 +329,8 @@ export function missingEnvKey(cause: DeploymentCause): string | null {
         return null;
     }
     const keys = new Set(text.match(/\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b/g) ?? []);
-    return keys.size === 1 ? [...keys][0] : null;
+    const [key] = keys;
+    return keys.size === 1 && !checkEnvKey(key) ? key : null;
 }
 
 /**
@@ -417,11 +419,15 @@ export function deployStory({
         if (down && deployment.restored_healthy === false && !deployment.findings?.length) facts.push(MAYBE_SERVER);
         const hostKey = isHostKeyMismatch(said);
         const keyIsSet = key !== null && envKeys.includes(key);
+        // The server can have it already: the panel takes its copy only after a deploy that succeeded.
+        const ownKey = key === 'APP_KEY';
         if (key) {
             facts.push(
                 keyIsSet
                     ? `${key} was not set then. It is in the environment now.`
-                    : `${key} is not in this site’s environment.`,
+                    : ownKey
+                      ? 'Sokmo makes APP_KEY on the server in the first deploy. Another one can’t read what the app encrypted with it.'
+                      : `${key} is not in this site’s environment.`,
             );
         }
         const rollback = down && deployment.release_id === site.release_id;
@@ -433,7 +439,7 @@ export function deployStory({
             hostKey && site.server_id ? { kind: 'host-key', server: site.server_id } : null,
             onServer && !hostKey && site.server_id ? { kind: 'server', server: site.server_id } : null,
             rollback && !onServer && rollbackSha && canDeploy ? { kind: 'rollback', sha: shortSha(rollbackSha) } : null,
-            key !== null && !keyIsSet && canManage && { kind: 'environment', key },
+            key !== null && !keyIsSet && !ownKey && canManage && { kind: 'environment', key },
             keyIsSet && canDeploy && { kind: 'redeploy' },
             add.length > 0 &&
                 canManage && {

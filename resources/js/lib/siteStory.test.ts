@@ -328,7 +328,7 @@ describe('the banner of a site', () => {
 
 describe('the banner of a deploy', () => {
     const deployment: DeploymentDetail = { ...failed, full_sha: 'e19c3f4', previous_sha: 'b7e21d0' };
-    const missing = { summary: 'Run migrations failed', detail: 'APP_KEY isn’t set' };
+    const missing = { summary: 'Run migrations failed', detail: 'MAIL_HOST isn’t set' };
     const tell = (props: Partial<Parameters<typeof deployStory>[0]> = {}) =>
         deployStory({
             deployment,
@@ -380,8 +380,14 @@ describe('the banner of a deploy', () => {
     it('follows a missing key until it is set, then offers the deploy again', () => {
         expect(kinds(tell({ cause: missing }))).toEqual(['environment', 'log-line']);
         expect(kinds(tell({ cause: missing, canManage: false }))).toEqual(['log-line']);
-        expect(kinds(tell({ cause: missing, envKeys: ['APP_KEY'] }))).toEqual(['redeploy', 'log-line']);
-        expect(kinds(tell({ cause: missing, envKeys: ['APP_KEY'], canDeploy: false }))).toEqual(['log-line']);
+        expect(kinds(tell({ cause: missing, envKeys: ['MAIL_HOST'] }))).toEqual(['redeploy', 'log-line']);
+        expect(kinds(tell({ cause: missing, envKeys: ['MAIL_HOST'], canDeploy: false }))).toEqual(['log-line']);
+    });
+
+    it('does not ask for another APP_KEY, because the server can have one', () => {
+        const told = tell({ cause: { summary: 'Run migrations failed', detail: 'APP_KEY is missing' } });
+        expect(told?.facts.at(-1)).toContain('Sokmo makes APP_KEY on the server');
+        expect(kinds(told)).toEqual(['log-line']);
     });
 
     it('says which PHP extension the release lacked, and offers to add it', () => {
@@ -454,6 +460,10 @@ describe('the line with the error', () => {
         expect(missingEnvKey({ summary: 'APP_KEY is not set' })).toBe('APP_KEY');
         expect(missingEnvKey({ summary: 'APP_KEY or DB_URL is missing' })).toBeNull();
         expect(missingEnvKey({ summary: 'APP_KEY was read' })).toBeNull();
+        // The server takes 128 characters.
+        const long = `PAYMENTS_${'X'.repeat(119)}`;
+        expect(missingEnvKey({ summary: `${long} is not set` })).toBe(long);
+        expect(missingEnvKey({ summary: `${long}X is not set` })).toBeNull();
     });
 });
 

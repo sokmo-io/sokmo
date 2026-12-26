@@ -16,7 +16,8 @@ refuses an agent version without one.
   picked, such as "On db-east". Before, closing it put the database back in its usual place, and nothing said so
   ([#905](https://github.com/sokmo-io/sokmo/issues/905)).
 - **Add to environment** on a failed deploy opens the editor with the name of the missing key filled in, so only the
-  value is left to type. When the key is there by now, its own editor opens
+  value is left to type. When the key is there by now, its own editor opens. For `APP_KEY` there is no such button:
+  Sokmo makes that key on the server, and another one could not read what the app encrypted with it
   ([#906](https://github.com/sokmo-io/sokmo/issues/906)).
 
 **One message for a site that goes up and down.** One good answer was enough to say that a site is back, so a site that

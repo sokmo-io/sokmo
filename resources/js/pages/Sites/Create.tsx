@@ -1459,6 +1459,7 @@ export default function SitesCreate({
                                     }));
                                 }}
                                 host={keeper}
+                                server={host}
                                 place={place}
                                 places={places}
                                 onPlace={(next) => {

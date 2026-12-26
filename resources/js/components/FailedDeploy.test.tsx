@@ -252,7 +252,7 @@ it('leads every link to the error to the same line and folds the steps on a phon
     history.replaceState(null, '', '/deployments/run');
     const log = [
         { n: 1, t, step_key: 'health_check', msg: 'Trying /up', kind: 'err' },
-        { n: 2, t, step_key: 'health_check', msg: 'APP_KEY isn’t set', kind: 'err' },
+        { n: 2, t, step_key: 'health_check', msg: 'MAIL_HOST isn’t set', kind: 'err' },
     ] as const;
     act(() =>
         root.render(
@@ -261,7 +261,7 @@ it('leads every link to the error to the same line and folds the steps on a phon
                 deployment={{ ...deployment, full_sha: 'e19c3f4' }}
                 steps={steps}
                 log={[...log]}
-                cause={{ summary: 'Check the site is up failed', detail: 'APP_KEY isn’t set' }}
+                cause={{ summary: 'Check the site is up failed', detail: 'MAIL_HOST isn’t set' }}
                 can_deploy
             />,
         ),

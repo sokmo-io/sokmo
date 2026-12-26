@@ -356,3 +356,16 @@ it('keeps no database from Sokmo when its row closes', () => {
     expect(button('A database somewhere else, or none')!.textContent).toContain('No database from Sokmo');
     expect(create()).toMatchObject({ database: 'none', database_kind: undefined });
 });
+
+it('names no other database server when the chosen one is gone', () => {
+    const [east, west] = ['db-east', 'db-west'].map((name) => ({ ...keeper, id: name, name }));
+    open({}, [east, west]);
+    press(button('A database somewhere else, or none'));
+    press(input('database_place', 'server'));
+    press(button('A database somewhere else, or none'));
+    expect(button('A database somewhere else, or none')!.textContent).toContain('On db-east');
+    // The form keeps its state when the answer brings new lists.
+    open({}, [west]);
+    expect(button('A database somewhere else, or none')!.textContent).toContain('No database server chosen');
+    expect(create()).toMatchObject({ database_server_id: 'db-east' });
+});

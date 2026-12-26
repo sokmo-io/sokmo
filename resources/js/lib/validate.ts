@@ -4,6 +4,8 @@
  * replace these on submit.
  */
 
+import { MAX_KEY } from './env';
+
 export type Errors<K extends string> = Partial<Record<K, string>>;
 
 const hostname = /^(?=.{1,253}$)(?!-)[a-z0-9-]{1,63}(?<!-)(\.(?!-)[a-z0-9-]{1,63}(?<!-))+$/;
@@ -68,6 +70,7 @@ export function checkEnvKey(value: string): string | undefined {
     if (!value) {
         return 'Enter a key, like DATABASE_URL.';
     }
+    if (value.length > MAX_KEY) return `Use at most ${MAX_KEY} characters.`;
     return envKey.test(value) ? undefined : 'Start with a letter or underscore; use capitals, digits and underscores.';
 }
 

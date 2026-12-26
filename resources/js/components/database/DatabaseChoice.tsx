@@ -43,6 +43,8 @@ interface DatabaseChoiceProps {
     onChange: (kind: NewDatabase) => void;
     /** The server of the database. */
     host?: { name: string; databases?: DatabaseHost };
+    /** The database server that was chosen. It can be gone by now. */
+    server?: { name: string };
     place: DatabasePlace;
     places: DatabasePlace[];
     onPlace: (place: DatabasePlace) => void;
@@ -68,6 +70,7 @@ export function DatabaseChoice({
     value,
     onChange,
     host,
+    server,
     place,
     places,
     onPlace,
@@ -89,7 +92,9 @@ export function DatabaseChoice({
             ? null
             : place === 'none'
               ? 'No database from Sokmo'
-              : host && `On ${host.name}`;
+              : server
+                ? `On ${server.name}`
+                : 'No database server chosen';
     return (
         <Card as="section" aria-labelledby={`${id}-title`} className="@container">
             <CardHeader id={`${id}-title`} title="Database" icon="database" />

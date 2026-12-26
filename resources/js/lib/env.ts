@@ -29,7 +29,7 @@ export interface EnvFile {
 }
 
 /** The server's limits. */
-const MAX_KEY = 128;
+export const MAX_KEY = 128;
 const MAX_VALUE = 4096;
 
 const reference = /\$\{[^}\n]*\}/g;
