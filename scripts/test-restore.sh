@@ -50,6 +50,17 @@ if [[ ${1:-} == stubs ]]; then
         return 1
     }
     sleep() { :; }
+    # This signal comes just when the clean-up begins, before it can ignore any.
+    if [[ -n ${LATE:-} ]]; then
+        trap() {
+            if [[ ${FUNCNAME[1]:-} == go_back ]]; then
+                : >"$ROOT/late"
+                kill "-$LATE" $$
+            fi
+            # shellcheck disable=SC2064
+            builtin trap "$@"
+        }
+    fi
     # Gets a signal at command STOP_AT. One dot per command, in a file: subshells and pipes count too.
     if [[ -n ${STOP_AT:-} ]]; then
         : >"$ROOT/commands"
@@ -60,7 +71,7 @@ if [[ ${1:-} == stubs ]]; then
             read -r dots <"$ROOT/commands" || true
             ((${#dots} >= STOP_AT)) || return 0
             : >"$ROOT/stopped"
-            # Once for each process: a second one would end the clean-up of the first.
+            # Both halves of a pipe can come here at once, and then the script gets two.
             kill "-$STOP_WITH" $$
             (($$ == BASHPID)) || kill "-$STOP_WITH" "$BASHPID"
         }
@@ -289,6 +300,28 @@ for signal in TERM KILL; do
     ((n > 60 && held > 0)) || die "$signal: ended after $n commands, $held held"
     echo "ok: $signal from command 1 to $n leaves the panel as it was, or with the backup"
 done
+
+# A lost connection or a second Ctrl+C sends more than one signal, and one can come just when a restore fails. The
+# clean-up still runs to its end.
+touch "$panel/releases/$old/broken"
+: >"$work/log"
+for LATE in HUP INT TERM; do
+    export LATE
+    n=1
+    # While the new database is filled, and then with the panel off.
+    until grep -q 'Going back' "$work/log"; do
+        n=$((n + 20))
+        rm -f "$ROOT/stopped" "$ROOT/late"
+        if STOP_AT=$n STOP_WITH=TERM restore $backup; then die "TERM at command $n was ignored"; fi
+        ! grep -q 'Restoring' "$work/log" || [[ -e $ROOT/late ]] || die "TERM at command $n: no second signal"
+        untouched "TERM at command $n, and then $LATE"
+    done
+    refuses 'The panel did not start with the backup' "a version that does not start, and $LATE" $backup
+    : >"$work/log"
+done
+unset LATE
+rm "$panel/releases/$old/broken"
+echo "ok: a signal that comes during the clean-up does not end it"
 
 # Databases that somebody made by hand stay, whatever their name is.
 sql postgres 'CREATE DATABASE sokmo_before_restore'

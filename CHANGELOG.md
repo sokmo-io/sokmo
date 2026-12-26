@@ -40,9 +40,10 @@ paste, which started the panel also when the backup was only half restored.
 
 - `restore.sh`, which the installer puts on the server, restores a backup beside the panel's database while the panel goes
   on. Only a whole one takes its place, in one step, and the version of the backup has to work with it before anybody
-  reaches the panel again. When anything fails, the panel runs as before, also after a power cut in the middle. When Sokmo
-  cannot make sure of that, the panel stays off and the script says what to do. The database from before stays, and the
-  script says how to remove it ([#839](https://github.com/sokmo-io/sokmo/issues/839)).
+  reaches the panel again. When anything fails, the panel runs as before, also after a power cut in the middle or
+  when the connection to the server is lost. When Sokmo cannot make sure of that, the panel stays off and the script says
+  what to do. The database from before stays, and the script says how to remove it
+  ([#839](https://github.com/sokmo-io/sokmo/issues/839), [#853](https://github.com/sokmo-io/sokmo/issues/853)).
 - After that, the panel can know a site by a number that another site on the server has by now. Every command that changes
   a site by its number now names whose site it means, and the server refuses it for another one. Removing such a site
   changes nothing on any server and takes it out of the panel only, and the Diary says so. A removal needs
