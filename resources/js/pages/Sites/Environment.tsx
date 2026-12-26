@@ -24,7 +24,6 @@ import { Banner, FormAlert } from '@/components/FormAlert';
 import { HowThisWorks } from '@/components/PhoneRows';
 import { plural } from '@/lib/format';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
-import { useQueryParam } from '@/hooks/useQueryParam';
 import { useRoomy } from '@/hooks/useWide';
 import { useTableSort } from '@/hooks/useTableSort';
 import { sortRows } from '@/lib/sort';
@@ -250,6 +249,16 @@ function check(data: EnvForm, canKeep: boolean) {
     });
 }
 
+/** The name that a link asks for, taken out of the address. */
+function takeKey(): string | null {
+    const url = new URL(window.location.href);
+    const key = url.searchParams.get('key');
+    if (key === null) return null;
+    url.searchParams.delete('key');
+    window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
+    return key;
+}
+
 /** The keys that say which database an app uses. Only Laravel PHP reads the parts. */
 const DATABASE_KEYS = ['DB_URL', 'DB_CONNECTION', 'DB_HOST', 'DB_PORT', 'DB_DATABASE'];
 
@@ -266,8 +275,7 @@ export function EnvironmentPanel({
     const canManage = can_manage === true;
     const { deploy } = usePermissions();
     const roomy = useRoomy();
-    const asked = useQueryParam('key') ?? '';
-    const form = useForm<EnvForm>({ key: asked.toUpperCase(), value: '', type: null });
+    const form = useForm<EnvForm>({ key: '', value: '', type: null });
     const [sorting, setSorting] = useTableSort('sokmo:environment-sort', columns);
     const existing = keys.find((entry) => entry.key === form.data.key);
     const exists = Boolean(existing);
@@ -346,9 +354,21 @@ export function EnvironmentPanel({
         setRemoveError(null);
         setRestartOnSave(live);
         form.setData({ key, value: '', type: null });
-        setEditing(key ? 'edit' : 'add');
-        window.requestAnimationFrame(() => (key ? valueRef : keyRef).current?.focus());
+        setEditing(keys.some((entry) => entry.key === key) ? 'edit' : 'add');
     }
+
+    // After the dialog opened: with a name, only the value is missing.
+    useEffect(() => {
+        if (editing) (form.data.key ? valueRef : keyRef).current?.focus();
+    }, [editing]);
+
+    // A failed deploy hands over here: `?key=<name>` opens the editor, and is dropped once used.
+    useEffect(() => {
+        const key = takeKey()?.toUpperCase();
+        if (key && canManage && !checkEnvKey(key)) edit(key);
+        // After a first load Inertia writes the address again as it was.
+        return router.on('navigate', () => void takeKey());
+    }, []);
 
     function closeEditor() {
         if (form.processing) return;

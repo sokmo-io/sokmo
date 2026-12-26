@@ -315,3 +315,57 @@ it('needs a database server or another choice when an app server has none', () =
     expect(mock.sent).toBeUndefined();
     expect(box.querySelector('[role=radiogroup][aria-invalid=true]')?.textContent).toContain('Choose a database, or');
 });
+
+it('keeps the database server when its row closes, and names it there', () => {
+    open({}, [{ ...keeper, name: 'db-east' }]);
+    const row = () => button('A database somewhere else, or none')!;
+    const about = () => document.getElementById(row().getAttribute('aria-describedby') ?? '')?.textContent;
+    expect(about()).toBeUndefined();
+    press(row());
+    press(input('database_place', 'server'));
+    expect(about()).toBeUndefined();
+    press(row());
+    expect(row().getAttribute('aria-expanded')).toBe('false');
+    expect(input('database_place', 'server')).toBeNull();
+    expect(about()).toBe('On db-east');
+    // Its own name stays short.
+    expect(document.getElementById(row().getAttribute('aria-labelledby')!)?.textContent).toBe(
+        'A database somewhere else, or none',
+    );
+    expect(create()).toMatchObject({ database: 'server', database_server_id: 'db' });
+    // A file is with the site, whatever server was chosen before.
+    press(input('database_kind', 'sqlite'));
+    expect(about()).toBeUndefined();
+    press(input('database_kind', 'mysql'));
+    expect(about()).toBe('On db-east');
+
+    press(row());
+    expect(input('database_place', 'server')!.checked).toBe(true);
+    press(input('database_place', 'local'));
+    press(row());
+    expect(about()).toBeUndefined();
+    expect(create()).toMatchObject({ database: 'local', database_server_id: null });
+});
+
+it('keeps no database from Sokmo when its row closes', () => {
+    open();
+    press(button('A database somewhere else, or none'));
+    press(input('database_place', 'none'));
+    press(button('A database somewhere else, or none'));
+    expect(input('database_place', 'none')).toBeNull();
+    expect(button('A database somewhere else, or none')!.textContent).toContain('No database from Sokmo');
+    expect(create()).toMatchObject({ database: 'none', database_kind: undefined });
+});
+
+it('names no other database server when the chosen one is gone', () => {
+    const [east, west] = ['db-east', 'db-west'].map((name) => ({ ...keeper, id: name, name }));
+    open({}, [east, west]);
+    press(button('A database somewhere else, or none'));
+    press(input('database_place', 'server'));
+    press(button('A database somewhere else, or none'));
+    expect(button('A database somewhere else, or none')!.textContent).toContain('On db-east');
+    // The form keeps its state when the answer brings new lists.
+    open({}, [west]);
+    expect(button('A database somewhere else, or none')!.textContent).toContain('No database server chosen');
+    expect(create()).toMatchObject({ database_server_id: 'db-east' });
+});
