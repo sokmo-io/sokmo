@@ -265,6 +265,44 @@ fn the_first_step_asks_for_a_newer_agent_only_when_the_choice_needs_it() {
     assert!(script.contains(&format!("$needs needs Sokmo agent {major}.{minor}.{patch}, which")));
 }
 
+/// An update of the panel runs this step too, and there the web server is installed already.
+#[test]
+fn the_first_step_asks_for_a_signing_key_only_when_it_is_needed() {
+    let script = include_str!("../../ops/provision/01-connect.sh");
+    let (_, block) = script.split_once("\nhosts=()").unwrap();
+    let (block, _) = block.split_once("\nfor host in ").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let key = dir.path().join("nginx-archive-keyring.gpg");
+    let block = block.replace("/usr/share/keyrings/nginx-archive-keyring.gpg", key.to_str().unwrap());
+    let asks = |web_server: &str, installed: &str| {
+        let program = format!(
+            r#"set -Eeuo pipefail
+command() {{ [[ "$2" == "{installed}" ]]; }}
+hosts=(){block}
+echo "${{hosts[*]}}|${{urls[*]}}""#
+        );
+        let output = std::process::Command::new("bash")
+            .args(["-c", &program])
+            .env("SOKMO_WEB_SERVER", web_server)
+            .env_remove("SOKMO_SERVER_ROLE")
+            .output()
+            .unwrap();
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let database = "www.postgresql.org apt.postgresql.org|https://apt.postgresql.org/pub/repos/apt/\n";
+    assert!(asks("caddy", "").contains("dl.cloudsmith.io|"));
+    assert!(asks("caddy", "").contains("/gpg.key"));
+    assert!(asks("caddy", "nginx").contains("/gpg.key"));
+    assert_eq!(asks("caddy", "caddy"), database);
+    assert!(asks("nginx", "").contains("/nginx_signing.key"));
+    // Step 7 looks at the key alone, also when a run was cut off before Nginx was installed.
+    assert!(asks("nginx", "nginx").contains("nginx.org|"));
+    std::fs::write(&key, "key").unwrap();
+    assert_eq!(asks("nginx", "nginx"), database);
+    assert_eq!(asks("nginx", ""), database);
+    assert!(include_str!("../../ops/provision/07-nginx.sh").contains("if [[ ! -s $keyring ]]; then"));
+}
+
 /// A droplet, or a server added by its address, has no report. Its first step finds out.
 #[laravel::test]
 async fn the_first_step_ends_the_setup_when_the_agent_is_too_old(app: Application) -> laravel::Result<()> {

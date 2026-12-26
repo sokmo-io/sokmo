@@ -134,12 +134,20 @@ info "Updating package lists"
 apt_update
 
 # The programs of a database that is here already stay as they are, so it is not restarted either.
+# The list says which holds are Sokmo's. ops/install.sh has the same function, for a run that was cut off.
 held_list=/var/lib/sokmo-held-packages
 release_databases() {
-    local packages
+    local held packages
     [[ -s $held_list ]] || return 0
-    mapfile -t packages <"$held_list"
-    apt-mark unhold "${packages[@]}" >/dev/null || return 1
+    held=$(dpkg-query -W -f='${db:Status-Want} ${binary:Package}\n') || return 1
+    held=$(sed -n 's/^hold //p' <<<"$held") || return 1
+    # Only what is still on hold: apt refuses all of them when one is no longer there. grep ends with 1
+    # when that is nothing, and with more when it could not look. Then the list has to stay.
+    held=$(grep -Fxf "$held_list" <<<"$held") || (($? == 1)) || return 1
+    if [[ -n $held ]]; then
+        mapfile -t packages <<<"$held"
+        apt-mark unhold "${packages[@]}" >/dev/null || return 1
+    fi
     rm -f "$held_list"
 }
 # Where Ubuntu did not update this server every night, it does from now on, but not its old database.
@@ -157,6 +165,8 @@ keep_from_nightly_updates() {
 }
 hold_databases() {
     local packages
+    # This run ends the hold itself. A later try of the installer could take the new list for its own.
+    systemctl stop sokmo-release-packages.service 2>/dev/null || true
     # A run that was cut off can have left some on hold.
     release_databases || true
     mapfile -t packages < <(dpkg-query -W -f='${db:Status-Want} ${db:Status-Status} ${binary:Package}\n' \
@@ -165,15 +175,24 @@ hold_databases() {
     ((${#packages[@]} > 0)) || return 0
     info "Leaving the database packages as they are: ${packages[*]}"
     keep_from_nightly_updates "${packages[@]}"
-    printf '%s\n' "${packages[@]}" >"$held_list"
+    # On the disk before the hold. What could not be released above stays on the list.
+    { [[ ! -f $held_list ]] || cat "$held_list"; printf '%s\n' "${packages[@]}"; } | sort -u >"$held_list.new"
+    sync "$held_list.new"
+    mv -f "$held_list.new" "$held_list"
+    sync "${held_list%/*}"
     apt-mark hold "${packages[@]}" >/dev/null || fail 1 "apt could not hold the database packages."
 }
 
 info "Upgrading installed packages"
-hold_databases
 trap release_databases EXIT
+hold_databases
 apt_get -y upgrade
-release_databases || warn "Some database packages are still on hold. See: apt-mark showhold"
+for ((i = 0; i < 30; i++)); do
+    if release_databases; then break; fi
+    ((i > 0)) || info "Waiting for apt to take the hold away from the database packages"
+    sleep 10
+done
+[[ ! -s $held_list ]] || warn "Some database packages are still on hold. See: apt-mark showhold"
 trap - EXIT
 
 info "Installing ${packages[*]}"

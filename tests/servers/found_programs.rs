@@ -444,7 +444,12 @@ fn the_upgrade_leaves_an_old_database_alone() {
 # The bash of macOS has no mapfile.
 type mapfile >/dev/null 2>&1 || mapfile() {{ eval "$2=()"; while IFS= read -r line; do eval "$2+=(\"\$line\")"; done; }}
 info() {{ :; }}; warn() {{ echo "warn $1"; }}; fail() {{ echo "$2"; exit "$1"; }}
-dpkg-query() {{ printf 'install installed mysql-server-8.0\nhold installed postgresql-14\ninstall installed mysql-common\ndeinstall config-files mariadb-server\n'; }}
+dpkg-query() {{
+  case $* in
+    *Status-Status*) printf 'install installed mysql-server-8.0\nhold installed postgresql-14\ninstall installed mysql-common\ndeinstall config-files mariadb-server\n' ;;
+    *) printf 'hold mysql-common\nhold mysql-server-8.0\nhold postgresql-14\n' ;;
+  esac
+}}
 apt-config() {{ echo 'APT::Periodic::Unattended-Upgrade "{nightly}";'; }}
 apt-mark() {{ echo "mark $*" >>said; }}
 apt_get() {{ echo "apt $*" >>said; }}
@@ -457,7 +462,7 @@ cat said"#,
             bash(dir.path(), &program),
             (
                 Some(0),
-                "mark hold mysql-server-8.0 mysql-common\napt -y upgrade\nmark unhold mysql-server-8.0 mysql-common"
+                "mark hold mysql-server-8.0 mysql-common\napt -y upgrade\nmark unhold mysql-common mysql-server-8.0"
                     .into()
             )
         );

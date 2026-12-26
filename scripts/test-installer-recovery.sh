@@ -94,6 +94,51 @@ if [[ ${1:-} == stubs ]]; then
         [[ $1 != "${update_dir:?}" ]] || cat "$1/status.json" >>"$ROOT/statuses-on-disk"
         command sync "$@"
     }
+    # What dpkg knows: "<wanted> <state> <package>" on each line. apt-mark changes the first word.
+    dpkg-query() {
+        case $* in
+            *Status-Status*) grep -E ' (mysql|mariadb|percona)-| postgresql' "$ROOT/packages" ;;
+            *) awk '{ print $1, $3 }' "$ROOT/packages" ;;
+        esac
+    }
+    # `apt-busy` has how often it is refused, because another program has the lock.
+    apt-mark() {
+        local word=$1 name busy
+        if [[ -f $ROOT/apt-busy ]]; then
+            busy=$(cat "$ROOT/apt-busy")
+            if ((busy > 1)); then echo $((busy - 1)) >"$ROOT/apt-busy"; else rm "$ROOT/apt-busy"; fi
+            return 100
+        fi
+        shift
+        for name in "$@"; do
+            grep -q " $name\$" "$ROOT/packages" || { echo "E: Unable to locate package $name"; return 100; }
+        done
+        for name in "$@"; do
+            if [[ $word == hold ]]; then sed -i "s/^install \(.* $name\)\$/hold \1/" "$ROOT/packages"; else sed -i "s/^hold \(.* $name\)\$/install \1/" "$ROOT/packages"; fi
+        done
+    }
+    apt-config() { echo 'APT::Periodic::Unattended-Upgrade "1";'; }
+    # shellcheck disable=SC1091
+    apt_get() { [[ ! -f $ROOT/at-upgrade ]] || source "$ROOT/at-upgrade"; }
+    # What systemd does later: the command after the options. Without the first two it would try only once, and
+    # without the last one a try that hangs could keep the lock from `finish`, which waits 10 seconds.
+    systemd-run() {
+        [[ " $* " == *' --property=Restart=on-failure '* && " $* " == *' --property=RestartSec=600 '* ]] || return 1
+        [[ " $* " == *' --property=RuntimeMaxSec=8 '* ]] || return 1
+        while [[ $1 == -* ]]; do shift; done
+        # With the bash of this test, not /bin/bash.
+        echo "bash ${*:2}" >"$ROOT/later"
+    }
+    if [[ -f $ROOT/filter-fails ]]; then
+        grep() { [[ $1 != -Fxf ]] || return 2; command grep "$@"; }
+    fi
+    # Killed between the new cron file and its name. The file has this text.
+    if [[ -f $ROOT/die-at-cron ]]; then
+        mv() {
+            [[ $* != */cron.d/sokmo-panel ]] || ! grep -q "$(cat "$ROOT/die-at-cron")" "${@: -2:1}" || kill -KILL 0
+            command mv "$@"
+        }
+    fi
     systemd-notify() { [[ $* == --ready ]] && touch "$ROOT/ready"; }
     # A restarted service runs what `current` points at. The web server gets process 4242.
     systemctl() {
@@ -101,6 +146,11 @@ if [[ ${1:-} == stubs ]]; then
         [[ $1 != --no-block ]] || shift
         case $1 in
             restart)
+                # Stopped when `current` and the units are the new ones already.
+                if [[ -f $ROOT/term-at-restart ]]; then
+                    rm "$ROOT/term-at-restart"
+                    kill -TERM $$
+                fi
                 for unit in "${@:2}"; do
                     rm -f "$ROOT/running/$unit"
                     [[ $unit != sokmo-web.service ]] || rm -f "$ROOT/proc/4242/exe"
@@ -134,6 +184,7 @@ if [[ ${1:-} == stubs ]]; then
                 touch "$ROOT/running/$2"
                 ;;
             is-active) [[ -f $ROOT/running/${!#} ]] ;;
+            stop) [[ $2 != sokmo-release-packages.service ]] || rm -f "$ROOT/later" ;;
             show) echo 4242 ;;
             *) ;;
         esac
@@ -167,6 +218,18 @@ if [[ ${1:-} == stubs ]]; then
             command "$@"
         }
         for tool in chmod cp ln mkdir mktemp mv rm tee touch; do eval "$tool() { guard $tool \"\$@\"; }"; done
+    fi
+
+    # This signal comes just when the clean-up begins, before it can ignore any.
+    if [[ -n ${LATE:-} ]]; then
+        trap() {
+            if [[ ${FUNCNAME[1]:-} == on_exit ]]; then
+                : >"$ROOT/late"
+                kill "-$LATE" $$
+            fi
+            # shellcheck disable=SC2064
+            builtin trap "$@"
+        }
     fi
 
     # One dot per command, in a file: subshells and both ends of a pipe count too. The updater goes
@@ -1088,6 +1151,212 @@ rm "$root/no-room-for-report"
 boot || die "boot"
 status_is failed migrate v1.0.0 "room again"
 echo "ok: a full disk keeps the last whole report"
+
+# The databases do not change during an update. $root/packages is what dpkg has, with two holds of the owner.
+with_databases() {
+    updatable "$1"
+    printf '%s\n' 'install installed curl' 'hold installed linux-generic' 'install installed postgresql-18' \
+        'install installed postgresql-client-18' 'hold installed postgresql-common' >"$root/packages"
+    {
+        printf '%s\n' 'set -Eeuo pipefail' 'info() { :; }' 'warn() { echo "[warn] $*"; }' 'fail() { echo "$2"; exit "$1"; }' \
+            'update_dir=none' 'source "$SELF" stubs'
+        sed -n '/^held_list=/,/^info "Installing /p' ops/provision/02-packages.sh | sed -e '$d' -e 's#/var/lib/sokmo#$ROOT&#'
+    } >"$root/build/new/ops/provision/02-packages.sh"
+    grep -q 'apt_get -y upgrade' "$root/build/new/ops/provision/02-packages.sh" || die "the step has no upgrade"
+    pack new v1.1.0
+}
+held() { sed -n 's/^hold [a-z]* //p' "$root/packages" | paste -sd' '; }
+owner='linux-generic postgresql-common'
+all='linux-generic postgresql-18 postgresql-client-18 postgresql-common'
+only_owner() {
+    [[ $(held) == "$owner" ]] || die "on hold $1: $(held)"
+    [[ ! -e $root/var/lib/sokmo-held-packages ]] || die "the list stays $1"
+}
+
+with_databases "$work/held"
+echo '[[ $(sed -n "s/^hold [a-z]* //p" "$ROOT/packages" | wc -l) == 4 ]] || exit 9' >"$root/at-upgrade"
+update_panel new v1.1.0 || die "an update beside a database"
+only_owner "after an update"
+[[ ! -e $root/later ]] || die "something is left for later"
+
+# The power goes in the middle, and one of the packages is gone since.
+with_databases "$work/held-cut"
+echo 'kill -KILL 0' >"$root/at-upgrade"
+if ARCHIVE=new updater run v1.1.0; then die "still alive"; fi
+[[ $(held) == "$all" ]] || die "killed too early: $(held)"
+sed -i '/postgresql-client-18/d' "$root/packages"
+boot || die "boot with packages on hold"
+only_owner "after a power cut"
+
+# Nobody could look which ones are on hold, so the list has to stay.
+with_databases "$work/held-filter"
+echo 'kill -KILL 0' >"$root/at-upgrade"
+if ARCHIVE=new updater run v1.1.0; then die "still alive"; fi
+touch "$root/filter-fails"
+boot || die "boot without a filter"
+[[ $(held) == "$all" && -s $root/var/lib/sokmo-held-packages && -f $root/later ]] || die "an error counts as nothing on hold"
+rm "$root/filter-fails" "$root/at-upgrade"
+update_panel new v1.1.0 || die "an update after the filter failed"
+only_owner "after a filter that failed"
+
+# apt is busy at that moment. A later try waits for an update that needs the hold.
+with_databases "$work/held-busy"
+echo 'kill -KILL 0' >"$root/at-upgrade"
+if ARCHIVE=new updater run v1.1.0; then die "still alive"; fi
+echo 1 >"$root/apt-busy"
+boot || die "boot while apt is busy"
+[[ $(held) == "$all" ]] || die "apt was not busy"
+later() { alone bash -c "$(cat "$root/later")" >>"$root/log" 2>&1; }
+[[ -f $root/later ]] || die "nothing tries again"
+exec 8>"$root/var/lib/sokmo-installer/lock"
+flock 8
+if later; then die "it did not wait for the update"; fi
+[[ $(held) == "$all" ]] || die "an update lost its hold"
+exec 8>&-
+echo 1 >"$root/apt-busy"
+if later; then die "a busy apt went unnoticed"; fi
+later || die "the later try"
+only_owner "after a later try"
+exec 8>"$root/var/lib/sokmo-installer/lock"
+flock 8
+later || die "without a list it needs the lock"
+exec 8>&-
+only_owner "after one more try"
+
+# Step 2 can run alone, without the lock. A later try of an earlier run could then take away its new list.
+with_databases "$work/held-alone"
+echo 'kill -KILL 0' >"$root/at-upgrade"
+if ARCHIVE=new updater run v1.1.0; then die "still alive"; fi
+echo 1 >"$root/apt-busy"
+boot || die "boot while apt is busy"
+[[ -f $root/later ]] || die "nothing tries again"
+echo '[[ ! -e $ROOT/later ]] || exit 9' >"$root/at-upgrade"
+update_panel new v1.1.0 || die "a later try was still there during the upgrade"
+only_owner "after a step that found a later try"
+
+# The later try has the lock just when an update that was cut off has to go back.
+for holder in retry install; do
+    with_databases "$work/held-lock-$holder"
+    touch "$root/die-at-health"
+    if ARCHIVE=new updater run v1.1.0; then die "still alive"; fi
+    rm "$root/die-at-health"
+    [[ -d $root/var/lib/sokmo-installer/previous ]] || die "killed too early"
+    seconds=2
+    [[ $holder == retry ]] || seconds=60
+    flock "$root/var/lib/sokmo-installer/lock" sleep "$seconds" &
+    pid=$!
+    until ! flock -n "$root/var/lib/sokmo-installer/lock" true; do command sleep 0.05; done
+    EXIT_STATUS=9 updater finish v1.1.0 || die "finish beside a $holder"
+    if [[ $holder == retry ]]; then
+        wait "$pid"
+        serves good "a retry that had the lock"
+        status_is failed health v1.0.0 "a retry that had the lock"
+        no_leftovers "a retry that had the lock"
+    else
+        # A real install takes care of the rollback itself.
+        [[ -d $root/var/lib/sokmo-installer/previous && $(field state) == failed ]] || die "finish worked beside an install"
+        pkill -P "$pid" || true
+        wait "$pid" || true
+    fi
+done
+# An update that began during the wait keeps its status.
+flock "$root/var/lib/sokmo-installer/lock" sleep 60 &
+pid=$!
+until ! flock -n "$root/var/lib/sokmo-installer/lock" true; do command sleep 0.05; done
+status=$root/var/lib/sokmo-update/status.json
+sed -i 's/"state":"failed"/"state":"running"/' "$status"
+EXIT_STATUS=9 updater finish v1.1.0 &
+waits=$!
+command sleep 3
+sed -i 's/"started_at":[0-9]*/"started_at":1700000000/' "$status"
+wait "$waits" || die "finish beside a new update"
+[[ $(field state) == running ]] || die "finish ended the status of a new update"
+# One that ended well during the wait stays so. At a start of the server it can run beside `finish`.
+EXIT_STATUS=9 updater finish v1.1.0 &
+waits=$!
+command sleep 3
+sed -i 's/"state":"running"/"state":"succeeded"/' "$status"
+wait "$waits" || die "finish beside an update that ended"
+[[ $(field state) == succeeded ]] || die "finish wrote over an update that ended well"
+pkill -P "$pid" || true
+wait "$pid" || true
+
+# A signal and a failed upgrade, while apt goes on without the step and keeps its lock.
+for end in 'kill -TERM $$' 'return 100'; do
+    with_databases "$work/held-end"
+    printf 'echo 50 >"$ROOT/apt-busy"\n%s\n' "$end" >"$root/at-upgrade"
+    if update_panel new v1.1.0; then die "accepted: $end"; fi
+    [[ $(held) == "$all" && -f $root/later ]] || die "nothing tries again after: $end"
+    rm "$root/apt-busy"
+    later || die "the later try after: $end"
+    only_owner "after: $end"
+    rm -rf "$root"
+done
+
+# The next update starts before that, and apt is busy only at its first try. There is a new package too.
+with_databases "$work/held-next"
+echo 'kill -KILL 0' >"$root/at-upgrade"
+if ARCHIVE=new updater run v1.1.0; then die "still alive"; fi
+rm "$root/at-upgrade"
+echo 'install installed postgresql-19' >>"$root/packages"
+echo 1 >"$root/apt-busy"
+update_panel new v1.1.0 || die "an update after a power cut"
+[[ ! -e $root/apt-busy ]] || die "apt was never busy"
+only_owner "after the next update"
+echo "ok: the database packages lose the hold of an update, however it ends, and the owner's own holds stay"
+
+# One scheduler, wherever a run is cut off: cron leaves out names with a dot.
+one_scheduler() {
+    local found
+    found=$(find "$root/etc/cron.d" -type f ! -name '*.*' -printf '%f ')
+    [[ $found == 'sokmo-panel ' ]] || die "cron runs $found($1)"
+}
+updatable "$work/cron"
+echo schedule:run >"$root/die-at-cron"
+if install_panel rebuilt; then die "still alive"; fi
+one_scheduler "a new file"
+rm "$root/die-at-cron"
+boot || die "boot after a new cron file"
+one_scheduler "boot"
+no_leftovers "a new cron file"
+echo '# old' >>"$root/etc/cron.d/sokmo-panel"
+echo '# old' >"$root/die-at-cron"
+if install_panel broken; then die "still alive"; fi
+one_scheduler "an old file that comes back"
+rm "$root/die-at-cron"
+# An installer from before this one left its file.
+cp "$root/etc/cron.d/sokmo-panel" "$root/etc/cron.d/sokmo-panel-new"
+boot || die "boot after an old cron file"
+one_scheduler "boot with two files"
+no_leftovers "an old cron file"
+cp "$root/etc/cron.d/sokmo-panel" "$root/etc/cron.d/sokmo-panel-new"
+install_panel rebuilt || die "an install beside two cron files"
+one_scheduler "an install with two files"
+echo "ok: the scheduler has one file, wherever a run is cut off"
+
+# A lost connection or a second Ctrl+C sends more than one signal, and one can come just when a step fails. The
+# clean-up still runs to its end.
+for late in HUP INT TERM; do
+    for first in 'TERM while files change' 'a step that fails'; do
+        updatable "$work/late"
+        echo '# old' >>"$root/etc/systemd/system/sokmo-worker.service"
+        status=0
+        if [[ $first == TERM* ]]; then
+            touch "$root/term-at-restart"
+            LATE=$late install_panel rebuilt || status=$?
+            [[ $status == 143 && ! -e $root/term-at-restart ]] || die "$first, then $late: ended with $status"
+        else
+            LATE=$late install_panel broken || status=$?
+            [[ $status == 3 ]] || die "$first, then $late: ended with $status"
+        fi
+        [[ -e $root/late ]] || die "$first: no $late"
+        serves good "$first, then $late"
+        grep -q '# old' "$root/etc/systemd/system/sokmo-worker.service" || die "the old unit is not back after $first, then $late"
+        no_leftovers "$first, then $late"
+        rm -rf "$root"
+    done
+done
+echo "ok: a signal that comes during the clean-up does not end it"
 
 # The panel's user plants symlinks. Root must not write through them.
 updatable "$work/links"

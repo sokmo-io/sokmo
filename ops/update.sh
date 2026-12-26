@@ -8,7 +8,8 @@
 #   run <version>     downloads and checks that release, then lets the release's own installer work.
 #   finish [version]  after a run, however it ended, and at boot: goes back to the release that
 #                     worked if the new one was not proven healthy, and ends the status. It also ends a
-#                     restore (restore.sh) that was cut off.
+#                     restore (restore.sh) that was cut off, and the hold on the database packages.
+#   release           ends that hold later, when apt was busy.
 #
 # The panel is not trusted here. It sends a version number and nothing else. The repository and the
 # signing key are the ones in the installed copy of install.sh.
@@ -101,21 +102,34 @@ run() {
 }
 
 finish() {
-    local asked=${1:-} state
+    local asked=${1:-} state started was
     [[ ${EXIT_STATUS:-} != "$not_started" ]] || return 0
     state=$(status_field state)
+    was=$state
+    started=$(status_field started_at)
     # Another update can have started since. Its status is not ours to end.
     [[ -z $asked || $(status_field to) == "$asked" ]] || return 0
     [[ $state != running ]] || exec >>"$update_dir/log" 2>&1
     # The same for a restore. It takes the lock itself, and says what is wrong when it cannot finish.
     [[ ! -f $restore_note ]] || bash "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/restore.sh" finish || true
     exec 9>"$state_dir/lock"
-    # When an install over SSH has the lock, it also takes care of the rollback.
-    if flock -n 9; then
+    # `release` has the lock for a moment only. An install over SSH keeps it, and takes care of the rollback.
+    if flock -w 10 9; then
         [[ ! -d $rollback_dir || $state != failed ]] || state=running
         clean_up
     fi
-    [[ $state != running ]] || write_status failed "$(status_field step)"
+    # Another update can have started during the wait, or this one can have ended by itself.
+    [[ $state != running || $(status_field state) != "$was" || $(status_field started_at) != "$started" ]] ||
+        write_status failed "$(status_field step)"
+}
+
+# systemd starts this again until it works.
+release() {
+    [[ -s ${held_list:?} ]] || return 0
+    exec 9>"$state_dir/lock"
+    # A run that has the lock may need the hold, and ends it itself.
+    flock -n 9 || exit 1
+    release_databases
 }
 
 # postgres and the panel's user cannot read root's home; commands run as them start here.
@@ -124,5 +138,6 @@ case ${1:-} in
     request) request ;;
     run) run "${2:?}" ;;
     finish) finish "${2:-}" ;;
+    release) release ;;
     *) fail 2 "This script is started by systemd. To update over SSH, run the installer again." ;;
 esac

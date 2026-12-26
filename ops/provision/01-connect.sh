@@ -280,13 +280,18 @@ if [[ ${SOKMO_SERVER_ROLE:-app_database} != app ]]; then
     urls+=(https://apt.postgresql.org/pub/repos/apt/)
 fi
 if [[ ${SOKMO_SERVER_ROLE:-app_database} != database ]]; then
+    # As in step 7, which gets the key only when it is not here yet. An update does not need that page.
     case ${SOKMO_WEB_SERVER:-caddy} in
         caddy)
-            hosts+=(dl.cloudsmith.io)
-            urls+=(https://dl.cloudsmith.io/public/caddy/stable/gpg.key) ;;
+            if ! command -v caddy >/dev/null; then
+                hosts+=(dl.cloudsmith.io)
+                urls+=(https://dl.cloudsmith.io/public/caddy/stable/gpg.key)
+            fi ;;
         nginx)
-            hosts+=(nginx.org)
-            urls+=(https://nginx.org/keys/nginx_signing.key) ;;
+            if [[ ! -s /usr/share/keyrings/nginx-archive-keyring.gpg ]]; then
+                hosts+=(nginx.org)
+                urls+=(https://nginx.org/keys/nginx_signing.key)
+            fi ;;
         *) fail 2 "Unknown web server: $SOKMO_WEB_SERVER" ;;
     esac
 fi
