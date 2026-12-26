@@ -77,7 +77,7 @@ WantedBy=timers.target
 const HOOK_PATH: &str = "/etc/apt/apt.conf.d/55sokmo-updates";
 const HOOK: &str = r#"// Managed by the sokmo-agent package.
 DPkg::Pre-Invoke { "if [ -x /usr/sbin/sokmo-agent ] && [ ! -e /run/sokmo-dpkg-began ]; then touch /run/sokmo-dpkg-began || true; fi"; };
-DPkg::Post-Invoke { "if [ -x /usr/sbin/sokmo-agent ]; then /usr/bin/systemd-run --quiet --no-block --collect /usr/sbin/sokmo-agent updates refresh </dev/null >/dev/null 2>&1 || true; fi"; };
+DPkg::Post-Invoke { "if [ -x /usr/sbin/sokmo-agent ]; then /usr/bin/systemd-run --quiet --no-block --collect --unit=sokmo-refresh-$$ /usr/sbin/sokmo-agent updates refresh </dev/null >/dev/null 2>&1 || true; fi"; };
 "#;
 
 /// Since when dpkg worked, as the hook above keeps it until the PHP sites are looked after.
@@ -935,8 +935,15 @@ fn service_kind(unit: &str) -> OldFilesKind {
 }
 
 /// Whether systemd-run made this name, such as `run-u42.service`, `run-r<32 digits>.service` or
-/// `run-p812-i3045.service`. The slug of a site can begin with `run-` too, and its units end in a word.
+/// `run-p812-i3045.service`, or the hook of apt, such as `sokmo-refresh-812.service`. The slug of a site can begin
+/// like this too, and its units end in a word.
 pub fn is_unnamed(unit: &str) -> bool {
+    let refresh = unit
+        .strip_prefix("sokmo-refresh-")
+        .and_then(|name| name.strip_suffix(".service"));
+    if let Some(id) = refresh {
+        return id.bytes().all(|b| b.is_ascii_digit());
+    }
     unit.strip_prefix("run-")
         .and_then(|name| name.strip_suffix(".service"))
         .and_then(|name| name.strip_prefix(['p', 'r', 'u']))

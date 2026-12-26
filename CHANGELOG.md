@@ -7,6 +7,10 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+**An installation of updates no longer stands still for up to an hour.** Sokmo's check of the sites could wait for the
+installation while the installation waited for that check, also at night. This needs sokmo-agent 0.17.0
+([#852](https://github.com/sokmo-io/sokmo/issues/852)).
+
 **The updates page also says what waits for the web server, and what no server does by itself.** A waiting Nginx or Caddy
 counted as "other packages", and the page said that no security update waits. Now both count, with their version. The
 page has a row for each program: its version, whether the server installs it by itself, what is wrong with its source,
@@ -1918,6 +1922,9 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 
 ### 0.17.0 — not published
 
+- needrestart leaves the short services of the agent alone. Before, it could restart `sokmo-changes` in the middle of an
+  installation and wait for its end, while that service waited up to an hour for dpkg
+  ([#852](https://github.com/sokmo-io/sokmo/issues/852)).
 - `updates status` counts Nginx and Caddy from their makers with their release, and a new sokmo-agent by itself. They were
   `other`. `by_hand` marks a fix that the server does not install by itself. The settings that apt has in force decide
   it, so a rule that is switched off does not count. A server that has one of them and lost its source says that the

@@ -1252,7 +1252,11 @@ fn every_server_gets_the_timer_and_the_hook_once() {
         ]
     );
     let hook = fixture.server.config(HOOK_PATH).unwrap().unwrap();
-    assert!(hook.contains("--no-block --collect /usr/sbin/sokmo-agent updates refresh </dev/null"));
+    // With a name of its own, needrestart leaves it alone. Two at a time need two names.
+    assert!(
+        hook.contains("--no-block --collect --unit=sokmo-refresh-$$ /usr/sbin/sokmo-agent updates refresh </dev/null")
+    );
+    assert!(include_str!("../../../../ops/provision/02-packages.sh").contains("qr(^sokmo-(job|build|refresh)-"));
     fixture.server.install(STATE, Some("{}")).unwrap();
     configure(&fixture.server).unwrap();
     assert!(fixture.changes().is_empty());
