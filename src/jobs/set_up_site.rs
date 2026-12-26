@@ -81,9 +81,6 @@ impl SetUpSite {
             result = Err(databases::may_be_open(first, host.as_deref().unwrap_or("its server")));
         }
 
-        if initial_remote && site.ssh_keys_version > site.ssh_keys_synced_version {
-            let _ = Box::pin(crate::actions::site_keys::sync(&*remote, &site)).await;
-        }
         let reason = result
             .err()
             .map(|error| Redactor::for_site(&site).redact(&error.to_string()));
@@ -112,7 +109,11 @@ impl SetUpSite {
             .await?;
             Ok(())
         }))
-        .await
+        .await?;
+        if initial_remote && site.ssh_keys_version > site.ssh_keys_synced_version {
+            let _ = Box::pin(crate::actions::site_keys::sync(&*remote, &site)).await;
+        }
+        Ok(())
     }
 
     /// Only a setup that still waits ends here. One that started reports its own end.
@@ -258,6 +259,7 @@ async fn set_up(remote: &dyn Remote, site: &mut Site) -> laravel::Result<()> {
     Box::pin(crate::actions::agent_updates::ready_for(&connection, &mut server, site))
         .await
         .map_err(laravel::Error::msg)?;
+    let connection = connection.of_site(None, site);
     Box::pin(crate::actions::cloudflare::before_site(&connection, server.id, site)).await?;
     if let Some(version) = target.php {
         progress(site, "php").await;
@@ -281,11 +283,12 @@ async fn set_up(remote: &dyn Remote, site: &mut Site) -> laravel::Result<()> {
     progress(site, "account").await;
 
     if connection.agent() {
-        if site_protection::in_setup(&connection, &server, site) {
-            Box::pin(apply_protected(&connection, &server, site, &target)).await?;
+        let applied = if site_protection::in_setup(&connection, &server, site) {
+            Box::pin(apply_protected(&connection, &server, site, &target)).await
         } else {
-            Box::pin(apply(&connection, &server, site, &target, None)).await?;
-        }
+            Box::pin(apply(&connection, &server, site, &target, None)).await
+        };
+        applied.map_err(|error| number_taken(&server, error))?;
     } else {
         let account = sokmo_engine::site::root_account(
             &target,
@@ -347,6 +350,22 @@ async fn set_up(remote: &dyn Remote, site: &mut Site) -> laravel::Result<()> {
     // The plan writes `.env` only when the server has none; writing it again keeps the server in
     // step with the panel when the setup runs a second time.
     Box::pin(environments::push(&connection, site)).await
+}
+
+/// Agents before 0.17 say it in other words.
+fn number_taken(server: &Server, error: laravel::Error) -> laravel::Error {
+    let said = error.to_string();
+    if ![sokmo_engine::agent::NUMBER_TAKEN, "Site identity changed"]
+        .iter()
+        .any(|words| said.contains(words))
+    {
+        return error;
+    }
+    laravel::Error::msg(format!(
+        "{} has another site under the number of this one, and Sokmo did not change that site. This happens after the \
+         panel went back to an older database. Remove this site and add it again: it then gets another number.",
+        server.name
+    ))
 }
 
 /// Together with its protection. The visit of the server can be sending that now, so this waits for its turn.

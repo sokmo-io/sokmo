@@ -29,7 +29,7 @@ use std::cell::Cell;
 use anyhow::{Context, Result, bail, ensure};
 use sokmo_engine::{
     Arrival, SiteFile, SiteFiles, SiteTarget, WebServer,
-    agent::{DatabaseIdentity, PROTOCOL, SiteDatabaseRequest, SiteKeys, SiteSpec},
+    agent::{BY_NUMBER, DatabaseIdentity, NUMBER_TAKEN, PROTOCOL, SiteDatabaseRequest, SiteKeys, SiteSpec},
     database::{DatabaseKind, account_sql, database_sql, ownership_sql, unused_role_sql},
     diagnosis::DatabasePlace,
     laravel_php,
@@ -80,18 +80,19 @@ fn main() -> Result<()> {
     std::env::set_current_dir("/")?;
     let args: Vec<_> = std::env::args().skip(1).collect();
     let args: Vec<_> = args.iter().map(String::as_str).collect();
-    let limit = match args.as_slice() {
+    let (owner, args) = owner_in(&args)?;
+    let limit = match args {
         ["job" | "build", "start"] => sokmo_engine::job::START_LIMIT,
         ["visitors", "apply"] => sokmo_engine::visitors::REQUEST_LIMIT,
         _ => LIMIT,
     };
-    let data = match args.as_slice() {
+    let data = match args {
         // Its input stays open for as long as the panel is there.
         ["journal", _, _, _, "follow", ..] | ["log", _, _, "follow", ..] => Vec::new(),
         _ => input(io::stdin().lock(), limit)?,
     };
     // Bootstrap holds the main lock across apt. Its postinst takes only the configure lock.
-    match args.as_slice() {
+    match args {
         ["version"] if data.is_empty() => {
             // Keep the protocol line last for older panels.
             let state = if system::configured(&System) {
@@ -234,9 +235,9 @@ fn main() -> Result<()> {
         ["update"] if data.is_empty() => return system::update(),
         _ => {}
     }
-    let (own, locks) = command_locks(&System, &args, &data)?;
+    let (own, locks) = command_locks(&System, args, &data)?;
     if data.is_empty() {
-        match args.as_slice() {
+        match args {
             ["reboot-window", "on"] => return system::reboot_window(&System, true),
             ["reboot-window", "off"] => return system::reboot_window(&System, false),
             ["postgres", "restart"] => return system::restart(&System),
@@ -278,18 +279,19 @@ fn main() -> Result<()> {
         // Its addresses never count for a limit.
         return protection::refresh(&System, &records);
     }
-    if let ["protection", "apply", id] = args.as_slice() {
-        let next = serde_json::from_slice(&data)?;
-        return protection::apply(&System, id.parse()?, &next, &records, registry::panel_port()?);
+    if let ["protection", "apply", id] = args {
+        let (id, next) = (id.parse()?, serde_json::from_slice(&data)?);
+        same_owner(&System, &records, id, owner)?;
+        return protection::apply(&System, id, &next, &records, registry::panel_port()?);
     }
-    let id: u64 = match args.as_slice() {
+    let id: u64 = match args {
         ["unit", id, _, _]
         | ["journal", id, _, _]
         | ["journal", id, _, _, "json" | "follow"]
         | ["journal", id, _, _, "json" | "follow", _]
         | ["site", "remove", id]
         | ["site", "remove", id, "--drop-database"]
-        | ["site", "keys", id]
+        | ["site", "owner" | "keys", id]
         | ["site", "release" | "try", id, _, _]
         | ["site", "command", id, _]
         | ["site", "pg-ca" | "database-ca", id]
@@ -297,23 +299,26 @@ fn main() -> Result<()> {
         | ["db", "login", id, "add" | "remove"] => id.parse()?,
         _ => bail!("Unknown operation"),
     };
+    same_owner(&System, &records, id, owner)?;
+    if args.starts_with(&["site", "owner"]) {
+        ensure!(owner.is_some() && data.is_empty(), "Name the owner");
+        return Ok(());
+    }
     if args.starts_with(&["site", "remove"]) {
         ensure!(data.is_empty(), "Unexpected input");
         return unregister(&System, &records, id, args.len() == 4);
     }
-    if matches!(
-        args.as_slice(),
-        ["site", "release" | "try" | "command", ..] | ["unit", ..]
-    ) && !matches!(args.as_slice(), ["unit", _, "is-active", _])
+    if matches!(args, ["site", "release" | "try" | "command", ..] | ["unit", ..])
+        && !matches!(args, ["unit", _, "is-active", _])
         && let Some(record) = records.iter().find(|r| r.site.id == id)
     {
         change::settle(&System, record)?;
-        if loads_php(&args) {
+        if loads_php(args) {
             protection::files::check(&System, record);
         }
     }
     let (record, site, files, _) = registered(&System, &records, id)?;
-    if let ["site", "release", _, folder, ..] | ["site", "command", _, folder] = args.as_slice() {
+    if let ["site", "release", _, folder, ..] | ["site", "command", _, folder] = args {
         let task = args.get(4).copied();
         ensure!(data.is_empty() || task.is_none(), "Unexpected input");
         let command = match task {
@@ -344,7 +349,7 @@ fn main() -> Result<()> {
         // No message of its own: the last line is the app's, which says what went wrong.
         std::process::exit(code);
     }
-    if let ["site", "try", _, folder, path] = args.as_slice() {
+    if let ["site", "try", _, folder, path] = args {
         ensure!(data.is_empty(), "Unexpected input");
         change::deploy_goes_on(&System, id, change::trial::LONGEST + change::BETWEEN_COMMANDS)?;
         // The lock of this site stays, and the others go on.
@@ -358,7 +363,7 @@ fn main() -> Result<()> {
         let _ = change::deploy_goes_on(&System, id, silent);
         return say(&trial?);
     }
-    if let ["site", operation @ ("pg-ca" | "database-ca"), _] = args.as_slice() {
+    if let ["site", operation @ ("pg-ca" | "database-ca"), _] = args {
         ensure!(
             sokmo_engine::agent::valid_postgres_ca(std::str::from_utf8(&data)?),
             "Invalid database CA"
@@ -387,16 +392,16 @@ fn main() -> Result<()> {
         return Ok(());
     }
     if args[0] == "db" {
-        return match args.as_slice() {
+        return match args {
             ["db", "login", _, verb] => logins::execute(&System, &record.site.database_identity(), verb, &data),
             _ => create_database(&System, record, &data),
         };
     }
-    if args.as_slice() == ["site", "keys", args[2]] {
+    if args == ["site", "keys", args[2]] {
         return site_keys(&System, &records, &site, record.uid, serde_json::from_slice(&data)?);
     }
     ensure!(data.is_empty(), "Unexpected input");
-    match args.as_slice() {
+    match args {
         ["journal", _, kind, lines, "follow", cursor @ ..] => {
             let lines = lines.parse()?;
             // Under the locks: a removal takes the time of the site away.
@@ -413,6 +418,36 @@ fn main() -> Result<()> {
         }
         _ => bail!("Unknown operation"),
     }
+}
+
+/// Whose site the panel means, and the command. Only [`BY_NUMBER`] commands can say it: any other one would not
+/// look at it.
+fn owner_in<'a, 'b>(args: &'a [&'b str]) -> Result<(Option<&'b str>, &'a [&'b str])> {
+    let ["--owner", owner, args @ ..] = args else {
+        return Ok((None, args));
+    };
+    ensure!(sokmo_engine::database::valid_owner(owner), "Invalid owner");
+    let named = |name: &&str| {
+        let mut words = args.iter();
+        name.split(' ').all(|word| words.next() == Some(&word)) && words.next().is_some()
+    };
+    ensure!(BY_NUMBER.iter().any(named), "Unknown operation");
+    Ok((Some(owner), args))
+}
+
+/// A panel that went back to an older database can give a new site the number of one that is still here.
+fn same_owner(host: &impl Host, records: &[Record], id: u64, owner: Option<&str>) -> Result<()> {
+    let Some(owner) = owner else { return Ok(()) };
+    let record = records.iter().find(|r| r.site.id == id).map(|r| r.site.owner.clone());
+    let known = match record {
+        Some(known) => Some(known),
+        None => host
+            .config(&registry::creating(id))?
+            .map(|text| serde_json::from_str::<SiteSpec>(&text).map(|spec| spec.owner))
+            .transpose()?,
+    };
+    ensure!(known.is_none_or(|known| known == owner), NUMBER_TAKEN);
+    Ok(())
 }
 
 /// The lock of the command's own site, when it works with the units of one, and the locks for sites.
@@ -563,6 +598,7 @@ fn postgres(host: &impl Host, sql: &str) -> Result<()> {
 }
 
 fn apply(host: &impl Host, mut spec: SiteSpec, records: &[Record]) -> Result<()> {
+    same_owner(host, records, spec.id, Some(&spec.owner))?;
     if let Some(old) = records.iter().find(|r| r.site.id == spec.id) {
         // Only a job changes them, which tries the new ones first.
         spec.php_settings = old.site.php_settings;

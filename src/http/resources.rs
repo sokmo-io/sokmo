@@ -1663,6 +1663,9 @@ pub struct AuditDetail {
     /// Only the panel's records went, because the server did not answer.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub panel_only: Option<bool>,
+    /// The server had another site under the number of this one, and kept it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub number_taken: Option<bool>,
     /// Whether somebody looked at a database login or copied it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub how: Option<String>,
@@ -1807,6 +1810,7 @@ impl AuditDetail {
                 .filter(|_| entry.action == "site.delete")
                 .and_then(|meta| text(meta.get("database"))),
             panel_only: meta.and_then(|meta| meta["panel_only"].as_bool()),
+            number_taken: meta.and_then(|meta| meta["number_taken"].as_bool()),
             sites: meta
                 .filter(|_| matches!(entry.action.as_str(), "server.delete" | "server.moved"))
                 .and_then(|meta| meta["sites"].as_u64())
@@ -2023,6 +2027,17 @@ fn describe(entry: &AuditLog, may_manage: bool) -> String {
         ("backup.delete", "started") => format!("asked to delete a backup of {target}."),
         ("site.delete", "failed") => format!("couldn't remove the site {target}."),
         ("site.delete", "succeeded") if panel_only => format!("removed the site {target} from the panel only."),
+        ("site.delete", "succeeded") if entry.meta.as_ref().is_some_and(|meta| meta["number_taken"] == true) => {
+            let left = entry.meta.as_ref().is_some_and(|meta| meta["database"] == "left");
+            format!(
+                "removed the site {target} from the panel. It was not on its server, so nothing was removed there.{}",
+                if left {
+                    " Its database on another server was not deleted."
+                } else {
+                    ""
+                }
+            )
+        }
         ("site.delete", "succeeded") => format!("removed the site {target}."),
         ("server.delete", "succeeded") if panel_only => match entry.meta.as_ref().and_then(|m| m["sites"].as_u64()) {
             Some(1) | None => format!("removed the server {target} and its site from the panel only."),
@@ -2142,7 +2157,7 @@ fn describe(entry: &AuditLog, may_manage: bool) -> String {
         }
         ("site.database_password", result) => match result {
             "started" => format!("asked for a new database password for {target}."),
-            "failed" => format!("couldn’t give the database of {target} a new password. The old one stays."),
+            "failed" => format!("couldn’t give the database of {target} a new password."),
             _ => format!("gave the database of {target} a new password."),
         },
         ("server.tuning", result) => {

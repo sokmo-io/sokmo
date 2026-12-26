@@ -133,9 +133,11 @@ impl RunDeployment {
                 if ready.is_ok() && !is_rollback && own != (None, None) {
                     ready = Box::pin(actions::agent_updates::ready_for_commands(connection, &mut server)).await;
                 }
-                ready.map(|()| connection)
+                ready
             }
         };
+        let connection = connection.map(|connection| connection.of_site(None, &site));
+        let ready = ready.and(connection.as_ref().map_err(ToString::to_string));
         let mut options = Box::pin(options(&config, &server, &site, own, &*dns)).await;
         options.never_worked = actions::releases::never_worked(&site).await?;
         options.built_here = actions::server_builds::packed(deployment.id).await?;

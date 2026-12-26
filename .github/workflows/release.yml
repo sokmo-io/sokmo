@@ -121,7 +121,7 @@ jobs:
                   test -f public/build/manifest.json || test -f public/build/.vite/manifest.json ||
                       { echo "::error::No Vite manifest in public/build/."; exit 1; }
                   test -d resources/views || { echo "::error::resources/views/ not found."; exit 1; }
-                  for script in ops/provision/0{1,2,3,4,5,6,7,8}-*.sh ops/install.sh ops/update.sh; do
+                  for script in ops/provision/0{1,2,3,4,5,6,7,8}-*.sh ops/install.sh ops/update.sh ops/restore.sh; do
                       test -f "$script" || { echo "::error::$script is missing."; exit 1; }
                   done
 

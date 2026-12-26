@@ -42,6 +42,7 @@ const SIGN_IN_TRIES: usize = 3;
 
 const UNCHANGED: &str = "Nothing was changed.";
 const STOPPED: &str = "Sokmo stopped before the new password was in use.";
+const OTHER_ENVIRONMENT: &str = "The .env on the server has other settings than Sokmo.";
 
 type AgentVersion = (u64, u64, u64);
 
@@ -247,6 +248,8 @@ struct Run {
     old: String,
     /// `None` when the old password goes back.
     new: Option<String>,
+    /// The new password that the server may have, also when the old one goes back.
+    tried: Option<String>,
     /// Why the change goes back, from an earlier run.
     reason: Option<String>,
 }
@@ -311,6 +314,7 @@ async fn claim(change_id: u64) -> laravel::Result<Option<Run>> {
             (PasswordChangeState::Queued, Some(password)) => Some(password.to_string()),
             _ => None,
         };
+        let tried = change.password.as_ref().map(|password| password.to_string());
         let server = Server::find_or_fail(site.server_id).await?;
         let host = match site.database_server_id {
             Some(_) => Some(databases::host(&site).await?),
@@ -341,6 +345,7 @@ async fn claim(change_id: u64) -> laravel::Result<Option<Run>> {
             host,
             old,
             new,
+            tried,
             reason,
         }))
     })
@@ -478,11 +483,12 @@ impl Run {
             Place::Local => DATABASE_PASSWORD_AGENT,
             Place::Server { .. } => ENVIRONMENT_AGENT,
         };
-        let app = Box::pin(connect(remote, &self.server, minimum)).await?;
+        let (app, version) = Box::pin(connect(remote, &self.server, minimum)).await?;
+        let app = app.of_site(Some(version), &self.site);
         let mut server = self.server.clone();
         Box::pin(agent_updates::ready_for(&app, &mut server, &self.site)).await?;
         let database = match &self.host {
-            Some(host) => Some(Box::pin(connect(remote, host, DATABASE_TLS_AGENT)).await?),
+            Some(host) => Some(Box::pin(connect(remote, host, DATABASE_TLS_AGENT)).await?.0),
             None => None,
         };
         Ok(Places {
@@ -527,6 +533,18 @@ impl Run {
                 self.site.health_path
             )));
         }
+        // The panel can have been restored from an older copy. Then the server has newer settings, and a newer
+        // password that must stay.
+        let ours = environments::contents(&site);
+        environments::replace(&places.app, &site, ours, &[ours])
+            .await
+            .map_err(|error| {
+                Look::Unchanged(if error.is::<environments::EnvNotKnown>() {
+                    format!("{OTHER_ENVIRONMENT} Copy them to the Environment tab, then try again.")
+                } else {
+                    "Sokmo could not write the environment on the server.".into()
+                })
+            })?;
         let signs_in = Box::pin(self.signs_in(places)).await;
         let Some(database) = &places.database else {
             let same = commands::agent_database(self.site.id, self.site.database_program(), &self.old)
@@ -609,7 +627,7 @@ impl Run {
             .await
             .map_err(|_| "Sokmo could not read the environment.")?;
         let environment = with_password(&site, &self.old, new);
-        environments::write(&places.app, &site, &environment)
+        environments::replace(&places.app, &site, &environment, &[environments::contents(&site)])
             .await
             .map_err(|_| "Sokmo could not write the environment on the server.")?;
         // Too late after another run took over: that one puts the old password back.
@@ -706,10 +724,20 @@ impl Run {
         let Ok(site) = Site::find_or_fail(self.site.id).await else {
             return stuck();
         };
-        if environments::write(&places.app, &site, environments::contents(&site))
-            .await
-            .is_err()
-        {
+        let old = environments::contents(&site);
+        let new = self.tried.as_deref().map(|new| with_password(&site, &self.old, new));
+        // Nobody knows which of the two is there.
+        let known: Vec<&str> = std::iter::once(old).chain(new.as_deref()).collect();
+        if let Err(error) = environments::replace(&places.app, &site, old, &known).await {
+            if error.is::<environments::EnvNotKnown>() {
+                return End::Kept {
+                    reason: format!(
+                        "{reason} {OTHER_ENVIRONMENT} So Sokmo left them and the password of the database as they \
+                         are. Copy them to the Environment tab."
+                    ),
+                    alarm: true,
+                };
+            }
             return stuck();
         }
         let restarted = match Box::pin(self.switch(&places, &self.old)).await {
@@ -776,7 +804,12 @@ fn with_password(site: &Site, old: &str, new: &str) -> String {
     environments::contents(site).replace(old, new)
 }
 
-async fn connect(remote: &dyn Remote, server: &Server, minimum: AgentVersion) -> Result<Connection, String> {
+/// Also says which agent the server has.
+async fn connect(
+    remote: &dyn Remote,
+    server: &Server,
+    minimum: AgentVersion,
+) -> Result<(Connection, AgentVersion), String> {
     let connection = remote
         .connect(server)
         .await
@@ -784,7 +817,7 @@ async fn connect(remote: &dyn Remote, server: &Server, minimum: AgentVersion) ->
     let mut server = server.clone();
     let version = Box::pin(agent_updates::keep_current_now(&connection, &mut server, minimum)).await;
     match version {
-        Ok(Some(version)) if version >= minimum => Ok(connection),
+        Ok(Some(version)) if version >= minimum => Ok((connection, version)),
         Ok(_) => Err(format!(
             "A new database password needs sokmo-agent {}.{}.{} or later on {}.",
             minimum.0, minimum.1, minimum.2, server.name

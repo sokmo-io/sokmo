@@ -43,7 +43,7 @@ When the site that answers changes, for example its main domain, the file follow
 
 ## What the panel keeps
 
-`visitor_answers` has a row for each question of a server. No row is what the server does by itself. The server gets an answer first and the panel saves it after that, except for a new server and for the site that is being removed: there the row is saved without `applied_at`, and the upkeep brings it to the server within minutes.
+`visitor_answers` has a row for each question of a server. No row is what the server does by itself. The server gets an answer first and the panel saves it after that, except for a new server and for the site that is being removed: there the row is saved without `applied_at`, and the upkeep brings it to the server within minutes. The answer in the place of a site travels with the removal, and is saved only when the server has confirmed that the number is of this site. When it belongs to another one, the row goes and the server keeps what it shows.
 
 It needs sokmo-agent 0.15.0. With an older one the card says so and offers nothing.
 

@@ -158,6 +158,7 @@ async fn agent_setup_registers_before_creating_the_database(app: Application) ->
         runner.keys(),
         [
             "site.apply",
+            "agent.version",
             "site.database",
             "site.database.sign_in",
             "site.directories",
@@ -167,11 +168,11 @@ async fn agent_setup_registers_before_creating_the_database(app: Application) ->
     );
     let history = runner.history();
     assert!(
-        history[1]
+        history[2]
             .script
-            .ends_with(&format!("sokmo-agent db create {}", site.id))
+            .ends_with(&format!("sokmo-agent --owner {} db create {}", site.public_id, site.id))
     );
-    for command in &history[2..] {
+    for command in &history[3..] {
         assert!(
             command
                 .script

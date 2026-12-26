@@ -418,6 +418,7 @@ async fn lost_removals_allow_retry_without_reviving_old_jobs(app: Application) -
     app.job(app::jobs::RemoveSite {
         site_id: site.id,
         removal_id: queued.removal_id.unwrap(),
+        instead: None,
     })
     .await
     .assert_succeeded();
@@ -449,6 +450,7 @@ async fn removal_timeout_runs_from_worker_claim_even_after_a_long_queue_wait(app
     let job = app::jobs::RemoveSite {
         site_id: site.id,
         removal_id: Site::find_or_fail(site.id).await?.removal_id.unwrap(),
+        instead: None,
     };
     app.travel((recovery::REMOVAL_LOST_AFTER_MINUTES - 1).minutes());
     tokio::select! {
@@ -967,6 +969,7 @@ async fn site_changes_wait_for_their_own_queue_messages(app: Application) -> lar
     app::jobs::RemoveSite {
         site_id: removing.id,
         removal_id,
+        instead: None,
     }
     .dispatch()
     .await?;
@@ -1233,6 +1236,7 @@ async fn a_job_that_fails_by_itself_ends_and_the_message_follows(app: Applicatio
     let removal = app::jobs::RemoveSite {
         site_id: removing.id,
         removal_id: removing.removal_id.unwrap(),
+        instead: None,
     };
     statement(NO_MESSAGES).await?;
     app.job(update).await;

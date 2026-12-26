@@ -22,7 +22,7 @@ use sokmo_engine::job::{JobRequest, JobWork};
 use sokmo_engine::restore::{Download, is_copy_name};
 use sokmo_engine::{FakeResponse, FakeRunner};
 
-const AGENT: &str = "0.15.0";
+const AGENT: &str = "0.17.0";
 
 /// What the server says about the job of a restore.
 fn answer(state: &str, step: &str, more: &str) -> FakeResponse {
@@ -170,6 +170,7 @@ impl Restores {
         let job = RemoveSite {
             site_id: site.id,
             removal_id: site.removal_id.expect("a removal is on its way"),
+            instead: None,
         };
         Box::pin(self.world.app.job(job).into_future()).await.assert_succeeded();
         Site::query().find(site.id).await
@@ -375,6 +376,7 @@ async fn a_site_takes_no_second_database_along_that_nobody_saw(app: Application)
     let job = RemoveSite {
         site_id: site.id,
         removal_id: site.removal_id.unwrap(),
+        instead: None,
     };
     Box::pin(it.world.app.job(job).into_future()).await.assert_succeeded();
     let entry = AuditLog::query().order_by(AuditLog::id.desc()).first_or_fail().await?;

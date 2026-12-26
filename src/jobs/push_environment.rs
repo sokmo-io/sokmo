@@ -198,14 +198,17 @@ async fn apply(
         .await
         .map_err(|_| "Could not connect to the server. Check SSH and retry.")?;
     Box::pin(agent_updates::ready_for(&connection, &mut server, site)).await?;
+    let mut version = None;
     if (site.environment_restart || switches) && connection.agent() {
-        let version = agent_updates::keep_current_now(&connection, &mut server, agent::ENVIRONMENT_AGENT).await;
-        if !matches!(version, Ok(Some(v)) if v >= agent::ENVIRONMENT_AGENT) || server.agent_update_error.is_some() {
+        let found = agent_updates::keep_current_now(&connection, &mut server, agent::ENVIRONMENT_AGENT).await;
+        version = found.ok().flatten().filter(|found| *found >= agent::ENVIRONMENT_AGENT);
+        if version.is_none() || server.agent_update_error.is_some() {
             return Err(
                 "Restart requires a configured sokmo-agent 0.10.0 or later. Check the server page and retry.".into(),
             );
         }
     }
+    let connection = connection.of_site(version, site);
     if !switches && !site.environment_restart {
         return Box::pin(write(remote, &connection, site)).await;
     }

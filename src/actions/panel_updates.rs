@@ -41,6 +41,7 @@ const _: () = assert!(TURN_ENDS_SECONDS > 2 * QUEUE_COMMAND_SECONDS * HELD_QUEUE
 const _: () = assert!(TURN_SECONDS + QUEUE_COMMAND_SECONDS * HELD_QUEUES.len() as i64 <= 45);
 /// A step that installs packages can be slow. No step takes this long.
 const SILENT_AFTER_MINUTES: i64 = 60;
+const SILENT: &str = "The updater went silent. See: journalctl -u 'sokmo-update*'";
 /// After a reboot the server first goes back to the last good release.
 const RECOVERS_WITHIN_MINUTES: i64 = 5;
 
@@ -238,7 +239,9 @@ pub async fn progress(updater: &PanelUpdater) -> laravel::Result<Option<Progress
     match run.status {
         PanelUpdateStatus::Waiting => progress.waiting_for = running_jobs().await?,
         PanelUpdateStatus::Running => {
-            if let Some(report) = updater.report().await?.filter(|report| belongs_to(report, &run)) {
+            // One that cannot be read is for `check_running`. The page still opens.
+            let report = updater.report().await.unwrap_or_default();
+            if let Some(report) = report.filter(|report| belongs_to(report, &run)) {
                 progress.log = Some(updater.log().await?);
                 match report.state {
                     ReportState::Running => {}
@@ -405,7 +408,24 @@ pub async fn follow_up(updater: &PanelUpdater) -> laravel::Result<()> {
 }
 
 async fn check_running(run: &mut PanelUpdate, updater: &PanelUpdater) -> laravel::Result<()> {
-    let report = updater.report().await?.filter(|report| belongs_to(report, run));
+    let report = match updater.report().await {
+        Ok(report) => report.filter(|report| belongs_to(report, run)),
+        // A full disk can leave half a report. The updater can still be at work, and stops before this time.
+        Err(error) => {
+            tracing::warn!(%error, "could not read the report of the panel updater");
+            if run
+                .started_at
+                .is_none_or(|at| older_than(at, SILENT_AFTER_MINUTES.minutes()))
+            {
+                let ending = Ending {
+                    error: Some(SILENT),
+                    ..Ending::default()
+                };
+                end(run, PanelUpdateStatus::Failed, None, ending).await?;
+            }
+            return Ok(());
+        }
+    };
     let Some(report) = report else {
         if run
             .started_at
@@ -444,7 +464,7 @@ async fn check_running(run: &mut PanelUpdate, updater: &PanelUpdater) -> laravel
         }
         ReportState::Running => {
             if older_than(written_at, SILENT_AFTER_MINUTES.minutes()) {
-                failed(run, "The updater went silent. See: journalctl -u 'sokmo-update*'").await?;
+                failed(run, SILENT).await?;
             } else if older_than(written_at, RECOVERS_WITHIN_MINUTES.minutes())
                 && updater.restarted_since(&report).await?
             {

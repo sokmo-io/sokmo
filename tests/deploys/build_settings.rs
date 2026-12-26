@@ -359,6 +359,7 @@ async fn a_site_that_builds_can_be_removed(app: Application) -> laravel::Result<
         Ok(RemoveSite {
             site_id: site.id,
             removal_id,
+            instead: None,
         })
     };
     now(&runner, [("build.stop", FakeResponse::exit(1))]);

@@ -16,7 +16,7 @@ use sokmo_engine::{RemoteCommand, Runner, www_counterpart};
 use crate::actions::build_settings;
 use crate::actions::database_programs::{self, Asked, Standing};
 use crate::actions::server_removal::LoginElsewhere;
-use crate::actions::server_visitors::{self, Wish};
+use crate::actions::server_visitors::Wish;
 use crate::actions::{kept_databases, metrics, open_logins, php_versions, restores, server_builds, server_removal};
 use crate::jobs::{RemoveSite, SetUpSite};
 use crate::models::{
@@ -172,7 +172,7 @@ async fn restart(remote: &dyn Remote, site: &Site, kind: DaemonKind, turn: &mut 
     }
     let target = site.target()?;
     let server = Server::find_or_fail(site.server_id).await?;
-    let connection = remote.connect(&server).await?;
+    let connection = remote.connect(&server).await?.of_site(None, site);
 
     let command = commands::restart_unit(&target, kind, connection.agent())?;
     let restarted = turn.run(&*connection.runner, &command).await?;
@@ -1127,11 +1127,8 @@ pub async fn remove(
             invalid!(confirmation => "Switch the server to the Sokmo agent before removing this site.");
         }
         server_removal::check_logins(&servers, std::slice::from_ref(&site), logins)?;
-        if !VisitorAnswer::by_site(site.id).await?.is_empty() {
-            let Some(answer) = &instead else {
-                invalid!("instead.answer" => "Visitors without a site see this one. Choose what they see instead.");
-            };
-            Box::pin(server_visitors::replace(user, app, &site, answer)).await?;
+        if instead.is_none() && !VisitorAnswer::by_site(site.id).await?.is_empty() {
+            invalid!("instead.answer" => "Visitors without a site see this one. Choose what they see instead.");
         }
         update!(site {
             removing_at: laravel::now(),
@@ -1153,6 +1150,7 @@ pub async fn remove(
         RemoveSite {
             site_id: site.id,
             removal_id,
+            instead: instead.clone(),
         }
         .dispatch()
         .await?;
@@ -1167,6 +1165,7 @@ pub async fn remove(
         let job = RemoveSite {
             site_id: site.id,
             removal_id,
+            instead: None,
         };
         let reason = "Could not queue the removal. Check the queue and retry.";
         Box::pin(job.dispatch_failed(reason)).await?;

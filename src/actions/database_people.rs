@@ -317,7 +317,8 @@ async fn connect(turn: &cache::Lock, remote: &dyn Remote, site: &Site) -> Result
     };
     let needs = agent::DATABASE_LOGINS_AGENT;
     let version = Box::pin(super::agent_updates::keep_current_now(&connection, &mut server, needs)).await;
-    if !matches!(version, Ok(Some(version)) if version >= needs) {
+    let version = version.ok().flatten().filter(|version| *version >= needs);
+    if version.is_none() {
         return Err(Failure::Before(format!(
             "{name} needs sokmo-agent {}.{}.{} or later for this. Check its page and try again.",
             needs.0, needs.1, needs.2
@@ -329,7 +330,7 @@ async fn connect(turn: &cache::Lock, remote: &dyn Remote, site: &Site) -> Result
             "This took too long, so nothing was changed. Look at the page again.".into(),
         ));
     }
-    Ok(connection)
+    Ok(connection.of_site(version, site))
 }
 
 async fn run(connection: &Connection, command: &RemoteCommand) -> Result<(), Failure> {

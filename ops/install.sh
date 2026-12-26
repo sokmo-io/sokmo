@@ -56,6 +56,7 @@ app_dir=/home/sokmo-panel/panel
 db=sokmo
 binary=sokmo
 port=8000
+web_unit=sokmo-web
 asset=sokmo-linux-x86_64.tar.gz
 keep_releases=5
 # Only root can read this directory. `previous` in it holds the name and units of the release that
@@ -71,6 +72,12 @@ site_note=$state_dir/site-before
 web_server_file=$state_dir/web-server
 backup_dir=/var/backups/sokmo
 keep_backups=3
+# The name of the first backup since the last good install, while an upgrade is not done.
+first_backup=$state_dir/first-backup
+# The new domain, from before APP_URL has it until the settings do.
+domain_note=$state_dir/domain-change
+# What ops/restore.sh is doing, until it is done.
+restore_note=$state_dir/restoring
 # What a person answered. A first install that was stopped offers it again.
 answers=$settings.asked
 log=/var/log/sokmo-install.log
@@ -782,8 +789,8 @@ download_release() {
     [[ -d $dir/release/public ]] || fail 3 "The release has no public/ directory."
     [[ -d $dir/release/resources/views ]] || fail 3 "The release has no resources/views/ directory."
     [[ -d $dir/release/ops/provision ]] || fail 3 "The release has no ops/provision/ directory."
-    [[ -f $dir/release/ops/install.sh && -f $dir/release/ops/update.sh ]] ||
-        fail 3 "The release has no ops/install.sh or ops/update.sh."
+    [[ -f $dir/release/ops/install.sh && -f $dir/release/ops/update.sh && -f $dir/release/ops/restore.sh ]] ||
+        fail 3 "The release has no ops/install.sh, ops/update.sh or ops/restore.sh."
     # The panel's user gets the release folder. Root runs its scripts from this copy.
     cp -a "$dir/release/ops" "$dir/ops"
 }
@@ -957,8 +964,8 @@ write_env() {
         info "Keeping the existing $env_file"
         local current_url
         current_url=$(as_sokmo sed -n 's/^APP_URL=//p' "$env_file" | tail -n 1)
-        [[ $current_url == "https://$domain" || -n $asked || ! -f $settings ]] ||
-            warn "APP_URL in .env is '$current_url', not https://$domain. Edit $env_file if the domain changed."
+        [[ $current_url == "https://$domain" ]] || brings_domain ||
+            warn "APP_URL in .env is '$current_url', not https://$domain. Run the installer again with --domain and the one that is right."
     else
         local key='' password='' tmp
         if [[ -f $pending ]]; then
@@ -1018,12 +1025,18 @@ EOF
     as_sokmo ln -sfn "$env_file" "$app_dir/releases/$release/.env"
 }
 
-# The panel answers only at APP_URL. Without usable settings, as after a first install that stopped, the
-# domain of this run counts. Called when no earlier release can come back, because that one needs the old one.
+# Whether the domain of this run counts, and not the one that the panel had: somebody named it, or there are
+# no usable settings, as after a first install that stopped.
+brings_domain() { [[ -n $named || -n $asked || ! -f $settings ]]; }
+
+# The panel answers only at APP_URL. Called when no earlier release can come back, because that one needs the
+# old one.
 follow_domain() {
     local env_file=$app_dir/shared/.env tmp
-    [[ -n $asked || ! -f $settings ]] || return 0
+    brings_domain || return 0
     [[ $(as_sokmo sed -n 's/^APP_URL=//p' "$env_file" | tail -n 1) != "https://$domain" ]] || return 0
+    printf '%s\n' "$domain" >"$domain_note"
+    sync "$domain_note" "$state_dir"
     as_sokmo rm -f "$env_file.installing".*
     tmp=$(as_sokmo mktemp "$env_file.installing.XXXXXX")
     { echo "APP_URL=https://$domain" && as_sokmo sed '/^APP_URL=/d' "$env_file"; } | as_sokmo tee "$tmp" >/dev/null
@@ -1060,8 +1073,18 @@ backup_database() {
     mv -T "$tmp" "$backup_dir/$file"
     ok "Saved the database ($(($(stat -c %s "$backup_dir/$file") / 1000)) kB)"
     # The first one since the last good install also stays: a try that failed can have left half of its
-    # migrations, and every later copy has them too. The names sort by time.
-    [[ ! -f $settings ]] || first=$(find "$backup_dir" -name "$db-*.dump" -newer "$settings" | sort | head -n 1)
+    # migrations, and every later copy has them too. A panel can have no settings, so the name is on record.
+    if [[ -f $first_backup ]]; then first=$backup_dir/$(<"$first_backup"); fi
+    if [[ ! -f $first || $settings -nt $first ]]; then
+        # The names sort by time.
+        first=
+        [[ ! -f $settings ]] || first=$(find "$backup_dir" -name "$db-*.dump" -newer "$settings" | sort | head -n 1)
+        first=${first:-$backup_dir/$file}
+        { printf '%s\n' "${first##*/}" >"$first_backup.new" && sync "$first_backup.new"; } ||
+            fail 3 "Could not write to $state_dir, so nothing was migrated. Check the free disk space."
+        mv -fT "$first_backup.new" "$first_backup"
+        sync "$state_dir"
+    fi
     while IFS= read -r old; do
         [[ $old == "$first" ]] || rm -f "$old"
     done < <(printf '%s\n' "$backup_dir/$db"-*.dump | sort -r | tail -n +$((keep_backups + 1)))
@@ -1170,12 +1193,14 @@ clean_up() {
         # shellcheck disable=SC2181
         (($? == 0)) || warn "Going back did not finish. Run the installer again, or check: systemctl status sokmo-web"
     fi
-    rm -rf /root/sokmo-release.* "$rollback_dir.new" "$backup_dir"/*.tmp
+    rm -rf /root/sokmo-release.* "$rollback_dir.new" "$first_backup.new" "$restore_note.new" "$settings.restore" "$backup_dir"/*.tmp
     remove_unpacked_halves
 }
 
 on_exit() {
     local status=$?
+    # A step without a network ends with 75. For ops/update.sh that is an update that never began.
+    [[ -z $updating || $status != 75 ]] || status=1
     trap '' HUP INT TERM PIPE
     set +e
     [[ -z $echo_state ]] || stty "$echo_state" <&3
@@ -1192,14 +1217,19 @@ on_exit() {
 status_field() { sed -n "s/.*\"$1\":\"\{0,1\}\([^\",}]*\).*/\1/p" "$update_dir/status.json" 2>/dev/null || true; }
 
 # write_status <state> <step> [<from> <to> <started_at>]: shows the panel how its update is going.
-# The last three stay as they are when they are left out. A reader never sees half a file.
+# The last three stay as they are when they are left out. A reader never sees half a file: when the disk
+# is full, the report from before stays.
 write_status() {
     local file=$update_dir/status.json from to started
     from=${3-$(status_field from)} to=${4-$(status_field to)} started=${5-$(status_field started_at)}
-    install -m 640 -o root -g "$user" /dev/null "$file.new"
-    printf '{"from":"%s","to":"%s","state":"%s","step":"%s","serving":"%s","boot_id":"%s","started_at":%s,"updated_at":%s}\n' \
-        "$from" "$to" "$1" "$2" "$(serving_version)" "$(</proc/sys/kernel/random/boot_id)" "$started" "$(date +%s)" >"$file.new"
-    sync "$file.new"
+    if ! install -m 640 -o root -g "$user" /dev/null "$file.new" ||
+        ! printf '{"from":"%s","to":"%s","state":"%s","step":"%s","serving":"%s","boot_id":"%s","started_at":%s,"updated_at":%s}\n' \
+            "$from" "$to" "$1" "$2" "$(serving_version)" "$(</proc/sys/kernel/random/boot_id)" "$started" "$(date +%s)" >"$file.new" ||
+        ! sync "$file.new"; then
+        rm -f "$file.new"
+        warn "Could not write the progress of the update to $file. Check the free disk space."
+        return 1
+    fi
     mv -fT "$file.new" "$file"
     # A rename is on disk only once its folder is. After a power cut, the step must not be an older one.
     sync "$update_dir"
@@ -1307,11 +1337,11 @@ install_updater() {
     if [[ ! -d $new ]]; then
         rm -rf "$updater_dir"/*.new
         mkdir "$new.new"
-        install -m 755 "$staging"/ops/{install,update}.sh "$new.new/"
+        install -m 755 "$staging"/ops/{install,update,restore}.sh "$new.new/"
         sync -f "$new.new"
         mv -T "$new.new" "$new"
     fi
-    # One rename changes both scripts. A running copy keeps the files it has open.
+    # One rename changes all scripts. A running copy keeps the files it has open.
     ln -sfn "$release" "$updater_dir/current.new"
     mv -T -f "$updater_dir/current.new" "$updater_dir/current"
     find "$updater_dir" -mindepth 1 -maxdepth 1 -type d ! -name "$release" -exec rm -rf {} +
@@ -1632,16 +1662,16 @@ configure_web_server() {
     ok "$name serves https://$domain"
 }
 
-# Whether sokmo-web runs release $1, is the program listening on the port, and answers /up with 200.
+# Whether $web_unit runs release $1, is the program listening on the port, and answers /up with 200.
 # Otherwise `problem` says what is wrong.
 is_up() {
     local expected=$1 pid listeners code
-    problem="sokmo-web is not running"
-    systemctl is-active --quiet sokmo-web.service || return 1
-    pid=$(systemctl show --property=MainPID --value sokmo-web.service) || return 1
+    problem="$web_unit is not running"
+    systemctl is-active --quiet "$web_unit.service" || return 1
+    pid=$(systemctl show --property=MainPID --value "$web_unit.service") || return 1
     [[ $pid =~ ^[1-9][0-9]*$ ]] || return 1
 
-    problem="sokmo-web does not run release $expected"
+    problem="$web_unit does not run release $expected"
     [[ /proc/$pid/exe -ef $app_dir/releases/$expected/$binary ]] || return 1
 
     problem="another program, or none, listens on 127.0.0.1:$port"
@@ -1685,8 +1715,10 @@ staging=
 release=
 previous=
 problem=
-# Whether a person answered the questions, when the work began, and where the installer's own lines begin.
+# Whether --domain came from a person, and whether one answered the questions.
+named=
 asked=
+# When the work began, and where the installer's own lines begin.
 started=0
 log_from=0
 server_address=
@@ -1699,6 +1731,8 @@ release_before=
 
 main() {
     read_args "$@"
+    # The updater hands over the one from the settings.
+    [[ -z $domain || -n $verified ]] || named=1
     [[ -n $domain || -n $verified ]] || find_domain
     check_args
     check_server
@@ -1709,8 +1743,15 @@ main() {
     # The updater already holds the lock. Opening the file again would let go of it for a moment.
     [[ -n $verified ]] || exec 9>"$state_dir/lock"
     flock -n 9 || fail 3 "Another run of the installer is still going. Wait for it to finish, then try again."
+    # Its services stay off until the database and the release belong together again.
+    [[ ! -f $restore_note || $(saved stage "$restore_note") == filling ]] ||
+        fail 3 "A restore of the panel was cut off. Run this first: sudo bash $updater_dir/current/restore.sh finish"
     [[ -z $asked || $settings_were == "$(cat "$settings" 2>/dev/null)" ]] ||
         fail 3 "Another run installed the panel while the questions were open. This run changed nothing. Run the same line again to update the panel."
+    if [[ -z $named && -f $domain_note ]] && is_domain "$(<"$domain_note")"; then
+        domain=$(<"$domain_note") named=1
+        info "The last run changed the domain to $domain and was cut off. This run finishes that."
+    fi
     trap 'exit 129' HUP
     trap 'exit 130' INT
     trap 'exit 141' PIPE
@@ -1759,6 +1800,7 @@ main() {
     configure_web_server
     follow_domain
     save_settings
+    rm -f "$first_backup" "$domain_note"
     prune_releases
 
     local token link=
@@ -1783,7 +1825,7 @@ main() {
     show_ready "$link"
 }
 
-# ops/update.sh reads this file for its functions.
+# ops/update.sh and ops/restore.sh read this file for their functions.
 if [[ ${BASH_SOURCE[0]:-$0} != "$0" ]]; then return 0; fi
 # Everything runs from main, in braces, so a download cut off halfway through `curl | bash` runs nothing.
 { main "$@"; }

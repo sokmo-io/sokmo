@@ -111,8 +111,9 @@ pub async fn keep_current_now(
 pub async fn keep_current_for_keys(
     connection: &Connection,
     server: &mut Server,
+    minimum: (u64, u64, u64),
 ) -> laravel::Result<Option<(u64, u64, u64)>> {
-    reconcile(connection, server, agent::REQUIRED_AGENT, Some(RETRY_FOR_KEYS_MINUTES)).await
+    reconcile(connection, server, minimum, Some(RETRY_FOR_KEYS_MINUTES)).await
 }
 
 /// Call this before anything of a site goes to its server. Agents before 0.13.0 cannot set up
