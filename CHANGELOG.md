@@ -15,6 +15,19 @@ hold. An update also no longer stops because the page with the signing key of th
 need, and the panel's scheduler no longer runs twice after an update that was cut off
 ([#635](https://github.com/sokmo-io/sokmo/issues/635)).
 
+**The panel has themes, and a new look at the start.** Settings, Appearance shows five, each as a small picture of the
+panel: Raised, Dark, Harbour, Light and Paper ([#228](https://github.com/sokmo-io/sokmo/issues/228)):
+
+- **Raised is the default.** Its cards have layers and clearly stand out from a dark page. Whoever chose Light, Follow
+  this device, Dimmed or Black before keeps it; the two tones are now a theme of your own. Dark was the default, so
+  Sokmo cannot tell who chose it: pick it again under Appearance. It looks as before, only its fields, quiet texts and
+  "no data" marks are easier to see.
+- You pick an accent and a style for the cards, or make your own theme from three colours. Sokmo works out the rest, so
+  that every text can be read, and says when a colour had to move. The main button stays neutral in the five themes, and
+  has your accent in a theme of your own or after you change the accent.
+- A theme can be copied and pasted as a short text, and Undo goes back. The choice stays in the browser.
+- The light mode is new: a grey page, white cards with a soft shadow, and stronger colours for the states.
+
 **Sokmo asks the server which copies of a database there are, and which restore made them.** This needs sokmo-agent 0.17.0
 and PostgreSQL ([#819](https://github.com/sokmo-io/sokmo/issues/819),
 [#831](https://github.com/sokmo-io/sokmo/issues/831)):

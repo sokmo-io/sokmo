@@ -18,7 +18,7 @@ export function Switch({ checked, onCheckedChange, className, ...props }: Switch
                 checked={checked}
                 onChange={(event) => onCheckedChange(event.target.checked)}
                 className={cn(
-                    'peer absolute inset-0 m-0 size-full cursor-pointer appearance-none rounded-full border border-line-strong bg-control',
+                    'peer absolute inset-0 m-0 size-full cursor-pointer appearance-none rounded-full border border-control-line bg-control',
                     'transition-[background-color,border-color] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] hover:border-fg-subtle',
                     'checked:border-accent-fg checked:bg-accent-fg checked:hover:border-accent-fg',
                     'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--color-ring)',

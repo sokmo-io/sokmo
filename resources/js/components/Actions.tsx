@@ -182,10 +182,20 @@ interface CopyButtonProps extends Omit<HTMLAttributes<HTMLButtonElement>, 'onCli
     label?: string;
     variant?: ButtonVariant;
     size?: 'sm' | 'md';
+    /** For a value that stands nowhere on the page: shows it when the browser does not let Sokmo copy. */
+    onRefused?: () => void;
 }
 
 /** Copies a value and says so. */
-export function CopyButton({ value, label = 'Copy', variant = 'default', size, className, ...props }: CopyButtonProps) {
+export function CopyButton({
+    value,
+    label = 'Copy',
+    variant = 'default',
+    size,
+    onRefused,
+    className,
+    ...props
+}: CopyButtonProps) {
     const [copied, setCopied] = useState(false);
 
     useEffect(() => {
@@ -204,13 +214,15 @@ export function CopyButton({ value, label = 'Copy', variant = 'default', size, c
             icon={copied ? Check : Copy}
             className={className}
             onClick={() => {
+                const refused = (why: string) =>
+                    onRefused ? onRefused() : notify('error', `${why} Select the text and copy it by hand.`);
                 if (!navigator.clipboard) {
-                    notify('error', 'This browser blocked the clipboard. Select the text and copy it by hand.');
+                    refused('This browser blocked the clipboard.');
                     return;
                 }
                 navigator.clipboard.writeText(value).then(
                     () => setCopied(true),
-                    () => notify('error', 'Couldn’t reach the clipboard. Select the text and copy it by hand.'),
+                    () => refused('Couldn’t reach the clipboard.'),
                 );
             }}
         >

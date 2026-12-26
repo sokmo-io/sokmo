@@ -2913,6 +2913,7 @@ export function pages({
             },
         },
         { name: 'profile', path: '/settings/profile' },
+        { name: 'appearance', path: '/settings/appearance', open: ['Paste'] },
         { name: 'security', path: '/settings/security' },
         {
             name: 'security-on',

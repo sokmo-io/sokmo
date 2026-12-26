@@ -39,7 +39,7 @@ it('groups the settings by account and workspace', () => {
         Array.from(body.matchAll(/href="([^"]+)"/g), (match) => match[1]),
     ]);
     expect(menu).toEqual([
-        ['Account', ['/settings/profile', '/settings/security', '/settings/ssh-keys']],
+        ['Account', ['/settings/profile', '/settings/appearance', '/settings/security', '/settings/ssh-keys']],
         ['Workspace', ['/settings/team', '/settings/about']],
     ]);
 });

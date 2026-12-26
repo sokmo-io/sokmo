@@ -52,9 +52,8 @@ it.each([true, false])('keeps identity, theme, version and sign out in the accou
     expect(html).toMatch(
         /settings\/profile.*?settings\/security.*?aria-label="Light".*?aria-label="Dark".*?aria-label="System".*?href="\/logout" method="post".*?Sign out.*?About Sokmo v3.2.1.*?v3.2.1/s,
     );
-    // Theme (3) and, since dark is the default, the dark tone (3).
-    expect(html.match(/type="radio"/g)).toHaveLength(6);
-    expect(html).toMatch(/Dark tone.*?Dimmed.*?Dark.*?Black/s);
+    expect(html.match(/type="radio"/g)).toHaveLength(3);
+    expect(html).toContain('href="/settings/appearance"');
 });
 
 it.each(['Rust', 'PHP', 'Go', 'Ubuntu', 'PostgreSQL', 'Caddy', 'Nginx'])('uses a hidden mark beside %s', (name) => {
@@ -163,4 +162,33 @@ it.each([1, 3, 4, 200])('names up to three sites on a server card and counts the
     expect(html.includes(`See all ${count} sites`)).toBe(count > 3);
     expect(html).toContain(`href="/sites/${count - 1}"`);
     expect(html.match(/href="\/sites\/\d/g)).toHaveLength(count > 3 ? 1 : count);
+});
+
+it.each([
+    ['on the page', { few: true }, 'tint-chosen'],
+    ['on the page and out of reach', { few: true, unreachable_since: '2026-12-26T00:00:00Z' }, 'bg-accent-muted'],
+    ['in a group', {}, 'bg-accent-muted'],
+])('shows that a server %s is chosen, also on a raised card', (_, { few, ...state }: Record<string, unknown>, tint) => {
+    const html = render(
+        <ServerCard
+            few={Boolean(few)}
+            selection={{ on: true, chosen: new Set(['one']), toggle: () => {} } as never}
+            server={{
+                id: 'one',
+                name: 'web',
+                provider: 'hetzner',
+                role: 'app',
+                ip_address: '192.0.2.1',
+                status: 'ready',
+                provision_step: 8,
+                size_label: null,
+                sites: [],
+                ...state,
+            }}
+        />,
+    );
+    const names = /class="([^"]*ui-lift[^"]*)"/.exec(html)![1].split(' ');
+    expect(names).toContain(`has-checked:${tint}`);
+    // The light of a raised card covers a background colour.
+    expect(names.includes('card-face')).toBe(tint === 'tint-chosen');
 });

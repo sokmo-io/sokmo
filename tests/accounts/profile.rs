@@ -136,6 +136,7 @@ async fn every_settings_page_has_its_own_title(app: Application) -> laravel::Res
     let user = User::factory().with_role(TeamRole::Owner).create().await?;
     for (path, title) in [
         ("/settings/profile", "Profile"),
+        ("/settings/appearance", "Appearance"),
         ("/settings/team", "Team"),
         ("/settings/about", "About"),
         ("/audit", "Diary"),

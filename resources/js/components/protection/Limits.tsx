@@ -64,7 +64,7 @@ export function LimitStepper({
             aria-label={label}
             data-tall={large || undefined}
             className={cn(
-                'flex items-stretch overflow-hidden rounded-md border border-line-strong/80 bg-control',
+                'flex items-stretch overflow-hidden rounded-md border border-control-line bg-control',
                 large ? 'h-14 w-full' : 'h-8 w-fit shrink-0 pointer-coarse:h-[46px]',
             )}
         >

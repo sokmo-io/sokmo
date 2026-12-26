@@ -640,6 +640,16 @@ export const Monitor = glyph(
         <path d="M5 14h6M8 11v3" />
     </>,
 );
+export const Palette = glyph(
+    'Palette',
+    <>
+        <path
+            d="M8 1.5a6.5 6.5 0 0 0 0 13c1.1 0 1.6-.7 1.6-1.5 0-1-.8-1.3-.8-2.1 0-.8.6-1.4 1.5-1.4H12a2.5 2.5 0 0 0 2.5-2.4C14.5 4 11.6 1.5 8 1.5Z"
+            {...tint}
+        />
+        <path d="M4.6 8.9h.01M5.4 5.5h.01M8.6 4.3h.01M11.4 6.2h.01" strokeWidth="2" />
+    </>,
+);
 export const SunMoon = glyph(
     'SunMoon',
     <>

@@ -153,7 +153,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
                     className={cn(
                         // Pinned to the viewport at full height: the rule runs top to bottom and the
                         // account menu stays at the bottom while the page scrolls.
-                        'sticky top-0 z-20 hidden h-screen supports-[height:100dvh]:h-dvh shrink-0 self-start overflow-y-auto overscroll-contain border-r border-line bg-sunken lg:block',
+                        'sticky top-0 z-20 hidden h-screen supports-[height:100dvh]:h-dvh shrink-0 self-start overflow-y-auto overscroll-contain border-r border-line bg-menu lg:block',
                         rail ? 'w-[52px]' : 'w-[232px]',
                     )}
                 >

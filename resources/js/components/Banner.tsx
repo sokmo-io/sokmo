@@ -73,10 +73,18 @@ export function Banner({
     role?: 'status' | 'alert';
 }) {
     const look = tones[tone];
+    // By day the tint is solid, and a tile of the same tint would not show on it.
+    const chip = cn(look.chip, !plain && 'light:bg-panel');
     const roomy = useRoomy();
     if (folded && !roomy) {
         return (
-            <FoldedNotice look={look} icon={icon ?? look.icon} role={role} title={title} actions={actions}>
+            <FoldedNotice
+                look={{ box: look.box, chip }}
+                icon={icon ?? look.icon}
+                role={role}
+                title={title}
+                actions={actions}
+            >
                 {children}
                 {detail}
                 {meta && <p className="num mt-1 text-[12px] text-fg-muted">{meta}</p>}
@@ -90,11 +98,11 @@ export function Banner({
                 'gap-x-3.5 gap-y-2.5 rounded-lg border py-[11px] pr-3 pl-3.5',
                 thin ? 'flex flex-wrap items-center' : 'grid grid-cols-[28px_minmax(0,1fr)] items-start',
                 !thin && (wide ? 'xl:flex xl:items-center' : 'sm:flex sm:items-center'),
-                plain ? 'border-line bg-panel' : look.box,
+                plain ? 'card-face' : look.box,
                 className,
             )}
         >
-            <span aria-hidden="true" className={cn('grid size-7 shrink-0 place-items-center rounded-md', look.chip)}>
+            <span aria-hidden="true" className={cn('grid size-7 shrink-0 place-items-center rounded-md', chip)}>
                 <Icon name={icon ?? look.icon} size={16} />
             </span>
             <div className={cn('min-w-0', thin ? 'flex-auto' : 'flex-1')}>

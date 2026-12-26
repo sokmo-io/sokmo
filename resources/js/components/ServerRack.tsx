@@ -389,19 +389,26 @@ export function ServerCard({
     const place = placeOf(server.provider, server.region);
     const size = formatServerSize(server.size_label);
     const step = provisionLabels[Math.min(done, total - 1)];
+    const bad = failed || Boolean(server.unreachable_since);
+    const onPage = few && !bad;
 
     return (
         <Component
             {...keys}
             className={cn(
-                'kbd-row ui-lift @container relative flex min-w-0 flex-col rounded-lg border px-[13px] py-3',
-                few ? 'bg-panel' : 'bg-sunken',
-                failed || server.unreachable_since
-                    ? 'border-danger-line bg-danger-muted'
-                    : 'border-line hover:border-line-strong',
+                'kbd-row ui-lift @container relative flex min-w-0 flex-col rounded-lg px-[13px] py-3',
+                // One of a few stands on the page like any card; in a group it is a step lighter than the group.
+                bad
+                    ? cn('border border-danger-line', few ? 'bg-panel' : 'bg-subtle')
+                    : onPage
+                      ? 'card-face hover:border-line-strong'
+                      : 'border border-line bg-subtle hover:border-line-strong',
                 // Ticking takes the whole card, so its links rest.
                 selection?.on &&
-                    'has-checked:border-accent-line has-checked:bg-accent-muted [&_.z-10]:pointer-events-none [&_a]:pointer-events-none',
+                    cn(
+                        'has-checked:border-accent-line [&_.z-10]:pointer-events-none [&_a]:pointer-events-none',
+                        onPage ? 'has-checked:tint-chosen' : 'has-checked:bg-accent-muted',
+                    ),
                 className,
             )}
         >

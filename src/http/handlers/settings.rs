@@ -112,6 +112,17 @@ pub mod password {
     }
 }
 
+pub mod appearance {
+    use super::*;
+
+    /// The theme is kept in the browser, so the page needs nothing from here.
+    pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
+        Team::current(&user).await?;
+        head::merge(Head::new().title("Appearance"));
+        Ok(inertia::render("Settings/Appearance", props! {}))
+    }
+}
+
 pub mod about {
     use super::*;
     use crate::actions::panel_updates::{self, Progress, REPOSITORY};

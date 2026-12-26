@@ -266,10 +266,7 @@ export function StreamView({
             ) : text ? (
                 <LogTrouble state={state} place={place} server={server} onAgain={log.resume} />
             ) : (
-                <p
-                    role="status"
-                    className="rounded-lg border border-line bg-panel px-4 py-8 text-center text-ui text-code-muted"
-                >
+                <p role="status" className="card-face px-4 py-8 text-center text-ui text-code-muted">
                     {state === 'opening' ? 'Reading logs…' : state === 'missing' ? missing : 'No log lines yet'}
                 </p>
             )}
@@ -445,10 +442,7 @@ function JournalView({
                 </>
             ) : (
                 !error && (
-                    <p
-                        role="status"
-                        className="rounded-lg border border-line bg-panel px-4 py-8 text-center text-ui text-code-muted"
-                    >
+                    <p role="status" className="card-face px-4 py-8 text-center text-ui text-code-muted">
                         {busy ? 'Reading logs…' : missing ? missingText : 'No log lines yet'}
                     </p>
                 )

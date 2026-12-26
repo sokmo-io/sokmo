@@ -239,7 +239,7 @@ it.each(roles)('lists the rest of the menu in More for the role %s and marks one
         ]),
     ).toEqual([
         [undefined, ['Projects', 'Backups', 'Status pages', 'Notifications', 'Diary', 'Connections']],
-        ['Settings', ['Profile', 'Security', 'SSH keys', 'Team', 'About']],
+        ['Settings', ['Profile', 'Appearance', 'Security', 'SSH keys', 'Team', 'About']],
     ]);
     const current = more.querySelectorAll('[aria-current="page"]');
     expect(current).toHaveLength(1);

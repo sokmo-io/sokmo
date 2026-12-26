@@ -22,8 +22,10 @@
  * Type: Geist and Geist Mono (OFL), self-hosted from @fontsource.
  *
  * Every colour is a CSS variable that switches with the theme:
- * `data-theme="light|dark"` on <html>, set before paint by the script in
- * resources/views/app.html (the saved choice, else dark).
+ * `data-theme="light|dark"` and `data-cards="flat|outlined|raised"` on <html>, set before paint by the
+ * script in resources/views/app.html (the saved choice, else dark). This file holds the Dark and the Light
+ * theme. Every other theme is worked out from its page, card and accent in lib/theme.ts, which sets the
+ * same variables. A new surface, line or quiet colour belongs in both.
  */
 
 @custom-variant dark (&:where([data-theme='dark'], [data-theme='dark'] *));
@@ -41,7 +43,9 @@
     /* Surfaces: the ground, then panels on it */
     --color-canvas: var(--s-canvas);
     --color-sunken: var(--s-sunken);
+    --color-menu: var(--s-menu);
     --color-panel: var(--s-panel);
+    --color-head: var(--s-head);
     --color-subtle: var(--s-subtle);
     --color-raised: var(--s-raised);
     --color-inset: var(--s-inset);
@@ -63,6 +67,8 @@
     --color-line: var(--s-line);
     --color-line-muted: var(--s-line-muted);
     --color-line-strong: var(--s-line-strong);
+    --color-card-line: var(--s-card-line);
+    --color-control-line: var(--s-control-line);
 
     /* Brand: a neutral primary fill with its own text colour, the teal text tint, the teal mark */
     --color-mark: var(--s-brand-mark);
@@ -110,6 +116,7 @@
     --color-cell-info-2: var(--s-cell-info-2);
     --color-cell-quiet: var(--s-cell-quiet);
     --color-cell-neutral: var(--s-cell-neutral);
+    --color-cell-none: var(--s-cell-none);
     --color-on-cell: var(--s-on-cell);
     --color-track: var(--s-line);
 
@@ -307,30 +314,40 @@
     }
 }
 
-/* Dark (default): graphite panels on a near-black ground */
+/* The default: Raised, with fields that are darker than the card they are in. Surfaces, lines and words come
+   from lib/theme.ts (its test compares them); the states are the same in every dark theme. */
 :root,
 [data-theme='dark'] {
     color-scheme: dark;
-    --s-canvas: #07080a;
-    --s-sunken: #0a0c0f;
-    --s-panel: #0e1014;
-    --s-subtle: #12151a;
-    --s-raised: #171a21;
-    --s-inset: #0a0c0f;
-    --s-overlay: #12151a;
-    --s-control: #12151a;
-    --s-control-hover: #171a21;
-    --s-hover: rgb(215 220 231 / 0.045);
-    --s-selected: rgb(215 220 231 / 0.08);
+    --s-canvas: #07090c;
+    --s-sunken: #07090c;
+    --s-menu: #0b0d10;
+    --s-panel: #151a21;
+    --s-head: #10151c;
+    --s-subtle: #1a1f26;
+    --s-raised: #1f252c;
+    --s-inset: #07090c;
+    --s-overlay: #191e25;
+    --s-control: #07090c;
+    --s-control-hover: #1f252c;
+    --s-hover: rgb(216 223 231 / 0.05);
+    --s-selected: rgb(216 223 231 / 0.09);
 
-    --s-fg: #d7dce7;
-    --s-fg-2: #a6adbc;
-    --s-fg-muted: #8b93a3;
-    --s-fg-subtle: #767e8f;
+    --s-fg: #d8dfe7;
+    --s-fg-2: #abb2ba;
+    --s-fg-muted: #9399a1;
+    --s-fg-subtle: #868c94;
 
-    --s-line: #1f232b;
-    --s-line-muted: #1a1d24;
-    --s-line-strong: #353a45;
+    --s-line: #2b323c;
+    --s-line-muted: #262c36;
+    --s-line-strong: #454d57;
+    /* The edge of a field, a switch and a box to tick: 3:1 on cards and in dialogs. */
+    --s-control-line: #616974;
+    /* The edge of a card, the light on its top edge and its two ends, for cards that are raised. */
+    --s-card-line: #2a313b;
+    --s-card-light: #373e48;
+    --s-card-top: #181d24;
+    --s-card-bottom: #12171e;
 
     /* Brand teal (decision 0024): the mark, links, the current item, focus.
        Primary buttons are neutral (light on dark), not brand-coloured. */
@@ -340,9 +357,9 @@
     --s-accent-active: #cfd4dd;
     --s-on-accent: #0b0d10;
     --s-accent-fg: #5addc7;
-    --s-accent-muted: rgb(43 204 180 / 0.11);
-    --s-accent-line: rgb(43 204 180 / 0.38);
-    --s-ring: rgb(43 204 180 / 0.6);
+    --s-accent-muted: rgb(43 204 180 / 0.12);
+    --s-accent-line: rgb(43 204 180 / 0.42);
+    --s-ring: #2bccb4;
 
     --s-success-fg: #45cc8a;
     --s-success-emphasis: #2b9464;
@@ -370,17 +387,18 @@
        state has a shape too (.ui-cell, StateShape). "quiet" is up in grids and strips, "ok" up in one bar
        that sums up, "neutral" what is no state, such as a deploy. No data is hollow, never a grey fill. */
     --s-cell-ok: #36a980;
-    --s-cell-quiet: #1a4736;
+    --s-cell-quiet: #387359;
+    --s-cell-none: #606872;
     --s-cell-warn: #e3b055;
     --s-cell-bad: #ff5f64;
     --s-cell-info: #5f93f0;
     --s-cell-info-2: #85adf5;
-    --s-cell-neutral: #656d7d;
+    --s-cell-neutral: #676f7a;
     --s-on-cell: #0e1014;
 
     --s-code: var(--s-sunken);
     --s-code-fg: #d7dce7;
-    --s-code-muted: #767e8f;
+    --s-code-muted: #868c94;
     --s-code-line: var(--s-line);
     /* In a command: its options, and `sudo`. No colour of a state, because neither is one. */
     --s-code-option: #b7a6f7;
@@ -392,97 +410,166 @@
     --s-topbar: color-mix(in srgb, var(--s-canvas) 86%, transparent);
 }
 
-/* Light: white panels on a soft grey, the same teal darkened for AA, near-black primary buttons */
-/* Dark tones (data-tone on <html>, see useTheme.ts). Only surfaces, lines and
-   quiet text change; status colours and the brand stay. */
+/* Dark, the look before there was Raised: a little softer than lib/theme.ts would work it out. */
+[data-theme='dark'][data-tone='dark'] {
+    --s-canvas: #07080a;
+    --s-sunken: #0a0c0f;
+    --s-menu: var(--s-sunken);
+    --s-panel: #0e1014;
+    --s-head: var(--s-panel);
+    --s-subtle: #12151a;
+    --s-raised: #171a21;
+    --s-inset: #0a0c0f;
+    --s-overlay: #12151a;
+    --s-control: #12151a;
+    --s-control-hover: #171a21;
+    --s-hover: rgb(215 220 231 / 0.045);
+    --s-selected: rgb(215 220 231 / 0.08);
+    --s-fg: #d7dce7;
+    --s-fg-2: #a6adbc;
+    --s-fg-muted: #8b93a3;
+    --s-fg-subtle: #7c8495;
+    --s-line: #1f232b;
+    --s-line-muted: #1a1d24;
+    --s-line-strong: #353a45;
+    --s-control-line: #5f6573;
+    --s-card-line: var(--s-line);
+    --s-card-light: var(--s-line-strong);
+    --s-card-top: var(--s-panel);
+    --s-card-bottom: var(--s-panel);
+    --s-accent-muted: rgb(43 204 180 / 0.11);
+    --s-accent-line: rgb(43 204 180 / 0.38);
+    --s-ring: rgb(43 204 180 / 0.6);
+    --s-cell-quiet: #2f6b51;
+    --s-cell-none: #5b616d;
+    --s-cell-neutral: #656d7d;
+    --s-code-muted: #7c8495;
+}
+
+/* Two dark tones from before there were themes. The first page after an update shows them as the themes
+   that useTheme.ts makes of them, so that nothing jumps. */
 [data-theme='dark'][data-tone='dimmed'] {
-    --s-canvas: #1c2128;
-    --s-sunken: #181d23;
-    --s-panel: #22272e;
-    --s-subtle: #272e36;
-    --s-raised: #2d333b;
-    --s-inset: #181d23;
-    --s-overlay: #272e36;
-    --s-control: #272e36;
-    --s-control-hover: #2d333b;
-    --s-hover: rgb(215 220 231 / 0.05);
-    --s-selected: rgb(215 220 231 / 0.09);
-    --s-fg-muted: #959cab;
-    --s-fg-subtle: #838b99;
-    --s-line: #373e47;
-    --s-line-muted: #30363d;
-    --s-line-strong: #444c56;
-    --s-cell-quiet: #2b6b50;
-    --s-cell-neutral: #6f7888;
-    --s-on-accent: #1c2128;
-    /* The ground is lighter here: this grey keeps 4.5:1 on it. */
-    --s-code-muted: #828a9b;
+    --s-canvas: #12171f;
+    --s-sunken: #151a22;
+    --s-menu: #151a22;
+    --s-panel: #1b2029;
+    --s-head: #1e232c;
+    --s-subtle: #1b2029;
+    --s-raised: #262b34;
+    --s-inset: #151a22;
+    --s-overlay: #1b2029;
+    --s-control: #1b2029;
+    --s-control-hover: #262b34;
+    --s-hover: rgb(217 222 232 / 0.05);
+    --s-selected: rgb(217 222 232 / 0.09);
+    --s-fg: #d9dee8;
+    --s-fg-2: #acb1ba;
+    --s-fg-muted: #959aa3;
+    --s-fg-subtle: #8d929a;
+    --s-line: #303743;
+    --s-line-muted: #2a313c;
+    --s-line-strong: #49505d;
+    --s-control-line: #636a77;
+    --s-card-line: #3b424e;
+    --s-card-light: #39404c;
+    --s-card-top: #1b2029;
+    --s-card-bottom: #1b2029;
+    --s-cell-none: #636a77;
+    --s-cell-neutral: #6c7381;
+    --s-cell-quiet: #39755a;
+    --s-code-muted: #8d929a;
 }
 
 [data-theme='dark'][data-tone='black'] {
     --s-canvas: #000000;
     --s-sunken: #000000;
-    --s-panel: #0a0a0b;
+    --s-menu: #000000;
+    --s-panel: #0b0b0d;
+    --s-head: #0e0e10;
     --s-subtle: #0f0f11;
-    --s-raised: #16181c;
+    --s-raised: #151517;
     --s-inset: #000000;
-    --s-overlay: #101114;
+    --s-overlay: #0f0f11;
     --s-control: #0f0f11;
-    --s-control-hover: #16181c;
-    --s-line: #1c1e22;
-    --s-line-muted: #16181c;
-    --s-line-strong: #2f3336;
+    --s-control-hover: #151517;
+    --s-hover: rgb(221 221 229 / 0.05);
+    --s-selected: rgb(221 221 229 / 0.09);
+    --s-fg: #dddde5;
+    --s-fg-2: #b0b0b7;
+    --s-fg-muted: #97979e;
+    --s-fg-subtle: #828289;
+    --s-line: #29292d;
+    --s-line-muted: #222227;
+    --s-line-strong: #454549;
+    --s-control-line: #606065;
+    --s-card-line: #37373c;
+    --s-card-light: #333338;
+    --s-card-top: #0b0b0d;
+    --s-card-bottom: #0b0b0d;
+    --s-cell-none: #5d5d62;
+    --s-cell-neutral: #66666b;
+    --s-cell-quiet: #2d694f;
+    --s-code-muted: #828289;
 }
 
+/* Light: white cards on a cool grey, each with a soft shadow. The colours come from lib/theme.ts (its test
+   compares them); the states have darker words than in the dark, so that they hold on every surface. */
 [data-theme='light'] {
     color-scheme: light;
-    --s-canvas: #f3f4f6;
-    --s-sunken: #eceef1;
+    --s-canvas: #e8ebef;
+    --s-sunken: #edf0f4;
+    --s-menu: #eef1f5;
     --s-panel: #ffffff;
-    --s-subtle: #f7f8fa;
-    --s-raised: #eef0f3;
-    --s-inset: #f5f6f8;
+    --s-head: #f3f6fa;
+    --s-subtle: #f6f9fd;
+    --s-raised: #e9ecf0;
+    --s-inset: #edf0f4;
     --s-overlay: #ffffff;
     --s-control: #ffffff;
-    --s-control-hover: #f5f6f8;
-    --s-hover: rgb(18 21 26 / 0.04);
-    --s-selected: rgb(18 21 26 / 0.07);
+    --s-control-hover: #e9ecf0;
+    --s-hover: rgb(18 22 28 / 0.045);
+    --s-selected: rgb(18 22 28 / 0.08);
 
-    --s-fg: #12151a;
-    --s-fg-2: #3a404c;
-    --s-fg-muted: #5e6573;
-    --s-fg-subtle: #656c7a;
+    --s-fg: #12161c;
+    --s-fg-2: #3b4046;
+    --s-fg-muted: #565b62;
+    --s-fg-subtle: #646970;
 
-    --s-line: #e3e5ea;
-    --s-line-muted: #eceef1;
-    --s-line-strong: #c5c9d1;
+    --s-line: #dde2e9;
+    --s-line-muted: #e7ecf2;
+    --s-line-strong: #aeb3b9;
+    --s-control-line: #90959b;
+    --s-card-line: #d7dbe2;
+    --s-card-light: #d7dbe2;
+    --s-card-top: #ffffff;
+    --s-card-bottom: #ffffff;
 
-    --s-brand-mark: #028779;
+    --s-brand-mark: #008477;
     --s-accent: #12151a;
     --s-accent-hover: #2a2f38;
     --s-accent-active: #000000;
     --s-on-accent: #ffffff;
-    --s-accent-fg: #006e61;
-    --s-accent-muted: rgb(2 135 121 / 0.08);
-    --s-accent-line: rgb(2 135 121 / 0.35);
-    --s-ring: rgb(2 135 121 / 0.55);
+    --s-accent-fg: #006357;
+    --s-accent-muted: rgb(0 132 119 / 0.1);
+    --s-accent-line: rgb(0 132 119 / 0.42);
+    --s-ring: #008477;
 
-    --s-success-fg: #14753f;
+    --s-success-fg: #0f6a38;
     --s-success-emphasis: #2f9467;
-    --s-success-muted: rgb(43 148 100 / 0.1);
+    --s-success-muted: #e3f3ea;
     --s-success-line: rgb(43 148 100 / 0.32);
-    --s-attention-fg: #835500;
+    --s-attention-fg: #794e00;
     --s-attention-emphasis: #b07b12;
-    --s-attention-muted: rgb(176 123 18 / 0.11);
+    --s-attention-muted: #faeed3;
     --s-attention-line: rgb(176 123 18 / 0.35);
-    --s-danger-fg: #b52b33;
+    --s-danger-fg: #ab2530;
     --s-danger-emphasis: #d4434a;
-    --s-danger-muted: rgb(212 67 74 / 0.09);
+    --s-danger-muted: #fce8e8;
     --s-danger-line: rgb(212 67 74 / 0.35);
     --s-danger-glow: rgb(212 67 74 / 0.3);
-    --s-info-fg: #2f63c2;
+    --s-info-fg: #2857b0;
     --s-info-emphasis: #3e74d0;
-    --s-info-muted: rgb(62 116 208 / 0.09);
+    --s-info-muted: #e5edfb;
     --s-info-line: rgb(62 116 208 / 0.33);
     --s-violet-fg: #6a46c4;
     --s-done-fg: #3a404c;
@@ -490,18 +577,19 @@
     --s-neutral-emphasis: #2a2f38;
 
     --s-cell-ok: #2f9467;
-    --s-cell-quiet: #a8d2bf;
+    --s-cell-quiet: #5ea182;
+    --s-cell-none: #90959b;
     --s-cell-warn: #b07b12;
     --s-cell-bad: #b3202c;
     --s-cell-info: #3e74d0;
     --s-cell-info-2: #6b97e4;
-    --s-cell-neutral: #9aa1ae;
+    --s-cell-neutral: #878b91;
     --s-on-cell: #ffffff;
 
-    --s-code: #f7f8fa;
+    --s-code: var(--s-sunken);
     --s-code-fg: #12151a;
-    --s-code-muted: #5e6573;
-    --s-code-line: #e3e5ea;
+    --s-code-muted: #646970;
+    --s-code-line: var(--s-line);
     --s-code-option: #6a46c4;
     --s-code-root: #a3246f;
 
@@ -509,6 +597,26 @@
     --s-shadow-strong: rgb(18 21 26 / 0.14);
     --s-backdrop: rgb(18 21 26 / 0.3);
     --s-topbar: color-mix(in srgb, var(--s-canvas) 86%, transparent);
+}
+
+/*
+ * How a card stands apart from the page. Flat has only its fill, outlined a line, raised light from above,
+ * a line and a shadow. As inherited variables, so that a small picture of a theme can have its own.
+ */
+[data-cards] {
+    --card-fill: none;
+    --card-shadow: none;
+    --card-light: var(--s-card-line);
+    --dialog-light: var(--s-line-strong);
+}
+[data-cards='raised'] {
+    --card-fill: linear-gradient(var(--s-card-top), var(--s-card-bottom));
+    --card-shadow: 0 1px 2px rgb(0 0 0 / 0.4), 0 16px 28px -18px rgb(0 0 0 / 0.9);
+    --card-light: var(--s-card-light);
+    --dialog-light: var(--s-cell-none);
+}
+[data-theme='light'][data-cards='raised'] {
+    --card-shadow: 0 1px 2px rgb(18 24 38 / 0.07), 0 6px 14px -8px rgb(18 24 38 / 0.16);
 }
 
 /* A row or region that is focusable inside a box with overflow hidden: the ring is drawn inside. */
@@ -625,14 +733,43 @@
     }
 }
 
+/* A colour over the face of a card. A background colour would lie under the light of a raised card. */
+@property --card-tint {
+    syntax: '*';
+    inherits: false;
+}
+@utility tint-chosen {
+    --card-tint: var(--color-accent-muted);
+}
+
+/* The face of a card in the chosen style, for a box that is no Card. */
+@utility card-face {
+    background:
+        linear-gradient(var(--card-tint, transparent) 0 0),
+        var(--card-fill, none) var(--s-panel);
+    &.kbd-row[data-kbd-active] {
+        background-color: var(--s-panel);
+        /* A chosen card keeps its own colour. The bar still shows where the keyboard is. */
+        &:not(:has(:checked)) {
+            --card-tint: var(--color-hover);
+        }
+    }
+    border: 1px solid var(--s-card-line);
+    border-top-color: var(--card-light, var(--s-card-line));
+    border-radius: var(--radius-lg);
+    box-shadow: var(--card-shadow, none);
+}
+
 /*
- * A panel: Card's default. Graphite fill, one hairline, 8px corners. Rows
+ * A panel: Card's default. One fill, one hairline, 8px corners. Rows
  * inside take a hover fill; their dividers are inset 16px to the text.
  */
 @utility plane {
-    background: var(--color-panel);
-    border: 1px solid var(--color-line);
+    background: var(--card-fill, none) var(--s-panel);
+    border: 1px solid var(--s-card-line);
+    border-top-color: var(--card-light, var(--s-card-line));
     border-radius: var(--radius-lg);
+    box-shadow: var(--card-shadow, none);
     & > :is(.border-t, .border-b):not(.mx-4),
     & > form > :is(.border-t, .border-b):not(.mx-4),
     & > :is(ul, ol, div, form).divide-y > *,
@@ -745,7 +882,8 @@
     }
 
     /* The program gives the title focus on a new page, for screen readers. Nobody can press it: no frame. */
-    h1:focus-visible {
+    h1:focus-visible,
+    h2[tabindex='-1']:focus-visible {
         outline: none;
     }
 
@@ -791,6 +929,52 @@
  * and the sheet get standard motion; a page's first visit may draw its
  * charts and cells in. Only transform, opacity and clip-path move.
  */
+/* On a chosen card or row, on the colour of a state and under the pointer quiet text is too weak. Muted text
+   always holds (lib/theme.ts). */
+@layer base {
+    :where(
+        .bg-success-muted,
+        .bg-attention-muted,
+        .bg-danger-muted,
+        .bg-info-muted,
+        .hover\:bg-hover:hover,
+        [data-kbd-active]
+    ) {
+        --color-fg-subtle: var(--s-fg-muted);
+        --color-code-muted: var(--s-fg-muted);
+    }
+    /* The words of a state are too weak on a chosen row, red ones first of all. There they come closer to the main
+       text. In the dark a badge there has its tint on the colour of the card, as everywhere else. */
+    :where(
+        .bg-accent-muted,
+        .bg-selected,
+        [aria-pressed='true'],
+        [aria-current='page'],
+        .has-checked\:bg-accent-muted:has(:checked),
+        .has-checked\:tint-chosen:has(:checked)
+    ) {
+        --color-fg-subtle: var(--s-fg-muted);
+        --color-code-muted: var(--s-fg-muted);
+        --color-success-fg: color-mix(in srgb, var(--s-success-fg) 80%, var(--s-fg));
+        --color-danger-fg: color-mix(in srgb, var(--s-danger-fg) 65%, var(--s-fg));
+        --color-info-fg: color-mix(in srgb, var(--s-info-fg) 70%, var(--s-fg));
+    }
+    [data-theme='dark']
+        :where(
+            .bg-accent-muted,
+            .bg-selected,
+            [aria-pressed='true'],
+            [aria-current='page'],
+            .has-checked\:bg-accent-muted:has(:checked),
+            .has-checked\:tint-chosen:has(:checked)
+        ) {
+        --color-success-muted: color-mix(in srgb, var(--s-success-fg) 12%, var(--s-panel));
+        --color-attention-muted: color-mix(in srgb, var(--s-attention-fg) 12%, var(--s-panel));
+        --color-danger-muted: color-mix(in srgb, var(--s-danger-fg) 12%, var(--s-panel));
+        --color-info-muted: color-mix(in srgb, var(--s-info-fg) 12%, var(--s-panel));
+    }
+}
+
 @layer components {
     /* ---------------------------------------------------------------- press feedback */
 
@@ -2003,7 +2187,7 @@
     .ui-cell:is([data-state='off'], [data-state='unchecked']),
     .cell-hollow {
         background: var(--color-panel);
-        box-shadow: inset 0 0 0 1px var(--color-line-strong);
+        box-shadow: inset 0 0 0 1px var(--color-cell-none);
     }
     .ui-cell:is([data-state='off'], [data-state='unchecked'])::after {
         content: none;
@@ -2638,4 +2822,9 @@ html:has(.table-head) {
     to {
         --more-below: 0px;
     }
+}
+
+/* Light falls on the top edge of what lies above the page too. Outside the layers: the border is a utility. */
+[data-cards='raised'] :is(.ui-dialog, .ui-popover) {
+    border-top-color: var(--dialog-light);
 }

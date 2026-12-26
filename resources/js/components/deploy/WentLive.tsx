@@ -29,8 +29,8 @@ import type { DeployChanges, DeploymentDetail, DeploymentStep, HealthSide } from
 export const firstLine = (message: string) => message.split('\n', 1)[0].trim();
 
 const look: Record<LiveNews['tone'], { box: string; tile: string; icon: IconName }> = {
-    ok: { box: 'border-line bg-panel', tile: 'bg-success-muted text-success-fg', icon: 'badge-up' },
-    quiet: { box: 'border-line bg-panel', tile: 'bg-raised text-fg-2', icon: 'clock' },
+    ok: { box: 'card-face', tile: 'bg-success-muted text-success-fg', icon: 'badge-up' },
+    quiet: { box: 'card-face', tile: 'bg-raised text-fg-2', icon: 'clock' },
     warn: {
         box: 'border-attention-line bg-attention-muted',
         tile: 'bg-attention-muted text-attention-fg',

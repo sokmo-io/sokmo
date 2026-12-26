@@ -272,7 +272,7 @@ export function PageHeader({
                         <div
                             role="group"
                             aria-label="Pages and actions"
-                            className="flex items-stretch divide-x divide-line rounded-lg border border-line bg-panel sm:max-w-md lg:hidden"
+                            className="flex items-stretch card-face divide-x divide-line sm:max-w-md lg:hidden"
                         >
                             {pages}
                             {menu && <span className={cn('flex shrink-0 divide-x divide-line', barMenu)}>{menu}</span>}

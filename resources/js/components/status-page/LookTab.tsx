@@ -113,7 +113,7 @@ export function LookTab({ look, images, colourNote, errors, onChange, onImage, o
                             aria-label="Pick the main colour"
                             value={look.accent && COLOUR.test(look.accent) ? look.accent.toLowerCase() : '#5b6573'}
                             onChange={(event) => onChange({ accent: event.target.value })}
-                            className="h-8 w-11 shrink-0 cursor-pointer rounded-md border border-line-strong/80 bg-control p-1 pointer-coarse:h-11"
+                            className="h-8 w-11 shrink-0 cursor-pointer rounded-md border border-control-line bg-control p-1 pointer-coarse:h-11"
                         />
                         <TextInput
                             id={id}

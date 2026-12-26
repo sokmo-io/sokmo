@@ -3,23 +3,35 @@
     <head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-        <meta name="theme-color" content="#07080a">
+        <meta name="theme-color" content="#07090c">
         <link rel="icon" href="/favicon.ico" sizes="32x32">
         <link rel="icon" type="image/svg+xml" href="/favicon.svg">
         <link rel="apple-touch-icon" href="/apple-touch-icon.png">
         <script>
-            // The theme and dark tone before first paint: the saved choice, else dark (see useTheme.ts).
+            // The theme before first paint: the saved choice, else dark. useTheme.ts worked its colours out when
+            // it was chosen, and only names and plain colours are read here (useTheme.test.tsx runs this script).
             (function () {
-                var saved = null;
-                try { saved = localStorage.getItem('sokmo:theme'); } catch (e) {}
-                var dark = saved === 'system' ? window.matchMedia('(prefers-color-scheme: dark)').matches : saved !== 'light';
-                var tone = null;
-                try { tone = localStorage.getItem('sokmo:tone'); } catch (e) {}
-                tone = tone === 'dimmed' || tone === 'black' ? tone : 'dark';
-                var root = document.documentElement;
+                var root = document.documentElement, saved = null, tone = null, look = null, kept = null;
+                try {
+                    saved = localStorage.getItem('sokmo:theme');
+                    tone = localStorage.getItem('sokmo:tone');
+                    look = localStorage.getItem('sokmo:look');
+                    kept = JSON.parse(look);
+                } catch (e) {}
+                // One record. Before there were themes, there were two.
+                var mode = look === null ? saved : kept && kept.mode;
+                var dark = mode === 'system' ? window.matchMedia('(prefers-color-scheme: dark)').matches : mode !== 'light';
+                var paint = kept && kept.paint && kept.paint[dark ? 'dark' : 'light'], cards = paint && paint.cards, set = (paint && paint.set) || {};
                 root.setAttribute('data-theme', dark ? 'dark' : 'light');
-                root.setAttribute('data-tone', tone);
-                var bar = !dark ? '#f3f4f6' : tone === 'dimmed' ? '#1c2128' : tone === 'black' ? '#000000' : '#07080a';
+                // Chosen before there were themes: it stays as it was.
+                if (look !== null || (tone !== 'dimmed' && tone !== 'black'))
+                    tone = look === null ? saved !== null && 'dark' : paint && paint.tone === 'dark' && 'dark';
+                if (dark && tone) root.setAttribute('data-tone', tone);
+                root.setAttribute('data-cards', /^(flat|outlined|raised)$/.test(cards) ? cards : dark && tone ? 'outlined' : 'raised');
+                for (var name in set)
+                    if (/^--s-[a-z0-9-]+$/.test(name) && /^(#[0-9a-f]{6}|rgb\([0-9. /]+\))$/.test(set[name]))
+                        root.style.setProperty(name, set[name]);
+                var bar = root.style.getPropertyValue('--s-canvas') || (!dark ? '#e8ebef' : { dark: '#07080a', dimmed: '#12171f', black: '#000000' }[tone] || '#07090c');
                 document.querySelector('meta[name="theme-color"]').setAttribute('content', bar);
             })();
         </script>

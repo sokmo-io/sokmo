@@ -22,6 +22,12 @@ const settingsGroups: { label: string; pages: SettingsPage[] }[] = [
         pages: [
             { label: 'Profile', href: '/settings/profile', icon: 'user', keywords: 'account email name user password' },
             {
+                label: 'Appearance',
+                href: '/settings/appearance',
+                icon: 'palette',
+                keywords: 'theme colour color accent dark light mode cards',
+            },
+            {
                 label: 'Security',
                 href: '/settings/security',
                 icon: 'firewall',

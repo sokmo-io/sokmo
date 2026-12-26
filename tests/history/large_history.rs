@@ -424,6 +424,7 @@ async fn a_large_old_account_reads_only_what_it_shows(app: Application) -> larav
         "/servers",
         "/servers/create",
         "/settings/about",
+        "/settings/appearance",
         "/settings/profile",
         "/settings/security",
         "/settings/ssh-keys",

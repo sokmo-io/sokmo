@@ -365,7 +365,7 @@ export function Amount({
         <span
             className={cn(
                 control,
-                'flex items-stretch overflow-hidden p-0! has-[input:focus-visible]:border-accent-line',
+                'flex items-stretch overflow-hidden p-0! has-[input:focus-visible]:border-accent-line has-[input:focus-visible]:shadow-[0_0_0_1px_var(--color-ring)]',
                 large ? 'h-14 w-full!' : 'w-44!',
                 !large && most >= 1_000_000 && 'pointer-coarse:w-52!',
                 wrong && 'border-danger-line!',
