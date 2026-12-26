@@ -270,7 +270,7 @@ gpg --batch --quiet --pinentry-mode loopback --passphrase '' --quick-gen-key 'Te
 patch_scripts() {
     mkdir -p "$1"
     sed -E -e 's|^# ops/update\.sh and ops/restore\.sh read this file.*|source "$SELF" stubs|' \
-        -e 's#/(etc/systemd|etc/cron\.d|etc/caddy|etc/nginx|etc/needrestart|usr/local/lib|var/lib/sokmo|var/log/|var/backups|home/|proc/)#$ROOT/\1#g' \
+        -e 's#/(etc/systemd|etc/cron\.d|etc/caddy|etc/nginx|etc/needrestart|usr/local/(lib|sbin)|var/lib/sokmo|var/log/|var/backups|home/|proc/)#$ROOT/\1#g' \
         -e 's#/root/#$ROOT/root/#g' ops/install.sh >"$1/install.sh"
     grep -q '^source "$SELF" stubs$' "$1/install.sh"
     cp ops/update.sh ops/restore.sh "$1/"
@@ -332,7 +332,7 @@ pack() { # pack <name> <version>: archive, checksums and signature
 }
 fresh() {
     use "$1"
-    mkdir -p "$root"/{build,dist,root,home,running,pg,usr/local/lib,var/{lib,log,backups},proc/{4242,sys/kernel/random}} \
+    mkdir -p "$root"/{build,dist,root,home,running,pg,usr/local/{lib,sbin},var/{lib,log,backups},proc/{4242,sys/kernel/random}} \
         "$root"/etc/{systemd/system,cron.d,caddy/sites,nginx/sites,needrestart/conf.d}
     gpg --batch --export >"$root/release-key.gpg"
     echo 11111111-2222-3333-4444-555555555555 >"$root/proc/sys/kernel/random/boot_id"

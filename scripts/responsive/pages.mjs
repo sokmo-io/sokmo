@@ -1728,6 +1728,18 @@ export function pages({
             component: 'Auth/TwoFactorChallenge',
             props: { has_totp: true, has_passkey: true, has_recovery: true },
         },
+        { name: 'rescue-over', path: '/rescue', guest: true },
+        ...[false, true].map((second_factor) => ({
+            name: second_factor ? 'rescue-second-factor' : 'rescue',
+            path: '/rescue',
+            guest: true,
+            props: {
+                rescue: {
+                    email: 'alexandra.featherstone-richardson@customer-support.acme-logistics.example.com',
+                    second_factor,
+                },
+            },
+        })),
         { name: 'invitation-over', path: '/invitation', guest: true },
         {
             name: 'invitation',

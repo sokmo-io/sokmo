@@ -12,12 +12,12 @@ use serde_json::json;
 
 use super::site_protection::{self, Known};
 use crate::models::{
-    ActorType, AuditLog, Backup, BackupRestore, BackupStatus, BuildState, BuildTrouble, Deployment, DeploymentStatus,
-    DomainChangeState, Droplet, DropletProblem, DropletState, GitHubDelivery, OwedNotice, PairProblem, PairState,
-    PanelCopy, PanelUpdate, PanelUpdateStatus, PasswordChangeState, PendingBuild, PhpChangeState, PhpLeftover,
-    ProgramState, RestorePurpose, RestoreStatus, Server, ServerComposer, ServerDatabase, ServerPair, ServerStatus,
-    ServerTuning, ServerTuningSite, SetupStatus, Site, SiteBuild, SiteDomainChange, SitePasswordChange, SitePhpChange,
-    SiteStatus, Team, TroubleCode, TunedState, TuningState, VisitorAnswer,
+    AccountRescue, ActorType, AuditLog, Backup, BackupRestore, BackupStatus, BuildState, BuildTrouble, Deployment,
+    DeploymentStatus, DomainChangeState, Droplet, DropletProblem, DropletState, GitHubDelivery, OwedNotice,
+    PairProblem, PairState, PanelCopy, PanelUpdate, PanelUpdateStatus, PasswordChangeState, PendingBuild,
+    PhpChangeState, PhpLeftover, ProgramState, RestorePurpose, RestoreStatus, Server, ServerComposer, ServerDatabase,
+    ServerPair, ServerStatus, ServerTuning, ServerTuningSite, SetupStatus, Site, SiteBuild, SiteDomainChange,
+    SitePasswordChange, SitePhpChange, SiteStatus, Team, TroubleCode, TunedState, TuningState, VisitorAnswer,
 };
 use crate::notifications::{Delivery, DeliveryStatus};
 
@@ -383,6 +383,9 @@ async fn panel(closed: &mut Closed) -> laravel::Result<()> {
     );
     heard.update().await?;
     closed.push(("messages", ended + owed));
+    // A link that was used after the copy was made would work a second time.
+    let ended = AccountRescue::query().delete().await?;
+    closed.push(("links for a new password", ended));
     // Nothing runs, so nobody holds a lock or needs a job.
     db::table("jobs").delete().await?;
     db::table("cache_locks").delete().await?;

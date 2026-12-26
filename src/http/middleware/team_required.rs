@@ -12,12 +12,13 @@ use crate::models::{Team, User};
 /// How exact "last active" on the Team page is.
 const ACTIVE_EVERY_MINUTES: i64 = 5;
 
-/// Where someone in no team may still go: the page that says so, the way out, a new team, and an
-/// invitation to one.
+/// Where someone in no team may still go: the page that says so, the way out, a new team, an
+/// invitation to one, and a link that opens an account again.
 fn is_open(request: &Request) -> bool {
     let path = request.path();
     path == "/no-team"
         || path == "/logout"
+        || path.starts_with("/rescue")
         || path == "/invitation"
         || path.starts_with("/invitation/")
         || (path == "/teams" && *request.method() == http::Method::POST)
@@ -33,6 +34,7 @@ fn is_personal(path: &str) -> bool {
         || [
             "/teams/",
             "/invitation",
+            "/rescue",
             "/confirm",
             "/oauth/",
             "/settings/profile",

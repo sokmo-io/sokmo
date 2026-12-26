@@ -65,6 +65,9 @@ pub struct Disable {
     pub password: Password,
 }
 
+/// The session value with the person whose second factors went with a new password from the panel's server.
+pub const REMOVED: &str = "second_factor_removed";
+
 #[derive(Serialize)]
 struct TwoFactor {
     enabled: bool,
@@ -89,6 +92,8 @@ struct TwoFactor {
     /// The panel requires it of this user (an owner or admin) and it is not on yet, so the panel
     /// sends them here until it is.
     required: bool,
+    /// The link of `sokmo-rescue` removed them in this browser, and there is no new one yet.
+    removed: bool,
 }
 
 pub async fn show(
@@ -97,6 +102,10 @@ pub async fn show(
     config: Section<Sokmo>,
 ) -> laravel::Result<Page> {
     let enabled = user.has_two_factor();
+    if enabled {
+        session.forget(REMOVED);
+    }
+    let removed = session.get::<u64>(REMOVED) == Some(user.id);
     let waiting = Setup::waiting(&session, &user);
     let paused = waiting.is_some() && !confirmation::is_recent(&session);
     let waiting = waiting.filter(|_| !paused);
@@ -123,6 +132,7 @@ pub async fn show(
             devices => remembered_devices::list(&user, &session).await?,
             two_factor => TwoFactor {
                 enabled,
+                removed,
                 totp: user.has_totp(),
                 must_keep_factor: config.require_two_factor,
                 pending,

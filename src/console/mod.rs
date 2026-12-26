@@ -1,5 +1,6 @@
 mod after_restore;
 mod install;
+mod rescue;
 
 use laravel::config::Config;
 use laravel::container::Inject;

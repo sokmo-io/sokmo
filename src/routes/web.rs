@@ -5,9 +5,9 @@ use laravel::rate_limit::Limit;
 use laravel::time::ToSpan;
 
 use crate::http::handlers::{
-    access_tokens, agents, audit_logs, backup_downloads, backup_keys, backup_plans, backup_runs, backups,
-    confirmations, connected_services, connections, deployment_builds, deployments, digitalocean_accounts, droplets,
-    first_runs, found_programs, github_settings, invitations, oauth, overview, owner_setup, panel_releases,
+    access_tokens, account_rescues, agents, audit_logs, backup_downloads, backup_keys, backup_plans, backup_runs,
+    backups, confirmations, connected_services, connections, deployment_builds, deployments, digitalocean_accounts,
+    droplets, first_runs, found_programs, github_settings, invitations, oauth, overview, owner_setup, panel_releases,
     panel_updates, passkey_sessions, passkeys, project_hints, projects, remembered_devices, search, server_agents,
     server_composers, server_databases, server_host_keys, server_log_streams, server_logs, server_maintenance,
     server_metric_limits, server_pairs, server_projects, server_provisions, server_root_keys, server_security,
@@ -58,6 +58,16 @@ pub fn routes(route: &mut Router) {
         route.get("/two-factor-challenge", two_factor_challenges::create);
         route.post("/two-factor-challenge", two_factor_challenges::store);
     });
+
+    // The link of `sokmo:rescue`, signed in or not.
+    route
+        .middleware((oauth::no_store, oauth::no_framing))
+        .middleware(Throttle::per_minute(30).and(Limit::per_hour(120)).bucket("rescue"))
+        .group(|route| {
+            route.get("/rescue", account_rescues::show);
+            route.post("/rescue", account_rescues::store);
+            route.post("/rescue/link", account_rescues::links::store);
+        });
 
     // For people with and without an account, signed in or not.
     route

@@ -1,4 +1,5 @@
 pub mod access_tokens;
+pub mod account_rescues;
 pub mod agents;
 pub mod audit_logs;
 pub mod backup_downloads;

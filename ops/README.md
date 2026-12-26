@@ -440,6 +440,10 @@ It takes the domain, the email and the web server of the first install. Without 
 
 `Another run of the installer is still going` means that an update runs now. Wait for it to end.
 
+### A lost password or second factor
+
+`install.sh` writes `/usr/local/sbin/sokmo-rescue` (root, 0755) at each install and update. It is one command to open an account again ([how to use it](../docs/lost-sign-in.md)), not the start of a general `sokmo` command. It takes an email and `--second-factor`, and gives them as arguments to `sokmo:rescue` of the live release, which runs as the panel's user.
+
 ### Database backups
 
 Every upgrade, from the panel or over SSH, saves the database before the migrations run. The files are in `/var/backups/sokmo` (root only), such as `sokmo-20261222T081500Z-v0.1.0.dump`: the time in UTC, and the version that ran. The last three stay, and so does the first one since the last upgrade that worked, because later copies can hold half of a failed migration. Its name is in `/var/lib/sokmo-installer/first-backup` until an upgrade works. The upgrade stops before the migrations if the disk has less free space than the size of the database plus 200 MB.

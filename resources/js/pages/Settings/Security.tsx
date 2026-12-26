@@ -27,6 +27,9 @@ import type { SettingsSecurityPageProps, TwoFactorState } from '@/types/pages';
 /** Few enough recovery codes left that it is time to make new ones. */
 const LOW_CODES = 3;
 
+/** After a new password from the panel's server (`sokmo-rescue --second-factor`). */
+const REMOVED = 'Your passkeys and authenticator app were removed. Set up one of them again.';
+
 /** The end of each setup that this tab saw. Going back in the browser brings old seconds, which must not count again. */
 const ends = new Map<string, number>();
 
@@ -66,10 +69,12 @@ export default function SettingsSecurity({ two_factor, passkeys, devices }: Sett
             >
                 {two_factor.required && (
                     <Banner tone="warning" title="Turn on two-factor sign-in to keep using Sokmo">
-                        Add a passkey or set up an authenticator app. Owners and admins need a second factor to manage
-                        servers and team access.
+                        {two_factor.removed
+                            ? REMOVED
+                            : 'Add a passkey or set up an authenticator app. Owners and admins need a second factor to manage servers and team access.'}
                     </Banner>
                 )}
+                {two_factor.removed && !two_factor.required && <Banner tone="info">{REMOVED}</Banner>}
 
                 {showCodes ? (
                     <RecoveryCodes text={codes} onSaved={() => setSaved(codes)} />

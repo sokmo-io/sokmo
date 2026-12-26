@@ -3,6 +3,7 @@ import { router, useForm } from '@inertiajs/react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 
 import { Button } from '@/components/Button';
+import { CantSignIn, quietLink } from '@/components/CantSignIn';
 import { Checkbox } from '@/components/Checkbox';
 import { Field, TextInput } from '@/components/Field';
 import { PasswordInput } from '@/components/PasswordInput';
@@ -11,6 +12,7 @@ import { AuthFrame } from '@/components/AuthFrame';
 import { PasskeyButton } from '@/components/PasskeyButton';
 import { useFlash } from '@/hooks/useFlash';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
+import { cn } from '@/lib/cn';
 import type { LoginPageProps } from '@/types/pages';
 
 interface LoginForm {
@@ -44,6 +46,7 @@ export default function Login({ errors }: LoginPageProps) {
         return () => window.removeEventListener('hashchange', open);
     }, []);
     const { success } = useFlash();
+    const [locked, setLocked] = useState(false);
 
     const form = useForm<LoginForm>({ email: '', password: '', remember: false });
     const formRef = useRef<HTMLFormElement>(null);
@@ -71,6 +74,13 @@ export default function Login({ errors }: LoginPageProps) {
     const emailError = form.errors.email ?? errors?.email;
     const passwordError = form.errors.password ?? errors?.password;
 
+    if (locked) {
+        return (
+            <AuthFrame>
+                <CantSignIn email={form.data.email} onBack={() => setLocked(false)} />
+            </AuthFrame>
+        );
+    }
     return (
         <AuthFrame>
             <div className="flex flex-col gap-6">
@@ -139,7 +149,16 @@ export default function Login({ errors }: LoginPageProps) {
                         </Button>
                     </ActionBar>
                 </form>
-                <PasskeyButton login remember={form.data.remember} disabled={form.processing || opening} />
+                <div className="flex flex-col gap-3">
+                    <PasskeyButton login remember={form.data.remember} disabled={form.processing || opening} />
+                    <button
+                        type="button"
+                        className={cn(quietLink, '-mb-2 self-center')}
+                        onClick={() => setLocked(true)}
+                    >
+                        Can’t sign in?
+                    </button>
+                </div>
             </div>
         </AuthFrame>
     );
