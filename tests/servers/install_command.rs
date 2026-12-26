@@ -8,7 +8,7 @@ use laravel::testing::prelude::*;
 
 const OWNER: [(&str, &str); 5] = [
     ("name", "Owner"),
-    ("email", "owner@example.test"),
+    ("email", "Owner@Example.test"),
     ("team", "Personal"),
     ("password", "correct horse battery"),
     ("password_confirmation", "correct horse battery"),
@@ -168,6 +168,8 @@ async fn setup_requires_the_current_link_and_consumes_it(app: Application) -> la
         .form(OWNER)
         .await
         .assert_redirect_to("/settings/security");
+    // The sign-in page looks for small letters.
+    assert_eq!(User::query().first_or_fail().await?.email, "owner@example.test");
     assert_no_longer_works(&app.get("/setup").with_session(grant.clone()).await);
     app.post("/setup")
         .with_session(grant)

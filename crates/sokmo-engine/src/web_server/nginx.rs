@@ -299,6 +299,34 @@ mod tests {
         assert_eq!(of(&forwarded("", "$host")), of(MAIN));
     }
 
+    /// `scripts/test-web-server.sh` and `scripts/test-agent-php-sites.sh` show on a real server what each one is for.
+    #[test]
+    fn the_main_file_keeps_what_a_visitor_misses_first() {
+        for (line, without) in [
+            (
+                "ssl_reject_handshake on;",
+                "a name whose site is gone still answers, with the certificate that stays for an hour",
+            ),
+            ("proxy_buffer_size 32k;", "an app that sets many cookies answers 502"),
+            (
+                "fastcgi_buffer_size 32k;",
+                "a PHP app that sets many cookies answers 502",
+            ),
+            (
+                "server_names_hash_bucket_size 512;",
+                "Nginx does not start with a long name",
+            ),
+            (
+                "server_names_hash_max_size 16384;",
+                "Nginx warns, and later refuses, with hundreds of sites",
+            ),
+            ("text/javascript mjs;", "a browser refuses to run an .mjs file"),
+        ] {
+            let found = MAIN.lines().filter(|have| have.trim() == line).count();
+            assert_eq!(found, 1, "Without `{line}`, {without}.");
+        }
+    }
+
     #[test]
     fn the_provision_script_writes_the_same_main_file() {
         let script = include_str!("../../../../ops/provision/07-nginx.sh");
