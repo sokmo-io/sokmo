@@ -95,6 +95,13 @@ SSH host key is the one of this server. Before that it connects to nothing. When
 command and the page say which addresses were found, and the page offers to enter the details by hand. Details entered by
 hand now also end a command whose checks failed ([#879](https://github.com/sokmo-io/sokmo/issues/879)).
 
+**The owner account is one form and not two.** After the private link of the installer and "Create account", the panel
+asked for the same password again. Now this person is signed in at once, and the next page is the second factor. While
+one is required, which is the default, every other page stays closed until it is there. The session is a new one and starts
+empty. The link still works once: when two people send the form at the same time, there is one owner, and only that person
+is signed in
+([#870](https://github.com/sokmo-io/sokmo/issues/870)).
+
 **After an update of the panel that was cut off, PostgreSQL gets its security updates again.** During an update the
 database packages are on hold, so that the database does not restart. When the power went in between, the hold stayed, and
 nothing showed it. Now it ends however the update ends, at the latest at the next start of the server. When another

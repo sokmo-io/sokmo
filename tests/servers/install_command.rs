@@ -167,7 +167,7 @@ async fn setup_requires_the_current_link_and_consumes_it(app: Application) -> la
         .with_session(grant.clone())
         .form(OWNER)
         .await
-        .assert_redirect_to("/login");
+        .assert_redirect_to("/settings/security");
     assert_no_longer_works(&app.get("/setup").with_session(grant.clone()).await);
     app.post("/setup")
         .with_session(grant)
@@ -229,7 +229,7 @@ async fn every_link_that_does_not_work_gets_the_same_answer(app: Application) ->
         .with_cookies_from(&link)
         .form(OWNER)
         .await
-        .assert_redirect_to("/login");
+        .assert_redirect_to("/settings/security");
     assert_eq!(look(&used).await, invented, "a used link");
     assert_eq!(
         look("invented").await,
