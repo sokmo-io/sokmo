@@ -203,10 +203,9 @@ export function CardHeader({
                 <p
                     className={cn(
                         'min-w-0 text-[12px] leading-4 text-fg-muted sm:ml-auto sm:text-right',
-                        // Beside a long title a sentence gives way first, down to a narrow column. A few words stay whole.
-                        beside
-                            ? 'max-sm:ml-auto sm:shrink-0'
-                            : 'max-sm:order-last max-sm:basis-full sm:min-w-24 sm:shrink-[99999]',
+                        // Beside a long title these words give way first, down to a narrow column.
+                        'sm:min-w-24 sm:shrink-[99999]',
+                        beside ? 'max-sm:ml-auto' : 'max-sm:order-last max-sm:basis-full',
                     )}
                 >
                     {description}
