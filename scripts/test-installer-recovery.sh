@@ -97,6 +97,10 @@ if [[ ${1:-} == stubs ]]; then
     # What dpkg knows: "<wanted> <state> <package>" on each line. apt-mark changes the first word.
     dpkg-query() {
         case $* in
+            # As the real one, it ends with 1 when it knows none of them.
+            '-W -f=${db:Status-Status} '*)
+                [[ -f $ROOT/packages ]] || return 1
+                awk '$3 ~ /^postgresql-/ { print $2, $3; found = 1 } END { exit !found }' "$ROOT/packages" ;;
             *Status-Status*) grep -E ' (mysql|mariadb|percona)-| postgresql' "$ROOT/packages" ;;
             *) awk '{ print $1, $3 }' "$ROOT/packages" ;;
         esac
@@ -190,7 +194,7 @@ if [[ ${1:-} == stubs ]]; then
         esac
     }
     ss() {
-        [[ $* != *':80 or '* ]] || return 0
+        [[ $* != *':80 or '* && $* != *:5432 ]] || return 0
         [[ $* == "-Hltnp src 127.0.0.1:8000" ]]
         printf 'LISTEN 0 1024 127.0.0.1:8000 0.0.0.0:* users:(("sokmo",pid=%s,fd=9))\n' \
             "$(cat "$ROOT/listener" 2>/dev/null || echo 4242)"
@@ -270,7 +274,7 @@ gpg --batch --quiet --pinentry-mode loopback --passphrase '' --quick-gen-key 'Te
 patch_scripts() {
     mkdir -p "$1"
     sed -E -e 's|^# ops/update\.sh and ops/restore\.sh read this file.*|source "$SELF" stubs|' \
-        -e 's#/(etc/systemd|etc/cron\.d|etc/caddy|etc/nginx|etc/needrestart|usr/local/(lib|sbin)|var/lib/sokmo|var/log/|var/backups|home/|proc/)#$ROOT/\1#g' \
+        -e 's#/(etc/systemd|etc/cron\.d|etc/caddy|etc/nginx|etc/needrestart|etc/apt|etc/postgresql|usr/local/(lib|sbin)|var/lib/sokmo|var/log/|var/backups|home/|proc/)#$ROOT/\1#g' \
         -e 's#/root/#$ROOT/root/#g' ops/install.sh >"$1/install.sh"
     grep -q '^source "$SELF" stubs$' "$1/install.sh"
     cp ops/update.sh ops/restore.sh "$1/"
@@ -296,6 +300,13 @@ build() {
     for step in caddy nginx; do
         echo 'printf "%s %s" "${0##*/}" "$SOKMO_TLS_ASK" >"$ROOT/web-step"; touch "$ROOT/running/'$step'.service"' >>"$dir/ops/provision/07-$step.sh"
     done
+    # As step 5: first the source, then the package, then the cluster. A run that is cut off has some of them.
+    cat >>"$dir/ops/provision/05-postgresql.sh" <<'STEP'
+echo '# Managed by Sokmo.' >"$ROOT/etc/apt/sources.list.d/pgdg.sources"
+grep -qs ' postgresql-18$' "$ROOT/packages" || echo 'install installed postgresql-18' >>"$ROOT/packages"
+mkdir -p "$ROOT/etc/postgresql/18/main"
+touch "$ROOT/etc/postgresql/18/main/postgresql.conf"
+STEP
     # The first step must know both: which agent the server would need, and that it gets none.
     echo 'printf "%s %s" "$SOKMO_WEB_SERVER" "$SOKMO_WITHOUT_AGENT" >"$ROOT/first-step"' >>"$dir/ops/provision/01-connect.sh"
     echo "$2" >"$dir/status"
@@ -333,7 +344,7 @@ pack() { # pack <name> <version>: archive, checksums and signature
 fresh() {
     use "$1"
     mkdir -p "$root"/{build,dist,root,home,running,pg,usr/local/{lib,sbin},var/{lib,log,backups},proc/{4242,sys/kernel/random}} \
-        "$root"/etc/{systemd/system,cron.d,caddy/sites,nginx/sites,needrestart/conf.d}
+        "$root"/etc/{systemd/system,cron.d,caddy/sites,nginx/sites,needrestart/conf.d,apt/sources.list.d}
     gpg --batch --export >"$root/release-key.gpg"
     echo 11111111-2222-3333-4444-555555555555 >"$root/proc/sys/kernel/random/boot_id"
     echo 'MemTotal:        2010000 kB' >"$root/proc/meminfo"
@@ -784,6 +795,19 @@ if WEB=nginx install_panel good; then die "psql failure ignored"; fi
 rm "$root/psql-fails" "$root/running/nginx.service"
 WEB=caddy install_panel good || die "another web server before the first install was done"
 [[ $(cat "$root/var/lib/sokmo-installer/web-server") == caddy && -f $root/etc/caddy/sites/sokmo-panel.caddy ]] || die "not Caddy"
+# A PostgreSQL that is somebody's own. Without questions here, and with them below.
+fresh "$work/foreign"
+everything() { (cd "$root" && find . ! -name log ! -name commands -newer "$work/before-foreign" | sort); }
+foreign_cluster() { mkdir -p "$root/etc/postgresql/16/main"; touch "$root/etc/postgresql/16/main/postgresql.conf"; }
+foreign_cluster
+touch "$work/before-foreign"
+sleep 1
+status=0
+install_panel good || status=$?
+[[ $status == 2 ]] || die "a PostgreSQL of somebody else ended with $status"
+grep -q 'Sokmo did not install it.*Nothing was changed on this server\.' "$root/log" || die "no reason for the refusal"
+[[ $(everything) == . || -z $(everything) ]] || die "changed before the refusal: $(everything)"
+
 echo "ok: Nginx on request, kept by updates, never beside or instead of another web server"
 
 # --- What a person sees on the terminal
@@ -822,6 +846,14 @@ STEP
     shows '✗ Ubuntu packages' 'Ubuntu could not reach archive.ubuntu.com.' \
         'The panel is not installed yet.' 'Run the same line again. What is done stays done.' "sudo less "
     private "$log" "a failure"
+
+    # What would be refused again is not worth another run.
+    build refused 200
+    echo 'echo "[err] PostgreSQL is on this server already." >&2; exit 2' >"$root/build/refused/ops/provision/05-postgresql.sh"
+    pack refused v1.0.0
+    person refused 2 "a step that refuses the server" 'Enter for panel.example.com' '\r' 'Enter for you@example.com' '\r' 'Web server ' '\r' 'now?' '\r'
+    shows '✗ PostgreSQL 18' 'PostgreSQL is on this server already.' 'The panel is not installed yet.'
+    hides 'Run the same line again'
 
     # Ctrl+C in the middle, and the answers again.
     touch "$root/hold"

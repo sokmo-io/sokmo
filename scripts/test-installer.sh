@@ -242,6 +242,12 @@ page 1 agents
 printf '{"message": "Server Error"}\n502' > "$work/api/2"
 refuses 'status 502'
 
+# The installer looks for a PostgreSQL with the lines of step 5. ops/sync-ubuntu-check.sh copies them.
+foreign_check() { sed -n '/^# BEGIN FOREIGN CHECK$/,/^# END FOREIGN CHECK$/p' "$1"; }
+[[ $(foreign_check ops/install.sh) == *$'\n'*'# END FOREIGN CHECK' ]]
+diff <(foreign_check ops/provision/05-postgresql.sh) <(foreign_check ops/install.sh) ||
+    { echo "Run ops/sync-ubuntu-check.sh" >&2; exit 1; }
+
 # The questions, on a pseudo terminal. The installer needs bash 5, which macOS lacks.
 if ((BASH_VERSINFO[0] < 5)) || ! command -v python3 >/dev/null; then
     echo "Skipped the questions: they need bash 5 and python3."
@@ -251,7 +257,7 @@ export ASK=$work/ask TERM=xterm-256color
 unset NO_COLOR
 mkdir -p "$ASK/dns"
 sed -e "s|/var/lib/sokmo-installer|$ASK/state|g" -e "s|/home/sokmo-panel|$ASK/home|g" -e "s|/proc/meminfo|$ASK/meminfo|g" \
-    ops/install.sh > "$ASK/install.sh"
+    -e "s|/etc/|$ASK/etc/|g" ops/install.sh > "$ASK/install.sh"
 cat > "$ASK/run.sh" <<'RUN'
 source "$ASK/install.sh"
 check_server() { os_name='Ubuntu 26.04 LTS'; }
@@ -265,8 +271,51 @@ resolvectl() {
     if [[ -f $ASK/dns/${!#}.${type#--type=} ]]; then cat "$ASK/dns/${!#}.${type#--type=}" >&2; return 1; fi
     grep " IN ${type#--type=} " "$ASK/dns/${!#}" 2>/dev/null || { echo "${!#}: resolve call failed: Name '${!#}' not found" >&2; return 1; }
 }
-systemctl() { [[ ${!#} == systemd-resolved.service || " $(cat "$ASK/running") " == *" ${!#%.service} "* ]]; }
-ss() { if grep -q apache2 "$ASK/running"; then echo 'LISTEN 0 511 *:80 *:* users:(("apache2",pid=7,fd=4),("apache2",pid=8,fd=4))'; fi; }
+systemctl() {
+    if [[ ${!#} == systemd-resolved.service ]]; then [[ ! -f $ASK/no-resolver ]]; return; fi
+    [[ " $(cat "$ASK/running") " == *" ${!#%.service} "* ]]
+}
+# Without that resolver. Only `-s hosts:dns` leaves /etc/hosts out, and nothing says why there is no address.
+getent() {
+    local found
+    found=$(sed -nE 's/.* IN A+ ([^ ]+) .*/\1/p' "$ASK/dns/${!#}" 2>/dev/null || true)
+    [[ $* == '-s hosts:dns ahosts '* ]] || found+=$'\n'$(cat "$ASK/hosts" 2>/dev/null || true)
+    awk 'NF { print $1, "STREAM"; print $1, "DGRAM"; found = 1 } END { exit found ? 0 : 2 }' <<<"$found"
+}
+# As the real one, it can end with 0 when it could not ask.
+ss() {
+    if [[ $* == *5432* ]]; then
+        [[ ! -f $ASK/ss-error ]] || cat "$ASK/ss-error" >&2
+        cat "$ASK/on-5432"
+        return "$(cat "$ASK/ss-status" 2>/dev/null || echo 0)"
+    fi
+    if grep -q apache2 "$ASK/running"; then echo 'LISTEN 0 511 *:80 *:* users:(("apache2",pid=7,fd=4),("apache2",pid=8,fd=4))'; fi
+}
+# As the real one, it ends with 1 when it knows none of them, and with 2 when it cannot read its list.
+dpkg-query() {
+    if [[ -f $ASK/packages-error ]]; then cat "$ASK/packages-error" >&2; return 2; fi
+    [[ -s $ASK/packages ]] || return 1
+    cat "$ASK/packages"
+}
+# What step 5 says, which has the same lines.
+if [[ -n ${STEP_FIVE:-} ]]; then
+    in_the_way=$(postgresql_in_the_way)
+    echo "STEP FIVE ${in_the_way:-goes on}"
+    exit 0
+fi
+# The end of an install, with the link in $END.
+if [[ -n ${END:-} ]]; then
+    exec 3<>/dev/tty
+    look 3
+    log=/dev/null domain=panel.example.com version=v1.0.0 started=$SECONDS web_server=${SERVES:-nginx}
+    show_ready "$END"
+    exit 0
+fi
+# The whole installer, up to its lock. That is the first thing after the check that it needs from the server.
+if [[ -n ${WHOLE:-} ]]; then
+    flock() { echo "WENT ON"; exit 0; }
+    main "$@"
+fi
 read_args "$@"
 [[ -n $domain ]] || find_domain
 check_args
@@ -274,8 +323,10 @@ echo "RESULT $domain,$email,$web_server,$version"
 RUN
 record() { printf '%s IN %s %s    -- link: eth0\n' "$1" "$2" "$3" >> "$ASK/dns/$1"; }
 empty_server() {
-    rm -rf "${ASK:?}"/{state,home,dns}
+    rm -rf "${ASK:?}"/{state,home,dns,etc,hosts,no-resolver,ss-error,ss-status,packages-error}
     mkdir "$ASK/dns"
+    : > "$ASK/packages"
+    : > "$ASK/on-5432"
     echo 'MemTotal:        2010000 kB' > "$ASK/meminfo"
     echo 38912 > "$ASK/disk"
     echo '203.0.113.10 10.0.0.5 2001:db8::10 ' > "$ASK/addresses"
@@ -299,6 +350,8 @@ shows() {
         grep -Fq -- "$text" "$ASK/screen" || { cat "$ASK/screen" >&2; echo "The terminal does not show: $text" >&2; exit 1; }
     done
 }
+# What the terminal shows as one line, for sentences that the installer breaks.
+flat() { tr -s ' \n' ' ' < "$ASK/screen" > "$ASK/words" && mv "$ASK/words" "$ASK/screen"; }
 hides() { if grep -Fq -- "$1" "$ASK/screen"; then cat "$ASK/screen" >&2; echo "The terminal shows: $1" >&2; exit 1; fi; }
 unchanged() { [[ ! -e $ASK/state && ! -e $ASK/home ]] || { echo "Something changed before the questions were over" >&2; exit 1; }; }
 domain=('Domain of the panel' 'panel.example.com\r')
@@ -322,12 +375,28 @@ shows '! Points to 198.51.100.7, and this server is 203.0.113.10' 'record with 2
 record half.example.com A 203.0.113.10
 record half.example.com AAAA 2001:db8::7
 asks 0 'Domain of the panel' 'half.example.com\r' 'another domain' 's\r' "${rest[@]}"
-shows 'and also to 2001:db8::7'
+flat
+shows 'and also to 2001:db8::7' 'Compare it'
+record six.example.com AAAA 2001:db8::7
+asks 0 'Domain of the panel' 'six.example.com\r' 'another domain' 's\r' "${rest[@]}"
+flat
+shows '! Points to 2001:db8::7, and this server is 2001:db8::10'
 
 # Behind NAT the server cannot know, and behind a proxy nobody can.
 echo '10.0.0.5 ' > "$ASK/addresses"
 asks 0 'Domain of the panel' 'old.example.com\r' "${rest[@]}"
-shows '✓ Points to 198.51.100.7' 'knows only its private address'
+flat
+shows '✓ Points to 198.51.100.7' 'does not know a public IPv4 address of its own'
+hides 'look again'
+# An IPv6 address of its own says nothing about its IPv4 address.
+echo '10.0.0.5 2001:db8::10 ' > "$ASK/addresses"
+asks 0 "${domain[@]}" "${rest[@]}"
+flat
+shows '✓ Points to this server (2001:db8::10)' 'also points to 203.0.113.10' 'does not know a public IPv4 address of its own'
+hides 'look again'
+asks 0 'Domain of the panel' 'old.example.com\r' "${rest[@]}"
+flat
+shows '✓ Points to 198.51.100.7' 'does not know a public IPv4 address of its own'
 hides 'look again'
 empty_server
 record proxied.example.com A 104.21.7.7
@@ -355,9 +424,24 @@ done
 # No answer is neither "no record" nor "points here".
 echo 'panel.example.com: resolve call failed: Query timed out' > "$ASK/dns/panel.example.com.AAAA"
 asks 0 "${domain[@]}" 'another domain' 's\r' "${rest[@]}"
-shows '! The DNS did not answer'
+flat
+shows '! This domain could not be checked in the DNS'
 hides 'Points to this server'
 hides 'no DNS record'
+empty_server
+# Without the resolver of systemd: only the DNS counts, not a line in /etc/hosts, and no answer has no reason.
+touch "$ASK/no-resolver"
+asks 0 "${domain[@]}" "${rest[@]}"
+shows '✓ Points to this server (2001:db8::10)'
+rm "$ASK/dns/panel.example.com"
+for line in '' 203.0.113.10; do
+    echo "$line" > "$ASK/hosts"
+    asks 0 "${domain[@]}" 'another domain' 's\r' "${rest[@]}"
+    flat
+    shows '! This domain could not be checked in the DNS'
+    hides 'Points to this server'
+    hides 'no DNS record'
+done
 empty_server
 
 for question in 'Domain of the panel' "Email for Let's Encrypt" 'Web server ' 'now? [Y/n]'; do
@@ -394,6 +478,107 @@ echo 'MemTotal:        500000 kB' > "$ASK/meminfo"
 asks 2
 shows 'at least 1 GB of memory'
 unchanged
+
+# A PostgreSQL that is somebody's own, before any question: also before the ones about the disk and the web server.
+cluster() { mkdir -p "$ASK/etc/postgresql/$1/main"; touch "$ASK/etc/postgresql/$1/main"/{postgresql,pg_ident}.conf; }
+sokmo_source() { mkdir -p "$ASK/etc/apt/sources.list.d"; echo '# Managed by Sokmo.' > "$ASK/etc/apt/sources.list.d/pgdg.sources"; }
+refused_with() {
+    echo 3000 > "$ASK/disk"
+    echo nginx > "$ASK/running"
+    asks 2
+    flat
+    shows '✓ Ubuntu 26.04 LTS' "$@" 'Stopped. Nothing has changed on this server.'
+    hides '[Y/n]'
+    hides '[y/N]'
+    hides 'Domain of the panel'
+    unchanged
+    for name in nginx caddy; do
+        WHOLE=1 asks 2 -- --domain panel.example.com --web-server "$name"
+        # An error is one line, which only the terminal breaks.
+        tr -d '\n' < "$ASK/screen" > "$ASK/words"
+        mv "$ASK/words" "$ASK/screen"
+        shows '[err] ' "$@" 'Nothing was changed on this server.'
+        hides 'WENT ON'
+        unchanged
+    done
+}
+goes_on() {
+    asks 0 "${domain[@]}" "${rest[@]}"
+    updates --domain panel.example.com
+}
+# Also step 5 lets it pass, so an update does not end in the middle.
+updates() {
+    WHOLE=1 asks 0 -- "$@"
+    shows 'WENT ON'
+    STEP_FIVE=1 asks 0
+    shows 'STEP FIVE goes on'
+}
+empty_server
+goes_on
+for version in 16 18; do
+    empty_server
+    cluster "$version"
+    refused_with 'PostgreSQL is on this server already' 'Use another server.'
+    # Its package without a cluster, also when apt was stopped in the middle.
+    for state in installed unpacked half-configured; do
+        empty_server
+        printf 'installed postgresql-common\n%s postgresql-%s\n' "$state" "$version" > "$ASK/packages"
+        refused_with 'PostgreSQL is on this server already'
+    done
+done
+empty_server
+echo 'LISTEN 0 4096 0.0.0.0:5432 0.0.0.0:* users:(("docker-proxy",pid=7,fd=4))' > "$ASK/on-5432"
+refused_with 'docker-proxy has port 5432'
+# A question that failed is not an empty server. `ss` can say so and end with 0.
+empty_server
+echo "dpkg-query: error: failed to open package info file '/var/lib/dpkg/status'" > "$ASK/packages-error"
+refused_with 'could not read the list of installed packages' 'sudo dpkg --audit'
+for status in 0 1; do
+    empty_server
+    echo 'Cannot open netlink socket: Address family not supported by protocol' > "$ASK/ss-error"
+    echo "$status" > "$ASK/ss-status"
+    refused_with 'could not see whether a program has port 5432' 'sudo ss -ltnp'
+done
+# Settings without a usable domain are no panel, as for the question.
+for saved in '' 'domain=' 'domain=panel'; do
+    empty_server
+    cluster 16
+    mkdir "$ASK/state"
+    printf '%s\nemail=\nversion=v0.9.0\n' "$saved" > "$ASK/state/settings"
+    asks 2
+    shows 'PostgreSQL is on this server already'
+    hides 'Domain of the panel'
+    WHOLE=1 asks 2 -- --domain panel.example.com
+    shows 'PostgreSQL is on this server already'
+    hides 'WENT ON'
+done
+# Only the programs that connect to one, and a server that was removed with its cluster.
+empty_server
+printf '%s\n' 'installed postgresql-client' 'installed postgresql-client-16' 'installed postgresql-client-common' \
+    'installed postgresql-common' 'config-files postgresql-16' 'not-installed postgresql-18' > "$ASK/packages"
+goes_on
+# Sokmo's own, after a run that was cut off: in the middle of the packages, with a cluster, and without the source.
+empty_server
+sokmo_source
+echo 'unpacked postgresql-18' > "$ASK/packages"
+goes_on
+cluster 18
+echo 'installed postgresql-18' > "$ASK/packages"
+echo 'LISTEN 0 200 127.0.0.1:5432 0.0.0.0:* users:(("postgres",pid=7,fd=6))' > "$ASK/on-5432"
+goes_on
+rm "$ASK/etc/apt/sources.list.d/pgdg.sources"
+echo 'sokmo postgres postgres' > "$ASK/etc/postgresql/18/main/pg_ident.conf"
+goes_on
+# A panel that is here, after somebody took the package source away. Step 5 had written both signs.
+mkdir -p "$ASK/state" "$ASK/home/panel/releases/one"
+printf 'domain=panel.example.com\nemail=\nversion=v0.9.0\n' > "$ASK/state/settings"
+updates
+rm "$ASK/state/settings"
+ln -s releases/one "$ASK/home/panel/current"
+updates --domain panel.example.com
+mkdir "$ASK/home/panel/shared"
+echo 'APP_URL=https://panel.example.com' > "$ASK/home/panel/shared/.env"
+asks 0 'Enter for panel.example.com' '\r' "${rest[@]:0:2}" 'now?' '\r'
 
 # What the options say is not asked.
 empty_server
@@ -439,6 +624,91 @@ done
 NO_COLOR=1 python3 scripts/on-a-terminal.py --raw "$ASK/raw" "${domain[@]}" "${rest[@]}" -- bash "$ASK/run.sh" > "$ASK/screen"
 if grep -q $'\e' "$ASK/raw"; then echo "NO_COLOR still has escape codes" >&2; exit 1; fi
 if awk 'length > 80 { found = 1 } END { exit !found }' "$ASK/screen"; then echo "A line has more than 80 columns" >&2; exit 1; fi
+
+# The end: one line for the panel and one for its address, for each answer of the DNS.
+# The token is as long as a real one (src/models/owner_setup.rs).
+link='https://panel.example.com/login#setup=0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKL'
+grep -Fq 'laravel::str::random(48)' src/models/owner_setup.rs
+# fits <size>: what the installer wrote itself, before the terminal breaks it. Only the link may be longer.
+fits() {
+    sed -E $'s/\e\\[[0-9;?]*[A-Za-z]//g; s/\r//g' "$ASK/raw" | grep -vF "$link" |
+        awk -v most="${1#*x}" 'length > most { print; found = 1 } END { exit found || !NR }' ||
+        { echo "A line has more than ${1#*x} columns" >&2; exit 1; }
+}
+ends() {
+    local size=$1
+    shift
+    END=$link python3 scripts/on-a-terminal.py --size "$size" --raw "$ASK/raw" -- bash "$ASK/run.sh" > "$ASK/screen" 2>&1
+    fits "$size"
+    # The link is longer than some terminals, which break it.
+    [[ $(tr -d '\n' < "$ASK/screen") == *"$link"* ]] || { echo "The link is not whole" >&2; exit 1; }
+    flat
+    shows '✓ Sokmo 1.0.0 is ready' 'sudo cat /root/sokmo-setup-link' 'sudo journalctl -u sokmo-certificates' "$@"
+    # The words of the question for the domain do not come again.
+    hides 'Points to'
+    hides 'There is no DNS record'
+}
+soon='The page opens when its certificate is there, usually within a minute.'
+unsure='If the page does not open, look first where panel.example.com leads.'
+for size in 24x80 24x60; do
+    empty_server
+    ends "$size" '✓ panel.example.com leads to this server' "$soon"
+    hides '!'
+    rm "$ASK/dns/panel.example.com"
+    ends "$size" '! panel.example.com does not lead here yet.' 'this server is 203.0.113.10.' \
+        'The page usually opens a minute after panel.example.com leads here.'
+    hides "$soon"
+    record panel.example.com A 198.51.100.7
+    ends "$size" '! panel.example.com does not lead here yet.'
+    record panel.example.com A 203.0.113.10
+    ends "$size" '! panel.example.com leads to this server, and also to 198.51.100.7, which this server does not have.' \
+        'Compare it with the addresses at your provider. If it is another server, correct that record.' "$unsure"
+    # The other family works through an address that this server does not know, so nobody may take its record away.
+    echo '10.0.0.5 2001:db8::10 ' > "$ASK/addresses"
+    rm "$ASK/dns/panel.example.com"
+    record panel.example.com A 203.0.113.10
+    record panel.example.com AAAA 2001:db8::10
+    ends "$size" '! panel.example.com leads to this server, and also to 203.0.113.10. Sokmo could not check that one' \
+        'does not know a public IPv4 address of its own. Compare it with the one at your provider.' "$unsure"
+    hides 'another'
+    hides 'emove'
+    hides 'orrect'
+    rm "$ASK/dns/panel.example.com"
+    record panel.example.com A 203.0.113.10
+    ends "$size" '! Sokmo could not check whether panel.example.com leads here. It leads to 203.0.113.10' \
+        'does not know a public IPv4 address of its own. Compare it with the one at your provider.' "$unsure"
+    empty_server
+    rm "$ASK/dns/panel.example.com"
+    record panel.example.com A 104.16.0.1
+    ends "$size" '! Sokmo could not check whether panel.example.com leads here' 'through Cloudflare' 'must lead to 203.0.113.10.' "$unsure"
+    echo 'panel.example.com: resolve call failed: Query timed out' > "$ASK/dns/panel.example.com.A"
+    ends "$size" '! Sokmo could not check in the DNS whether panel.example.com leads here.' 'must lead to 203.0.113.10.' "$unsure"
+    # Without the resolver of systemd, a line in /etc/hosts is no answer of the DNS.
+    empty_server
+    rm "$ASK/dns/panel.example.com"
+    touch "$ASK/no-resolver"
+    for line in '' 203.0.113.10; do
+        echo "$line" > "$ASK/hosts"
+        ends "$size" '! Sokmo could not check in the DNS whether panel.example.com leads here.' "$unsure"
+    done
+    empty_server
+    echo '10.0.0.5 ' > "$ASK/addresses"
+    ends "$size" '! Sokmo could not check whether' 'It leads to 203.0.113.10, and this server does not know a public IPv4 address of its own.' "$unsure"
+    rm "$ASK/dns/panel.example.com"
+    ends "$size" '! panel.example.com does not lead here yet. Correct its DNS first. If'
+
+    # What the two web servers are, before the answer.
+    empty_server
+    python3 scripts/on-a-terminal.py --size "$size" --raw "$ASK/raw" "${domain[@]}" "${rest[@]}" -- bash "$ASK/run.sh" > "$ASK/screen"
+    fits "$size"
+    flat
+    shows 'Caddy gets its certificate without a second program.' 'only for the panel, not' 'you cannot change it later.'
+done
+empty_server
+# Caddy gets the certificate itself, so its own log says why there is none.
+SERVES=caddy END=$link python3 scripts/on-a-terminal.py -- bash "$ASK/run.sh" > "$ASK/screen"
+shows 'sudo journalctl -u caddy'
+hides 'sokmo-certificates'
 
 status=0
 python3 scripts/on-a-terminal.py --none -- bash "$ASK/run.sh" > "$ASK/screen" 2>&1 || status=$?

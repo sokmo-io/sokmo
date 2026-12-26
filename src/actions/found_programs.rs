@@ -24,6 +24,9 @@ pub struct FoundProgram {
     pub running: bool,
     /// Those that others can reach.
     pub ports: Vec<u16>,
+    /// The port of PostgreSQL, when only its own server reaches it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub local_ports: Vec<u16>,
 }
 
 /// What a setup does to it.
@@ -67,11 +70,15 @@ pub struct FoundRow {
     pub running: bool,
     pub ports: Vec<u16>,
     pub effect: Effect,
+    /// The ports of it that Sokmo needs, when it is in the way for them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub blocks: Vec<u16>,
     /// It started after the last answer.
     pub new: bool,
 }
 
 const WEB_PORTS: [u16; 2] = [80, 443];
+const POSTGRESQL_PORT: u16 = 5432;
 
 impl FoundProgram {
     pub fn is_valid(&self) -> bool {
@@ -80,6 +87,23 @@ impl FoundProgram {
             && self.name.bytes().all(safe)
             && self.ports.len() <= 20
             && !self.ports.contains(&0)
+            && self.local_ports.iter().all(|port| *port == POSTGRESQL_PORT)
+    }
+
+    /// Its ports that a setup with this role needs. PostgreSQL needs its own also when only that server reaches it.
+    fn needed_ports(&self, role: ServerRole) -> Vec<u16> {
+        let web = WEB_PORTS.iter().filter(|_| role.can_create_site());
+        let mut needed: Vec<_> = web.filter(|port| self.ports.contains(port)).copied().collect();
+        if role != ServerRole::App
+            && self
+                .ports
+                .iter()
+                .chain(&self.local_ports)
+                .any(|port| *port == POSTGRESQL_PORT)
+        {
+            needed.push(POSTGRESQL_PORT);
+        }
+        needed
     }
 
     /// Nothing to say about a program that is off and in nobody's way.
@@ -89,14 +113,17 @@ impl FoundProgram {
         } else {
             Effect::Closed
         };
-        let on_web_ports = self.ports.iter().any(|port| WEB_PORTS.contains(port));
+        let needed = self.needed_ports(role);
         match self.kind {
             ProgramKind::Database if self.name == "postgresql" && role != ServerRole::App => Some(Effect::InTheWay),
             _ if !self.running => None,
+            _ if needed.contains(&POSTGRESQL_PORT) => Some(Effect::InTheWay),
+            // Listed only for a port that this server does not need.
+            ProgramKind::Other if self.ports.is_empty() => None,
             ProgramKind::Web if role.can_create_site() && self.name == web_server.engine().as_str() => {
                 Some(Effect::Replaced)
             }
-            ProgramKind::Web | ProgramKind::Other if role.can_create_site() && on_web_ports => Some(Effect::InTheWay),
+            ProgramKind::Web | ProgramKind::Other if !needed.is_empty() => Some(Effect::InTheWay),
             _ => Some(left),
         }
     }
@@ -122,8 +149,15 @@ pub fn rows(programs: &[FoundProgram], role: ServerRole, web_server: WebServer) 
     programs
         .iter()
         .filter_map(|program| {
+            let effect = program.effect(role, web_server)?;
+            let blocked = effect == Effect::InTheWay && program.name != "postgresql";
             Some(FoundRow {
-                effect: program.effect(role, web_server)?,
+                effect,
+                blocks: if blocked {
+                    program.needed_ports(role)
+                } else {
+                    Vec::new()
+                },
                 name: program.name.clone(),
                 kind: program.kind,
                 running: program.running,
@@ -141,21 +175,25 @@ pub fn in_the_way(programs: &[FoundProgram], role: ServerRole, web_server: WebSe
         .filter(|program| program.effect(role, web_server) == Some(Effect::InTheWay))
         .map(|program| {
             let title = program.title();
-            if program.kind == ProgramKind::Database {
+            if program.name == "postgresql" {
                 return format!(
                     "{title} is on this server already, and Sokmo did not install it. Sokmo does not take over a database, so use another server."
                 );
             }
-            let ports: Vec<_> = WEB_PORTS.iter().filter(|port| program.ports.contains(port)).collect();
-            let ports = match ports[..] {
-                [one] => format!("port {one}"),
-                _ => "the ports 80 and 443".to_owned(),
-            };
             let wanted = match web_server {
                 WebServer::Caddy => "Caddy",
                 WebServer::Nginx => "Nginx",
             };
-            format!("{title} has {ports}, which {wanted} needs. Use another server, or stop {title} there first.")
+            let (database, web): (Vec<_>, Vec<_>) =
+                program.needed_ports(role).into_iter().partition(|port| *port == POSTGRESQL_PORT);
+            let web = match web[..] {
+                [] => None,
+                [one] => Some(format!("port {one}, which {wanted} needs")),
+                _ => Some(format!("the ports 80 and 443, which {wanted} needs")),
+            };
+            let database = database.first().map(|port| format!("port {port}, which PostgreSQL needs"));
+            let has = web.into_iter().chain(database).collect::<Vec<_>>().join(", and ");
+            format!("{title} has {has}. Use another server, or stop {title} there first.")
         })
         .collect()
 }
@@ -251,7 +289,8 @@ pub async fn forget(server: &mut Server) -> laravel::Result<()> {
     update!(server { found: None::<Found> }).await
 }
 
-/// How step 1 of the setup names what it met: `mysql database running 3306; node other running 3000,3001`.
+/// How step 1 of the setup names what it met: `mysql database running 3306; node other running 3000,3001`. A fifth word
+/// is a port for that server only.
 const MET: &str = "Programs run here already: ";
 
 pub fn met_by_setup(reason: &str) -> Option<Vec<FoundProgram>> {
@@ -263,15 +302,16 @@ pub fn met_by_setup(reason: &str) -> Option<Vec<FoundProgram>> {
             let name = words.next()?.to_owned();
             let kind = serde_json::from_value(words.next()?.into()).ok()?;
             let running = words.next()? == "running";
-            let ports = match words.next()? {
-                "-" => Vec::new(),
-                ports => ports.split(',').map(|port| port.parse().ok()).collect::<Option<_>>()?,
+            let mut ports = || match words.next() {
+                None | Some("-") => Some(Vec::new()),
+                Some(ports) => ports.split(',').map(|port| port.parse().ok()).collect(),
             };
             Some(FoundProgram {
                 name,
                 kind,
                 running,
-                ports,
+                ports: ports()?,
+                local_ports: ports()?,
             })
             .filter(FoundProgram::is_valid)
         })
@@ -288,6 +328,15 @@ mod tests {
             kind,
             running: true,
             ports: ports.to_vec(),
+            local_ports: vec![],
+        }
+    }
+
+    /// One that has port 5432 for its own server only.
+    fn tunnel() -> FoundProgram {
+        FoundProgram {
+            local_ports: vec![5432],
+            ..program("haproxy", ProgramKind::Other, &[])
         }
     }
 
@@ -306,6 +355,8 @@ mod tests {
         };
         let proxy = program("haproxy", Other, &[443]);
         let node = program("node", Other, &[3000]);
+        let taken = program("haproxy", Other, &[5432]);
+        let stream = program("nginx", Web, &[80, 5432]);
         for (program, role, web_server, effect) in [
             (&nginx, AppDatabase, WebServer::Nginx, Some(Replaced)),
             (&nginx, App, WebServer::Caddy, Some(InTheWay)),
@@ -321,6 +372,14 @@ mod tests {
             (&proxy, App, WebServer::Caddy, Some(InTheWay)),
             (&proxy, Keeper, WebServer::Caddy, Some(Closed)),
             (&node, App, WebServer::Caddy, Some(Closed)),
+            // Step 5 needs port 5432, also when nobody outside reaches what has it.
+            (&taken, AppDatabase, WebServer::Caddy, Some(InTheWay)),
+            (&taken, Keeper, WebServer::Caddy, Some(InTheWay)),
+            (&taken, App, WebServer::Caddy, Some(Closed)),
+            (&tunnel(), AppDatabase, WebServer::Caddy, Some(InTheWay)),
+            (&tunnel(), App, WebServer::Caddy, None),
+            (&stream, AppDatabase, WebServer::Nginx, Some(InTheWay)),
+            (&stream, App, WebServer::Nginx, Some(Replaced)),
         ] {
             assert_eq!(program.effect(role, web_server), effect, "{program:?} {role:?}");
         }
@@ -332,12 +391,50 @@ mod tests {
             in_the_way(&[proxy], App, WebServer::Nginx),
             ["haproxy has port 443, which Nginx needs. Use another server, or stop haproxy there first."]
         );
+        assert_eq!(
+            in_the_way(&[tunnel()], Keeper, WebServer::Nginx),
+            ["haproxy has port 5432, which PostgreSQL needs. Use another server, or stop haproxy there first."]
+        );
+        assert_eq!(
+            in_the_way(
+                &[program("haproxy", Other, &[443, 5432])],
+                AppDatabase,
+                WebServer::Nginx
+            ),
+            [
+                "haproxy has port 443, which Nginx needs, and port 5432, which PostgreSQL needs. Use another server, or \
+              stop haproxy there first."
+            ]
+        );
+    }
+
+    #[test]
+    fn a_row_names_only_the_ports_that_this_role_needs() {
+        let both = [program("haproxy", ProgramKind::Other, &[443, 5432])];
+        for (role, blocks) in [
+            (ServerRole::AppDatabase, vec![443, 5432]),
+            (ServerRole::App, vec![443]),
+            (ServerRole::Database, vec![5432]),
+        ] {
+            assert_eq!(rows(&both, role, WebServer::Nginx)[0].blocks, blocks);
+        }
+        let nginx = [program("nginx", ProgramKind::Web, &[80])];
+        assert!(rows(&nginx, ServerRole::App, WebServer::Nginx)[0].blocks.is_empty());
+    }
+
+    /// What an older panel saved has no such ports.
+    #[test]
+    fn a_report_from_before_reads_as_it_was() {
+        let old = serde_json::json!({"name":"node","kind":"other","running":true,"ports":[3000]});
+        let read: FoundProgram = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&read).unwrap(), old);
     }
 
     #[test]
     fn the_first_step_names_what_it_met() {
         let reason = "`bash ops/provision/01-connect.sh` failed with exit code 3: [err] Programs run here already: \
-                      mysql database running 3306; postgresql database stopped -; node other running 3000,3001. \
+                      mysql database running 3306; postgresql database stopped -; node other running 3000,3001; \
+                      haproxy other running - 5432. \
                       Nothing was changed on this server.";
         assert_eq!(
             met_by_setup(reason).unwrap(),
@@ -348,6 +445,7 @@ mod tests {
                     ..program("postgresql", ProgramKind::Database, &[])
                 },
                 program("node", ProgramKind::Other, &[3000, 3001]),
+                tunnel(),
             ]
         );
         assert!(met_by_setup("Only 900 MB is free on /.").is_none());

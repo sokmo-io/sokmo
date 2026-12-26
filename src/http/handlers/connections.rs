@@ -404,6 +404,8 @@ mod tests {
         .replace("/.dockerenv", "container")
         .replace("/usr/sbin/sshd", "fake_sshd")
         .replace("systemd-detect-virt", "false")
+        // Not every `sh` takes a function with that name.
+        .replace("dpkg-query -W", "installed_packages")
         .replace("cloud-init", "no_cloud");
         let commands = r#"
 id() { echo 0; }
@@ -413,6 +415,7 @@ nproc() { echo 2; }
 df() { printf 'filesystem\n/ 10000 1000 9000 10%% /\n'; }
 ss() { cat sockets; }
 ps() { cat processes; }
+installed_packages() { return "${PACKAGES:-1}"; }
 hostname() { echo server; }
 ip() {
     case "$*" in
@@ -712,6 +715,58 @@ deb [arch=amd64 signed-by=/etc/apt/key] http://legacy.test/ubuntu/ {codename}-se
         let question: Report = serde_json::from_slice(&fs::read(root.join("question")).unwrap()).unwrap();
         question.validate().unwrap();
         assert!(question.failures().is_empty());
+
+        // Port 5432 for the server itself only, and a question that failed.
+        fs::write(
+            root.join("sockets"),
+            format!("{SOCKETS}LISTEN 0 1 127.0.0.1:5432 *:* users:((\"docker-proxy\",pid=8,fd=1))\n"),
+        )
+        .unwrap();
+        let looked = |shell: &str, packages: &str| {
+            fs::write(root.join("report"), "").unwrap();
+            fs::write(root.join("question"), "").unwrap();
+            fs::write(&keys, format!("{owner}\n")).unwrap();
+            let result = Command::new(shell)
+                .current_dir(root)
+                .envs([
+                    ("LOGIN", "yes"),
+                    ("DOWN", ""),
+                    ("CLIENT", "curl"),
+                    ("PACKAGES", packages),
+                ])
+                .env("ANSWER", r#"{"add_key":true,"retryable":true}"#)
+                .args(["-c", &format!("{commands}\n{script}")])
+                .output()
+                .unwrap();
+            let report: Report = serde_json::from_slice(&fs::read(root.join("report")).unwrap()).unwrap();
+            report.validate().unwrap();
+            (String::from_utf8_lossy(&result.stdout).into_owned(), report)
+        };
+        for shell in ["sh", "bash"] {
+            let (output, report) = looked(shell, "1");
+            assert!(
+                output.contains("[found] docker-proxy runs here already, on port 5432 for this server only.\n"),
+                "{output}"
+            );
+            assert!(report.failures().is_empty());
+            assert_eq!(
+                serde_json::to_value(&report).unwrap()["programs"][2],
+                serde_json::json!({"name":"docker-proxy","kind":"other","running":true,"ports":[],"local_ports":[5432]})
+            );
+            let (output, report) = looked(shell, "2");
+            assert!(
+                output.contains(
+                    "[fail] Programs on this server. Sokmo could not read the list of installed packages. See why \
+                     with: dpkg --audit\n"
+                ),
+                "{output}"
+            );
+            assert_eq!(
+                report.failures(),
+                ["Sokmo could not see which programs run on this server. The command says how to find out why."]
+            );
+            assert_eq!(fs::read_to_string(&keys).unwrap(), format!("{owner}\n"));
+        }
 
         // The public address is translated outside the server, and the panel saw it.
         let inside = |source: &str, seen: &str| {

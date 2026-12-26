@@ -100,7 +100,8 @@ apt_update() {
 }
 
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+new_source=
+trap 'rm -rf "$work" ${new_source:+"$new_source"}' EXIT
 
 # apt trusts every key in a Signed-By file, so the file must hold exactly one
 # primary key, and it must be the published one.
@@ -114,14 +115,52 @@ check_key() {
         fail 3 "The $name repository key has $primaries primary key(s), fingerprint '$fingerprint'; expected one, $expected. Not trusting it."
 }
 
-# Sokmo writes its package source first, so a cluster without that is somebody else's.
+# ops/install.sh has the same function and asks it before the first question (ops/sync-ubuntu-check.sh).
 # BEGIN FOREIGN CHECK
-if ! grep -qs '^# Managed by Sokmo\.' /etc/apt/sources.list.d/pgdg.sources &&
-    ! grep -Eqs '^[[:space:]]*sokmo[[:space:]]+postgres[[:space:]]+postgres' /etc/postgresql/*/*/pg_ident.conf &&
-    ls /etc/postgresql/*/*/postgresql.conf >/dev/null 2>&1; then
-    fail 3 "PostgreSQL is on this server already, and Sokmo did not install it. Sokmo does not take it over. Use another server."
-fi
+# Says why Sokmo cannot put its PostgreSQL here, and nothing when it can or has done so. Sokmo writes its package source
+# before the first package, so a run that was cut off is known by that.
+postgresql_in_the_way() {
+    local packages program status=0
+    if grep -qs '^# Managed by Sokmo\.' /etc/apt/sources.list.d/pgdg.sources ||
+        grep -Eqs '^[[:space:]]*sokmo[[:space:]]+postgres[[:space:]]+postgres' /etc/postgresql/*/*/pg_ident.conf; then
+        return 0
+    fi
+    # The programs that only connect to a PostgreSQL are not in the way.
+    packages=$(dpkg-query -W -f='${db:Status-Status} ${Package}\n' 'postgresql-*' 2>/dev/null) || status=$?
+    # 1 is "no such package".
+    if ((status > 1)); then
+        echo "Sokmo could not read the list of installed packages, so it does not know whether PostgreSQL is here. See why with: sudo dpkg --audit. Then try again."
+        return 0
+    fi
+    packages=$(grep -E ' postgresql-[0-9]+$' <<<"$packages" | grep -vE '^(not-installed|config-files) ' || true)
+    if [[ -n $packages ]] || ls /etc/postgresql/*/*/postgresql.conf >/dev/null 2>&1; then
+        echo "PostgreSQL is on this server already, and Sokmo did not install it. Sokmo does not take it over. Use another server."
+        return 0
+    fi
+    # One in a container, for example. The new one would get another port, where nothing finds it.
+    # `ss` can end with 0 when it could not ask, and then it says only why.
+    program=$(ss -Hltnp 'sport = :5432' 2>&1) || status=2
+    if ((status > 1)) || [[ -n $program && $program != *LISTEN* ]]; then
+        echo "Sokmo could not see whether a program has port 5432, which PostgreSQL needs. See why with: sudo ss -ltnp. Then try again."
+        return 0
+    fi
+    [[ -n $program ]] || return 0
+    program=$(sed -nE 's/.*users:\(\("([^"]+)".*/\1/p' <<<"$program" | sort -u | head -n 1)
+    echo "${program:-Another program} has port 5432, which Sokmo's PostgreSQL needs. Use another server, or stop it first."
+}
 # END FOREIGN CHECK
+in_the_way=$(postgresql_in_the_way)
+[[ -z $in_the_way ]] || fail 2 "$in_the_way"
+
+# BEGIN PORT
+# Sites get DATABASE_URL on 127.0.0.1:5432.
+port_of_main() { pg_lsclusters --no-header | awk -v v="$pg_version" '$1 == v && $2 == "main" { print $3 }'; }
+if command -v pg_lsclusters >/dev/null; then
+    port=$(port_of_main)
+    [[ -z $port || $port == 5432 ]] ||
+        fail 2 "PostgreSQL $pg_version/main is set to port $port, and Sokmo needs it on 5432. Set port = 5432 in /etc/postgresql/$pg_version/main/postgresql.conf, restart PostgreSQL and run this step again."
+fi
+# END PORT
 
 installed=$(dpkg-query -W -f='${Status}' "postgresql-$pg_version" 2>/dev/null || true)
 if [[ $installed != 'install ok installed' ]]; then
@@ -145,7 +184,10 @@ if [[ $installed != 'install ok installed' ]]; then
     if [[ -f /etc/apt/sources.list.d/pgdg.list ]] && grep -q apt.postgresql.org /etc/apt/sources.list.d/pgdg.list; then
         rm -f /etc/apt/sources.list.d/pgdg.list
     fi
-    cat >/etc/apt/sources.list.d/pgdg.sources <<EOF
+    # On the disk as a whole before the first package: the check above knows a run that was cut off by it.
+    # Its own name: two runs at once must not write into one file. apt does not read this folder.
+    new_source=$(mktemp /etc/apt/pgdg.sources.sokmo-XXXXXX)
+    cat >"$new_source" <<EOF
 # Managed by Sokmo.
 Types: deb
 URIs: https://apt.postgresql.org/pub/repos/apt
@@ -154,7 +196,10 @@ Architectures: $(dpkg --print-architecture)
 Components: main
 Signed-By: $key_file
 EOF
-    chmod 644 /etc/apt/sources.list.d/pgdg.sources
+    chmod 644 "$new_source"
+    sync "$new_source"
+    mv -fT "$new_source" /etc/apt/sources.list.d/pgdg.sources
+    sync /etc/apt/sources.list.d
 
     apt_update
     info "Installing PostgreSQL $pg_version"
@@ -224,15 +269,15 @@ clear_tries() { systemctl reset-failed "postgresql@$pg_version-main.service" 2>/
 clear_tries
 systemctl enable --now postgresql.service >/dev/null
 cluster=$(pg_lsclusters --no-header | awk -v v="$pg_version" '$1 == v && $2 == "main"')
-read -r _ _ port status _ <<<"$cluster"
+read -r _ _ _ status _ <<<"$cluster"
 if [[ $status != online* ]]; then
     pg_ctlcluster "$pg_version" main start
 fi
 
-# Sites get DATABASE_URL on 127.0.0.1:5432. Another cluster on 5432 (such as
-# Ubuntu's own PostgreSQL 16) would push this one to 5433.
+# A new cluster gets the next port when another one has 5432.
+port=$(port_of_main)
 [[ $port == 5432 ]] ||
-    fail 3 "PostgreSQL $pg_version/main runs on port ${port:-unknown}, not 5432. Another cluster holds 5432 (see pg_lsclusters)."
+    fail 3 "PostgreSQL $pg_version/main has port ${port:-unknown}, and Sokmo needs it on 5432. See which clusters are here with: pg_lsclusters"
 
 server_version=$(runuser -u postgres -- psql -p 5432 -XAtc 'SHOW server_version' 2>/dev/null || true)
 [[ $server_version == "$pg_version".* ]] ||

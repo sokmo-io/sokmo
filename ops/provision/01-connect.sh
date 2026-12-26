@@ -145,33 +145,50 @@ check_agent_offer() {
     [ "$agent_offer" = ok ]
 }
 
-# Who serves the network here, one on a line: the program and a port that others can reach.
-public_ports() {
-    ss -Hltnp 2>/dev/null | awk '
-        $4 ~ /^(127\.|\[::1\]|\[::ffff:127\.)/ { next }
+# Who serves the network here, one on a line: "port", the program and a port that others can reach. PostgreSQL needs
+# port 5432 also when only this server reaches it, so that one is a "local" line.
+open_ports() {
+    # `ss` can end with 0 when it could not ask, and then it says only why.
+    sockets=$(ss -Hltnp 2>&1) || return 1
+    case "$sockets" in '' | *LISTEN*) ;; *) return 1 ;; esac
+    printf '%s\n' "$sockets" | awk '
         {
             port = $4
             sub(/.*:/, "", port)
-            if (port !~ /^[0-9]+$/) next
+            if ($1 != "LISTEN" || port !~ /^[0-9]+$/) next
+            reach = $4 ~ /^(127\.|\[::1\]|\[::ffff:127\.)/ ? "local" : "port"
+            if (reach == "local" && port != 5432) next
             name = "unknown"
             if (match($0, /users:\(\("[^"]+"/)) {
                 name = substr($0, RSTART + 9, RLENGTH - 10)
                 gsub(/[^A-Za-z0-9._-]/, "", name)
             }
-            if (name != "") print name, port
+            if (name != "") print reach, name, port
         }' | sort -u
 }
 
 # Programs that were here before Sokmo and that a setup could disturb, one on a line: the name, "web",
-# "database" or "other", "running" or "stopped", and the ports that others can reach, or "-".
-# What Sokmo set up itself in an earlier run is left out.
+# "database" or "other", "running" or "stopped", the ports that others can reach, or "-", and 5432 when it has that one
+# for this server only. What Sokmo set up itself in an earlier run is left out.
+# Returns 1 with a sentence when the server did not answer: that is not the same as an empty one.
 find_programs() {
-    open_ports=$(public_ports || :)
-    processes="
-$(ps -eo comm= 2>/dev/null || :)
-"
+    open=$(open_ports) || {
+        echo 'Sokmo could not see which programs have an open port here. See why with: ss -ltnp'
+        return 1
+    }
     line_end='
 '
+    processes=$(ps -eo comm= 2>/dev/null) || {
+        echo 'Sokmo could not see which programs run here. See why with: ps -e'
+        return 1
+    }
+    processes="$line_end$processes$line_end"
+    # 1 is "no such package".
+    packages=$(dpkg-query -W -f='${db:Status-Status} ${Package}\n' 'postgresql-*' 2>/dev/null) || [ $? = 1 ] || {
+        echo "Sokmo could not read the list of installed packages. See why with: dpkg --audit"
+        return 1
+    }
+    packages=$(printf '%s\n' "$packages" | grep -E ' postgresql-[0-9]+$' | grep -vE '^(not-installed|config-files) ' || :)
     {
         for program in nginx:web:nginx apache2:web:apache2 caddy:web:caddy \
             mysql:database:mysqld mariadb:database:mariadbd postgresql:database:postgres; do
@@ -184,7 +201,8 @@ $(ps -eo comm= 2>/dev/null || :)
             case "$processes" in
                 *"$line_end$process$line_end"*) state=running ;;
                 *)
-                    if [ "$name" = postgresql ] && ls /etc/postgresql/*/*/postgresql.conf >/dev/null 2>&1; then
+                    if [ "$name" = postgresql ] &&
+                        { [ -n "$packages" ] || ls /etc/postgresql/*/*/postgresql.conf >/dev/null 2>&1; }; then
                         state=stopped
                     fi ;;
             esac
@@ -199,11 +217,15 @@ $(ps -eo comm= 2>/dev/null || :)
             if [ -n "$by_sokmo" ] &&
                 grep -q '^# Managed by \(Sokmo\|the sokmo-agent package\)\.' $by_sokmo 2>/dev/null; then
                 printf 'skip %s\n' "$process"
+            # The other sign of step 5, for a server whose package source is gone.
+            elif [ "$name" = postgresql ] && grep -Eqs '^[[:space:]]*sokmo[[:space:]]+postgres[[:space:]]+postgres' \
+                /etc/postgresql/*/*/pg_ident.conf; then
+                printf 'skip %s\n' "$process"
             elif [ -n "$state" ]; then
                 printf 'program %s %s %s %s\n' "$name" "$kind" "$state" "$process"
             fi
         done
-        printf '%s\n' "$open_ports" | sed -n 's/^\([^ ][^ ]* [0-9][0-9]*\)$/port \1/p'
+        printf '%s\n' "$open"
     } | awk '
         # Every Ubuntu server can have these, and a setup does not disturb them.
         BEGIN {
@@ -213,12 +235,19 @@ $(ps -eo comm= 2>/dev/null || :)
         }
         $1 == "skip" { skip[$2] = 1; next }
         $1 == "program" { order[++count] = $5; line[$5] = $2 " " $3 " " $4; next }
-        skip[$2] { next }
+        # A PostgreSQL that runs has its line from above.
+        skip[$2] || $1 !~ /^(port|local)$/ || ($1 == "local" && $2 == "postgres") { next }
         {
             if (!($2 in line)) { order[++count] = $2; line[$2] = $2 " other running" }
+            if ($1 == "local") { inside[$2] = " " $3; next }
             if (!seen[$2, $3]++ && ++many[$2] <= 20) ports[$2] = ports[$2] (ports[$2] == "" ? "" : ",") $3
         }
-        END { for (i = 1; i <= count && i <= 20; i++) print line[order[i]], (ports[order[i]] == "" ? "-" : ports[order[i]]) }'
+        END {
+            for (i = 1; i <= count && i <= 20; i++) {
+                name = order[i]
+                print line[name], (ports[name] == "" ? "-" : ports[name]) inside[name]
+            }
+        }'
 }
 
 # The keys that signed in here in the last 7 days, the newest first. Only lines that root wrote: every
@@ -262,13 +291,19 @@ info "Host $(hostname), $cpus CPU, ${mem_mb} MB memory, ${disk_free_mb} MB free 
 # The panel's own server is checked by its installer.
 if [[ -z ${SOKMO_WITHOUT_AGENT:-} ]]; then
     met='' new=''
-    while read -r name kind state ports; do
+    programs=$(find_programs) || fail 2 "$programs, then try again. Nothing was changed on this server."
+    while read -r name kind state ports inside; do
         [[ -n $name ]] || continue
-        # A database that is stopped is only in the way where Sokmo installs the same one.
-        [[ $state == running || ${SOKMO_SERVER_ROLE:-app_database} != app ]] || continue
-        met+="${met:+; }$name $kind $state $ports"
+        if [[ ${SOKMO_SERVER_ROLE:-app_database} == app ]]; then
+            # A database that is stopped, or port 5432 for this server only: that disturbs only a PostgreSQL of Sokmo.
+            [[ $state == running && "$kind $ports" != 'other -' ]] || continue
+        elif [[ $name == postgresql || ",$ports,$inside," == *,5432,* ]]; then
+            # Step 5 stops at it, so nobody can agree to it.
+            new=1
+        fi
+        met+="${met:+; }$name $kind $state $ports${inside:+ $inside}"
         [[ " ${SOKMO_AGREED_PROGRAMS:-} " == *" $name "* ]] || new=1
-    done <<<"$(find_programs)"
+    done <<<"$programs"
     # The next answer replaces the last one, so it has to be about all of them.
     [[ -z $new ]] || fail 3 "Programs run here already: $met. Nothing was changed on this server."
 fi

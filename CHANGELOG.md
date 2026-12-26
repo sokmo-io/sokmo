@@ -7,6 +7,23 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+**The installer says what is ready and what still waits.** "Sokmo is ready" stood at the end also when nobody could
+open the panel yet, and nothing was said when the DNS did not answer. Now the end has a second line for the address:
+it leads to this server, it does not lead here yet, or Sokmo could not check it, with what to do. An address that the
+server cannot judge, for example behind NAT, is one to compare at your provider, not one to remove. The certificate
+usually takes a minute, and the end names the log that says why it takes longer. The question for the web server says
+in two sentences what differs, that it is only for the panel, and that it cannot be changed later. Sentences now also
+fit a terminal with fewer than 80 columns ([#909](https://github.com/sokmo-io/sokmo/issues/909)).
+
+**The installer refuses a server with a PostgreSQL of your own before its first question.** It found one only in the
+middle, after it had updated Ubuntu and installed packages, and then suggested to run it again, which could not help.
+Now it looks before it changes anything, with questions and with `--domain`, and says so. A PostgreSQL without a
+cluster counts too, and so does another program on port 5432, such as one in a container. The programs that only
+connect to a PostgreSQL are fine, and a run that was cut off still goes on. The panel now says the same about a server
+that you add for databases: before, it let you agree to a program on port 5432, and the setup stopped in the middle.
+A server that cannot say what runs on it is no longer taken for an empty one
+([#908](https://github.com/sokmo-io/sokmo/issues/908)).
+
 **Before its first deploy, a site says which keys only you know.** Sokmo reads the names in `.env.example` on the branch
 of the site and shows those that have no value there and are not on the site yet. A press on a name opens the editor for
 it. Some may be optional, so nothing stops the deploy. Values of the file are never shown. When Sokmo cannot read the
