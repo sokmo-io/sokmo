@@ -24,6 +24,9 @@ pub const RELOADS_STARTED_AGENT: (u64, u64, u64) = (0, 16, 0);
 /// How old the last good look at a source may be. Afterwards nobody knows what waits.
 pub const LOOK_VALID: Duration = Duration::from_secs(48 * 60 * 60);
 
+/// From how long before the end of a key a page warns.
+pub const KEY_WARNS: Duration = Duration::from_secs(60 * 24 * 60 * 60);
+
 /// A time this far ahead of the server's own clock is still a normal difference.
 const CLOCK_SLACK: u64 = 5 * 60;
 
@@ -54,6 +57,13 @@ pub struct UpdateSource {
     pub read_at: Option<u64>,
     /// Why the last try failed.
     pub problem: Option<SourceProblem>,
+    /// When the key that signs it ends, in seconds since 1970. `None` when it has no end, when the agent
+    /// cannot say, and from an agent before 0.17.0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_ends: Option<u64>,
+    /// Whether an update of the agent brings the next key. Otherwise a person renews it where it came from.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agent_renews_key: bool,
 }
 
 /// Whose packages a source has.
@@ -70,6 +80,10 @@ pub enum SourceKind {
     Mysql,
     /// deb.mariadb.org.
     Mariadb,
+    /// nginx.org.
+    Nginx,
+    /// Caddy's folder on dl.cloudsmith.io.
+    Caddy,
     /// apt.sokmo.io.
     Sokmo,
     /// Any other source, also one with a word from a newer agent.
@@ -91,6 +105,8 @@ pub enum SourceProblem {
     Unreachable,
     /// The server should have this source, but does not.
     Missing,
+    /// It calls itself something else than at the last look. apt reads it again after a person agrees.
+    Renamed,
     /// Anything else, also a word from a newer agent.
     #[serde(other)]
     Unreadable,
@@ -109,6 +125,10 @@ pub struct WaitingUpdate {
     pub release: Option<String>,
     /// How many packages.
     pub packages: u32,
+    /// The server does not install it by itself, so a person does. [`WaitingKind::Other`] never does, and
+    /// does not say it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_hand: bool,
 }
 
 /// Where a waiting package comes from.
@@ -123,15 +143,50 @@ pub enum WaitingKind {
     Mysql,
     /// The MariaDB source, in the same way.
     Mariadb,
+    /// The Nginx source. Its stable branch gets fixes only.
+    Nginx,
+    /// The Caddy source. Its releases mix fixes with other changes, and do not say which.
+    Caddy,
     /// Ubuntu's security archive.
     UbuntuSecurity,
     /// A kernel from Ubuntu's security archive. It works after a restart.
     Kernel,
+    /// sokmo-agent. The server installs it by itself.
+    Sokmo,
     /// Everything else. The server does not install it by itself.
     Other,
     /// A word from a newer agent.
     #[serde(other)]
     Unknown,
+}
+
+/// Who installs a waiting update.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Installer {
+    /// The server, at night.
+    Server,
+    /// Somebody who runs the command for it.
+    Person,
+}
+
+impl WaitingUpdate {
+    /// The one place that decides it, for every page and list. Nobody knows it of a kind from a newer agent.
+    pub fn installer(&self) -> Option<Installer> {
+        match self.kind {
+            _ if self.by_hand => Some(Installer::Person),
+            WaitingKind::Other => Some(Installer::Person),
+            WaitingKind::Unknown => None,
+            _ => Some(Installer::Server),
+        }
+    }
+}
+
+impl WaitingKind {
+    /// Whether a server without it is behind.
+    pub fn is_fix(self) -> bool {
+        !matches!(self, Self::Sokmo | Self::Other)
+    }
 }
 
 /// Something that started before an update and still uses the files from then.
@@ -200,12 +255,21 @@ impl UpdatesStatus {
         (at <= self.now + CLOCK_SLACK).then(|| self.now.saturating_sub(at) + passed)
     }
 
-    /// Whether `source` was read without an error, and not too long ago.
+    /// Whether `source` was read without an error at the last try, and not too long ago. While apt itself is
+    /// at work, the look before counts.
     pub fn current(&self, source: &UpdateSource, passed: u64) -> bool {
+        matches!(source.problem, None | Some(SourceProblem::Busy))
+            && source
+                .read_at
+                .and_then(|at| self.age(at, passed))
+                .is_some_and(|age| age <= LOOK_VALID.as_secs())
+    }
+
+    /// The end of the key of `source`, when it is near or over.
+    pub fn key_ends(&self, source: &UpdateSource, passed: u64) -> Option<u64> {
         source
-            .read_at
-            .and_then(|at| self.age(at, passed))
-            .is_some_and(|age| age <= LOOK_VALID.as_secs())
+            .key_ends
+            .filter(|end| *end <= self.now + passed + KEY_WARNS.as_secs())
     }
 
     /// How long ago the oldest of the good looks was. `None` when a source has none.
@@ -226,7 +290,7 @@ impl UpdatesStatus {
         };
         if !ubuntu || self.skipped() > 0 || self.sources.iter().any(|source| !self.current(source, passed)) {
             UpdatesState::Unknown
-        } else if waiting.iter().any(|update| update.kind != WaitingKind::Other)
+        } else if waiting.iter().any(|update| update.kind.is_fix())
             || self.old_files.iter().any(|old| old.kind != OldFilesKind::Server)
         {
             UpdatesState::Behind
@@ -278,6 +342,8 @@ mod tests {
             name: "example.com".into(),
             read_at: hours.map(|hours| NOW - hours * HOUR),
             problem: None,
+            key_ends: None,
+            agent_renews_key: false,
         }
     }
 
@@ -287,6 +353,7 @@ mod tests {
             program: None,
             release: None,
             packages: 1,
+            by_hand: false,
         }
     }
 
@@ -328,6 +395,57 @@ mod tests {
     }
 
     #[test]
+    fn a_person_installs_what_the_server_leaves() {
+        for (kind, by_hand, installer) in [
+            (WaitingKind::Php, false, Some(Installer::Server)),
+            (WaitingKind::Php, true, Some(Installer::Person)),
+            (WaitingKind::Caddy, true, Some(Installer::Person)),
+            (WaitingKind::Sokmo, false, Some(Installer::Server)),
+            (WaitingKind::Unknown, false, None),
+            // It does not say it.
+            (WaitingKind::Other, false, Some(Installer::Person)),
+        ] {
+            let update = WaitingUpdate { by_hand, ..waits(kind) };
+            assert_eq!(update.installer(), installer, "{kind:?} {by_hand}");
+        }
+    }
+
+    #[test]
+    fn a_source_that_fails_now_is_unknown_at_once() {
+        for (problem, state) in [
+            (SourceProblem::Unreachable, UpdatesState::Unknown),
+            (SourceProblem::Signature, UpdatesState::Unknown),
+            (SourceProblem::Renamed, UpdatesState::Unknown),
+            (SourceProblem::Unreadable, UpdatesState::Unknown),
+            // Nothing is wrong with the source, and apt works on the updates right now.
+            (SourceProblem::Busy, UpdatesState::UpToDate),
+        ] {
+            let mut php = source(SourceKind::Php, Some(3));
+            php.problem = Some(problem);
+            let status = UpdatesStatus {
+                sources: vec![source(SourceKind::Ubuntu, Some(1)), php].into(),
+                ..fine()
+            };
+            assert_eq!(status.state(0), state, "{problem:?}");
+        }
+    }
+
+    #[test]
+    fn the_end_of_a_key_is_told_60_days_before() {
+        const DAY: u64 = 24 * HOUR;
+        let status = fine();
+        for (days, passed, told) in [(61, 0, false), (60, 0, true), (61, DAY, true), (1, 0, true)] {
+            let mut php = source(SourceKind::Php, Some(1));
+            php.key_ends = Some(NOW + days * DAY);
+            assert_eq!(status.key_ends(&php, passed).is_some(), told, "{days} {passed}");
+        }
+        let mut php = source(SourceKind::Php, Some(1));
+        assert_eq!(status.key_ends(&php, 0), None);
+        php.key_ends = Some(NOW - DAY);
+        assert_eq!(status.key_ends(&php, 0), Some(NOW - DAY));
+    }
+
+    #[test]
     fn a_time_in_the_future_is_not_a_fresh_look() {
         let mut ahead = source(SourceKind::Ubuntu, Some(0));
         ahead.read_at = Some(NOW + HOUR);
@@ -346,6 +464,8 @@ mod tests {
             WaitingKind::Postgresql,
             WaitingKind::UbuntuSecurity,
             WaitingKind::Kernel,
+            WaitingKind::Nginx,
+            WaitingKind::Caddy,
             WaitingKind::Unknown,
         ] {
             let status = UpdatesStatus {
@@ -355,7 +475,7 @@ mod tests {
             assert_eq!(status.state(0), UpdatesState::Behind, "{kind:?}");
         }
         let status = UpdatesStatus {
-            waiting: Some(vec![waits(WaitingKind::Other)].into()),
+            waiting: Some(vec![waits(WaitingKind::Other), waits(WaitingKind::Sokmo)].into()),
             ..fine()
         };
         assert_eq!(status.state(0), UpdatesState::UpToDate);

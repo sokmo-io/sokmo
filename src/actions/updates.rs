@@ -13,8 +13,8 @@ use serde::Serialize;
 use sokmo_engine::agent;
 use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::updates::{
-    self, OldFilesKind, RELOADS_STARTED_AGENT, SourceKind, SourceProblem, UPDATES_AGENT, UpdatesState, UpdatesStatus,
-    WaitingKind, WaitingUpdate,
+    self, Installer, OldFilesKind, RELOADS_STARTED_AGENT, SourceKind, SourceProblem, UPDATES_AGENT, UpdatesState,
+    UpdatesStatus, WaitingKind,
 };
 
 use crate::actions::server_changes;
@@ -128,9 +128,9 @@ pub struct ServerUpdates {
     /// The oldest of the last good looks at its sources, by the panel's clock.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub looked_at: Option<Timestamp>,
-    /// Only the sources that have a problem.
+    /// Only the sources that have a problem, or a key that ends soon.
     pub sources: Vec<SourceRow>,
-    pub waiting: Vec<WaitingUpdate>,
+    pub waiting: Vec<WaitingRow>,
     pub old_files: Vec<OldFilesRow>,
     /// Parts of the answer this panel does not know.
     pub skipped: usize,
@@ -148,6 +148,23 @@ pub struct SourceRow {
     pub problem: Option<SourceProblem>,
     /// Its last good look is recent enough, so the state does not depend on this problem.
     pub current: bool,
+    /// When its key ends, if that is near or over.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key_ends_at: Option<Timestamp>,
+    /// An update of the agent brings the next key.
+    pub agent_renews_key: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct WaitingRow {
+    pub kind: WaitingKind,
+    pub program: Option<String>,
+    pub release: Option<String>,
+    pub packages: u32,
+    /// A server without it is behind.
+    pub fix: bool,
+    /// Unknown for a kind that is new to this panel.
+    pub installer: Option<Installer>,
 }
 
 #[derive(Debug, Serialize)]
@@ -166,6 +183,8 @@ pub struct OldFilesRow {
 #[serde(rename_all = "snake_case")]
 pub enum UpdatesNote {
     Waiting,
+    /// At least one of them does not install by itself.
+    ByHand,
     OldFiles,
     Unknown,
 }
@@ -264,17 +283,24 @@ impl ServerUpdates {
                 read_at: source.read_at.and_then(|at| answer.time(at)),
                 problem: source.problem,
                 current: status.current(source, passed),
+                key_ends_at: status
+                    .key_ends(source, passed)
+                    .and_then(|at| Timestamp::from_second(i64::try_from(at).ok()?).ok()),
+                agent_renews_key: source.agent_renews_key,
             })
-            .filter(|row| row.problem.is_some() || !row.current)
+            .filter(|row| row.problem.is_some() || !row.current || row.key_ends_at.is_some())
             .collect();
         updates.waiting = status
             .waiting
             .iter()
             .flat_map(|waiting| waiting.iter())
-            .map(|update| WaitingUpdate {
+            .map(|update| WaitingRow {
+                kind: update.kind,
                 program: update.program.as_deref().map(short),
                 release: update.release.as_deref().map(short),
-                ..update.clone()
+                packages: update.packages,
+                fix: update.kind.is_fix(),
+                installer: update.installer(),
             })
             .collect();
 
@@ -341,13 +367,16 @@ pub async fn notes(servers: &[Server]) -> laravel::Result<HashMap<u64, UpdatesNo
                 UpdatesState::Unknown => UpdatesNote::Unknown,
                 UpdatesState::UpToDate => return None,
                 UpdatesState::Behind => {
-                    let waits = answer
+                    let fixes: Vec<_> = answer
                         .iter()
                         .flat_map(|answer| answer.status.waiting.iter())
                         .flat_map(|waiting| waiting.iter())
-                        .any(|update| update.kind != WaitingKind::Other);
-                    // Waiting ends by itself. Old files can need a person.
-                    if waits {
+                        .filter(|update| update.kind.is_fix())
+                        .collect();
+                    // Waiting mostly ends by itself. Old files can need a person.
+                    if fixes.iter().any(|update| update.installer() == Some(Installer::Person)) {
+                        UpdatesNote::ByHand
+                    } else if !fixes.is_empty() {
                         UpdatesNote::Waiting
                     } else {
                         UpdatesNote::OldFiles

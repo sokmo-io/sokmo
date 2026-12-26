@@ -20,7 +20,7 @@ use sokmo_engine::php::usage::SiteUsage;
 use sokmo_engine::protection::{Check, Hour, Seen, Sums};
 use sokmo_engine::security::{SecurityFacts, Through};
 use sokmo_engine::trial::Trial;
-use sokmo_engine::updates::UpdatesStatus;
+use sokmo_engine::updates::{SourceProblem, UpdatesState, UpdatesStatus, WaitingKind};
 
 /// What this version does not understand of an answer. An error when it cannot read it, or takes it for something
 /// else, and `None` for a command that it does not know and so never asks.
@@ -203,6 +203,27 @@ fn a_look_at_a_site_loses_only_the_part_with_the_new_word() {
     assert_eq!((look.web_server, look.database), (None, None));
     assert!(look.app.is_some());
     assert_eq!((look.answer, look.login), (Some(200), Some(LoginLook::Unknown)));
+}
+
+#[test]
+fn a_new_word_about_updates_is_never_up_to_date_and_promises_nothing() {
+    let answer = |problem: Value, waiting: Value| -> UpdatesStatus {
+        read(&json!({
+            "now": 9, "waiting": waiting, "old_files": [],
+            "sources": [
+                { "kind": "weather", "name": "example.com", "read_at": 9, "problem": problem },
+                { "kind": "ubuntu", "name": "security.ubuntu.com", "read_at": 9, "problem": null }
+            ]
+        }))
+    };
+    assert_eq!(answer(Value::Null, json!([])).state(0), UpdatesState::UpToDate);
+    let moved = answer(json!("moved"), json!([]));
+    assert_eq!(moved.sources[0].problem, Some(SourceProblem::Unreadable));
+    assert_eq!(moved.state(0), UpdatesState::Unknown);
+    let waits = answer(Value::Null, json!([{ "kind": "weather", "packages": 2 }]));
+    let update = &waits.waiting.as_ref().unwrap()[0];
+    assert_eq!((update.kind, update.installer()), (WaitingKind::Unknown, None));
+    assert_ne!(waits.state(0), UpdatesState::UpToDate);
 }
 
 #[test]

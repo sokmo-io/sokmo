@@ -101,6 +101,11 @@ pub trait Host {
         }
     }
 
+    /// The same for a file that is no text.
+    fn install_data(&self, path: &str, data: &[u8]) -> Result<()> {
+        replace(path, data, 0o644)
+    }
+
     /// Whether this is a folder or a file itself, and not a link to one or something else.
     fn is_plain(&self, path: &str, folder: bool) -> Result<bool> {
         Ok(metadata(path)?.is_none_or(|m| if folder { m.is_dir() } else { m.is_file() }))

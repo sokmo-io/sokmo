@@ -7,6 +7,14 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+**The updates page also says what waits for the web server, and what no server does by itself.** A waiting Nginx or Caddy
+counted as "other packages", and the page said that no security update waits. Now both count, with their version. The
+page has a row for each program: its version, whether the server installs it by itself, what is wrong with its source,
+and the command where a person has to act. The overview and the list of servers say the same. A source of packages that
+could not be read at the last look makes the server "unknown" at once, and no longer only after 48 hours. The page warns
+60 days before the key of a source ends. This needs sokmo-agent 0.17.0, except for the source that cannot be read
+([#225](https://github.com/sokmo-io/sokmo/issues/225)).
+
 **A server whose agent is newer than Sokmo no longer looks broken.** The agent can be newer than the panel, and then it
 may say something that the panel does not know. Sokmo took that for a refusal or for a server that is away, and could end
 a build, an installation, a backup or a deploy that went on there. Now it says that the agent is newer and that Sokmo
@@ -1910,6 +1918,15 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 
 ### 0.17.0 — not published
 
+- `updates status` counts Nginx and Caddy from their makers with their release, and a new sokmo-agent by itself. They were
+  `other`. `by_hand` marks a fix that the server does not install by itself. The settings that apt has in force decide
+  it, so a rule that is switched off does not count. A server that has one of them and lost its source says that the
+  source is missing.
+- The agent brings the current keys of the sources of Sokmo, Nginx, Caddy and PostgreSQL. It replaces one that is missing,
+  that ended or that ends before the built-in one, and reads that source again at once. A file with another valid key, a
+  file that it cannot read, and a source that somebody else set up stay as they are.
+- `updates status` says when the key of each source ends and whether the agent renews it, and calls a source `renamed`
+  when apt refuses it because it changed its name.
 - `certificates why` tells for up to 50 names why they have no certificate yet: the authority's word for the problem, its
   text, the last try and the next one, or that Caddy has stopped asking. With Nginx it reads the small
   files that `sokmo-certificates` writes, and with Caddy the last 12 hours of Caddy's own journal. It changes nothing and

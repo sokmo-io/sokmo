@@ -155,24 +155,43 @@ export interface ServerSummary {
     provider: ServerProvider;
 }
 
-export type UpdatesNote = 'waiting' | 'old_files' | 'unknown';
+export type UpdatesNote = 'waiting' | 'by_hand' | 'old_files' | 'unknown';
 
 export interface UpdateSource {
-    kind: 'ubuntu' | 'php' | 'postgresql' | 'mysql' | 'mariadb' | 'sokmo' | 'other';
+    kind: 'ubuntu' | 'php' | 'postgresql' | 'mysql' | 'mariadb' | 'nginx' | 'caddy' | 'sokmo' | 'other';
     /** Its host. */
     name: string;
     /** The last time it was read without an error. */
     read_at: Timestamp | null;
-    problem: 'busy' | 'signature' | 'expired' | 'unreachable' | 'missing' | 'unreadable' | null;
+    problem: 'busy' | 'signature' | 'expired' | 'unreachable' | 'missing' | 'renamed' | 'unreadable' | null;
     /** That time is recent enough. */
     current: boolean;
+    /** When its key ends, if that is near or over. */
+    key_ends_at?: Timestamp;
+    /** An update of the agent brings the next key. */
+    agent_renews_key: boolean;
 }
 
 export interface WaitingUpdate {
-    kind: 'php' | 'postgresql' | 'mysql' | 'mariadb' | 'ubuntu_security' | 'kernel' | 'other' | 'unknown';
+    kind:
+        | 'php'
+        | 'postgresql'
+        | 'mysql'
+        | 'mariadb'
+        | 'nginx'
+        | 'caddy'
+        | 'ubuntu_security'
+        | 'kernel'
+        | 'sokmo'
+        | 'other'
+        | 'unknown';
     program?: string | null;
     release?: string | null;
     packages: number;
+    /** A server without it is behind. */
+    fix: boolean;
+    /** Null when nobody knows. */
+    installer: 'server' | 'person' | null;
 }
 
 /** Something that started before an update and still uses the files from then. */
@@ -190,7 +209,7 @@ export interface ServerUpdates {
     reason?: 'silent' | 'agent' | 'no_answer' | 'source' | 'plan' | 'newer';
     /** The oldest of the last good looks at its sources. */
     looked_at?: Timestamp;
-    /** Only the ones with a problem. */
+    /** Only the ones with a problem, or with a key that ends soon. */
     sources: UpdateSource[];
     waiting: WaitingUpdate[];
     old_files: OldFiles[];

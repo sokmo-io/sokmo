@@ -4,8 +4,9 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
-import type { OldFiles, ServerUpdates } from '@/types/models';
-import { OldNames, RestartOldFiles, ServerUpdatesNote, UpdatesSummary, waitingName } from './ServerUpdates';
+import type { OldFiles, ServerUpdates, UpdateSource, WaitingUpdate } from '@/types/models';
+import { UpdatesRow } from './server/UpdatesRow';
+import { OldNames, OlderAgent, RestartOldFiles, ServerUpdatesNote, waitingName } from './ServerUpdates';
 
 vi.mock('@inertiajs/react', async (original) => ({
     ...(await original<typeof import('@inertiajs/react')>()),
@@ -22,11 +23,34 @@ const fine: ServerUpdates = {
     agent_needed: '0.13.0',
     reloads_started: true,
 };
-const text = (updates: Partial<ServerUpdates>, security?: number | null) => {
+/** The summary, and a text for each row. */
+const shown = (updates: Partial<ServerUpdates>, onFix: (() => void) | undefined = () => {}) => {
     const box = document.createElement('div');
-    box.innerHTML = renderToStaticMarkup(<UpdatesSummary updates={{ ...fine, ...updates }} security={security} />);
-    return box.textContent;
+    box.innerHTML = renderToStaticMarkup(<UpdatesRow updates={{ ...fine, ...updates }} onFix={onFix} />);
+    // Without the logos, and the full dates for screen readers.
+    box.querySelectorAll('time .sr-only, [aria-hidden="true"]').forEach((one) => one.remove());
+    const rows = [...box.querySelectorAll('li')].map((row) => row.textContent);
+    box.querySelector('ul')?.remove();
+    return { summary: box.querySelector('dd')!.textContent, rows };
 };
+const waits = (kind: WaitingUpdate['kind'], changes: Partial<WaitingUpdate> = {}): WaitingUpdate => ({
+    kind,
+    packages: 1,
+    fix: kind !== 'other' && kind !== 'sokmo',
+    installer: kind === 'other' ? 'person' : 'server',
+    ...changes,
+});
+const source = (changes: Partial<UpdateSource>): UpdateSource => ({
+    kind: 'nginx',
+    name: 'nginx.org',
+    read_at: new Date().toISOString(),
+    problem: null,
+    current: true,
+    agent_renews_key: true,
+    ...changes,
+});
+const day = 24 * 60 * 60_000;
+const inDays = (days: number) => new Date(Date.now() + days * day).toISOString();
 const site = (name: string, kind: OldFiles['kind'] = 'site', php = false): OldFiles => ({
     kind,
     name,
@@ -42,62 +66,138 @@ afterEach(() => {
 });
 
 it('says up to date, and leaves the time to the top of the card', () => {
-    expect(text({})).toBe('Up to date');
+    expect(shown({})).toEqual({ summary: 'Up to date', rows: [] });
     // Ordinary updates are no alarm, but they are not hidden either.
-    const others = text({ waiting: [{ kind: 'other', packages: 5 }] });
-    expect(others).toContain('No security update waits');
-    expect(others).toContain('5 other packages');
-    expect(others).not.toContain('Up to date');
+    expect(shown({ waiting: [waits('other', { packages: 5 })] })).toEqual({
+        summary: 'No security update waits',
+        rows: ['5 other packagesInstall them yourselfGet the command for 5 other packages'],
+    });
 });
 
 it('names what waits and who installs it', () => {
-    const waits = text({
+    const { summary, rows } = shown({
         state: 'behind',
         waiting: [
-            { kind: 'php', program: '8.4', release: '8.4.29', packages: 14 },
-            { kind: 'postgresql', program: '18', release: '18.8', packages: 2 },
-            { kind: 'kernel', packages: 3 },
+            waits('php', { program: '8.4', release: '8.4.29', packages: 14 }),
+            waits('ubuntu_security', { packages: 4 }),
+            waits('kernel', { packages: 3 }),
         ],
     });
-    for (const part of ['PHP 8.4.29', 'PostgreSQL 18.8', 'Linux kernel', 'by itself', 'works after a restart']) {
-        expect(waits).toContain(part);
+    // Who cannot wait for the night still gets the command, once.
+    expect(summary).toBe('3 updates waitGet the install command');
+    expect(rows).toEqual([
+        'PHP 8.4.29Installs by itself, within about a day',
+        '4 Ubuntu security packagesInstall by themselves, within about a day',
+        'Linux kernelInstalls by itself, then needs a restart of the server',
+    ]);
+    const name = (update: WaitingUpdate) => waitingName(update);
+    expect(name(waits('php'))).toBe('1 PHP package');
+    expect(name(waits('php', { program: '8.7' }))).toBe('PHP 8.7');
+    expect(name(waits('unknown', { packages: 2 }))).toBe('2 packages');
+});
+
+it('says which updates wait for a person', () => {
+    const caddy = waits('caddy', { release: '2.11.9', installer: 'person' });
+    const byHand = 'Caddy 2.11.9Install it yourselfGet the command for Caddy 2.11.9';
+    expect(shown({ state: 'behind', waiting: [caddy] })).toEqual({ summary: '1 update waits for you', rows: [byHand] });
+    // What needs somebody stands first.
+    const both = shown({ state: 'behind', waiting: [waits('php', { release: '8.4.29' }), caddy] });
+    expect(both.summary).toBe('2 updates wait, 1 for you');
+    expect(both.rows).toEqual([byHand, 'PHP 8.4.29Installs by itself, within about a day']);
+    // Who cannot run a command gets none.
+    expect(shown({ state: 'behind', waiting: [caddy] }, undefined).rows).toHaveLength(1);
+    // The agent is no security fix, and the server installs it.
+    expect(shown({ waiting: [waits('sokmo')] })).toEqual({ summary: 'Up to date', rows: [] });
+    expect(waitingName(waits('nginx', { release: '1.30.9', packages: 2 }))).toBe('Nginx 1.30.9');
+    expect(waitingName(waits('nginx'))).toBe('1 Nginx package');
+    expect(renderToStaticMarkup(<ServerUpdatesNote note="by_hand" />)).toContain('updates wait for you');
+});
+
+it('says what to do about a key that ends and a source with a new name', () => {
+    const soon = shown({ sources: [source({ key_ends_at: inDays(40) })] });
+    expect(soon.summary).toBe('Up to date');
+    expect(soon.rows[0]).toMatch(/^NginxKey ends on \d+ \w+( \d+)?Get the command for Nginx$/);
+    const unknown = { state: 'unknown', reason: 'source' } as const;
+    const ended = { problem: 'signature', current: false, key_ends_at: inDays(-1) } as const;
+    // The key is why, so the signature is not named beside it.
+    expect(shown({ ...unknown, sources: [source(ended)] }).rows[0]).toMatch(
+        /^NginxKey ended on [^·]* · not read since .*Get the command/,
+    );
+    // The agent has no keys for a source that somebody else set up, also when it is PHP's.
+    for (const [kind, name] of [
+        ['other', 'example.com'],
+        ['php', 'PHP'],
+    ] as const) {
+        const [row] = shown({
+            ...unknown,
+            sources: [source({ ...ended, kind, name: 'example.com', agent_renews_key: false })],
+        }).rows;
+        expect(row).toMatch(new RegExp(`^${name}Key ended on .* · renew it where it came from · not read since`));
+        expect(row).not.toContain('Get the command');
     }
-    expect(waitingName({ kind: 'php', packages: 1 })).toBe('1 PHP package');
-    expect(waitingName({ kind: 'php', program: '8.7', packages: 1 })).toBe('PHP 8.7');
-    expect(waitingName({ kind: 'unknown', packages: 2 })).toBe('2 packages');
+    const renamed = source({ problem: 'renamed', current: false });
+    expect(shown({ ...unknown, sources: [renamed] }).rows[0]).toMatch(
+        /^NginxSource changed its name · not read since .*Get the command/,
+    );
+});
+
+it('shows everything about a program in its one row', () => {
+    const { rows } = shown({
+        state: 'unknown',
+        reason: 'source',
+        waiting: [
+            waits('nginx', { release: '1.30.9', installer: 'person' }),
+            waits('ubuntu_security', { packages: 4 }),
+        ],
+        sources: [
+            source({ problem: 'unreachable', current: false, key_ends_at: inDays(9) }),
+            source({
+                kind: 'ubuntu',
+                name: 'security.ubuntu.com',
+                problem: 'unreachable',
+                current: false,
+                read_at: null,
+            }),
+            // apt was busy, and the look before still counts.
+            source({ kind: 'mysql', problem: 'busy' }),
+        ],
+    });
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toMatch(
+        /^Nginx 1\.30\.9Install it yourself · source does not answer · key ends on .* · not read since/,
+    );
+    expect(rows[1]).toBe(
+        '4 Ubuntu security packagesInstall by themselves, within about a day · source does not answer · never read',
+    );
 });
 
 it('never claims more than it knows', () => {
     for (const reason of ['silent', 'no_answer', 'plan', 'newer', 'source'] as const) {
-        const unknown = text({ state: 'unknown', reason, skipped: 2 });
-        expect(unknown).toContain('Not known');
-        expect(unknown).not.toMatch(/up to date|by itself/i);
+        const { summary } = shown({ state: 'unknown', reason, skipped: 2 });
+        expect(summary).toMatch(/^Not known./);
+        expect(summary).not.toMatch(/up to date|by itself/i);
     }
-    expect(text({ state: 'unknown', reason: 'newer', skipped: 1 })).toContain('1 part of the answer is new');
+    expect(shown({ state: 'unknown', reason: 'newer', skipped: 1 }).summary).toContain('1 part of the answer is new');
     // What it did find is listed, so it is not all unknown.
-    const some = text({ state: 'unknown', reason: 'source', waiting: [{ kind: 'kernel', packages: 3 }] });
-    expect(some).toContain('May be incomplete');
-    expect(some).not.toContain('Not known');
-    const source = text({
-        state: 'unknown',
-        reason: 'source',
-        sources: [
-            {
-                kind: 'php',
-                name: 'packages.sury.org',
-                read_at: '2026-12-18T04:00:00Z',
-                problem: 'signature',
-                current: false,
-            },
-        ],
-    });
-    expect(source).toMatch(/could not read packages\.sury\.org since 18 Dec.*: its signature is not valid\./);
+    const some = shown({ state: 'unknown', reason: 'source', waiting: [waits('kernel', { packages: 3 })] });
+    expect(some.summary).toContain('May be incomplete');
+    expect(some.summary).not.toContain('Not known');
+    // Nobody can say that a silent server installs anything, nor who installs a kind of a newer agent.
+    const silent = shown({ state: 'unknown', reason: 'silent', waiting: [waits('php', { release: '8.4.29' })] });
+    expect(silent.rows).toEqual(['PHP 8.4.29Waits']);
+    expect(silent.summary).not.toContain('Get the install command');
+    const later = waits('unknown', { packages: 2, installer: null });
+    expect(shown({ state: 'unknown', reason: 'newer', waiting: [later] }).rows).toEqual(['2 packagesWait']);
+    const dated = source({ read_at: '2026-12-18T04:00:00Z', problem: 'signature', current: false });
+    expect(shown({ state: 'unknown', reason: 'source', sources: [dated] }).rows[0]).toMatch(
+        /^NginxSource has no valid signature · not read since 18 Dec/,
+    );
     // An older agent: only Ubuntu's own number, and what it leaves out.
-    const old = text({ state: 'unknown', reason: 'agent' }, 3);
-    expect(old).toContain('Ubuntu counts 3 security updates');
-    expect(old).toContain('PHP and PostgreSQL are not in this number');
-    expect(text({ state: 'unknown', reason: 'agent' }, 0)).toContain('Ubuntu counts no security updates');
-    expect(text({ state: 'unknown', reason: 'agent' }, null)).toMatch(/^Not known/);
+    const old = (security: number | null) => renderToStaticMarkup(<OlderAgent security={security} />);
+    expect(old(3)).toContain('Ubuntu counts 3 security updates');
+    expect(old(3)).toContain('PHP and PostgreSQL are not in this number');
+    expect(old(0)).toContain('Ubuntu counts no security updates');
+    expect(old(null)).toContain('Not known');
 });
 
 it('names a few sites and counts the rest', () => {

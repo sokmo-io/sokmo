@@ -17,11 +17,11 @@ const updates: ServerUpdates = {
 const old = (kind: OldFiles['kind']): OldFiles => ({ kind, name: kind, php: false });
 const at = '2026-12-23T04:00:00Z';
 
+const kernel = { kind: 'kernel', packages: 3, fix: true, installer: 'server' } as const;
+
 it('counts what a person must do, and not what the server does by itself', () => {
     const restart = { at, reboot_required: true };
-    expect(
-        updatesToDo({ server, updates: { ...updates, state: 'behind', waiting: [{ kind: 'kernel', packages: 3 }] } }),
-    ).toBe(0);
+    expect(updatesToDo({ server, updates: { ...updates, state: 'behind', waiting: [kernel] } })).toBe(0);
     expect(updatesToDo({ server, updates, reading: restart })).toBe(1);
     expect(updatesToDo({ server: { ...server, reboot_window: true }, updates, reading: restart })).toBe(0);
     // All that is not the server itself is one visit to the page.
@@ -29,6 +29,25 @@ it('counts what a person must do, and not what the server does by itself', () =>
     expect(updatesToDo({ server, updates: files, reading: restart })).toBe(2);
     expect(updatesToDo({ server, updates: { ...updates, old_files: [old('server')] } })).toBe(0);
     expect(updatesToDo({ server, updates: { ...updates, state: 'unknown', reason: 'source' } })).toBe(1);
+});
+
+it('counts an update that nobody installs and a key that ends', () => {
+    const caddy = { kind: 'caddy', packages: 1, fix: true, installer: 'person' } as const;
+    expect(updatesToDo({ server, updates: { ...updates, state: 'behind', waiting: [caddy] } })).toBe(1);
+    // Ordinary packages are never news.
+    const other = { kind: 'other', packages: 4, fix: false, installer: 'person' } as const;
+    expect(updatesToDo({ server, updates: { ...updates, waiting: [other] } })).toBe(0);
+    const nginx = {
+        kind: 'nginx',
+        name: 'nginx.org',
+        read_at: at,
+        problem: null,
+        current: true,
+        agent_renews_key: true,
+    } as const;
+    expect(updatesToDo({ server, updates: { ...updates, sources: [{ ...nginx, key_ends_at: at }] } })).toBe(1);
+    // apt was busy, and the look before still counts.
+    expect(updatesToDo({ server, updates: { ...updates, sources: [{ ...nginx, problem: 'busy' }] } })).toBe(0);
 });
 
 it('asks nobody about a server that does not answer or an agent that comes by itself', () => {

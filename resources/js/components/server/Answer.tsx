@@ -82,18 +82,38 @@ function Needed({ program, named }: { program: StoppedDatabase; named: boolean }
 
 /** What waits, in the words of the updates tab. Ordinary packages are left to a person and are no news. */
 function Waiting({ updates, serverId }: Pick<ServerShowPageProps, 'updates'> & { serverId: string }) {
-    const fixes = updates?.waiting.filter((update) => update.kind !== 'other') ?? [];
-    if (fixes.length === 0) return null;
-    const names = fixes.slice(0, NAMED).map(waitingName);
-    if (fixes.length > NAMED) names.push(`${formatNumber(fixes.length - NAMED)} more`);
-    const one = fixes.length === 1 && fixes[0].packages === 1;
+    const fixes = updates?.waiting.filter((update) => update.fix) ?? [];
+    const named = (some: typeof fixes) => {
+        const names = some.slice(0, NAMED).map(waitingName);
+        if (some.length > NAMED) names.push(`${formatNumber(some.length - NAMED)} more`);
+        const one = some.length === 1 && (some[0].packages === 1 || Boolean(some[0].release));
+        return {
+            one,
+            names: (
+                <Link href={tabHref(serverId, 'updates')} className={link}>
+                    {formatList(names)}
+                </Link>
+            ),
+        };
+    };
+    const byItself = fixes.filter((update) => update.installer === 'server');
+    const byHand = fixes.filter((update) => update.installer === 'person');
+    const [server, person] = [named(byItself), named(byHand)];
     return (
         <>
-            {' '}
-            <Link href={tabHref(serverId, 'updates')} className={link}>
-                {formatList(names)}
-            </Link>{' '}
-            {one ? 'waits' : 'wait'}. The server installs {one ? 'it' : 'them'} by itself, within about a day.
+            {byItself.length > 0 && (
+                <>
+                    {' '}
+                    {server.names} {server.one ? 'waits' : 'wait'}. The server installs {server.one ? 'it' : 'them'} by
+                    itself, within about a day.
+                </>
+            )}
+            {byHand.length > 0 && (
+                <>
+                    {' '}
+                    {person.names} {person.one ? 'waits' : 'wait'} for you to install {person.one ? 'it' : 'them'}.
+                </>
+            )}
         </>
     );
 }

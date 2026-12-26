@@ -88,5 +88,13 @@ export function updatesToDo(facts: Facts): number {
         updates.reason !== 'silent' &&
         updates.reason !== 'no_answer' &&
         !(updates.reason === 'agent' && server.ssh_user === 'sokmo');
-    return [restarts.server === true && !restarts.byItself, partsNeedRestart(restarts), unread].filter(Boolean).length;
+    const byHand = updates?.waiting.some((update) => update.fix && update.installer === 'person');
+    // A source that cannot be read is one of `unread`.
+    const keyEnds = updates?.sources.some((source) => source.current && source.key_ends_at);
+    return [
+        restarts.server === true && !restarts.byItself,
+        partsNeedRestart(restarts),
+        unread || keyEnds,
+        byHand,
+    ].filter(Boolean).length;
 }

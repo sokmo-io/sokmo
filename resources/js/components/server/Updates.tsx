@@ -5,7 +5,7 @@ import { ConfirmButton } from '@/components/Actions';
 import { Badge } from '@/components/Badge';
 import { Card, CardHeader } from '@/components/Card';
 import { Banner, FormAlert } from '@/components/FormAlert';
-import { UpdatesSummary } from '@/components/ServerUpdates';
+import { OlderAgent } from '@/components/ServerUpdates';
 import { StatusChip } from '@/components/SettingsNav';
 import { StatusMark } from '@/components/StatusLed';
 import { Time } from '@/components/Time';
@@ -23,6 +23,7 @@ import { FixButton, siteNames, type FixKind } from './FixDialog';
 import { Installed } from './Installed';
 import { RestartRow } from './RestartRow';
 import { ServerComposer } from './ServerComposer';
+import { UpdatesRow } from './UpdatesRow';
 
 /** What waits, what a restart is needed for, and what restarts by itself. */
 export function Updates({
@@ -83,57 +84,58 @@ export function Updates({
                     }
                 />
                 <dl className="flex flex-col divide-y divide-line-muted border-t border-line">
-                    <InfoRow
-                        label="Updates"
-                        tall
-                        action={
-                            onFix &&
-                            !silent &&
-                            (waiting && waiting.reason !== 'agent' ? waiting.waiting.length : updates) ? (
-                                <FixButton onClick={() => onFix('updates')}>Get the install command</FixButton>
-                            ) : undefined
-                        }
-                    >
-                        {waiting ? (
-                            <UpdatesSummary
-                                updates={waiting}
-                                security={security}
-                                agent={
-                                    server.ssh_user === 'sokmo' ? (
-                                        'Sokmo updates the agent on this server by itself, and then sees all of them.'
-                                    ) : (
-                                        <>
-                                            <Link
-                                                href={tabHref(server.id, 'access')}
-                                                className="tap-compact text-accent-fg hover:underline"
-                                            >
-                                                Switch to the Sokmo agent
-                                            </Link>{' '}
-                                            to see all of them.
-                                        </>
-                                    )
-                                }
-                            />
-                        ) : typeof updates !== 'number' ? (
-                            <Unknown label="Not measured" />
-                        ) : updates === 0 ? (
-                            <span className="text-fg-muted">No updates waiting</span>
-                        ) : (
-                            <span className="flex flex-wrap items-center gap-x-4 gap-y-1">
-                                {Boolean(security) && (
-                                    <Badge tone="bad">
-                                        <StatusMark tone="bad" />
-                                        {plural(security ?? 0, 'security update')} waiting
-                                    </Badge>
-                                )}
-                                {updates > (security ?? 0) && (
-                                    <span className="num text-[12px] text-fg-muted">
-                                        {plural(updates - (security ?? 0), security ? 'other update' : 'update')}
-                                    </span>
-                                )}
-                            </span>
-                        )}
-                    </InfoRow>
+                    {waiting && waiting.reason !== 'agent' ? (
+                        <UpdatesRow updates={waiting} onFix={silent ? undefined : onFix} />
+                    ) : (
+                        <InfoRow
+                            label="Updates"
+                            tall
+                            action={
+                                onFix && !silent && updates ? (
+                                    <FixButton onClick={() => onFix('updates')}>Get the install command</FixButton>
+                                ) : undefined
+                            }
+                        >
+                            {waiting ? (
+                                <OlderAgent
+                                    security={security}
+                                    agent={
+                                        server.ssh_user === 'sokmo' ? (
+                                            'Sokmo updates the agent on this server by itself, and then sees all of them.'
+                                        ) : (
+                                            <>
+                                                <Link
+                                                    href={tabHref(server.id, 'access')}
+                                                    className="tap-compact text-accent-fg hover:underline"
+                                                >
+                                                    Switch to the Sokmo agent
+                                                </Link>{' '}
+                                                to see all of them.
+                                            </>
+                                        )
+                                    }
+                                />
+                            ) : typeof updates !== 'number' ? (
+                                <Unknown label="Not measured" />
+                            ) : updates === 0 ? (
+                                <span className="text-fg-muted">No updates waiting</span>
+                            ) : (
+                                <span className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                                    {Boolean(security) && (
+                                        <Badge tone="bad">
+                                            <StatusMark tone="bad" />
+                                            {plural(security ?? 0, 'security update')} waiting
+                                        </Badge>
+                                    )}
+                                    {updates > (security ?? 0) && (
+                                        <span className="num text-[12px] text-fg-muted">
+                                            {plural(updates - (security ?? 0), security ? 'other update' : 'update')}
+                                        </span>
+                                    )}
+                                </span>
+                            )}
+                        </InfoRow>
+                    )}
                     <RestartRow
                         page={page}
                         snapshot={m}

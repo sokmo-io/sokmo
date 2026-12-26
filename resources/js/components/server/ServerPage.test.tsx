@@ -625,6 +625,46 @@ it('names the address where a database program does not listen, and leads to its
     expect(listedLook(listed)).toMatchObject({ label: 'Database not reachable', tone: 'bad' });
 });
 
+it('promises only what the server installs, and hands over the command for the rest', () => {
+    const php = { kind: 'php', release: '8.4.29', packages: 14, fix: true, installer: 'server' } as const;
+    const caddy = { kind: 'caddy', release: '2.11.9', packages: 1, fix: true, installer: 'person' } as const;
+    const agent = { kind: 'sokmo', packages: 1, fix: false, installer: 'server' } as const;
+    const waiting = (...waiting: ServerUpdates['waiting']): ServerUpdates => ({
+        state: 'behind',
+        sources: [],
+        waiting,
+        old_files: [],
+        skipped: 0,
+        agent_needed: '0.13.0',
+        reloads_started: true,
+    });
+    const reading = { at, reboot_required: false };
+    const said = (updates: ServerUpdates) =>
+        page('overview', 0, { reading, updates }).querySelector('[aria-labelledby="answer-title"]')!.textContent;
+    expect(said(waiting(caddy))).toContain('Caddy 2.11.9 waits for you to install it.');
+    expect(said(waiting(caddy))).not.toContain('by itself');
+    expect(said(waiting(php, caddy, agent))).toContain(
+        'PHP 8.4.29 waits. The server installs it by itself, within about a day. Caddy 2.11.9 waits for you to install it.',
+    );
+    expect(said(waiting(agent))).not.toContain('sokmo-agent');
+
+    const renamed = {
+        kind: 'postgresql',
+        name: 'apt.postgresql.org',
+        read_at: at,
+        problem: 'renamed',
+        current: false,
+        agent_renews_key: true,
+    } as const;
+    const updates = page('updates', 0, { reading, updates: { ...waiting(), sources: [renamed] } });
+    expect(updates.textContent).toContain('Get the command for PostgreSQL');
+    const dialog = renderToStaticMarkup(
+        <FixDialog kind="rename" onClose={() => {}} server="web" ssh="ssh root@203.0.113.8" sites={[]} />,
+    );
+    expect(dialog).toContain('--allow-releaseinfo-change');
+    expect(dialog).toContain('only if the maker of the source announced the change');
+});
+
 it('says why a restart helps, and leads to what is still on old files', () => {
     const about = 'What was running during an update keeps the old version until it restarts.';
     const answer = (box: Element) => box.querySelector('section[aria-labelledby="answer-title"]')!;
