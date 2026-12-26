@@ -162,9 +162,8 @@ clean() {
     rm -f "$(extensions)"/sokmo_gone*
     rm -rf "$store"
 }
-extensions() { # the folder of the newest PostgreSQL
-    local folders=(/usr/share/postgresql/*/extension)
-    echo "${folders[-1]}"
+extensions() { # the folder of the PostgreSQL that answers. The packages of another version can be there too
+    echo "/usr/share/postgresql/$(sql "select current_setting('server_version_num')::int / 10000" postgres)/extension"
 }
 
 backup() { # <name>: what a backup job makes of the database now

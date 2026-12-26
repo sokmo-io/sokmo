@@ -43,6 +43,12 @@ to send.
 14 had its last release in November 2026 and is not offered. Sokmo stops offering each version by itself on the day after
 its last fixes, also on a panel that nobody updated. A server keeps the major version it was added with.
 
+**How each version is tested.** CI runs the panel's questions and the restores with all five, on every change. Before a
+release, [`scripts/test-postgresql-on-server.sh`](../scripts/test-postgresql-on-server.sh) goes through the whole way on a
+real server: Sokmo's setup, its tuning, a site with its database and a login for a person, the numbers in the panel,
+**Restart PostgreSQL**, a backup, its restore into a copy, the switch and the way back, and the weekly restore test. On
+26 December 2026 every check passed with 15, 16, 17, 18 and 19, on Ubuntu 24.04 and on 26.04.
+
 ## MySQL on your servers
 
 | MySQL | Fixes until | In Sokmo |

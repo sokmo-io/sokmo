@@ -22,6 +22,7 @@ saved=/root/sokmo-job-before-reboot
 store=/root/sokmo-job-storage
 storage_port=9177
 failures=0
+began=$(date +%s)
 
 [[ $EUID == 0 ]] || { echo "Run as root." >&2; exit 1; }
 # The agent reads its input to the end, and an SSH session may leave it open.
@@ -63,12 +64,14 @@ lacks() { [[ $1 != *"$2"* ]]; }
 is() { [[ $1 == "$2" ]]; }
 fails() { ! "$@"; }
 gone() { [[ $(systemctl show -p LoadState --value "$(unit "$1")") == not-found ]]; }
-no_dump() { ! pgrep -x pg_dump && [[ $(sql "select count(*) from pg_stat_activity where application_name = 'pg_dump'" postgres) == 0 ]]; }
+# One that has ended can wait two seconds until runuser, which was stopped with it, takes note. That is no dump.
+no_dump() { ! pgrep -r D,R,S,T -x pg_dump && [[ $(sql "select count(*) from pg_stat_activity where application_name = 'pg_dump'" postgres) == 0 ]]; }
 starts() {
     journalctl --sync
     journalctl -u "$(unit "$1")" -o cat --no-pager | grep -c '^Started ' || true
 }
 empty() { [[ -z $(ls -A "$1") ]]; }
+holding() { find "$jobs" -type f -newermt "@$began" -exec grep -lE "$1" {} +; } # <words>: of this run, since other jobs have other words
 
 wait_for() { # <id> <seconds> <field> <value>: waits, then prints the last answer
     local answer='' end=$((SECONDS + $2))
@@ -248,11 +251,13 @@ all() {
     echo "== Afterwards"
     other=$(new_id 691200)
     cp "$jobs/$id.json" "$jobs/$other.json"
+    # The agent keeps a job for a week after its end, not after its start.
+    sed -i -E "s/(\"finished_at\": *)[0-9]+/\1$(($(date +%s) - 691200))/" "$jobs/$other.json"
     id=$(new_id)
     start "$id" >/dev/null
     check "a file from 8 days ago is removed" test ! -e "$jobs/$other.json"
     check "a new job still works" is "$(ended "$id" 120 | field state)" succeeded
-    check "no state file holds the request or data" fails grep -rqE "planted|http|$db" "$jobs"
+    check "no state file holds the request or data" is "$(holding "planted|http|$db")" ""
     check "nor does the journal" lacks "$(journalctl -u 'sokmo-job-*' -o cat --no-pager)" planted
     # Only a server that Sokmo set up has this file.
     if [[ -e /etc/needrestart/conf.d/50-sokmo.conf ]]; then
@@ -432,7 +437,7 @@ backup() {
     sql "drop table big"
 
     echo "== Afterwards"
-    check "no state file holds the request or data" fails grep -rqE "planted|http|age1|$db" "$jobs"
+    check "no state file holds the request or data" is "$(holding "planted|http|age1|$db")" ""
     check "nor does the journal" lacks "$(journalctl -u 'sokmo-job-*' -o cat --no-pager)" planted
     check "the pipe is gone" empty /run/sokmo-jobs
     clean
