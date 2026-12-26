@@ -134,7 +134,7 @@ export function CardHeader({
     under?: ReactNode;
     /** The title opens and closes the card, or opens a dialog. */
     toggle?: { open: boolean; onToggle: () => void; controls?: string; dialog?: boolean };
-    /** The subtitle is a few words: it stays on the title's line on a phone too. */
+    /** The subtitle is a few words: it stays on the title's line on a phone too. Not with a link or a button there. */
     beside?: boolean;
     actions?: ReactNode;
     className?: string;
@@ -216,6 +216,8 @@ export function CardHeader({
                 <div
                     className={cn(
                         'flex max-w-full shrink-0 flex-wrap items-center justify-end gap-2 text-[12px] [&>a]:inline-flex [&>a]:min-h-6 [&>a]:items-center [&>a]:leading-4',
+                        // A link has 44 px for a finger. The head stays as low as one with only words.
+                        'max-lg:[&>a:not(.ui-press,.tap-compact)]:-my-2.5 any-pointer-coarse:[&>a:not(.ui-press,.tap-compact)]:-my-2.5',
                         description ? 'max-sm:ml-auto' : 'ml-auto',
                     )}
                 >

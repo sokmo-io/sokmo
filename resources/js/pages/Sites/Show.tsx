@@ -705,7 +705,6 @@ export default function SitesShow({
                 id="uptime-title"
                 icon="scheduler"
                 title="Uptime"
-                beside
                 description={`${plural(uptime_days.length, 'day')} (UTC)`}
                 actions={
                     (status_page || canManage) && (
@@ -1358,7 +1357,6 @@ export default function SitesShow({
                                                 id="deploys-title"
                                                 title="Releases"
                                                 icon="release"
-                                                beside
                                                 description={
                                                     typeof releases_kept === 'number' && releases_kept > 0
                                                         ? `keeps ${releases_kept}`

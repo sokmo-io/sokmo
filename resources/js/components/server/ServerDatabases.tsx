@@ -333,7 +333,6 @@ export function FirstDatabases({ page }: { page: ServerShowPageProps }) {
                 id="databases-title"
                 icon="database"
                 title="Databases"
-                beside
                 description={rows.length > 0 && words}
                 actions={
                     rows.length > FEW && (
