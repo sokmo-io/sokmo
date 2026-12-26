@@ -32,7 +32,7 @@ export function Stop({
             <span
                 aria-hidden="true"
                 className={cn(
-                    'grid size-[34px] shrink-0 place-items-center rounded-lg border',
+                    'grid size-9 shrink-0 place-items-center rounded-lg border',
                     builds ? 'border-info-line bg-info-muted text-info-fg' : 'border-line-strong bg-raised text-fg-2',
                 )}
             >
@@ -78,7 +78,7 @@ export function BuildWay({ site, build }: { site: SiteDetail; build: SiteBuild }
                 beside
                 description={build.tries_first && 'Zero downtime'}
             />
-            <ol className="px-4 pt-1.5 pb-4">
+            <ol className="px-4 pb-4">
                 {wayOfPush(site, build).map(({ is, ...stop }) => (
                     <Stop key={is} mark={marks[is]} {...stop} />
                 ))}

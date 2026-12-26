@@ -77,7 +77,7 @@ export function BuildMemory({
         <Card as="section" aria-labelledby="build-memory-title">
             <CardHeader id="build-memory-title" title={TITLE} icon="memory" />
             {roomy || locked ? (
-                <div className="px-4 pt-1 pb-4">
+                <div className="px-4 pb-4">
                     <div className="mb-4 flex items-center justify-between gap-3">
                         <span className="min-w-0">
                             <span className="flex items-center gap-2 text-[13px] leading-5 font-medium text-fg">

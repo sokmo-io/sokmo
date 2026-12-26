@@ -73,7 +73,7 @@ export function BuildSwitch({
             onClose={close}
             locked={saving}
             title={github ? 'Build on GitHub Actions?' : `Build on ${server}?`}
-            className="w-[min(560px,calc(100vw-2rem))]"
+            size="lg"
         >
             <div className="flex flex-col gap-4 text-[12.5px]">
                 <div className="grid grid-cols-2 gap-2 sm:gap-2.5">
@@ -124,7 +124,7 @@ function Way({
     return (
         <div
             className={cn(
-                'min-w-0 rounded-xl border px-2.5 pt-3 max-[359px]:px-2 pb-3.5 sm:px-3.5',
+                'min-w-0 rounded-lg border p-3 max-[359px]:px-2',
                 after ? 'border-line-strong bg-raised' : 'border-line bg-inset',
             )}
         >

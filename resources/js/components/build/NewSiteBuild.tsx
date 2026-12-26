@@ -1,6 +1,6 @@
 import { useId, type ReactNode } from 'react';
 
-import { Card, CardHeader } from '@/components/Card';
+import { Card, CardHeader, CardBody } from '@/components/Card';
 import { ValidationMessage } from '@/components/Field';
 import { GitHub, Globe, Package, Server } from '@/components/icons';
 import { PartMark } from '@/components/icons/Chips';
@@ -40,7 +40,7 @@ export function NewSiteBuild({
     return (
         <Card as="section" aria-labelledby={`${id}-title`} className={className}>
             <CardHeader id={`${id}-title`} title="Where it is built" icon="rocket" />
-            <div className="grid gap-3 px-4 pt-0.5 pb-4">
+            <CardBody className="grid gap-3">
                 <BuildPlaces
                     value={value}
                     onChange={onChange}
@@ -53,7 +53,7 @@ export function NewSiteBuild({
                 />
                 {error && <ValidationMessage id={`${id}-error`}>{error}</ValidationMessage>}
                 {value === 'server' && <AfterEachPush />}
-            </div>
+            </CardBody>
             {refusal && (
                 <p
                     id={`${id}-refusal`}
@@ -88,7 +88,7 @@ function Fact({ icon, title, children }: { icon: ReactNode; title: string; child
         <div className="flex items-center gap-3 border-t border-line px-4 py-3">
             <span
                 aria-hidden="true"
-                className="grid size-[34px] shrink-0 place-items-center rounded-lg border border-line-strong bg-raised text-fg-2"
+                className="grid size-9 shrink-0 place-items-center rounded-lg border border-line-strong bg-raised text-fg-2"
             >
                 {icon}
             </span>
@@ -112,7 +112,7 @@ const stations = [
 
 function AfterEachPush() {
     return (
-        <div className="rounded-xl border border-line bg-inset px-3.5 pt-3 pb-3.5 motion-safe:animate-fade-in">
+        <div className="rounded-lg border border-line bg-inset p-3 motion-safe:animate-fade-in">
             <p className="text-[12.5px] leading-[18px] text-fg-muted">After each push</p>
             <ol className="mt-3 grid grid-cols-3">
                 {stations.map(({ name, mark: Mark }) => (
@@ -122,7 +122,7 @@ function AfterEachPush() {
                     >
                         <span
                             aria-hidden="true"
-                            className="grid size-[34px] place-items-center rounded-xl border border-line-strong bg-raised text-fg-2"
+                            className="grid size-9 place-items-center rounded-lg border border-line-strong bg-raised text-fg-2"
                         >
                             <Mark size={16} />
                         </span>

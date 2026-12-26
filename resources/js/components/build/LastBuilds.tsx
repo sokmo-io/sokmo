@@ -1,6 +1,6 @@
 import { Link } from '@inertiajs/react';
 
-import { Card, CardHeader } from '@/components/Card';
+import { Card, CardHeader, CardBody } from '@/components/Card';
 import { StatusMark } from '@/components/StatusLed';
 import { useRoomy } from '@/hooks/useWide';
 import { formatMib } from '@/lib/build';
@@ -28,7 +28,7 @@ export function LastBuilds({ builds }: { builds: LastBuild[] }) {
     return (
         <Card as="section" aria-labelledby="last-builds-title">
             <CardHeader id="last-builds-title" title="Last builds" icon="clock" />
-            <div className="grid gap-x-8 gap-y-4 px-4 pt-1 pb-4 sm:grid-cols-[170px_minmax(0,1fr)]">
+            <CardBody className="grid gap-x-8 gap-y-4 sm:grid-cols-[170px_minmax(0,1fr)]">
                 <div className="flex flex-col justify-between gap-3">
                     {last ? (
                         <p>
@@ -93,7 +93,7 @@ export function LastBuilds({ builds }: { builds: LastBuild[] }) {
                 <p className="flex flex-wrap gap-x-4 gap-y-1 text-[12px] leading-4 text-fg-muted sm:hidden">
                     <Legend />
                 </p>
-            </div>
+            </CardBody>
         </Card>
     );
 }
@@ -118,10 +118,7 @@ function Bar({
                 </>
             ) : (
                 <span className="grid place-items-center pb-2">
-                    <StatusMark
-                        tone={state === 'failed' ? 'bad' : state === 'stopped' ? 'neutral' : 'info'}
-                        size={10}
-                    />
+                    <StatusMark tone={state === 'failed' ? 'bad' : state === 'stopped' ? 'neutral' : 'info'} />
                 </span>
             )}
         </span>

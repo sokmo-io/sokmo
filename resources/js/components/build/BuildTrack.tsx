@@ -81,7 +81,7 @@ export function BuildTrack({
                 description={live && build.state !== 'waiting' && timeLeft(steps, now)}
                 beside
             />
-            <p className="px-4 pt-0.5 pb-2 text-[13px] leading-5 text-pretty [overflow-wrap:anywhere] text-fg-2">
+            <p className="px-4 pb-2 text-[13px] leading-5 text-pretty [overflow-wrap:anywhere] text-fg-2">
                 {other?.site_id ? (
                     <>
                         Waits for{' '}
