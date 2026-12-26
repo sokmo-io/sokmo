@@ -35,6 +35,9 @@ pub struct SiteProtection {
     /// Off was chosen, and the server has not taken it yet.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     off_waits: bool,
+    /// Sokmo went back to an older copy of itself, so these settings wait until a person sends them.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    held: bool,
     watch: Option<Watch>,
     scanners: Scanners,
     limits: Limits,
@@ -206,6 +209,7 @@ impl SiteProtection {
             web_server: site.server.web_server,
             needs_agent: site_protection::lacks(&site.server),
             off_waits: site_protection::off_waits(site),
+            held: site.protection_held,
             watch: watch.map(|ends_at| Watch {
                 started_at: site
                     .protection_since
@@ -347,6 +351,8 @@ impl NeedsFilter {
 pub struct TeamProtection {
     pub counts: HashMap<Listed, i64>,
     pub needs: Needs,
+    /// Their settings wait until a person sends them, after a restore of the panel.
+    pub held: i64,
     pub sites: SiteList,
     /// The only site, for whoever has just one.
     pub only: Option<OnlySite>,
@@ -432,6 +438,7 @@ struct OnlySiteName {
 struct Counted {
     mode: Listed,
     needs: Option<ProtectionNeed>,
+    held: bool,
     sites: i64,
 }
 
@@ -442,8 +449,8 @@ impl TeamProtection {
         let counted: Vec<Counted> = db::query!(
             "SELECT CASE WHEN protection_mode = 'off' AND (protection_unsure OR protection_sent->>'mode' <> 'off')
                     THEN 'off_waits' ELSE protection_mode END AS mode,
-                protection_needs AS needs, COUNT(*) AS sites FROM sites
-             WHERE team_id = {team} AND removing_at IS NULL GROUP BY 1, 2"
+                protection_needs AS needs, protection_held AS held, COUNT(*) AS sites FROM sites
+             WHERE team_id = {team} AND removing_at IS NULL GROUP BY 1, 2, 3"
         )
         .select_as()
         .await?;
@@ -485,6 +492,7 @@ impl TeamProtection {
         Ok(Self {
             counts: Listed::ALL.into_iter().map(|mode| (mode, in_mode(mode))).collect(),
             needs,
+            held: sum(&|row| row.held),
             sites: SiteList::load(team_id, filter, u64::try_from(listed)?).await?,
             only: if all == 1 {
                 OnlySite::load(team_id, may_manage).await?

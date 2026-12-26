@@ -84,6 +84,7 @@ import type {
     Backup,
     BackupKey,
     BackupPlan,
+    PanelCopyState,
     BackupDisk,
     BackupNight,
     BackupSite,
@@ -810,6 +811,8 @@ export interface SitesProtectionPageProps {
         /** Watch is over and found only scanners. */
         ready: SomeOf<ProtectionSite>;
     };
+    /** After a restore of the panel, so many wait until somebody sends their settings. */
+    held?: number;
     sites: {
         /** The mode is null when the site has no Protection tab: it is off, and the server's agent is too old. */
         rows: Array<ProtectionSite & { mode: ProtectionListed | null; server: { name: string; provider: string } }>;
@@ -1060,6 +1063,8 @@ export interface BackupsIndexPageProps {
     can_stop: boolean;
     /** Download and delete, and keep backups for a shorter time. */
     can_manage: boolean;
+    /** Null for everybody but the owner of the panel, on the page of the panel's first team. */
+    panel_copy?: PanelCopyState | null;
 }
 
 export interface SiteDatabase {

@@ -11,6 +11,7 @@ pub mod known_browsers;
 pub mod live_logs;
 pub mod oauth_clients;
 pub mod object_storage;
+pub mod panel_dump;
 pub mod panel_updater;
 pub mod passkeys;
 pub mod public_http;

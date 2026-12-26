@@ -14,8 +14,9 @@ use aws_sigv4::http_request::{
     UriPathNormalizationMode, sign,
 };
 use aws_sigv4::sign::v4;
-use laravel::http::client::{self, reqwest};
+use laravel::http::client::{self, PendingRequest, reqwest};
 use laravel::stream::TryStreamExt;
+use sha2::{Digest, Sha256};
 use sokmo_engine::job::MAX_PARTS;
 use tokio::time::timeout;
 use url::Url;
@@ -26,6 +27,8 @@ use crate::services::public_http::{PublicHost, ResolveError, Resolver};
 const TIMEOUT: Duration = Duration::from_secs(8);
 /// Storage can need minutes to put a large object together.
 const COMPLETE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+/// One part of a copy of the panel, over a slow line.
+const PART_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const ANSWER_LIMIT: usize = 16 * 1024;
 /// A list holds at most 1,000 entries.
 const LIST_LIMIT: usize = 4 * 1024 * 1024;
@@ -126,6 +129,7 @@ pub struct Part {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Operation {
     Write,
+    WritePart,
     Read,
     Delete,
     Size,
@@ -139,7 +143,7 @@ enum Operation {
 impl Operation {
     fn method(self) -> &'static str {
         match self {
-            Self::Write => "PUT",
+            Self::Write | Self::WritePart => "PUT",
             Self::Read | Self::ListParts | Self::ListUploads => "GET",
             Self::Delete | Self::Abort => "DELETE",
             Self::Size => "HEAD",
@@ -149,7 +153,7 @@ impl Operation {
 
     fn verb(self) -> &'static str {
         match self {
-            Self::Write | Self::Begin | Self::Complete => "write to",
+            Self::Write | Self::WritePart | Self::Begin | Self::Complete => "write to",
             Self::Read | Self::Size => "read from",
             Self::ListParts | Self::ListUploads => "list the uploads in",
             Self::Delete | Self::Abort => "delete from",
@@ -159,7 +163,7 @@ impl Operation {
     /// What S3 calls the right to do it, as in `docs/backups.md`.
     fn right(self) -> &'static str {
         match self {
-            Self::Write | Self::Begin | Self::Complete => "PutObject",
+            Self::Write | Self::WritePart | Self::Begin | Self::Complete => "PutObject",
             Self::Read | Self::Size => "GetObject",
             Self::Delete => "DeleteObject",
             Self::ListParts => "ListMultipartUploadParts",
@@ -319,6 +323,55 @@ impl<'a> Bucket<'a> {
         }
     }
 
+    /// Sends one part from the panel itself.
+    pub async fn put_part(&self, key: &str, upload: &str, number: usize, body: &[u8]) -> Result<Part, StorageError> {
+        let query = format!("partNumber={number}&uploadId={}", encode(upload));
+        let etag = self.send(Operation::WritePart, key, &query, body).await?;
+        if etag.is_empty() || etag.len() > MOST_ETAG {
+            return Err(StorageError::new(
+                "The storage service did not confirm a part. Check that the endpoint is an S3 API.",
+            ));
+        }
+        Ok(Part {
+            number,
+            bytes: body.len() as u64,
+            etag,
+        })
+    }
+
+    /// Reads the whole object back: its size and its SHA-256 sum. An answer that stops for a while
+    /// is an error.
+    pub async fn sum(&self, key: &str) -> Result<(u64, String), StorageError> {
+        let request = self.prepare(Operation::Read, key, "", &[])?.timeout(TIMEOUT);
+        let answer = async {
+            let response = request.stream().await?;
+            let status = response.status().as_u16();
+            let mut chunks = response.chunks();
+            let (mut bytes, mut sum, mut start) = (0, Sha256::new(), Vec::new());
+            while let Some(chunk) = chunks.try_next().await? {
+                if status != 200 {
+                    start.extend_from_slice(&chunk[..chunk.len().min(ANSWER_LIMIT - start.len())]);
+                    if start.len() == ANSWER_LIMIT {
+                        break;
+                    }
+                    continue;
+                }
+                bytes += chunk.len() as u64;
+                sum.update(&chunk);
+            }
+            Ok::<_, client::Error>((status, bytes, hex::encode(sum.finalize()), start))
+        };
+        match answer.await {
+            Ok((200, bytes, sum, _)) => Ok((bytes, sum)),
+            Ok((404, ..)) => Err(StorageError {
+                missing: true,
+                ..StorageError::new("The file was gone before Sokmo could read it back.")
+            }),
+            Ok((status, _, _, start)) => Err(self.explain(Operation::Read, status, error_code(&start).as_deref())),
+            Err(error) => Err(self.no_answer(&error)),
+        }
+    }
+
     /// Makes the object out of its parts. Until then it does not exist.
     pub async fn complete(&self, key: &str, upload: &str, parts: &[Part]) -> Result<(), StorageError> {
         let list: String = parts
@@ -424,11 +477,18 @@ impl<'a> Bucket<'a> {
         format!("{endpoint}/{bucket}{slash}{key}{mark}{query}")
     }
 
-    /// The answer's body, or the object's length for [`Operation::Size`].
-    async fn send(&self, operation: Operation, key: &str, query: &str, body: &[u8]) -> Result<String, StorageError> {
+    /// A signed request to the checked address, that follows no redirect and shows its URL in no log.
+    fn prepare(
+        &self,
+        operation: Operation,
+        key: &str,
+        query: &str,
+        body: &[u8],
+    ) -> Result<PendingRequest, StorageError> {
         let url = self.url(key, query);
         let mut request = match operation {
             Operation::Write => client::put(&url).body(body.to_vec(), "text/plain"),
+            Operation::WritePart => client::put(&url).body(body.to_vec(), "application/octet-stream"),
             Operation::Begin => client::post(&url).body(Vec::new(), "application/octet-stream"),
             Operation::Complete => client::post(&url).body(body.to_vec(), "application/xml"),
             Operation::Read | Operation::ListParts | Operation::ListUploads => client::get(&url),
@@ -442,25 +502,33 @@ impl<'a> Bucket<'a> {
         if let Some(host) = &self.host {
             request = host.pin(request);
         }
+        Ok(request
+            .redact_url()
+            .header("accept-encoding", "identity")
+            .configure_transport(|transport| transport.no_proxy().redirect(reqwest::redirect::Policy::none())))
+    }
+
+    /// The answer's body, the object's length for [`Operation::Size`], or the tag of a part.
+    async fn send(&self, operation: Operation, key: &str, query: &str, body: &[u8]) -> Result<String, StorageError> {
+        let request = self.prepare(operation, key, query, body)?;
         let (time, limit) = match operation {
             Operation::Complete => (COMPLETE_TIMEOUT, ANSWER_LIMIT),
+            Operation::WritePart => (PART_TIMEOUT, ANSWER_LIMIT),
             Operation::ListParts | Operation::ListUploads => (TIMEOUT, LIST_LIMIT),
             _ => (TIMEOUT, ANSWER_LIMIT),
         };
 
         // The streaming client's own timeout resets for each chunk.
         let answer = timeout(time, async {
-            let response = request
-                .redact_url()
-                .timeout(time)
-                .header("accept-encoding", "identity")
-                .configure_transport(|transport| transport.no_proxy().redirect(reqwest::redirect::Policy::none()))
-                .stream()
-                .await?;
+            let response = request.timeout(time).stream().await?;
             let status = response.status().as_u16();
             if operation == Operation::Size && status == 200 {
                 let length = response.header("content-length").unwrap_or_default();
                 return Ok((status, length.as_bytes().to_vec()));
+            }
+            if operation == Operation::WritePart && status == 200 {
+                let tag = response.header("etag").unwrap_or_default();
+                return Ok((status, tag.as_bytes().to_vec()));
             }
             let mut chunks = response.chunks();
             let mut bytes = Vec::new();
@@ -478,15 +546,22 @@ impl<'a> Bucket<'a> {
         match answer {
             Ok(Ok((200..=299, bytes))) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
             Ok(Ok((status, bytes))) => Err(self.explain(operation, status, error_code(&bytes).as_deref())),
-            Ok(Err(error)) if !error.is_timeout() => Err(StorageError {
-                unsure: true,
-                ..StorageError::new(format!(
-                    "Could not connect to {}. Check the endpoint and its HTTPS certificate.",
-                    self.host_name()
-                ))
-                .about("endpoint")
-            }),
-            _ => Err(self.too_slow()),
+            Ok(Err(error)) => Err(self.no_answer(&error)),
+            Err(_) => Err(self.too_slow()),
+        }
+    }
+
+    fn no_answer(&self, error: &client::Error) -> StorageError {
+        if error.is_timeout() {
+            return self.too_slow();
+        }
+        StorageError {
+            unsure: true,
+            ..StorageError::new(format!(
+                "Could not connect to {}. Check the endpoint and its HTTPS certificate.",
+                self.host_name()
+            ))
+            .about("endpoint")
         }
     }
 

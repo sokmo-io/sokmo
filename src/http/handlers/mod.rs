@@ -30,6 +30,7 @@ pub mod oauth;
 pub mod outage_reactions;
 pub mod overview;
 pub mod owner_setup;
+pub mod panel_copies;
 pub mod panel_heartbeats;
 pub mod panel_releases;
 pub mod panel_updates;

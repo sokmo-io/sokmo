@@ -51,6 +51,7 @@ async fn read(site: &Site) -> Result<sokmo_mcp::Protection> {
             ProtectionMode::On => Mode::On,
         },
         off_waits: site_protection::off_waits(site),
+        held: site.protection_held,
         since: site.protection_since.map(|at| at.to_string()),
         watch_ends_at: site
             .protection_watch_ends_at

@@ -2784,3 +2784,49 @@ async fn a_visit_does_not_miss_a_site_that_went_off(app: Application) -> laravel
     assert!(!Site::find_or_fail(other.id).await?.protection_unsure);
     Ok(())
 }
+
+/// The server can have newer settings than the copy, also Off. So nothing goes there before a person looked.
+#[laravel::test]
+async fn after_a_restore_only_a_person_sends_the_protection(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    for mode in ["on", "off"] {
+        let shop = shop(&app).await?;
+        choose(&app, &shop, json!({ "mode": "on" })).await?;
+        if mode == "off" {
+            choose(&app, &shop, json!({ "mode": "off" })).await?;
+        }
+        let before = shop.sent("protection.apply").len();
+        assert!(prop(&app, &shop).await["held"].is_null());
+        app.command("sokmo:after-restore").await.assert_successful();
+
+        // Somebody turned it off after the copy, so the server names no such site.
+        let nothing = serde_json::to_string(&Sums::default())?;
+        answers(&shop, "protection.sums", FakeResponse::ok().stdout(nothing));
+        for _ in 0..2 {
+            upkeep(&app, &shop).await;
+        }
+        // What the server should have changes by itself: the code was read again.
+        was_read(&shop, Some(vec![Check::Wordpress]), false).await?;
+        upkeep(&app, &shop).await;
+        set_up(&app, &shop).await?;
+        assert_eq!(shop.sent("protection.apply").len(), before, "{mode}");
+        assert_eq!(prop(&app, &shop).await["held"], true);
+        assert_eq!(agent_reads(&app, &shop).await?["held"], true);
+        let all = app.get("/sites/protection").acting_as(&shop.owner).await;
+        assert_eq!(all.assert_inertia().page().props["held"], 1);
+
+        // The settings as they are, and then the server has them.
+        put(&app, &shop, json!({})).await.assert_redirect();
+        // Until it answers, nobody knows what it has.
+        assert_eq!(prop(&app, &shop).await["off_waits"] == true, mode == "off");
+        set_up(&app, &shop).await?;
+        assert!(shop.sent("protection.apply").len() > before, "{mode}");
+        assert_eq!(last(&shop).is_active(), mode == "on");
+        assert!(prop(&app, &shop).await["held"].is_null());
+        let after = shop.sent("protection.apply").len();
+        counted(&shop, &[]);
+        upkeep(&app, &shop).await;
+        assert_eq!(shop.sent("protection.apply").len(), after, "{mode}");
+    }
+    Ok(())
+}

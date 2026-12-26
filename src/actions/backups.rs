@@ -1222,7 +1222,8 @@ async fn sweep_in_turn(resolver: &Resolver, backup: &mut Backup) -> laravel::Res
 /// One request takes a second or less, and there are a few.
 const SWEEP_TIME: Duration = Duration::from_secs(60);
 
-async fn sweep(
+/// Removes an upload that nobody finishes, and the file that came of it without the panel hearing so.
+pub(super) async fn sweep(
     connection: &StorageConnection,
     resolver: &Resolver,
     key: &str,

@@ -1632,6 +1632,78 @@ function updateRows(path) {
     }));
 }
 
+/** The copy of Sokmo itself, as the owner of the panel sees it. */
+function panelCopyPages({ sites, nights, setup, soon }) {
+    const at = (days) => {
+        const day = new Date();
+        day.setDate(day.getDate() - days);
+        day.setHours(3, 10, 0, 0);
+        return day.toISOString();
+    };
+    const long = { id: 'b', name: 'Object storage of the operations department in Frankfurt' };
+    const frame = {
+        view: 'sites',
+        sites,
+        nights: { dates: nights.map(({ date }) => date), reasons: [longText] },
+        summary: { sites: 7, fresh: 3, unplanned: 2, next_run_at: soon, stored_bytes: 734_003_200 },
+        new_sites: { every: 'daily', keep_days: 14, storage: 'a' },
+        without_database: 0,
+        ...setup,
+        storage: [{ id: 'a', name: 'Backblaze B2', bucket: 'acme-backups', prefix: null }],
+        can_plan: true,
+        can_manage: true,
+        can_download_key: true,
+    };
+    const several = {
+        storage: [...frame.storage, { ...long, bucket: `${'acme-backups-'.repeat(4)}eu`, prefix: null }],
+    };
+    const saved = Array(14).fill('saved');
+    const well = {
+        storage: { id: 'a', name: 'Backblaze B2', bucket: 'acme-backups' },
+        last_good: { at: at(0), bytes: 84_000_000, release: 'v0.2.0' },
+        active: false,
+        problem: null,
+        without: 0,
+        downloaded_at: at(44),
+        file_outdated: null,
+        nights: saved,
+    };
+    const never = { ...well, storage: null, last_good: null, downloaded_at: null, nights: [] };
+    const failed = {
+        ...well,
+        last_good: { ...well.last_good, at: at(3) },
+        problem: 'Sokmo could not reach Backblaze B2. Check the endpoint.',
+        without: 3,
+        nights: [...saved.slice(3), 'failed', 'failed', 'failed'],
+    };
+    const place = { ...long, bucket: several.storage[1].bucket };
+    const draw = (name, panel_copy, more = {}) => ({
+        name: `panel-copy-${name}`,
+        path: '/backups',
+        ...(more.open && { open: more.open }),
+        props: { ...frame, ...more.props, panel_copy },
+    });
+    return [
+        draw('never', never),
+        draw('never-choose', never, { open: ['Copy Sokmo every night'], props: several }),
+        draw('no-storage', never, { props: { storage: [] } }),
+        draw('first', { ...well, last_good: null, active: true, downloaded_at: null }),
+        draw('unsaved', { ...well, downloaded_at: null, nights: [...Array(13).fill('unknown'), 'saved'] }),
+        draw('well', well, { open: ['Sokmo can come back'] }),
+        draw('old-keys', { ...well, file_outdated: 'keys' }),
+        draw('old-place', { ...well, storage: place, last_good: null, active: true, file_outdated: 'place' }),
+        draw('failed', failed),
+        draw('failed-old', { ...failed, file_outdated: 'place' }, { props: several }),
+        draw('failed-first', { ...failed, last_good: null, downloaded_at: null, without: 1 }),
+        draw(
+            'long',
+            { ...failed, storage: place, active: true, problem: longText },
+            { open: ['Change storage'], props: several },
+        ),
+        draw('well-long', { ...well, storage: place }, { props: several }),
+    ];
+}
+
 export function pages({
     longSite,
     shop,
@@ -2609,6 +2681,7 @@ export function pages({
         ...deployPages(liveDeploy, shop),
         ...buildDeployPages(liveDeploy),
         { name: 'backups-none', path: '/backups' },
+        ...panelCopyPages({ sites: coverage, nights, setup: backupSetup, soon }),
         {
             name: 'backups',
             path: '/backups',

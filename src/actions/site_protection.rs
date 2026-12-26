@@ -291,9 +291,10 @@ pub fn turn(site: &Site) -> laravel::Result<cache::Lock> {
     cache::lock(&format!("site:protection:{}", site.id), 15.minutes())
 }
 
-/// Whether a setup says something about it. The server hears nothing of a site that nobody ever protected.
+/// Whether a setup says something about it. The server hears nothing of a site that nobody ever protected, and
+/// nothing old after a restore.
 pub fn in_setup(connection: &Connection, server: &Server, site: &Site) -> bool {
-    site.protection_since.is_some() && connection.agent() && supported(server)
+    site.protection_since.is_some() && !site.protection_held && connection.agent() && supported(server)
 }
 
 /// What a setup of a site sends besides the site itself.
@@ -900,7 +901,7 @@ async fn reaches(site: &Site, server: &Server) -> laravel::Result<bool> {
         return Ok(false);
     }
     let wanted = wanted(site, server, &Known::load(site.id).await?);
-    Ok(!in_step(site, &wanted) || site.setup_status == SetupStatus::Failed)
+    Ok(site.protection_held || !in_step(site, &wanted) || site.setup_status == SetupStatus::Failed)
 }
 
 async fn finish(mut site: Site, reaches: bool) -> laravel::Result<(Site, Saved)> {
@@ -908,6 +909,14 @@ async fn finish(mut site: Site, reaches: bool) -> laravel::Result<(Site, Saved)>
         return Ok((site, Saved::Kept));
     }
     let started = site.setup_status != SetupStatus::Pending;
+    if site.protection_held {
+        // Nobody knows what the server has, so it gets everything, also Off.
+        update!(site {
+            protection_held: false,
+            protection_unsure: true,
+        })
+        .await?;
+    }
     site_domains::apply_soon(&mut site).await?;
     Ok((site, if started { Saved::Started } else { Saved::Later }))
 }

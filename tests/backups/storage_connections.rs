@@ -1254,8 +1254,40 @@ async fn the_time_of_a_test_has_the_look_up_in_it(_app: Application) -> laravel:
         prefix: None,
         keys: &keys,
     };
-    let result = object_storage::test_within(Duration::ZERO, place, &Resolver::default(), false).await;
+    let result = object_storage::test_within(Duration::ZERO, place, &Resolver::silent(), false).await;
     let error = result.unwrap_err().to_string();
     assert!(error.starts_with("storage.invalid answered too slowly"), "{error}");
+    Ok(())
+}
+
+/// The test of an edit takes seconds. What somebody else saved in them must not be lost, and the copies have to
+/// follow it.
+#[laravel::test(app = local_storage)]
+async fn an_edit_does_not_write_over_a_newer_one(app: Application) -> laravel::Result<()> {
+    let s3 = FakeS3::start();
+    let (owner, team) = support::owner().await?;
+    let connection = connection(&team, &s3.endpoint).await?;
+    let form = json!({
+        "name": "Backups", "endpoint": s3.endpoint, "region": REGION, "bucket": BUCKET, "prefix": "mine",
+        "access_key": "", "secret_key": "",
+    });
+    s3.set(Mode::Holds("PUT"));
+    let edit = app
+        .put(format!("{PAGE}/{}", connection.public_id))
+        .acting_as(&owner)
+        .json(form);
+    let other = async {
+        while s3.seen().is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let mut row = connection.clone();
+        update!(row { prefix: "theirs" }).await?;
+        s3.set(Mode::Works);
+        laravel::Result::<()>::Ok(())
+    };
+    let (answer, saved_by_other) = tokio::join!(edit.into_future(), other);
+    saved_by_other?;
+    answer.assert_status(422).assert_invalid(&["test"]);
+    assert_eq!(saved(&team).await?.prefix.as_deref(), Some("theirs"));
     Ok(())
 }

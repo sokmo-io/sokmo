@@ -113,6 +113,7 @@ impl ChangeMainDomain {
             .await?;
             update!(site {
                 setup_status: SetupStatus::Running,
+                setup_held: false,
                 setup_started_at: laravel::now(),
                 setup_error: None::<String>,
             })

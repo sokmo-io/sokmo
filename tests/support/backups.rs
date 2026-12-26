@@ -10,6 +10,7 @@ use app::models::{
 use app::services::public_http::Resolver;
 use laravel::model::{create, update};
 use laravel::queue::{self, QueueFake};
+use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use sokmo_engine::job::{JobRequest, JobWork, Upload};
 use sokmo_engine::{FakeResponse, FakeRunner};
@@ -65,7 +66,17 @@ impl World {
         response.assert_ok().assert_header("cache-control", "no-store");
         let body = response.json();
         assert_eq!(body["name"], "sokmo-backup-key.txt");
+        self.has("/backups/key", &body["receipt"]).await.assert_ok();
         Ok(body["content"].as_str().unwrap().to_owned())
+    }
+
+    /// The browser says that it has a whole file.
+    pub async fn has(&self, path: &str, receipt: &serde_json::Value) -> TestResponse {
+        self.app
+            .put(path)
+            .acting_as(&self.owner)
+            .json(json!({ "receipt": receipt }))
+            .await
     }
 
     pub async fn request(&self) -> laravel::Result<Backup> {

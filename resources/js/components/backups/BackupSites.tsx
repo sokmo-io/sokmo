@@ -540,6 +540,9 @@ function nextStep({
               }
             : { words: 'An owner or admin of this team connects a bucket first. Copies go there.' };
     }
+    if (!ready && keyProps.inFile) {
+        return { words: 'First download the recovery file of Sokmo above. It has the key of these backups too.' };
+    }
     if (!ready) {
         return keyProps.canDownload
             ? {

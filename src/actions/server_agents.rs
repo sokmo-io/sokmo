@@ -173,7 +173,7 @@ pub async fn finish(server: &mut Server) -> laravel::Result<()> {
     .await?;
     let waiting = server
         .sites()
-        .filter(Site::setup_status.is_in([SetupStatus::Pending, SetupStatus::Failed]))
+        .filter(Site::setup_status.is_in([SetupStatus::Pending, SetupStatus::Failed]) & Site::setup_held.eq(false))
         .get()
         .await?;
     for site in waiting {

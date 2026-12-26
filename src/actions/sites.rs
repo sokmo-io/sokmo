@@ -547,6 +547,8 @@ async fn install_again(user: &User, site: &Site) -> laravel::Result<()> {
             .lock_for_update()
             .first_or_fail()
             .await?;
+        // A person asks, so it goes on with the others that wait for the program.
+        update!(Site::query().filter(Site::id.eq(site.id)) { setup_held: false }).await?;
         let kind = site.database_program();
         if server.id != site.server_id
             && let Some(reason) = database_programs::too_old(&Server::find_or_fail(site.server_id).await?, kind)

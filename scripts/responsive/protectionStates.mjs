@@ -309,6 +309,8 @@ const states = {
         seen({ lines: [...wordpress(5), line('secret_files', 2)] }),
     ],
     'off-waits': [{ mode: 'off', hours: [], allowed: [], off_waits: true }],
+    held: [{ held: true }],
+    'off-held': [{ mode: 'off', hours: [], allowed: [], held: true }],
     'older-agent': [
         {
             mode: 'watch',
@@ -464,6 +466,7 @@ const lists = {
     4: list(4, 0, 0),
     10: list(6, 3, 1, [0, 1, 1]),
     400: list(212, 14, 174, [1, 5, 12]),
+    '400-held': { ...list(212, 14, 174, [1, 5, 12]), held: 226 },
 };
 
 export function protectionPages(longSite) {

@@ -456,3 +456,23 @@ it('says that a visitor is allowed when the server keeps the address back', asyn
     expect(text()).toContain("A visitor's address");
     expect(text()).toContain('No sign-in limit. By Alex');
 });
+
+it('sends nothing old by itself after a restore, and everything with one button', async () => {
+    const held = 'The server can have newer settings than these.';
+    for (const mode of ['on', 'off'] as const) {
+        await show({ mode, held: true });
+        expect(text()).toContain(held);
+        expect(text()).not.toContain('Nothing is checked');
+        expect(text()).not.toContain('Nothing needs you');
+        await press('Send these settings');
+        expect(sent(put)).toEqual(['/sites/one/protection', {}]);
+        const options = put.mock.lastCall![2]!;
+        act(() => {
+            options.onError!({ mode: 'A deploy runs now. Try again when it is done.' });
+            options.onFinish!({} as never);
+        });
+        expect(text()).toContain('A deploy runs now.');
+    }
+    await show();
+    expect(text()).not.toContain(held);
+});

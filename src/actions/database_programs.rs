@@ -440,7 +440,8 @@ pub(super) async fn begin(
         }
     };
     // The sites that failed without it go on when it is there, whichever page asked for the new try.
-    update!(sites_in(server.id, kind).filter(Site::setup_status.eq(SetupStatus::Failed)) {
+    let failed = Site::setup_status.eq(SetupStatus::Failed) & Site::setup_held.eq(false);
+    update!(sites_in(server.id, kind).filter(failed) {
         setup_status: SetupStatus::Pending,
         setup_error: None::<String>,
     })
@@ -873,7 +874,8 @@ async fn save(
         }
         if ready {
             let waiting = Site::setup_status.is_in([SetupStatus::Pending, SetupStatus::Failed]);
-            for mut site in locked(sites_in(server.id, kind).filter(waiting)).await? {
+            let waiting = sites_in(server.id, kind).filter(waiting & Site::setup_held.eq(false));
+            for mut site in locked(waiting).await? {
                 update!(site {
                     setup_status: SetupStatus::Pending,
                     setup_error: None::<String>,

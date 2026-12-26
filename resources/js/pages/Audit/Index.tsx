@@ -142,6 +142,7 @@ const verbs: Record<string, Verb> = {
     'server.update': verb('changed the settings of', 'change the settings of'),
     'server.reboot_window': verb('changed the reboot window of', 'change the reboot window of'),
     'panel.update': verb('updated Sokmo to', 'update Sokmo to'),
+    'panel.restored': verb('went back to', 'go back to'),
     'panel.checks.on': { done: () => 'turned on the check for new versions', tried: () => 'turn on the check' },
     'panel.checks.off': {
         done: () => 'turned off the check for new versions',
@@ -195,6 +196,16 @@ const verbs: Record<string, Verb> = {
     'restore.removed': verb('removed the second database of', 'remove the second database of'),
     'restore.test': verb('asked for a restore test of', 'ask for a restore test of'),
     'restore.tested': verb('tested the newest backup of', 'test the newest backup of'),
+    'panel_copy.plan': {
+        done: () => 'set up the nightly copy of Sokmo',
+        tried: () => 'set up the nightly copy of Sokmo',
+    },
+    'panel_copy.start': { done: () => 'asked for a copy of Sokmo', tried: () => 'ask for a copy of Sokmo' },
+    'panel_copy.finish': { done: () => 'copied Sokmo', tried: () => 'copy Sokmo' },
+    'recovery_file.download': {
+        done: () => 'downloaded the recovery file of Sokmo',
+        tried: () => 'download the recovery file of Sokmo',
+    },
     'backup_key.download': { done: () => 'downloaded the backup key', tried: () => 'download the backup key' },
     'project.created': verb('created the project', 'create the project'),
     'project.renamed': verb('renamed the project', 'rename the project'),

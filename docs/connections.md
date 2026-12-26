@@ -38,7 +38,7 @@ servers and the panel never ask them.
 |---|---|---|
 | GitHub: `github.com`, `api.github.com` | When you connect: a name for the GitHub App and the address of your panel. After that: questions for repositories, branches, commits and builds, with a key of your own app. GitHub sends the panel a message for each push and build | Uninstall the app on GitHub |
 | DigitalOcean: `api.digitalocean.com` | Your token. A question for the private networks of a region, when you make an app server and a database server together. For a new droplet its name, region, size, image and private network, the public SSH keys, and a command with an address of your panel that works once, for an hour | Disconnect DigitalOcean, and delete the token there |
-| Your backup storage | The keys you gave. The panel writes and deletes a small test file, looks at the size of each backup and deletes old ones. The backup itself comes from the server | Remove the storage |
+| Your backup storage | The keys you gave. The panel writes and deletes a small test file, looks at the size of each backup and deletes old ones. The backup itself comes from the server. When you turn on the copy of Sokmo itself, the panel sends that one every night, encrypted, and reads it back | Remove the storage |
 | Slack: `hooks.slack.com` | Alerts and the daily summary, see [below](#what-an-alert-says) | Remove the channel |
 | Discord: `discord.com`, `discordapp.com`, `ptb.discord.com`, `canary.discord.com` | The same | Remove the channel |
 | Telegram: `api.telegram.org` | The same, with the token of your bot and the number of the chat | Remove the channel |

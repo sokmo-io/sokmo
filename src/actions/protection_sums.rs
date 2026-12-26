@@ -72,10 +72,10 @@ pub async fn refresh(connection: &Connection, server: &Server) -> laravel::Resul
 /// Sends what a server does not have yet: the code of an app was read, a domain moved behind a proxy, the
 /// health path changed, or an older panel or agent was here in between. Not while a deploy works on the site:
 /// the pages of its release were let through, see [`site_protection::let_through`]. After a setup that failed only
-/// those come back.
+/// those come back. After a restore nothing goes there until a person saves.
 async fn bring(connection: &Connection, server: &Server, sites: &mut [Site]) -> laravel::Result<()> {
     let mut known = Known::of(sites.iter().map(|site| site.id).collect()).await?;
-    for site in sites {
+    for site in sites.iter_mut().filter(|site| !site.protection_held) {
         let known = known.remove(&site.id).unwrap_or_default();
         let ok = site.setup_status == SetupStatus::Ok;
         if ok && site_protection::in_step(site, &site_protection::wanted(site, server, &known)) {
@@ -95,7 +95,7 @@ async fn bring(connection: &Connection, server: &Server, sites: &mut [Site]) -> 
             };
             let connection = &connection.of_site(None, &now);
             match now.setup_status {
-                _ if now.setup_waiting_at.is_some() => {}
+                _ if now.setup_waiting_at.is_some() || now.protection_held => {}
                 SetupStatus::Ok => {
                     let wanted = site_protection::wanted(&now, server, &Known::load(id).await?);
                     if !site_protection::in_step(&now, &wanted) {
@@ -136,7 +136,7 @@ async fn count(connection: &Connection, sites: &[Site]) -> laravel::Result<HashM
     // Its settings there are missing or damaged. The next visit brings them again.
     let lost = sites.iter().filter(|site| {
         let active = site.protection_sent.as_ref().is_some_and(|sent| sent.is_active());
-        active && !sums.sites.iter().any(|sums| sums.site == site.id)
+        active && !site.protection_held && !sums.sites.iter().any(|sums| sums.site == site.id)
     });
     let lost: Vec<u64> = lost.map(|site| site.id).collect();
     if !lost.is_empty() {

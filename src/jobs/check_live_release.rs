@@ -99,15 +99,18 @@ impl CheckLiveRelease {
             .await
     }
 
-    /// Restarts what still runs another release, once, and looks again. Later checks only look. `None`
-    /// while another restart runs: a later check does it then.
+    /// Restarts what still runs another release, once, and looks again. Later checks only look, and so does each
+    /// one about a deploy from before a restore of the panel: the server can have gone on since. `None` while
+    /// another restart runs: a later check does it then.
     async fn finish_switch(
         &self,
         remote: &dyn Remote,
         site: &Site,
+        run: &Deployment,
         seen: releases::Live,
     ) -> laravel::Result<Option<releases::Live>> {
-        if seen.behind.is_empty() {
+        let old = |site: &Site| site.restored_at.is_some_and(|at| run.created_at <= at);
+        if seen.behind.is_empty() || old(site) {
             return Ok(Some(seen));
         }
         let kinds: Vec<_> = seen.behind.iter().map(|(kind, _)| *kind).collect();
@@ -115,7 +118,7 @@ impl CheckLiveRelease {
         let lock = deployments::restart_lock(site)?;
         let restart = lock.block(10.seconds()).get(async || {
             let fresh = Site::find_or_fail(site.id).await?;
-            if !fresh.release_unknown() || !self.pending(&fresh).await? {
+            if old(&fresh) || !fresh.release_unknown() || !self.pending(&fresh).await? {
                 return Ok(Vec::new());
             }
             sites::restart_alone(remote, site, &kinds, true).await
@@ -167,7 +170,7 @@ impl CheckLiveRelease {
         let Some(seen) = Box::pin(releases::live(&*remote, &site)).await? else {
             return Ok(());
         };
-        let Some(seen) = Box::pin(self.finish_switch(&*remote, &site, seen)).await? else {
+        let Some(seen) = Box::pin(self.finish_switch(&*remote, &site, &run, seen)).await? else {
             return Ok(());
         };
         if seen.says_nothing() {

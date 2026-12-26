@@ -862,6 +862,8 @@ export interface SiteDetail {
     release_unknown?: boolean;
     /** The app still runs this release, although `release_sha` is in place. */
     running_sha?: string | null;
+    /** When Sokmo last went back to an older copy of itself. Only beside `running_sha`. */
+    restored_at?: Timestamp;
     environment_status?: 'pending' | 'saved' | 'applied' | 'failed';
     environment_restart?: boolean;
     environment_claimed?: boolean;
@@ -1018,6 +1020,8 @@ export interface SiteProtection {
     needs_agent?: string;
     /** Off was chosen, and the server has not taken it yet. */
     off_waits?: boolean;
+    /** Sokmo went back to an older copy of itself, so these wait until a person sends them. */
+    held?: boolean;
     watch: { started_at: Timestamp; ends_at: Timestamp; over: boolean } | null;
     scanners: {
         on: boolean;
@@ -1555,6 +1559,25 @@ export interface Backup {
 
 /** "due": later today. "unknown": nothing says whether there should be a copy. */
 export type NightState = 'saved' | 'tested' | 'failed' | 'missed' | 'running' | 'due' | 'unknown';
+
+/** The nightly copy of Sokmo itself. */
+export interface PanelCopyState {
+    /** Null until it is turned on, and when its storage was removed. */
+    storage: { id: PublicId; name: string; bucket: string } | null;
+    /** `release` is the version that a new server starts with, such as "v0.2.0". */
+    last_good: { at: string; bytes: number | null; release: string } | null;
+    /** One is on its way, or waits for its second try. */
+    active: boolean;
+    /** Why there is no new good copy. */
+    problem: string | null;
+    /** Nights in a row without a copy, up to now. */
+    without: number;
+    downloaded_at: string | null;
+    /** Why the downloaded file does not bring this panel back: its keys changed, or the place of the copies. */
+    file_outdated: 'keys' | 'place' | null;
+    /** Oldest first. */
+    nights: NightState[];
+}
 
 /** One calendar day of a site's backups, with its newest copy. */
 export interface BackupNight {

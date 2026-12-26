@@ -1070,6 +1070,10 @@ pub struct Protection {
     /// `off` was set, and the server has not taken it yet, so the protection can still work there.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub off_waits: bool,
+    /// Sokmo went back to an older copy of itself, so the server can have newer settings than these. It gets
+    /// all of them with the next change that somebody makes.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub held: bool,
     /// Since when, in RFC 3339 format. Absent while nobody ever chose one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub since: Option<String>,

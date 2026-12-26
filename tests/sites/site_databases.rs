@@ -1680,3 +1680,61 @@ async fn an_installation_that_was_lost_before_the_upgrade_is_unclear(_app: Appli
     }
     Ok(())
 }
+
+/// What the copy knows about these sites is old, so only a person sets one of them up again.
+#[laravel::test]
+async fn a_program_that_is_found_after_a_restore_starts_no_old_setup(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    for (name, found) in [("missing", false), ("found", true)] {
+        let (server, _) = lost(&app, &owner, &team, name).await?;
+        let mut ids = Vec::new();
+        for status in [SetupStatus::Pending, SetupStatus::Failed] {
+            let (mut site, _) = support::site_with_releases(&team, 1).await?;
+            update!(site {
+                server_id: server.id,
+                database: "local",
+                database_kind: "mariadb",
+                setup_status: status,
+                setup_error: Some("An old reason."),
+            })
+            .await?;
+            ids.push(site.id);
+        }
+        let statuses = async || {
+            let sites = Site::query().filter(Site::id.is_in(ids.clone())).order_by(Site::id);
+            sites.pluck(Site::setup_status).await
+        };
+        app.command("sokmo:after-restore").await.assert_successful();
+        queue.assert_not_pushed::<SetUpSite>();
+        let mut programs = vec![there("postgresql", "18.1")];
+        if found {
+            programs.push(there("mariadb", "11.8.4"));
+        }
+        care(&app, &server, support::backups::unknown(), json!(programs)).await;
+        let added = ServerDatabase::on(server.id).await?.unwrap();
+        let state = if found {
+            ProgramState::Ready
+        } else {
+            ProgramState::Failed
+        };
+        assert_eq!(added.state, state);
+        queue.assert_not_pushed::<SetUpSite>();
+        assert_eq!(statuses().await?, [SetupStatus::Failed; 2]);
+
+        let site = Site::find_or_fail(ids[0]).await?;
+        let again = app
+            .post(format!("/sites/{}/setup", site.public_id))
+            .acting_as(&owner)
+            .await;
+        again.assert_redirect().assert_session_missing("errors");
+        if found {
+            queue.assert_pushed_times::<SetUpSite>(1);
+            queue.assert_pushed_where::<SetUpSite>(|job| job.site.id == ids[0]);
+        } else {
+            // It waits for the program, and the other one stays.
+            assert_eq!(statuses().await?, [SetupStatus::Pending, SetupStatus::Failed]);
+        }
+    }
+    Ok(())
+}

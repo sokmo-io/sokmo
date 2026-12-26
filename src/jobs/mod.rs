@@ -10,6 +10,7 @@ mod check_status_domain;
 mod clear_leftovers;
 mod collect_server_metrics;
 mod connect_server_pair;
+mod copy_panel;
 mod create_droplet;
 mod delete_old_backups;
 mod deploy_workflow_run;
@@ -34,6 +35,7 @@ mod start_backup;
 mod start_panel_update;
 mod switch_server_agent;
 mod sync_site_keys;
+mod tidy_panel_copies;
 mod tune_server;
 
 pub use ask_databases::AskDatabases;
@@ -48,6 +50,7 @@ pub use check_status_domain::CheckStatusDomain;
 pub use clear_leftovers::ClearLeftovers;
 pub use collect_server_metrics::CollectServerMetrics;
 pub use connect_server_pair::ConnectServerPair;
+pub use copy_panel::CopyPanel;
 pub use create_droplet::CreateDroplet;
 pub use delete_old_backups::DeleteOldBackups;
 pub use deploy_workflow_run::DeployWorkflowRun;
@@ -72,6 +75,7 @@ pub use start_backup::StartBackup;
 pub use start_panel_update::StartPanelUpdate;
 pub use switch_server_agent::SwitchServerAgent;
 pub use sync_site_keys::SyncSiteKeys;
+pub use tidy_panel_copies::TidyPanelCopies;
 pub use tune_server::TuneServer;
 
 #[cfg(test)]
@@ -127,6 +131,7 @@ mod tests {
             assert_eq!(job.queue, Some("high"));
         }
         for job in [
+            CopyPanel::options(),
             ProvisionServer::options(),
             SwitchServerAgent::options(),
             ServerUpkeep::options(),
@@ -148,6 +153,7 @@ mod tests {
             SealBackups::options(),
             StartBackup::options(),
             StartPanelUpdate::options(),
+            TidyPanelCopies::options(),
         ] {
             assert_eq!(job.queue, Some("background"));
         }

@@ -10,6 +10,7 @@ use laravel::validation::invalid;
 use serde::{Deserialize, Serialize};
 
 use super::backup_nights::{self, TeamNights};
+use super::panel_copies::PanelCopyState;
 use crate::actions::backup_coverage::{Coverage, Of, SiteCoverage};
 use crate::actions::backups::{self, Removal};
 use crate::http::changes::Changes;
@@ -128,6 +129,7 @@ pub async fn index(
     let storage = plan_storage(team_id).await?;
     let new_sites = NewSites::of(team_id).await?;
     let backup_key = KeyState::of(team_id).await?;
+    let panel_copy = PanelCopyState::of(&user).await?;
     let can_download_key = user.can(BackupKeyPolicy::download, ()).await?;
     let can_plan = user.can(BackupPolicy::plan, ()).await?;
     let can_manage = team_access(&user, team_id, TeamRole::can_manage).await?.allowed();
@@ -152,6 +154,7 @@ pub async fn index(
             newer_page,
             older_page,
             backup_key,
+            panel_copy,
             can_download_key,
             can_plan,
             can_stop => can_plan,

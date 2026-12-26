@@ -1908,3 +1908,63 @@ async fn a_php_site_restarts_only_its_workers(app: Application) -> laravel::Resu
     assert!(restarts[0].script.contains("-worker@1.service"));
     Ok(())
 }
+
+/// The server can have gone on to releases that the copy does not know, so the panel only says what runs there.
+#[laravel::test]
+async fn after_a_restore_the_check_of_a_release_restarts_nothing(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    // The deploy ran while the copy was made, or had failed before it.
+    for ended in [false, true] {
+        let (mut site, releases) = support::site_with_releases(&team, 2).await?;
+        let (old, new) = (&releases[0].sha, &releases[1].sha);
+        let mut run = actions::deployments::deploy(&site, &releases[1], Trigger::Push, Actor::GitHub).await?;
+        if ended {
+            Box::pin(interrupt(&mut site, run.clone(), "switch")).await?;
+        } else {
+            update!(run {
+                status: DeploymentStatus::Running,
+                started_at: laravel::now(),
+            })
+            .await?;
+        }
+        app.travel(1.minute());
+        app.command("sokmo:after-restore").await.assert_successful();
+        assert!(Site::find_or_fail(site.id).await?.release_unknown());
+        let page = async || {
+            let page = app.get(format!("/sites/{}", site.public_id)).acting_as(&owner).await;
+            page.assert_inertia().page().props["site"].clone()
+        };
+        let runner = support::FakeRemote::new().install(&app);
+        runs(&runner, &site, new, &[("web", old)], &[("web", new)]);
+        for _ in 0..2 {
+            app.travel(6.minutes());
+            app.job(CheckLiveRelease { deployment_id: run.id })
+                .await
+                .assert_succeeded();
+            let keys = runner.keys();
+            assert!(!keys.iter().any(|key| key == "site.restart"), "{ended}: {keys:?}");
+            if keys.len() == 1 {
+                let saved = Site::find_or_fail(site.id).await?;
+                assert_eq!(saved.current_release_id, Some(releases[1].id));
+                assert_eq!(saved.running_release.as_deref(), Some(old.as_str()));
+                let site = page().await;
+                assert_eq!(site["running_sha"], json!(old[..7]));
+                assert!(site["restored_at"].is_string(), "{site}");
+            }
+        }
+        assert_eq!(page().await["running_sha"], json!(null));
+
+        // A deploy of now is no old work.
+        app.travel(1.minute());
+        let mut site = Site::find_or_fail(site.id).await?;
+        update!(site { status: SiteStatus::Up }).await?;
+        let next = actions::deployments::deploy(&site, &releases[0], Trigger::Push, Actor::GitHub).await?;
+        let check = Box::pin(interrupt(&mut site, next, "switch")).await?;
+        let runner = support::FakeRemote::new().install(&app);
+        runs(&runner, &site, old, &[("web", new)], &[("web", old)]);
+        app.job(check).await.assert_succeeded();
+        assert!(runner.keys().iter().any(|key| key == "site.restart"));
+    }
+    Ok(())
+}

@@ -171,6 +171,13 @@ pub struct Site {
     /// them clears it: a setup that already runs has not read them.
     pub setup_waiting_at: Option<Timestamp>,
     pub setup_error: Option<String>,
+    /// When Sokmo last went back to an older copy of itself. What it knew before that can be old.
+    #[serde(skip)]
+    pub restored_at: Option<Timestamp>,
+    /// This setup was open or had failed in that copy, so only a person starts it again.
+    #[default]
+    #[serde(skip)]
+    pub setup_held: bool,
     /// The folder that the app still runs after `current` moved on and a restart did not help. See
     /// [`CheckLiveRelease`](crate::jobs::CheckLiveRelease).
     pub running_release: Option<String>,
@@ -224,6 +231,11 @@ pub struct Site {
     #[default]
     #[serde(skip)]
     pub protection_unsure: bool,
+    /// Sokmo went back to an older copy of itself, and the server can have newer settings. Nothing goes there
+    /// until a person saves.
+    #[default]
+    #[serde(skip)]
+    pub protection_held: bool,
     #[default]
     #[serde(skip)]
     pub protection_refuses: Json<RefusesSince>,
