@@ -376,8 +376,11 @@ under_load() { # <what> <command…>
     shift
     load_start
     sleep 1
+    # A slow server needs longer than that for the first answers.
+    check "every visitor is there" everybody_answered
     check "$what" "$@"
     sleep 1
+    check "and has answers afterwards" everybody_answered
     load_stop
     nothing_lost
 }

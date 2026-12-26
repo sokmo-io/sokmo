@@ -76,6 +76,9 @@ impl Host for Server {
         if args.last() == Some(&CADDY_KEY) {
             let there = self.there.borrow().clone();
             ensure!(!there.is_empty(), "no valid OpenPGP data found");
+            // gpg 2.4.4 of Ubuntu 24.04 ends there, and reads the other keys.
+            let is_ended = there.lines().any(|line| line.starts_with("pub:e:"));
+            ensure!(!is_ended || !args.contains(&"always"), "can't open 'trustdb.gpg'");
             return Ok(there);
         }
         if input == include_bytes!("caddy.asc") {
@@ -148,6 +151,19 @@ fn an_ended_or_missing_key_is_replaced_once() {
         server.is_empty.set(false);
         assert!(!renewed(&server, NOW), "the second time");
     }
+}
+
+/// Nginx signs with a primary key, so gpg says that the whole key ended.
+#[test]
+fn a_primary_key_that_ended_is_read_and_replaced() {
+    let ended = "pub:e:2048:1:ABF5BD827BD9BF62:1313747554:1718617969::-:::sc::::::23::0:
+fpr:::::::::573BFD6B3D8FBC641079A6ABABF5BD827BD9BF62:
+";
+    let server = Server::new(CADDY_LINE, ended);
+    assert_eq!(end(&server, CADDY_LINE), Some(1_718_617_969));
+    let (changed, result) = renew(&server, NOW);
+    assert!(changed && result.is_ok(), "{result:?}");
+    assert_eq!(server.written.borrow().len(), 1);
 }
 
 /// gpg can be killed when memory is short. The key that it did not read can be a newer one.

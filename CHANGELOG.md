@@ -7,13 +7,20 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+**The Backups page of a site answers at a glance.** Its first card says in one sentence whether the data is safe, with a
+picture of the way from the server to the bucket that shows where it stops, and one button that leads out. When the
+bucket refused a copy, that is the way to Storage, because another backup would be refused too. Below it stand the last
+14 nights as large marks that also say their state without colour, the copies, what each backup holds, and one row that
+opens both recovery keys. People who may not start a backup, restore one or download a key now read why
+([#969](https://github.com/sokmo-io/sokmo/issues/969)).
+
 **Where you may be stuck, the page leads to its guide.** An empty page, something that does not work and a choice that is
 hard to undo now have **Read the guide** under their text. It opens the right part of the guide on sokmo.io in a new tab.
 The panel itself asks nothing there ([#82](https://github.com/sokmo-io/sokmo/issues/82)).
 
 **The owner can download the app key of a site.** An app encrypts some fields with its own key, such as two-factor
 secrets. Sokmo kept a copy of that key and showed it to nobody, so a database that you restored by hand had fields that
-nobody could read. Now the Backups page of a site has "Download app key". The file has `APP_KEY`, with
+nobody could read. Now the Backups page of a site has "Download app key" under "Recovery keys". The file has `APP_KEY`, with
 `APP_PREVIOUS_KEYS` and `APP_CIPHER` if there are any. Only the owner gets it, after confirming who they are, and the
 Diary has a line without the key. When the server had or may have other keys, or the app did not restart since a change
 of them, the page and the file say so. The guide [Restore by hand](docs/backups.md#restore-by-hand) says where the key

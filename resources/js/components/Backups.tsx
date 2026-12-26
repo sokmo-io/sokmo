@@ -4,7 +4,7 @@ import { Fragment, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 
 import { ActionBar } from '@/components/ActionBar';
-import { NightMark } from '@/components/backups/NightMark';
+import { StateMark } from '@/components/backups/StateMark';
 import { SizeBars } from '@/components/backups/SizeBars';
 import { StartDialog } from '@/components/backups/StartDialog';
 import { BackupWay } from '@/components/backups/Way';
@@ -28,6 +28,7 @@ import { byHand, carriesTime, covered, nightWords, olderCopy, readBy, sizesUpTo 
 import { cn } from '@/lib/cn';
 import { exactBytes, formatBytes, formatList, formatNumber, plural } from '@/lib/format';
 import { panelJson } from '@/lib/panelHttp';
+import { stoppedAt } from '@/lib/refusedCopy';
 import { backupStatus, lookFor, toneText } from '@/lib/status';
 import type {
     Backup,
@@ -129,13 +130,13 @@ export function FileButton({
 }
 
 /** Saves the team's key as a file. */
-export function KeyButton({ first, reload }: { first: boolean; reload: string[] }) {
+export function KeyButton({ first, primary = first, reload }: { first: boolean; primary?: boolean; reload: string[] }) {
     return (
         <FileButton
             url="/backups/key"
             words={first ? 'Download the key' : 'Download again'}
             missing="Couldn’t get the key. Try again."
-            primary={first}
+            primary={primary}
             reload={reload}
         />
     );
@@ -424,7 +425,7 @@ interface BackupListProps {
 }
 
 /** Up to this many rows are there at once. The newest matter most. */
-const FEW = 10;
+const FEW = 5;
 
 export function BackupList({ backups, showSite = false, canStop, onOpen }: BackupListProps) {
     const [whole, setWhole] = useState(false);
@@ -452,8 +453,8 @@ export function BackupList({ backups, showSite = false, canStop, onOpen }: Backu
             </ol>
             {short && (
                 <div className="border-t border-line px-4 py-2">
-                    <Button size="sm" variant="invisible" onClick={showAll}>
-                        Show {plural(backups.length - FEW, 'more backup')}
+                    <Button size="sm" variant="invisible" onClick={showAll} className="-ml-2.5">
+                        Show {plural(backups.length - FEW, 'more copy', 'more copies')}
                     </Button>
                 </div>
             )}
@@ -494,7 +495,7 @@ function BackupRow({
     return (
         <li aria-label={`Backup of ${backup.domain}`} className="relative flex flex-col gap-1.5 px-4 py-1.5">
             <div className="flex min-h-8 items-center gap-3 max-sm:gap-2 pointer-coarse:min-h-10">
-                <NightMark state={mark} size={12} />
+                <StateMark state={mark} />
                 <button
                     type="button"
                     aria-haspopup="dialog"
@@ -563,9 +564,9 @@ function BackupRow({
                     <ChevronRight size={14} aria-hidden="true" className="shrink-0 text-fg-subtle" />
                 )}
             </div>
-            {backup.status === 'queued' && <p className="pb-1 pl-6 text-[12px] text-fg-muted">{waitingFor(backup)}</p>}
+            {backup.status === 'queued' && <p className="pb-1 pl-7 text-[12px] text-fg-muted">{waitingFor(backup)}</p>}
             {active && backup.error && (
-                <p className="pb-1 pl-6 text-[12px] [overflow-wrap:anywhere] text-attention-fg">{backup.error}</p>
+                <p className="pb-1 pl-7 text-[12px] [overflow-wrap:anywhere] text-attention-fg">{backup.error}</p>
             )}
             <FormAlert messages={[error]} />
         </li>
@@ -645,7 +646,7 @@ function DetailsDialog({
                 shown &&
                 mark && (
                     <span className="flex flex-wrap items-center gap-x-2">
-                        <NightMark state={mark} />
+                        <StateMark state={mark} size={14} />
                         <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
                             <span className={saved ? undefined : toneText[nightWords[mark].tone]}>
                                 {stateWords(shown)}
@@ -669,7 +670,7 @@ function DetailsDialog({
                             )}
                         >
                             {shown.error}
-                            {shown.status === 'failed' && shown.stopped_at === null && (
+                            {shown.status === 'failed' && stoppedAt(shown) === null && (
                                 <span className="text-fg-muted"> The reason does not say how far it came.</span>
                             )}
                         </p>
