@@ -20,6 +20,7 @@ import { ownPairPages } from './ownPairStates.mjs';
 import { allSecurityPages, securityPages } from './securityPages.mjs';
 import { tuningPages } from './tuningPages.mjs';
 import { protectionPages } from './protectionStates.mjs';
+import { queuePages } from './queueStates.mjs';
 import { pairPages } from './serverPairs.mjs';
 import { visitorPages } from './visitors.mjs';
 
@@ -2282,6 +2283,7 @@ export function pages({
         })),
         ...arrivalPages(longSite),
         ...protectionPages(longSite),
+        ...queuePages(longSite),
         ...buildSettingsPages(longSite),
         ...databasePages.map(({ name, ...page }) => ({ name, path: `/sites/${longSite}/database`, ...page })),
         { name: 'shop-overview', path: `/sites/${shop}` },
@@ -2713,7 +2715,7 @@ export function pages({
                     },
                     extensions: [],
                     failing: [],
-                    queue: { workers: 1, sync: false },
+                    queue: { workers: 1, driver: 'deferred' },
                 },
             },
         },
@@ -3105,9 +3107,11 @@ export function pages({
         },
         { name: 'profile', path: '/settings/profile' },
         { name: 'appearance', path: '/settings/appearance', open: ['Import', 'Export'] },
+        { name: 'appearance-surprise', path: '/settings/appearance', press: ['Surprise me'] },
         {
             name: 'appearance-full',
             path: '/settings/appearance',
+            press: ['Surprise me'],
             open: ['More for', 'Import'],
             // Twenty with the longest name, in words and in one piece.
             props: {

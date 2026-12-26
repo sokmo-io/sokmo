@@ -60,6 +60,15 @@ Accepted, 2026-12-26 ([#228](https://github.com/sokmo-io/sokmo/issues/228)), the
 - *A name is only for people.* Sokmo gives a new theme a free one, such as "Harbour 2". Two devices that add "Harbour" at the same moment can still have two with this name, and none is lost.
 - *Remove has no question but an Undo*, because nothing else depends on a theme.
 
+**"Surprise me" picks from what goes together**, not any three numbers. A page comes from one of twelve families of tones, each with the accents that suit it. The menu, the cards and the corners are picked with it. A result is thrown away when a colour of it would have to move to be read, or when its accent looks like a state. Three in a row are of three families, and no name comes twice.
+
+- *It is only shown, in the memory of one tab.* The browser and the account keep the theme from before, so a reload brings that one back. Keep makes it an own theme like the others, with a name that is free. Undo is one step, also after many presses.
+- *Whoever chooses another theme is done with it.* A change of a colour, the cards, the corners or the menu stays with it. Other pages show it too, so that it can be tried out.
+- *Whoever follows the device* gets one for this half of the day. It stays when the device changes meanwhile, so that Keep always takes the theme that shows.
+- *With 20 own themes* it can be tried out, and the page says that one has to go before it can be kept.
+- *The colours fade for a moment, and nobody waits for it.* A second press ends the first fade. With reduced motion nothing moves.
+- *The die on the button has three colours of its own*, each 3:1 on the cards where it stands. They do not follow the new theme: its page and its card are close to each other by design, so a face in the colour of the page could not be seen.
+
 **A theme is shared as a small file**, `harbour.toml`, or as its text. The first line says what it is and the version of the format. That number goes up only when an older Sokmo could read a file wrongly; a new name alone does not need it. The size is checked before anything is read, then that it is text without control signs. The ending does not count, because file pickers on phones do not know `.toml`. The same dialog shows the theme, and nothing changes before "Add theme".
 
 **A theme from somebody else is only data.** The text can hold known names and colours like `#1a2b3c`. It can never hold CSS or an address. A name that Sokmo does not know is named and left out, so that a file from a later version still opens. A wrong colour is named with its line, and nothing is used.

@@ -518,3 +518,24 @@ it('asks which theme it is when this browser and the account had one, and Undo g
     expect(pressed()).toEqual([expect.stringContaining('Paper')]);
     act(() => leaveAccount());
 });
+
+it('asks about the theme that is saved here, not about a surprise, and the answer ends the surprise', () => {
+    const paper = lookState({ mode: 'light', light: { id: 'paper' } });
+    for (const [side, name, theme] of [
+        ['browser', 'Harbour', 'dark'],
+        ['account', 'Paper', 'light'],
+    ]) {
+        press('Harbour');
+        act(() => meetAccount({ user: 1, at: 90, look: paper }));
+        press('Surprise me');
+        const use = [...document.querySelectorAll<HTMLElement>('button[aria-label^="Use this"]')].find((one) =>
+            one.getAttribute('aria-label')!.includes(side),
+        )!;
+        expect(use.getAttribute('aria-label')).toContain(name);
+        act(() => use.click());
+        expect(document.querySelector('form[aria-label="Keep this theme"]')).toBeNull();
+        expect(document.documentElement.dataset.theme).toBe(theme);
+        act(() => leaveAccount());
+        localStorage.removeItem('sokmo:account');
+    }
+});

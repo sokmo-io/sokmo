@@ -70,7 +70,10 @@ async fn a_site_says_what_its_app_asks_for_now(app: Application) -> laravel::Res
     assert_eq!(said["php"]["runs"], "8.4");
     assert_eq!(said["php"]["asked"], "^8.5");
     assert_eq!(said["live"], true);
-    assert_eq!(said["queue"], json!({"workers": site.workers, "sync": false}));
+    assert_eq!(
+        said["queue"],
+        json!({"workers": site.workers, "driver": "database", "waits_for_restart": false})
+    );
     // The page asks GitHub nothing, and the same release is read once.
     read(&app, &site, &releases[1]).await;
     assert_eq!(http.requests().len(), 4);
@@ -114,7 +117,13 @@ async fn a_queue_that_came_with_a_failed_release_is_told_later(app: Application)
         current_release: &fixed
     })
     .await?;
-    assert_eq!(news(&app, &user, &site).await["queue"]["sync"], false);
+    assert_eq!(news(&app, &user, &site).await["queue"]["driver"], "database");
+    // Nobody knows which one the app has until then.
+    update!(site {
+        environment_changes: vec!["QUEUE_CONNECTION".to_owned()]
+    })
+    .await?;
+    assert_eq!(news(&app, &user, &site).await["queue"]["waits_for_restart"], true);
     Ok(())
 }
 

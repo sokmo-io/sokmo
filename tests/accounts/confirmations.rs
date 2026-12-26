@@ -2,6 +2,7 @@ use crate::support;
 
 use crate::support::SignsIn as _;
 use app::models::{AccessToken, Membership, Server, Site, SshKey, TeamInvitation, TeamRole, User};
+use app::services::trusted_devices::cookie_name;
 use app::services::two_factor;
 use laravel::model::{create, joined, update};
 use laravel::testing::TestResponse;
@@ -225,14 +226,14 @@ async fn a_confirmation_lasts_fifteen_minutes(app: Application) -> laravel::Resu
 async fn a_remembered_device_is_signed_in_but_has_to_confirm(app: Application) -> laravel::Result<()> {
     let (user, _) = support::owner().await?;
     let signed_in = sign_in(&app, &user, true).await;
-    let cookie = signed_in.cookie("sokmo_device").unwrap();
+    let cookie = signed_in.cookie(&cookie_name()).unwrap();
 
-    let back = app.get("/").cookie("sokmo_device", &cookie).await;
+    let back = app.get("/").cookie(&cookie_name(), &cookie).await;
     back.assert_ok().assert_authenticated_as(&user);
     try_it(&app, &back).await.assert_status(423);
     // Not even when the sensitive action itself is what brings the session back.
     app.post(ADD_KEY)
-        .cookie("sokmo_device", back.cookie("sokmo_device").unwrap())
+        .cookie(&cookie_name(), back.cookie(&cookie_name()).unwrap())
         .json(json!({}))
         .await
         .assert_status(423);

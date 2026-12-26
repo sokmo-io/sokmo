@@ -29,7 +29,8 @@ export function AccountSwitch() {
 /** This browser and the account had different themes from before. Both stay until somebody chooses. */
 export function WhichTheme() {
     const { state, look } = useAccountTheme();
-    const { state: here } = useLook();
+    // Not what is only tried out: that one is nowhere yet.
+    const { kept: here } = useLook();
     if (state !== 'ask' || look === null) return null;
     return (
         <Card as="section" aria-labelledby="which">

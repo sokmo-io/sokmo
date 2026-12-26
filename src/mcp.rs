@@ -845,7 +845,10 @@ impl PanelApi for Panel {
                 actions::site_data::run(&site, &QueueAction::Retry(id))
                     .await
                     .map_err(|error| {
-                        PanelError::Conflict(if error.status().as_u16() == 429 {
+                        let told = error.is::<actions::site_data::FailuresElsewhere>() || error.is::<SiteBusy>();
+                        PanelError::Conflict(if told {
+                            error.to_string()
+                        } else if error.status().as_u16() == 429 {
                             "Too many queue actions. Try again in a minute.".into()
                         } else {
                             "Could not retry the failed job.".into()

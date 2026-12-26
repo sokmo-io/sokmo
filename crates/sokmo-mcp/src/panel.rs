@@ -135,10 +135,31 @@ pub struct SetEnv {
     pub kind: Option<EnvType>,
 }
 
-/// Snapshot of the database queue, with no raw payloads.
+/// Snapshot of the queue tables in the site's database, with no raw payloads.
 #[derive(Serialize, Deserialize, JsonSchema)]
 pub struct QueueStatus {
     pub state: QueueState,
+    /// The app's queue connection, from QUEUE_CONNECTION. Null when only the app can read the value.
+    #[serde(default)]
+    pub connection: Option<String>,
+    /// Where that connection keeps its jobs. Only jobs in the site's database are counted in `queues`.
+    #[serde(default)]
+    pub driver: QueueDriver,
+    /// QUEUE_CONNECTION was saved, and the running app still has the value from before.
+    #[serde(default)]
+    pub waits_for_restart: bool,
+    /// Whether `failed` is what the app uses. Unless it is `here`, an empty list proves nothing and no job can be
+    /// retried or deleted through Sokmo.
+    #[serde(default)]
+    pub failed_store: FailedStore,
+    /// The tables that the database does not have: `jobs`, `failed_jobs`. Empty with the state `missing` when the agent
+    /// of the database's server is older than 0.17.0: then one of them can be there.
+    #[serde(default)]
+    pub missing_tables: Vec<String>,
+    /// Where all failed jobs came from, not only the latest 50. Null when there are too many places, or when the agent
+    /// is too old to say it.
+    #[serde(default)]
+    pub origins: Option<Vec<JobOrigin>>,
     pub queues: Vec<QueueCounts>,
     pub failed: Vec<FailedJob>,
 }
@@ -149,6 +170,58 @@ pub enum QueueState {
     Ready,
     Missing,
     Unsupported,
+}
+
+/// What Laravel's own queue connections do with a job.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum QueueDriver {
+    /// In the site's database.
+    #[default]
+    Database,
+    /// Runs it at once, inside the request. No worker gets it.
+    Sync,
+    /// Runs it in the same process right after the request. No worker gets it.
+    Deferred,
+    /// Runs it in a process of its own right after the request. No worker gets it.
+    Background,
+    /// Throws it away.
+    Discard,
+    /// In the first of several connections that takes it. Workers read only the first one.
+    Failover,
+    Sqs,
+    Redis,
+    Beanstalkd,
+    /// A connection of the app's own.
+    Other,
+}
+
+impl QueueDriver {
+    /// Whether a worker gets the jobs.
+    pub const fn has_workers(self) -> bool {
+        !matches!(self, Self::Sync | Self::Deferred | Self::Background | Self::Discard)
+    }
+}
+
+/// Where the app records its failed jobs, as far as its environment says it. The surest stands last.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FailedStore {
+    /// In the table `failed_jobs` of the site's database, which is what Sokmo reads.
+    Here,
+    /// Only the app can tell.
+    #[default]
+    Unknown,
+    /// In another table, another database or no database.
+    Elsewhere,
+}
+
+/// A place that a retry puts a failed job back into.
+#[derive(Serialize, Deserialize, JsonSchema)]
+pub struct JobOrigin {
+    #[serde(default)]
+    pub connection: Option<String>,
+    pub queue: String,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -164,6 +237,9 @@ pub struct QueueCounts {
 pub struct FailedJob {
     pub job_id: String,
     pub name: String,
+    /// The connection that it came from. A retry puts it back there, so it waits for ever when no worker reads that one.
+    #[serde(default)]
+    pub connection: Option<String>,
     pub queue: String,
     pub failed_at: String,
     pub error: String,

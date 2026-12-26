@@ -3,7 +3,7 @@ use laravel::{cache, prelude::*};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sokmo_engine::database::{LOCKED, UTF8_AGENT};
 use sokmo_engine::{OutputStream, RunningCommand, SiteTarget};
-use sokmo_mcp::{AppCommand, CommandResult, QueueState, QueueStatus};
+use sokmo_mcp::{AppCommand, CommandResult, FailedStore, QueueState, QueueStatus};
 
 use crate::actions::log_sources::has_agent;
 use crate::models::{DaemonStatus, Runtime, ServerStatus, SetupStatus, Site, SiteStatus};
@@ -32,6 +32,11 @@ impl<T> Seen<T> {
 #[derive(Debug, thiserror::Error)]
 #[error("A table is in use, for example by a migration. Try again in a minute.")]
 pub struct TableLocked;
+
+/// A command of the app would change something else than the page shows.
+#[derive(Debug, thiserror::Error)]
+#[error("This app may keep its failed jobs elsewhere, so Sokmo does not change them here. Use the app’s own commands.")]
+pub struct FailuresElsewhere;
 
 #[derive(Serialize, Deserialize)]
 pub struct Database {
@@ -155,25 +160,51 @@ fn queue_key(site: &Site) -> String {
 }
 
 pub async fn queue(site: &Site) -> laravel::Result<QueueStatus> {
-    if !super::environments::database_queue(site) {
-        return Ok(QueueStatus {
+    let queue = super::environments::queue(site);
+    // Sokmo cannot look into the file of a SQLite database.
+    let status = if site.uses_program() {
+        // Whatever the driver is: Laravel records the failed jobs of every worker in this database, and jobs from
+        // before a change of the driver can still wait there.
+        cache::remember(&queue_key(site), 15.seconds(), async || {
+            let target = database_target(site).await?;
+            let mut status: QueueStatus = query(site, &target, Report::Queue).await?;
+            redact_failures(&mut status, &Redactor::for_site(site));
+            Ok(status)
+        })
+        .await?
+    } else {
+        QueueStatus {
             state: QueueState::Unsupported,
+            connection: None,
+            driver: queue.driver,
+            waits_for_restart: false,
+            failed_store: FailedStore::Unknown,
+            missing_tables: vec![],
+            origins: None,
             queues: vec![],
             failed: vec![],
-        });
-    }
-    cache::remember(&queue_key(site), 15.seconds(), async || {
-        let target = database_target(site).await?;
-        let mut status: QueueStatus = query(site, &target, Report::Queue).await?;
-        redact_failures(&mut status, &Redactor::for_site(site));
-        Ok(status)
+        }
+    };
+    Ok(QueueStatus {
+        connection: queue.connection,
+        driver: queue.driver,
+        waits_for_restart: queue.waits_for_restart,
+        failed_store: super::environments::failed_store(site).await?,
+        ..status
     })
-    .await
 }
 
 fn redact_failures(status: &mut QueueStatus, redactor: &Redactor) {
     for row in &mut status.queues {
         clean(&mut row.queue, redactor, 256);
+    }
+    // The report stops one after the most that a page says.
+    status.origins = status.origins.take().filter(|origins| origins.len() <= 50);
+    for origin in status.origins.iter_mut().flatten() {
+        clean(&mut origin.queue, redactor, 256);
+        if let Some(connection) = &mut origin.connection {
+            clean(connection, redactor, 256);
+        }
     }
     status.failed.truncate(50);
     for job in &mut status.failed {
@@ -182,6 +213,9 @@ fn redact_failures(status: &mut QueueStatus, redactor: &Redactor) {
         }
         clean(&mut job.name, redactor, 256);
         clean(&mut job.queue, redactor, 256);
+        if let Some(connection) = &mut job.connection {
+            clean(connection, redactor, 256);
+        }
         clean(&mut job.failed_at, redactor, 64);
         clean(&mut job.error, redactor, 4096);
     }
@@ -308,20 +342,38 @@ async fn command_output(mut running: RunningCommand, redactor: &Redactor) -> lar
     Ok((output, truncated))
 }
 
-pub async fn run(site: &Site, action: &QueueAction) -> laravel::Result<()> {
-    if !super::environments::database_queue(site) || site.current_release_id.is_none() {
+/// The site as it is now, when its app changes the failed jobs that the page shows, and nothing is about to change that.
+async fn with_failures_here(site: &Site) -> laravel::Result<Site> {
+    let site = Site::query()
+        .filter(Site::id.eq(site.id) & Site::team_id.eq(site.team_id))
+        .with(Site::server)
+        .first_or_fail()
+        .await?;
+    if !site.uses_program() || site.current_release_id.is_none() {
         return Err(laravel::abort(409));
     }
-    limit_actions(site).await?;
-    let target = site.target()?;
+    if site.environment_pending_at.is_some() || super::environments::busy(&site).await? {
+        return Err(super::deployments::SiteBusy::Work.into());
+    }
+    if super::environments::failed_store(&site).await? != FailedStore::Here {
+        return Err(FailuresElsewhere.into());
+    }
+    Ok(site)
+}
+
+pub async fn run(site: &Site, action: &QueueAction) -> laravel::Result<()> {
+    let site = with_failures_here(site).await?;
+    limit_actions(&site).await?;
     let remote = laravel::resolve::<dyn Remote>().await?;
     let connection = remote.connect(&site.server).await?;
-    let command = action.command(&target, connection.agent());
+    // A server can take seconds to answer, and somebody can save another setting in that time.
+    let site = with_failures_here(&site).await?;
+    let command = action.command(&site.target()?, connection.agent());
     let mut running = connection.runner.run(&command).await?;
     while running.next_line().await.is_some() {}
     let exit = running.wait().await;
     // A bulk retry can change some rows even if the application exits with an error.
-    cache::forget(&queue_key(site)).await?;
+    cache::forget(&queue_key(&site)).await?;
     if !exit?.success() {
         return Err(laravel::abort(502));
     }

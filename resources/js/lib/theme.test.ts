@@ -2,6 +2,9 @@ import { readdirSync, readFileSync } from 'node:fs';
 
 import { describe, expect, it } from 'vite-plus/test';
 
+import { faces } from '@/components/appearance/Die';
+
+import { alike, surprise } from './surprise';
 import {
     isThemeName,
     asOwnTheme,
@@ -66,6 +69,12 @@ const everyTheme: Theme[] = (['dark', 'light'] as const).flatMap((base) =>
         ),
     ),
 );
+let seed = 228;
+/** What "Surprise me" makes, the same in every run. */
+const surprises: Theme[] = [];
+for (let i = 0; i < 1000; i++)
+    surprises.push(surprise({ before: surprises, chance: () => (seed = (seed * 48271) % 2147483647) / 2147483647 }));
+
 const worked = new Map(everyTheme.map((theme) => [theme, derive(theme)]));
 const named = (theme: Theme) => `${theme.base} ${theme.page} ${theme.card} ${theme.accent} ${theme.cards}`;
 
@@ -77,6 +86,7 @@ const accents = [...hostile, ...readyAccents.map(({ colour }) => colour)];
 const arriving = [
     ...readyThemes.flatMap((theme) => accents.map((accent) => ({ theme: { ...theme, accent }, own: false }))),
     ...everyTheme.map((theme) => ({ theme, own: true })),
+    ...surprises.map((theme) => ({ theme, own: true })),
     // Found among 40,000 at random: here the grey of a chosen row is the hardest ground for muted text.
     {
         theme: { ...everyTheme[0], page: '#74f14e', card: '#4614a2', accent: '#413ba0', cards: 'raised' as const },
@@ -657,6 +667,49 @@ describe('the colours of the menu', () => {
         const known = names('\n@theme {');
         expect(known.length).toBeGreaterThan(60);
         expect(names('\n.own-colours {')).toEqual(known);
+    });
+});
+
+describe('a theme from "Surprise me"', () => {
+    const all = surprises.map((theme) => ({ theme, page: derive(theme, true), menu: menuLook(theme) }));
+
+    it('has a button whose three faces can be told apart where it stands: on a card, and in the theme it brought', () => {
+        const made = new Set(surprises);
+        const ready = new Set(readyThemes.map(({ name }) => name));
+        const weak: string[] = [];
+        for (const { theme, at } of arriving) {
+            if (!made.has(theme) && !ready.has(theme.name)) continue;
+            for (const card of [at('panel'), at('card-top') ?? at('panel')]) {
+                const grounds = [
+                    card,
+                    laid(at('hover'), card),
+                    made.has(theme) ? laid(at('accent-muted'), card) : at('canvas'),
+                ];
+                for (const ground of grounds)
+                    for (const [colour] of faces)
+                        if (contrast(colour, ground) < MARK) weak.push(`${colour} on ${ground}, ${theme.name}`);
+            }
+        }
+        expect(weak).toEqual([]);
+    });
+
+    it('needs no colour that had to move, and its accent does not look like a state', () => {
+        const faults = all.filter(
+            ({ theme, page, menu }) =>
+                page.moved.length || page.like !== null || menu?.moved || movedAccent(theme, true).length,
+        );
+        expect(faults.map(({ theme }) => theme)).toEqual([]);
+    });
+
+    it('never changes the colour of a state, on the page or in its menu', () => {
+        const state = /^--s-(success|attention|danger|info|done|violet|cell-(ok|bad|warn|info))/;
+        expect(Object.keys(tokens('dark')).filter((name) => state.test(name)).length).toBeGreaterThan(15);
+        const set = new Set(all.flatMap(({ page, menu }) => Object.keys({ ...page.set, ...menu?.set })));
+        expect([...set].filter((name) => state.test(name))).toEqual([]);
+    });
+
+    it('is never nearly the one before', () => {
+        for (const [at, theme] of surprises.entries()) if (at) expect(alike(theme, surprises[at - 1])).toBe(false);
     });
 });
 

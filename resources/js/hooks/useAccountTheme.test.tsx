@@ -906,7 +906,10 @@ it('holds back a change of a theme that is there when the choice was refused, un
             expect(listed(2)!.map((one) => one.key)).toEqual(['a', 'b']);
             await vi.waitFor(() => expect(people().people[1]).toEqual({ at: 92 }));
         } else if (which === 'account') {
+            theme.surpriseMe([]);
             theme.pickForAll('account');
+            // What was chosen shows, and no longer the theme that was only tried.
+            expect(root.style.getPropertyValue('--s-canvas')).toBe(kopi.page);
             await settled();
             expect(listed(2)).toBeNull();
             expect(kept().dark.theme.accent).toBe('#ab76f0');

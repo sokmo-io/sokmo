@@ -585,6 +585,20 @@ impl sokmo_engine::Runner for PausedCommand {
 pub const SECRET: &str = "s3cr/et&x<y";
 pub const DATABASE_URL: &str = "postgres://shop:remote-password@10.0.0.8:5432/shop";
 
+/// What Sokmo writes for an app with its own database, here or on another server. Later lines win.
+pub async fn own_environment(site: &Site, more: &str) -> laravel::Result<String> {
+    let host = match site.database_server_id {
+        Some(id) => app::models::Server::find_or_fail(id).await?.ip_address.to_string(),
+        None => "127.0.0.1".to_owned(),
+    };
+    let name = site.database_name();
+    let kind = site.database_program();
+    let (scheme, port) = (kind.connection().replace("pgsql", "postgres"), kind.port());
+    Ok(format!(
+        "DATABASE_URL={scheme}://{name}:x@{host}:{port}/{name}\nDB_URL=\"${{DATABASE_URL}}\"\n{more}\n"
+    ))
+}
+
 pub async fn environment_job(site: &Site) -> laravel::Result<app::jobs::PushEnvironment> {
     Ok(app::jobs::PushEnvironment {
         site_id: site.id,

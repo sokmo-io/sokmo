@@ -276,6 +276,26 @@
         transform: rotate(360deg);
     }
 }
+/* Another theme from "Surprise me" fades in. Presses go through to the page meanwhile, so nobody waits for it. */
+[data-fade]::view-transition {
+    pointer-events: none;
+}
+[data-fade]::view-transition-old(root),
+[data-fade]::view-transition-new(root) {
+    animation-duration: 180ms;
+    animation-timing-function: ease-out;
+}
+/* The die on the button rolls over the fade, and not as a pale double of itself. */
+[data-fade] .surprise-die {
+    view-transition-name: surprise-die;
+}
+[data-fade]::view-transition-old(surprise-die) {
+    display: none;
+}
+[data-fade]::view-transition-new(surprise-die),
+[data-fade]::view-transition-group(surprise-die) {
+    animation: none;
+}
 /* Entering never starts from nothing: 95% and transparent. --motion is 0 under reduced motion, so only the fade is left. */
 @keyframes cell-in {
     from {

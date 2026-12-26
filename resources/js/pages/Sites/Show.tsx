@@ -97,6 +97,7 @@ import { announce } from '@/lib/announce';
 import { asksToSetUp } from '@/lib/arrival';
 import { BuildPanel, BuildSummary } from '@/components/build/BuildPanel';
 import { protectionLook } from '@/lib/protection';
+import { USUAL_QUEUE } from '@/lib/queue';
 import { cn } from '@/lib/cn';
 import type {
     Daemon,
@@ -108,7 +109,7 @@ import type {
     RestartableDaemon,
     SiteDetail,
 } from '@/types/models';
-import type { SiteShowPageProps, SiteTab } from '@/types/pages';
+import type { SiteQueue, SiteShowPageProps, SiteTab } from '@/types/pages';
 import { named, Picker } from '@/components/Picker';
 
 function daemonLook(daemon: Daemon): StatusLook {
@@ -161,11 +162,13 @@ function SchedulerDetail({ daemon, onOpenLog }: { daemon: Daemon; onOpenLog: () 
 function ProcessRow({
     daemon,
     site,
+    queue,
     restart,
     onOpenLog,
 }: {
     daemon: Daemon;
     site: SiteDetail;
+    queue: SiteQueue;
     restart: ReactNode;
     onOpenLog: () => void;
 }) {
@@ -188,7 +191,7 @@ function ProcessRow({
             <Ident kind="unit" value={daemon.unit_name} showCopy className="text-[12.5px] text-fg-2" />
             {daemon.kind === 'worker' && (
                 <div className="-ml-[18px]">
-                    <WorkerDetail daemon={daemon} site={site} />
+                    <WorkerDetail daemon={daemon} site={site} queue={queue} />
                 </div>
             )}
             {daemon.kind === 'scheduler' && (daemon.checked_at || daemon.stopped_at) && (
@@ -300,6 +303,7 @@ export default function SitesShow({
     database_host,
     database_disk,
     database_login_change,
+    queue = USUAL_QUEUE,
     queue_status,
     worker_states,
     domains,
@@ -1165,6 +1169,7 @@ export default function SitesShow({
                 ) : tab === 'queue' ? (
                     <QueuePanel
                         site={site}
+                        queue={queue}
                         status={queue_status}
                         canDeploy={canDeploy}
                         worker={daemons.find((daemon) => daemon.kind === 'worker')}
@@ -1410,6 +1415,7 @@ export default function SitesShow({
                                                     <ProcessRow
                                                         daemon={daemon}
                                                         site={site}
+                                                        queue={queue}
                                                         restart={restartOf(daemon)}
                                                         onOpenLog={() => openTab('logs', '?source=scheduler')}
                                                     />
@@ -1463,7 +1469,7 @@ export default function SitesShow({
                                                     </div>
                                                     {daemon.kind === 'worker' && (
                                                         <div className="col-start-1">
-                                                            <WorkerDetail daemon={daemon} site={site} />
+                                                            <WorkerDetail daemon={daemon} site={site} queue={queue} />
                                                         </div>
                                                     )}
                                                     {daemon.kind === 'scheduler' &&

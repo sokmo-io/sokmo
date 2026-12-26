@@ -355,15 +355,49 @@ pub fn queue_sql(program: DatabaseKind, name: &str, columns: &str) -> Result<Opt
         })
     };
     let failed = |column: &str| kind("failed_jobs", column).is_some();
-    let Some(created) = kind("jobs", "created_at").filter(|_| failed("payload")) else {
-        return Ok(None);
+    // Another table can have the name too, such as `jobs` of a job board.
+    let waits = ["queue", "reserved_at"]
+        .iter()
+        .all(|column| kind("jobs", column).is_some());
+    let created = kind("jobs", "created_at").filter(|_| waits);
+    let fails = ["id", "queue", "payload", "failed_at"].into_iter().all(failed)
+        && ["exception", "error"].into_iter().any(failed);
+    let jobs = created.map(|created| waiting_sql(name, created));
+    let failures = fails.then(|| failures_sql(name, failed));
+    let missing = match (&jobs, &failures) {
+        (None, None) => return Ok(None),
+        (None, _) => "SELECT JSON_OBJECT('missing_table', 'jobs');\n",
+        (_, None) => "SELECT JSON_OBJECT('missing_table', 'failed_jobs');\n",
+        _ => "",
     };
+    Ok(Some(format!(
+        "SET SESSION time_zone = '+00:00';
+{}
+START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY;
+{missing}{}{}COMMIT;
+",
+        time_limit(program),
+        jobs.unwrap_or_default(),
+        failures.unwrap_or_default(),
+    )))
+}
+
+fn waiting_sql(name: &str, created: &str) -> String {
     let waiting = "MIN(IF(reserved_at IS NULL, created_at, NULL))";
     let oldest = if matches!(created, "timestamp" | "datetime") {
         format!("TIMESTAMPDIFF(SECOND, {waiting}, UTC_TIMESTAMP())")
     } else {
         format!("UNIX_TIMESTAMP() - {waiting}")
     };
+    format!(
+        "SELECT JSON_OBJECT('queue', queue, 'pending', COUNT(*) - COUNT(reserved_at), 'reserved', COUNT(reserved_at),
+    'oldest_seconds', GREATEST(0, {oldest})) FROM `{name}`.`jobs` GROUP BY queue;
+"
+    )
+}
+
+/// `failed` says whether the table has a column.
+fn failures_sql(name: &str, failed: impl Fn(&str) -> bool) -> String {
     let id = if failed("job_id") {
         "CAST(job_id AS CHAR)"
     } else if failed("uuid") {
@@ -372,28 +406,29 @@ pub fn queue_sql(program: DatabaseKind, name: &str, columns: &str) -> Result<Opt
         "CAST(id AS CHAR)"
     };
     let error = if failed("exception") { "exception" } else { "error" };
+    let connection = if failed("connection") {
+        "LEFT(`connection`, 1024)"
+    } else {
+        "NULL"
+    };
     let text = |key: &str| {
         format!(
             "IF(JSON_TYPE(JSON_EXTRACT(payload, '$.{key}')) = 'STRING', JSON_UNQUOTE(JSON_EXTRACT(payload, '$.{key}')), NULL)"
         )
     };
     let title = ["displayName", "display_name", "job"].map(text).join(",\n        ");
-    Ok(Some(format!(
-        "SET SESSION time_zone = '+00:00';
-{}
-START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY;
-SELECT JSON_OBJECT('queue', queue, 'pending', COUNT(*) - COUNT(reserved_at), 'reserved', COUNT(reserved_at),
-    'oldest_seconds', GREATEST(0, {oldest})) FROM `{name}`.`jobs` GROUP BY queue;
-SELECT JSON_OBJECT('queue', queue, 'failed', COUNT(*)) FROM `{name}`.`failed_jobs` GROUP BY queue;
-SELECT JSON_OBJECT('job_id', {id}, 'queue', queue,
+    // Two queues can differ only in the size of a letter, and most collations take them for one.
+    format!(
+        "SELECT JSON_OBJECT('queue', queue, 'failed', COUNT(*)) FROM `{name}`.`failed_jobs` GROUP BY queue;
+SELECT JSON_OBJECT('job_id', {id}, 'connection', {connection}, 'queue', queue,
     'failed_at', DATE_FORMAT(failed_at, '%Y-%m-%dT%H:%i:%s+00:00'), 'error', LEFT({error}, 8192),
     'name', LEFT(COALESCE(CASE WHEN OCTET_LENGTH(payload) <= 1048576 AND JSON_VALID(payload) THEN COALESCE(
         {title}) END, 'Unknown job'), 512))
     FROM `{name}`.`failed_jobs` ORDER BY failed_at DESC, id DESC LIMIT 50;
-COMMIT;
-",
-        time_limit(program)
-    )))
+SELECT JSON_OBJECT('origin', JSON_OBJECT('connection', MIN({connection}), 'queue', MIN(queue)))
+    FROM `{name}`.`failed_jobs` GROUP BY CAST({connection} AS BINARY), CAST(queue AS BINARY) LIMIT 51;
+"
+    )
 }
 
 #[derive(Default)]
@@ -407,15 +442,28 @@ struct Counts {
 #[derive(Serialize, Deserialize)]
 struct FailedJob {
     job_id: String,
+    connection: Option<String>,
     queue: String,
     failed_at: String,
     error: String,
     name: String,
 }
 
+#[derive(Serialize, Deserialize)]
+struct Origin {
+    connection: Option<String>,
+    queue: String,
+}
+
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum Line {
+    Missing {
+        missing_table: String,
+    },
+    Origin {
+        origin: Origin,
+    },
     Failure(FailedJob),
     Jobs {
         queue: String,
@@ -434,8 +482,15 @@ enum Line {
 pub fn read_queue(answer: Option<&str>) -> Option<String> {
     let mut queues: BTreeMap<String, Counts> = BTreeMap::new();
     let mut jobs = Vec::new();
+    let mut origins = Vec::new();
+    let mut missing = match answer {
+        Some(_) => vec![],
+        None => vec!["jobs".to_owned(), "failed_jobs".to_owned()],
+    };
     for line in answer.unwrap_or_default().lines() {
         match serde_json::from_str(line).ok()? {
+            Line::Missing { missing_table } => missing.push(missing_table),
+            Line::Origin { origin } => origins.push(origin),
             Line::Failure(job) => jobs.push(job),
             Line::Jobs {
                 queue,
@@ -462,7 +517,13 @@ pub fn read_queue(answer: Option<&str>) -> Option<String> {
         })
         .collect();
     let state = if answer.is_some() { "ready" } else { "missing" };
-    serde_json::to_string(&serde_json::json!({ "state": state, "queues": queues, "failed": jobs })).ok()
+    let mut report = serde_json::json!({
+        "state": state, "missing_tables": missing, "queues": queues, "failed": jobs,
+    });
+    if answer.is_some() {
+        report["origins"] = serde_json::json!(origins);
+    }
+    serde_json::to_string(&report).ok()
 }
 
 #[cfg(test)]
@@ -518,7 +579,7 @@ mod tests {
             + &find_sql(MYSQL, "shop").unwrap()
             + &sizes_sql(MYSQL, &["shop"]).unwrap()
             + &facts_sql(MYSQL, "shop").unwrap()
-            + &queue_sql(MYSQL, "shop", "jobs\tcreated_at\tint\nfailed_jobs\tpayload\tlongtext\n")
+            + &queue_sql(MYSQL, "shop", &format!("{JOBS}{FAILED}failed_jobs\terror\tlongtext\n"))
                 .unwrap()
                 .unwrap();
         assert_eq!(sql, include_str!("mysql/site.sql"));
@@ -556,10 +617,10 @@ mod tests {
 
     #[test]
     fn mariadb_gets_no_setting_that_only_mysql_knows() {
-        let columns = "jobs\tcreated_at\tint\nfailed_jobs\tpayload\tlongtext\n";
+        let columns = format!("{JOBS}{FAILED}");
         let sql = sizes_sql(MARIADB, &["shop"]).unwrap()
             + &facts_sql(MARIADB, "shop").unwrap()
-            + &queue_sql(MARIADB, "shop", columns).unwrap().unwrap()
+            + &queue_sql(MARIADB, "shop", &columns).unwrap().unwrap()
             + &find_sql(MARIADB, "shop").unwrap();
         assert!(!sql.contains("information_schema_stats_expiry") && !sql.contains("max_execution_time"));
         assert!(!sql.contains("user_attributes"));
@@ -631,20 +692,50 @@ mod tests {
         assert_eq!(read_facts("ERROR 1045"), None);
     }
 
+    const JOBS: &str = "jobs\tqueue\tvarchar\njobs\treserved_at\tint\njobs\tcreated_at\tint\n";
+    const FAILED: &str = "failed_jobs\tid\tbigint\nfailed_jobs\tqueue\ttext\nfailed_jobs\tpayload\tlongtext\n\
+                          failed_jobs\tfailed_at\ttimestamp\n";
+
     #[test]
     fn a_queue_is_read_with_the_columns_of_its_framework() {
-        let php = "jobs\tid\tbigint\njobs\tcreated_at\tint\nfailed_jobs\tid\tbigint\nfailed_jobs\tuuid\tvarchar\n\
-                   failed_jobs\tpayload\tlongtext\nfailed_jobs\texception\tlongtext\n";
-        let sql = queue_sql(MYSQL, "shop", php).unwrap().unwrap();
+        let php = format!("{JOBS}{FAILED}failed_jobs\tuuid\tvarchar\nfailed_jobs\texception\tlongtext\n");
+        let sql = queue_sql(MYSQL, "shop", &php).unwrap().unwrap();
         assert!(sql.contains("UNIX_TIMESTAMP() - MIN(") && sql.contains("COALESCE(uuid, CAST(id AS CHAR))"));
         assert!(sql.contains("LEFT(exception, 8192)"));
-        let rust = "jobs\tcreated_at\tdatetime\nfailed_jobs\tjob_id\tvarchar\nfailed_jobs\tpayload\tlongtext\n\
-                    failed_jobs\terror\tlongtext\n";
-        let sql = queue_sql(MYSQL, "shop", rust).unwrap().unwrap();
+        let jobs = JOBS.replace("created_at\tint", "created_at\tdatetime");
+        let rust = format!("{jobs}{FAILED}failed_jobs\tjob_id\tvarchar\nfailed_jobs\terror\tlongtext\n");
+        let sql = queue_sql(MYSQL, "shop", &rust).unwrap().unwrap();
         assert!(sql.contains("TIMESTAMPDIFF(SECOND, MIN(") && sql.contains("CAST(job_id AS CHAR)"));
         assert!(sql.contains("LEFT(error, 8192)"));
+        // Without the column nobody knows where a job came from.
+        assert!(sql.contains("'connection', NULL,"));
+        let from = format!("{rust}failed_jobs\tconnection\ttext\n");
+        let sql = queue_sql(MYSQL, "shop", &from).unwrap().unwrap();
+        assert!(sql.contains("'connection', LEFT(`connection`, 1024),"));
         assert_eq!(queue_sql(MYSQL, "shop", "").unwrap(), None);
+        // The table of a job board.
         assert_eq!(queue_sql(MYSQL, "shop", "jobs\tcreated_at\tint\n").unwrap(), None);
+    }
+
+    #[test]
+    fn each_table_is_read_without_the_other() {
+        // Without its error it is another table with this name.
+        assert_eq!(queue_sql(MYSQL, "shop", FAILED).unwrap(), None);
+        let jobs = queue_sql(MYSQL, "shop", &format!("{JOBS}{FAILED}")).unwrap().unwrap();
+        assert!(jobs.contains("JSON_OBJECT('missing_table', 'failed_jobs')") && !jobs.contains("`failed_jobs`"));
+        let failed = format!("{FAILED}failed_jobs\terror\tlongtext\n");
+        let failures = queue_sql(MYSQL, "shop", &failed).unwrap().unwrap();
+        assert!(failures.contains("JSON_OBJECT('missing_table', 'jobs')"));
+        assert!(!failures.contains("`jobs`") && failures.contains("`failed_jobs`"));
+        let jobs = queue_sql(MYSQL, "shop", JOBS).unwrap().unwrap();
+        assert!(jobs.contains("JSON_OBJECT('missing_table', 'failed_jobs')"));
+        assert!(jobs.contains("`jobs`") && !jobs.contains("`failed_jobs`"));
+        let answer = "{\"missing_table\": \"failed_jobs\"}\n\
+                      {\"queue\": \"mail\", \"pending\": 2, \"reserved\": 0, \"oldest_seconds\": 4}\n";
+        let report: serde_json::Value = serde_json::from_str(&read_queue(Some(answer)).unwrap()).unwrap();
+        assert_eq!(report["state"], "ready");
+        assert_eq!(report["missing_tables"], serde_json::json!(["failed_jobs"]));
+        assert_eq!(report["queues"][0]["pending"], 2);
     }
 
     #[test]
@@ -652,25 +743,29 @@ mod tests {
         let answer = r#"{"queue": "mail", "pending": 2, "reserved": 1, "oldest_seconds": 40}
 {"queue": "default", "failed": 1}
 {"queue": "mail", "failed": 3}
-{"job_id": "7", "queue": "mail", "failed_at": "2026-12-24T05:00:00+00:00", "error": "No\nroute", "name": "SendMail"}
+{"job_id": "7", "connection": "sqs", "queue": "mail", "failed_at": "2026-12-24T05:00:00+00:00", "error": "No\nroute", "name": "SendMail"}
+{"origin": {"connection": "sqs", "queue": "mail"}}
+{"origin": {"connection": null, "queue": "default"}}
 "#;
         let report: serde_json::Value = serde_json::from_str(&read_queue(Some(answer)).unwrap()).unwrap();
         assert_eq!(
             report,
             serde_json::json!({
                 "state": "ready",
+                "missing_tables": [],
+                "origins": [{"connection": "sqs", "queue": "mail"}, {"connection": null, "queue": "default"}],
                 "queues": [
                     {"queue": "default", "pending": 0, "reserved": 0, "failed": 1, "oldest_seconds": null},
                     {"queue": "mail", "pending": 2, "reserved": 1, "failed": 3, "oldest_seconds": 40},
                 ],
-                "failed": [{"job_id": "7", "queue": "mail", "failed_at": "2026-12-24T05:00:00+00:00",
+                "failed": [{"job_id": "7", "connection": "sqs", "queue": "mail", "failed_at": "2026-12-24T05:00:00+00:00",
                     "error": "No\nroute", "name": "SendMail"}],
             })
         );
         let missing: serde_json::Value = serde_json::from_str(&read_queue(None).unwrap()).unwrap();
         assert_eq!(
             missing,
-            serde_json::json!({"state": "missing", "queues": [], "failed": []})
+            serde_json::json!({"state": "missing", "missing_tables": ["jobs", "failed_jobs"], "queues": [], "failed": []})
         );
         assert_eq!(read_queue(Some("ERROR 1146")), None);
     }

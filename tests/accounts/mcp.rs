@@ -1028,9 +1028,32 @@ async fn queue_tools_check_team_and_scope_and_retry_only_one_id(app: Application
         "[redacted] [redacted]"
     );
     support::assert_no_secrets(&status);
+    update!(site {
+        environment: support::own_environment(&site, "").await?
+    })
+    .await?;
     let result = mcp(&app, Some(&deploy.plain_text), retry(site.id, "42")).await.json();
-    assert_eq!(result["result"]["structuredContent"]["job_id"], "42");
+    assert_eq!(result["result"]["structuredContent"]["job_id"], "42", "{result}");
     assert_eq!(runner.keys(), ["site.queue.status", "site.queue.retry"]);
+
+    // The app keeps its failures in another table than the one that was read.
+    let environment = support::own_environment(&site, "DB_QUEUE_FAILED_TABLE=dead_jobs").await?;
+    update!(site {
+        environment: environment
+    })
+    .await?;
+    let refused = mcp(&app, Some(&deploy.plain_text), retry(site.id, "42")).await.json();
+    assert_eq!(refused["result"]["isError"], true);
+    let said = refused["result"]["content"][0]["text"].to_string();
+    assert!(said.contains("may keep its failed jobs elsewhere"), "{said}");
+    update!(site {
+        environment_pending_at: laravel::now()
+    })
+    .await?;
+    let refused = mcp(&app, Some(&deploy.plain_text), retry(site.id, "42")).await.json();
+    let said = refused["result"]["content"][0]["text"].to_string();
+    assert!(said.contains("in progress for this site"), "{said}");
+    assert_eq!(runner.keys().len(), 2);
     Ok(())
 }
 
