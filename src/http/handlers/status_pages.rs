@@ -411,7 +411,7 @@ pub async fn show(Authenticated(user): Authenticated<User>, status_page: StatusP
         url: status_page::url(&status_page)?,
         json_url: status_page::json_url(&status_page)?,
         badge_url: status_page::badge_url(&status_page)?,
-        domain: DomainView::new(&status_page),
+        domain: DomainView::new(&status_page).await?,
         name: status_page.name,
         published: status_page.published,
         indexable: status_page.indexable,
@@ -512,7 +512,7 @@ pub async fn edit(Authenticated(user): Authenticated<User>, status_page: StatusP
 
     let team_id = status_page.team_id;
     let new_sites = new_sites(&status_page).await?;
-    let domain_status = DomainView::new(&status_page);
+    let domain_status = DomainView::new(&status_page).await?;
     let found = status_page.domain_addresses.0.clone();
     let page = SavedPage {
         look: Look::from(&status_page),

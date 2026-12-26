@@ -6,6 +6,7 @@ use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use app::actions::certificates::OwnServer;
 use app::actions::status_domains;
 use app::jobs::CheckStatusDomain;
 use app::models::{AuditLog, DomainState, Site, StatusPage, StatusPageSite, Team, TeamRole, User};
@@ -462,6 +463,120 @@ async fn a_proxy_and_a_missing_certificate_are_told_apart(app: Application) -> l
     let seen = inspect(&page).await?;
     assert_eq!(seen.domain_state, DomainState::Ready);
     assert!(seen.domain_https_since.is_none());
+    Ok(())
+}
+
+/// The panel's own server has no agent. With Nginx a file there says why.
+#[laravel::test(app = on_panel_host)]
+async fn a_page_says_why_its_domain_has_no_certificate(app: Application) -> laravel::Result<()> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+
+    let (user, _, _, mut page) = setup(Some(DOMAIN)).await?;
+    FakeDns::install(&app, Some(vec![PANEL_IP]));
+    let folder = tempfile::tempdir()?;
+    let owner = std::fs::metadata(folder.path())?.uid();
+    app.swap(OwnServer::fake(folder.path().into(), owner));
+    let now = laravel::now().timestamp();
+    update!(page {
+        domain_state: DomainState::Ready,
+        domain_https_since: now
+    })
+    .await?;
+    let path = format!("/status-pages/{}", page.public_id);
+    let reason = async || {
+        let shown = app.get(&path).acting_as(&user).await.assert_inertia();
+        shown.page().props["page"]["domain"]["certificate"].clone()
+    };
+    assert_eq!(reason().await, Value::Null, "there is no file, as with Caddy");
+
+    let file = folder.path().join(DOMAIN);
+    let text = "here=yes\nnext=1766700900\ntried=1766700000\nby=https://acme-v02.api.letsencrypt.org/directory\n\
+                type=connection\nsaid=203.0.113.99: Fetching http://status.example.com/x: Connection refused\n";
+    std::fs::write(&file, text)?;
+    std::fs::set_permissions(&file, PermissionsExt::from_mode(0o644))?;
+    let known = reason().await;
+    assert_eq!(
+        known["text"],
+        "Let's Encrypt reached 203.0.113.99 at the last try, and that is not this server. The DNS of status.example.com \
+         does not name it now. It can take some hours until everybody sees the change."
+    );
+    let old: std::net::IpAddr = "203.0.113.99".parse().unwrap();
+    let addresses = page.domain_addresses.0.clone();
+    update!(page {
+        domain_addresses: vec![old]
+    })
+    .await?;
+    assert_eq!(
+        reason().await["text"],
+        "Let's Encrypt reached 203.0.113.99 at the last try, and that is not this server. Remove this address from the \
+         DNS of status.example.com. It can take some hours until everybody sees the change."
+    );
+    update!(page {
+        domain_addresses: addresses
+    })
+    .await?;
+    assert_eq!(known["next"], "2025-12-25T22:15:00Z");
+    let form = app.get(format!("{path}/edit")).acting_as(&user).await.assert_inertia();
+    assert_eq!(form.page().props["domain_status"]["certificate"], known);
+
+    // Only a small plain file that nobody else could write counts.
+    std::fs::set_permissions(&file, PermissionsExt::from_mode(0o666))?;
+    assert_eq!(reason().await, Value::Null);
+    std::fs::set_permissions(&file, PermissionsExt::from_mode(0o644))?;
+    std::fs::write(&file, format!("{text}{}", "x".repeat(5_000)))?;
+    assert_eq!(reason().await, Value::Null);
+    std::fs::write(folder.path().join("elsewhere"), text)?;
+    std::fs::remove_file(&file)?;
+    symlink(folder.path().join("elsewhere"), &file)?;
+    assert_eq!(reason().await, Value::Null);
+    std::fs::remove_file(&file)?;
+    std::fs::write(&file, text)?;
+    assert_eq!(reason().await, known);
+    app.swap(OwnServer::fake(folder.path().into(), owner + 1));
+    assert_eq!(reason().await, Value::Null);
+    app.swap(OwnServer::fake(folder.path().into(), owner));
+
+    // Once visitors reach it, an old file says nothing.
+    update!(page { domain_live_at: now }).await?;
+    assert_eq!(reason().await, Value::Null);
+    Ok(())
+}
+
+/// Its own address is no other server while the DNS does not say which one it has.
+#[laravel::test(app = on_panel_host)]
+async fn a_panel_that_does_not_know_its_address_blames_no_other_server(app: Application) -> laravel::Result<()> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let (user, _, _, mut page) = setup(Some(DOMAIN)).await?;
+    let dns = FakeDns::install(&app, Some(vec![PANEL_IP]));
+    dns.forget_the_panel();
+    let now = laravel::now().timestamp();
+    update!(page {
+        domain_state: DomainState::Ready,
+        domain_https_since: now
+    })
+    .await?;
+    let folder = tempfile::tempdir()?;
+    let file = folder.path().join(DOMAIN);
+    std::fs::write(
+        &file,
+        "here=yes\ntried=1766700000\ntype=connection\nsaid=203.0.113.7: Fetching http://status.example.com/x: Timeout\n",
+    )?;
+    std::fs::set_permissions(&file, PermissionsExt::from_mode(0o644))?;
+    app.swap(OwnServer::fake(
+        folder.path().into(),
+        std::fs::metadata(folder.path())?.uid(),
+    ));
+
+    let shown = app
+        .get(format!("/status-pages/{}", page.public_id))
+        .acting_as(&user)
+        .await;
+    assert_eq!(
+        shown.assert_inertia().page().props["page"]["domain"]["certificate"]["text"],
+        "Let's Encrypt gets no answer from 203.0.113.7 on port 80. Open the port in the firewall of the server and at \
+         its provider."
+    );
     Ok(())
 }
 

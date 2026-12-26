@@ -437,7 +437,8 @@ write /usr/local/sbin/sokmo-certificates 755 <<'EOF' || true
 # Managed by Sokmo. Gets a certificate for every name in /etc/nginx/sites that has none, and
 # removes those of names that no site has any more. On the panel's server it also asks the
 # panel for the domains of status pages. Each name has its own, so one that fails
-# or comes later changes nothing for the others. certbot.timer renews them.
+# or comes later changes nothing for the others. certbot.timer renews them. For each name without one,
+# /var/lib/sokmo-certificates/why has a file that says why, which the panel shows.
 #   sokmo-certificates           what sokmo-certificates.service runs
 #   sokmo-certificates install   what certbot runs after each new certificate
 set -Eeuo pipefail
@@ -466,15 +467,46 @@ leads_here() {
         echo "$1"
 }
 
-reason() { # the one line of certbot's output that says why
-    awk '/Detail:/ { detail = $0 } /unexpected error occurred:$/ { getline; error = $0 } { last = $0 }
-        END { $0 = detail ? detail : error ? error : last; $1 = $1; print substr($0, 1, 300) }'
+reason() { # from certbot's output, the authority's word for the problem and the one line that says why
+    awk '/^ *Type: / { type = $2 }
+        /^ *Detail: / { detail = $0; sub(/^ *Detail: */, "", detail) }
+        /unexpected error occurred:$/ { getline; error = $0 }
+        !/^(Ask for help |Saving debug log |$)/ { last = $0 }
+        END { $0 = detail ? detail : error ? error : last; $1 = $1
+            print "type=" (detail ? type : ""); print "said=" substr($0, 1, 600) }'
+}
+
+# What the panel shows. Everybody may read it, and it has nothing secret. The next try is this many
+# minutes after the last one, or sooner when the name leads here again. No certificate waits for this:
+# what fails here is only told.
+tell() { # <name> <yes or no: it leads here> <minutes> [what the last order gave]
+    save_reason "$@" || echo "The reason for $1 could not be saved in $state/why, so the panel does not show it"
+}
+
+save_reason() { # as `tell`. After `||` bash stops at no error by itself, so each step says it.
+    local file=$state/why/$1 last=${4:-} tried new
+    tried=$(stat -c %Y "$state/tried/$1") || return 1
+    if [[ -n $last ]]; then
+        last=tried=$tried$'\n'$last
+    elif grep -qxF "tried=$tried" "$file" 2>/dev/null; then
+        # Only what belongs to the last try. One that was cut off has left no reason.
+        last=$(grep -E '^(tried|by|type|said)=' "$file") || return 1
+    fi
+    new=$(printf 'here=%s\nnext=%s\n%s' "$2" $((tried + $3 * 60)) "$last")
+    if [[ -f $file && $(<"$file") == "$new" ]]; then return 0; fi
+    (umask 022 && printf '%s\n' "$new" >"$state/why/.new") || return 1
+    mv -fT "$state/why/.new" "$file"
+}
+
+forget() { # <name>
+    rm -f "$state/why/$1" || echo "The old reason for $1 could not be removed from $state/why"
 }
 
 order() { # <name>
-    local name=$1 tried=$state/tried/$1 times=0 wait=0 output
+    local name=$1 tried=$state/tried/$1 times=0 wait=0 here_now=no output why
     if [[ -e $tried ]]; then times=$(<"$tried"); fi
     if [[ $'\n'$here$'\n' == *$'\n'"$name"$'\n'* ]]; then
+        here_now=yes
         wait=$((times * 15))
     elif [[ -e $tried ]]; then
         # A server that cannot reach itself by its own names still gets there, only slowly.
@@ -482,18 +514,31 @@ order() { # <name>
     else
         echo "$name does not lead to this server yet"
         echo 0 >"$tried"
+        tell "$name" no 360
         return 0
     fi
     if ((wait > 360)); then wait=360; fi
-    if ((wait > 0)) && (($(minutes_since "$tried") < wait)); then return 0; fi
+    if ((wait > 0)) && (($(minutes_since "$tried") < wait)); then
+        tell "$name" "$here_now" "$wait"
+        return 0
+    fi
     if output=$(certbot certonly --config /etc/letsencrypt/sokmo.ini --cert-name "$name" -d "$name" 2>&1); then
         # certbot runs the hook only for a new one. This one can be left from a site of before.
         [[ -s $certificates/$name.pem ]] || RENEWED_LINEAGE=/etc/letsencrypt/live/$name "$0" install
         echo "$name has its certificate"
         rm -f "$tried"
+        forget "$name"
     elif [[ $output != *'Another instance of Certbot'* ]]; then
-        echo "$name has no certificate: $(reason <<<"$output")"
-        echo $((times + 1)) >"$tried"
+        why=$(reason <<<"$output") || why='said=its output could not be read'
+        output=${why#*said=}
+        echo "$name has no certificate: ${output:0:300}"
+        # First the old reason: it does not belong to this try.
+        forget "$name"
+        echo $((++times)) >"$tried"
+        wait=360
+        if [[ $here_now == yes ]] && ((times < 24)); then wait=$((times * 15)); fi
+        tell "$name" "$here_now" "$wait" "by=$(awk '$1 == "server" { print $3; exit }' /etc/letsencrypt/sokmo.ini)
+$why"
     fi
 }
 
@@ -503,6 +548,7 @@ sleep 0.3
 before=$(stat -c %y "$sites")
 
 mkdir -p "$state/tried" "$state/gone"
+(umask 022 && mkdir -p "$state/why") || echo "The panel cannot show why a name has no certificate"
 # While the panel does not answer, the names of the last time stay.
 if [[ -s $state/ask ]] && curl -fsS --max-time 10 -o "$state/asked.new" "$(<"$state/ask")?all=1" 2>/dev/null; then
     mv -f "$state/asked.new" "$state/asked"
@@ -512,8 +558,13 @@ missing=()
 while read -r name; do
     [[ $name =~ ^[a-z0-9-]+(\.[a-z0-9-]+)+$ && -z ${wanted[$name]:-} ]] || continue
     wanted[$name]=1
-    rm -f "$state/gone/$name"
-    [[ -s $certificates/$name.pem ]] || missing+=("$name")
+    if [[ -s $certificates/$name.pem ]]; then
+        rm -f "$state/gone/$name"
+        forget "$name"
+    else
+        rm -f "$state/gone/$name"
+        missing+=("$name")
+    fi
 done < <(
     find "$sites" -maxdepth 1 -name '*.conf' -exec awk '$1 == "server_name" { gsub(/;/, ""); for (i = 2; i <= NF; i++) print $i }' {} +
     if [[ -s $state/asked ]]; then cat "$state/asked" && echo; fi
@@ -546,6 +597,7 @@ for file in "$certificates"/*.pem "$state"/tried/*; do
         : >"$state/gone/$name"
     elif (($(minutes_since "$state/gone/$name") >= 60)); then
         rm -f "$certificates/$name.pem" "$state/tried/$name"
+        forget "$name"
         if [[ -e /etc/letsencrypt/renewal/$name.conf ]]; then
             certbot delete --quiet --non-interactive --cert-name "$name"
         fi

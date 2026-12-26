@@ -415,6 +415,7 @@ async fn a_look_without_an_answer_changes_nothing(app: Application) -> laravel::
         records: vec![],
         wrong: vec![],
         advice: None,
+        certificate: None,
     };
     let mut seen = [look(OLD, Seen::Unknown, None)];
     site_arrival::remember(&before, &mut seen).await?;

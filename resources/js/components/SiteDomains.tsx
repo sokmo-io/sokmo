@@ -6,6 +6,7 @@ import { ConfirmButton } from '@/components/Actions';
 import { ArrivalCard, ArrivalRow } from '@/components/arrival/ArrivalCard';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
+import { CertificateTimes, certificateText } from '@/components/CertificateReason';
 import { CheckboxCard } from '@/components/Checkbox';
 import { Dialog } from '@/components/Dialog';
 import { Choice, Field, TextInput } from '@/components/Field';
@@ -119,6 +120,14 @@ export function domainLook(
             };
         }
         case 'certificate':
+            if (check.certificate) {
+                return {
+                    ...(check.certificate.waits
+                        ? { tone: 'info', label: 'Certificate on its way' }
+                        : { tone: 'warn', label: 'No certificate yet' }),
+                    help: certificateText(check.certificate),
+                };
+            }
             return {
                 tone: 'info',
                 label: 'Certificate on its way',
@@ -504,6 +513,7 @@ function DomainSheet({
                     {look.help && (
                         <div className="text-[12.5px] leading-relaxed text-fg-muted">
                             <p className="[overflow-wrap:anywhere]">{look.help}</p>
+                            {check?.certificate && <CertificateTimes reason={check.certificate} className="mt-1" />}
                             {needsRecord(check) && check && <RecordsToAdd {...check} />}
                         </div>
                     )}
@@ -575,6 +585,7 @@ function DomainRow({
             {showState && look.help && (
                 <div className="text-[12px] leading-relaxed text-fg-muted">
                     <p className="prose-width [overflow-wrap:anywhere]">{look.help}</p>
+                    {check?.certificate && <CertificateTimes reason={check.certificate} className="mt-0.5" />}
                     {needsRecord(check) && check && <RecordsToAdd {...check} />}
                 </div>
             )}

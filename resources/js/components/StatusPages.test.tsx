@@ -564,6 +564,22 @@ it('says what the panel sees of a domain and what to do', () => {
         [{ state: 'ready', https_since: '2026-12-22T01:00:00Z' }, {}, 'sets up HTTPS now'],
         [{ state: 'ready', https_since: '2026-12-22T00:50:00Z' }, {}, 'HTTPS does not work yet'],
         [
+            {
+                state: 'ready',
+                https_since: '2026-12-22T00:50:00Z',
+                certificate: {
+                    waits: false,
+                    text: 'Let’s Encrypt says:',
+                    said: 'forbidden by policy',
+                    until: null,
+                    tried: '2026-12-22T01:00:00Z',
+                    next: '2026-12-22T01:15:00Z',
+                },
+            },
+            {},
+            'No certificate yetLet’s Encrypt says: “forbidden by policy”Last try 5',
+        ],
+        [
             { state: 'ready', https_since: '2026-12-22T00:50:00Z', unanswered: true },
             {},
             'visitors see the page at the panel’s address',

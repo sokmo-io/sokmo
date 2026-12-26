@@ -149,4 +149,4 @@ The same server and method, both with Sokmo's own configuration. Each was measur
 - **A site that takes longer than 10 seconds to start** shows a 502. An app that is stopped shows it after 10 seconds. Caddy waits for 30 seconds in both cases, because it cannot tell an old process that still works from an app that is away.
 - **A server with IPv6 switched off in the kernel** cannot start Nginx, because it listens on both.
 - **Every process of Nginx can read every certificate's key**, as every process of Caddy can.
-- **The panel** does not show why a name has no certificate. The reason is in `journalctl -u sokmo-certificates`.
+- **A server whose `sokmo-certificates` is older than sokmo-agent 0.17.0** does not tell the panel why a name has no certificate. The reason is in `journalctl -u sokmo-certificates`.

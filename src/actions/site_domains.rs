@@ -15,6 +15,7 @@ use sokmo_engine::target::MAX_ALIASES;
 use sokmo_engine::{CloudflareNetworks, HealthChecker, agent, www_counterpart};
 use url::Url;
 
+use crate::actions::certificates::{self, CertificateReason};
 use crate::actions::site_arrival::{self, Behind};
 use crate::actions::{environments, sites};
 use crate::jobs::{ChangeMainDomain, SetUpSite};
@@ -364,6 +365,8 @@ pub struct DomainCheck {
     pub wrong: Vec<dns::WrongRecord>,
     /// Which records to change, while they lead somewhere else.
     pub advice: Option<String>,
+    /// Why there is no certificate yet, as far as the server knows it.
+    pub certificate: Option<CertificateReason>,
 }
 
 impl DomainCheck {
@@ -381,7 +384,10 @@ impl DomainCheck {
                 let advice = self.advice.as_deref().unwrap_or_default();
                 format!("{name} does not lead to this server yet. {advice}")
             }
-            Seen::Certificate => format!("{name} does not answer over HTTPS yet. Wait for its certificate."),
+            Seen::Certificate => match &self.certificate {
+                Some(reason) if !reason.waits => format!("{name} has no certificate yet. {}", reason.sentence()),
+                _ => format!("{name} does not answer over HTTPS yet. Wait for its certificate."),
+            },
             Seen::Unknown => format!("Sokmo could not look up {name}. Try again."),
         })
     }
@@ -403,6 +409,7 @@ pub async fn check_all(
     })
     .await?;
     Box::pin(site_arrival::remember(site, &mut seen)).await?;
+    Box::pin(certificates::explain(site, &mut seen, server, remote)).await?;
     Ok(seen)
 }
 
@@ -466,6 +473,7 @@ async fn check(
         wrong: found.wrong,
         // A proxy's own addresses are right.
         advice: found.advice.filter(|_| state == Seen::Elsewhere),
+        certificate: None,
         state,
         name,
     }

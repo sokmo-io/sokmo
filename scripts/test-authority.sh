@@ -22,6 +22,7 @@ start() {
     command -v pebble >/dev/null || DEBIAN_FRONTEND=noninteractive apt-get install -yq pebble >/dev/null
     install -d -m 700 "$work"
     cp -p "$config" "$work/before.ini"
+    printf '%s\n' "$@" >"$work/names"
     openssl req -x509 -newkey rsa:2048 -nodes -days 7 -subj "/CN=Sokmo test $RANDOM" -addext subjectAltName=DNS:localhost \
         -keyout "$work/key.pem" -out "$work/certificate.pem" 2>/dev/null
     cat >"$work/config.json" <<EOF
@@ -51,8 +52,12 @@ stop() {
     for file in $(grep -lsF "$address" /etc/letsencrypt/renewal/*.conf || true); do
         name=$(basename "$file" .conf)
         certbot delete --non-interactive --cert-name "$name" >/dev/null 2>&1
-        rm -f "/etc/nginx/certificates/$name.pem" /var/lib/sokmo-certificates/{tried,gone}/"$name"
+        rm -f "/etc/nginx/certificates/$name.pem" /var/lib/sokmo-certificates/{tried,gone,why}/"$name"
     done
+    # The names that got no certificate have no such file, and their next order would wait.
+    if [[ -e $work/names ]]; then
+        while read -r name; do rm -f /var/lib/sokmo-certificates/{tried,gone,why}/"$name"; done <"$work/names"
+    fi
     rm -rf "/etc/letsencrypt/accounts/${address/:/_}" "/etc/letsencrypt/accounts/$address"
     systemctl stop "$unit" 2>/dev/null || true
     rm -f "$trusted-server.crt" "$trusted-root.crt"

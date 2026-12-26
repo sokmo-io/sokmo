@@ -54,6 +54,7 @@
 pub mod agent;
 pub mod arrival;
 pub mod build;
+pub mod certificate;
 pub mod database;
 pub mod database_programs;
 pub mod deploy;

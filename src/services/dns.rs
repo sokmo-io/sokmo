@@ -87,6 +87,11 @@ impl Addresses {
         !found.is_empty() && found.iter().all(|address| self.has(address))
     }
 
+    /// Whether this address is surely another machine. Nobody can say that without knowing one's own.
+    pub fn is_elsewhere(&self, address: &IpAddr) -> bool {
+        !(self.offered.is_empty() && self.accepted.is_empty()) && !self.has(address)
+    }
+
     /// Those of `found` that lead somewhere else.
     pub fn wrong(&self, found: &[IpAddr]) -> Vec<WrongRecord> {
         found

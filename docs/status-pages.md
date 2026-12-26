@@ -59,6 +59,7 @@ A subdomain is the better choice: its record names the panel, so it stays right 
 | Points somewhere else | There is a record, but it leads to the address you see there | Change or remove that record. When only one of several is wrong, the panel names that one. An old `AAAA` record beside a right `A` record counts too |
 | Behind a proxy | The record leads to a proxy or CDN that passes visitors on to the panel | Turn the proxy off for this record, often called "DNS only". Behind a proxy the panel cannot get a certificate |
 | The record is right | The panel sets up HTTPS, or waits until you publish the page | Nothing, or publish |
+| No certificate yet | Let's Encrypt gave no certificate. The panel shows the reason and when it asks again. Only when the panel's server uses Nginx | Do what the reason says |
 | HTTPS does not work yet | The record is right for more than 10 minutes, but the page does not open | See below |
 | No answer from the DNS | The DNS servers of your domain give the panel no answer | Nothing when it is short. Otherwise look at the company where your domain has its DNS |
 
@@ -70,6 +71,7 @@ When the DNS gives no answer for three hours, the panel no longer sends visitors
 2. **Look at the last update of the panel** in Settings, About. The update sets up the web server for this in its last steps. If it stopped before the end, [update over SSH](../ops/README.md#update-over-ssh) once.
 3. **Look for a `CAA` record** on your domain. It lists who may give out certificates. Let's Encrypt has to be in it (`letsencrypt.org`), or there must be none.
 4. **Read the web server's log** on the panel's server: `sudo journalctl -u caddy --since "15 minutes ago" | grep status.example.com`, or with Nginx `sudo journalctl -u sokmo-certificates --since "15 minutes ago"`. Let's Encrypt gives a limited number of certificates for a domain each week, and the log says so when that is the reason.
+5. **Ask again at once** after you repaired something, when the panel's server uses Nginx: `sudo rm /var/lib/sokmo-certificates/tried/status.example.com`. It asks within a minute. Otherwise it waits until the time that the panel shows. This helps only when the server reaches itself under the name. When the panel says that it does not, leave the file there: without it the server waits another six hours.
 
 The panel visits `https://` and your domain itself before it sends visitors there. If its server cannot open its own public address, which some home and office networks do not allow, it stays at "HTTPS does not work yet" and the old address keeps working.
 
