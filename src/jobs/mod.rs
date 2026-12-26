@@ -7,6 +7,7 @@ mod change_site_php;
 mod check_live_release;
 mod check_sites;
 mod check_status_domain;
+mod clear_leftovers;
 mod collect_server_metrics;
 mod connect_server_pair;
 mod create_droplet;
@@ -44,6 +45,7 @@ pub use change_site_php::ChangeSitePhp;
 pub use check_live_release::CheckLiveRelease;
 pub use check_sites::CheckSites;
 pub use check_status_domain::CheckStatusDomain;
+pub use clear_leftovers::ClearLeftovers;
 pub use collect_server_metrics::CollectServerMetrics;
 pub use connect_server_pair::ConnectServerPair;
 pub use create_droplet::CreateDroplet;
@@ -133,6 +135,7 @@ mod tests {
         }
         for job in [
             CheckLiveRelease::options(),
+            ClearLeftovers::options(),
             CollectServerMetrics::options(),
             CheckSites::options(),
             CheckStatusDomain::options(),

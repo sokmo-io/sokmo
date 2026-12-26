@@ -82,7 +82,7 @@ impl RevokeDatabaseAccess {
 impl RevokeDatabaseAccess {
     async fn close(&self, remote: &dyn Remote, server: &Server) -> laravel::Result<()> {
         let connection = remote.connect(server).await?;
-        databases::revoke(&connection, self.database.clone(), false).await
+        databases::revoke(&connection, self.database.clone()).await
     }
 
     async fn record(&self, result: &str) -> laravel::Result<()> {

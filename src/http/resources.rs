@@ -10,9 +10,11 @@ use laravel::prelude::*;
 use laravel::time::{Dates, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sokmo_engine::copies::AgreedCopy;
 use sokmo_engine::database::DatabaseKind;
 use sokmo_mcp::ToolName;
 
+use crate::actions::database_copies::{self, Others};
 use crate::actions::diary_reasons::hide_secrets;
 use crate::actions::health::Unchecked;
 use crate::actions::site_protection;
@@ -27,6 +29,7 @@ use crate::models::{
     Project, ProtectionMode, Provider, RestoreLine, RestoreStatus, Runtime, Server, ServerMetric, ServerRole,
     ServerStatus, SetupStatus, Site, SiteStatus, TeamRole, VisitorAnswer, VisitorQuestion, short_sha,
 };
+use crate::services::remote::Remote;
 use crate::support::counted;
 
 /// What the page says instead of offering a restore.
@@ -246,7 +249,10 @@ pub struct DatabaseCopy {
     pub backup_at: Timestamp,
     /// Since when it is the site's old one. Null for a restored one that the site does not use.
     pub switched_at: Option<Timestamp>,
+    /// When the restore or the switch measured it.
     pub bytes: Option<i64>,
+    /// What the dialog sends back: whoever agrees to the name agrees to the database of this job.
+    pub made: Vec<AgreedCopy>,
 }
 
 impl From<&BackupRestore> for DatabaseCopy {
@@ -258,6 +264,7 @@ impl From<&BackupRestore> for DatabaseCopy {
             unsure,
             backup_at: restore.backup_at,
             switched_at: restore.switched_at.filter(|_| live && !unsure),
+            made: restore.made(),
             bytes: if unsure {
                 None
             } else if live {
@@ -266,6 +273,64 @@ impl From<&BackupRestore> for DatabaseCopy {
                 restore.restored_bytes
             },
         }
+    }
+}
+
+/// The copies of a site's database as its server says them now.
+#[derive(Serialize, Default)]
+pub struct OtherCopies {
+    /// Those that no [`DatabaseCopy`] describes. `None`: the server should know it, and did not say it. Or there are
+    /// too many.
+    pub copies: Option<Vec<OtherCopy>>,
+    /// The one of [`DatabaseCopy`]. `None`: it is not there, and what has its name now is in `copies`.
+    pub known: Option<KnownCopy>,
+    /// Two of them are the ones that [`DatabaseCopy::unsure`] names as one.
+    pub both: bool,
+    /// More than one removal takes.
+    pub too_many: bool,
+}
+
+#[derive(Serialize)]
+pub struct OtherCopy {
+    pub name: String,
+    /// The job that made it, for [`DatabaseCopy::made`].
+    pub job: String,
+    pub bytes: Option<u64>,
+}
+
+#[derive(Serialize)]
+pub struct KnownCopy {
+    /// Its size now.
+    pub bytes: Option<u64>,
+}
+
+impl OtherCopies {
+    /// `None` when nobody can say it: an older agent, or a program without a mark on a copy.
+    pub async fn load(site: &Site) -> laravel::Result<Option<Self>> {
+        let remote = laravel::resolve::<dyn Remote>().await?;
+        Ok(match Box::pin(database_copies::others(&*remote, site)).await? {
+            Others::NotAsked => None,
+            Others::Silent => Some(Self::default()),
+            Others::TooMany => Some(Self {
+                too_many: true,
+                ..Self::default()
+            }),
+            Others::Known { copies, known, both } => Some(Self {
+                both,
+                known: known.map(|copy| KnownCopy { bytes: copy.bytes }),
+                too_many: false,
+                copies: Some(
+                    copies
+                        .into_iter()
+                        .map(|copy| OtherCopy {
+                            name: copy.name,
+                            job: copy.job,
+                            bytes: copy.bytes,
+                        })
+                        .collect(),
+                ),
+            }),
+        })
     }
 }
 

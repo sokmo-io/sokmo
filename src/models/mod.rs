@@ -30,6 +30,7 @@ mod project;
 pub use project::{Project, ProjectPolicy};
 mod release;
 mod remembered_device;
+mod restore_leftover;
 mod server;
 mod server_change;
 mod server_database;
@@ -91,6 +92,7 @@ pub use owed_notice::OwedNotice;
 pub use passkey::Passkey;
 pub use release::{Release, ReleaseFactory, artifact_digest, short_sha};
 pub use remembered_device::RememberedDevice;
+pub use restore_leftover::{LeftoverReason, RestoreLeftover};
 pub use server::{
     AgentPhase, ClaimedKey, POSTGRES_DEFAULT, POSTGRES_VERSIONS, PROVISION_STEPS, PostgresChoice, PostgresVersion,
     Provider, ProvisionStep, Server, ServerFactory, ServerPolicy, ServerRole, ServerStatus, WebServer,

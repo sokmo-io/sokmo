@@ -701,6 +701,7 @@ it.each(['local', 'server', 'none'] as const)('confirms and retries site deletio
     page.url = '/sites/shop/settings';
     history.replaceState(null, '', page.url);
     const remove = vi.spyOn(router, 'delete').mockImplementation(() => {});
+    vi.spyOn(router, 'reload').mockImplementation((options) => options?.onFinish?.({} as never));
     renderSite(database);
     click('Delete site');
     const dialog = document.querySelector('dialog[open]')!;
@@ -743,6 +744,7 @@ it.each(['local', 'server', 'none'] as const)('confirms and retries site deletio
                 drop_database: database !== 'none',
                 forget: false,
                 logins: [],
+                ...(database !== 'none' && { database_copies: [] }),
             },
         }),
     );

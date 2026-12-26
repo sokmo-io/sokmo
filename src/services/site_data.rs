@@ -49,7 +49,8 @@ impl Report {
     }
 }
 
-/// Which of these databases there are in PostgreSQL on the site's own server. Every login may read the names.
+/// Which of these databases there are in PostgreSQL on the site's own server, as `name|comment`. Every login may
+/// read both. The comment says which site and which job made a copy.
 pub fn names(site: &SiteTarget, agent: bool, names: &[&str]) -> RemoteCommand {
     let names: Vec<_> = names.iter().map(|name| format!("'{name}'")).collect();
     RemoteCommand {
@@ -58,7 +59,8 @@ pub fn names(site: &SiteTarget, agent: bool, names: &[&str]) -> RemoteCommand {
         display: "Read the names of the site's databases".into(),
         stdin: Some(
             format!(
-                "SET search_path = pg_catalog;\nSELECT datname FROM pg_database WHERE datname IN ({});\n",
+                "SET search_path = pg_catalog;\nSELECT datname || '|' || translate(coalesce(shobj_description(oid, \
+                 'pg_database'), ''), E'\\n\\r', '  ') FROM pg_database WHERE datname IN ({});\n",
                 names.join(",")
             )
             .into_bytes(),
@@ -285,7 +287,8 @@ mod tests {
         assert!(command.script.starts_with("exec sudo -n -u store /usr/bin/dash -c "));
         assert_eq!(
             String::from_utf8(command.stdin.unwrap()).unwrap(),
-            "SET search_path = pg_catalog;\nSELECT datname FROM pg_database WHERE datname IN \
+            "SET search_path = pg_catalog;\nSELECT datname || '|' || translate(coalesce(shobj_description(oid, \
+             'pg_database'), ''), E'\\n\\r', '  ') FROM pg_database WHERE datname IN \
              ('store_2','store_2_before_20261226_101500');\n"
         );
     }

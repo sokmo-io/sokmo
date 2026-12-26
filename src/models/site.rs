@@ -63,6 +63,12 @@ pub struct Site {
     #[default]
     #[serde(skip)]
     pub drop_database: bool,
+    /// The copies of its database that a person saw, and that go too.
+    #[serde(skip)]
+    pub drop_copies: Option<Json<Vec<sokmo_engine::copies::AgreedCopy>>>,
+    /// What the database server deleted, while the site itself is still there.
+    #[serde(skip)]
+    pub dropped_databases: Option<Json<Vec<String>>>,
     #[serde(skip)]
     pub removal_error: Option<String>,
     pub database_role: Option<String>,

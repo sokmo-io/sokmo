@@ -475,3 +475,45 @@ fn a_site_gets_its_database_and_loses_it_again() {
     fixture.sql(&sokmo_engine::mysql::drop_sql(&own.name, &hosts).unwrap());
     assert_eq!(found(&own), Found::Nothing);
 }
+
+/// Neither program has a mark on a copy, so the answer says that nobody knows.
+#[test]
+#[ignore = "needs a real MySQL or MariaDB"]
+fn what_is_there_beside_the_database_is_not_known() {
+    let fixture = Fixture::new();
+    let site = DatabaseIdentity {
+        name: "sokmo_test_marked".into(),
+        owner: "owner-2".into(),
+        kind: fixture.site.kind,
+    };
+    let look = |site: &DatabaseIdentity| {
+        let ask = sokmo_engine::copies::AskCopies {
+            database: site.clone(),
+            job: None,
+        };
+        crate::copies::execute(&fixture.host, &serde_json::to_vec(&ask).unwrap())
+    };
+    assert!(look(&site).is_err());
+    let source = "203.0.113.7".parse().unwrap();
+    let password = "OnlyAnExample0123456789abcdefghi";
+    let sql = sokmo_engine::mysql::create_sql(site.kind, &site.name, password, &site.owner, source, false, &[]);
+    fixture.sql(&sql.unwrap());
+    let found = look(&site).unwrap();
+    assert_eq!((found.live, found.copies), (true, None));
+    let mut other = site.clone();
+    other.owner = "owner-3".into();
+    assert!(look(&other).is_err());
+
+    assert!(!left(&fixture.host, ID).unwrap());
+    let copy = temporary(ID);
+    fixture.sql(&format!("CREATE DATABASE `{copy}`;"));
+    assert!(left(&fixture.host, ID).unwrap());
+    fixture.sql(&format!(
+        "DROP DATABASE `{copy}`; CREATE USER '{}'@'localhost';",
+        account(ID)
+    ));
+    assert!(left(&fixture.host, ID).unwrap());
+    fixture.sql(&format!("DROP USER '{}'@'localhost';", account(ID)));
+    crate::database::sites::revoke(&fixture.host, &site, true).unwrap();
+    assert!(look(&site).is_err());
+}

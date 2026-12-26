@@ -151,6 +151,10 @@ pub enum JobWork {
         database: DatabaseIdentity,
         /// The copy.
         copy: String,
+        /// The job that made it. A database with this name that another job made stays then. Needs
+        /// [`crate::copies::COPIES_AGENT`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        job: Option<String>,
     },
     /// Build a release of a PHP site from its code. See [`crate::build`]. Agents before 0.17 refuse it.
     Build(BuildWork),
@@ -351,9 +355,7 @@ impl JobRequest {
             memory_mib,
             file_mib,
         } = self.limits;
-        let identity = |database: &DatabaseIdentity| {
-            crate::database::is_identifier(&database.name) && crate::database::valid_owner(&database.owner)
-        };
+        let identity = DatabaseIdentity::valid;
         // For MySQL and MariaDB there are backups and tests of them, and no copies that stay.
         let postgresql = |database: &DatabaseIdentity| database.kind == DatabaseKind::Postgresql;
         let work = match &self.work {
@@ -397,8 +399,11 @@ impl JobRequest {
                     && copy != keep_as
                     && [copy, keep_as].iter().all(|name| is_copy_name(name, &database.name))
             }
-            JobWork::RemoveCopy { database, copy } => {
-                postgresql(database) && identity(database) && is_copy_name(copy, &database.name)
+            JobWork::RemoveCopy { database, copy, job } => {
+                postgresql(database)
+                    && identity(database)
+                    && is_copy_name(copy, &database.name)
+                    && job.as_ref().is_none_or(|job| job_id_time(job).is_some())
             }
             JobWork::Build(build) => build.valid() && memory_mib >= crate::build::LEAST_MEMORY,
             JobWork::SetComposer { version, newest } => {
@@ -1487,9 +1492,22 @@ mod tests {
             start(JobWork::RemoveCopy {
                 database: database(),
                 copy: copy.into(),
+                job: None,
             })
         };
         assert!(remove(before).is_ok() && remove("shop").is_err() && remove("blog_before_20261223_040507").is_err());
+        // An agent from before 0.17.0 refuses the field, so it is there only when it says something.
+        let sent = |job: Option<&str>| {
+            let work = JobWork::RemoveCopy {
+                database: database(),
+                copy: before.into(),
+                job: job.map(Into::into),
+            };
+            start(work).map(|command| String::from_utf8(command.stdin.unwrap()).unwrap())
+        };
+        assert!(!sent(None).unwrap().contains("job\""));
+        assert!(sent(Some(ID)).unwrap().contains(&format!(r#""job":"{ID}""#)));
+        assert!(sent(Some("x'")).is_err());
     }
 
     #[test]
@@ -1532,6 +1550,7 @@ mod tests {
         let remove = |database| JobWork::RemoveCopy {
             database,
             copy: copy.into(),
+            job: None,
         };
         for (kind, word) in [
             (DatabaseKind::Mysql, r#""kind":"mysql""#),

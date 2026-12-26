@@ -14,7 +14,7 @@ use sokmo_engine::job::{JobAnswer, JobProblem, JobState};
 
 use super::restores::{End, Fault, Why, seconds};
 use super::status_report::array;
-use super::{backup_plans, backups, restores};
+use super::{backup_plans, backups, restore_leftovers, restores};
 use crate::jobs::MoveRestore;
 use crate::models::{
     ActorType, AuditLog, Backup, BackupEvery, BackupPlan, BackupRestore, BackupStatus, RestorePurpose, RestoreStatus,
@@ -371,6 +371,7 @@ pub(super) fn never_started(restore: &BackupRestore) -> Why {
 /// it stops the test when it does.
 ///
 /// First copies of other sites do not go before a test that one needs: each is opened soon after it was sent.
+/// The removal of a copy that waits for a newer agent does not go first either: that can take days.
 pub(super) async fn in_the_way(server_id: u64, test: &BackupRestore) -> laravel::Result<bool> {
     let server = i64::try_from(server_id)?;
     let needed = !for_first_copies(None, Some(test.id)).await?.is_empty();
@@ -380,6 +381,7 @@ pub(super) async fn in_the_way(server_id: u64, test: &BackupRestore) -> laravel:
         "SELECT EXISTS (
                 SELECT FROM backup_restores WHERE server_id = {server} AND finished_at IS NULL AND purpose = 'keep'
                     AND status NOT IN ('ready', 'live')
+                    AND NOT (status = 'removing' AND job_id IS NULL AND waits_for_agent)
                     AND (job_id IS NULL OR (sent_at > {works_since} AND unsure_since IS NULL))
             ) OR EXISTS (
                 SELECT FROM backups WHERE server_id = {server} AND status = 'queued'
@@ -443,6 +445,10 @@ async fn stop_for_another(remote: &dyn Remote, test: &BackupRestore) -> laravel:
         _ => false,
     };
     if !over {
+        // Its record is gone, and what it made may not be.
+        if matches!(answer, JobAnswer::Unknown) {
+            restore_leftovers::note(test).await?;
+        }
         let makes_way = with_job(test.id, job).filter(BackupRestore::stopping.eq(StopCause::Deploy));
         back_in_line(makes_way, test.attempt, Some(laravel::now().timestamp())).await?;
     }

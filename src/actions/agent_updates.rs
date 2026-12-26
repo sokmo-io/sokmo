@@ -138,6 +138,15 @@ pub async fn keep_current_now(
     reconcile(connection, server, minimum, None).await
 }
 
+/// [`keep_current`] for something that waits until the agent is at least this one.
+pub async fn keep_current_for(
+    connection: &Connection,
+    server: &mut Server,
+    minimum: (u64, u64, u64),
+) -> laravel::Result<Option<(u64, u64, u64)>> {
+    reconcile(connection, server, minimum, Some(RETRY_AFTER_MINUTES)).await
+}
+
 /// [`keep_current`] for a change of SSH keys.
 pub async fn keep_current_for_keys(
     connection: &Connection,

@@ -221,6 +221,8 @@ struct Local {
     port: u16,
     /// What `df` says, when the test says so.
     free: Cell<Option<u64>>,
+    /// What systemd says about the unit of the job.
+    unit: Cell<&'static str>,
 }
 
 impl Host for Local {
@@ -228,6 +230,7 @@ impl Host for Local {
         match program {
             "/usr/bin/timeout" => self.run(args[2], &args[3..], input, allowed),
             "/usr/bin/df" => Ok(format!("Avail\n{}\n", self.free.get().unwrap_or(u64::MAX / 2))),
+            crate::SYSTEMCTL => Ok(format!("{}\n", self.unit.get())),
             "/usr/sbin/runuser" => {
                 let program = args[3].replace("/usr/bin", &self.bin);
                 crate::host::System.run(&program, &args[4..], input, allowed)
@@ -331,6 +334,7 @@ impl Fixture {
             bin,
             port: 5432,
             free: Cell::new(None),
+            unit: Cell::new("inactive"),
         };
         let version = query(&host, "postgres", "SHOW server_version_num;").unwrap();
         let fixture = Self {
@@ -394,7 +398,11 @@ impl Fixture {
         self.sql(
             "postgres",
             &format!(
-                "SELECT format('DROP DATABASE %I WITH (FORCE)', datname) FROM pg_database WHERE starts_with(datname, '{name}') \\gexec\n\
+                "SELECT format('DROP DATABASE %I WITH (FORCE)', datname) FROM pg_database d JOIN pg_roles r ON r.oid = datdba
+                 WHERE starts_with(datname, '{name}') OR rolname = '{name}' \\gexec\n\
+                 SELECT format('DROP ROLE %I', l.rolname) FROM pg_auth_members m JOIN pg_roles l ON l.oid = m.member
+                 JOIN pg_roles r ON r.oid = m.roleid
+                 WHERE r.rolname = '{name}' AND starts_with(l.rolname, 'sokmo_restore_') \\gexec\n\
                  DROP ROLE IF EXISTS \"{name}_report\";\n\
                  DROP ROLE IF EXISTS \"{name}\";"
             ),
@@ -611,10 +619,10 @@ fn a_backup_becomes_a_second_database_and_a_switch_can_be_undone() {
 
     // The name of the site's database is never a copy, and a copy goes only once.
     assert_eq!(restore.switch(&before, &copy).unwrap(), Some(JobProblem::CopyMissing));
-    assert_eq!(restore.remove(&live).unwrap(), None);
+    assert_eq!(restore.remove(&live, None).unwrap(), None);
     assert_eq!(fixture.left(), [live.clone(), copy.clone()]);
-    assert_eq!(restore.remove(&copy).unwrap(), None);
-    assert_eq!(restore.remove(&copy).unwrap(), None);
+    assert_eq!(restore.remove(&copy, None).unwrap(), None);
+    assert_eq!(restore.remove(&copy, None).unwrap(), None);
     assert_eq!(fixture.left(), [live]);
 }
 
@@ -769,7 +777,7 @@ fn a_backup_of_an_older_version_comes_back_and_a_newer_one_does_not() {
             let restored = status.restored.unwrap();
             assert_eq!((restored.tables, restored.rows), (4, 40_010));
             assert_eq!(fixture.count(&copy), "20000");
-            assert_eq!(fixture.restore().remove(&copy).unwrap(), None);
+            assert_eq!(fixture.restore().remove(&copy, None).unwrap(), None);
         }
         assert_eq!(fixture.left(), [live.as_str()]);
     }
@@ -826,7 +834,7 @@ fn a_restore_that_fails_leaves_nothing_and_says_why() {
         (None, vec![live.clone(), copy.clone()]),
         "{status:?}"
     );
-    fixture.restore().remove(&copy).unwrap();
+    fixture.restore().remove(&copy, None).unwrap();
     fixture.host.free.set(Some(RESERVE + 1024));
     let (problem, status, _) = fixture.pour(&object, &key, Some(&copy));
     assert_eq!((problem, fixture.left()), (Some(JobProblem::DiskSpace), only.to_vec()));
@@ -868,7 +876,7 @@ fn extensions_come_from_the_server_and_special_ones_need_the_sites_database() {
     assert_eq!(status.restored.unwrap().tables, 4);
     let has = "SELECT string_agg(extname, ',' ORDER BY extname) FROM pg_extension;";
     assert_eq!(fixture.sql(&copy, has), "pg_trgm,pgstattuple,plpgsql");
-    fixture.restore().remove(&copy).unwrap();
+    fixture.restore().remove(&copy, None).unwrap();
 
     fixture.sql(&live, "DROP EXTENSION pgstattuple;");
     let (problem, status, _) = fixture.pour(&object, &key, Some(&copy));
@@ -1093,7 +1101,382 @@ fn a_new_database_belongs_to_the_site_only_after_its_extensions() {
     restore.create(&["pgstattuple".into()]).unwrap();
     let sql = host.0.borrow();
     let at = |what: &str| sql.find(what).unwrap_or_else(|| panic!("no {what}"));
+    let mark = unfinished_by("owner-1", restore.id);
+    assert!(at(&format!("IS '{mark}';\nCOMMIT;")) < at("CREATE DATABASE"));
+    assert!(sql.contains(&format!(
+        "template0;\nCOMMENT ON DATABASE \"{}\" IS '{mark}';",
+        temporary(restore.id)
+    )));
     assert!(at("FROM PUBLIC;") < at("CREATE EXTENSION \"pgstattuple\""));
     assert!(at("CREATE EXTENSION \"pgstattuple\"") < at("OWNER TO \"shop\""));
     assert!(!sql.contains(" OWNER \"shop\""));
+}
+
+fn ask(database: &DatabaseIdentity, job: Option<&str>) -> Vec<u8> {
+    let ask = sokmo_engine::copies::AskCopies {
+        database: database.clone(),
+        job: job.map(Into::into),
+    };
+    serde_json::to_vec(&ask).unwrap()
+}
+
+/// The panel lost its record, or never heard how a switch ended: the server still says what there is.
+#[test]
+#[ignore = "needs a local PostgreSQL"]
+fn copies_are_found_by_their_mark_and_a_switch_by_its_job() {
+    let fixture = Fixture::new("copies");
+    let live = fixture.database.name.clone();
+    let look = |job| crate::copies::execute(&fixture.host, &ask(&fixture.database, job));
+    let nothing = look(None).unwrap();
+    assert_eq!((nothing.live, nothing.copies), (true, Some(vec![])));
+
+    let (object, key) = seal(&fixture.dump());
+    let copy = copy_name(&live, Copy::Restored, NAMES[0]);
+    let before = copy_name(&live, Copy::Before, NAMES[1]);
+    assert_eq!(fixture.pour(&object, &key, Some(&copy)).0, None);
+    let found = look(None).unwrap();
+    assert_eq!(found.find(&copy).unwrap().job, fixture.id);
+
+    let switch = "019b4d3c-7a00-7c3e-9b1a-0123456789ab";
+    let mut restore = fixture.restore();
+    restore.id = switch;
+    assert_eq!(restore.switch(&copy, &before).unwrap(), None);
+    // Names that anybody can give: one belongs to the site, the other has the mark of another one.
+    let (alike, foreign) = (
+        format!("{live}_restored_20261223_040508"),
+        format!("{live}_before_20261223_040509"),
+    );
+    fixture.sql(
+        "postgres",
+        &format!(
+            "CREATE DATABASE \"{alike}\" OWNER \"{live}\";
+             CREATE DATABASE \"{foreign}\"; COMMENT ON DATABASE \"{foreign}\" IS 'sokmo:owner-2:{switch}';
+             CREATE DATABASE \"{live}_before_the_holidays\" OWNER \"{live}\";"
+        ),
+    );
+    let there = fixture.left();
+    let found = look(Some(switch)).unwrap();
+    let copies = found.copies.clone().unwrap();
+    assert_eq!(copies.len(), 1, "{copies:?}");
+    assert_eq!(
+        (copies[0].name.as_str(), copies[0].job.as_str()),
+        (before.as_str(), switch)
+    );
+    assert!(copies[0].bytes.unwrap() > 1_000_000);
+    assert_eq!(found.unmarked, [foreign.clone(), alike.clone()]);
+    assert_eq!(found.others, [format!("{live}_before_the_holidays"), alike.clone()]);
+    assert!(found.live && !found.working && found.unfinished.is_empty());
+    fixture.host.unit.set("active");
+    assert!(look(Some(switch)).unwrap().working);
+    fixture.host.unit.set("inactive");
+
+    // Another panel hears nothing, not even whether there is such a site.
+    let mut other = fixture.database.clone();
+    other.owner = "owner-2".into();
+    let refused = crate::copies::execute(&fixture.host, &ask(&other, None)).unwrap_err();
+    assert_eq!(format!("{refused:#}"), sokmo_engine::copies::NO_SUCH_DATABASE);
+    other.name = "sokmo_5r_nowhere".into();
+    let refused = crate::copies::execute(&fixture.host, &ask(&other, None)).unwrap_err();
+    assert_eq!(format!("{refused:#}"), sokmo_engine::copies::NO_SUCH_DATABASE);
+    assert_eq!(fixture.left(), there);
+
+    // A copy goes only with the job that made it, when the panel says which one that was.
+    assert_eq!(restore.remove(&before, Some(&fixture.id)).unwrap(), None);
+    assert_eq!(fixture.left(), there);
+    assert_eq!(restore.remove(&before, Some(switch)).unwrap(), None);
+    assert!(!fixture.left().contains(&before));
+}
+
+const OTHER_JOB: &str = "019b4d3c-7a00-7c3e-9b1a-0123456789ac";
+
+fn agreed(name: &str, job: &str) -> sokmo_engine::copies::AgreedCopy {
+    sokmo_engine::copies::AgreedCopy {
+        name: name.into(),
+        job: job.into(),
+    }
+}
+
+/// The last step looks at the job once more: a copy can change its name after the check before it.
+#[test]
+#[ignore = "needs a local PostgreSQL"]
+fn the_last_step_deletes_no_copy_of_another_job() {
+    let fixture = Fixture::new("last");
+    let live = fixture.database.name.clone();
+    let name = copy_name(&live, Copy::Restored, NAMES[0]);
+    let made = format!(
+        "CREATE DATABASE \"{name}\" OWNER \"{live}\"; COMMENT ON DATABASE \"{name}\" IS 'sokmo:owner-1:{OTHER_JOB}';"
+    );
+    fixture.sql("postgres", &made);
+    // The role cannot go before the copy, so this ends with an error.
+    let wrong = [agreed(&name, &fixture.id)];
+    assert!(crate::copies::delete(&fixture.host, &fixture.database, &wrong).is_err());
+    assert_eq!(fixture.left(), std::slice::from_ref(&name));
+    let right = [agreed(&name, OTHER_JOB)];
+    assert_eq!(
+        crate::copies::delete(&fixture.host, &fixture.database, &right).unwrap(),
+        std::slice::from_ref(&name)
+    );
+    assert!(fixture.left().is_empty());
+}
+
+#[test]
+#[ignore = "needs a local PostgreSQL"]
+fn a_removal_stops_at_a_copy_that_nobody_confirmed() {
+    use sokmo_engine::copies::{COPIES_NOT_CONFIRMED, OTHERS_OF_ROLE};
+
+    let fixture = Fixture::new("agreed");
+    let live = fixture.database.name.clone();
+    let [seen, unseen] = NAMES.map(|time| copy_name(&live, Copy::Restored, time));
+    let make = |name: &str| {
+        fixture.sql("postgres", &format!("CREATE DATABASE \"{name}\" OWNER \"{live}\";"));
+    };
+    let mark = |name: &str| {
+        let sql = format!("COMMENT ON DATABASE \"{name}\" IS 'sokmo:owner-1:{}';", fixture.id);
+        fixture.sql("postgres", &sql);
+    };
+    for name in [&seen, &unseen] {
+        make(name);
+        mark(name);
+    }
+    let there = fixture.left();
+    let of = |names: &[&String]| {
+        let names = names.iter();
+        names.map(|name| agreed(name, &fixture.id)).collect::<Vec<_>>()
+    };
+    let confirmed = |names: &[&String]| {
+        crate::copies::confirmed(&fixture.host, &fixture.database, &of(names)).map_err(|error| error.to_string())
+    };
+    let revoke = |names: &[&String]| {
+        crate::revoke_database(&fixture.host, &live, "owner-1", Some(&of(names))).map_err(|error| error.to_string())
+    };
+    let refused = format!("{COPIES_NOT_CONFIRMED}: {unseen}");
+    assert_eq!(confirmed(&[&seen]), Err(refused.clone()));
+    assert_eq!(revoke(&[&seen]), Err(refused.clone()));
+    assert_eq!(fixture.left(), there);
+    // The person saw the copy of another job, which had this name then.
+    let before = [agreed(&seen, &fixture.id), agreed(&unseen, OTHER_JOB)];
+    let changed = crate::copies::confirmed(&fixture.host, &fixture.database, &before).unwrap_err();
+    assert_eq!(changed.to_string(), refused);
+    let changed = crate::revoke_database(&fixture.host, &live, "owner-1", Some(&before)).unwrap_err();
+    assert_eq!(changed.to_string(), refused);
+    assert_eq!(fixture.left(), there);
+    // One that is gone meanwhile is no reason to stop.
+    let gone = copy_name(&live, Copy::Before, NAMES[0]);
+    assert_eq!(confirmed(&[&seen, &unseen, &gone]), Ok(()));
+
+    // The role cannot go before what it owns, and nothing else is deleted for that.
+    let own = format!("{live}_archive");
+    make(&own);
+    assert_eq!(confirmed(&[&seen, &unseen]), Err(format!("{OTHERS_OF_ROLE}: {own}")));
+    assert!(revoke(&[&seen, &unseen]).is_err());
+    assert_eq!(fixture.left().len(), there.len() + 1);
+    // A panel that is not the owner hears no name.
+    let mut other = fixture.database.clone();
+    other.owner = "owner-2".into();
+    assert!(crate::copies::confirmed(&fixture.host, &other, &[]).is_ok());
+    assert!(crate::revoke_database(&fixture.host, &live, "owner-2", Some(&[])).is_err());
+    assert_eq!(fixture.left().len(), there.len() + 1);
+
+    fixture.sql("postgres", &format!("ALTER DATABASE \"{own}\" OWNER TO CURRENT_USER;"));
+    // Somebody took this one out of the way too, so it is not deleted, and nobody says that it was.
+    fixture.sql(
+        "postgres",
+        &format!("ALTER DATABASE \"{unseen}\" OWNER TO CURRENT_USER;"),
+    );
+    assert_eq!(revoke(&[&seen, &unseen, &gone]).unwrap(), [live.clone(), seen.clone()]);
+    let mut left = [own, unseen];
+    left.sort();
+    assert_eq!(fixture.left(), left);
+    let roles = format!("SELECT count(*) FROM pg_roles WHERE rolname = '{live}';");
+    assert_eq!(fixture.sql("postgres", &roles), "0");
+}
+
+/// What a restore writes on its database and its login at once, before either is of any use.
+fn unfinished_by(owner: &str, job: &str) -> String {
+    format!("sokmo-restore:{owner}:{}", job.replace('-', ""))
+}
+
+/// Anybody can give a finished copy another name, also the one that its job had for it before.
+#[test]
+#[ignore = "needs a local PostgreSQL"]
+fn a_finished_copy_is_not_cleared_whatever_its_name_is() {
+    let fixture = Fixture::new("renamed");
+    let live = fixture.database.name.clone();
+    let name = temporary(&fixture.id);
+    fixture.sql(
+        "postgres",
+        &format!(
+            "CREATE DATABASE \"{name}\" OWNER \"{live}\";
+             COMMENT ON DATABASE \"{name}\" IS 'sokmo:owner-1:{}';",
+            fixture.id
+        ),
+    );
+    let look = || crate::copies::execute(&fixture.host, &ask(&fixture.database, None)).unwrap();
+    let found = look();
+    assert!(found.find(&name).is_some() && found.unfinished.is_empty(), "{found:?}");
+    let databases = [live.clone(), name.clone()];
+    assert_eq!(
+        clear(&fixture.host, &fixture.id, &fixture.database).unwrap(),
+        Cleared::Gone
+    );
+    assert_eq!(fixture.left(), databases);
+
+    // The login beside it is nobody's any more.
+    fixture.sql("postgres", &format!("CREATE ROLE \"{name}\" LOGIN IN ROLE \"{live}\";"));
+    assert!(look().unfinished.is_empty());
+    assert_eq!(
+        clear(&fixture.host, &fixture.id, &fixture.database).unwrap(),
+        Cleared::Unproven
+    );
+    let mark = unfinished_by("owner-1", &fixture.id);
+    fixture.sql("postgres", &format!("COMMENT ON ROLE \"{name}\" IS '{mark}';"));
+    assert_eq!(look().unfinished, std::slice::from_ref(&fixture.id));
+    assert_eq!(
+        clear(&fixture.host, &fixture.id, &fixture.database).unwrap(),
+        Cleared::Gone
+    );
+    assert_eq!(fixture.left(), databases);
+    // Its mark says that it is a copy, so it goes with the site once somebody agreed to that.
+    let agreed = [agreed(&name, &fixture.id)];
+    crate::copies::confirmed(&fixture.host, &fixture.database, &agreed).unwrap();
+}
+
+/// PostgreSQL can still be at it, or somebody looks into the database.
+#[test]
+#[ignore = "needs a local PostgreSQL"]
+fn a_cleanup_ends_no_work_of_postgresql() {
+    let fixture = Fixture::new("busy");
+    let live = fixture.database.name.clone();
+    let name = temporary(&fixture.id);
+    fixture.restore().create(&[]).unwrap();
+    let there = fixture.left();
+    for (database, application) in [("postgres", name.as_str()), (name.as_str(), "a person")] {
+        let mut busy = Command::new(format!("{}/psql", fixture.host.bin))
+            .args(["-XAtqd", database, "-c", "SELECT pg_sleep(60);"])
+            .env("PGAPPNAME", application)
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let session = format!(
+            "FROM pg_stat_activity WHERE datname = '{database}' AND application_name = '{application}'
+             AND query LIKE 'SELECT pg_sleep%'"
+        );
+        let started = Instant::now();
+        while fixture.sql("postgres", &format!("SELECT count(*) {session};")) != "1" {
+            assert!(started.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(
+            clear(&fixture.host, &fixture.id, &fixture.database).unwrap(),
+            Cleared::Working,
+            "{application}"
+        );
+        assert_eq!(fixture.left(), there);
+        assert!(busy.try_wait().unwrap().is_none(), "it was ended: {application}");
+        fixture.sql(
+            "postgres",
+            &format!("SELECT count(pg_terminate_backend(pid, 5000)) {session};"),
+        );
+        busy.wait().unwrap();
+    }
+    assert_eq!(
+        clear(&fixture.host, &fixture.id, &fixture.database).unwrap(),
+        Cleared::Gone
+    );
+    assert_eq!(fixture.left(), [live]);
+}
+
+/// The record of the job is damaged, so nobody else knows what it left.
+#[test]
+#[ignore = "needs a local PostgreSQL"]
+fn what_a_job_left_is_cleared_for_its_own_site_and_only_when_it_is_over() {
+    use super::super::{Jobs, Lane};
+
+    let fixture = Fixture::new("killed");
+    let live = fixture.database.name.clone();
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join(format!("{}.json", fixture.id)), "{\"id\": ").unwrap();
+    let jobs = Jobs {
+        host: &fixture.host,
+        lane: Lane::Jobs,
+        dir: folder.path().into(),
+        pipes: folder.path().into(),
+        lock: folder.path().join("lock"),
+    };
+    let clear = |database: &DatabaseIdentity| {
+        let request = sokmo_engine::copies::ClearJob {
+            id: fixture.id.clone(),
+            database: database.clone(),
+        };
+        jobs.clear(&serde_json::to_vec(&request).unwrap())
+            .map(|answer| answer.state)
+    };
+    assert_eq!(clear(&fixture.database).unwrap(), Cleared::Gone);
+
+    fixture.restore().create(&[]).unwrap();
+    // A finished copy has the mark of its job too, and stays.
+    let copy = copy_name(&live, Copy::Restored, NAMES[0]);
+    let made = format!(
+        "CREATE DATABASE \"{copy}\" OWNER \"{live}\"; COMMENT ON DATABASE \"{copy}\" IS 'sokmo:owner-1:{}';",
+        fixture.id
+    );
+    fixture.sql("postgres", &made);
+    let there = fixture.left();
+    assert_eq!(there.len(), 4, "{there:?}");
+    let look = || crate::copies::execute(&fixture.host, &ask(&fixture.database, None)).unwrap();
+    assert_eq!(look().unfinished, std::slice::from_ref(&fixture.id));
+
+    fixture.host.unit.set("active");
+    assert_eq!(clear(&fixture.database).unwrap(), Cleared::Working);
+    fixture.host.unit.set("inactive");
+    let mut other = fixture.database.clone();
+    other.owner = "owner-2".into();
+    assert!(clear(&other).is_err());
+    // The number of a job does not say for which site it worked.
+    let neighbour = Fixture::new("neighbour");
+    assert_eq!(clear(&neighbour.database).unwrap(), Cleared::Unproven);
+    assert!(
+        crate::copies::execute(&fixture.host, &ask(&neighbour.database, None))
+            .unwrap()
+            .unfinished
+            .is_empty()
+    );
+    assert_eq!(fixture.left(), there);
+
+    // For a moment the database is still the superuser's, and the login says whose it is.
+    let name = temporary(&fixture.id);
+    fixture.sql("postgres", &format!("ALTER DATABASE \"{name}\" OWNER TO CURRENT_USER;"));
+    assert_eq!(clear(&neighbour.database).unwrap(), Cleared::Unproven);
+    assert_eq!(clear(&fixture.database).unwrap(), Cleared::Gone);
+    assert_eq!(fixture.left(), [live.clone(), copy.clone()]);
+    assert_eq!(clear(&fixture.database).unwrap(), Cleared::Gone);
+
+    // A database without any proof is left alone.
+    fixture.sql("postgres", &format!("CREATE DATABASE \"{name}\";"));
+    assert_eq!(clear(&fixture.database).unwrap(), Cleared::Unproven);
+    assert_eq!(fixture.left().len(), 3);
+    fixture.sql("postgres", &format!("ALTER DATABASE \"{name}\" OWNER TO \"{live}\";"));
+    for comment in [
+        "a note of a person".into(),
+        unfinished_by("owner-2", &fixture.id),
+        unfinished_by("owner-1", "019b4d3c-7a00-7c3e-9b1a-0123456789ac"),
+    ] {
+        assert_eq!(clear(&fixture.database).unwrap(), Cleared::Unproven, "{comment}");
+        let found = look();
+        assert!(found.unfinished.is_empty(), "{found:?}");
+        assert_eq!(found.others, std::slice::from_ref(&name));
+        fixture.sql("postgres", &format!("COMMENT ON DATABASE \"{name}\" IS '{comment}';"));
+    }
+    assert_eq!(clear(&fixture.database).unwrap(), Cleared::Unproven);
+    assert_eq!(fixture.left().len(), 3);
+    let mark = unfinished_by("owner-1", &fixture.id);
+    fixture.sql("postgres", &format!("COMMENT ON DATABASE \"{name}\" IS '{mark}';"));
+    let found = look();
+    assert_eq!(found.unfinished, std::slice::from_ref(&fixture.id));
+    assert!(found.others.is_empty(), "{found:?}");
+    assert_eq!(clear(&fixture.database).unwrap(), Cleared::Gone);
+    assert_eq!(
+        (fixture.left(), fixture.count(&live)),
+        (vec![live, copy], "20000".into())
+    );
 }

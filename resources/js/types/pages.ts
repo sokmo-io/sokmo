@@ -14,6 +14,7 @@ import type {
     ChannelTypeOption,
     Daemon,
     DatabaseCopy,
+    OtherCopies,
     DeployChanges,
     DeploymentBuild,
     DeploymentCause,
@@ -955,6 +956,8 @@ export interface SiteShowPageProps {
     database_choice?: 'local' | 'server' | 'file' | 'none';
     /** Goes with the site’s database; for the Settings tab and a removal that failed. */
     database_copy?: DatabaseCopy | null;
+    /** Only when the dialog that deletes the site asks. Null when the server cannot be asked. */
+    database_copies?: OtherCopies | null;
     /** The database program that its setup waits for, or failed on. */
     setup_database?: (ProgramInstallation & { server_id: PublicId; server_name: string }) | null;
     /** Null when Sokmo looks after no database of this site. */
@@ -987,6 +990,13 @@ export interface SiteShowPageProps {
     backups?: SiteBackups | null;
 }
 
+export interface Leftover {
+    name: string;
+    /** Null when the database of the site has moved to another server since then. */
+    server: string | null;
+    reason: 'old_agent' | 'working' | 'unproven' | 'silent' | null;
+}
+
 export interface SiteBackups {
     /** Says so when the app uses another database than the one in the backups. */
     other_database?: string | null;
@@ -1007,6 +1017,8 @@ export interface SiteBackups {
     restore: Restore | null;
     /** The site went back to its own database, which has not had the migrations of the live release. */
     deploy_again?: boolean;
+    /** Temporary databases that a restore or a test left and that are not gone yet. */
+    leftovers?: Leftover[];
     /** The newest complete backup, also when it is too old for `rows`. */
     last_good: Backup | null;
     backup_key: BackupKey | null;

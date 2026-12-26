@@ -35,7 +35,7 @@ import { databaseNames } from '@/lib/findings';
 import { canMove } from '@/lib/motion';
 import { firstRunOf, safetyOf } from '@/lib/safety';
 import type { BackupKey } from '@/types/models';
-import type { SiteBackups } from '@/types/pages';
+import type { Leftover, SiteBackups } from '@/types/pages';
 
 /** Without a database there are no backups, and somebody can take it away while this page is open. */
 const reload = ['backups', 'database_choice'];
@@ -249,6 +249,7 @@ function LoadedPanel({
                         The site uses its own database again, which does not have them yet. Deploy the site again.
                     </Banner>
                 )}
+                <Leftovers leftovers={backups.leftovers ?? []} />
                 {restore && (
                     <RestoreCard
                         key={restore.id}
@@ -387,6 +388,36 @@ function LoadedPanel({
             {turnOn.dialog}
             {dialogs}
         </>
+    );
+}
+
+/** What a restore or a test left on the server, until it is gone. */
+function Leftovers({ leftovers }: { leftovers: Leftover[] }) {
+    if (leftovers.length === 0) return null;
+    const server = leftovers.find((left) => left.server)?.server ?? 'its server';
+    const many = leftovers.length > 1;
+    const it = many ? 'they' : 'it';
+    const why = {
+        old_agent: `Update sokmo-agent on ${server} to 0.17.0 or later. Then Sokmo removes ${many ? 'them' : 'it'} by itself.`,
+        working: `PostgreSQL on ${server} still works on ${many ? 'them' : 'it'}. Sokmo asks again by itself.`,
+        unproven: `Nothing on ${server} proves that ${it} came from this site, so ${it} ${many ? 'stay' : 'stays'} there. The next restore or test may clear ${many ? 'them' : 'it'}.`,
+        silent: `Sokmo does not know whether ${it} ${many ? 'are' : 'is'} still on ${server}, and keeps asking.`,
+    };
+    const reasons = [...new Set(leftovers.map(({ reason }) => reason ?? 'silent'))];
+    return (
+        <Banner
+            folded
+            tone="warn"
+            icon="database"
+            title={
+                many
+                    ? `Restores that were cut off may have left ${leftovers.length} temporary databases.`
+                    : 'A restore that was cut off may have left a temporary database.'
+            }
+            meta={leftovers.map(({ name }) => name).join(', ')}
+        >
+            The site’s own database is not touched. {reasons.map((reason) => why[reason]).join(' ')}
+        </Banner>
     );
 }
 

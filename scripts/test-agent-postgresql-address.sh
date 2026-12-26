@@ -39,7 +39,7 @@ grant() {
 
 unit=postgresql@$(pg_lsclusters --no-header | awk '$3 == 5432 { print $1; exit }')-main.service
 clean() {
-    remote "{\"operation\":\"revoke\",\"site\":$site,\"drop_database\":true}" >/dev/null 2>&1 || true
+    remote "{\"operation\":\"revoke\",\"site\":$site,\"drop_database\":true,\"copies\":[]}" >/dev/null 2>&1 || true
     ip link delete sokmo-late 2>/dev/null || true
     if [[ -n ${before:-} ]]; then
         runuser -u postgres -- psql -qXp 5432 -d postgres -v addresses="$before" <<<"ALTER SYSTEM SET listen_addresses = :'addresses'" || true

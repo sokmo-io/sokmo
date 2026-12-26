@@ -7,8 +7,8 @@ use laravel::time::ToSpan;
 
 use crate::actions::{
     backup_plans, backup_retention, backup_seals, backups, builds, cloudflare, connect, database_programs, droplets,
-    favicons, health, metrics, missed_builds, panel_updates, php_versions, recovery, restore_tests, restores,
-    retention, server_builds, server_changes, server_composers, server_pairs, status_domains,
+    favicons, health, metrics, missed_builds, panel_updates, php_versions, recovery, restore_leftovers, restore_tests,
+    restores, retention, server_builds, server_changes, server_composers, server_pairs, status_domains,
 };
 use crate::jobs::{AskDatabases, CheckSites};
 use crate::notifications;
@@ -258,6 +258,9 @@ pub async fn move_backups_along(resolver: Inject<Resolver>) -> laravel::Result<(
 pub async fn move_restores_along() -> laravel::Result<()> {
     if let Err(error) = Box::pin(restore_tests::start_due()).await {
         tracing::error!(%error, "could not start the weekly restore tests");
+    }
+    if let Err(error) = Box::pin(restore_leftovers::move_along()).await {
+        tracing::error!(%error, "could not go on with what restores left");
     }
     Box::pin(restores::move_along()).await
 }

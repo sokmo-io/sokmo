@@ -63,6 +63,16 @@ fn is_account(name: &str) -> bool {
     name.len() == 32 && name.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+/// Whether this job left its account or its copy.
+pub fn left(host: &impl Host, id: &str) -> Result<bool> {
+    let (account, copy) = (account(id), temporary(id));
+    let sql = format!(
+        "SELECT (SELECT COUNT(*) FROM mysql.user WHERE user = '{account}')
+    + (SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name = '{copy}');\n"
+    );
+    Ok(ask(host, &sql)?.trim() != "0")
+}
+
 /// Removes the accounts and copies of every job that is over, and closes what still works in them.
 pub fn clean(host: &impl Host, program: DatabaseKind) -> Result<()> {
     // MariaDB has no comments on accounts. There the mark is a second way in, which nobody can use.

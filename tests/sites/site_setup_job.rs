@@ -540,6 +540,7 @@ async fn remote_setup_probes_falls_back_reads_and_revokes_on_confirmed_delete(ap
             .await
             .assert_invalid(&["confirmation"])
             .assert_see("Enter the site name to confirm.");
+        enable_agent(db.id).await?;
         app.delete(&path)
             .signed_in_as(&owner)
             .json(json!({
@@ -1862,7 +1863,11 @@ async fn removal(site: &Site) -> laravel::Result<RemoveSite> {
 }
 
 async fn enable_site_agent(site: &Site) -> laravel::Result<()> {
-    let mut server = Server::find_or_fail(site.server_id).await?;
+    enable_agent(site.server_id).await
+}
+
+async fn enable_agent(server_id: u64) -> laravel::Result<()> {
+    let mut server = Server::find_or_fail(server_id).await?;
     let keys = app::services::ssh_keys::generate("sokmo@test")?;
     update!(server {
         ssh_user: "sokmo",
@@ -1877,6 +1882,8 @@ fn removal_agent(runner: &sokmo_engine::FakeRunner) {
         "agent.version",
         FakeResponse::ok().stdout("sokmo-agent 0.17.0 protocol 1 configured"),
     );
+    // Asked for when the database goes too.
+    runner.on_key("db.copies", FakeResponse::ok().stdout(r#"{"live":true,"copies":[]}"#));
 }
 
 /// After the panel went back to an older database, a new site can get the number of one that is on the server.
@@ -1918,6 +1925,7 @@ async fn a_removal_leaves_the_other_site_that_has_the_number(app: Application) -
                     role: app::models::ServerRole::Database
                 })
                 .await?;
+                enable_agent(host.id).await?;
                 update!(site {
                     database: "server",
                     database_server_id: Some(host.id)
@@ -1940,6 +1948,7 @@ async fn a_removal_leaves_the_other_site_that_has_the_number(app: Application) -
             let agent = format!("sokmo-agent {version} protocol 1 configured");
             runner.on_key("agent.version", FakeResponse::ok().stdout(agent));
             runner.on_key("site.owner", answer);
+            runner.on_key("db.copies", FakeResponse::ok().stdout(r#"{"live":true,"copies":[]}"#));
             Box::pin(ask_and_remove(&app, &owner, &site, true)).await?;
             let ran = runner.history();
             let keys: Vec<_> = ran.iter().map(|command| command.key.as_str()).collect();
@@ -2161,15 +2170,24 @@ async fn local_removal_requires_confirmation_and_records_only_the_database_decis
             .assert_succeeded();
         app.assert_model_missing(&site).await;
         app.assert_model_missing(&releases[0]).await;
-        assert_eq!(&runner.keys()[before..], ["agent.version", "site.owner", "site.remove"]);
+        // Before anything changes, and once more right before the first deletion.
+        let asked = if drop_database { 2 } else { 0 };
+        let ran = runner.history().split_off(before);
+        let keys: Vec<_> = ran.iter().map(|command| command.key.as_str()).collect();
+        let mut expected = vec!["db.copies"; asked];
+        expected.splice(0..0, ["agent.version", "site.owner"]);
+        expected.push("site.remove");
+        assert_eq!(keys, expected);
+        let removal = ran.last().unwrap();
         let flag = if drop_database { " --drop-database" } else { "" };
         assert_eq!(
-            runner.history()[before + 2].script,
+            removal.script,
             format!(
                 "sudo -n /usr/sbin/sokmo-agent --owner {} site remove {}{flag}",
                 site.public_id, site.id
             )
         );
+        assert_eq!(removal.stdin.is_some(), drop_database);
         let log = AuditLog::query()
             .filter(AuditLog::action.eq("site.delete") & AuditLog::target.eq(&site.domain))
             .filter(AuditLog::result.eq("succeeded"))
@@ -2262,6 +2280,7 @@ async fn an_old_agent_blocks_removal_before_even_a_remote_database_is_revoked(ap
         .create()
         .role(app::models::ServerRole::Database)
         .await?;
+    enable_agent(db.id).await?;
     update!(site {
         database: "server",
         database_server_id: Some(db.id)
@@ -2309,6 +2328,8 @@ async fn an_old_agent_blocks_removal_before_even_a_remote_database_is_revoked(ap
             "agent.update",
             "agent.version",
             "site.owner",
+            // The database server says it for itself.
+            "agent.version",
             "database.revoke",
             "site.remove"
         ]

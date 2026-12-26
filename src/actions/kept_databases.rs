@@ -209,7 +209,7 @@ pub async fn take_next_name(
         // A setup that was cut off can have opened the way to the database already, under the name it had.
         if site.database_server_id.is_some() {
             let host = databases::host(site).await?;
-            databases::revoke(&remote.connect(&host).await?, site.database_identity(), false).await?;
+            databases::revoke(&remote.connect(&host).await?, site.database_identity()).await?;
         }
     }
     *site = db::transaction(async |_| {

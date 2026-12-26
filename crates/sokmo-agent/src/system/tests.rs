@@ -200,6 +200,8 @@ struct Machine {
     /// PostgreSQL refuses a pg_hba.conf with this.
     bad_hba: Cell<Option<&'static str>>,
     foreign_role: Cell<bool>,
+    /// What PostgreSQL says about the other databases of the site's role.
+    copies: Cell<&'static str>,
     preload: Cell<&'static str>,
     override_preload: Cell<bool>,
     invalid_peer: Cell<bool>,
@@ -731,6 +733,9 @@ impl Host for Machine {
                     // The databases that know a login.
                     _ if sql.contains("pg_shdepend") => "shop\nshop_before_20261223_040506",
                     _ if sql.contains(":login:") => "",
+                    _ if sql.contains("'job', CASE WHEN") => self.copies.get(),
+                    // What there was before the removal of a database, and what is left after it.
+                    _ if sql.contains("DROP DATABASE") => "[\"shop\", \"shop_old\"]\n[\"shop_old\"]",
                     _ if sql.contains("\\connect ") => "{}",
                     _ if sql.starts_with("DROP ROLE IF EXISTS sokmo_reader_") => "",
                     _ => panic!("unexpected query"),
@@ -2629,7 +2634,7 @@ fn active_database_grants_cannot_be_reassigned_or_revoked_by_another_owner() -> 
     for drop_database in [false, true] {
         remote(
             &host,
-            json!({"operation":"revoke","site":foreign["site"],"drop_database":drop_database}),
+            json!({"operation":"revoke","site":foreign["site"],"drop_database":drop_database,"copies":[]}),
         )?;
     }
     assert_eq!(*host.files.borrow(), files);
@@ -2757,7 +2762,7 @@ fn remote_grants_share_a_firewall_rule_and_revoke_only_the_owned_database() -> R
             .any(|s| s.contains("delete allow") || s.contains("DROP DATABASE"))
     );
     assert!(remote(&host, json!({"operation":"status","site":first["site"],"queue":false})).is_err());
-    let drop = json!({"operation":"revoke","site":second["site"],"drop_database":true});
+    let drop = json!({"operation":"revoke","site":second["site"],"drop_database":true,"copies":[]});
     for _ in 0..2 {
         remote(&host, drop.clone())?;
     }
@@ -3289,6 +3294,92 @@ fn a_full_disk_after_the_database_was_made_says_that_it_stays() -> Result<()> {
     // The first write comes before the database.
     assert!(said.len() > 2 && !said[0], "{said:?}");
     assert!(said[1..].iter().all(|left| *left), "{said:?}");
+    Ok(())
+}
+
+#[test]
+fn a_site_goes_with_its_database_only_with_a_list_of_the_copies() -> Result<()> {
+    assert_eq!(crate::goes_too(false, b"")?, None);
+    assert!(crate::goes_too(false, br#"{"copies":[]}"#).is_err());
+    assert_eq!(crate::goes_too(true, br#"{"copies":[]}"#)?, Some(Vec::new()));
+    let silent = crate::goes_too(true, b"").unwrap_err();
+    assert_eq!(silent.to_string(), sokmo_engine::copies::COPIES_NOT_SAID);
+    for data in [
+        "{}",
+        "[]",
+        r#"{"copies":null}"#,
+        r#"{"copies":[],"all":true}"#,
+        // A name alone says nothing.
+        r#"{"copies":["shop_before_20261223_040506"]}"#,
+        r#"{"copies":[{"name":"shop_before_20261223_040506"}]}"#,
+    ] {
+        assert!(crate::goes_too(true, data.as_bytes()).is_err(), "{data}");
+    }
+    Ok(())
+}
+
+const COPY: &str = "shop_before_20261223_040506";
+const COPY_SAID: &str = r#"{"name" : "shop_before_20261223_040506", "job" : "019b4d3c-7a00-7c3e-9b1a-0123456789ab"}"#;
+
+fn copy(name: &str) -> serde_json::Value {
+    serde_json::json!({ "name": name, "job": "019b4d3c-7a00-7c3e-9b1a-0123456789ab" })
+}
+
+#[test]
+fn a_site_goes_on_until_every_copy_is_confirmed() -> Result<()> {
+    let host = Machine::default();
+    let mut spec = crate::tests::spec(1);
+    spec.user = Some("shop".into());
+    spec.database = Some("shop".into());
+    crate::apply(&host, spec, &[])?;
+    let records = [registry::one(&host, 1)?.unwrap()];
+    host.private_group.set(true);
+    host.copies.set(COPY_SAID);
+    let files = host.files.borrow().clone();
+    host.calls.borrow_mut().clear();
+    let refused = crate::remove_site(&host, &records, 1, Some(&[])).unwrap_err();
+    assert!(refused.to_string().ends_with(&format!(": {COPY}")), "{refused}");
+    // It was only read: nothing is closed, stopped or marked as going.
+    assert_eq!(*host.files.borrow(), files);
+    let history = host.calls.borrow().join("\n");
+    for change in ["NOLOGIN", "DROP", "disable", "pkill", "pg_terminate_backend"] {
+        assert!(!history.contains(change), "{change}");
+    }
+    let agreed: Vec<_> = serde_json::from_value(serde_json::json!([copy(COPY)]))?;
+    // It says only what is gone after that: one of the two is still there.
+    assert_eq!(crate::remove_site(&host, &records, 1, Some(&agreed))?, ["shop"]);
+    assert!(!host.exists(&registry::path(1))?);
+    let history = host.calls.borrow().join("\n");
+    assert!(history.contains(&format!("unnest(ARRAY['{COPY}']::text[], ARRAY['sokmo:")));
+    Ok(())
+}
+
+#[test]
+fn a_database_server_keeps_the_access_until_every_copy_is_confirmed() -> Result<()> {
+    use serde_json::json;
+    let host = Machine::default();
+    let site = grant("shop")["site"].clone();
+    remote(&host, grant("shop"))?;
+    host.copies.set(COPY_SAID);
+    let files = host.files.borrow().clone();
+    host.calls.borrow_mut().clear();
+    let revoke = |drop_database: bool, copies| json!({"operation":"revoke","site":site,"drop_database":drop_database,"copies":copies});
+    let refused = remote(&host, revoke(true, json!([]))).unwrap_err();
+    assert!(refused.to_string().ends_with(&format!(": {COPY}")), "{refused}");
+    // Without the list nobody said that there is no other copy.
+    let silent = json!({"operation":"revoke","site":site,"drop_database":true});
+    for request in [silent, revoke(true, json!(null))] {
+        let refused = remote(&host, request).unwrap_err();
+        assert_eq!(refused.to_string(), sokmo_engine::copies::COPIES_NOT_SAID);
+    }
+    assert!(remote(&host, revoke(true, json!([copy("shop'")]))).is_err());
+    assert_eq!(*host.files.borrow(), files);
+    assert!(!host.calls.borrow().join("\n").contains("NOLOGIN"));
+    // One that keeps the data needs no answer about them.
+    remote(&host, revoke(false, json!([])))?;
+    remote(&host, grant("shop"))?;
+    remote(&host, revoke(true, json!([copy(COPY)])))?;
+    assert!(host.calls.borrow().join("\n").contains(&format!("ARRAY['{COPY}']")));
     Ok(())
 }
 

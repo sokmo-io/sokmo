@@ -7,6 +7,30 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+**Sokmo asks the server which copies of a database there are, and which restore made them.** This needs sokmo-agent 0.17.0
+and PostgreSQL ([#819](https://github.com/sokmo-io/sokmo/issues/819),
+[#831](https://github.com/sokmo-io/sokmo/issues/831)):
+
+- When you delete a site with its database, the page names every copy on the server with its size of now, also one that
+  Sokmo had lost sight of. If there is a copy that you did not see, the site stays as it is, and the page names that copy.
+  You agree to a copy and not to its name: when another restore made the database that has the name by now, nothing is
+  deleted. Sokmo deletes at most 1,000 copies at once, and says so when there are more.
+- The Diary names the databases that the server really deleted with a site.
+- A removal goes by the agent version that each server says at that moment, the database server too. When one is older or
+  does not say it, nothing is removed. A site whose database server is gone can still go without its database.
+- When nobody heard how a restore or a switch ended, Sokmo finds that out for a database on another server too.
+- A database only counts as the one of a restore when the server has the mark of this site and this restore on it. The name
+  alone was enough before. This part works with an older agent too, for a database on the site's own server. When another
+  database has the name, the page says so, and **Stop** leaves that database alone.
+- A restore or weekly test that was cut off can leave a temporary database and login. Sokmo now remembers it, also after
+  **Stop**, and asks the server until both are gone. **Backups** says when they are still there, and why.
+- When nobody heard whether a restore made the database that you remove, the server compares that first. With an older
+  agent the removal waits, and the page asks for the update. Restore tests on that server go on meanwhile.
+- **Stop** does not remove the copy of a restore while the server still works on it. The page says so, and you can press it
+  again.
+
+MySQL and MariaDB have no such mark on a database. Sokmo says there that it does not know.
+
 **An installation of updates no longer stands still for up to an hour.** Sokmo's check of the sites could wait for the
 installation while the installation waited for that check, also at night. This needs sokmo-agent 0.17.0
 ([#852](https://github.com/sokmo-io/sokmo/issues/852)).
@@ -1922,6 +1946,21 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 
 ### 0.17.0 — not published
 
+- `db copies` lists the databases beside the one of a site: name, size and the job that made each one. It only reads, and it
+  goes by the comment that the agent writes on a copy, not by the name. A database whose name looks like a copy but has no
+  such comment stands in a list of its own, `unmarked`. Other databases of the site's user are in `others`. It also names
+  restores that were cut off (`unfinished`), and says whether one job still works on the database. A restore writes a
+  comment of its own on its temporary database and login. Without that comment they are in `others`, also those that an
+  older agent left. For MySQL and MariaDB `copies` is null, because they keep no such comment. A site of another owner gets
+  an error that says nothing about it.
+- `job clear` removes the temporary database and login that one job left. It compares the owner of the site and the job,
+  does nothing while the job or a session of it works, and ends no work of PostgreSQL. It never touches the site's
+  database, a finished copy or something without the comment of a restore. The answer is `gone`, `working` or `unproven`.
+- `site remove <id> --drop-database` and the command that revokes the access on a database server take the list of the
+  copies that a person confirmed, each with its name and its job, at most 1,000. If there is another copy, or the database
+  user owns something else, they change nothing and name it. Without the list they change nothing either. An empty list says
+  that there is no copy. For PostgreSQL they answer with the names of the databases that they deleted.
+- The job that removes a copy can name the job that made it, and then it removes no other one.
 - needrestart leaves the short services of the agent alone. Before, it could restart `sokmo-changes` in the middle of an
   installation and wait for its end, while that service waited up to an hour for dpkg
   ([#852](https://github.com/sokmo-io/sokmo/issues/852)).

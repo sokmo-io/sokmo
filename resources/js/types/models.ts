@@ -1774,7 +1774,28 @@ export interface DatabaseCopy {
     backup_at: Timestamp;
     /** Since when it is the site’s old one; null for a restored one that the site does not use. */
     switched_at: Timestamp | null;
+    /** When Sokmo measured it. `OtherCopies.known` has the size of now. */
     bytes: number | null;
+    /** What the dialog sends back. Whoever agrees to a name agrees to the database that this job made. */
+    made: AgreedCopy[];
+}
+
+/** A copy that a person agrees to delete. Another one can get its name, and not its job. */
+export interface AgreedCopy {
+    name: string;
+    job: string;
+}
+
+/** The databases beside a site’s own, as its server says them now. */
+export interface OtherCopies {
+    /** Those that no `DatabaseCopy` describes. Null when the server did not say it, or when there are too many. */
+    copies: (AgreedCopy & { bytes: number | null })[] | null;
+    /** The one of `DatabaseCopy`. Null when it is not there: what has its name now is in `copies`. */
+    known: { bytes: number | null } | null;
+    /** Two of them are the ones that the page names as one, because nobody knows how a switch ended. */
+    both: boolean;
+    /** More than one removal takes. */
+    too_many: boolean;
 }
 
 /** The schedule that new sites get by themselves. */

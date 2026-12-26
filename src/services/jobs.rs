@@ -117,13 +117,15 @@ pub fn switch_database(site: &Site, copy: &str, keep_as: &str) -> JobRequest {
     }
 }
 
-/// A new job that removes a copy of the site's database.
-pub fn remove_copy(site: &Site, copy: &str) -> JobRequest {
+/// A new job that removes a copy of the site's database. `made_by` is the job that made it, for a server that can
+/// compare it.
+pub fn remove_copy(site: &Site, copy: &str, made_by: Option<String>) -> JobRequest {
     JobRequest {
         id: laravel::str::uuid7().to_string(),
         work: JobWork::RemoveCopy {
             database: site.database_identity(),
             copy: copy.to_owned(),
+            job: made_by,
         },
         limits: JobLimits::DATABASE,
     }

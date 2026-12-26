@@ -5,6 +5,7 @@ use laravel::prelude::*;
 use laravel::str::Uuid;
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
+use sokmo_engine::copies::AgreedCopy;
 
 use crate::models::{Backup, Server, Site, StopCause, Team, TeamRole, User, team_access};
 
@@ -40,6 +41,13 @@ pub struct BackupRestore {
     pub kept_name: Option<String>,
     /// The job on the server for the current status.
     pub job_id: Option<Uuid>,
+    /// The job that may have made the copy, when nobody heard how it ended. Only that copy is removed then.
+    pub made_by: Option<Uuid>,
+    /// Its removal waits until the server has an agent that compares that job. Nothing else waits for this.
+    #[default]
+    pub waits_for_agent: bool,
+    /// The job that gave [`Self::copy`] its name, which the server says too. Empty: from before Sokmo kept it.
+    pub copy_job: Option<Uuid>,
     /// What happened, for the page. Only our own words.
     #[default]
     pub log: Json<Vec<RestoreLine>>,
@@ -202,6 +210,16 @@ impl BackupRestore {
         }
     }
 
+    /// Nobody heard whether this restore made the database that is removed now, so the server compares the job.
+    pub fn compares_job(&self) -> bool {
+        self.made_by.is_some() || self.job_unknown()
+    }
+
+    /// The same, and Sokmo did not remember the job then.
+    pub fn job_unknown(&self) -> bool {
+        self.made_by.is_none() && self.ready_at.is_none()
+    }
+
     /// Nobody knows which of the two databases the site uses.
     pub fn unsure_switch(&self) -> bool {
         self.unsure_since.is_some() && RestoreStatus::SWITCHES.contains(&self.status)
@@ -224,6 +242,25 @@ impl BackupRestore {
             Some(kept) if self.unsure_switch() => vec![&self.restored_name, kept],
             _ => vec![self.copy()],
         }
+    }
+
+    /// Each of these names with the job that gave it to the database, as far as it is known. Another database can
+    /// have the name by now.
+    pub fn made(&self) -> Vec<AgreedCopy> {
+        let one = |name: &str, job: Option<Uuid>| {
+            let (name, job) = (name.to_owned(), job?.to_string());
+            Some(AgreedCopy { name, job })
+        };
+        let list = match (&self.kept_name, self.status) {
+            (Some(kept), RestoreStatus::Switching) if self.unsure_switch() => {
+                vec![one(&self.restored_name, self.copy_job), one(kept, self.job_id)]
+            }
+            (Some(kept), _) if self.unsure_switch() => {
+                vec![one(kept, self.copy_job), one(&self.restored_name, self.job_id)]
+            }
+            _ => vec![one(self.copy(), self.copy_job.or(self.made_by))],
+        };
+        list.into_iter().flatten().collect()
     }
 
     /// These names for a person, who sends them back to say that they were seen.

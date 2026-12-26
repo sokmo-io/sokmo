@@ -297,6 +297,9 @@ app() { # asks the site's database again and again, as an app that connects anew
     done >"$store/app.log"
 }
 
+revoke_with() { # <site> <the copies, as the end of the request>
+    printf '{"operation":"revoke","site":%s,"drop_database":true%s}' "$1" "$2" | "$agent" db remote
+}
 site_goes_away() { # needs the storage that works
     echo "== The site goes away"
     # Only a server for databases alone takes these commands without a whole site.
@@ -304,7 +307,7 @@ site_goes_away() { # needs the storage that works
         echo "[skip] Not a database-only server: delete a site that has a copy from the panel, and look at \\l."
         return
     fi
-    local name address site
+    local name address site answer
     address=$(sql 'show listen_addresses' postgres | tr -d ' ' | tr , '\n' | grep -E '^(10|192\.168|172)\.' | head -1)
     [[ -n $address ]] || { echo "[skip] PostgreSQL listens on no private address."; return; }
     site=$(printf '{"name":"%s","owner":"%s"}' "$db" "$owner")
@@ -317,7 +320,14 @@ site_goes_away() { # needs the storage that works
     restore good "$name"
     ended "$id" 300 >/dev/null
     check "it has a copy" exists "$name"
-    check "its removal works" "$agent" db remote <<<"$(printf '{"operation":"revoke","site":%s,"drop_database":true}' "$site")"
+    # Nobody agreed to delete the copy, or somebody agreed to another one that had its name.
+    check "a removal without a list of the copies is refused" fails revoke_with "$site" ''
+    check "and one that says there is none" fails revoke_with "$site" ',"copies":[]'
+    check "and one that names another job" fails revoke_with "$site" ",\"copies\":[{\"name\":\"$name\",\"job\":\"$(new_id)\"}]"
+    check "nothing changed: the copy is there" exists "$name"
+    check "and so is the database" exists "$db"
+    answer=$(revoke_with "$site" ",\"copies\":[{\"name\":\"$name\",\"job\":\"$id\"}]" || true)
+    check "its removal works, and says what went" has "$answer" "$name"
     check "the copy went with it" is "$(databases)" ""
 }
 
