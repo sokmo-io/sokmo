@@ -7,6 +7,16 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+**A security release of the panel shows at once, and as urgent.** A release can say that it closes a security problem:
+since which version, and what could happen, in one sentence. The panel believes it only when the signature of the release
+covers it, with the same key that an update checks. A panel that has the problem then shows a red notice with the way to
+update, until the update is there, and its owner's team gets one message. **Remind me tomorrow** hides the notice for one
+person and one day. When the release is taken back, the warning stays without a way to update. A panel that never had the
+problem shows a normal new version, and one that skips versions hears of every fix in between. The panel now looks for a
+new version every three hours instead of once a day, each panel at its own minute. The steps for publishing such a release
+are in [ops/README.md](ops/README.md#publish-a-security-release) ([#723](https://github.com/sokmo-io/sokmo/issues/723)). A
+notification channel also keeps working when it names an event that only a newer version knows.
+
 **A domain says why its certificate does not come.** Under **Settings → Domains**, in the place of "Certificate on its
 way", you now read what stopped it and what to do: a `CAA` record that does not allow Let's Encrypt, too many
 certificates for the domain and until when, a name that still leads to another server, a closed port 80 or 443, a proxy or

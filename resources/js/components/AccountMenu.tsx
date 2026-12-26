@@ -86,10 +86,18 @@ export function AccountMenu({ user, rail, tip }: { user: AuthUser; rail: boolean
                         href="/settings/about"
                         onClick={close}
                         className="tap-compact inline-flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1 font-mono text-[11px] text-fg-muted hover:text-fg"
-                        aria-label={`About Sokmo v${panel_version}${panel_release ? `, ${panel_release} is ready` : ''}`}
+                        aria-label={`About Sokmo v${panel_version}${panel_release ? (panel_release.security ? ', it has a security problem' : `, ${panel_release.version} is ready`) : ''}`}
                     >
-                        {panel_release && <i aria-hidden="true" className="size-1.5 rounded-full bg-accent-fg" />}v
-                        {panel_version}
+                        {panel_release && (
+                            <i
+                                aria-hidden="true"
+                                className={cn(
+                                    'size-1.5 rounded-full',
+                                    panel_release.security ? 'bg-danger-fg' : 'bg-accent-fg',
+                                )}
+                            />
+                        )}
+                        v{panel_version}
                     </Link>
                 </div>
             </div>

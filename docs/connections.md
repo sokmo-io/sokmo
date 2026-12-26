@@ -10,7 +10,8 @@ This page names every other connection. `tests/panel/outside_hosts.rs` fails whe
 
 | To | What is sent, and why | When | Turn it off |
 |---|---|---|---|
-| `api.github.com` | A question for Sokmo's newest release. It carries the word `sokmo` and nothing about you | Once a day, and with **Check now** | **Settings → About** |
+| `api.github.com` | A question for Sokmo's newest release. It carries the word `sokmo` and nothing about you | Every three hours, and with **Check now** | **Settings → About** |
+| `github.com` | A request for the signed checksums of that release. They say whether it closes a security problem | Once for each new release | The same |
 | `api.cloudflare.com` | A question for the public list of Cloudflare's networks. It says nothing about you | Once a day, and only while a site has **Through Cloudflare** as the way its visitors arrive | Choose another way in the settings of the site |
 | `github.com`, `1.1.1.1` | A connection that is closed at once, without a word. It shows whether the panel itself is online, before it says that a server or all sites are down | When a server or every site stops answering, and to find out whether IPv6 works | `SOKMO_NETWORK_CHECK=` in the panel's `.env`. Then a panel without a network calls your sites down |
 | `getcomposer.org` | A question for the newest version of Composer. It carries the word `sokmo` and nothing about you | Twice a day, and only when a server has built a site | Build your sites with GitHub Actions. A server that built one before is still asked for |
@@ -85,4 +86,5 @@ and Ubuntu has a few of its own, such as for the time.
 `ops/install.sh` of that version from `raw.githubusercontent.com`, which downloads the release from `github.com`. Before the
 installation and at its end, the installer asks the server's own DNS for the domain of the panel. It does not ask another
 service for the server's address. The panel's server then uses the same package servers and Let's Encrypt as the servers
-above. An update starts only when somebody presses **Update now**.
+above. An update starts only when somebody presses **Update now**. The panel itself never asks `sokmo.io`: it only shows
+the command.

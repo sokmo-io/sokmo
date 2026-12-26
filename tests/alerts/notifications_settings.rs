@@ -84,7 +84,7 @@ async fn the_page_lists_channels_event_types_and_recent_deliveries(app: Applicat
                         .has("created_at")
                 })
         })
-        .has_count("event_types", 26)
+        .has_count("event_types", 27)
         .equals("event_types.10.value", "server_down")
         .equals("event_types.10.default", true)
         .equals("event_types.11.value", "server_recovered")
@@ -218,6 +218,43 @@ async fn another_teams_channel_is_not_found(app: Application) -> laravel::Result
         .assert_redirect_to("/notifications");
     app.assert_model_missing(&theirs).await;
 
+    Ok(())
+}
+
+/// After an update went back, the panel can find the name of an event that only the newer one knows.
+#[laravel::test]
+async fn an_event_of_a_newer_version_is_left_out_and_kept(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let channel = slack_channel(team.id, vec![EventType::SiteDown]).await?;
+    let stored = || {
+        laravel::db::table("notification_channels")
+            .filter(laravel::db::col("id").eq(channel.id))
+            .value::<laravel::db::Json<serde_json::Value>>("events")
+    };
+    laravel::db::query!(r#"UPDATE notification_channels SET events = '["from_a_newer_version", "site_down"]'"#)
+        .statement()
+        .await?;
+
+    app.get("/notifications")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("channels.0.events", json!(["site_down"]));
+    app.patch(format!("/notifications/channels/{}", channel.id))
+        .acting_as(&user)
+        .json(json!({ "name": "Night shift" }))
+        .await
+        .assert_redirect();
+    assert_eq!(stored().await?.unwrap().0, json!(["from_a_newer_version", "site_down"]));
+    app.patch(format!("/notifications/channels/{}", channel.id))
+        .acting_as(&user)
+        .json(json!({ "events": ["deploy_failed"] }))
+        .await
+        .assert_redirect();
+    assert_eq!(
+        stored().await?.unwrap().0,
+        json!(["deploy_failed", "from_a_newer_version"])
+    );
     Ok(())
 }
 

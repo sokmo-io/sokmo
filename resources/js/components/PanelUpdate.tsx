@@ -1,15 +1,18 @@
 import { router, useForm, usePage } from '@inertiajs/react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 
+import { useLivePoll } from '@/hooks/useLivePoll';
+import { cn } from '@/lib/cn';
 import { plural } from '@/lib/format';
 import { panelJson, responseStatus } from '@/lib/panelHttp';
 import type { PanelUpdateProgress, PanelUpdates } from '@/types/pages';
+import type { PanelSecurity, SharedProps } from '@/types/shared';
 
-import { ConfirmButton } from './Actions';
+import { ConfirmButton, CopyButton } from './Actions';
 import { Banner } from './Banner';
 import { Button } from './Button';
 import { Card, CardHeader } from './Card';
-import { CommandBox } from './CommandBox';
+import { CommandBox, CommandText } from './CommandBox';
 import { OutputText } from './deploy/OutputText';
 import { FormAlert } from './FormAlert';
 import { StepChecklist, type StepState } from './Steps';
@@ -17,6 +20,9 @@ import { Time } from './Time';
 
 const ABOUT = '/settings/about';
 const UPDATE = '/settings/about/update';
+const INSTALL = 'curl -fsSL https://sokmo.io/install.sh | sudo bash';
+/** More of them stand on the About page. */
+const PROBLEMS_IN_NOTICE = 3;
 
 /** The updater's steps, in order. */
 const steps = [
@@ -208,86 +214,246 @@ export function NewReleaseCard({
     failed: boolean;
 }) {
     const { panel_version } = usePage().props;
-    const { release, updater_installed } = updates;
+    const { release, updater_installed, check_daily } = updates;
+    const security = updates.security?.gone ? null : updates.security;
     const { post, processing, errors } = useForm({ version: release.version });
+    const header = (
+        <CardHeader
+            id="panel-release-title"
+            title={security ? urgentTitle(security) : `Sokmo ${release.version} is ready`}
+            icon={security ? 'security' : 'badge-up'}
+            description={
+                release.published_at && (
+                    <>
+                        Released <Time at={release.published_at} />
+                    </>
+                )
+            }
+        />
+    );
+    const messages = (
+        <FormAlert
+            messages={[failed && 'The last try failed. You can see what happened below.', ...Object.values(errors)].map(
+                (message) => message || null,
+            )}
+        />
+    );
+    const command = (security || !updater_installed) && (
+        <div className="flex flex-col gap-2">
+            <p className="text-[12.5px] leading-relaxed text-fg-2">
+                {updater_installed
+                    ? 'Press Update now, or run this on the panel’s server as a user with sudo:'
+                    : 'This server can’t update from here yet. Run this on it once, as a user with sudo. After that you update from this page.'}
+            </p>
+            <CommandBox value={INSTALL} label="Copy command" />
+        </div>
+    );
+    const start = updater_installed && (
+        <ConfirmButton
+            variant="primary"
+            confirmVariant="primary"
+            icon="deploy"
+            question={`Update Sokmo to ${release.version}?`}
+            description={`Running deploys and setups finish first, and new ones wait. The panel is away for a moment while it restarts. Your apps keep running. The database is backed up first, and if the new version doesn’t start, v${panel_version} comes back.`}
+            confirmLabel="Update now"
+            busyLabel="Starting"
+            busy={processing}
+            onConfirm={() => post(UPDATE, { preserveScroll: true })}
+        >
+            Update now
+        </ConfirmButton>
+    );
+    const link = (
+        <a
+            href={release.url}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center self-start rounded-md py-1.5 text-[12.5px] font-medium text-accent-fg hover:underline"
+        >
+            See it on GitHub
+        </a>
+    );
+    if (security) {
+        return (
+            <Card as="section" aria-labelledby="panel-release-title">
+                {/* Only what is wrong and what to do is red. It lies on the outline of the card. */}
+                <div className="-m-px rounded-t-lg border border-danger-line bg-danger-muted">
+                    {header}
+                    <div className="flex flex-col gap-3.5 px-4 pt-1 pb-4">
+                        <Problems problems={security.problems} />
+                        {messages}
+                        <NotChecked version={release.version} security={security} />
+                        {command}
+                        {start && <div>{start}</div>}
+                    </div>
+                </div>
+                <div className="flex flex-col gap-2 px-4 pt-4 pb-3">
+                    {release.notes && <Notes notes={release.notes} />}
+                    {link}
+                </div>
+            </Card>
+        );
+    }
     return (
         <Card as="section" tone="accent" aria-labelledby="panel-release-title">
-            <CardHeader
-                id="panel-release-title"
-                title={`Sokmo ${release.version} is ready`}
-                icon="badge-up"
-                description={
-                    release.published_at && (
-                        <>
-                            Released <Time at={release.published_at} />
-                        </>
-                    )
-                }
-            />
+            {header}
             <div className="flex flex-col gap-3.5 px-4 pt-1 pb-4">
                 {release.notes && <Notes notes={release.notes} />}
-                <FormAlert
-                    messages={[
-                        failed && 'The last try failed. You can see what happened below.',
-                        ...Object.values(errors),
-                    ].map((message) => message || null)}
-                />
-                {!updater_installed && (
-                    <div className="flex flex-col gap-2">
-                        <p className="text-[12.5px] leading-relaxed text-fg-muted">
-                            This server can’t update from here yet. Run this on it once, as a user with sudo. After that
-                            you update from this page.
-                        </p>
-                        <CommandBox value="curl -fsSL https://sokmo.io/install.sh | sudo bash" label="Copy command" />
-                    </div>
+                {messages}
+                {!release.signed && (
+                    <p className="text-[12.5px] leading-relaxed text-fg-muted">
+                        Sokmo couldn’t check the signature of this release yet, so it can’t say whether it closes a
+                        security problem. {check_daily ? 'It tries again by itself.' : 'Press Check now to try again.'}
+                    </p>
                 )}
+                {command}
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-                    {updater_installed && (
-                        <ConfirmButton
-                            variant="primary"
-                            confirmVariant="primary"
-                            icon="deploy"
-                            question={`Update Sokmo to ${release.version}?`}
-                            description={`Running deploys and setups finish first, and new ones wait. The panel is away for a moment while it restarts. Your apps keep running. The database is backed up first, and if the new version doesn’t start, v${panel_version} comes back.`}
-                            confirmLabel="Update now"
-                            busyLabel="Starting"
-                            busy={processing}
-                            onConfirm={() => post(UPDATE, { preserveScroll: true })}
-                        >
-                            Update now
-                        </ConfirmButton>
-                    )}
-                    <a
-                        href={release.url}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center rounded-md py-1.5 text-[12.5px] font-medium text-accent-fg hover:underline"
-                    >
-                        See it on GitHub
-                    </a>
+                    {start}
+                    {link}
                 </div>
             </div>
         </Card>
     );
 }
 
-/** For the panel's owner, once per release: gone after a dismissal, still on the About page. */
-export function PanelReleaseNotice() {
-    const { panel_release, panel_updating } = usePage().props;
-    if (!panel_release || panel_updating) return null;
+/** The panel has a problem, and the release that closes it was taken back. */
+export function ReleaseGoneCard({ security, looks }: { security: PanelSecurity; looks: boolean }) {
+    return (
+        <Card as="section" tone="danger" aria-labelledby="panel-security-title">
+            <CardHeader id="panel-security-title" title={goneTitle(security)} icon="security" />
+            <div className="flex flex-col gap-2 px-4 pt-1 pb-4">
+                <Problems problems={security.problems} />
+                <Gone security={security} looks={looks} />
+            </div>
+        </Card>
+    );
+}
+
+const problemCount = ({ problems }: PanelSecurity) =>
+    problems.length === 1 ? 'a security problem' : `${problems.length} security problems`;
+const urgentTitle = (security: PanelSecurity) =>
+    `Update Sokmo now: ${security.closed_by} closes ${problemCount(security)}`;
+const goneTitle = (security: PanelSecurity) => `This panel has ${problemCount(security)}`;
+
+function Gone({ security, looks }: { security: PanelSecurity; looks: boolean }) {
+    return (
+        <p className="text-[12.5px] leading-relaxed text-fg-muted">
+            GitHub does not show {security.closed_by} any more. That version closes{' '}
+            {security.problems.length === 1 ? 'it' : 'them'}.{' '}
+            {looks ? 'Sokmo looks again by itself.' : 'Press Check now to look again.'}
+        </p>
+    );
+}
+
+/** A newer version than the one that was checked is on offer. */
+function NotChecked({ version, security }: { version: string | null; security: PanelSecurity }) {
+    if (version === security.closed_by) return null;
+    return (
+        <p className="text-[12.5px] leading-relaxed text-fg-muted">
+            {version} is out too, but its signature is not checked yet.
+        </p>
+    );
+}
+
+function Problems({ problems, className }: { problems: string[]; className?: string }) {
+    const list = problems.length > 1;
+    return (
+        <ul className={cn('flex flex-col gap-1 text-[12.5px] leading-relaxed text-fg-2', className)}>
+            {problems.map((problem) => (
+                <li key={problem} className={list ? 'ml-4 list-item list-disc' : undefined}>
+                    {problem}
+                </li>
+            ))}
+        </ul>
+    );
+}
+
+type Notice = NonNullable<SharedProps['panel_release']>;
+
+/** Stays until the update is there. "Remind me tomorrow" hides it for one person and one day. */
+function SecurityNotice({ version, security }: { version: string | null; security: NonNullable<Notice['security']> }) {
+    const later = useForm({ version: security.closed_by });
+    const check = useForm({});
+    const { gone, problems } = security;
+    const more = problems.length - PROBLEMS_IN_NOTICE;
     return (
         <Banner
-            tone="info"
-            icon="badge-up"
-            title={`Sokmo ${panel_release} is ready.`}
+            tone="bad"
+            icon="security"
+            role="alert"
+            folded
+            wide
+            title={`${gone ? goneTitle(security) : urgentTitle(security)}.`}
+            detail={
+                <>
+                    <Problems problems={problems.slice(0, PROBLEMS_IN_NOTICE)} className="mt-0.5" />
+                    {more > 0 && <p className="mt-1 text-[12.5px] text-fg-2">And {more} more.</p>}
+                    {gone ? (
+                        <Gone security={security} looks={security.looks} />
+                    ) : (
+                        <>
+                            <NotChecked version={version} security={security} />
+                            <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12.5px] text-fg-muted">
+                                Or on the panel’s server:
+                                <code className="font-mono text-[11.5px] text-code-fg select-all [overflow-wrap:anywhere]">
+                                    <CommandText value={INSTALL} />
+                                </code>
+                                <CopyButton value={INSTALL} size="sm" variant="invisible" />
+                            </div>
+                        </>
+                    )}
+                </>
+            }
             actions={
                 <>
                     <Button
                         size="sm"
                         variant="invisible"
-                        onClick={() =>
-                            router.post(`${ABOUT}/dismissals`, { version: panel_release }, { preserveScroll: true })
-                        }
+                        loading={later.processing}
+                        onClick={() => later.post(`${ABOUT}/dismissals`, { preserveScroll: true })}
+                    >
+                        Remind me tomorrow
+                    </Button>
+                    {gone ? (
+                        <Button
+                            size="sm"
+                            variant="default"
+                            loading={check.processing}
+                            loadingText="Checking"
+                            onClick={() => check.post(`${ABOUT}/checks`)}
+                        >
+                            Check now
+                        </Button>
+                    ) : (
+                        <Button size="sm" variant="primary" href={ABOUT}>
+                            Update Sokmo
+                        </Button>
+                    )}
+                </>
+            }
+        />
+    );
+}
+
+/** For the panel's owner, once per release: gone after a dismissal, still on the About page. */
+export function PanelReleaseNotice() {
+    const { panel_release, panel_updating } = usePage().props;
+    // An Overview that stays open on a screen has to hear of a security release too.
+    useLivePoll(true, 300_000, ['panel_release']);
+    if (!panel_release || panel_updating) return null;
+    const { version, security } = panel_release;
+    if (security) return security.later ? null : <SecurityNotice version={version} security={security} />;
+    return (
+        <Banner
+            tone="info"
+            icon="badge-up"
+            title={`Sokmo ${version} is ready.`}
+            actions={
+                <>
+                    <Button
+                        size="sm"
+                        variant="invisible"
+                        onClick={() => router.post(`${ABOUT}/dismissals`, { version }, { preserveScroll: true })}
                     >
                         Dismiss
                     </Button>

@@ -9,6 +9,10 @@ A fix is never brought back to an older version, so update to get it. **Settings
 and says when a newer one is out. The agent's version is on the page of each server. The [changelog](../CHANGELOG.md)
 says what changed.
 
+When a new version closes a security problem that your panel has, the panel says so in red, with what could happen, and
+tells the owners. It looks every three hours and believes only what the release's signature covers. A panel that never had
+the problem shows a normal new version.
+
 From version 1 on, this page will name an end date for each version.
 
 Found a weakness? Report it in private: the [security policy](../SECURITY.md#reporting-a-vulnerability) says how, and what

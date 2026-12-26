@@ -140,6 +140,15 @@ export interface Project {
     name: string;
 }
 
+/** The security problems of the running panel. */
+export interface PanelSecurity {
+    problems: string[];
+    /** A version that closes them, by a checked signature. The one on offer can be newer. */
+    closed_by: string;
+    /** GitHub shows no release that closes them any more. */
+    gone: boolean;
+}
+
 export interface SharedProps {
     /** The way to a first live deploy, or null once a deploy is live. */
     first_run?: FirstRun | null;
@@ -148,7 +157,15 @@ export interface SharedProps {
     /** An update of the panel waits or runs: new deploys and setups wait for it. */
     panel_updating?: boolean;
     /** A newer panel release, only for the panel's owner and until they dismiss it. */
-    panel_release?: string | null;
+    panel_release?: {
+        /** Null when only the security problems are left to say. */
+        version: string | null;
+        /**
+         * Not hidden for good by a dismissal: `later` until tomorrow. `looks` is whether the panel looks for
+         * a release by itself.
+         */
+        security: (PanelSecurity & { later: boolean; looks: boolean }) | null;
+    } | null;
     auth: { user: AuthUser | null };
     team: Team | null;
     /** Every team the user belongs to, by name. */

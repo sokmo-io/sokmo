@@ -1,7 +1,8 @@
+use std::ops::Deref;
+
 use laravel::auth::{Access, policy};
 use laravel::crypt::Encrypted;
-use laravel::db::Json;
-use laravel::model::{BelongsTo, HasMany, HasOne, model};
+use laravel::model::{BelongsTo, FillValue, HasMany, HasOne, model};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
 use laravel::time::civil::Time;
@@ -23,7 +24,7 @@ pub struct Channel {
     pub target: String,
     #[serde(skip)]
     pub secrets: Encrypted<ChannelSecrets>,
-    pub events: Json<Vec<EventType>>,
+    pub events: ChannelEvents,
     #[default]
     pub min_severity: MinSeverity,
     /// The zone of the times below, such as `Europe/Berlin`.
@@ -50,6 +51,68 @@ pub struct Channel {
     pub deliveries: HasMany<Delivery>,
     #[has_one(latest_of_many)]
     pub latest_delivery: HasOne<Option<Delivery>>,
+}
+
+/// The events a channel subscribes to. After an update went back, the row can name one that only the newer
+/// version knows: it is left out here and stays in the row.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, laravel::db::Json)]
+#[serde(from = "Vec<EventName>", into = "Vec<EventName>")]
+pub struct ChannelEvents {
+    known: Vec<EventType>,
+    unknown: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum EventName {
+    Known(EventType),
+    Unknown(String),
+}
+
+impl ChannelEvents {
+    /// These events in place of the known ones.
+    pub fn with(&self, known: Vec<EventType>) -> Self {
+        Self {
+            known,
+            unknown: self.unknown.clone(),
+        }
+    }
+}
+
+impl Deref for ChannelEvents {
+    type Target = Vec<EventType>;
+
+    fn deref(&self) -> &Vec<EventType> {
+        &self.known
+    }
+}
+
+impl From<Vec<EventName>> for ChannelEvents {
+    fn from(names: Vec<EventName>) -> Self {
+        let mut events = Self::default();
+        for name in names {
+            match name {
+                EventName::Known(event) => events.known.push(event),
+                EventName::Unknown(name) => events.unknown.push(name),
+            }
+        }
+        events
+    }
+}
+
+impl From<ChannelEvents> for Vec<EventName> {
+    fn from(events: ChannelEvents) -> Self {
+        let known = events.known.into_iter().map(EventName::Known);
+        known
+            .chain(events.unknown.into_iter().map(EventName::Unknown))
+            .collect()
+    }
+}
+
+impl FillValue<ChannelEvents> for Vec<EventType> {
+    async fn fill(self) -> laravel::Result<ChannelEvents> {
+        Ok(ChannelEvents::default().with(self))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]

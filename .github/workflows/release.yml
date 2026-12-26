@@ -4,12 +4,14 @@
 #   sokmo-linux-x86_64.tar.gz   sokmo (the binary), public/ (with public/build/ and licences.txt),
 #                               resources/views/, ops/
 #   sokmo-linux-x86_64.cdx.json the parts in it, with versions and licences (CycloneDX)
-#   SHA256SUMS                  release tag comment and sha256sum lines for the archive and the list
+#   SHA256SUMS                  release tag comment, sha256sum lines for the archive and the list, and the marks
+#                               for security fixes from scripts/security-releases.txt
 #   SHA256SUMS.sig              detached OpenPGP signature
 #
 # Push a tag that matches the version in Cargo.toml: `git tag v0.1.0 && git push origin v0.1.0`.
 # A tag with a hyphen (v0.2.0-rc.1) becomes a prerelease, which `install.sh` skips unless it is
-# asked for with --version.
+# asked for with --version. A release that closes a security problem needs its line in
+# scripts/security-releases.txt before the tag: see "Publish a security release" in ops/README.md.
 #
 # The server agent's releases (agent-v*) live in this repository too, and are published by hand.
 # Create them with `gh release create --latest` until the panel has a release, and with
@@ -38,6 +40,9 @@ jobs:
             - uses: actions/checkout@v7
               with:
                   persist-credentials: false
+
+            - name: Check the marks for security fixes
+              run: bash scripts/security-releases.sh marks "$GITHUB_REF_NAME"
 
             - uses: dtolnay/rust-toolchain@stable
 
@@ -171,6 +176,13 @@ jobs:
         permissions:
             contents: write
         steps:
+            # From the tagged sources, not from the build: what is signed here is believed by every panel.
+            - uses: actions/checkout@v7
+              with:
+                  persist-credentials: false
+                  sparse-checkout: scripts
+                  path: source
+
             - uses: actions/download-artifact@v8
               with:
                   name: release
@@ -186,6 +198,9 @@ jobs:
               run: |
                   { printf '# Sokmo %s\n' "$GITHUB_REF_NAME"; sha256sum sokmo-linux-x86_64.tar.gz; } | cmp - SHA256SUMS
                   sha256sum sokmo-linux-x86_64.cdx.json >> SHA256SUMS
+                  bash ../source/scripts/security-releases.sh marks "$GITHUB_REF_NAME" >> SHA256SUMS
+                  bash ../source/scripts/security-releases.sh fits SHA256SUMS
+                  cat SHA256SUMS
 
             - name: Sign the release checksums
               working-directory: dist

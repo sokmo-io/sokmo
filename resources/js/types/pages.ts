@@ -2,6 +2,7 @@
  * Props of each Inertia page, one interface per page in
  * docs/build/CONTRACT.md. Shared props come from ./shared.
  */
+import type { PanelSecurity } from './shared';
 import type { SecurityFleet, SecurityReport } from './security';
 import type { TuningReport } from './tuning';
 import type { PostgresChoice } from '@/components/PostgresVersion';
@@ -1417,7 +1418,10 @@ export interface PanelUpdates {
         notes: string | null;
         published_at: Timestamp | null;
         url: string;
+        /** False until its signature was checked. */
+        signed: boolean;
     } | null;
+    security: PanelSecurity | null;
     checked_at: Timestamp | null;
     check_error: string | null;
     check_daily: boolean;

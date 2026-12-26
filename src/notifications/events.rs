@@ -10,6 +10,7 @@ use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::protection::Check;
 
 use crate::actions::deployments::{AFTER_LIVE, BEFORE_LIVE, DEPLOY_STEPS, ROLLBACK_STEPS, TRY_NEW};
+use crate::actions::panel_updates;
 use crate::actions::server_builds::BUILD_STEPS;
 use crate::actions::server_changes;
 use crate::actions::site_protection::thousands;
@@ -19,6 +20,7 @@ use crate::models::{
     ServerChange, Site, SiteStatus, Trigger,
 };
 use crate::notifications::{EventType, Fact, Message, Notice, Severity, notify, notify_quietly, panel_url, truncate};
+use crate::services::release_signature::SecurityFix;
 use crate::support::redact::Redactor;
 
 pub fn environment_failure(site: &Site, reason: &str) -> Notice {
@@ -947,6 +949,49 @@ fn about_backups(
             severity,
             url: Some(panel_url(&path)),
             facts: vec![Fact::new(label, some_of(&domains))],
+            picture: None,
+        },
+    }
+}
+
+/// How many problems a message names, so that the command and the link always fit.
+const PROBLEMS_IN_MESSAGE: usize = 3;
+
+/// `new` are the fixes that the owners did not hear about yet, newest first, and `told` counts the others that
+/// the panel lacks. `closed_by` has them all.
+pub(crate) fn panel_security(team_id: u64, closed_by: &str, new: &[&SecurityFix], told: usize) -> Notice {
+    let (closes, these) = match new.len() {
+        1 => ("a security problem".to_owned(), "this problem"),
+        count => (format!("{count} security problems"), "these problems"),
+    };
+    let mut about: Vec<String> = new
+        .iter()
+        .take(PROBLEMS_IN_MESSAGE)
+        .map(|fix| fix.about.clone())
+        .collect();
+    if new.len() > PROBLEMS_IN_MESSAGE {
+        about.push(format!("And {} more.", new.len() - PROBLEMS_IN_MESSAGE));
+    }
+    let others = match told {
+        0 => String::new(),
+        count => format!(", and {count} that you heard about before"),
+    };
+    Notice {
+        team_id,
+        event: EventType::PanelSecurity,
+        also: None,
+        message: Message {
+            title: format!("Update Sokmo: {closed_by} closes {closes}"),
+            text: format!(
+                "{} Your panel has {these}{others}. Press Update now in the panel, or run the command on its server. Your apps keep running.",
+                about.join(" "),
+            ),
+            severity: Severity::Danger,
+            url: Some(panel_url("/settings/about")),
+            facts: vec![
+                Fact::new("Your version", panel_updates::running_version()),
+                Fact::new("Command", "curl -fsSL https://sokmo.io/install.sh | sudo bash"),
+            ],
             picture: None,
         },
     }

@@ -154,7 +154,7 @@ pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<P
             kind: channel.kind,
             name: channel.name,
             target: channel.target,
-            events: channel.events.0,
+            events: channel.events.to_vec(),
             min_severity: channel.min_severity,
             time_zone: channel.time_zone,
             quiet_from: channel.quiet_from.map(hour_and_minute),

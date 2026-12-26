@@ -169,7 +169,8 @@ async fn the_newest_panel_release_is_found_between_other_releases(app: Applicati
         .acting_as(&owner)
         .await
         .assert_redirect();
-    http.assert_sent_count(1);
+    // The list, and the two signed files of the newest one.
+    http.assert_sent_count(3);
     let known = PanelRelease::current().await?;
     assert_eq!(known.version.as_deref(), Some(NEWER));
     assert_eq!(known.notes.as_deref(), Some("Notes of v99.1.0"));
@@ -182,7 +183,8 @@ async fn the_newest_panel_release_is_found_between_other_releases(app: Applicati
             "updates.release.url",
             "https://github.com/sokmo-io/sokmo/releases/tag/v99.1.0",
         )
-        .equals("panel_release", NEWER);
+        .equals("panel_release.version", NEWER)
+        .equals("panel_release.security", Value::Null);
     Ok(())
 }
 
@@ -738,7 +740,7 @@ async fn everyone_learns_that_deploys_wait_and_a_notice_can_be_dismissed(app: Ap
         .acting_as(&owner)
         .await
         .assert_inertia()
-        .equals("panel_release", "v99.2.0");
+        .equals("panel_release.version", "v99.2.0");
 
     run(Waiting).await?;
     app.get("/")
