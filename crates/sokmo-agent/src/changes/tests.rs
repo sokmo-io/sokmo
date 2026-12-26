@@ -385,8 +385,13 @@ fn a_site_whose_name_begins_like_a_passing_unit_is_watched() {
         "run-u42.service",
         "run-r0b1c2d3e4f5061728394a5b6c7d8e9f0.service",
         "run-p812-i3045.service",
+        "sokmo-refresh-812.service",
     ];
-    let of_a_site = ["run-club-worker@1.service", "run-r1-worker@1.service"];
+    let of_a_site = [
+        "run-club-worker@1.service",
+        "run-r1-worker@1.service",
+        "sokmo-refresh-worker@1.service",
+    ];
     for unit in passing.into_iter().chain(of_a_site) {
         fixture.server.running.borrow_mut().insert(unit.to_owned());
     }

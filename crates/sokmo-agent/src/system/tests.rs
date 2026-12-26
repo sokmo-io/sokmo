@@ -1488,6 +1488,44 @@ fn ssh_pg_and_apt_restore_rejected_changes() -> Result<()> {
     Ok(())
 }
 
+/// needrestart runs inside dpkg and waits for each restart. Such a service may wait for dpkg itself.
+#[test]
+fn needrestart_leaves_the_short_services_of_the_agent_alone() -> Result<()> {
+    const FOLDER: &str = "/etc/systemd/system/sokmo-";
+    fn sources(folder: &std::path::Path, found: &mut Vec<String>) -> Result<()> {
+        for entry in std::fs::read_dir(folder)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                sources(&path, found)?;
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                found.push(std::fs::read_to_string(path)?);
+            }
+        }
+        Ok(())
+    }
+    let mut texts = vec![include_str!("../../../../ops/provision/07-nginx.sh").to_owned()];
+    sources(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut texts,
+    )?;
+    let services: BTreeSet<&str> = texts
+        .iter()
+        .flat_map(|text| text.split(FOLDER).skip(1))
+        .filter_map(|rest| rest.split_once(".service"))
+        .map(|(name, _)| name)
+        .filter(|name| name.chars().all(|c| c.is_ascii_lowercase() || c == '-'))
+        // The panel's own unit has the rule of the sites.
+        .filter(|name| *name != "web")
+        .collect();
+
+    let rule = "{qr(^sokmo-(changes|";
+    let (_, names) = NEEDRESTART.split_once(rule).unwrap();
+    let (names, _) = names.split_once(")\\.service$)} = 0;").unwrap();
+    let alone: BTreeSet<&str> = names.split('|').chain(["changes"]).collect();
+    assert_eq!(services, alone);
+    Ok(())
+}
+
 #[test]
 fn provision_and_configure_agree() {
     let packages = include_str!("../../../../ops/provision/02-packages.sh");

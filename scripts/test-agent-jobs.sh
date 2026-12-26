@@ -257,7 +257,8 @@ all() {
     # Only a server that Sokmo set up has this file.
     if [[ -e /etc/needrestart/conf.d/50-sokmo.conf ]]; then
         check "needrestart leaves jobs and builds alone" left_alone /etc/needrestart/conf.d/50-sokmo.conf \
-            "sokmo-job-$id.service" "sokmo-build-$id.service" sokmo-build-step.service
+            "sokmo-job-$id.service" "sokmo-build-$id.service" sokmo-build-step.service sokmo-changes.service sokmo-updates.service \
+            sokmo-refresh-812.service
         check "and only those" fails left_alone /etc/needrestart/conf.d/50-sokmo.conf fwupd.service
     fi
     clean
