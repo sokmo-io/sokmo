@@ -43,12 +43,14 @@ export function Updates({
     useLivePoll(
         page.tab === 'updates' && !server.switching_agent,
         60_000,
-        ['snapshot', 'updates', 'installs', 'composer'],
+        ['snapshot', 'reading', 'updates', 'installs', 'composer'],
         'pause',
     );
     const stale = m ? isStale(m.captured_at) : false;
     // A source that cannot be read says its own date below.
-    const looked = (!stale && waiting?.state !== 'unknown' && waiting?.looked_at) || m?.captured_at;
+    const looked =
+        waiting?.reason !== 'no_answer' &&
+        ((!stale && waiting?.state !== 'unknown' && waiting?.looked_at) || m?.captured_at);
     const errorBag = usePage().props.errors as Record<string, string | undefined> | undefined;
     const [busy, setBusy] = useState(false);
     /** The last change reports in its toast, so its error is not repeated here. */
@@ -278,7 +280,7 @@ function NightRestart({
                     ) : on ? (
                         'At 03:30 server time, only when an update needs it.'
                     ) : (
-                        'Off: restart the server yourself after updates that need it, or let Ubuntu do it at 03:30 server time.'
+                        'Off: you restart the server after updates that need it. Turned on, Ubuntu does it at 03:30 server time.'
                     )}
                 </p>
             </div>

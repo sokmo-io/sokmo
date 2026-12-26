@@ -75,10 +75,12 @@ export function SettingsNav() {
                 size="lg"
                 icon={active?.icon ?? 'settings'}
                 aria-label={active ? `Settings section, ${active.label}` : 'Settings section'}
-                className="h-11 w-full lg:hidden [&>span]:flex [&>span]:flex-1 [&>span]:items-center [&>span]:justify-between"
+                className="h-11 w-full lg:hidden [&>span]:min-w-0 [&>span]:flex-1"
             >
-                {active?.label ?? 'Settings'}
-                <ChevronDown />
+                <span className="flex items-center justify-between gap-2">
+                    {active?.label ?? 'Settings'}
+                    <ChevronDown />
+                </span>
             </Button>
             <MobileMenu open={open} onClose={close} title="Settings">
                 {settingsGroups.map(({ label, pages }) => (

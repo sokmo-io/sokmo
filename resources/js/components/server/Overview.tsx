@@ -38,6 +38,7 @@ export function Overview({
             // Whether it answers. It has to come with the outage: the sentence at the top uses both.
             'server',
             'metrics',
+            'reading',
             'disk',
             'stopped',
             'outage',

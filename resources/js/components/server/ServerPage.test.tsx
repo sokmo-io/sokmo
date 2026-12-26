@@ -261,6 +261,8 @@ it('does not say on an open overview that a server is away and answers again', (
 
     // A poll brings only what it asks for. The rest of the page stays as it was.
     const asks = polled.find((only) => only.includes('outage'))!;
+    // The bars beside the sentence about a full disk come from the reading.
+    expect(asks).toContain('reading');
     const back = { ...away, server, outage: { ...outage, answers_since: at } };
     const fresh = Object.fromEntries(Object.entries(back).filter(([key]) => asks.includes(key)));
     const open = says({ ...away, ...fresh });
@@ -470,7 +472,10 @@ it('asks for a restart in every state but a silent one, and counts it', () => {
         'Check first that it runs at DigitalOcean, and that its firewall lets Sokmo in on port 22.',
     );
     expect(silent.textContent).not.toMatch(/needs a restart|Remove server|1 to do/);
+    polled.length = 0;
     const updates = page('updates', 1, { reading, server: { ...server, unreachable_since: at } });
+    // Whether it needs a restart comes with the reading too.
+    expect(polled.find((only) => only.includes('snapshot'))).toContain('reading');
     expect(updates.textContent).toMatch(/Needs a restart\s*Not known/);
     expect(updates.textContent).not.toContain('Get the restart command');
 });

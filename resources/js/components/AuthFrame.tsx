@@ -19,8 +19,8 @@ const FEATURES: Array<{ icon: IconSource; title: string; text: string }> = [
     },
     {
         icon: 'server',
-        title: 'Rust and Go',
-        text: 'Laravel for Rust and Go apps side by side on servers you own, with PostgreSQL and HTTPS.',
+        title: 'PHP, Rust and Go',
+        text: 'Laravel apps in each of them, side by side on servers you own, with a database and HTTPS.',
     },
     {
         icon: 'agent',

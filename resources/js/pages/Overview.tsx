@@ -72,7 +72,14 @@ export default function Overview({
     );
 
     const [whole, setWhole] = useState(false);
-    const lines = checklist ? [] : troubles.map((trouble) => overviewLine(trouble, inProject));
+    // The checklist names one server and one site, and says itself when their setup failed.
+    const failed = checklist?.steps.filter((step) => step.state === 'failed').map((step) => step.id) ?? [];
+    const shown = troubles.filter(
+        (trouble) =>
+            !(trouble.kind === 'setup_failed' && failed.includes(trouble.server_id)) &&
+            !(trouble.kind === 'site' && trouble.problem === 'setup_failed' && failed.includes(trouble.id)),
+    );
+    const lines = shown.map((trouble) => overviewLine(trouble, inProject));
     const looks = whole ? lines : lines.slice(0, LOOK_LINES);
     const live = total > 0 && !checklist;
     const listed = live ? sites : [];
@@ -103,6 +110,15 @@ export default function Overview({
           ]
         : [];
     const below = trends.slice(charts);
+    const look = (
+        <LookCard
+            lines={lines}
+            total={troubles_total - (troubles.length - shown.length)}
+            whole={whole}
+            onShowAll={() => setWhole(true)}
+            rowProps={rowsFrom(0)}
+        />
+    );
 
     return (
         <>
@@ -137,6 +153,7 @@ export default function Overview({
 
             <PanelReleaseNotice />
 
+            {checklist && lines.length > 0 && look}
             {checklist && <FirstRunChecklist run={checklist} />}
             {live && <StateCard summary={summary} troubles={troubles} sites={sites} went_back={went_back} />}
             {!checklist && total === 0 && <SitesEmpty project={project} />}
@@ -145,15 +162,7 @@ export default function Overview({
                 <div className={cn('grid grid-cols-1 gap-3.5', columns && 'xl:grid-cols-[minmax(0,1fr)_404px]')}>
                     {beside && (
                         <div className="flex min-w-0 flex-col gap-3.5 *:last:flex-1">
-                            {lines.length > 0 && (
-                                <LookCard
-                                    lines={lines}
-                                    total={troubles_total}
-                                    whole={whole}
-                                    onShowAll={() => setWhole(true)}
-                                    rowProps={rowsFrom(0)}
-                                />
-                            )}
+                            {lines.length > 0 && look}
                             {listed.length > 0 && (
                                 <SitesCard sites={listed} total={total} rowProps={rowsFrom(looks.length)} />
                             )}

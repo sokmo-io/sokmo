@@ -189,9 +189,14 @@ pub enum UpdatesNote {
     Unknown,
 }
 
+/// The first look of an agent can take a few minutes. An answer that is still empty after this long is a fault.
+const FIRST_LOOK_SECONDS: i64 = 3_600;
+
 struct Answer {
     status: UpdatesStatus,
     at: Timestamp,
+    /// When this server answered for the first time.
+    first_at: Timestamp,
 }
 
 impl Answer {
@@ -199,6 +204,7 @@ impl Answer {
         Some(Self {
             status: serde_json::from_value(row.report.0.clone()).ok()?,
             at: row.answered_at,
+            first_at: row.created_at,
         })
     }
 
@@ -214,7 +220,11 @@ impl Answer {
 
     fn reason(&self) -> UnknownReason {
         let (status, passed) = (&self.status, self.passed());
-        if status.waiting.is_none() {
+        // Such an answer is from before the first look.
+        let empty = status.waiting.is_none() && status.sources.is_empty() && status.sources.skipped() == 0;
+        if empty && self.first_at.diff_in_seconds(&laravel::now().timestamp()) < FIRST_LOOK_SECONDS {
+            UnknownReason::NoAnswer
+        } else if status.waiting.is_none() {
             UnknownReason::Plan
         } else if status.sources.iter().any(|source| !status.current(source, passed)) || status.sources.is_empty() {
             UnknownReason::Source
