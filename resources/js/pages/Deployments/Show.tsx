@@ -712,6 +712,7 @@ export default function DeploymentsShow({
                     story={story}
                     siteId={site.id}
                     said={story.said}
+                    guide="failed-deploy"
                     onRedeploy={redeploy}
                     onLogLine={(at) => goToLines({ from: at, to: at })}
                 />

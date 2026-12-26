@@ -572,8 +572,9 @@ async fn nothing_that_was_unfinished_goes_on(app: Application) -> laravel::Resul
         .filter(AuditLog::action.eq("panel.restored"))
         .get()
         .await?;
-    assert_eq!(lines.len(), 2);
-    assert!(lines[0].meta.is_some() && lines[1].meta.is_none());
+    // The database promises no order.
+    let with_details = lines.iter().filter(|line| line.meta.is_some()).count();
+    assert_eq!((lines.len(), with_details), (2, 1));
     Ok(())
 }
 

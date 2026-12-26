@@ -582,6 +582,7 @@ export default function SitesShow({
             art="deploys"
             title="No deployments yet"
             level="h3"
+            guide={canDeploy && setupStatus === 'ok' && 'first-release'}
             action={
                 canDeploy &&
                 setupStatus === 'ok' && (

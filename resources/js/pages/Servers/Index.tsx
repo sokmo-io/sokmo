@@ -109,6 +109,7 @@ export default function ServersIndex({ servers, sites, site_counts: counts, proj
                 <EmptyState
                     art="servers"
                     title={project ? `No servers in ${project.name}` : 'No servers yet'}
+                    guide={manage && 'connect-server'}
                     action={
                         manage && (
                             <EmptyStateAction href={'/servers/create' + (project ? `?project=${project.id}` : '')}>

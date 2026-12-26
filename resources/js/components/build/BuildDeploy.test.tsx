@@ -186,6 +186,7 @@ it('keeps the old release when the command before going live fails', () => {
     expect(text()).toContain('The site is still live on 4c1f9aa.');
     expect(text()).toContain('Your command before going live failed.');
     expect(text()).not.toContain('migrated');
+    expect(text()).toContain('Read the guide');
     show({ state: 'built' }, { steps: steps('before_live'), cause: { ...cause, migrated: true } });
     expect(text()).toContain('Your command before going live failed. The database was migrated already.');
 });
@@ -213,6 +214,7 @@ it('warns about a failed command after going live, and the release is live', () 
 it('offers nothing on a deploy that a newer one replaced', () => {
     show({ state: 'stopped', stopped_by: 'Ada' }, { newest: false });
     expect(text()).toContain('A newer deploy came after this one.');
+    expect(text()).not.toContain('Read the guide');
     expect(button('Build again')).toBeUndefined();
 });
 

@@ -9,6 +9,7 @@ import { Card, CardHeader } from '@/components/Card';
 import { Field, TextInput } from '@/components/Field';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { NextStep } from '@/components/FirstRun';
+import { GuideLink } from '@/components/GuideLink';
 import { Icon } from '@/components/Icon';
 import { PageHeader } from '@/components/PageHeader';
 import { StatusChip } from '@/components/SettingsNav';
@@ -236,6 +237,7 @@ export default function GitHubShow({ app, manifest, register_url, webhook_url, c
                                     . The private key and secrets go straight from GitHub to Sokmo and are stored
                                     encrypted.
                                 </p>
+                                <GuideLink to="connect-github" className="-mt-2.5" />
                                 {canManage && (
                                     <ActionBar>
                                         <Button

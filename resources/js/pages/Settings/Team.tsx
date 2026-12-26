@@ -10,7 +10,6 @@ import { Field, TextInput } from '@/components/Field';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { Plus } from '@/components/icons';
 import { Fact, Facts, FoldedCard, SheetRow } from '@/components/Phone';
-import { MAIL_GUIDE } from '@/components/notifications/NoMailServer';
 import { RolePicker } from '@/components/RolePicker';
 import { StatusChip } from '@/components/SettingsNav';
 import { Time } from '@/components/Time';
@@ -22,6 +21,7 @@ import { useRoomy } from '@/hooks/useWide';
 import { FormLayout, Context } from '@/layouts/FormLayout';
 import { SettingsLayout } from '@/layouts/SettingsLayout';
 import { formatList, plural } from '@/lib/format';
+import { repoDocs } from '@/lib/guides';
 import { aRole, isLower, roles } from '@/lib/roles';
 import type { TeamInvitation, TeamMember, TeamPageProps } from '@/types/pages';
 import type { NewInvitation, TeamRole } from '@/types/shared';
@@ -228,7 +228,7 @@ function InviteDialog({
                     <>
                         You get a link to pass on. This panel has no mail server, so Sokmo does not email it.{' '}
                         <a
-                            href={MAIL_GUIDE}
+                            href={repoDocs.mail}
                             target="_blank"
                             rel="noopener noreferrer"
                             className="text-accent-fg hover:underline"

@@ -575,4 +575,17 @@ describe('a database that does not answer', () => {
         expect(told?.facts).toEqual(['Its database does not answer: MySQL on db-1 does not run.']);
         expect(told?.step).toEqual({ kind: 'server', server: 'db-1' });
     });
+
+    it('has the guide of the reason that the banner says', () => {
+        expect(story({ databaseStopped })?.guide).toBe('database-stopped');
+        expect(story({ site: down, databaseStopped })?.guide).toBe('database-stopped');
+        // The server of the app is away too, and the banner speaks of that one.
+        const away = story({ site: { ...down, server_unreachable: true }, databaseStopped });
+        expect(away?.facts[0]).toContain('does not answer');
+        expect(away?.guide).toBe('server-silent');
+        const visitors = { part: 'visitors', text: 'The domain leads elsewhere.' } as const;
+        expect(story({ site: down, databaseStopped, reason: visitors })?.guide).toBe('site-down');
+        expect(story({ site: down })?.guide).toBe('site-down');
+        expect(story({ failedBuild: build })?.guide).toBeUndefined();
+    });
 });

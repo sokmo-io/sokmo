@@ -125,6 +125,7 @@ export function RemoveServerButton({
                 onClose={() => setOpen(false)}
                 title={`Remove ${server.name} from Sokmo?`}
                 description={draft ? 'Nothing is connected to it yet.' : <StepOf step={typing ? 2 : 1} />}
+                guide={!draft && 'leave-sokmo'}
                 className="w-[min(580px,calc(100vw-2rem))]"
             >
                 <form className="grid gap-4 text-ui" onSubmit={submit} aria-busy={form.processing}>

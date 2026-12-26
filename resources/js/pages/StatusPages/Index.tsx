@@ -30,6 +30,7 @@ export default function StatusPagesIndex({ pages, can_manage, has_sites }: Statu
                 <EmptyState
                     art="metrics"
                     title="No status pages yet"
+                    guide={can_manage && 'status-pages'}
                     action={
                         can_manage &&
                         (has_sites ? (

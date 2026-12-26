@@ -5,6 +5,7 @@
 
 import { partName } from '@/components/icons/Chips';
 import { formatList, plural, shortSha } from '@/lib/format';
+import type { GuideName } from '@/lib/guides';
 import { isHostKeyMismatch } from '@/lib/hostKey';
 import { stepName } from '@/lib/status';
 import { checkEnvKey } from '@/lib/validate';
@@ -52,6 +53,8 @@ export interface SiteStory {
     /** What to do next: the page's one primary button. */
     step: StoryStep | null;
     more: StoryStep[];
+    /** Explains what `facts` say, when the site does not work. */
+    guide?: GuideName;
 }
 
 /** What the check of the live release did, when the app did not follow the switch. */
@@ -207,7 +210,7 @@ export function siteStory({
 
     const story = (tone: SiteStory['tone'], facts: string[], ...steps: Array<StoryStep | null>): SiteStory => {
         const [step = null, ...more] = steps.filter((entry) => entry !== null);
-        return { tone, title, facts, step, more };
+        return { tone, title, facts, step, more, ...(tone === 'bad' && { guide: 'site-down' }) };
     };
 
     if (site.release_unknown) {
@@ -224,11 +227,14 @@ export function siteStory({
     if (down) {
         const alsoBuild = failedBuild ? [buildSentence(failedBuild)] : [];
         if (site.server_unreachable) {
-            return story(
-                'bad',
-                [`Its server${site.server_name ? `, ${site.server_name},` : ''} does not answer.`],
-                server,
-            );
+            return {
+                ...story(
+                    'bad',
+                    [`Its server${site.server_name ? `, ${site.server_name},` : ''} does not answer.`],
+                    server,
+                ),
+                guide: 'server-silent',
+            };
         }
         if (running && latest) {
             return story('bad', [`A deploy of ${shortSha(latest.sha)} is on its way.`], log);
@@ -251,12 +257,15 @@ export function siteStory({
             return story('bad', [outcome(broken, steps, site.release_sha, again), ...known], server, log);
         }
         if (databaseStopped) {
-            return story(
-                'bad',
-                [`Its database does not answer: ${stoppedSentence(databaseStopped)}`],
-                { kind: 'server', server: databaseStopped.server_id },
-                { kind: 'app-log' },
-            );
+            return {
+                ...story(
+                    'bad',
+                    [`Its database does not answer: ${stoppedSentence(databaseStopped)}`],
+                    { kind: 'server', server: databaseStopped.server_id },
+                    { kind: 'app-log' },
+                ),
+                guide: 'database-stopped',
+            };
         }
         const web = daemons.find((daemon) => daemon.kind === 'web');
         const webStopped = web && stopped(web) ? ['The web process does not run.'] : [];
@@ -314,6 +323,7 @@ export function siteStory({
                 site.status === 'up'
                     ? 'The site is up, but its database does not answer.'
                     : 'The database of this site does not answer.',
+            guide: 'database-stopped',
         };
     }
     // Whoever repairs the site looks for this. News about a deploy can wait the two minutes.

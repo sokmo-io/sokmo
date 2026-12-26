@@ -4,6 +4,7 @@ import { Fragment, type ReactNode } from 'react';
 import { ActionBar } from '@/components/ActionBar';
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
+import { GuideLink } from '@/components/GuideLink';
 import { partName, providerName } from '@/components/icons/Chips';
 import { Reaction, WentDown, Who } from '@/components/notifications/Outages';
 import { waitingName } from '@/components/ServerUpdates';
@@ -11,6 +12,7 @@ import { Time } from '@/components/Time';
 import { usePermissions } from '@/hooks/usePermissions';
 import { StatusMark } from '@/components/StatusLed';
 import { cn } from '@/lib/cn';
+import type { GuideName } from '@/lib/guides';
 import { formatBytes, formatLatency, formatList, formatNumber, formatPercent, plural, pluralWord } from '@/lib/format';
 import { tabHref } from '@/lib/serverParts';
 import { siteTabHref } from '@/lib/siteParts';
@@ -30,6 +32,13 @@ const link = 'tap-compact text-accent-fg hover:underline [overflow-wrap:anywhere
 /** Where its problem is explained: a failed deploy with the deploys, the rest on the site's overview. */
 const problemHref = (site: SiteUnit) =>
     siteTabHref(site.id, siteCellState(site) === 'failed' ? 'deployments' : 'overview');
+
+/** What a person can look up when Sokmo cannot repair it. */
+export const guideFor: Partial<Record<ServerTrouble, GuideName>> = {
+    silent: 'server-silent',
+    database: 'database-stopped',
+    disk: 'disk-full',
+};
 
 /** The list of sites with only the ones that the answer speaks of. Two kinds at once stand on top of the whole list. */
 const listFilter: Partial<Record<ServerTrouble, string>> = {
@@ -141,6 +150,7 @@ export function Answer({
     } = page;
     const { deploy: canReact } = usePermissions();
     const { trouble, sites: about } = answer;
+    const guide = trouble && guideFor[trouble];
     const latest = metrics?.latest;
     const down = sites.filter((site) => site.status === 'down').length;
     const waiting = sites.filter((site) => site.status === 'waiting').length;
@@ -389,6 +399,7 @@ export function Answer({
                         <span className="mt-1 block">{restartLine('It also needs a')}</span>
                     )}
                 </p>
+                {guide && <GuideLink to={guide} className="mt-1.5 ml-6" />}
             </div>
             {actions && (
                 <ActionBar className={cn('sm:w-auto', stopped.length > 1 && 'flex-wrap!')}>{actions}</ActionBar>

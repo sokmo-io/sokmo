@@ -2764,6 +2764,12 @@ export function pages({
             path: `/sites/${longSite}/environment`,
             props: { site: { app_key_kept: true } },
         },
+        ...['saved', 'kept', 'changing', 'waiting', 'unclear'].map((app_key) => ({
+            name: `site-backups-app-key-${app_key}`,
+            path: `/sites/${longSite}/backups`,
+            open: ['App key'],
+            props: { backups: { app_key, can_download_key: true } },
+        })),
         { name: 'deployments', path: '/deployments' },
         { name: 'deployment-long', path: `/deployments/${longDeploy}` },
         { name: 'deployment-rolled-back', path: `/deployments/${deploy}` },

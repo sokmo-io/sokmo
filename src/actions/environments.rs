@@ -1234,13 +1234,15 @@ fn read_app_key(raw: &str) -> Option<String> {
     match app_key::read(raw) {
         Given::Key(key) => Some(key),
         Given::Nothing => None,
-        Given::Unsure => {
-            let raw = raw.trim();
-            let single = raw.strip_prefix('\'').and_then(|key| key.strip_suffix('\''));
-            let key = single.map_or_else(|| unquote(raw), str::to_owned);
-            app_key::is_key(&key).then_some(key)
-        }
+        Given::Unsure => Some(literal(raw)).filter(|key| app_key::is_key(key)),
     }
+}
+
+/// The value without its quotes.
+fn literal(raw: &str) -> String {
+    let raw = raw.trim();
+    let single = raw.strip_prefix('\'').and_then(|value| value.strip_suffix('\''));
+    single.map_or_else(|| unquote(raw), str::to_owned)
 }
 
 /// The lines with a key that the panel had before, the newest last.
@@ -1284,13 +1286,90 @@ pub(crate) fn app_key_saved(site: &Site) -> bool {
     app_key(contents(site)).is_some()
 }
 
-/// Whether the panel holds another key than the server, or may: its last change did not finish yet.
-pub(crate) fn app_key_changing(site: &Site) -> bool {
-    app_key_saved(site)
-        && (site.environment_pending_at.is_some()
-            || site.environment_error.is_some()
-            || site.setup_status != SetupStatus::Ok)
-        && site.environment_changes.0.iter().any(|key| key == "APP_KEY")
+/// What an app needs to read what it encrypted.
+const KEY_LINES: &[&str] = &[APP_KEY, "APP_PREVIOUS_KEYS", "APP_CIPHER"];
+
+/// Where the `APP_KEY` of a site is, with the older keys and the cipher.
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppKeyPlace {
+    /// In the panel, and as far as Sokmo knows the server has the same.
+    Saved,
+    /// The panel took the one of the server in place of its own, and nobody decided yet.
+    Kept,
+    /// The panel has a change of them, and the server may still have the old ones.
+    Changing,
+    /// The server has the change too, and the app did not restart since.
+    Waiting,
+    /// In the panel, and one line alone would not give the app the same. See [`whole_line`].
+    Unclear,
+    /// Only on the server.
+    Server,
+}
+
+/// `None` before there is a key.
+pub(crate) fn app_key_place(site: &Site) -> Option<AppKeyPlace> {
+    let live = site.may_be_running();
+    let changed = waits_for_restart(site, KEY_LINES);
+    let open = site.environment_pending_at.is_some()
+        || site.environment_error.is_some()
+        || site.setup_status != SetupStatus::Ok;
+    if !app_key_saved(site) {
+        live.then_some(AppKeyPlace::Server)
+    } else if whole_line(site, APP_KEY).is_err() {
+        Some(AppKeyPlace::Unclear)
+    } else if changed && open {
+        // Also before the first release: the migrations of a deploy that failed can have used another key.
+        Some(AppKeyPlace::Changing)
+    } else if site.app_key_kept_at.is_some() {
+        Some(AppKeyPlace::Kept)
+    } else if live && changed {
+        Some(AppKeyPlace::Waiting)
+    } else {
+        Some(AppKeyPlace::Saved)
+    }
+}
+
+/// The line that gives the app this key, letter for letter. `None` when there is no value, and an error that says why
+/// one line alone would not give the app the same.
+pub(super) fn whole_line(site: &Site, key: &str) -> Result<Option<String>, &'static str> {
+    let php = site.runtime == Runtime::Php;
+    let mut found: Option<(String, &str)> = None;
+    let lines = contents(site).lines().filter_map(app_key::assignment);
+    for raw in lines.filter(|(name, _)| *name == key).map(|(_, raw)| raw.trim()) {
+        let value = match app_key::read(raw) {
+            Given::Key(value) => value,
+            // Only a comment.
+            _ if raw.starts_with('#') => String::new(),
+            _ if has_reference(raw, php) => return Err("points to another value"),
+            _ => literal(raw),
+        };
+        // Laravel for Rust takes the first line, and PHP and Go take the last one, also when it is empty.
+        if found.as_ref().is_some_and(|(other, _)| *other != value) {
+            return Err("is there twice, with different values");
+        }
+        found = Some((value, raw));
+    }
+    let given = found.filter(|(value, _)| !value.is_empty());
+    Ok(given.map(|(_, raw)| format!("{key}={raw}")))
+}
+
+/// Whether a loader of `.env` puts another value into this one. Laravel for PHP does it only for `${NAME}`, the others
+/// also for `$NAME`.
+fn has_reference(raw: &str, php: bool) -> bool {
+    let single = raw.strip_prefix('\'').and_then(|value| value.strip_suffix('\''));
+    if single.is_some_and(|value| !value.contains('\'')) {
+        return false;
+    }
+    let mut letters = raw.chars().peekable();
+    while let Some(letter) = letters.next() {
+        match letter {
+            '\\' => _ = letters.next(),
+            '$' if !php || letters.peek() == Some(&'{') => return true,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Takes the key of each live site that the panel has none of. A deploy does this too, but some sites are

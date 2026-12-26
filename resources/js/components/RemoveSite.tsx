@@ -192,6 +192,7 @@ export function RemoveSite({
                 onClose={close}
                 title={<span className="[overflow-wrap:anywhere]">Delete {site.name}?</span>}
                 description={<StepOf step={at + 1} of={steps.length} />}
+                guide="delete-site"
                 className="w-[min(600px,calc(100vw-2rem))]"
             >
                 <form className="grid gap-4 text-ui" onSubmit={submit} aria-busy={form.processing}>

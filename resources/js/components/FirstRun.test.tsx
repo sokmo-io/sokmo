@@ -4,6 +4,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
+import { guideHref } from '@/lib/guides';
 import type { FirstRun, FirstRunKey, FirstRunStep } from '@/types/shared';
 import { FirstRunChecklist, NextStep, ShowFirstRun, SitesEmpty } from './FirstRun';
 
@@ -110,13 +111,14 @@ it('points an empty page to the step that comes first, also when the checklist i
     props.first_run = runAt('security', { server: { state: 'todo' } }, { hidden: true });
     act(() => root.render(<SitesEmpty />));
     expect(text()).toContain('Add a server first: connect a machine you have');
-    expect(document.querySelector('a')?.getAttribute('href')).toBe('/servers/create');
+    expect(document.querySelector('a:not([target])')?.getAttribute('href')).toBe('/servers/create');
+    expect(document.querySelector('a[target]')?.getAttribute('href')).toBe(guideHref('first-site'));
 
     props.first_run = runAt('site');
     act(() => root.render(<SitesEmpty key="site" />));
     expect(text()).toContain('Pick a repository and a domain.');
     expect(text()).not.toContain('first:');
-    expect(document.querySelector('a')?.getAttribute('href')).toBe('/sites/create');
+    expect(document.querySelector('a:not([target])')?.getAttribute('href')).toBe('/sites/create');
 });
 
 it('says what comes next only on the page of a finished step', () => {

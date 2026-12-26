@@ -3,7 +3,9 @@ import { createContext, use, useCallback, useEffect, useId, useRef, useSyncExter
 import { useSurface } from '@/hooks/useSurface';
 import { cn } from '@/lib/cn';
 import { enterDialog, isNextStep, leaveDialog, subscribeDialogs } from '@/lib/dialogStack';
+import type { GuideName } from '@/lib/guides';
 import { returnFocus, trapTab } from '@/lib/focus';
+import { GuideLink } from './GuideLink';
 import type { IconSource } from './Icon';
 import { ArrowLeft, X } from './icons';
 
@@ -13,6 +15,8 @@ interface DialogProps {
     onClose: () => void;
     title: ReactNode;
     description?: ReactNode;
+    /** For a choice that is hard to undo. */
+    guide?: GuideName | false;
     /** Accepted for older call sites; dialogs carry no picture. */
     icon?: IconSource;
     children?: ReactNode;
@@ -49,6 +53,7 @@ export function Dialog({
     onClose,
     title,
     description,
+    guide,
     children,
     locked = false,
     closeButton = false,
@@ -132,6 +137,7 @@ export function Dialog({
                                 {description}
                             </div>
                         )}
+                        {guide && <GuideLink to={guide} />}
                     </div>
                     {closeButton && !next && (
                         <button

@@ -9,6 +9,7 @@ use super::backups::KeyState;
 use super::restore_tests::RestoreTests;
 use crate::actions::backup_coverage::{Coverage, Of, OldServer, SiteCoverage};
 use crate::actions::backup_retention::WaitsFor;
+use crate::actions::environments::AppKeyPlace;
 use crate::actions::{backup_plans, backup_retention, backups, environments, restore_leftovers, restores};
 use crate::http::resources::{BackupRow, METRICS_FRESH_SECONDS, RestoreState};
 use crate::models::{
@@ -111,7 +112,7 @@ pub struct SiteBackups {
     /// The repository of the code, which no backup has to hold.
     code: String,
     /// Who has the `APP_KEY`, or `None` before there is one.
-    app_key: Option<&'static str>,
+    app_key: Option<AppKeyPlace>,
     /// The connections to choose from. The first one is what the site used last.
     storage: Vec<StorageOption>,
     can_start: bool,
@@ -232,13 +233,7 @@ impl SiteBackups {
             backup_key: KeyState::of(site.team_id).await?,
             can_download_key: role == TeamRole::Owner,
             code: site.repository.clone(),
-            app_key: if site.current_release_id.is_some() && environments::app_key_changing(site) {
-                Some("changing")
-            } else if environments::app_key_saved(site) {
-                Some("saved")
-            } else {
-                site.current_release_id.map(|_| "server")
-            },
+            app_key: environments::app_key_place(site),
             storage,
             needs_agent: OldServer::from_server(&server),
             disk: Disk::of(server).await?,

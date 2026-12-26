@@ -4,6 +4,7 @@
 mod support;
 
 mod app_key;
+mod app_key_file;
 mod app_readings;
 mod database_logins;
 mod database_passwords;

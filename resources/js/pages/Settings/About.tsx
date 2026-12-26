@@ -10,11 +10,11 @@ import { Switch } from '@/components/SiteSettingsFields';
 import { Time } from '@/components/Time';
 import { Context, FormLayout } from '@/layouts/FormLayout';
 import { SettingsLayout } from '@/layouts/SettingsLayout';
+import { repoDocs } from '@/lib/guides';
 import { notify } from '@/lib/toasts';
 import type { AboutPageProps, PanelUpdates } from '@/types/pages';
 
 const CHECKS = '/settings/about/checks';
-const DOCS = 'https://github.com/sokmo-io/sokmo/blob/main/docs';
 
 export default function About({ updates, licences }: AboutPageProps) {
     const { panel_version } = usePage().props;
@@ -27,10 +27,10 @@ export default function About({ updates, licences }: AboutPageProps) {
                         <Context icon="https" title="Your data" fold="Sokmo collects no statistics">
                             <p>Sokmo collects no statistics and sends no error reports.</p>
                             <ul className="flex flex-col gap-2">
-                                <DocsLink href={`${DOCS}/connections.md`} about="To whom, why, and how to turn it off">
+                                <DocsLink href={repoDocs.connections} about="To whom, why, and how to turn it off">
                                     What your panel sends out
                                 </DocsLink>
-                                <DocsLink href={`${DOCS}/data.md`} about="Each kind of data, and for how long">
+                                <DocsLink href={repoDocs.data} about="Each kind of data, and for how long">
                                     What your panel keeps
                                 </DocsLink>
                             </ul>

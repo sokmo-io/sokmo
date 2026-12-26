@@ -7,6 +7,18 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+**Where you may be stuck, the page leads to its guide.** An empty page, something that does not work and a choice that is
+hard to undo now have **Read the guide** under their text. It opens the right part of the guide on sokmo.io in a new tab.
+The panel itself asks nothing there ([#82](https://github.com/sokmo-io/sokmo/issues/82)).
+
+**The owner can download the app key of a site.** An app encrypts some fields with its own key, such as two-factor
+secrets. Sokmo kept a copy of that key and showed it to nobody, so a database that you restored by hand had fields that
+nobody could read. Now the Backups page of a site has "Download app key". The file has `APP_KEY`, with
+`APP_PREVIOUS_KEYS` and `APP_CIPHER` if there are any. Only the owner gets it, after confirming who they are, and the
+Diary has a line without the key. When the server had or may have other keys, or the app did not restart since a change
+of them, the page and the file say so. The guide [Restore by hand](docs/backups.md#restore-by-hand) says where the key
+goes ([#532](https://github.com/sokmo-io/sokmo/issues/532)).
+
 **A restart right after a deploy no longer hangs.** A deploy tells PHP to load the new release. When a restart came in
 the last few milliseconds of that, PHP lost the signal to stop. The restart then took 30 seconds, and the requests that
 PHP had in hand at its end were cut off. Now PHP is asked again until it stops. Your PHP sites get this with sokmo-agent
@@ -2216,6 +2228,8 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
   copies that a person confirmed, each with its name and its job, at most 1,000. If there is another copy, or the database
   user owns something else, they change nothing and name it. Without the list they change nothing either. An empty list says
   that there is no copy. For PostgreSQL they answer with the names of the databases that they deleted.
+  A panel from before this version sends no list, so it cannot delete a site together with its database. It says "Could
+  not remove the site on its server", and the site and its database stay. Update Sokmo and press **Retry deletion**.
 - The job that removes a copy can name the job that made it, and then it removes no other one.
 - needrestart leaves the short services of the agent alone. Before, it could restart `sokmo-changes` in the middle of an
   installation and wait for its end, while that service waited up to an hour for dpkg

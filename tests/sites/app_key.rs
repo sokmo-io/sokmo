@@ -163,7 +163,7 @@ async fn a_new_app_key_after_a_failed_setup_is_not_on_the_server_yet(app: Applic
 
     // The setup writes the whole `.env`. The app still has to start again with it.
     update!(Site::query().filter(Site::id.eq(site.id)) { setup_status: SetupStatus::Ok }).await?;
-    state().await.equals("backups.app_key", "saved");
+    state().await.equals("backups.app_key", "waiting");
     assert_eq!(Site::find_or_fail(site.id).await?.environment_status(), Some("saved"));
     Ok(())
 }
@@ -214,6 +214,15 @@ async fn a_new_app_key_counts_as_saved_only_when_the_server_has_it(app: Applicat
     app.post(format!("/sites/{}/environment", site.public_id))
         .signed_in_as(&owner)
         .json(json!({"key": "APP_NAME", "value": "Shop", "restart": false}))
+        .await
+        .assert_redirect();
+    push().await?;
+    // The server has it, and the running app still has the old one.
+    state().await.equals("backups.app_key", "waiting");
+
+    app.post(format!("/sites/{}/environment", site.public_id))
+        .signed_in_as(&owner)
+        .json(json!({"key": "APP_NAME", "value": "Shoes", "restart": true}))
         .await
         .assert_redirect();
     push().await?;

@@ -149,6 +149,7 @@ export default function DeploymentsIndex(props: DeploymentsIndexPageProps) {
                     <EmptyState
                         art="deploys"
                         title="No deploys yet"
+                        guide={manage && 'create-site'}
                         action={manage && <EmptyStateAction href="/sites/create">Create a site</EmptyStateAction>}
                     >
                         {manage
@@ -156,7 +157,12 @@ export default function DeploymentsIndex(props: DeploymentsIndexPageProps) {
                             : 'Ask an owner or admin to add a site. Its deploys will show here.'}
                     </EmptyState>
                 ) : (
-                    <EmptyState art="deploys" title="No deploys yet" action={deployButton()}>
+                    <EmptyState
+                        art="deploys"
+                        title="No deploys yet"
+                        guide={deploy && 'push-to-deploy'}
+                        action={deployButton()}
+                    >
                         {deploy
                             ? 'Push to a site’s branch, or deploy its latest build now.'
                             : 'Ask a team member with deploy access to ship the first build.'}

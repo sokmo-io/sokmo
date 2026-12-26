@@ -9,6 +9,7 @@ import { CommandBox } from '@/components/CommandBox';
 import { DropletProgress, dropletSteps } from '@/components/DropletProgress';
 import { NextStep } from '@/components/FirstRun';
 import { Banner, FormAlert } from '@/components/FormAlert';
+import { GuideLink } from '@/components/GuideLink';
 import { Plus } from '@/components/icons';
 import { ProviderChip, providerName } from '@/components/icons/Chips';
 import { ServerAddress } from '@/components/ServerAddress';
@@ -772,6 +773,9 @@ export default function ServersShow(page: ServerShowPageProps) {
                                         ? 'Waiting to start. Sokmo sets up a few servers at a time. You can leave this page.'
                                         : 'This takes a few minutes. You can leave this page; setup keeps going and every step is logged.'}
                             </p>
+                            {failed && !hostKeyMismatch && canManage && (
+                                <GuideLink to="connect-trouble" className="-mt-2" />
+                            )}
                             <SetupBar total={items.length} done={done} failed={failed} waits={server.setup_waits} />
                             {failed && server.provision_error && !canManage && (
                                 <p className="text-[12.5px] leading-relaxed text-fg-2">{server.provision_error}</p>

@@ -9,14 +9,22 @@ pub enum Given {
     Unsure,
 }
 
-/// What stands behind `APP_KEY =`, also after `export`.
-pub fn assigned(line: &str) -> Option<&str> {
-    let line = line.trim_start();
+/// The name in a line of `.env` and what stands behind its `=`, also after `export`. `None` for a comment.
+pub fn assignment(line: &str) -> Option<(&str, &str)> {
+    let line = line.trim();
     let line = match line.strip_prefix("export") {
         Some(rest) if rest.starts_with([' ', '\t']) => rest.trim_start(),
         _ => line,
     };
-    line.strip_prefix("APP_KEY")?.trim_start().strip_prefix('=')
+    let (name, value) = line.split_once('=').filter(|_| !line.starts_with('#'))?;
+    Some((name.trim_end(), value))
+}
+
+/// What stands behind `APP_KEY =`.
+pub fn assigned(line: &str) -> Option<&str> {
+    assignment(line)
+        .filter(|(name, _)| *name == "APP_KEY")
+        .map(|(_, value)| value)
 }
 
 /// A key has a letter or a number, as on the server.

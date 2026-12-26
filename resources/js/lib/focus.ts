@@ -130,7 +130,9 @@ function focusNear(gone: HTMLElement, { rows, around }: Gap): void {
     for (const box of around) {
         if (!box.isConnected) continue;
         if (box.contains(main)) break;
-        const [first] = controlsIn(box);
+        const controls = controlsIn(box);
+        // An empty page has its guide before its button. Nobody should leave the panel by pressing Enter again.
+        const first = controls.find((control) => !control.matches('a[target="_blank"]')) ?? controls[0];
         if (first) {
             first.focus();
             return;

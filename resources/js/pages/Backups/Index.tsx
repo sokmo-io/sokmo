@@ -114,6 +114,7 @@ export default function BackupsIndex({
                     <EmptyState
                         art={paged ? 'search' : 'storage'}
                         title={paged ? 'There are no backups this far back' : 'No backups yet'}
+                        guide={!paged && can_plan && 'backups'}
                         action={
                             <EmptyStateAction href={paged ? '/backups?view=history' : '/backups'}>
                                 {paged ? 'View the newest' : 'See your sites'}

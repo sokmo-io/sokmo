@@ -27,6 +27,9 @@ already keep working. Sites with a private address then count as not reachable.
 The pages of the panel load everything from the panel itself: no fonts, scripts, pictures or counters from elsewhere. A
 link to another website, such as a droplet at `cloud.digitalocean.com`, opens only when you press it.
 
+**Read the guide** is such a link too. It opens a page of `sokmo.io/docs` in a new tab, and your browser does not say from
+which panel you come. The panel never looks whether the guide is there.
+
 The same is true for the sources on the [Security](security-checks.md) page: `ubuntu.com`, `github.com`,
 `cheatsheetseries.owasp.org`, `man.openbsd.org`, `www.openssh.org`, `www.postgresql.org`, `dev.mysql.com`,
 `mariadb.com`, `mariadb.org`, `www.php.net`, `laravel.com`, `letsencrypt.org` and `www.cisa.gov`. Your
@@ -87,4 +90,4 @@ and Ubuntu has a few of its own, such as for the time.
 installation and at its end, the installer asks the server's own DNS for the domain of the panel. It does not ask another
 service for the server's address. The panel's server then uses the same package servers and Let's Encrypt as the servers
 above. An update starts only when somebody presses **Update now**. The panel itself never asks `sokmo.io`: it only shows
-the command.
+the command and links to the guides.

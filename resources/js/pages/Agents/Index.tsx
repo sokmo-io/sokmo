@@ -16,6 +16,7 @@ import { Dialog } from '@/components/Dialog';
 import { SCOPES, rank, ScopePicker } from '@/components/ScopePicker';
 import { Field, TextInput, ValidationMessage } from '@/components/Field';
 import { Banner, FormAlert } from '@/components/FormAlert';
+import { GuideLink } from '@/components/GuideLink';
 import { PageHeader } from '@/components/PageHeader';
 import { Fact, Facts, FoldedCard, PhoneList, SheetRow } from '@/components/Phone';
 import { Time } from '@/components/Time';
@@ -286,7 +287,10 @@ export default function AgentsIndex({ grants, tokens, sites, mcp_url, tools, can
                         ))}
                     </ul>
                 ) : (
-                    <p className="px-4 pb-4 text-[12.5px] text-fg-muted">No apps connected to this workspace yet.</p>
+                    <div className="flex flex-col gap-1.5 px-4 pb-4 text-[12.5px] text-fg-muted">
+                        <p>No apps connected to this workspace yet.</p>
+                        {canManage && <GuideLink to="ai-clients" />}
+                    </div>
                 )}
             </Card>
 

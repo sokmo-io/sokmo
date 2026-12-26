@@ -7,7 +7,7 @@ import type { ServerAnswer } from '@/lib/serverState';
 import type { ServerDetail } from '@/types/models';
 import type { ServerShowPageProps } from '@/types/pages';
 
-import { Answer } from './Answer';
+import { Answer, guideFor } from './Answer';
 import { AboutServer } from './Contents';
 import type { FixKind } from './FixDialog';
 import { NotMeasured, serverRanges, Usage } from './Health';
@@ -65,7 +65,7 @@ export function Overview({
                 <div className="flex flex-col gap-3.5">
                     <Answer answer={answer} page={page} onFix={onFix} />
                     {available && server.role !== 'database' && sites.length === 0 && (
-                        <NoSites server={server} manage={manage} />
+                        <NoSites server={server} manage={manage} guide={!answer.trouble || !guideFor[answer.trouble]} />
                     )}
                     {metrics ? (
                         <div className="flex grow flex-col gap-3.5 *:first:grow">
@@ -111,11 +111,21 @@ export function Overview({
     );
 }
 
-export function NoSites({ server, manage }: { server: ServerDetail; manage: boolean }) {
+export function NoSites({
+    server,
+    manage,
+    guide = true,
+}: {
+    server: ServerDetail;
+    manage: boolean;
+    /** Off while the page has the guide for a problem. */
+    guide?: boolean;
+}) {
     return (
         <EmptyState
             art="sites"
             title="Ready for your first site"
+            guide={manage && guide && 'create-site'}
             action={
                 manage && <EmptyStateAction href={`/sites/create?server=${server.id}`}>Add a site</EmptyStateAction>
             }

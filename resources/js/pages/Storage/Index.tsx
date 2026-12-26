@@ -74,6 +74,7 @@ export default function StorageIndex({ connections, can_manage }: StorageIndexPa
                                 art="storage"
                                 title="No storage connected"
                                 level="h3"
+                                guide={can_manage && 'storage'}
                                 action={
                                     can_manage && (
                                         <EmptyStateAction onClick={() => setEditing('new')}>

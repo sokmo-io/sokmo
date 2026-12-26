@@ -1,9 +1,11 @@
 import type { ReactNode } from 'react';
 
 import { cn } from '@/lib/cn';
+import type { GuideName } from '@/lib/guides';
 
 import { useRoomy } from '@/hooks/useWide';
 
+import { GuideLink } from './GuideLink';
 import { Icon } from './Icon';
 import { FoldedNotice } from './Phone';
 import type { IconName } from '@/lib/status';
@@ -45,6 +47,7 @@ export function Banner({
     children,
     detail,
     meta,
+    guide,
     actions,
     wide = false,
     thin = false,
@@ -60,6 +63,7 @@ export function Banner({
     /** A block of its own under the sentences. */
     detail?: ReactNode;
     meta?: ReactNode;
+    guide?: GuideName;
     actions?: ReactNode;
     /** It has much to say: the actions stay below the text until there is room beside it. */
     wide?: boolean;
@@ -88,6 +92,7 @@ export function Banner({
                 {children}
                 {detail}
                 {meta && <p className="num mt-1 text-[12px] text-fg-muted">{meta}</p>}
+                {guide && <GuideLink to={guide} className="mt-2 flex" />}
             </FoldedNotice>
         );
     }
@@ -111,6 +116,7 @@ export function Banner({
                 </p>
                 {detail}
                 {meta && <p className="num mt-0.5 text-[11.5px] [overflow-wrap:anywhere] text-fg-muted">{meta}</p>}
+                {guide && <GuideLink to={guide} className="mt-1 flex" />}
             </div>
             {actions && (
                 <div

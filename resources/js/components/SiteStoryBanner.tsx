@@ -4,6 +4,7 @@ import { Banner } from '@/components/Banner';
 import { Button, type ButtonSize, type ButtonVariant } from '@/components/Button';
 import { Icon } from '@/components/Icon';
 import { cn } from '@/lib/cn';
+import type { GuideName } from '@/lib/guides';
 import { siteTabHref } from '@/lib/siteParts';
 import type { IconName } from '@/lib/status';
 import type { SiteStory, StoryStep } from '@/lib/siteStory';
@@ -123,6 +124,7 @@ export function SiteStoryBanner({
     meta,
     children,
     thin = false,
+    guide = story.guide,
     ...actions
 }: {
     story: SiteStory;
@@ -133,6 +135,8 @@ export function SiteStoryBanner({
     /** Quiet actions beside the steps. */
     children?: ReactNode;
     thin?: boolean;
+    /** Another than the one of the story. */
+    guide?: GuideName;
 } & StoryActions) {
     const { tone, title, facts, news, step, more } = story;
     const told = thin ? news?.text : facts.join(' ');
@@ -148,6 +152,7 @@ export function SiteStoryBanner({
             // On a phone it would push the page away, and the overview tells it.
             className={thin && tone === 'ok' ? 'max-sm:hidden' : undefined}
             meta={thin ? undefined : meta}
+            guide={thin ? undefined : guide}
             detail={
                 <>
                     {news && (

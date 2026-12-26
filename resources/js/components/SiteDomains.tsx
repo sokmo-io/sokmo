@@ -17,7 +17,9 @@ import { SheetActions, SettingRow } from '@/components/PhoneRows';
 import { MAX_ALIASES, wwwCounterpart } from '@/components/SiteSettingsFields';
 import { RecordsToAdd } from '@/components/SiteSource';
 import { StatusMark } from '@/components/StatusLed';
+import { GuideLink } from '@/components/GuideLink';
 import { Time } from '@/components/Time';
+import { repoDocs } from '@/lib/guides';
 import { useNow } from '@/hooks/useNow';
 import { useRoomy } from '@/hooks/useWide';
 import { cn } from '@/lib/cn';
@@ -28,8 +30,6 @@ import { checkDomain, domainFrom } from '@/lib/validate';
 import type { DomainCheck, DomainRole, SiteArrival, SiteDetail, SiteDomains } from '@/types/models';
 
 const EVERY = 15_000;
-const CLOUDFLARE_GUIDE =
-    'https://github.com/sokmo-io/sokmo/blob/main/docs/domains.md#a-site-behind-cloudflare-or-another-proxy';
 /** How long a failed change stays on the page. */
 const FAILED_FOR = 24 * 60 * 60_000;
 
@@ -203,6 +203,7 @@ export function SiteDomainsCard({
         change?.state === 'failed' && change.from === site.domain && now - Date.parse(change.at) < FAILED_FOR;
     const news = Boolean(error) || moving || justFailed || Boolean(change?.can_undo && canManage);
     const rows = !useRoomy() && canManage;
+    const stuck = [site.domain, ...others.map(({ name }) => name)].find((name) => inGuide(checks[name]));
 
     const send = (method: 'put' | 'delete', url: string, data = {}) =>
         router.visit(`/sites/${site.id}/${url}`, {
@@ -365,6 +366,7 @@ export function SiteDomainsCard({
                             check={checks[site.domain]}
                             failed={failed}
                             showState={canManage}
+                            guide={site.domain === stuck}
                         >
                             {canManage && (
                                 <CheckAgain check={checks[site.domain]} failed={failed} busy={checking} again={again} />
@@ -405,6 +407,7 @@ export function SiteDomainsCard({
                                 check={check}
                                 failed={failed}
                                 showState={canManage}
+                                guide={name === stuck}
                                 menu={canManage && <Menu label={`More actions for ${name}`} items={items} />}
                             >
                                 {canManage && (
@@ -486,7 +489,7 @@ function CloudflareMode({ arrival, checks }: { arrival: SiteArrival; checks: Rec
                 Once the server has a certificate, set the encryption mode at Cloudflare to “Full (strict)”.
             </p>
             <a
-                href={CLOUDFLARE_GUIDE}
+                href={repoDocs.cloudflare}
                 target="_blank"
                 rel="noreferrer"
                 className="tap-compact shrink-0 rounded-sm text-[12.5px] text-accent-fg underline-offset-4 hover:underline pointer-coarse:-my-2.5 pointer-coarse:py-2.5"
@@ -517,6 +520,9 @@ function CheckAgain({
 }
 
 const needsRecord = (check: DomainCheck | undefined) => check?.state === 'waiting' || check?.state === 'elsewhere';
+
+/** The guide lists these states. A new certificate comes by itself, and what Cloudflare hides is not in there. */
+const inGuide = (check: DomainCheck | undefined) => needsRecord(check) || (check?.state === 'refused' && !check.hidden);
 
 /** A domain on a phone: its state in the row, the DNS records and what can be done in a sheet. */
 function DomainSheet({
@@ -555,6 +561,7 @@ function DomainSheet({
                             <p className="[overflow-wrap:anywhere]">{look.help}</p>
                             {check?.certificate && <CertificateTimes reason={check.certificate} className="mt-1" />}
                             {needsRecord(check) && check && <RecordsToAdd {...check} />}
+                            {inGuide(check) && <GuideLink to="domain-not-live" className="mt-2 flex" />}
                         </div>
                     )}
                     {children(close)}
@@ -571,6 +578,7 @@ function DomainRow({
     check,
     failed,
     showState,
+    guide = false,
     menu,
     children,
 }: {
@@ -580,6 +588,8 @@ function DomainRow({
     check?: DomainCheck;
     failed: boolean;
     showState: boolean;
+    /** Only the first domain with a problem has the link to the guide. */
+    guide?: boolean;
     menu?: ReactNode;
     children?: ReactNode;
 }) {
@@ -627,6 +637,7 @@ function DomainRow({
                     <p className="prose-width [overflow-wrap:anywhere]">{look.help}</p>
                     {check?.certificate && <CertificateTimes reason={check.certificate} className="mt-0.5" />}
                     {needsRecord(check) && check && <RecordsToAdd {...check} />}
+                    {guide && <GuideLink to="domain-not-live" className="mt-2 flex" />}
                 </div>
             )}
         </li>
