@@ -6,6 +6,7 @@ use anyhow::bail;
 use sokmo_engine::agent::SiteSpec;
 
 use super::*;
+use crate::kept_answers::keep;
 
 const SECRET: &str = "s3cret-word";
 
@@ -165,8 +166,10 @@ fn a_site_that_works_says_so_for_every_part() {
                 since,
             })
         };
+        let look = server.look(spec);
+        keep("site-look", &look);
         assert_eq!(
-            server.look(spec),
+            look,
             SiteLook {
                 web_server: running(None),
                 app: running(Some(1_700_000_100)),
@@ -210,6 +213,7 @@ fn a_site_in_mysql_hears_about_mysql() {
         r#"{"kind":"mysql","version":"9.7"}"#.into(),
     );
     let look = server.look(spec);
+    keep("site-look.mysql", &look);
     assert_eq!((look.postgres, look.login), (None, Some(LoginLook::RefusedPassword)));
     // The units of the site are what this server says to every question about a unit.
     let database = look.database.unwrap();
@@ -374,6 +378,7 @@ fn the_newest_error_is_counted_with_its_equals() {
         "not json".into(),
     ];
     let look = Server::new().with("journalctl", lines.join("\n")).look(php());
+    keep("site-look.error", &look);
     assert_eq!(
         look.error,
         Some(ErrorLook {

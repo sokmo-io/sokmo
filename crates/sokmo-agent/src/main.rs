@@ -7,6 +7,8 @@ mod fastcgi;
 mod follow;
 mod host;
 mod jobs;
+#[cfg(test)]
+mod kept_answers;
 mod listen;
 mod logins;
 mod logs;

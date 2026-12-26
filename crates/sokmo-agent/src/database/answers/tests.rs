@@ -2,6 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 
 use super::*;
+use crate::kept_answers::keep;
 
 const RUNNING: &str = "ActiveState=active\nStateChangeTimestamp=@1798000000\n";
 const FAILED: &str = "ActiveState=failed\nStateChangeTimestamp=@1798000000\n";
@@ -108,6 +109,7 @@ impl Host for Server {
 fn a_program_that_answers_costs_one_small_command() {
     let server = Server::new("app_database", true);
     let said = read(&server).unwrap();
+    keep("database-answers", &said);
     assert_eq!((said.uptime, said.busy), (86400, false));
     let kinds: Vec<_> = said
         .programs
@@ -151,6 +153,7 @@ fn mariadb_is_asked_without_tls() {
 fn a_silent_program_says_what_systemd_knows() {
     let server = Server::new("app", true).silent(1, FAILED);
     let said = read(&server).unwrap();
+    keep("database-answers.silent", &said);
     assert_eq!(said.programs.len(), 1, "an app server has no PostgreSQL");
     let one = said.programs[0];
     assert_eq!((one.kind, one.answers), (DatabaseKind::Mysql, false));
@@ -190,6 +193,7 @@ fn with_two_versions_the_one_on_the_usual_port_counts() {
 fn a_start_waits_until_the_program_takes_connections() {
     let server = Server::new("app_database", false).silent(3, ACTIVATING);
     let said = server.start(DatabaseKind::Postgresql);
+    keep("database-start", &said);
     assert!(said.answers && !said.starting && said.log.is_empty());
     assert_eq!(server.called("--no-block start postgresql@18-main.service"), 1);
 
@@ -216,6 +220,7 @@ fn a_start_that_fails_shows_the_lines_that_say_why() {
         "\n",
     );
     let said = server.start(DatabaseKind::Mysql);
+    keep("database-start.failed", &said);
     assert!(!said.answers && !said.starting);
     assert_eq!(
         said.log,

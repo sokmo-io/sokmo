@@ -332,6 +332,8 @@ export interface ServerDetail extends Omit<ServerSummary, 'sites'> {
     os_version?: string;
     /** Why the last automatic agent update failed. */
     agent_update_error?: string | null;
+    /** Its agent speaks a newer protocol than this panel, and `agent_update_error` says so. */
+    agent_too_new?: boolean;
     /** The oldest sokmo-agent this panel works with. */
     agent_required?: string;
     tuning_error: string | null;
@@ -944,6 +946,8 @@ export type ProtectionHour = Partial<Record<ProtectionCheck, number>> & {
     only_counted?: boolean;
     /** Files that the app got. Missing in an hour without any, and for Rust and Go. */
     files?: ProtectionFiles;
+    /** A newer agent counted something that Sokmo did not know. It is in none of these numbers. */
+    unknown?: boolean;
 };
 
 /** Files of visitors. The refused ones are the check `uploads`, so no file is in two of these numbers. */
@@ -1093,6 +1097,8 @@ export interface ProtectionSeen {
     silence: 'no_answer' | null;
     /** The list was full, so the counts are "at least". */
     cut: boolean;
+    /** A newer agent has a reason that Sokmo does not know, and it is in no line. */
+    unknown: boolean;
     lines: ProtectionLine[];
     /** The newest 20, the newest first. */
     files: RefusedFile[];

@@ -818,10 +818,12 @@ async fn connect(
     let version = Box::pin(agent_updates::keep_current_now(&connection, &mut server, minimum)).await;
     match version {
         Ok(Some(version)) if version >= minimum => Ok((connection, version)),
-        Ok(_) => Err(format!(
-            "A new database password needs sokmo-agent {}.{}.{} or later on {}.",
-            minimum.0, minimum.1, minimum.2, server.name
-        )),
+        Ok(_) => Err(server.newer_agent().unwrap_or_else(|| {
+            format!(
+                "A new database password needs sokmo-agent {}.{}.{} or later on {}.",
+                minimum.0, minimum.1, minimum.2, server.name
+            )
+        })),
         Err(_) => Err(format!("Sokmo could not reach the agent on {}.", server.name)),
     }
 }

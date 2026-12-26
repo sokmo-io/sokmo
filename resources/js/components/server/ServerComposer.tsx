@@ -119,7 +119,7 @@ export function ServerComposer({
                     className="min-w-0 flex-1 basis-60 text-[12.5px] leading-[18px] text-pretty text-fg-muted"
                 >
                     {target
-                        ? `Changes to ${target} now. Running sites do not notice.`
+                        ? (error ?? `Changes to ${target} now. Running sites do not notice.`)
                         : `${decides} ${
                               silent && canManage && (chosen || stops.length > 1)
                                   ? 'You can change it once the server answers again.'

@@ -374,6 +374,51 @@ async fn a_lost_answer_does_not_lose_the_job(app: Application) -> laravel::Resul
 }
 
 #[laravel::test(app = local_storage)]
+async fn an_answer_of_a_newer_agent_does_not_end_a_backup(app: Application) -> laravel::Result<()> {
+    let world = World::ready(app).await?;
+    let backup = world.request().await?;
+    let runner = server("0.12.0");
+    runner.on_key("job.start", from_the_future());
+    runner.on_key("job.status", unknown());
+    assert!(world.start_on(&runner, &backup).await?);
+    let running = world.latest().await?;
+    assert_eq!((running.status, running.error.clone()), (BackupStatus::Running, None));
+
+    // The limit of the server is over long before.
+    for hours in [0, 30] {
+        world.app.travel(hours.hours());
+        let (noted, more) = world.follow(&running, from_the_future()).await?;
+        assert!(more && noted.status == BackupStatus::Running);
+        let note = noted.error.unwrap();
+        assert!(
+            note.contains("is newer than this Sokmo") && note.contains("Update Sokmo"),
+            "{note}"
+        );
+        assert!(!note.contains("cannot reach"), "{note}");
+    }
+    // The updated panel understands it.
+    let (well, _) = world.follow(&running, job(&running, "running", 5, "null")).await?;
+    assert_eq!((well.status, well.error), (BackupStatus::Running, None));
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn a_backup_only_asks_an_agent_with_a_newer_protocol_for_its_version(app: Application) -> laravel::Result<()> {
+    let world = World::ready(app).await?;
+    let backup = world.request().await?;
+    let runner = FakeRunner::new();
+    support::speaks(&runner, 2);
+    assert!(!world.start_on(&runner, &backup).await?);
+    assert_eq!(runner.keys(), ["agent.version"]);
+    let failed = world.latest().await?;
+    assert_eq!(failed.status, BackupStatus::Failed);
+    let error = failed.error.unwrap_or_default();
+    assert!(error.contains("is newer than this Sokmo. Update Sokmo"), "{error}");
+    assert!(world.s3.is_empty());
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
 async fn only_a_whole_file_becomes_a_backup(app: Application) -> laravel::Result<()> {
     let world = World::ready(app).await?;
 

@@ -112,7 +112,7 @@ pub(crate) fn check_refuses_much(site: &Site, alert: &ProtectionAlert) -> Notice
 }
 
 /// It goes on counting and refuses nobody until somebody decides.
-pub(crate) fn watch_over(site: &Site, requests: u64, files: u64) -> Notice {
+pub(crate) fn watch_over(site: &Site, requests: u64, files: u64, unknown: bool) -> Notice {
     let some = |count: u64, what: &str| match count {
         0 => None,
         1 => Some(format!("1 {what}")),
@@ -122,15 +122,17 @@ pub(crate) fn watch_over(site: &Site, requests: u64, files: u64) -> Notice {
         .into_iter()
         .flatten()
         .collect();
-    let found = if found.is_empty() {
-        "nobody".to_owned()
+    let found = if found.is_empty() && unknown {
+        "The server counted something that Sokmo did not know.".to_owned()
+    } else if found.is_empty() {
+        "It would have refused nobody.".to_owned()
     } else {
-        found.join(" and ")
+        format!("It would have refused {}.", found.join(" and "))
     };
     protection_notice(
         site,
         format!("Watch of {} is over", site.domain),
-        format!("It would have refused {found}. Look at them and turn Protection on."),
+        format!("{found} Look at them and turn Protection on."),
         Severity::Info,
     )
 }

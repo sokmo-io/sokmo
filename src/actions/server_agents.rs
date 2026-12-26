@@ -5,6 +5,7 @@ use sokmo_engine::agent;
 use crate::models::{AgentPhase, Daemon, DaemonKind, Deployment, DeploymentStatus, Server, SetupStatus, Site};
 use crate::services::{
     commands::require,
+    jobs,
     remote::{Connection, Remote},
     ssh_keys,
 };
@@ -130,6 +131,9 @@ async fn verify(remote: &dyn Remote, server: &Server) -> laravel::Result<(Connec
     let connection = remote.connect(server).await?;
     let output = require(&connection, &agent::version()).await?;
     let text = output.lines.join("\n");
+    if agent::parse_protocol(&text).is_some_and(|protocol| protocol > agent::PROTOCOL) {
+        return Err(laravel::Error::msg(jobs::newer_note(&server.name)));
+    }
     if agent::parse_protocol(&text) != Some(agent::PROTOCOL) {
         return Err(laravel::Error::msg("The installed agent protocol is incompatible."));
     }

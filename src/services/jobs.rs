@@ -6,11 +6,12 @@ use laravel::time::{Dates, Timestamp, ToSpan};
 use sokmo_engine::build::{self, BuildWork, LogPart};
 use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::job::{self, JOB_AGENT, JobAnswer, JobLimits, JobProblem, JobRequest, JobWork, Upload};
+use sokmo_engine::known::Unread;
 use sokmo_engine::php::PhpVersion;
 use sokmo_engine::php::extensions::ExtensionChoice;
 use sokmo_engine::php::settings::PhpSettings;
 use sokmo_engine::restore::Download;
-use sokmo_engine::{RemoteCommand, ValidationError};
+use sokmo_engine::{RemoteCommand, RunnerError, ValidationError};
 
 use super::{commands, remote::Connection};
 use crate::models::{BuildCommands, Site};
@@ -228,6 +229,7 @@ pub struct UnreadableJob {
     message: String,
     /// The server has a record of the job, and nobody can read it. Any other answer can be another one soon.
     pub damaged: bool,
+    newer: bool,
 }
 
 /// Whether the server says for certain that nothing works on this job any more.
@@ -242,10 +244,22 @@ pub async fn lost(connection: &Connection, id: &str, error: &laravel::Error) -> 
         && stopped(connection, id).await.unwrap_or(false)
 }
 
+/// Whether the server said something about a job that this version does not know, because its agent is newer, or was
+/// not asked for that reason. It is no refusal, no end and no success: only an updated panel can tell.
+pub fn newer(error: &laravel::Error) -> bool {
+    error.downcast_ref().is_some_and(|job: &UnreadableJob| job.newer)
+        || matches!(error.downcast_ref(), Some(RunnerError::Refused(_)))
+}
+
+/// What a person reads about that, wherever it is.
+pub fn newer_note(server: &str) -> String {
+    format!("The agent on {server} is newer than this Sokmo. Update Sokmo to go on.")
+}
+
 /// Whether a job is surely not on the server after this error of [`start`]. After a lost connection it may still
 /// be on its way there, and the server says that it does not know it.
 pub fn said_no(error: &laravel::Error) -> bool {
-    error.is::<UnreadableJob>() || error.is::<JobProblem>() || error.is::<ValidationError>()
+    (error.is::<UnreadableJob>() && !newer(error)) || error.is::<JobProblem>() || error.is::<ValidationError>()
 }
 
 pub async fn start(connection: &Connection, request: &JobRequest) -> laravel::Result<JobAnswer> {
@@ -338,14 +352,21 @@ async fn send(connection: &Connection, command: RemoteCommand) -> laravel::Resul
             UnreadableJob {
                 message: error,
                 damaged,
+                newer: false,
             }
             .into()
         });
     }
-    JobAnswer::parse(&result.lines.join("\n")).ok_or_else(|| {
+    JobAnswer::parse(&result.lines.join("\n")).map_err(|unread| {
+        let newer = unread == Unread::Newer;
         UnreadableJob {
-            message: format!("{} gave an answer Sokmo cannot read.", command.display),
+            message: if newer {
+                newer_note("this server")
+            } else {
+                format!("{} gave an answer Sokmo cannot read.", command.display)
+            },
             damaged: false,
+            newer,
         }
         .into()
     })

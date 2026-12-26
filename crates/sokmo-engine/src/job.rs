@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::agent::{DatabaseIdentity, HELPER};
 use crate::build::{BuildReport, BuildWork, ComposerVersions, newest_composer};
 use crate::database::DatabaseKind;
+use crate::known::{self, Unread};
 use crate::php::PhpVersion;
 use crate::php::extensions::ExtensionChoice;
 use crate::php::settings::PhpSettings;
@@ -1029,8 +1030,16 @@ pub enum JobAnswer {
 
 impl JobAnswer {
     /// Reads the agent's output.
-    pub fn parse(output: &str) -> Option<Self> {
-        serde_json::from_str(output.trim()).ok()
+    pub fn parse(output: &str) -> Result<Self, Unread> {
+        let mut answer = known::read(output)?;
+        // It is over in a way that only a newer agent knows, which is no success. Every reader shows the problem.
+        if let Self::Job(status) = &mut answer
+            && status.state == JobState::Unknown
+            && status.finished_at.is_some()
+        {
+            status.problem.get_or_insert(JobProblem::Unknown);
+        }
+        Ok(answer)
     }
 }
 
@@ -1110,7 +1119,7 @@ mod tests {
             r#"{{"answer":"job","id":"{ID}","kind":"move_site","state":"paused","step":"packing","started_at":1,
             "updated_at":2,"finished_at":3,"bytes":4,"problem":"moon_phase","mood":"good"}}"#
         );
-        let Some(JobAnswer::Job(status)) = JobAnswer::parse(&answer) else {
+        let Ok(JobAnswer::Job(status)) = JobAnswer::parse(&answer) else {
             panic!("the answer was not readable");
         };
         assert_eq!(status.kind, JobKind::Unknown);
@@ -1621,8 +1630,9 @@ mod tests {
             JobAnswer::Unknown,
         ] {
             let text = serde_json::to_string(&answer).unwrap();
-            assert_eq!(JobAnswer::parse(&format!("{text}\n")), Some(answer));
+            assert_eq!(JobAnswer::parse(&format!("{text}\n")), Ok(answer));
         }
-        assert_eq!(JobAnswer::parse("Error: Unknown operation"), None);
+        assert_eq!(JobAnswer::parse("Error: Unknown operation"), Err(Unread::Garbled));
+        assert_eq!(JobAnswer::parse(r#"{"answer":"queued"}"#), Err(Unread::Newer));
     }
 }

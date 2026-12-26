@@ -359,7 +359,7 @@ impl Server {
                 ),
                 (
                     "/root/.ssh/authorized_keys",
-                    format!("# mine\n\nssh-ed25519 {MARIA} maria@laptop\n"),
+                    format!("# mine\n\nssh-ed25519 {MARIA} laptop@example.com\n"),
                 ),
                 (
                     "/etc/ssh/sokmo/authorized_keys/sokmo",
@@ -503,6 +503,7 @@ fn a_server_with_ubuntu_24_04_is_read_whole() {
          1798000100.265694 fra-app-1 sshd[24437]: Accepted publickey for root from 198.51.100.4 port 53507 ssh2: ED25519 SHA256:ZkAslGjFiUHdGf/WUL8rQvkib4PTvQatUV0OUQSncCA\n",
     );
     let facts = server.look();
+    crate::kept_answers::keep("security-look", &facts);
     let sign_in = facts.sign_in.as_ref().unwrap();
     assert_eq!((&*sign_in.ports, sign_in.penalties), (&[22][..], false));
     let users: Vec<_> = sign_in
@@ -711,7 +712,7 @@ fn keys_are_read_where_sshd_reads_them() {
     assert_eq!(
         keys,
         [
-            ("root", "maria@laptop", "/root/.ssh/authorized_keys"),
+            ("root", "laptop@example.com", "/root/.ssh/authorized_keys"),
             ("sokmo", "", "/etc/ssh/sokmo/authorized_keys/sokmo"),
             ("site_2", "Maria Chen", "/etc/ssh/sokmo/authorized_keys/site_2"),
         ]

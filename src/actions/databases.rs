@@ -124,6 +124,9 @@ pub async fn ready_for(connection: &Connection, server: &mut Server, kind: Datab
     if enough(known) || enough(Box::pin(super::agent_updates::keep_current_now(connection, server, needed)).await?) {
         return Ok(());
     }
+    if let Some(newer) = server.newer_agent() {
+        return Err(laravel::Error::msg(newer));
+    }
     let (major, minor, patch) = needed;
     Err(laravel::Error::msg(format!(
         "{} needs sokmo-agent {major}.{minor}.{patch} or later for a site with {}. Check the server page and retry.",
@@ -199,10 +202,12 @@ async fn tls_agent(connection: &Connection, server: &mut Server) -> laravel::Res
         agent::parse_version(&report.lines.join("\n"))
     };
     if version.is_none_or(|v| v < agent::DATABASE_TLS_AGENT) {
-        return Err(laravel::Error::msg(format!(
-            "{} needs sokmo-agent 0.8.2 for public PostgreSQL. Check the server page.",
-            server.name
-        )));
+        return Err(laravel::Error::msg(server.newer_agent().unwrap_or_else(|| {
+            format!(
+                "{} needs sokmo-agent 0.8.2 for public PostgreSQL. Check the server page.",
+                server.name
+            )
+        })));
     }
     Ok(())
 }

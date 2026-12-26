@@ -14,6 +14,7 @@ use std::io::Write;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -27,6 +28,8 @@ use tokio::sync::OnceCell;
 
 use crate::config::sokmo::Sokmo;
 use crate::models::{Server, ServerStatus, Site};
+use crate::services::health_report::SCRIPTS;
+use crate::services::jobs::newer_note;
 use crate::services::public_http::{Reach, gives_credentials, is_public_ip};
 use crate::services::ssh_keys;
 
@@ -37,6 +40,8 @@ const NETWORK_CHECK_TIMEOUT: Duration = Duration::from_secs(2);
 pub struct Connection {
     pub target: ServerTarget,
     pub runner: Arc<dyn Runner>,
+    /// Shared with the [`Guard`] of the runner.
+    agent_too_new: Arc<AtomicBool>,
     /// Holds the decrypted key file and the server's `known_hosts` file; dropping them deletes
     /// the files.
     _files: Arc<Vec<NamedTempFile>>,
@@ -46,6 +51,8 @@ pub struct Connection {
 struct Owned {
     runner: Arc<dyn Runner>,
     owner: String,
+    /// Shared with the [`Guard`] below it, which then holds the command back.
+    agent_too_new: Arc<AtomicBool>,
     /// Whether the agent can compare owners.
     compares: OnceCell<bool>,
 }
@@ -53,7 +60,8 @@ struct Owned {
 impl Owned {
     async fn command(&self, command: &RemoteCommand) -> Result<RemoteCommand, RunnerError> {
         let owned = agent::owned(command.clone(), &self.owner).map_err(RunnerError::Invalid)?;
-        if owned.script == command.script || *self.compares.get_or_try_init(|| self.ask()).await? {
+        let held_back = self.agent_too_new.load(Ordering::Relaxed);
+        if owned.script == command.script || held_back || *self.compares.get_or_try_init(|| self.ask()).await? {
             return Ok(owned);
         }
         Ok(command.clone())
@@ -65,6 +73,9 @@ impl Owned {
         let mut version = None;
         while let Some(line) = running.next_line().await {
             version = version.or_else(|| agent::parse_version(&line.text));
+            if agent::parse_protocol(&line.text).is_some_and(|protocol| protocol > agent::PROTOCOL) {
+                self.agent_too_new.store(true, Ordering::Relaxed);
+            }
         }
         running.wait().await?;
         Ok(version.is_none_or(|version| version >= agent::OWNER_AGENT))
@@ -92,6 +103,7 @@ impl Connection {
         Self {
             target,
             runner,
+            agent_too_new: Arc::default(),
             _files: Arc::default(),
         }
     }
@@ -105,6 +117,7 @@ impl Connection {
             Arc::new(Owned {
                 runner: Arc::clone(&self.runner),
                 owner: site.public_id.to_string(),
+                agent_too_new: Arc::clone(&self.agent_too_new),
                 compares: OnceCell::new_with(reported.map(|version| version >= agent::OWNER_AGENT)),
             })
         } else {
@@ -113,8 +126,56 @@ impl Connection {
         Self {
             target: self.target.clone(),
             runner,
+            agent_too_new: Arc::clone(&self.agent_too_new),
             _files: Arc::clone(&self._files),
         }
+    }
+
+    /// What the version check just heard. It counts for the next command of this connection.
+    pub fn agent_too_new(&self, yes: bool) {
+        self.agent_too_new.store(yes, Ordering::Relaxed);
+    }
+
+    fn guarded(mut self, server: &Server) -> Self {
+        self.agent_too_new(server.newer_agent().is_some());
+        self.runner = Arc::new(Guard {
+            runner: self.runner,
+            agent_too_new: self.agent_too_new.clone(),
+            server: server.name.clone(),
+        });
+        self
+    }
+}
+
+/// Holds back every command for an agent that speaks a newer protocol than this panel. The version check goes on,
+/// because only that ends it, and so do the health scripts, which ask nothing of the agent.
+struct Guard {
+    runner: Arc<dyn Runner>,
+    agent_too_new: Arc<AtomicBool>,
+    server: String,
+}
+
+impl Guard {
+    fn check(&self, command: &RemoteCommand) -> Result<(), RunnerError> {
+        let key = command.key.as_str();
+        let harmless = key == sokmo_engine::agent::version().key || SCRIPTS.iter().any(|(script, ..)| *script == key);
+        if harmless || !self.agent_too_new.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        Err(RunnerError::Refused(newer_note(&self.server)))
+    }
+}
+
+#[async_trait]
+impl Runner for Guard {
+    async fn run(&self, command: &RemoteCommand) -> Result<RunningCommand, RunnerError> {
+        self.check(command)?;
+        self.runner.run(command).await
+    }
+
+    async fn follow(&self, command: &RemoteCommand) -> Result<RunningCommand, RunnerError> {
+        self.check(command)?;
+        self.runner.follow(command).await
     }
 }
 
@@ -125,19 +186,21 @@ pub trait Remote: Send + Sync {
 
     /// Opens a connection to the server with its selected key.
     async fn connect(&self, server: &Server) -> laravel::Result<Connection> {
-        self.connect_with_timeout(server, None).await
+        Ok(self.connect_with_timeout(server, None).await?.guarded(server))
     }
 
-    /// SSH opens a new connection for every command. Apply the deadline to each handshake.
+    /// SSH opens a new connection for every command. Apply the deadline to each handshake. Call [`Self::connect`] or
+    /// [`Self::connect_for_poll`] instead: they also look at the protocol of the agent.
     async fn connect_with_timeout(&self, server: &Server, timeout: Option<Duration>) -> laravel::Result<Connection>;
 
     async fn connect_for_poll(&self, server: &Server) -> laravel::Result<Connection> {
-        tokio::time::timeout(
+        let connection = tokio::time::timeout(
             POLL_CONNECT_TIMEOUT,
             self.connect_with_timeout(server, Some(POLL_CONNECT_TIMEOUT)),
         )
         .await
-        .map_err(|_| laravel::Error::msg("SSH connection timed out after 3 seconds"))?
+        .map_err(|_| laravel::Error::msg("SSH connection timed out after 3 seconds"))??;
+        Ok(connection.guarded(server))
     }
 
     /// Sends the `GET /up` health checks.
@@ -302,6 +365,7 @@ impl Remote for SshRemote {
         Ok(Connection {
             target,
             runner: Arc::new(runner),
+            agent_too_new: Arc::default(),
             _files: Arc::new(vec![key, known_hosts]),
         })
     }

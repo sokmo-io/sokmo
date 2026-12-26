@@ -1,0 +1,9 @@
+[
+{
+"kind":"mysql",
+"version":"9.7.4",
+"running":true,
+"memory_bytes":null,
+"memory_limit_bytes":1040187392,
+"connections":3,
+"max_connections":200}]

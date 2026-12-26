@@ -40,6 +40,9 @@ pub enum Trial {
     /// The second PHP-FPM did not start. It loads nothing of the release at its start, so this says nothing
     /// about the release.
     NotStarted,
+    /// A word from a newer agent, so nobody here knows what it says about the release.
+    #[serde(other)]
+    Unknown,
 }
 
 /// How one page answered.
@@ -72,6 +75,9 @@ impl Trial {
             }
             Self::OutOfMemory => "The server ran out of memory during the trial and ended it".to_owned(),
             Self::NotStarted => "Not tried first: a second PHP did not start on the server".to_owned(),
+            Self::Unknown => "The trial does not count: the agent on the server is newer than this Sokmo, which does \
+                              not know its answer. Update Sokmo"
+                .to_owned(),
         };
         Some(format!("{why}. Sokmo checks the release right after the switch."))
     }

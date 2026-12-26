@@ -8,6 +8,7 @@ use sokmo_engine::job::{JobKind, JobLimits, MAX_OUTPUT_LINES, OldPhp};
 use sokmo_engine::php::PhpVersion;
 use sokmo_engine::restore::Download;
 
+use crate::kept_answers::keep;
 use crate::listen::{self, Hear};
 
 /// Stands in for systemd and PostgreSQL. `systemd-run` reads the pipe as the unit would.
@@ -204,7 +205,9 @@ const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 fn the_same_id_never_runs_twice() {
     let fixture = Fixture::new();
     let id = id(NEW, 1);
-    let first = job(fixture.start(&id).unwrap());
+    let first = fixture.start(&id).unwrap();
+    keep("job-start", &first);
+    let first = job(first);
     assert_eq!((first.state, first.step), (JobState::Running, JobStep::Starting));
     let received = fixture.server.received.take().unwrap().recv().unwrap();
     assert!(serde_json::from_slice::<JobRequest>(&received).unwrap() == request(&id));
@@ -227,8 +230,10 @@ fn a_server_runs_one_job_at_a_time() {
     let (first, second) = (id(NEW, 1), id(NEW, 2));
     fixture.start(&first).unwrap();
     let busy = JobAnswer::Busy { running: first };
-    assert_eq!(fixture.start(&second).unwrap(), busy);
-    assert_eq!(fixture.jobs().status(&second).unwrap(), JobAnswer::Unknown);
+    let answers = [fixture.start(&second).unwrap(), fixture.jobs().status(&second).unwrap()];
+    keep("job-start.busy", &answers[0]);
+    keep("job-status.unknown", &answers[1]);
+    assert_eq!(answers, [busy, JobAnswer::Unknown]);
     fixture.server.state.set("inactive");
     assert_eq!(job(fixture.start(&second).unwrap()).state, JobState::Running);
 }
@@ -269,7 +274,9 @@ fn a_stop_is_told_apart_from_other_ends_and_keeps_an_earlier_result() {
     let first = id(NEW, 1);
     assert_eq!(jobs.stop(&first).unwrap(), JobAnswer::Unknown);
     fixture.start(&first).unwrap();
-    let stopped = job(jobs.stop(&first).unwrap());
+    let stopped = jobs.stop(&first).unwrap();
+    keep("job-stop", &stopped);
+    let stopped = job(stopped);
     assert_eq!((stopped.state, stopped.problem), (JobState::Stopped, None));
     assert_eq!(job(jobs.stop(&first).unwrap()), stopped);
 
@@ -721,6 +728,9 @@ fn what_a_change_reports_is_kept_for_the_panel() {
         (JobStep::Trying, Some(500), Some(old))
     );
     assert_eq!(kept.missing, ["gmp"]);
+    jobs.end(&mut status, JobState::Failed, Some(JobProblem::SiteUnhealthy))
+        .unwrap();
+    keep("job-status.failed", &jobs.status(&id).unwrap());
 }
 
 #[test]
@@ -880,6 +890,7 @@ fn what_apt_says_is_in_the_status_while_it_works() {
     let problem = jobs.packages(&mut status, |php| php.repair()).unwrap();
     assert_eq!(watcher.join().unwrap().output.lines, ["Setting up first (1) ..."]);
     jobs.end(&mut status, JobState::Succeeded, problem).unwrap();
+    keep("job-status", &jobs.status(&status.id).unwrap());
     // The last line comes with the result, however soon after it that is.
     let kept = jobs.read(&status.id).unwrap().unwrap();
     assert_eq!(kept.output.lines.len(), 2);

@@ -23,6 +23,7 @@ import {
     scannerChecks,
     signInWorks,
     sumSince,
+    UNKNOWN_COUNTED,
     watchDay,
     watchFound,
     type Sums,
@@ -147,7 +148,8 @@ function Loaded({ site, protection, canManage }: { site: SiteDetail; protection:
     const { seen } = server;
 
     const from = countsFrom(protection, now);
-    const sums = sumSince(hours, from);
+    const counted = sumSince(hours, from);
+    const sums = { ...counted, unknown: counted.unknown || seen?.unknown === true };
     // On from today: the server counts from midnight, so also what Watch only counted.
     const same = mode === 'watch' || new Date(protection.since).getTime() <= new Date(now).setHours(0, 0, 0, 0);
     const rows = rowsOf(sums, seen, same);
@@ -169,7 +171,7 @@ function Loaded({ site, protection, canManage }: { site: SiteDetail; protection:
             site={site}
             mode={mode}
             through={hours.length > 0 ? sums.through : undefined}
-            stopped={mode === 'on' || hours.length > 0 ? stopped : undefined}
+            stopped={(mode === 'on' || hours.length > 0) && !(sums.unknown && stopped === 0) ? stopped : undefined}
         />
     );
     const modes = (
@@ -235,10 +237,22 @@ function Loaded({ site, protection, canManage }: { site: SiteDetail; protection:
         <Refused
             title={onlyScanners ? 'Scanners' : watch ? 'Would be refused' : 'Refused'}
             when={when}
-            empty={uncounted ? NOT_COUNTED : watch ? 'Nobody so far.' : 'Nobody was refused today.'}
+            empty={
+                sums.unknown
+                    ? UNKNOWN_COUNTED
+                    : uncounted
+                      ? NOT_COUNTED
+                      : watch
+                        ? 'Nobody so far.'
+                        : 'Nobody was refused today.'
+            }
             rows={listed}
             protection={protection}
-            aside={maybeCounted(hours, from) ? MAYBE_COUNTED : undefined}
+            aside={
+                [maybeCounted(hours, from) && MAYBE_COUNTED, sums.unknown && listed.length > 0 && UNKNOWN_COUNTED]
+                    .filter(Boolean)
+                    .join(' ') || undefined
+            }
             seen={{ silent: server.silent, cut: seen?.cut ?? false, asking: server.asking, again: server.again }}
             canManage={canManage}
             className="flex-1"
@@ -399,7 +413,7 @@ const NOT_COUNTED = 'Nothing is counted yet. The numbers come every 5 minutes.';
 function titleOf(
     site: SiteDetail,
     protection: SiteProtection,
-    { stopped, uploads, files }: Sums,
+    { stopped, uploads, files, unknown }: Sums,
     watching: boolean,
 ): string {
     const { mode, alert } = protection;
@@ -411,7 +425,7 @@ function titleOf(
     if (watching) return 'It is on. One question is still open.';
     if (checkFails(protection)) return 'It is on. Uploaded files are not checked now.';
     if (files.unchecked > 0) return 'It is on. Some files were not checked.';
-    return stopped + uploads > 0 ? 'A normal day. Nothing needs you.' : 'A quiet day. Nothing needs you.';
+    return stopped + uploads > 0 || unknown ? 'A normal day. Nothing needs you.' : 'A quiet day. Nothing needs you.';
 }
 
 function Title({ children, beside }: { children: ReactNode; beside?: ReactNode }) {

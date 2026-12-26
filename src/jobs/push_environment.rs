@@ -203,9 +203,9 @@ async fn apply(
         let found = agent_updates::keep_current_now(&connection, &mut server, agent::ENVIRONMENT_AGENT).await;
         version = found.ok().flatten().filter(|found| *found >= agent::ENVIRONMENT_AGENT);
         if version.is_none() || server.agent_update_error.is_some() {
-            return Err(
-                "Restart requires a configured sokmo-agent 0.10.0 or later. Check the server page and retry.".into(),
-            );
+            return Err(server.newer_agent().unwrap_or_else(|| {
+                "Restart requires a configured sokmo-agent 0.10.0 or later. Check the server page and retry.".into()
+            }));
         }
     }
     let connection = connection.of_site(version, site);

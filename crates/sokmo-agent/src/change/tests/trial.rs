@@ -7,6 +7,7 @@ use sokmo_engine::trial::{Trial, TriedPage};
 
 use super::*;
 use crate::change::trial::{Pace, try_release, why};
+use crate::kept_answers::keep;
 
 const NEXT: &str = "2222222bbbbbbb-8";
 const TRIED: &str = "ask /run/app-1_trial/web.sock";
@@ -45,7 +46,9 @@ fn a_release_is_asked_on_a_socket_of_its_own_and_then_nothing_is_left() {
     let server = Server::new();
     // The live site is broken, which is no reason against the release that repairs it.
     server.live.set([500, 500]);
-    assert_eq!(answered(server.try_next().unwrap()), (Some(200), true));
+    let trial = server.try_next().unwrap();
+    keep("site-try", &trial);
+    assert_eq!(answered(trial), (Some(200), true));
     server.untouched();
     let calls = server.calls.borrow();
     assert_eq!(calls.iter().filter(|call| *call == TRIED).count(), 3);
@@ -136,6 +139,7 @@ fn a_server_without_room_says_so_and_starts_nothing() {
         let trial = server.try_next().unwrap();
         match free {
             Some(free) => {
+                keep("site-try.no-memory", &trial);
                 assert_eq!(trial, Trial::NoMemory { free, needed: TRIAL }, "{memory}");
                 assert!(server.calls.borrow().is_empty(), "{memory}");
             }
@@ -156,7 +160,9 @@ fn a_second_php_that_does_not_start_says_nothing_about_the_release() {
     for (n, change) in does_not_start.into_iter().enumerate() {
         let server = Server::new();
         change(&server);
-        assert_eq!(server.try_next().unwrap(), Trial::NotStarted, "{n}");
+        let trial = server.try_next().unwrap();
+        keep("site-try.not-started", &trial);
+        assert_eq!(trial, Trial::NotStarted, "{n}");
         assert_eq!(server.called("stop "), 0, "nothing runs: {n}");
         assert!(!server.exists("/run/app-1_trial.conf").unwrap(), "{n}");
     }

@@ -259,6 +259,10 @@ async fn a_server_that_cannot_run_a_trial_deploys_as_before() {
         (NOT_STARTED, "a second PHP did not start on the server"),
         // The trial is the first to end then, and a good release would be refused for a full server.
         (OUT_OF_MEMORY, "The server ran out of memory during the trial"),
+        (
+            r#"{"trial":"something_new","pages":[]}"#,
+            "the agent on the server is newer than this Sokmo",
+        ),
     ] {
         let lab = lab("trial-left-out");
         assert!(succeeded(&lab.try_php(1, 200).await.0));
@@ -290,7 +294,7 @@ async fn a_trial_without_a_clear_answer_never_switches() {
     let reason = stopped(&lab.try_php(2, 200).await.0, "try_release");
     assert!(reason.contains("the trial broke"), "{reason}");
     std::fs::remove_file(lab.root.join("fail-try")).unwrap();
-    for answer in ["", "{}", r#"{"trial":"something_new"}"#] {
+    for answer in ["", "{}", r#"{"trial":"asked"}"#] {
         lab.trial_says(answer);
         let reason = stopped(&lab.try_php(2, 200).await.0, "try_release");
         assert!(reason.contains("no answer about the trial"), "{answer}: {reason}");

@@ -519,6 +519,8 @@ The installer expects each GitHub release of Sokmo to carry:
 
 `.github/workflows/release.yml` builds and publishes all four files when a `v*` tag that matches `Cargo.toml`'s version is pushed. A tag with a hyphen (`v0.2.0-rc.1`) becomes a prerelease, which the installer skips unless it is named with `--version`. The workflow marks the highest panel version as "Latest" on GitHub. Agent releases are published by hand, with `gh release create --latest=false`. `.github/workflows/agent-parts.yml` then adds the agent's list of parts and its signed checksum.
 
+Before an agent is published, the last released panel must be able to read its answers: `scripts/check-panel-reads-agent.sh <panel tag> crates/sokmo-engine/tests/agent-answers/<agent version>`. Run it from the first panel release on; there is none yet. What it prints as `NOT UNDERSTOOD`, also a job with an end that this panel does not know, needs [a new command](../docs/architecture.md#what-an-answer-of-the-agent-may-change). The other way needs no step: CI reads the kept answers of the older agents with every change of the panel.
+
 An installed updater has no terminal. It starts the next release's `ops/install.sh` with `--verified <folder> --version <tag> --domain <host> --email <addr>` and the installer's lock on file descriptor 9, and records the lines that the steps print. Keep these options, `status.json` and `/var/lib/sokmo-installer/settings` working in every release, or older panels cannot update.
 
 The installer uses `gpgv` with the [pinned signing key](../SECURITY.md#panel-release-signatures).

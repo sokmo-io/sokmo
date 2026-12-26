@@ -45,6 +45,25 @@ The server owns the reboot policy and PostgreSQL restart state. The panel caches
 
 See [agent enrollment and recovery](../ops/README.md#agent-enrollment-and-recovery) for the bootstrap trust model and upgrade checks.
 
+## What an answer of the agent may change
+
+The agent of a server can be newer than the panel, because apt updates it on its own. So a change of an answer has to leave every released panel right.
+
+| The agent wants to say | What it needs |
+|---|---|
+| One more field, or one more `key=value` line of `version` | Nothing. It can be missing, and an older panel does not see it. Something that must not be missed is no field |
+| One more word in a list of words | A type that has a word for the unknown (`#[serde(other)]`), or that is read with `known::one`, `known::map` or `Known`. Every released panel must have that already |
+| One more entry in a list | Nothing when the list is a `Known`: an older panel leaves the entry out and counts it |
+| Another kind of answer, another form of a field, or another way in which a job ends | A new command, or a field in the request. The panel sends it only to an agent that has it, by its version |
+| Something else with the same words, or without a field that was always there | A new number in `PROTOCOL`. A panel asks an agent that has a higher one only for its version, and says that Sokmo needs an update |
+
+- **Unknown is not success, and not silence.** `known::read` tells an answer in a new form from one that was cut off. Then the panel says that the agent is newer and that Sokmo needs an update. It ends no job, backup, restore or deploy because of that, and goes on asking. A job that is over in a way the panel does not know counts as failed, with the same advice. Two waits keep their limit, as with a server that is away: a restore test ends here after a day, and the setup of a new site waits 15 minutes for PHP. The work on the server goes on.
+- **A newer protocol is a state of the server.** Each version check saves the number in `servers.agent_protocol`. While it is higher than `PROTOCOL`, the connection holds back every command before it is sent, except the version check and the read-only health scripts. So the state ends by itself after an update of Sokmo, and no action has to look for it. `Server::newer_agent` has the one sentence for people.
+- **What was left out is said.** An hour of the protection keeps `unknown`, and the list of who was refused has it too. Then no page and no message says that nobody was refused.
+- **Errors are a part of it.** The panel looks for some sentences in the errors of the agent, such as `Unknown operation`, `Damaged job status` and the constants that both share. They stay as they are.
+- **Requests are strict.** The agent refuses a field that it does not know, so the panel looks at the version before it sends a new one.
+- **How it is checked.** The tests of the agent keep its real answers in `crates/sokmo-engine/tests/agent-answers`, one folder for each version from 0.16.0 on. A test fails when an answer changes, until somebody runs `KEEP_AGENT_ANSWERS=1 cargo test -p sokmo-agent`. The folder of a published version does not change any more. `agent_answers.rs` reads all of them with today's panel, and [before a release](../ops/README.md#release-asset-contract) an older panel reads those of the new agent. That check also fails on a job that is over in a way the older panel does not know: it could read the answer, and would call finished work a failure.
+
 ## Jobs on a server
 
 Agent 0.11.0 runs work that must not depend on the panel's connection ([decision 0025](decisions/0025-backups.md)). It measures a dump of a site's database. From 0.12.0 it also makes a [backup](backups.md), and installs and removes PHP versions. From 0.15.0 it also [installs MySQL](#mysql-on-a-server). From 0.14.0 it changes the PHP version of a site, and from 0.15.0 it [restores a backup](backups.md#restore-a-backup).

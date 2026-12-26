@@ -87,3 +87,56 @@ async fn an_old_agent_and_a_strange_answer_are_clear_errors(_app: Application) -
     }
     Ok(())
 }
+
+/// What a newer agent can say about a job.
+#[laravel::test]
+async fn an_answer_from_a_newer_agent_is_no_refusal_and_no_success(_app: Application) -> laravel::Result<()> {
+    let site = Site::factory().create().await?;
+    let request = jobs::measure_dump(&site);
+    let job = |more: &str| {
+        format!(
+            r#"{{"answer":"job","id":"{}","kind":"measure_dump","step":"dumping","started_at":1,"updated_at":9,"bytes":42,{more}}}"#,
+            request.id
+        )
+    };
+    let ask = async |answer: String| {
+        let runner = FakeRunner::new();
+        runner.on_key("job.status", FakeResponse::ok().stdout(answer));
+        jobs::status(&connect("sokmo", &runner), &request.id).await
+    };
+
+    let field = r#""state":"running","finished_at":null,"problem":null,"queue":{"place":2}"#;
+    let JobAnswer::Job(status) = ask(job(field)).await? else {
+        panic!("no job")
+    };
+    assert_eq!((status.state, status.bytes), (JobState::Running, 42));
+
+    let paused = r#""state":"paused","finished_at":null,"problem":null"#;
+    let JobAnswer::Job(status) = ask(job(paused)).await? else {
+        panic!("no job")
+    };
+    assert_eq!((status.state, status.problem), (JobState::Unknown, None));
+
+    // It is over, and nobody here knows how. That needs a reason, or a page would only say that it failed.
+    let merged = r#""state":"merged","finished_at":9,"problem":null"#;
+    let JobAnswer::Job(status) = ask(job(merged)).await? else {
+        panic!("no job")
+    };
+    assert_eq!(
+        (status.state, status.problem),
+        (JobState::Unknown, Some(JobProblem::Unknown))
+    );
+
+    let other_program = r#""state":"running","finished_at":null,"problem":null,"database":"sqlite""#;
+    for answer in [r#"{"answer":"queued","place":2}"#.to_owned(), job(other_program)] {
+        let error = ask(answer).await.unwrap_err();
+        assert!(jobs::newer(&error) && !jobs::said_no(&error), "{error}");
+        assert!(error.to_string().contains("Update Sokmo"), "{error}");
+    }
+    // Cut off, or no answer of an agent at all.
+    for answer in [r#"{"answer":"job","id":"#, "hello", "7"] {
+        let error = ask(answer.to_owned()).await.unwrap_err();
+        assert!(!jobs::newer(&error) && jobs::said_no(&error), "{error}");
+    }
+    Ok(())
+}

@@ -6,6 +6,7 @@ use std::time::Duration;
 use sokmo_engine::known::Known;
 
 use super::*;
+use crate::kept_answers::keep;
 use crate::listen::Hear;
 use crate::php::APT_GET;
 
@@ -1151,6 +1152,7 @@ fn the_status_names_an_installation_that_binds_the_server() -> Result<()> {
         server.cut.set(true);
         assert!(server.install(version).is_err());
         assert_eq!(said(&server), half, "{kind:?}");
+        keep(&format!("database-status.unfinished-{}", kind.key()), &told(&server)?);
         // An older panel leaves it out, and takes it for nothing that is ready.
         let old: Known<DatabaseProgram> = serde_json::from_value(half.clone())?;
         assert_eq!((old.len(), old.skipped()), (0, 1));
@@ -1159,6 +1161,7 @@ fn the_status_names_an_installation_that_binds_the_server() -> Result<()> {
         let server = Server::with(program);
         server.install(version)?;
         assert_eq!(said(&server)[0]["running"], true, "{kind:?}");
+        keep(&format!("database-status.{}", kind.key()), &told(&server)?);
         server.files.borrow_mut().insert(STARTED.into(), String::new());
         assert_eq!(said(&server), half, "{kind:?}");
     }

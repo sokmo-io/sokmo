@@ -13,6 +13,7 @@ use app::models::{
 };
 use app::services::dns::Resolver;
 use app::services::github::GitHub;
+use app::services::remote::Remote;
 use laravel::model::update;
 use laravel::queue;
 use laravel::testing::prelude::*;
@@ -1262,6 +1263,40 @@ async fn a_new_agent_is_used_also_when_the_panel_did_not_know_it(app: Applicatio
         assert_eq!(ended.status, DeploymentStatus::RolledBack, "{known:?}");
         let server = Server::find_or_fail(server.id).await?;
         assert_eq!(server.agent_version.as_deref(), Some("0.15.0"));
+    }
+    Ok(())
+}
+
+/// Also when the panel knows it already: the version check is what ends it.
+#[laravel::test]
+async fn a_deploy_only_asks_an_agent_with_a_newer_protocol_for_its_version(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    for known in [false, true] {
+        let remote = support::FakeRemote::new();
+        support::speaks(&remote.runner, 2);
+        let (site, _, deployment, _http) = queued_deploy(&app).await?;
+        let mut server = Server::find_or_fail(site.server_id).await?;
+        update!(server {
+            ssh_user: "sokmo",
+            agent_private_key: app::services::ssh_keys::generate("sokmo@test")?.private_key,
+        })
+        .await?;
+        if known {
+            let connection = remote.connect(&server).await?;
+            actions::agent_updates::keep_current(&connection, &mut server).await?;
+        }
+        let runner = remote.install(&app);
+        let before = runner.keys().len();
+        app.job(RunDeployment {
+            deployment: deployment.clone(),
+        })
+        .await
+        .assert_succeeded();
+        assert_eq!(runner.keys()[before..], ["agent.version"], "{known}");
+        let ended = Deployment::find_or_fail(deployment.id).await?;
+        assert_eq!(ended.status, DeploymentStatus::Failed);
+        let said = &steps(&ended).await?[0].output;
+        assert!(said.contains("is newer than this Sokmo. Update Sokmo"), "{said}");
     }
     Ok(())
 }

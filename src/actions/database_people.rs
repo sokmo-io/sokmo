@@ -319,10 +319,12 @@ async fn connect(turn: &cache::Lock, remote: &dyn Remote, site: &Site) -> Result
     let version = Box::pin(super::agent_updates::keep_current_now(&connection, &mut server, needs)).await;
     let version = version.ok().flatten().filter(|version| *version >= needs);
     if version.is_none() {
-        return Err(Failure::Before(format!(
-            "{name} needs sokmo-agent {}.{}.{} or later for this. Check its page and try again.",
-            needs.0, needs.1, needs.2
-        )));
+        return Err(Failure::Before(server.newer_agent().unwrap_or_else(|| {
+            format!(
+                "{name} needs sokmo-agent {}.{}.{} or later for this. Check its page and try again.",
+                needs.0, needs.1, needs.2
+            )
+        })));
     }
     // Without its turn, the name can be that of a new login by now.
     if !matches!(turn.refresh().await, Ok(true)) {

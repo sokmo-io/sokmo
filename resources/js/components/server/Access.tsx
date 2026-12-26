@@ -55,7 +55,9 @@ function PanelAccess({ server, canManage }: { server: ServerDetail; canManage: b
                         </p>
                         <p>
                             Sokmo agent <InlineCode>{server.agent_version ?? 'not checked yet'}</InlineCode>
-                            {server.agent_version && !server.agent_update_error ? (
+                            {server.agent_too_new ? (
+                                '. Your sites go on, but Sokmo can change nothing on this server.'
+                            ) : server.agent_version && !server.agent_update_error ? (
                                 ', kept current from apt.sokmo.io.'
                             ) : (
                                 <>
@@ -64,7 +66,10 @@ function PanelAccess({ server, canManage }: { server: ServerDetail; canManage: b
                                 </>
                             )}
                         </p>
-                        <FormAlert title="Couldn’t update the agent" messages={[server.agent_update_error]} />
+                        <FormAlert
+                            title={server.agent_too_new ? 'Update Sokmo' : 'Couldn’t update the agent'}
+                            messages={[server.agent_update_error]}
+                        />
                     </>
                 ) : (
                     <>

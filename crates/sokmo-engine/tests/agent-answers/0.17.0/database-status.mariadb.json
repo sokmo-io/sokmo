@@ -1,0 +1,9 @@
+[
+{
+"kind":"mariadb",
+"version":"12.3.4",
+"running":true,
+"memory_bytes":null,
+"memory_limit_bytes":1023410176,
+"connections":3,
+"max_connections":200}]

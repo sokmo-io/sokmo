@@ -63,12 +63,12 @@ impl RemoveSite {
 
     async fn failed(self, _error: &laravel::Error) -> laravel::Result<()> {
         let reason = "The removal job stopped before it finished. Check the site and retry.";
-        Box::pin(self.finish(Err(reason), true)).await
+        Box::pin(self.finish(Err(reason.to_owned()), true)).await
     }
 }
 
 impl RemoveSite {
-    async fn carry_out(&self, remote: &dyn Remote, resolver: &Resolver, site: &Site) -> Result<Removed, &'static str> {
+    async fn carry_out(&self, remote: &dyn Remote, resolver: &Resolver, site: &Site) -> Result<Removed, String> {
         // Before anything else: the number can belong to another site.
         let Some((app, connection)) = Box::pin(reach(remote, site)).await? else {
             return Ok(Removed::NumberTaken);
@@ -77,7 +77,9 @@ impl RemoveSite {
             tracing::warn!(site_id = site.id, %error, "could not stop the backup before the removal");
         }
         Box::pin(end_restores(remote, site)).await?;
-        Box::pin(remove(remote, &app, &connection, site, self.instead.as_ref())).await
+        Box::pin(remove(remote, &app, &connection, site, self.instead.as_ref()))
+            .await
+            .map_err(str::to_owned)
     }
 
     pub(crate) fn command(site_id: u64, drop_database: bool) -> RemoteCommand {
@@ -93,10 +95,10 @@ impl RemoveSite {
 
     pub(crate) async fn dispatch_failed(&self, reason: &'static str) -> laravel::Result<()> {
         // The queue may have accepted the job even if the acknowledgement was lost.
-        self.finish(Err(reason), false).await
+        self.finish(Err(reason.to_owned()), false).await
     }
 
-    async fn finish(&self, result: Result<Removed, &'static str>, claimed: bool) -> laravel::Result<()> {
+    async fn finish(&self, result: Result<Removed, String>, claimed: bool) -> laravel::Result<()> {
         db::transaction(async |_| {
             let Some(site) = Site::find(self.site_id).await? else {
                 return Ok(());
@@ -113,7 +115,7 @@ impl RemoveSite {
             };
             let removed = match result {
                 Ok(removed) => removed,
-                Err(reason) => return Self::record_failure(&mut site, reason).await,
+                Err(reason) => return Self::record_failure(&mut site, &reason).await,
             };
             let number_taken = removed == Removed::NumberTaken;
             // One on a server of its own has the mark of its site, not the number. Nobody touched it.
@@ -229,14 +231,14 @@ enum Removed {
 }
 
 /// The server and a connection for this site only, or `None` when its number belongs to another site there.
-async fn reach(remote: &dyn Remote, site: &Site) -> Result<Option<(Server, Connection)>, &'static str> {
+async fn reach(remote: &dyn Remote, site: &Site) -> Result<Option<(Server, Connection)>, String> {
     let mut app = Server::query()
         .filter(Server::id.eq(site.server_id) & Server::team_id.eq(site.team_id))
         .first_or_fail()
         .await
         .map_err(|_| "Could not load the app server. Check the server and retry.")?;
     if app.switching_agent || app.ssh_user != agent::USER {
-        return Err("Switch the server to the Sokmo agent before removing this site.");
+        return Err("Switch the server to the Sokmo agent before removing this site.".into());
     }
     let connection = remote
         .connect(&app)
@@ -251,7 +253,9 @@ async fn reach(remote: &dyn Remote, site: &Site) -> Result<Option<(Server, Conne
     let version = match version {
         Ok(Some(version)) if version >= agent::REMOVE_SITE_AGENT && app.agent_update_error.is_none() => version,
         _ => {
-            return Err("Removal requires a configured sokmo-agent 0.17.0 or later. Check the server page and retry.");
+            return Err(app.newer_agent().unwrap_or_else(|| {
+                "Removal requires a configured sokmo-agent 0.17.0 or later. Check the server page and retry.".into()
+            }));
         }
     };
     let connection = connection.of_site(Some(version), site);
@@ -264,7 +268,7 @@ async fn reach(remote: &dyn Remote, site: &Site) -> Result<Option<(Server, Conne
     } else if said.lines.iter().any(|line| line.contains(agent::NUMBER_TAKEN)) {
         Ok(None)
     } else {
-        Err(failed)
+        Err(failed.into())
     }
 }
 

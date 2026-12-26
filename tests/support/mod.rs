@@ -218,6 +218,15 @@ pub async fn is_live(site: &Site, release: &Release) -> laravel::Result<Site> {
     Ok(site)
 }
 
+/// The agent of the server says this number of its protocol from now on.
+pub fn speaks(runner: &sokmo_engine::FakeRunner, protocol: u32) {
+    runner.forget_answers();
+    runner.on_key(
+        "agent.version",
+        sokmo_engine::FakeResponse::ok().stdout(format!("sokmo-agent 2.0.0 protocol {protocol} configured")),
+    );
+}
+
 /// The switch step's report, as the engine's script prints it.
 pub fn switch_from(runner: &sokmo_engine::FakeRunner, previous: &str) {
     runner.on_key(

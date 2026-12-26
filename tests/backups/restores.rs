@@ -1010,6 +1010,26 @@ async fn a_server_that_waits_for_its_postgresql_is_not_called_unreachable(app: A
     Ok(())
 }
 
+#[laravel::test(app = local_storage)]
+async fn an_answer_of_a_newer_agent_does_not_end_a_restore(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Restores::new(app)).await?;
+    Box::pin(it.requested()).await?;
+    Box::pin(it.sent()).await?;
+    for hours in [0, 30] {
+        it.world.app.travel(hours.hours());
+        let (waits, more) = Box::pin(it.told(from_the_future())).await?;
+        assert!(more && waits.status == RestoreStatus::Restoring);
+        let note = waits.error.unwrap();
+        assert!(
+            note.contains("is newer than this Sokmo") && note.contains("Update Sokmo"),
+            "{note}"
+        );
+    }
+    let (ready, _) = Box::pin(it.told(answer("succeeded", "counting_rows", RESTORED))).await?;
+    assert_eq!((ready.status, ready.error), (RestoreStatus::Ready, None));
+    Ok(())
+}
+
 /// The server has a record of the job, and nobody can read it. systemd knows whether the job still works.
 fn unreadable(unit: &str) -> FakeRunner {
     let runner = server(AGENT);

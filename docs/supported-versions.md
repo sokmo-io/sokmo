@@ -15,6 +15,18 @@ the problem shows a normal new version.
 
 From version 1 on, this page will name an end date for each version.
 
+### Which panel works with which agent
+
+| Agent on the server | What the panel does |
+|---|---|
+| Older than 0.7.1 | It updates the agent before it works with it |
+| From 0.7.1 on, and not newer than the panel | It works. What needs a newer agent says which version |
+| Newer than the panel | It works. What the panel does not know, it leaves out or names as unknown, and it asks you to update Sokmo. Nothing that runs on the server ends because of it |
+| With a higher protocol number than the panel's, which is 1 | It asks the agent only for its version until you update Sokmo, and every action on the server says so. The sites go on. No agent has a higher one yet |
+
+The answers of the agents 0.16.0 and 0.17.0 are kept, and today's panel is tested with them. For older agents there is no
+such test. Before a new agent is published, the last released panel reads its answers too, from the first panel release on.
+
 Found a weakness? Report it in private: the [security policy](../SECURITY.md#reporting-a-vulnerability) says how, and what
 to send.
 

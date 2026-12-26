@@ -355,6 +355,19 @@ it('has the same parts in the menu beside the page, with settings last', () => {
     expect(page('access', 8).querySelector('h1 .max-lg\\:hidden')?.textContent).toBe('Access');
 });
 
+it('asks for an update of Sokmo when the agent speaks a newer protocol', () => {
+    const newer = 'The agent on web is newer than this Sokmo. Update Sokmo to go on.';
+    const saved = { ...server };
+    Object.assign(server, { public_key: null, agent_version: '0.30.0', agent_update_error: newer });
+    expect(page('access', 1).textContent).toContain('Couldn’t update the agent');
+    Object.assign(server, { agent_too_new: true });
+    const text = page('access', 1).textContent;
+    Object.assign(server, { agent_too_new: undefined }, saved);
+    expect(text).toContain(newer);
+    expect(text).toContain('Your sites go on, but Sokmo can change nothing on this server.');
+    expect(text).not.toMatch(/Couldn’t update the agent|every five minutes|kept current/);
+});
+
 it('has a menu only where it has something to do with the page', () => {
     const others = (tab: ServerTab) =>
         page(tab, 2, {

@@ -2018,6 +2018,57 @@ async fn a_command_names_the_owner_by_what_the_server_says_now(app: Application)
     Ok(())
 }
 
+/// The version check comes before the question for the owner, and holds it back.
+#[laravel::test]
+async fn an_agent_with_a_newer_protocol_is_not_asked_for_an_owner(app: Application) -> laravel::Result<()> {
+    use app::services::remote::Remote;
+    let (_, team) = support::owner().await?;
+    let site = Site::factory().recycle(&team).create().await?;
+    enable_site_agent(&site).await?;
+    let server = Server::find_or_fail(site.server_id).await?;
+    let remote = support::FakeRemote::new();
+    let runner = remote.runner();
+    support::speaks(&runner, 2);
+    let connection = remote.connect(&server).await?.of_site(None, &site);
+    let states = app::services::commands::unit_states(&site.target()?, true);
+    for _ in 0..2 {
+        let error = app::services::commands::require(&connection, &states)
+            .await
+            .err()
+            .unwrap();
+        assert!(
+            error.to_string().contains("is newer than this Sokmo. Update Sokmo"),
+            "{error}"
+        );
+    }
+    assert_eq!(runner.keys(), ["agent.version"]);
+
+    let runner = support::FakeRemote::new().install(&app);
+    support::speaks(&runner, 2);
+    let removal_id = laravel::str::uuid7();
+    let mut removed = site.clone();
+    update!(removed {
+        removing_at: Some(laravel::now()),
+        removal_id: Some(removal_id),
+        removal_claimed: false,
+    })
+    .await?;
+    let job = RemoveSite {
+        site_id: site.id,
+        removal_id,
+        instead: None,
+    };
+    Box::pin(app.job(job).into_future()).await.assert_succeeded();
+    let error = Site::find_or_fail(site.id).await?.removal_error.unwrap();
+    assert!(error.contains("is newer than this Sokmo. Update Sokmo"), "{error}");
+    assert!(
+        runner.keys().iter().all(|key| key == "agent.version"),
+        "{:?}",
+        runner.keys()
+    );
+    Ok(())
+}
+
 #[laravel::test]
 async fn a_setup_says_that_the_number_belongs_to_another_site(app: Application) -> laravel::Result<()> {
     for said in ["The server has another site under this number", "Site identity changed"] {

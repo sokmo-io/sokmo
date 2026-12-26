@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::agent::HELPER;
 use crate::arrival::Network;
+use crate::known::{self, Known};
 use crate::runner::RemoteCommand;
 
 /// The first agent that knows this.
@@ -454,19 +455,48 @@ pub struct SiteSums {
 
 /// One hour of a site.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "HeardHour")]
 pub struct Hour {
     /// Requests that reached PHP. `None` when nobody counts them.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub through: Option<u64>,
     /// Requests that were refused, or would be.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub refused: BTreeMap<Check, u64>,
     /// From how many visitors those came. At least so many, when the list was full.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub visitors: BTreeMap<Check, u64>,
     /// The files that the app got. Those that it did not get, or would not, are in `refused`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub files: Option<Files>,
+    /// A newer agent counted something that the reader did not know. It is in none of these numbers.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unknown: bool,
+}
+
+/// An [`Hour`] as it arrives.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct HeardHour {
+    through: Option<u64>,
+    refused: BTreeMap<String, serde_json::Value>,
+    visitors: BTreeMap<String, serde_json::Value>,
+    files: Option<Files>,
+    unknown: bool,
+}
+
+impl From<HeardHour> for Hour {
+    fn from(heard: HeardHour) -> Self {
+        let (refused, more) = known::map(heard.refused);
+        let (visitors, others) = known::map(heard.visitors);
+        Self {
+            through: heard.through,
+            refused,
+            visitors,
+            files: heard.files,
+            unknown: heard.unknown || more || others,
+        }
+    }
 }
 
 /// Files that visitors sent and the app got. No file is in two of these.
@@ -532,10 +562,10 @@ pub struct Seen {
     /// Rows or lines were lost, so the numbers are at least these.
     pub cut: bool,
     /// The oldest first.
-    pub rows: Vec<Row>,
+    pub rows: Known<Row>,
     /// The newest [`MOST_FILES`] refused files, the oldest first.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub files: Vec<RefusedFile>,
+    #[serde(default, skip_serializing_if = "known::is_empty")]
+    pub files: Known<RefusedFile>,
 }
 
 /// The same request from the same visitor within five minutes.

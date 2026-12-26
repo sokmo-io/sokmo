@@ -11,6 +11,7 @@ use app::models::{
 };
 use app::services::github::GitHub;
 use app::services::jobs::Next;
+use app::services::remote::Remote;
 use laravel::db::Json;
 use laravel::model::{create, joined, update};
 use laravel::queue;
@@ -591,6 +592,55 @@ async fn a_server_that_does_not_answer_never_gets_the_build_twice(app: Applicati
 }
 
 #[laravel::test]
+async fn an_answer_of_a_newer_agent_does_not_end_a_build(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (user, team) = team().await?;
+    let site = shop(&team).await?;
+    let (hub, http) = github(&app);
+    let remote = server_that_builds();
+    let newer = support::backups::from_the_future;
+    now(
+        &remote.runner,
+        [
+            ("build.start", newer()),
+            ("build.status", FakeResponse::ok().stdout(r#"{"answer":"unknown"}"#)),
+        ],
+    );
+    let build = queued(&site, FIRST).await?;
+    code(&http);
+    assert_eq!(server_builds::advance(&remote, &hub, build.id).await?, Next::Ask);
+
+    now(&remote.runner, [("build.status", newer()), ("build.stop", newer())]);
+    for hours in [0, 3, 3] {
+        app.travel(hours.hours());
+        assert_eq!(server_builds::advance(&remote, &hub, build.id).await?, Next::Silent);
+        assert_eq!(build_of(&site).await?.state, BuildState::Running);
+    }
+    let deployment = deploy_of(&build).await?;
+    let said = async || -> laravel::Result<usize> {
+        let steps = DeploymentStep::query()
+            .filter(DeploymentStep::deployment_id.eq(deployment.id))
+            .get()
+            .await?;
+        Ok(steps
+            .iter()
+            .map(|step| step.output.matches("is newer than this Sokmo").count())
+            .sum())
+    };
+    assert_eq!(said().await?, 1);
+    let refused = server_builds::stop(&remote, &user, &deployment).await?.unwrap_err();
+    assert!(refused.contains("Update Sokmo"), "{refused}");
+    assert_eq!(build_of(&site).await?.state, BuildState::Running);
+
+    // A server that is away after that has two hours again.
+    now(&remote.runner, [("build.status", FakeResponse::exit(255))]);
+    assert_eq!(server_builds::advance(&remote, &hub, build.id).await?, Next::Silent);
+    now(&remote.runner, []);
+    assert_eq!(server_builds::advance(&remote, &hub, build.id).await?, Next::Ask);
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_server_builds_one_site_at_a_time_and_names_only_what_the_reader_may_see(
     app: Application,
 ) -> laravel::Result<()> {
@@ -1118,6 +1168,54 @@ async fn an_old_agent_builds_nothing_and_says_so(app: Application) -> laravel::R
     let props = page(&app, &user, &deploy_of(&build).await?).await;
     let text = props["build"]["problem"]["text"].as_str().unwrap();
     assert!(text.contains("needs sokmo-agent 0.17.0"), "{text}");
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_agent_with_a_newer_protocol_builds_nothing_and_says_so(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (user, team) = team().await?;
+    let site = shop(&team).await?;
+    let (hub, _) = github(&app);
+    let remote = FakeRemote::new();
+    support::speaks(&remote.runner, 2);
+    let build = queued(&site, FIRST).await?;
+    assert_eq!(server_builds::advance(&remote, &hub, build.id).await?, Next::Over);
+    assert_eq!(remote.runner.keys(), ["agent.version"]);
+    let props = page(&app, &user, &deploy_of(&build).await?).await;
+    let text = props["build"]["problem"]["text"].as_str().unwrap();
+    assert!(text.contains("is newer than this Sokmo. Update Sokmo"), "{text}");
+    Ok(())
+}
+
+/// The agent was updated while it built. The build goes on there, and nobody asks about it until Sokmo is updated.
+#[laravel::test]
+async fn a_build_outlives_the_time_with_a_newer_protocol(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, team) = team().await?;
+    let site = shop(&team).await?;
+    let (hub, http) = github(&app);
+    code(&http);
+    let remote = server_that_builds();
+    let build = queued(&site, FIRST).await?;
+    assert_eq!(server_builds::advance(&remote, &hub, build.id).await?, Next::Ask);
+    let job = build_of(&site).await?.job_id;
+
+    support::speaks(&remote.runner, 2);
+    let mut server = Server::find_or_fail(site.server_id).await?;
+    let connection = remote.connect(&server).await?;
+    app::actions::agent_updates::keep_current(&connection, &mut server).await?;
+    let before = remote.runner.keys().len();
+    for _ in 0..3 {
+        app.travel(1.day());
+        assert_eq!(server_builds::advance(&remote, &hub, build.id).await?, Next::Silent);
+    }
+    assert_eq!(remote.runner.keys().len(), before, "{:?}", remote.runner.keys());
+
+    now(&remote.runner, []);
+    app::actions::agent_updates::keep_current(&connection, &mut server).await?;
+    assert_eq!(server_builds::advance(&remote, &hub, build.id).await?, Next::Ask);
+    assert_eq!(build_of(&site).await?.job_id, job);
     Ok(())
 }
 

@@ -174,7 +174,7 @@ pub(super) async fn advance(remote: &dyn Remote, change: SitePhpChange) -> larav
         };
     };
     let sent = change.removal_sent_at.unwrap_or(change.updated_at);
-    let silent = change.removal_error.is_some().then_some(change.updated_at);
+    let silent = php_versions::silent_since(&server, change.removal_error.as_deref(), change.updated_at);
     let (_, news) = Box::pin(php_versions::ask(remote, &server, job, sent, silent)).await;
     let status = match news {
         News::Job(status) => status,
@@ -187,7 +187,7 @@ pub(super) async fn advance(remote: &dyn Remote, change: SitePhpChange) -> larav
             );
             return over(change.id, Some(reason)).await;
         }
-        News::Silent(note) => {
+        News::Silent(note) | News::Newer(note) => {
             if change.removal_error.as_ref() != Some(&note) {
                 update!(running(&change) { removal_error: Some(note) }).await?;
             }

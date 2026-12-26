@@ -877,7 +877,7 @@ impl Run {
         let app = remote.connect(&server).await.map_err(|_| away())?;
         let version = match Box::pin(agent_updates::keep_current_now(&app, &mut server, ENVIRONMENT_AGENT)).await {
             Ok(Some(version)) if version >= ENVIRONMENT_AGENT => version,
-            _ => return Err(away()),
+            _ => return Err(server.newer_agent().unwrap_or_else(away)),
         };
         Box::pin(agent_updates::ready_for(&app, &mut server, site)).await?;
         let app = app.of_site(Some(version), site);

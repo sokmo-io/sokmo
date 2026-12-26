@@ -885,6 +885,9 @@ async fn send(remote: &dyn Remote, resolver: &Resolver, restore: &mut BackupRest
         .await
         .map_err(unexpected)?;
     if version.is_none_or(|version| version < needed) {
+        if let Some(newer) = server.newer_agent() {
+            return Err(newer.into());
+        }
         let (major, minor, patch) = needed;
         return Err(format!(
             "A restore needs sokmo-agent {major}.{minor}.{patch} on {}, and it could not be updated. Its server page says why.",
@@ -1153,7 +1156,11 @@ async fn follow(remote: &dyn Remote, mut restore: BackupRestore) -> laravel::Res
             // The server removes the copy of a test itself. One that a person asked for stays there, so
             // the panel must hear of it.
             if sent <= laravel::now().minus(GIVE_UP_HOURS.hours()).timestamp() && restore.purpose.is_test() {
-                let reason = format!("Sokmo could not reach {} for a day.", server.name);
+                let reason = if jobs::newer(&error) {
+                    jobs::newer_note(&server.name)
+                } else {
+                    format!("Sokmo could not reach {} for a day.", server.name)
+                };
                 Box::pin(settle(&restore, End::Failed(reason.into()))).await?;
                 return Ok(false);
             }
@@ -1163,6 +1170,8 @@ async fn follow(remote: &dyn Remote, mut restore: BackupRestore) -> laravel::Res
                      database the site uses. Sokmo keeps asking.",
                     server.name
                 )
+            } else if jobs::newer(&error) {
+                jobs::newer_note(&server.name)
             } else {
                 format!(
                     "Sokmo cannot reach {} right now. The work goes on there, and Sokmo keeps asking.",

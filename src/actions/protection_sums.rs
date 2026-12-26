@@ -225,6 +225,7 @@ async fn count(connection: &Connection, sites: &[Site]) -> laravel::Result<HashM
 /// The server drops rows when its list is full, so a later answer for the same hour can be smaller.
 fn merge(known: &mut Hour, new: Hour) {
     known.through = known.through.max(new.through);
+    known.unknown |= new.unknown;
     for (check, count) in new.refused {
         let known = known.refused.entry(check).or_default();
         *known = (*known).max(count);
@@ -273,7 +274,8 @@ async fn notice(site: &Site, hours: &Hours) -> laravel::Result<()> {
             let of = |check: Check| -> u64 { watched().filter_map(|hour| hour.refused.get(&check)).sum() };
             let files = of(Check::Uploads);
             let all: u64 = watched().flat_map(|hour| hour.refused.values()).sum();
-            site_alerts::owe(watch_over(&site, all - files, files)).await?;
+            let unknown = watched().any(|hour| hour.unknown);
+            site_alerts::owe(watch_over(&site, all - files, files, unknown)).await?;
             let asks = of(Check::SignIn) + of(Check::Site) > 0 && !site.protection.sign_in.answered;
             Some(if asks || files > 0 {
                 ProtectionNeed::Look
@@ -414,7 +416,7 @@ mod tests {
                     through: None,
                     refused: BTreeMap::from([(Check::SignIn, *count)]),
                     visitors: BTreeMap::from([(Check::SignIn, 3)]),
-                    files: None,
+                    ..Default::default()
                 };
                 (NOW / HOUR * HOUR - ago * HOUR, hour)
             })

@@ -116,12 +116,7 @@ impl RunDeployment {
         let ready = match &connection {
             Err(error) => Err(error.to_string()),
             Ok(connection) => {
-                let mut ready = Box::pin(actions::agent_updates::ready_for(connection, &mut server, &site)).await;
-                if !actions::log_sources::has_agent(&server, SITE_ANSWER_AGENT)
-                    && let Err(error) = Box::pin(actions::agent_updates::note_version(connection, &mut server)).await
-                {
-                    tracing::warn!(server_id = server.id, %error, "could not read the version of the agent");
-                }
+                let mut ready = Box::pin(actions::agent_updates::ready_to_deploy(connection, &mut server, &site)).await;
                 if ready.is_ok() && !is_rollback && settings_changed(&site) {
                     ready = match live_release(&*remote, &server, &site, unknown).await {
                         Ok(live) if live == Some(release.id) => {

@@ -21,6 +21,7 @@ import {
     OFF_WAITS,
     sayFarMore,
     sumSince,
+    UNKNOWN_COUNTED,
     WAITS,
 } from '@/lib/protection';
 import { siteTabHref } from '@/lib/siteParts';
@@ -392,6 +393,8 @@ function OnlySite({ only: { site, protection } }: { only: NonNullable<SitesProte
     const sums = protection && sumSince(protection.hours, from);
     const counted = protection !== null && protection.hours.length > 0;
     const waits = protection?.limits.sign_in.only_watches ? (sums?.sign_in ?? 0) : 0;
+    const stopped = (sums?.stopped ?? 0) - waits;
+    const unsure = sums?.unknown === true && stopped === 0;
     /** The picture shows what the server does, so there is none while that is something else. */
     const works = protection && (protection.mode === 'off' ? !protection.off_waits : !protection.needs_agent);
     const roomy = useRoomy();
@@ -422,8 +425,11 @@ function OnlySite({ only: { site, protection } }: { only: NonNullable<SitesProte
                         site={site}
                         mode={protection.mode}
                         through={counted ? sums.through : undefined}
-                        stopped={counted || protection.mode === 'on' ? sums.stopped - waits : undefined}
+                        stopped={(counted || protection.mode === 'on') && !unsure ? stopped : undefined}
                     />
+                    {sums.unknown && (
+                        <p className="-mt-1 px-4 pb-3.5 text-[12px] leading-4 text-fg-muted">{UNKNOWN_COUNTED}</p>
+                    )}
                     {maybeCounted(protection.hours, from) && (
                         <p className="-mt-1 px-4 pb-3.5 text-[12px] leading-4 text-fg-muted">{MAYBE_COUNTED}</p>
                     )}

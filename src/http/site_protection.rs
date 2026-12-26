@@ -137,6 +137,9 @@ struct HourRow {
     only_counted: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     files: Option<FilesRow>,
+    /// The server counted something that this panel did not know.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    unknown: bool,
     #[serde(flatten)]
     refused: BTreeMap<&'static str, u64>,
 }
@@ -278,6 +281,7 @@ fn hours(site: &Site, days: &[SiteProtectionDay]) -> Vec<HourRow> {
                 },
                 only_counted: site_protection::only_counted(site, *at, hour),
                 files: hour.files.map(FilesRow::from),
+                unknown: hour.unknown,
                 refused: hour
                     .refused
                     .iter()

@@ -213,6 +213,12 @@ settle() {
     forget_note
 }
 
+# After signal $1 - 128. An `exit` while go_back runs would end it, so a second signal must not come to one.
+stopped() {
+    trap '' HUP INT TERM PIPE
+    [[ " ${FUNCNAME[*]} " == *' go_back '* ]] || exit "$1"
+}
+
 go_back() {
     local status=$?
     trap '' HUP INT TERM PIPE
@@ -292,10 +298,10 @@ main() {
         info "No restore was cut off."
     fi
     [[ $1 != finish ]] || return 0
-    trap 'exit 129' HUP
-    trap 'exit 130' INT
-    trap 'exit 141' PIPE
-    trap 'exit 143' TERM
+    trap 'stopped 129' HUP
+    trap 'stopped 130' INT
+    trap 'stopped 141' PIPE
+    trap 'stopped 143' TERM
     trap go_back EXIT
     restore "$1"
 }

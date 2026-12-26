@@ -433,9 +433,15 @@ async fn stop_for_another(remote: &dyn Remote, test: &BackupRestore) -> laravel:
     let server = Server::find_or_fail(server_id).await?;
     let ssh = remote.connect(&server).await?;
     let answer = jobs::stop(&ssh, &job.to_string()).await?;
-    // One that is already over there keeps its result.
-    let over =
-        matches!(&answer, JobAnswer::Job(status) if matches!(status.state, JobState::Succeeded | JobState::Failed));
+    // One that is already over there keeps its result, also when only a newer agent knows what it means.
+    let over = match &answer {
+        JobAnswer::Job(status) => match status.state {
+            JobState::Succeeded | JobState::Failed => true,
+            JobState::Unknown => status.finished_at.is_some(),
+            _ => false,
+        },
+        _ => false,
+    };
     if !over {
         let makes_way = with_job(test.id, job).filter(BackupRestore::stopping.eq(StopCause::Deploy));
         back_in_line(makes_way, test.attempt, Some(laravel::now().timestamp())).await?;

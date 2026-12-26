@@ -77,6 +77,13 @@ it('locks both while it changes, and says to which version', () => {
     expect(mock.start).toHaveBeenCalled();
 });
 
+it('says what is wrong while it changes, which is no failure yet', () => {
+    const note = 'The agent on fra-app-1 is newer than this Sokmo.';
+    show({ changing: 'newest', error: note });
+    expect(text()).toContain(note);
+    expect(text()).not.toContain('The last change did not finish');
+});
+
 it('says why a change failed, but not while the next one runs', () => {
     show({ error: 'The download did not match its checksum.' });
     expect(text()).toContain('The last change did not finish');

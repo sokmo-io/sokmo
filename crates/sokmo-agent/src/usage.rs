@@ -646,6 +646,7 @@ mod tests {
             slowest: 9,
         });
         let first = server.shop(MONDAY);
+        crate::kept_answers::keep("php-usage", &count(&server, MONDAY).unwrap());
         assert_eq!((first.usage.since, first.usage.requests), (MONDAY, 10));
         assert_eq!(first.usage.memory, Some(Peak { most: 60, at: MONDAY }));
 

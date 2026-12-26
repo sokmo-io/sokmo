@@ -64,6 +64,9 @@ pub fn builds_here(site: &Site) -> bool {
 
 /// Why this server cannot build now.
 pub fn cannot_build(server: &Server) -> Option<String> {
+    if let Some(newer) = server.newer_agent() {
+        return Some(newer);
+    }
     let (major, minor, patch) = BUILD_AGENT;
     (!log_sources::has_agent(server, BUILD_AGENT)).then(|| {
         format!(
@@ -1002,6 +1005,14 @@ async fn follow(remote: &dyn Remote, build: SiteBuild, site: &Site, server: &Ser
             }
             return Ok(Next::Silent);
         }
+        News::Newer(note) => {
+            if build.silent_since.is_some() {
+                update!(SiteBuild::query().filter(SiteBuild::id.eq(build.id)) { silent_since: None::<Timestamp> })
+                    .await?;
+            }
+            say_once(build.deployment_id, &note).await?;
+            return Ok(Next::Silent);
+        }
         News::NeverStarted(reason) => {
             Box::pin(settle(
                 build.id,
@@ -1139,6 +1150,19 @@ async fn add_output(deployment_id: u64, key: &str, text: &str) -> laravel::Resul
         .statement()
         .await?;
     Ok(())
+}
+
+/// Adds a line to the step that runs, or to the first one, when no step has it yet.
+async fn say_once(deployment_id: u64, line: &str) -> laravel::Result<()> {
+    let steps = build_steps(deployment_id).await?;
+    if steps.iter().any(|step| step.output.contains(line)) {
+        return Ok(());
+    }
+    let running = steps.iter().find(|step| step.status == StepStatus::Running);
+    let Some(step) = running.or(steps.first()) else {
+        return Ok(());
+    };
+    add_output(deployment_id, &step.key, &format!("{line}\n")).await
 }
 
 /// Where each step of the agent shows on the page.
@@ -1599,6 +1623,9 @@ pub async fn stop(remote: &dyn Remote, user: &User, deployment: &Deployment) -> 
                 Ok(stopped) => stopped,
                 Err(error) => {
                     tracing::warn!(build_id = build.id, %error, "could not stop a build");
+                    if jobs::newer(&error) {
+                        return Ok(Err(jobs::newer_note(&server.name)));
+                    }
                     return Ok(Err(format!(
                         "{} does not answer now, so the build goes on there. Try again in a minute.",
                         server.name

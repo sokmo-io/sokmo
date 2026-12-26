@@ -1,0 +1,17 @@
+{
+"web_server":{
+"state":"running",
+"since":null},
+"app":{
+"state":"running",
+"since":1700000100},
+"answer":200,
+"postgres":null,
+"database":{
+"kind":"mysql",
+"version":"9.7",
+"runs":false,
+"connections":null},
+"login":"refused_password",
+"log_read":true,
+"error":null}

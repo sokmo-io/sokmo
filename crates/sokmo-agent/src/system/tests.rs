@@ -4990,6 +4990,7 @@ mod protected {
         fs::write(host.uploads_log(), line)?;
         let sums = crate::protection::sums(&host, 0)?;
         assert_eq!(fs::read_to_string(host.uploads_log())?, "");
+        crate::kept_answers::keep("protection-sums", &sums);
         assert!(!serde_json::to_string(&sums)?.contains("203.0.113"));
         assert!(!sums.sites[0].own_prepend);
         let hour = sums.sites[0].hours.values().next().unwrap();
@@ -4999,6 +5000,7 @@ mod protected {
         crate::protection::files::keep_last(&host, 1)?;
         fs::remove_file(host.uploads_log())?;
         let seen = crate::protection::seen(&host, 1)?;
+        crate::kept_answers::keep("protection-seen", &seen);
         assert_eq!((seen.rows.len(), seen.rows[0].count, seen.files.len()), (1, 2, 2));
         assert_eq!(seen.files[0].why, Refusal::NoPicture);
         assert_eq!(seen.files[0].address.to_string(), "203.0.113.24/32");

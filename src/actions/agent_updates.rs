@@ -41,6 +41,7 @@ fn label(version: (u64, u64, u64)) -> String {
 #[derive(Clone)]
 struct Reported {
     version: (u64, u64, u64),
+    protocol: Option<i32>,
     /// Whether security setup finished for this version (its postinst, or a later run).
     configured: bool,
     tuning_errors: Option<usize>,
@@ -67,6 +68,7 @@ async fn read(connection: &Connection) -> laravel::Result<Option<Reported>> {
     let flag = |key: &str| text.lines().find_map(|line| line.strip_prefix(key)?.parse().ok());
     Ok(agent::parse_version(&text).map(|version| Reported {
         version,
+        protocol: agent::parse_protocol(&text).map(|protocol| protocol.try_into().unwrap_or(i32::MAX)),
         configured: agent::is_configured(&text),
         tuning_errors: text
             .lines()
@@ -85,6 +87,35 @@ async fn read(connection: &Connection) -> laravel::Result<Option<Reported>> {
             })
             .collect(),
     }))
+}
+
+/// Every report goes through here before the next command: an agent with a newer protocol gets none.
+async fn heard(connection: &Connection, server: &mut Server, found: &Reported) -> laravel::Result<()> {
+    if server.agent_protocol != found.protocol {
+        update!(server {
+            agent_protocol: found.protocol
+        })
+        .await?;
+    }
+    let newer = server.newer_agent();
+    connection.agent_too_new(newer.is_some());
+    let version = Some(label(found.version));
+    if newer.is_some() && (server.agent_update_error != newer || server.agent_version != version) {
+        update!(server {
+            agent_version: version,
+            agent_update_error: newer,
+        })
+        .await?;
+    }
+    Ok(())
+}
+
+async fn ask(connection: &Connection, server: &mut Server) -> laravel::Result<Option<Reported>> {
+    let found = read(connection).await?;
+    if let Some(found) = &found {
+        heard(connection, server, found).await?;
+    }
+    Ok(found)
 }
 
 /// The last line a failed command printed, for the error shown on the server page.
@@ -118,11 +149,39 @@ pub async fn keep_current_for_keys(
 
 /// Call this before anything of a site goes to its server. Agents before 0.13.0 cannot set up
 /// or deploy Laravel PHP, and cannot redirect other domains. Other sites need nothing here, and no
-/// command runs for them.
+/// command runs for them, unless the panel did not understand the agent the last time.
 pub async fn ready_for(connection: &Connection, server: &mut Server, site: &Site) -> Result<(), String> {
+    let Some((what, minimum)) = needs(connection, site) else {
+        return match server.newer_agent() {
+            None => Ok(()),
+            Some(_) => Box::pin(understood(connection, server)).await,
+        };
+    };
+    let version = Box::pin(keep_current_now(connection, server, minimum)).await;
+    if matches!(version, Ok(Some(version)) if version >= minimum) {
+        return Ok(());
+    }
+    Err(server.newer_agent().unwrap_or_else(|| {
+        format!(
+            "{what} need sokmo-agent {} or later. Check the server page and retry.",
+            label(minimum)
+        )
+    }))
+}
+
+/// [`ready_for`] for a deploy. It changes the most, so it does not go by what the agent said minutes ago.
+pub async fn ready_to_deploy(connection: &Connection, server: &mut Server, site: &Site) -> Result<(), String> {
+    match needs(connection, site) {
+        None => Box::pin(understood(connection, server)).await,
+        Some(_) => ready_for(connection, server, site).await,
+    }
+}
+
+/// Which sites need a certain agent, and which one.
+fn needs(connection: &Connection, site: &Site) -> Option<(String, (u64, u64, u64))> {
     // A server still on root renders the files with the panel's own templates.
     let web_server = connection.target.web_server;
-    let (what, minimum) = if !site.arrival.is_direct() {
+    Some(if !site.arrival.is_direct() {
         ("Sites behind a proxy".into(), ARRIVAL_AGENT)
     } else if site.arrival_reset {
         ("Sites that were behind a proxy".into(), ARRIVAL_AGENT)
@@ -135,16 +194,8 @@ pub async fn ready_for(connection: &Connection, server: &mut Server, site: &Site
     } else if site.runtime == Runtime::Php {
         ("Laravel PHP sites".into(), agent::PHP_AGENT)
     } else {
-        return Ok(());
-    };
-    let version = Box::pin(keep_current_now(connection, server, minimum)).await;
-    if matches!(version, Ok(Some(version)) if version >= minimum) {
-        return Ok(());
-    }
-    Err(format!(
-        "{what} need sokmo-agent {} or later. Check the server page and retry.",
-        label(minimum)
-    ))
+        return None;
+    })
 }
 
 /// Somebody else can have installed or updated the agent since the panel last looked. Without an answer the
@@ -157,15 +208,24 @@ pub async fn note_version(connection: &Connection, server: &mut Server) -> larav
         tracing::warn!(server_id = server.id, %error, "could not read the version of the agent");
         None
     });
-    if let Some(found) = found
-        && server.agent_version.as_deref() != Some(label(found.version).as_str())
-    {
+    let Some(found) = found else {
+        return Ok(());
+    };
+    if server.agent_version.as_deref() != Some(label(found.version).as_str()) {
         update!(server {
             agent_version: Some(label(found.version))
         })
         .await?;
     }
-    Ok(())
+    heard(connection, server, &found).await
+}
+
+/// Asks the server whether this panel understands its agent.
+async fn understood(connection: &Connection, server: &mut Server) -> Result<(), String> {
+    if let Err(error) = note_version(connection, server).await {
+        tracing::warn!(server_id = server.id, %error, "could not save the version of the agent");
+    }
+    server.newer_agent().map_or(Ok(()), Err)
 }
 
 /// An older agent migrates the live release of a PHP site with the settings that visitors still use.
@@ -175,11 +235,13 @@ pub async fn ready_to_migrate_live(connection: &Connection, server: &mut Server)
     if matches!(version, Ok(Some(version)) if version >= minimum) {
         return Ok(());
     }
-    Err(format!(
-        "This build is live already, and the settings changed since. Its migrations would still use the old ones: \
-         that needs sokmo-agent {} or later. Update the agent on the server page, or deploy a new build.",
-        label(minimum)
-    ))
+    Err(server.newer_agent().unwrap_or_else(|| {
+        format!(
+            "This build is live already, and the settings changed since. Its migrations would still use the old ones: \
+             that needs sokmo-agent {} or later. Update the agent on the server page, or deploy a new build.",
+            label(minimum)
+        )
+    }))
 }
 
 /// The commands of a site run after its migrations, so an agent that cannot run them must not begin.
@@ -188,16 +250,19 @@ pub async fn ready_for_commands(connection: &Connection, server: &mut Server) ->
     if matches!(version, Ok(Some(version)) if version >= BUILD_AGENT) {
         return Ok(());
     }
-    Err(format!(
-        "The commands of this site before and after going live need sokmo-agent {} or later. Update the agent on the \
-         server page, or remove the commands in the build settings of the site.",
-        label(BUILD_AGENT)
-    ))
+    Err(server.newer_agent().unwrap_or_else(|| {
+        format!(
+            "The commands of this site before and after going live need sokmo-agent {} or later. Update the agent on \
+             the server page, or remove the commands in the build settings of the site.",
+            label(BUILD_AGENT)
+        )
+    }))
 }
 
 /// Reads the server's agent version and updates the agent when it is older than the panel
 /// needs or its installation did not finish, or retries `configure` after a security failure or tuning warning.
-/// Returns the version the server runs afterwards. Servers still on root are left alone.
+/// Returns the version the server runs afterwards, or `None` when it did not say it or [`Server::newer_agent`] says
+/// why it does not matter. Servers still on root are left alone.
 pub async fn keep_current(connection: &Connection, server: &mut Server) -> laravel::Result<Option<(u64, u64, u64)>> {
     reconcile(connection, server, agent::REQUIRED_AGENT, Some(RETRY_AFTER_MINUTES)).await
 }
@@ -209,7 +274,7 @@ async fn look(connection: &Connection, server: &mut Server) -> laravel::Result<O
         .agent_update_error
         .as_deref()
         .is_some_and(|error| error.contains(UNFINISHED));
-    let Some(mut helper) = read(connection).await? else {
+    let Some(mut helper) = ask(connection, server).await? else {
         if !was_unfinished {
             update!(server {
                 agent_update_error: Some("The server did not report its sokmo-agent version.")
@@ -237,6 +302,9 @@ async fn reconcile(
     let Some(helper) = look(connection, server).await? else {
         return Ok(None);
     };
+    if server.newer_agent().is_some() {
+        return Ok(None);
+    }
     let required = server.required_agent().await?.max(minimum);
     let works = helper.version >= required && helper.configured && helper.unfinished != Some(true);
     if works && helper.tuning_errors.unwrap_or_default() == 0 {
@@ -293,6 +361,9 @@ async fn repair(
             return Ok(None);
         };
         helper = fresh;
+        if server.newer_agent().is_some() {
+            return Ok(None);
+        }
     }
     let due = wait.is_none_or(|minutes| {
         let tried = server.agent_update_tried_at;
@@ -311,7 +382,7 @@ async fn repair(
         *open = true;
         let ran = capture(&*connection.runner, &agent::update()).await?;
         *open = ran.disconnected || ran.timed_out;
-        if let Some(after) = read(connection).await? {
+        if let Some(after) = ask(connection, server).await? {
             helper = after;
         }
         helper.unfinished.get_or_insert(!ran.succeeded);
@@ -327,6 +398,9 @@ async fn repair(
             json!({ "from": label(from), "to": label(helper.version), "reason": failure }),
         )
         .await?;
+        if server.newer_agent().is_some() {
+            return Ok(None);
+        }
     }
     // Postinst just tried tuning on an update. Only security failures need an immediate retry.
     let unfinished = helper.unfinished == Some(true);
@@ -341,7 +415,7 @@ async fn repair(
         let unknown = std::mem::replace(open, true);
         let ran = capture(&*connection.runner, &agent::configure()).await?;
         *open = unknown || ran.disconnected || ran.timed_out;
-        if let Some(after) = read(connection).await? {
+        if let Some(after) = ask(connection, server).await? {
             helper = after;
         }
         if !helper.configured {
@@ -354,6 +428,9 @@ async fn repair(
             json!({ "version": label(helper.version), "reason": failure }),
         )
         .await?;
+        if server.newer_agent().is_some() {
+            return Ok(None);
+        }
     }
     save(connection, server, required, helper, failure).await
 }

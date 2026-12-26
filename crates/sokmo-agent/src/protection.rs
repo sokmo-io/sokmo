@@ -838,8 +838,8 @@ pub fn seen(host: &impl Host, id: u64) -> Result<Seen> {
     Ok(Seen {
         read_at: now,
         cut: kept.cut.is_some(),
-        rows: kept.rows,
-        files: kept.files,
+        rows: kept.rows.into(),
+        files: kept.files.into(),
     })
 }
 

@@ -74,6 +74,8 @@ export type Sums = Record<ProtectionCheck, number> & {
     /** The requests of all checks together. A refused file is no refused request: the app gets the request. */
     stopped: number;
     files: ProtectionFiles;
+    /** Something is in none of these numbers, so a zero is not certain. */
+    unknown: boolean;
 };
 
 /** Adds up the hours from this moment on. A server counts by the hour, so an hour counts from its start. */
@@ -88,9 +90,11 @@ export function sumSince(hours: ProtectionHour[], since: number): Sums {
         files: { reached: 0, scripts: 0, unchecked: 0, at_least: false },
         through: hours.length > 0 && hours.every((hour) => hour.through === null) ? null : 0,
         stopped: 0,
+        unknown: false,
     };
     for (const hour of hours) {
         if (new Date(hour.at).getTime() + HOUR <= since) continue;
+        sums.unknown ||= hour.unknown === true;
         if (hour.through !== null) sums.through = (sums.through ?? 0) + hour.through;
         for (const check of checks) {
             sums[check] += hour[check] ?? 0;
@@ -151,6 +155,9 @@ export const MAYBE_COUNTED = 'Some of these may only have been counted.';
 export const maybeCounted = (hours: ProtectionHour[], since: number) =>
     hours.some((hour) => hour.only_counted && new Date(hour.at).getTime() + HOUR > since);
 
+/** Instead of "nobody", and below numbers that lack it. */
+export const UNKNOWN_COUNTED = 'The server counted something that Sokmo did not know.';
+
 /** Which day of Watch it is, and of how many. */
 export function watchDay({ started_at, ends_at }: NonNullable<SiteProtection['watch']>, now: number) {
     const start = new Date(started_at).getTime();
@@ -193,7 +200,7 @@ export function watchFound(sums: Sums): string {
     const scanned = stopped - limited;
     const start = 'Watch is over. It would have refused';
     const [requests, files] = [plural(stopped, 'request'), plural(uploads, 'file')];
-    if (stopped + uploads === 0) return `${start} nobody.`;
+    if (stopped + uploads === 0) return sums.unknown ? `Watch is over. ${UNKNOWN_COUNTED}` : `${start} nobody.`;
     if (stopped === 0) return `${start} ${files}.`;
     if (uploads === 0) {
         if (scanned === 0) return `${start} ${requests}, all above a limit.`;

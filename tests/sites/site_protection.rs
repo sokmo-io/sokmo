@@ -165,7 +165,7 @@ fn counted(shop: &Shop, hours: &[(u64, u64)]) {
             through: Some(900),
             refused: BTreeMap::from([(Check::SignIn, *count)]),
             visitors: BTreeMap::from([(Check::SignIn, 3)]),
-            files: None,
+            ..Default::default()
         };
         (start - ago * HOUR, hour)
     });
@@ -206,8 +206,8 @@ fn rows(shop: &Shop, rows: Vec<Row>) {
     let seen = Seen {
         read_at: now(),
         cut: false,
-        rows,
-        files: Vec::new(),
+        rows: rows.into(),
+        files: Vec::new().into(),
     };
     let seen = serde_json::to_string(&seen).unwrap();
     answers(shop, "protection.seen", FakeResponse::ok().stdout(seen));
@@ -894,6 +894,16 @@ async fn who_was_refused_is_read_from_the_server_and_not_kept(app: Application) 
     for wrong in ["?zone=Mars/Base", "?zone=../../etc/passwd", "?zone="] {
         assert_eq!(seen(&app, &shop, wrong).await["zone"], "UTC");
     }
+
+    // A newer agent refuses for a reason of its own. The others stay, and the page says that something is missing.
+    assert_eq!((&again["cut"], &again["unknown"]), (&json!(false), &json!(false)));
+    let row = |check: &str| json!({ "at": at.as_second(), "check": check, "path": "/x", "address": "203.0.113.9/32", "count": 3, "most": 3 });
+    let newer = json!({ "read_at": at.as_second(), "cut": false, "rows": [row("robots"), row("wordpress")] });
+    answers(&shop, "protection.seen", FakeResponse::ok().stdout(newer.to_string()));
+    let newer = seen(&app, &shop, "").await;
+    assert_eq!((&newer["unknown"], &newer["silence"]), (&json!(true), &json!(null)));
+    assert_eq!(newer["cut"], false, "the list was not full");
+    assert_eq!(newer["lines"].as_array().unwrap().len(), 1, "{newer}");
 
     answers(&shop, "protection.seen", FakeResponse::exit(1));
     let silent = seen(&app, &shop, "").await;
@@ -2234,6 +2244,33 @@ pub(crate) async fn agent_reads(app: &Application, shop: &Shop) -> laravel::Resu
 }
 
 /// The numbers are for whole hours, so those of the first one after Watch can be from before.
+/// The hours are for everybody who may see the site, and the message about Watch goes out by itself.
+#[laravel::test]
+async fn an_unknown_check_is_not_called_nobody(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let shop = shop(&app).await?;
+    pager(&shop).await?;
+    choose(&app, &shop, json!({ "mode": "watch" })).await?;
+    app.travel(8.days());
+    let hour = laravel::now().timestamp().as_second() / 3600 * 3600;
+    let sums = json!({ "read_at": hour, "sites": [
+        { "site": shop.site.id, "hours": { hour.to_string(): { "refused": { "robots": 7 } } } }
+    ] });
+    answers(&shop, "protection.sums", FakeResponse::ok().stdout(sums.to_string()));
+    upkeep(&app, &shop).await;
+    let hours = prop(&app, &shop).await["hours"].clone();
+    assert_eq!(hours[0]["unknown"], true, "{hours}");
+    let words = told().await?;
+    assert_eq!(words.len(), 1, "{words:?}");
+    assert!(
+        words[0]
+            .1
+            .starts_with("The server counted something that Sokmo did not know."),
+        "{words:?}"
+    );
+    Ok(())
+}
+
 #[laravel::test]
 async fn hours_from_before_the_server_took_on_are_marked(app: Application) -> laravel::Result<()> {
     let _queue = queue::fake();
