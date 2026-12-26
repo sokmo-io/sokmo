@@ -72,6 +72,7 @@ export function ServerMap({
         <Card as="section" aria-labelledby="servers-title" className="@container flex flex-col">
             <CardHeader
                 id="servers-title"
+                icon="server"
                 title="Servers"
                 actions={
                     <Link href={inProject('/servers')} className="tap-compact text-accent-fg hover:underline">

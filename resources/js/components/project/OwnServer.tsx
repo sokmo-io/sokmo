@@ -114,7 +114,7 @@ function Command({
     if (command) {
         return (
             <div className="@container grid grid-cols-1 gap-2.5 px-4 pt-0.5 pb-4">
-                <h3 className="text-[14px] leading-5 font-semibold text-fg">
+                <h3 className="text-answer text-fg">
                     {failed ? 'Then run the same command again' : `Run this on your ${words[role]}`}
                 </h3>
                 <CommandBox

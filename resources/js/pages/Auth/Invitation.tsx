@@ -8,7 +8,7 @@ import { Button } from '@/components/Button';
 import { CodeInput, EMPTY_CODE } from '@/components/CodeInput';
 import { Field, TextInput } from '@/components/Field';
 import { Icon } from '@/components/Icon';
-import { Check, X } from '@/components/icons';
+import { Check, Minus } from '@/components/icons';
 import { PasswordInput } from '@/components/PasswordInput';
 import { EmptyArt } from '@/components/illustrations';
 import { Time } from '@/components/Time';
@@ -53,7 +53,7 @@ export default function Invitation({ invitation }: InvitationPageProps) {
                 <section className="flex flex-col items-center gap-5 text-center">
                     <EmptyArt name="not-found" />
                     <div className="flex max-w-[44ch] flex-col gap-1.5">
-                        <h1 className="text-[18px] leading-snug font-semibold tracking-[-0.015em] text-balance text-fg">
+                        <h1 className="text-[21px] leading-snug font-semibold tracking-[-0.015em] text-balance text-fg">
                             This invitation link does not work
                         </h1>
                         <p className="text-[13px] leading-relaxed text-pretty text-fg-muted">
@@ -363,7 +363,7 @@ function HasAccount({ invitation }: { invitation: OpenInvitation }) {
                 <ul className="mb-1 flex flex-col gap-2 text-[12.5px] text-fg-2">
                     {['SSH keys and passkeys', 'Access tokens and connected apps', 'Two-factor sign-in'].map((line) => (
                         <li key={line} className="flex items-center gap-2.5">
-                            <Icon name={X} size={14} className="shrink-0 text-danger-fg" />
+                            <Icon name={Minus} size={14} className="shrink-0 text-fg-muted" />
                             {line}
                         </li>
                     ))}

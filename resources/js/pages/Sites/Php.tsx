@@ -12,7 +12,7 @@ import { PhpNumberRow, PhpRow, quietLink } from '@/components/php/Rows';
 import { MemoryBar, MemoryPicture, ServerMemory } from '@/components/php/ServerMemory';
 import { LimitNews, UsedLegend, UsedWell, UsedWords } from '@/components/php/Used';
 import { Segmented } from '@/components/Segmented';
-import { StatusChip } from '@/components/SettingsNav';
+import { StatusPill } from '@/components/Badge';
 import { ChangePhp, phpMoves, PhpNews, phpWorks } from '@/components/SitePhp';
 import { Skeleton } from '@/components/Skeleton';
 import { StatusMark } from '@/components/StatusLed';
@@ -78,7 +78,7 @@ export function PhpPanel({
             <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
                 <p className="flex min-w-0 flex-[1_1_320px] items-start gap-2 max-sm:flex-[1_1_9rem] text-[13px] leading-5 text-fg-2">
                     <span className="grid h-5 place-items-center">
-                        <StatusMark tone={ended ? 'warn' : 'ok'} size={10} />
+                        <StatusMark tone={ended ? 'warn' : 'ok'} />
                     </span>
                     <span>
                         <b className="font-medium text-fg">PHP {php.version}</b>{' '}
@@ -166,7 +166,7 @@ function Loading() {
                 Reading the PHP values…
             </span>
             <CardHeader title="Memory and processes" icon="memory" />
-            <div className="flex flex-col gap-6 border-t border-line-muted px-4 py-5">
+            <div className="flex flex-col gap-6 border-t border-line-muted px-4 pt-3 pb-5">
                 <Skeleton className="w-2/3" />
                 <Skeleton className="w-1/2" />
                 <Skeleton className="w-3/5" />
@@ -483,7 +483,7 @@ function SaveBar({
         >
             <p className="flex min-w-0 flex-[1_1_180px] max-sm:flex-[1_1_7rem] items-start gap-2 text-[12.5px] leading-[18px] text-fg-2">
                 <span className="grid h-[18px] place-items-center">
-                    <StatusMark tone={use?.tooMuch ? 'warn' : 'neutral'} size={10} />
+                    <StatusMark tone={use?.tooMuch ? 'warn' : 'neutral'} />
                 </span>
                 <span>
                     {use?.tooMuch ? (
@@ -571,7 +571,7 @@ function Review({
             open
             onClose={close}
             locked={saving}
-            className="w-[min(600px,calc(100vw-2rem))]"
+            size="lg"
             title={onlyJobs ? `Give ${site.name} this value?` : `Give ${site.name} these values?`}
             description={
                 onlyJobs
@@ -583,10 +583,10 @@ function Review({
                 <div className="grid grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)_minmax(0,1.1fr)] max-sm:grid-cols-[minmax(0,1fr)_minmax(0,0.9fr)_minmax(0,1.25fr)]">
                     <span />
                     <span className={cn(cell, 'rounded-t-md border border-b-0 border-success-line bg-success-muted')}>
-                        <Column title="Now" tone="ok" chip="in use" />
+                        <Column title="Now" tone="ok" chip="In use" />
                     </span>
                     <span className={cn(cell, 'ml-2 rounded-t-md border border-b-0 border-dashed border-line-strong')}>
-                        <Column title="New" tone="info" chip={onlyJobs ? 'for new jobs' : 'tried first'} />
+                        <Column title="New" tone="info" chip={onlyJobs ? 'For new jobs' : 'Tried first'} />
                     </span>
                     {changed.map(({ key, name, was, now: wanted }, index) => {
                         const last = index === changed.length - 1 && !(now && next && now.most !== next.most);
@@ -701,9 +701,9 @@ function Column({ title, tone, chip }: { title: string; tone: 'ok' | 'info'; chi
     return (
         <span className="flex flex-wrap items-center justify-between gap-x-2">
             <b className="text-[13px] font-semibold text-fg">{title}</b>
-            <StatusChip tone={tone} className="bg-transparent! px-0!">
+            <StatusPill tone={tone} className="bg-transparent! px-0!">
                 {chip}
-            </StatusChip>
+            </StatusPill>
         </span>
     );
 }

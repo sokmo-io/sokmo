@@ -2,11 +2,11 @@ import type { ReactNode } from 'react';
 
 import { Card, CardHeader } from '@/components/Card';
 import { Icon, type IconSource } from '@/components/Icon';
-import { Check, GitHub, X } from '@/components/icons';
+import { Check, GitHub, Minus, X } from '@/components/icons';
 import { cn } from '@/lib/cn';
 import type { SiteBackups } from '@/types/pages';
 
-import { IconTile } from './Tile';
+import { IconTile } from '@/components/Tile';
 
 function Part({
     icon,
@@ -38,7 +38,9 @@ function Part({
                         broken ? 'text-danger-fg' : held ? 'text-success-fg' : 'text-fg-muted',
                     )}
                 >
-                    {held !== undefined && <Icon name={held && !broken ? Check : X} size={12} aria-hidden="true" />}
+                    {held !== undefined && (
+                        <Icon name={broken ? X : held ? Check : Minus} size={12} aria-hidden="true" />
+                    )}
                     {where}
                 </span>
             </span>
@@ -53,7 +55,7 @@ export function InEachBackup({ backups }: { backups: SiteBackups }) {
     return (
         <Card as="section" aria-labelledby="in-each-backup-title">
             <CardHeader id="in-each-backup-title" title="What is in each backup" icon="release" />
-            <ul className="grid px-4 pb-4 pt-1 grid-cols-2 gap-x-3 gap-y-4 max-[359px]:grid-cols-1 max-[359px]:gap-y-3 md:grid-cols-4 md:gap-x-0">
+            <ul className="grid px-4 pb-4 grid-cols-2 gap-x-3 gap-y-4 max-[359px]:grid-cols-1 max-[359px]:gap-y-3 md:grid-cols-4 md:gap-x-0">
                 <Part
                     icon="database"
                     title="Database"

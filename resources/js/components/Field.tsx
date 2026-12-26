@@ -62,11 +62,11 @@ type TextInputProps = Omit<ComponentPropsWithRef<'input'>, 'className'> & {
     mono?: boolean;
 };
 
-/** Inline validation: the failing diamond and the message, 13px. */
+/** Inline validation: the cross and the message, 13px. */
 export function ValidationMessage({ id, children }: { id?: string; children: ReactNode }) {
     return (
         <p id={id} className="flex items-start gap-1.5 text-[12px] leading-normal font-medium text-danger-fg">
-            <StatusMark tone="bad" size={8} className="mt-[5px]" />
+            <StatusMark tone="bad" className="mt-[3px]" />
             <span className="min-w-0 [overflow-wrap:anywhere]">
                 <span className="sr-only">Error: </span>
                 {children}
@@ -102,6 +102,8 @@ interface ChoiceProps<T extends string> {
     error?: string;
     /** Short options, three in a row of a dialog. */
     narrow?: boolean;
+    /** Below each other: for a dialog of 440 px, where two in a row leave the third alone. */
+    column?: boolean;
     /** The dialog opens with the chosen option focused. */
     autoFocus?: boolean;
 }
@@ -115,6 +117,7 @@ export function Choice<T extends string>({
     onChange,
     error,
     narrow = false,
+    column = false,
     autoFocus = false,
 }: ChoiceProps<T>) {
     const id = useId();
@@ -129,9 +132,10 @@ export function Choice<T extends string>({
             <div
                 className={cn(
                     'grid grid-cols-1 gap-2',
-                    narrow
-                        ? 'sm:grid-cols-[repeat(auto-fit,minmax(150px,1fr))]'
-                        : 'sm:grid-cols-[repeat(auto-fit,minmax(190px,1fr))]',
+                    !column &&
+                        (narrow
+                            ? 'sm:grid-cols-[repeat(auto-fit,minmax(150px,1fr))]'
+                            : 'sm:grid-cols-[repeat(auto-fit,minmax(190px,1fr))]'),
                 )}
             >
                 {options.map((option) => (

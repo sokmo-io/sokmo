@@ -1,3 +1,4 @@
+import { tile } from '@/components/Tile';
 import { HttpCancelledError, HttpResponseError } from '@inertiajs/core';
 import { http, router, usePage } from '@inertiajs/react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
@@ -115,11 +116,8 @@ export function Logins({ siteId, tunnel, canManage }: { siteId: string; tunnel?:
 
 function Mark() {
     return (
-        <span
-            aria-hidden="true"
-            className="grid size-8 shrink-0 place-items-center rounded-md border border-line bg-subtle text-fg-2"
-        >
-            <Key size={16} />
+        <span aria-hidden="true" className={cn(tile.md, 'border border-line bg-subtle text-fg-2')}>
+            <Key size={18} />
         </span>
     );
 }
@@ -309,7 +307,7 @@ function AddLogin({
                     ? `${made.label} can ${made.access === 'write' ? 'read and change' : 'read'} the database`
                     : 'Add login'
             }
-            className="w-[min(520px,calc(100vw-2rem))]"
+            size="lg"
         >
             {made ? (
                 <Once siteId={siteId} login={made.login} tunnel={tunnel} onDone={onClose} />
@@ -467,7 +465,7 @@ function RemoveLogin({ siteId, login, onClose }: { siteId: string; login: Databa
             onClose={onClose}
             locked={busy}
             title={`Remove the login of ${shown?.label ?? 'this person'}?`}
-            className="w-[min(520px,calc(100vw-2rem))]"
+            size="lg"
         >
             {error && <Banner tone="danger">{error}</Banner>}
             <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_36px_minmax(0,1fr)]">

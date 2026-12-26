@@ -3,7 +3,7 @@ import { useState } from 'react';
 
 import { ActionBar } from '@/components/ActionBar';
 import { Button } from '@/components/Button';
-import { Card, CardHeader } from '@/components/Card';
+import { Card, CardHeader, CardBody } from '@/components/Card';
 import { CommandBox } from '@/components/CommandBox';
 import { FormAlert } from '@/components/FormAlert';
 import { sshCommand } from '@/components/Ident';
@@ -29,13 +29,13 @@ function OwnLogin({ server }: { server: ServerDetail }) {
     return (
         <Card>
             <CardHeader icon="terminal" title="Log in yourself" />
-            <div className="flex flex-col gap-3 px-4 pb-4 text-[13px] text-fg-muted">
+            <CardBody className="flex flex-col gap-3 text-[13px] text-fg-muted">
                 <p className="max-w-[68ch]">
                     Run this in a terminal on a computer whose SSH key is on this server. It does not ask for a
                     password.
                 </p>
                 <CommandBox value={sshCommand(server.ip_address, server.ssh_port)} label="Copy" />
-            </div>
+            </CardBody>
         </Card>
     );
 }
@@ -46,7 +46,7 @@ function PanelAccess({ server, canManage }: { server: ServerDetail; canManage: b
     return (
         <Card>
             <CardHeader icon="ssh-key" title="Panel SSH access" />
-            <div className="flex flex-col items-start gap-3 px-4 pb-4 text-[13px] text-fg-muted" aria-live="polite">
+            <CardBody className="flex flex-col items-start gap-3 text-[13px] text-fg-muted" aria-live="polite">
                 {server.ssh_user === 'sokmo' && !server.public_key ? (
                     <>
                         <p>
@@ -115,7 +115,7 @@ function PanelAccess({ server, canManage }: { server: ServerDetail; canManage: b
                         )}
                     </>
                 )}
-            </div>
+            </CardBody>
         </Card>
     );
 }

@@ -9,7 +9,7 @@ const rect = (x: number, inset = 0) =>
     `M${x + inset + 2} ${inset}h${6 - 2 * inset}a2 2 0 0 1 2 2v${6 - 2 * inset}a2 2 0 0 1-2 2h-${6 - 2 * inset}a2 2 0 0 1-2-2v-${6 - 2 * inset}a2 2 0 0 1 2-2Z`;
 
 /*
- * A night as a shape of 10 by 10, in the same grammar as a grid of sites: a red diamond failed, an
+ * A night as a shape of 10 by 10, in the same grammar as a grid of sites: a red diamond failed (a cross from 12 px on), an
  * amber bar is late or missing, a blue half disc is at work, hollow is not known. A check in the
  * square says that a restore of the copy worked.
  */
@@ -72,9 +72,21 @@ export function NightMark({ state, size = 10, className }: { state: MarkState; s
             height={size}
             aria-hidden="true"
             focusable="false"
+            data-mark={state}
             className={cn('shrink-0', className)}
         >
-            <Shapes state={state} places={[0]} />
+            {state === 'failed' && size >= 12 ? (
+                <path
+                    d="m2.25 2.25 5.5 5.5m0-5.5-5.5 5.5"
+                    fill="none"
+                    className="text-danger-fg"
+                    stroke="currentColor"
+                    strokeWidth="1.25"
+                    strokeLinecap="round"
+                />
+            ) : (
+                <Shapes state={state} places={[0]} />
+            )}
         </svg>
     );
 }

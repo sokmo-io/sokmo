@@ -355,7 +355,7 @@ export default function ServersShow(page: ServerShowPageProps) {
                 <FormLayout level aside={<ConnectSteps server={server} reveal={awaitingReport} />}>
                     <Card className="flex flex-col">
                         <ConnectPicture server={server} line="connected" note="Connected. It needs your answer" />
-                        <div className="p-4 sm:p-5">
+                        <div className="p-4">
                             {canManage ? (
                                 <FoundQuestion
                                     key={server.found.programs.map(({ name }) => name).join()}
@@ -396,7 +396,7 @@ export default function ServersShow(page: ServerShowPageProps) {
                         <Card className="flex flex-col">
                             {connection && <ConnectPicture server={server} line="connected" />}
                             <CardHeader title="Confirm access" icon="ssh-key" />
-                            <div className="grid grow content-start gap-3 p-4">
+                            <div className="grid grow content-start gap-3 px-4 pb-4">
                                 {pinned ? (
                                     <RootAccess
                                         key={server.id + address}
@@ -416,7 +416,7 @@ export default function ServersShow(page: ServerShowPageProps) {
                             {waiting && (
                                 <details className="group border-t border-line">
                                     <Summary icon="settings">Server options</Summary>
-                                    <div className="flex justify-end px-4 pt-1.5 pb-4 sm:px-5">
+                                    <div className="flex justify-end px-4 pt-1.5 pb-4">
                                         <RemoveServerButton server={server} disabled={false} />
                                     </div>
                                 </details>

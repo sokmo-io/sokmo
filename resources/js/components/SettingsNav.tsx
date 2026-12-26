@@ -1,5 +1,4 @@
 import { Link, usePage } from '@inertiajs/react';
-import type { ReactNode } from 'react';
 
 import { cn } from '@/lib/cn';
 import type { IconName } from '@/lib/status';
@@ -138,31 +137,5 @@ export function SettingsNav() {
                 ))}
             </div>
         </nav>
-    );
-}
-
-export type ChipTone = 'ok' | 'warn' | 'bad' | 'info' | 'muted';
-
-const chipTone: Record<ChipTone, string> = {
-    ok: 'bg-success-muted text-success-fg',
-    warn: 'bg-attention-muted text-attention-fg',
-    bad: 'bg-danger-muted text-danger-fg',
-    info: 'bg-info-muted text-info-fg',
-    muted: 'bg-raised text-fg-muted',
-};
-
-/** E's status pill for settings rows: a dot and a mono word on a soft fill ("connected", "off"). */
-export function StatusChip({ tone, children, className }: { tone: ChipTone; children: ReactNode; className?: string }) {
-    return (
-        <span
-            className={cn(
-                'inline-flex h-[22px] shrink-0 items-center gap-1.5 rounded-full px-2 font-mono text-[11px] font-medium tracking-[0.02em] whitespace-nowrap',
-                chipTone[tone],
-                className,
-            )}
-        >
-            <i aria-hidden="true" className="size-1.5 rounded-full bg-current" />
-            {children}
-        </span>
     );
 }

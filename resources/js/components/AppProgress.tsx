@@ -110,7 +110,7 @@ export function AppExamples({ examples }: { examples: string[] }) {
     if (!examples.length) return null;
     return (
         <div className="basis-full ui-enter">
-            <div className="flex max-w-[60ch] flex-col gap-1.5 rounded-md border border-line bg-sunken px-3 py-2.5 text-[12.5px]">
+            <div className="flex max-w-[60ch] flex-col gap-1.5 rounded-lg border border-line bg-sunken px-3 py-2.5 text-[12.5px]">
                 <p className="font-medium text-fg">Ready. Try asking:</p>
                 <ul className="flex flex-col gap-1 text-fg-2">
                     {examples.map((example) => (

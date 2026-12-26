@@ -76,7 +76,7 @@ export function CrumbSwitcher({
                         <span className="sr-only">, {label}</span>
                     </>
                 ) : (
-                    <ChevronDown size={13} strokeWidth={2} aria-hidden="true" />
+                    <ChevronDown size={14} aria-hidden="true" />
                 )}
             </button>
             <PickSurface open={open} title={label} tall places trigger={button} onClose={close}>

@@ -1,6 +1,6 @@
 import { useState, type CSSProperties, type ReactNode } from 'react';
 
-import { Card, CardHeader } from '@/components/Card';
+import { Card, CardHeader, CardBody } from '@/components/Card';
 import { LineChart, RangeControl, TableToggle, type ChartMark, type LinePoint } from '@/components/charts';
 import { useOnDemand } from '@/hooks/useOnDemand';
 import { usePersistentChoice } from '@/hooks/usePersistentChoice';
@@ -114,7 +114,7 @@ export function AnswerTimes({
                     </>
                 }
             />
-            <div className="px-4 pt-3 pb-4">{body}</div>
+            <CardBody>{body}</CardBody>
         </Card>
     );
 }

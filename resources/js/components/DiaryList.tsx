@@ -1,3 +1,4 @@
+import { tile } from '@/components/Tile';
 import { Link } from '@inertiajs/react';
 import { Fragment, type ReactNode } from 'react';
 
@@ -89,11 +90,8 @@ export function diaryLook(entry: { actor_type: string; text: string }): { icon: 
 export function DiaryChip({ entry, className }: { entry: { actor_type: string; text: string }; className?: string }) {
     const look = diaryLook(entry);
     return (
-        <span
-            aria-hidden="true"
-            className={cn('grid size-7 shrink-0 place-items-center rounded-md border', chipClass[look.tone], className)}
-        >
-            <Icon name={look.icon} size={14} />
+        <span aria-hidden="true" className={cn(tile.sm, 'border', chipClass[look.tone], className)}>
+            <Icon name={look.icon} size={16} />
         </span>
     );
 }

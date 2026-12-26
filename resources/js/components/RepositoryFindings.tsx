@@ -173,7 +173,7 @@ export function AppPicture({
     return (
         <div className={picture}>
             <p className="flex items-center gap-3 text-[17px] leading-7 font-semibold tracking-[-0.01em] text-fg">
-                <PartMark part={kind === 'laravel_php' ? 'laravel' : runtime} size={26} />
+                <PartMark part={kind === 'laravel_php' ? 'laravel' : runtime} size={24} />
                 <span className="min-w-0 [overflow-wrap:anywhere]">{name}</span>
             </p>
             {parts.length > 0 && (
@@ -459,7 +459,7 @@ export function Stopped({
         <div role="status" className="grid gap-4 border-t border-line px-4 pt-4 pb-4">
             <div className="grid gap-1.5">
                 <p className="flex items-center gap-3 text-[17px] leading-7 font-semibold tracking-[-0.01em] text-fg">
-                    {app && <OtherMark app={app} size={26} />}
+                    {app && <OtherMark app={app} size={24} />}
                     <span className="min-w-0 [overflow-wrap:anywhere]">{title}</span>
                 </p>
                 <div className="prose-width grid gap-1.5 text-[13px] leading-relaxed text-fg-2">{children}</div>

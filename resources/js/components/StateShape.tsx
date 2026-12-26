@@ -19,6 +19,7 @@ export function StateShape({ state, className }: { state: OverviewSiteState; cla
             height={10}
             aria-hidden="true"
             focusable="false"
+            data-mark={state}
             className={cn('shrink-0', colour[state], className)}
         >
             {state === 'down' && <path d="M5 0 10 5 5 10 0 5Z" fill="currentColor" />}

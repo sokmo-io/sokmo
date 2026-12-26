@@ -91,7 +91,7 @@ export function Allowed({
                 title="Allowed"
                 description="At most 50 for one site."
                 closeButton
-                className="w-[min(480px,calc(100vw-2rem))]"
+                size="md"
             >
                 <div className="-mx-4 sm:-mx-5">
                     <ShortList

@@ -81,7 +81,7 @@ const Row = memo(
                         )}
                     </span>
                     <span className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-2 text-[11.5px] leading-4 text-fg-muted">
-                        {kind.news && <span className="rounded-full bg-danger-muted px-1.5 text-danger-fg">new</span>}
+                        {kind.news && <span className="rounded-full bg-danger-muted px-1.5 text-danger-fg">New</span>}
                         <span title={from ?? undefined} className="-my-1 min-w-0 truncate py-1">
                             {from ? `${name}, ${from}` : name}
                         </span>
@@ -149,6 +149,7 @@ export function SameMessages({
         <Card as="section" aria-labelledby={id}>
             <CardHeader
                 id={id}
+                icon="logs"
                 title="The same message, counted once"
                 description={`${plural(kinds.length, 'kind')} in ${countedOver(digest)}`}
             />
@@ -169,7 +170,7 @@ export function SameMessages({
                     className="focus-inset flex h-9 w-full items-center justify-center gap-1.5 rounded-b-inner border-t border-line-muted text-[12px] font-medium text-fg-muted transition-colors duration-[120ms] hover:bg-hover hover:text-fg"
                 >
                     <span className="trim-text">{left > 0 ? `${formatNumber(left)} more` : 'Show fewer'}</span>
-                    <ChevronDown size={13} aria-hidden="true" className={cn(left === 0 && 'rotate-180')} />
+                    <ChevronDown size={14} aria-hidden="true" className={cn(left === 0 && 'rotate-180')} />
                 </button>
             )}
         </Card>

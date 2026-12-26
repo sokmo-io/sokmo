@@ -177,7 +177,7 @@ it('keeps the list calm, and opens the way, the facts and the actions of a copy'
         expect.stringMatching(/Read and sent in 2\smin$/),
         expect.stringContaining('Offsite (acme-files)'),
     ]);
-    expect(actions()).toEqual(['Delete', 'By hand', 'DownloadPreparing', 'Restore']);
+    expect(actions()).toEqual(['Delete', 'By hand', 'Download', 'Restore']);
     inDialog('By hand');
     expect(text()).toContain('age --decrypt -i sokmo-backup-key.txt -o restore.dump shop.example.com-2026.dump.age');
     // One command: when the name is taken, nothing is read into the database that has it.
@@ -350,7 +350,7 @@ it('has one card with one next step while there is no copy, in the place of a no
     showTab({ ...missing, storage: tab.storage });
     expect(card().textContent).toContain('web-1 needs one change first');
     showTab({ ...missing, storage: tab.storage, needs_agent: null });
-    expect(primary()).toEqual(['Download the keyPreparing']);
+    expect(primary()).toEqual(['Download the key']);
     showTab({});
     expect(card().textContent).toContain('Sokmo sends the first copy to Offsite (acme-files) at once');
     act(() => button('Turn on daily backups')!.click());

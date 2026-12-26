@@ -21,7 +21,7 @@ export function AddSites({ open, project, close }: { open: boolean; project: Pro
             onClose={close}
             title={<span className="[overflow-wrap:anywhere]">Add sites to {project.name}</span>}
             description="They move here from their project. They stay on their servers and keep running."
-            className="w-[min(560px,calc(100vw-2rem))]"
+            size="lg"
         >
             <AddSitesForm project={project} close={close} />
         </Dialog>

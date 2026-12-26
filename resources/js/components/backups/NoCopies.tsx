@@ -4,7 +4,7 @@ import { Card } from '@/components/Card';
 import { Icon } from '@/components/Icon';
 import { Cloud, Server } from '@/components/icons';
 
-import { Tile } from './Tile';
+import { StateTile } from '@/components/Tile';
 
 /** The one thing to do next, and why. */
 export interface NextStep {
@@ -58,9 +58,9 @@ export function NoCopies({
                 <div className="flex min-w-0 sm:justify-end max-sm:justify-center">
                     <Place
                         picture={
-                            <Tile state="plain" large>
-                                <Icon name={Server} size={22} />
-                            </Tile>
+                            <StateTile state="plain" large>
+                                <Icon name={Server} size={20} />
+                            </StateTile>
                         }
                         name={from}
                         note={what}
@@ -70,9 +70,9 @@ export function NoCopies({
                 <div className="flex min-w-0 max-sm:justify-center">
                     <Place
                         picture={
-                            <Tile state={to === null ? 'todo' : 'plain'} large>
-                                <Icon name={Cloud} size={22} />
-                            </Tile>
+                            <StateTile state={to === null ? 'todo' : 'plain'} large>
+                                <Icon name={Cloud} size={20} />
+                            </StateTile>
                         }
                         name={to ?? 'A safe place outside'}
                         note={toNote}
@@ -81,7 +81,7 @@ export function NoCopies({
             </div>
             <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 border-t border-line px-4 py-4 sm:px-5">
                 <div className="flex min-w-0 flex-[1_1_18rem] flex-col gap-1">
-                    <h2 id="no-copies-title" className="text-[14px] leading-5 font-medium text-fg">
+                    <h2 id="no-copies-title" className="text-answer text-fg">
                         No copies yet
                     </h2>
                     <p className="text-[13px] leading-relaxed text-pretty text-fg-2">{lost}</p>

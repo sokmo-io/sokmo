@@ -91,7 +91,7 @@ export function FarMore({
                     <StatusMark tone="warn" size={12} />
                 </span>
                 <div>
-                    <h2 id="protection-alert" className="text-[14px] leading-5 font-medium text-pretty">
+                    <h2 id="protection-alert" className="text-answer text-pretty">
                         {sayFarMore(check)}.
                     </h2>
                     <p className="mt-0.5 text-[12.5px] leading-[18px] text-pretty text-fg-2">

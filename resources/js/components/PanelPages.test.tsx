@@ -108,10 +108,10 @@ it('says that email gets nothing without a mail server, in the list and in the f
             ),
         );
     show(false);
-    expect(document.body.textContent).toContain('needs a mail server');
+    expect(document.body.textContent).toContain('Needs a mail server');
     expect(document.querySelector('a[href$="docs/mail.md"]')).not.toBeNull();
     show(true);
-    expect(document.body.textContent).not.toContain('needs a mail server');
+    expect(document.body.textContent).not.toContain('Needs a mail server');
     expect(document.querySelector('a[href$="docs/mail.md"]')).toBeNull();
 });
 

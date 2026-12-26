@@ -39,13 +39,7 @@ export function PageEditor({
     ...form
 }: Omit<PageEditorProps, 'question'> & { question: VisitorQuestion | null }) {
     return (
-        <Dialog
-            open={question !== null}
-            onClose={form.onClose}
-            locked={form.saving}
-            title="The short page"
-            className="w-[min(860px,calc(100vw-2rem))]"
-        >
+        <Dialog open={question !== null} onClose={form.onClose} locked={form.saving} title="The short page" size="xl">
             {question && <Editor key={question} question={question} {...form} />}
         </Dialog>
     );

@@ -111,7 +111,7 @@ function InstallRow({ one }: { one: ServerInstall }) {
         <span
             className={cn('inline-flex min-w-0 items-center gap-1.5', result?.bad ? 'text-danger-fg' : 'text-fg-muted')}
         >
-            <StatusMark tone={result?.bad ? 'bad' : 'ok'} size={9} />
+            <StatusMark tone={result?.bad ? 'bad' : 'ok'} />
             <span className="min-w-0 truncate">{text}</span>
         </span>
     );

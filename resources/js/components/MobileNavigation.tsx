@@ -52,7 +52,7 @@ export function MobileNavigation() {
                             className={tabClass}
                         >
                             <span className="relative">
-                                <Icon name={tab.icon} size={19} />
+                                <Icon name={tab.icon} size={20} />
                                 {hint && (
                                     <span
                                         aria-hidden="true"
@@ -73,7 +73,7 @@ export function MobileNavigation() {
                     );
                 })}
                 <button type="button" {...trigger} aria-current={!active ? 'page' : undefined} className={tabClass}>
-                    <Menu size={19} />
+                    <Menu size={20} />
                     More
                 </button>
             </nav>

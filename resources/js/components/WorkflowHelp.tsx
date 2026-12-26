@@ -27,7 +27,7 @@ function CodeFile({ name, text }: { name: string; text: string }) {
                     className="flex min-h-8 min-w-0 flex-1 items-center gap-1.5 rounded-md px-1.5 text-left font-mono text-[11.5px] text-fg-2 hover:text-fg pointer-coarse:min-h-9"
                 >
                     <ChevronRight
-                        size={13}
+                        size={14}
                         aria-hidden="true"
                         className={cn('ui-chevron shrink-0', open && 'rotate-90')}
                     />
@@ -86,7 +86,7 @@ export function WorkflowHelp({ repository, branch, packages, files, again, busy,
     return (
         <Card as="section" aria-labelledby="workflow-title">
             <CardHeader id="workflow-title" icon="github" title="Add the build file" />
-            <div className="flex min-w-0 flex-col gap-3 border-t border-line p-4 text-[12.5px] leading-relaxed text-fg-muted max-sm:text-[13px]">
+            <div className="flex min-w-0 flex-col gap-3 border-t border-line p-4 pt-3 text-[12.5px] leading-relaxed text-fg-muted max-sm:text-[13px]">
                 <p>
                     GitHub builds your app with this file, and Sokmo deploys the result. You can create the site first.
                 </p>

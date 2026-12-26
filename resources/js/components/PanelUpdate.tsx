@@ -12,7 +12,7 @@ import type { PanelSecurity, SharedProps } from '@/types/shared';
 import { ConfirmButton, CopyButton } from './Actions';
 import { Banner } from './Banner';
 import { Button } from './Button';
-import { Card, CardHeader } from './Card';
+import { Card, CardHeader, CardBody } from './Card';
 import { CommandBox, CommandText } from './CommandBox';
 import { OutputText } from './deploy/OutputText';
 import { FormAlert } from './FormAlert';
@@ -321,10 +321,10 @@ export function ReleaseGoneCard({ security, looks }: { security: PanelSecurity; 
     return (
         <Card as="section" tone="danger" aria-labelledby="panel-security-title">
             <CardHeader id="panel-security-title" title={goneTitle(security)} icon="security" />
-            <div className="flex flex-col gap-2 px-4 pt-1 pb-4">
+            <CardBody className="flex flex-col gap-2">
                 <Problems problems={security.problems} />
                 <Gone security={security} looks={looks} />
-            </div>
+            </CardBody>
         </Card>
     );
 }

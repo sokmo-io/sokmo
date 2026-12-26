@@ -3,10 +3,10 @@ import { useEffect, useState } from 'react';
 
 import { ConfirmButton, CopyButton } from '@/components/Actions';
 import { Button } from '@/components/Button';
-import { Card, CardHeader } from '@/components/Card';
+import { Card, CardHeader, CardBody } from '@/components/Card';
 import { FormAlert } from '@/components/FormAlert';
 import { PageHeader } from '@/components/PageHeader';
-import { StatusChip } from '@/components/SettingsNav';
+import { StatusPill } from '@/components/Badge';
 import { DomainStatus, DomainSteps } from '@/components/status-page/OwnDomain';
 import { StatusIncidents } from '@/components/StatusIncidents';
 import { StatusMark } from '@/components/StatusLed';
@@ -48,13 +48,13 @@ export default function ShowStatusPage({
                 title={page.name}
                 crumbs={[{ label: 'Status pages', href: '/status-pages' }, { label: page.name }]}
                 badge={
-                    <StatusChip tone={page.published ? 'ok' : 'muted'}>
-                        {page.published ? 'published' : 'not published'}
-                    </StatusChip>
+                    <StatusPill tone={page.published ? 'ok' : 'neutral'}>
+                        {page.published ? 'Published' : 'Not published'}
+                    </StatusPill>
                 }
                 description={
                     <span className="flex items-center gap-2">
-                        <StatusMark tone={publicTone[page.state]} size={10} />
+                        <StatusMark tone={publicTone[page.state]} />
                         {page.headline}
                     </span>
                 }
@@ -116,9 +116,9 @@ export default function ShowStatusPage({
                 }
             >
                 <Card as="section" aria-labelledby="sites-title">
-                    <CardHeader id="sites-title" title="Sites" description="As visitors see them" />
+                    <CardHeader id="sites-title" icon="site" title="Sites" description="As visitors see them" />
                     {page.sites.length === 0 ? (
-                        <p className="px-4 pt-1 pb-4 text-[12.5px] leading-relaxed text-fg-muted">
+                        <p className="px-4 pb-4 text-[12.5px] leading-relaxed text-fg-muted">
                             The sites of this page were deleted. {can_manage && 'Edit the page to add others.'}
                         </p>
                     ) : (
@@ -147,7 +147,7 @@ export default function ShowStatusPage({
                                             <span title="Uptime in 90 days">{site.uptime_percent}%</span>
                                         )}
                                         <span className="flex items-center gap-1.5">
-                                            <StatusMark tone={publicTone[site.state]} size={10} />
+                                            <StatusMark tone={publicTone[site.state]} />
                                             {publicLabel[site.state]}
                                         </span>
                                     </span>
@@ -182,8 +182,8 @@ export default function ShowStatusPage({
 function LinkCard({ page }: { page: StatusPageDetail }) {
     return (
         <Card as="section" aria-labelledby="link-title">
-            <CardHeader id="link-title" title="Public link" />
-            <div className="flex flex-col gap-3 px-4 pt-1 pb-4">
+            <CardHeader id="link-title" icon="link" title="Public link" />
+            <CardBody className="flex flex-col gap-3">
                 <p className="font-mono text-[12px] leading-normal text-fg [overflow-wrap:anywhere]">{page.url}</p>
                 {page.domain?.live && (
                     <p className="text-[12.5px] leading-relaxed text-fg-muted">
@@ -217,7 +217,7 @@ function LinkCard({ page }: { page: StatusPageDetail }) {
                         Visitors get “not found” here until you publish the page.
                     </p>
                 )}
-            </div>
+            </CardBody>
         </Card>
     );
 }
@@ -269,8 +269,8 @@ function DomainCard({
 
     return (
         <Card as="section" aria-labelledby="domain-title">
-            <CardHeader id="domain-title" title="Own domain" description={domain.name} />
-            <div className="flex flex-col gap-4 px-4 pt-1 pb-4">
+            <CardHeader id="domain-title" icon="domain" title="Own domain" description={domain.name} />
+            <CardBody className="flex flex-col gap-4">
                 <DomainStatus domain={domain} published={page.published} record={record}>
                     {canManage && (
                         <Button variant="default" size="sm" onClick={check} loading={checking} loadingText="Checking">
@@ -287,7 +287,7 @@ function DomainCard({
                         </DomainSteps>
                     </div>
                 )}
-            </div>
+            </CardBody>
         </Card>
     );
 }

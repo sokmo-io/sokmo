@@ -3,16 +3,14 @@ import { useId, useState, type ReactNode } from 'react';
 
 import { FileButton, KeyButton } from '@/components/Backups';
 import { Button } from '@/components/Button';
-import { Card } from '@/components/Card';
+import { Card, CardHeader } from '@/components/Card';
 import { Dialog } from '@/components/Dialog';
 import { FormAlert } from '@/components/FormAlert';
-import { ChevronRight, Warning } from '@/components/icons';
+import { Warning } from '@/components/icons';
 import { Time } from '@/components/Time';
 import { useRoomy } from '@/hooks/useWide';
 import { cn } from '@/lib/cn';
 import type { SiteBackups } from '@/types/pages';
-
-import { IconTile } from './Tile';
 
 type AppKey = NonNullable<SiteBackups['app_key']>;
 
@@ -173,42 +171,27 @@ export function RecoveryKeys(props: { siteId: string; backups: SiteBackups; relo
         .join(' ');
     return (
         <Card as="section" aria-labelledby="keys-title" className={cn(asks && 'border-attention-line')}>
-            <h2>
-                <button
-                    type="button"
-                    aria-expanded={roomy ? open : undefined}
-                    aria-controls={roomy ? list : undefined}
-                    aria-haspopup={roomy ? undefined : 'dialog'}
-                    onClick={() => setOpen(!open)}
-                    className="focus-inset flex w-full items-center gap-3 rounded-lg px-4 py-3.5 text-left transition-colors duration-[120ms] hover:bg-hover"
-                >
-                    <IconTile icon={asks ? Warning : 'ssh-key'} tone={asks ? 'warn' : 'plain'} />
-                    <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                        <span id="keys-title" className="text-title text-fg">
-                            Recovery keys
-                        </span>
-                        <span
-                            className={cn('text-[12.5px] leading-[18px]', asks ? 'text-attention-fg' : 'text-fg-muted')}
-                        >
-                            {asks ||
-                                (!backup_key
-                                    ? 'There is no backup key yet. Without one, Sokmo makes no copies.'
-                                    : app_key
-                                      ? 'Keep both keys somewhere safe, in case you lose access to Sokmo.'
-                                      : 'Keep the backup key somewhere safe, in case you lose access to Sokmo.')}
-                        </span>
+            <CardHeader
+                id="keys-title"
+                title="Recovery keys"
+                icon={asks ? Warning : 'ssh-key'}
+                iconInk={asks ? 'text-attention-fg' : undefined}
+                under={
+                    <span className={asks ? 'text-attention-fg' : undefined}>
+                        {asks ||
+                            (!backup_key
+                                ? 'There is no backup key yet. Without one, Sokmo makes no copies.'
+                                : app_key
+                                  ? 'Keep both keys somewhere safe, in case you lose access to Sokmo.'
+                                  : 'Keep the backup key somewhere safe, in case you lose access to Sokmo.')}
                     </span>
-                    <ChevronRight
-                        size={16}
-                        aria-hidden="true"
-                        className={cn('ui-chevron shrink-0 text-fg-subtle', roomy && open && 'rotate-90')}
-                    />
-                </button>
-            </h2>
+                }
+                toggle={{ open, onToggle: () => setOpen(!open), controls: list, dialog: !roomy }}
+            />
             {roomy ? (
                 <div id={list} hidden={!open}>
                     {open && (
-                        <div className="border-t border-line px-4 motion-safe:animate-fade-in">
+                        <div className="px-4 motion-safe:animate-fade-in">
                             <Keys {...props} />
                         </div>
                     )}

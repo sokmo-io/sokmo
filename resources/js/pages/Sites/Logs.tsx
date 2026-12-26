@@ -58,7 +58,7 @@ export function LogsPanel({
     const picker = <SourcePicker {...{ source, onSourceChange }} />;
     const missing = `No ${source} unit is installed for this site.`;
     return (
-        <section aria-label="Application logs" className="flex w-full min-w-0 flex-col gap-3">
+        <section aria-label="Application logs" className="flex w-full min-w-0 flex-col gap-3.5">
             {streams ? (
                 <StreamView
                     key={source}

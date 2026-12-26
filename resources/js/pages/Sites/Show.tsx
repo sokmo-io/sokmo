@@ -24,7 +24,7 @@ import { StepTimeline } from '@/components/deploy/StepTimeline';
 import { PartMark, RuntimeChip, RuntimeMark } from '@/components/icons/Chips';
 import { Kpi, latencyTile } from '@/components/Kpi';
 import { Button } from '@/components/Button';
-import { Card, CardHeader } from '@/components/Card';
+import { Card, CardBody, CardHeader } from '@/components/Card';
 import { Field, TextInput } from '@/components/Field';
 import { Cell, columnsFrom, DataTable, Row, type Column } from '@/components/DataTable';
 import { Dialog } from '@/components/Dialog';
@@ -700,32 +700,36 @@ export default function SitesShow({
         <WhatTheAppSays stops={where_it_stops} onOpenLog={() => openTab('logs')} />
     );
     const uptime = uptime_days.length > 0 && (
-        <Card as="section" aria-labelledby="uptime-title" className="px-4 pt-3.5 pb-3.5">
-            <div className="mb-3 flex flex-wrap items-baseline gap-x-2.5">
-                <h2 id="uptime-title" className="text-title">
-                    Uptime
-                </h2>
-                <span className="text-[12px] text-fg-muted">{plural(uptime_days.length, 'day')} (UTC)</span>
-                {(status_page || canManage) && (
-                    <Link
-                        href={status_page ? `/status-pages/${status_page}` : `/status-pages/create?site=${site.id}`}
-                        className="ml-auto text-[12px] text-accent-fg hover:underline max-sm:-my-3"
-                    >
-                        {status_page ? 'Status page' : 'Create a status page'}
-                    </Link>
-                )}
-            </div>
-            <Heatmap
-                days={uptime_days}
-                label={`Daily uptime for the last ${plural(uptime_days.length, 'day')} (UTC)`}
+        <Card as="section" aria-labelledby="uptime-title">
+            <CardHeader
+                id="uptime-title"
+                icon="scheduler"
+                title="Uptime"
+                description={`${plural(uptime_days.length, 'day')} (UTC)`}
+                actions={
+                    (status_page || canManage) && (
+                        <Link
+                            href={status_page ? `/status-pages/${status_page}` : `/status-pages/create?site=${site.id}`}
+                            className="text-accent-fg hover:underline"
+                        >
+                            {status_page ? 'Status page' : 'Create a status page'}
+                        </Link>
+                    )
+                }
             />
-            {outage && !outage.answers_since && incident_page && (
-                <div className="mt-3 flex justify-end">
-                    <Button size="sm" variant="default" href={`/status-pages/${incident_page}?tell=${site.id}`}>
-                        Tell visitors
-                    </Button>
-                </div>
-            )}
+            <CardBody>
+                <Heatmap
+                    days={uptime_days}
+                    label={`Daily uptime for the last ${plural(uptime_days.length, 'day')} (UTC)`}
+                />
+                {outage && !outage.answers_since && incident_page && (
+                    <div className="mt-3 flex justify-end">
+                        <Button size="sm" variant="default" href={`/status-pages/${incident_page}?tell=${site.id}`}>
+                            Tell visitors
+                        </Button>
+                    </div>
+                )}
+            </CardBody>
         </Card>
     );
 
@@ -836,7 +840,7 @@ export default function SitesShow({
                                             title={site.repository + (site.branch ? `@${site.branch}` : '')}
                                             className="inline-flex min-w-0 items-center gap-1.5"
                                         >
-                                            <GitHub size={13} className="shrink-0 text-fg-subtle" />
+                                            <GitHub size={14} className="shrink-0 text-fg-subtle" />
                                             <span className="min-w-0 [overflow-wrap:anywhere] lg:truncate">
                                                 {site.repository}
                                                 {site.branch ? `@${site.branch}` : ''}
@@ -848,7 +852,7 @@ export default function SitesShow({
                                             data-more=""
                                             className="inline-flex max-w-full min-w-0 items-center gap-1.5 max-lg:flex-wrap"
                                         >
-                                            <Server size={13} className="shrink-0 text-fg-subtle" aria-hidden="true" />
+                                            <Server size={14} className="shrink-0 text-fg-subtle" aria-hidden="true" />
                                             {site.server_id ? (
                                                 <Link
                                                     href={`/servers/${site.server_id}`}
@@ -1141,7 +1145,11 @@ export default function SitesShow({
                 ) : tab === 'database' ? (
                     database_choice === 'none' ? (
                         <Card>
-                            <CardHeader title="No database" description="This site has no managed database." />
+                            <CardHeader
+                                icon="database"
+                                title="No database"
+                                description="This site has no managed database."
+                            />
                         </Card>
                     ) : database_choice === 'file' ? (
                         <DatabaseFile baseDir={site.base_dir} />
@@ -1349,7 +1357,6 @@ export default function SitesShow({
                                                 id="deploys-title"
                                                 title="Releases"
                                                 icon="release"
-                                                beside
                                                 description={
                                                     typeof releases_kept === 'number' && releases_kept > 0
                                                         ? `keeps ${releases_kept}`
@@ -1598,7 +1605,7 @@ function SiteAddress({ site, className }: { site: SiteDetail; className?: string
         >
             {site.favicon_url && <SiteMark site={site} size={16} />}
             <span className="min-w-0 max-lg:[overflow-wrap:anywhere] lg:-my-1 lg:truncate lg:py-1">{site.domain}</span>
-            <ExternalLink size={13} aria-hidden="true" className="shrink-0" />
+            <ExternalLink size={14} aria-hidden="true" className="shrink-0" />
             <span className="sr-only"> (opens in a new tab)</span>
         </a>
     );
@@ -1873,7 +1880,7 @@ function SiteSettingsCard({
             <form ref={formRef} onSubmit={submit} noValidate className="flex flex-col">
                 <fieldset
                     disabled={!canManage}
-                    className={cn('flex min-w-0 flex-col', rows ? 'divide-y divide-line-muted' : 'gap-6 p-4')}
+                    className={cn('flex min-w-0 flex-col', rows ? 'divide-y divide-line-muted' : 'gap-6 px-4 pb-4')}
                 >
                     <legend className="sr-only">Site settings</legend>
                     {rows && (
@@ -2076,7 +2083,7 @@ function SetupBanner({
             className="flex items-start gap-3 px-4 py-3.5"
         >
             <div className="flex min-w-0 flex-1 flex-col gap-2" aria-live="polite">
-                <h2 id="site-setup-title" className="text-sm font-semibold">
+                <h2 id="site-setup-title" className="text-answer">
                     {failed
                         ? update
                             ? 'The update on the server failed'
@@ -2190,66 +2197,72 @@ function HealthStrip({ pulse, path, tall = false }: { pulse: ChartCheck[]; path:
     const p50 = pct(times, 0.5);
     const p95 = pct(times, 0.95);
     return (
-        <Card as="section" aria-labelledby="pulse-title" className="px-4 pt-3.5 pb-3.5">
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-                <h2 id="pulse-title" className="text-title">
-                    Health
-                </h2>
-                <span className="text-[12px] text-fg-muted">
-                    last {checks.length > 0 ? plural(checks.length, 'check') : 'checks'} of{' '}
-                    <code className="font-mono">{path}</code>
-                </span>
-                <span className="num flex w-full flex-wrap items-center gap-x-4 gap-y-1 text-[11.5px] text-fg-muted sm:ml-auto sm:w-auto">
-                    {checks.length > 0 && (
-                        <span>
-                            <b className="font-medium text-fg">{good}</b>/{checks.length} ok
-                        </span>
-                    )}
-                    {p50 !== null && (
-                        <span>
-                            p50 <b className="font-medium text-fg">{formatLatency(p50)}</b>
-                        </span>
-                    )}
-                    {p95 !== null && (
-                        <span>
-                            p95 <b className="font-medium text-fg">{formatLatency(p95)}</b>
-                        </span>
-                    )}
-                </span>
-            </div>
-            {checks.length === 0 ? (
-                <p className="mt-3.5 rounded-md border border-dashed border-line-strong/70 px-3 py-3 text-[12px] text-fg-subtle max-sm:mt-2 max-sm:border-0 max-sm:p-0">
-                    No checks yet. Sokmo asks {path} every minute once the site serves a release.
-                </p>
-            ) : (
-                <Bars
-                    className="mt-3.5"
-                    height={tall && roomy ? 82 : 44}
-                    gap={3}
-                    label={`Health checks: ${good} of ${checks.length} answered ok; p95 ${p95 === null ? 'not known' : formatLatency(p95)}`}
-                    format={formatLatency}
-                    data={checks.map((check) => ({
-                        id: check.checked_at,
-                        label: String(check.status_code),
-                        detail: `${path} · ${check.status_code || 'No answer'} · ${formatTime(check.checked_at)}`,
-                        deploy: check.deploy,
-                        parts: [
-                            {
-                                value: check.response_ms ?? 0,
-                                tone: ok(check) ? 'ok' : 'bad',
-                                name: ok(check) ? 'OK' : 'Failed',
-                                display: check.response_ms == null ? 'time not known' : undefined,
-                            },
-                        ],
-                        fullHeight: !ok(check),
-                    }))}
-                    axis={[
-                        formatTime(checks[0]?.checked_at),
-                        checks.some((c) => c.deploy) ? 'Ticks mark deploys' : '',
-                        formatTime(checks.at(-1)?.checked_at),
-                    ]}
-                />
-            )}
+        <Card as="section" aria-labelledby="pulse-title">
+            <CardHeader
+                id="pulse-title"
+                icon="health"
+                title="Health"
+                beside
+                description={
+                    <>
+                        last {checks.length > 0 ? plural(checks.length, 'check') : 'checks'} of{' '}
+                        <code className="font-mono">{path}</code>
+                    </>
+                }
+                actions={
+                    <span className="num flex w-full flex-wrap items-center gap-x-4 gap-y-1 text-[12px] text-fg-muted sm:w-auto">
+                        {checks.length > 0 && (
+                            <span>
+                                <b className="font-medium text-fg">{good}</b>/{checks.length} ok
+                            </span>
+                        )}
+                        {p50 !== null && (
+                            <span>
+                                p50 <b className="font-medium text-fg">{formatLatency(p50)}</b>
+                            </span>
+                        )}
+                        {p95 !== null && (
+                            <span>
+                                p95 <b className="font-medium text-fg">{formatLatency(p95)}</b>
+                            </span>
+                        )}
+                    </span>
+                }
+            />
+            <CardBody>
+                {checks.length === 0 ? (
+                    <p className="rounded-md border border-dashed border-line-strong/70 px-3 py-3 text-[12px] text-fg-subtle max-sm:border-0 max-sm:p-0">
+                        No checks yet. Sokmo asks {path} every minute once the site serves a release.
+                    </p>
+                ) : (
+                    <Bars
+                        height={tall && roomy ? 82 : 44}
+                        gap={3}
+                        label={`Health checks: ${good} of ${checks.length} answered ok; p95 ${p95 === null ? 'not known' : formatLatency(p95)}`}
+                        format={formatLatency}
+                        data={checks.map((check) => ({
+                            id: check.checked_at,
+                            label: String(check.status_code),
+                            detail: `${path} · ${check.status_code || 'No answer'} · ${formatTime(check.checked_at)}`,
+                            deploy: check.deploy,
+                            parts: [
+                                {
+                                    value: check.response_ms ?? 0,
+                                    tone: ok(check) ? 'ok' : 'bad',
+                                    name: ok(check) ? 'OK' : 'Failed',
+                                    display: check.response_ms == null ? 'time not known' : undefined,
+                                },
+                            ],
+                            fullHeight: !ok(check),
+                        }))}
+                        axis={[
+                            formatTime(checks[0]?.checked_at),
+                            checks.some((c) => c.deploy) ? 'Ticks mark deploys' : '',
+                            formatTime(checks.at(-1)?.checked_at),
+                        ]}
+                    />
+                )}
+            </CardBody>
         </Card>
     );
 }

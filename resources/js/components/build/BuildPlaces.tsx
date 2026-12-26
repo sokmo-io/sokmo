@@ -78,7 +78,7 @@ export function BuildPlaces({
                                 className="sr-only"
                             />
                             <Mark
-                                size={22}
+                                size={20}
                                 aria-hidden="true"
                                 className={cn(
                                     'shrink-0',

@@ -1,3 +1,5 @@
+import { tile } from '@/components/Tile';
+import { cn } from '@/lib/cn';
 import { router } from '@inertiajs/react';
 import { useEffect, useRef, useState } from 'react';
 
@@ -60,13 +62,10 @@ function Leaving({ app }: { app: AllowedApp }) {
     return (
         <div className="flex flex-col gap-5 ui-enter">
             <header className="flex flex-col gap-3">
-                <span
-                    aria-hidden="true"
-                    className="grid size-8 place-items-center rounded-md bg-success-muted text-success-fg"
-                >
-                    <Check size={16} strokeWidth={2} />
+                <span aria-hidden="true" className={cn(tile.md, 'bg-success-muted text-success-fg')}>
+                    <Check size={18} />
                 </span>
-                <h1 className="w-fit text-[22px] font-semibold leading-tight tracking-tight outline-offset-4">
+                <h1 className="w-fit text-[21px] font-semibold leading-tight tracking-tight outline-offset-4">
                     Access allowed
                 </h1>
             </header>
@@ -107,7 +106,7 @@ function Over() {
     return (
         <div className="flex flex-col gap-5">
             <div className="flex flex-col gap-2">
-                <h1 className="w-fit text-[22px] font-semibold leading-tight tracking-tight outline-offset-4">
+                <h1 className="w-fit text-[21px] font-semibold leading-tight tracking-tight outline-offset-4">
                     Nothing left to do here
                 </h1>
                 <p className="text-[13px] leading-relaxed text-pretty text-fg-muted">

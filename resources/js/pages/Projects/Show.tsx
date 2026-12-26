@@ -1,3 +1,4 @@
+import { Plus } from '@/components/icons';
 import { siteTotal } from '@/hooks/useFleetCounts';
 import { Link, usePage } from '@inertiajs/react';
 import { useState } from 'react';
@@ -128,7 +129,7 @@ export default function ProjectShow(props: ProjectShowPageProps) {
                                 </Button>
                             )}
                             {(total > 0 || (onlyMaking && making.some(readyForSites))) && (
-                                <Button href={'/sites/create' + query} icon="site">
+                                <Button href={'/sites/create' + query} icon={Plus}>
                                     Create a site
                                 </Button>
                             )}

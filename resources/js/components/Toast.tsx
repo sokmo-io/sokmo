@@ -1,3 +1,4 @@
+import { tile } from '@/components/Tile';
 import { router, usePage } from '@inertiajs/react';
 import {
     useEffect,
@@ -169,12 +170,9 @@ function Toast({ toast, depth, open, style, onLeave, onSize }: ToastProps) {
             )}
         >
             <div ref={body} className="ui-toast-body flex items-start gap-3 py-2.5 pr-2 pl-2.5">
-                <span
-                    aria-hidden="true"
-                    className={cn('grid size-7 shrink-0 place-items-center rounded-md', look.mark)}
-                >
+                <span aria-hidden="true" className={cn(tile.sm, look.mark)}>
                     <span key={kind} className="ui-toast-new grid">
-                        {look.icon ? <Icon name={look.icon} size={14} /> : <Spinner size={14} />}
+                        {look.icon ? <Icon name={look.icon} size={16} /> : <Spinner size={14} />}
                     </span>
                 </span>
                 <p key={`${kind}:${message}`} className="ui-toast-new flex min-w-0 flex-auto flex-col gap-0.5 pt-px">

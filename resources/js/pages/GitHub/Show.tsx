@@ -1,3 +1,4 @@
+import { tile } from '@/components/Tile';
 import { FormLayout } from '@/layouts/FormLayout';
 import { ActionBar } from '@/components/ActionBar';
 import { router, usePage } from '@inertiajs/react';
@@ -5,14 +6,14 @@ import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } 
 
 import { ConfirmButton, CopyButton } from '@/components/Actions';
 import { Button } from '@/components/Button';
-import { Card, CardHeader } from '@/components/Card';
+import { Card, CardHeader, CardBody } from '@/components/Card';
 import { Field, TextInput } from '@/components/Field';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { NextStep } from '@/components/FirstRun';
 import { GuideLink } from '@/components/GuideLink';
 import { Icon } from '@/components/Icon';
 import { PageHeader } from '@/components/PageHeader';
-import { StatusChip } from '@/components/SettingsNav';
+import { StatusPill } from '@/components/Badge';
 import { Webhook } from '@/components/icons';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { cn } from '@/lib/cn';
@@ -93,7 +94,7 @@ export default function GitHubShow({ app, manifest, register_url, webhook_url, c
                                 icon="team"
                                 title={app ? 'App ownership' : 'An organization’s repos?'}
                             />
-                            <div className="flex flex-col gap-3 px-4 pt-1 pb-4">
+                            <CardBody className="flex flex-col gap-3">
                                 {app ? (
                                     <>
                                         <p className="prose-width text-[12.5px] text-fg-muted">
@@ -134,7 +135,7 @@ export default function GitHubShow({ app, manifest, register_url, webhook_url, c
                                         <OrganizationForm current={organization} />
                                     </>
                                 )}
-                            </div>
+                            </CardBody>
                         </Card>
                     )
                 }
@@ -166,13 +167,13 @@ export default function GitHubShow({ app, manifest, register_url, webhook_url, c
                     {app ? (
                         <Card as="section" aria-labelledby="app-title">
                             <CardHeader title="GitHub App" icon="github" description="Repository access" />
-                            <div className="flex flex-col gap-3 px-4 pt-1 pb-4">
+                            <CardBody className="flex flex-col gap-3">
                                 <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
                                     <span
                                         aria-hidden="true"
-                                        className="grid size-9 shrink-0 place-items-center rounded-lg border border-line-strong/70 bg-subtle text-fg-2"
+                                        className={cn(tile.md, 'border border-line-strong/70 bg-subtle text-fg-2')}
                                     >
-                                        <Icon name="github" size={16} />
+                                        <Icon name="github" size={18} />
                                     </span>
                                     <h2
                                         id="app-title"
@@ -181,9 +182,9 @@ export default function GitHubShow({ app, manifest, register_url, webhook_url, c
                                         {app.name}
                                     </h2>
                                     {app.installed ? (
-                                        <StatusChip tone="ok">connected</StatusChip>
+                                        <StatusPill tone="ok">Connected</StatusPill>
                                     ) : (
-                                        <StatusChip tone="warn">not installed yet</StatusChip>
+                                        <StatusPill tone="warn">Not installed yet</StatusPill>
                                     )}
                                 </div>
                                 <p className="max-w-2xl text-[12.5px] leading-relaxed text-fg-muted">
@@ -201,7 +202,7 @@ export default function GitHubShow({ app, manifest, register_url, webhook_url, c
                                         </Button>
                                     )}
                                 </ActionBar>
-                            </div>
+                            </CardBody>
                         </Card>
                     ) : (
                         <Card as="section" aria-labelledby="connect-title">
@@ -210,9 +211,9 @@ export default function GitHubShow({ app, manifest, register_url, webhook_url, c
                                 title="Connect GitHub"
                                 icon="github"
                                 description="two steps on github.com"
-                                actions={<StatusChip tone="muted">not connected</StatusChip>}
+                                actions={<StatusPill tone="neutral">Not connected</StatusPill>}
                             />
-                            <div className="flex flex-col gap-4 px-4 pt-1 pb-4">
+                            <CardBody className="flex flex-col gap-4">
                                 <ol className="flex flex-col gap-2.5 text-[12.5px]">
                                     <Step n={1}>
                                         <strong className="font-semibold">Register.</strong> GitHub opens with
@@ -250,7 +251,7 @@ export default function GitHubShow({ app, manifest, register_url, webhook_url, c
                                         </Button>
                                     </ActionBar>
                                 )}
-                            </div>
+                            </CardBody>
                         </Card>
                     )}
                 </form>
@@ -262,7 +263,7 @@ export default function GitHubShow({ app, manifest, register_url, webhook_url, c
                         icon="bolt"
                         description="signed deliveries from GitHub"
                     />
-                    <div className="flex flex-col gap-3 px-4 pt-1 pb-4">
+                    <CardBody className="flex flex-col gap-3">
                         <p className="prose-width text-[12.5px] text-fg-muted">
                             GitHub sends pushes and finished workflow runs here. The manifest sets it for you, so there
                             is nothing to paste. Each delivery is checked against the app&apos;s secret.
@@ -279,7 +280,7 @@ export default function GitHubShow({ app, manifest, register_url, webhook_url, c
                             </span>
                             <CopyButton value={webhook_url} label="Copy" />
                         </div>
-                    </div>
+                    </CardBody>
                     {asked && (asked.permissions.length > 0 || asked.events.length > 0) && (
                         <div className="flex flex-col gap-2.5 border-t border-line px-4 pt-3 pb-4">
                             <h3 className="lbl">What the app may do</h3>

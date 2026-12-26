@@ -10,7 +10,7 @@ import { Banner, FormAlert } from '@/components/FormAlert';
 import { Icon } from '@/components/Icon';
 import { PartMark } from '@/components/icons/Chips';
 import { OutputLines } from '@/components/OutputLines';
-import { StatusChip } from '@/components/SettingsNav';
+import { StatusPill } from '@/components/Badge';
 import { useLookup } from '@/components/SiteSource';
 import { VersionList } from '@/components/VersionList';
 import { useNow } from '@/hooks/useNow';
@@ -66,7 +66,7 @@ export function PhpNews({ php, site, canManage }: { php: SitePhp; site: SiteDeta
     const failed = change?.state === 'failed' && (recent || removes);
     if (!moving && !failed && !built && !note) return null;
     return (
-        <div ref={progress} className="flex scroll-mb-24 flex-col gap-3 text-[12.5px]">
+        <div ref={progress} className="flex scroll-mb-24 flex-col gap-3.5 text-[12.5px]">
             {change && moving && (
                 <Card className="flex flex-col gap-3 p-4">
                     <div role="status" className="flex flex-col gap-0.5">
@@ -83,7 +83,7 @@ export function PhpNews({ php, site, canManage }: { php: SitePhp; site: SiteDeta
                         </p>
                     </div>
                     {!change.settings && !change.extensions && (
-                        <PhpPicture site={site.name} from={change.from} to={change.to} tag="being tried" />
+                        <PhpPicture site={site.name} from={change.from} to={change.to} tag="Being tried" />
                     )}
                     <OutputLines lines={change.log} live />
                 </Card>
@@ -120,7 +120,7 @@ export function PhpNews({ php, site, canManage }: { php: SitePhp; site: SiteDeta
                         Put this line in the build workflow in your repository, so that Composer chooses packages for
                         PHP {version}.
                     </p>
-                    <div className="mt-2 flex flex-wrap items-center gap-3 rounded-md border border-line bg-sunken p-2.5">
+                    <div className="mt-2 flex flex-wrap items-center gap-3 rounded-lg border border-line bg-sunken p-3">
                         <code className="min-w-0 text-fg [overflow-wrap:anywhere]">PHP_VERSION: '{version}'</code>
                         <CopyButton size="sm" className="ml-auto" value={`PHP_VERSION: '${version}'`} />
                     </div>
@@ -196,7 +196,7 @@ export function PhpPicture({ site, from, to, tag }: { site: string; from: string
     const box = (version: ReactNode, note: ReactNode, look: string) => (
         <li
             className={cn(
-                'flex min-h-11 min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-md border px-3 py-2 transition-colors duration-200',
+                'flex min-h-11 min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border px-3 py-2 transition-colors duration-200',
                 look,
             )}
         >
@@ -215,7 +215,7 @@ export function PhpPicture({ site, from, to, tag }: { site: string; from: string
             }
             className="grid grid-cols-[minmax(4rem,6rem)_1.5rem_minmax(0,1fr)] sm:grid-cols-[minmax(6rem,10rem)_3rem_minmax(0,1fr)]"
         >
-            <div className="flex min-w-0 flex-col items-center justify-center gap-1.5 self-center rounded-md border border-line-strong bg-raised px-2 py-3 text-center">
+            <div className="flex min-w-0 flex-col items-center justify-center gap-1.5 self-center rounded-lg border border-line-strong bg-raised px-2 py-3 text-center">
                 <Icon name="site" size={16} className="text-fg-2" />
                 <span
                     className="line-clamp-3 text-[12.5px] leading-4 font-medium [overflow-wrap:anywhere] text-fg"
@@ -250,10 +250,14 @@ export function PhpPicture({ site, from, to, tag }: { site: string; from: string
                 />
             </svg>
             <ul className="grid min-w-0 grid-rows-[1fr_1fr] gap-2">
-                {box(`PHP ${from}`, <StatusChip tone="ok">in use</StatusChip>, 'border-success-line bg-success-muted')}
+                {box(`PHP ${from}`, <StatusPill tone="ok">In use</StatusPill>, 'border-success-line bg-success-muted')}
                 {box(
                     to ? `PHP ${to}` : 'The new version',
-                    to && <StatusChip tone="info">{tag}</StatusChip>,
+                    to && (
+                        <StatusPill tone="info" pulse={false}>
+                            {tag}
+                        </StatusPill>
+                    ),
                     'border-dashed border-line-strong',
                 )}
             </ul>
@@ -303,7 +307,7 @@ export function ChangePhp({
             open
             onClose={close}
             locked={form.processing}
-            className="w-[min(620px,calc(100vw-2rem))]"
+            size="lg"
             title="Change the PHP version"
             description={`Sokmo tries the new version beside the running site. The site moves only when ${site.health_path} answers, and otherwise stays on PHP ${php.version}.`}
         >
@@ -335,7 +339,7 @@ export function ChangePhp({
                             ? 'Your app accepts no other version yet. Change composer.json or update the package, then deploy.'
                             : 'Read from composer.json and composer.lock of the live release.'}
                 </p>
-                <PhpPicture site={site.name} from={php.version} to={chosen?.version ?? null} tag="tried first" />
+                <PhpPicture site={site.name} from={php.version} to={chosen?.version ?? null} tag="Tried first" />
                 <ul className="flex list-disc flex-col gap-1 pl-4 leading-relaxed text-fg-2 marker:text-fg-subtle">
                     <li>
                         {chosen?.installed

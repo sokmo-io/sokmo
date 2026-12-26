@@ -40,7 +40,7 @@ export default function Authorize({ nonce, client_name, redirect_host, loopback,
                     >
                         {verified ? 'Verified' : 'Unverified app'}
                     </div>
-                    <h1 className="text-[22px] font-semibold leading-tight tracking-tight wrap-anywhere">
+                    <h1 className="text-[21px] font-semibold leading-tight tracking-tight wrap-anywhere">
                         <bdi>{client_name}</bdi> wants to use Sokmo
                     </h1>
                     <p className="text-[13px] text-fg-muted">

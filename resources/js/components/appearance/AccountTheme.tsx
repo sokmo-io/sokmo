@@ -1,6 +1,6 @@
 import { ThemePicture } from '@/components/appearance/ThemePicture';
 import { Button } from '@/components/Button';
-import { Card, CardHeader } from '@/components/Card';
+import { Card, CardHeader, CardBody } from '@/components/Card';
 import { Switch } from '@/components/SiteSettingsFields';
 import { followAccount, pickForAll, useAccountTheme, type AccountState } from '@/hooks/useAccountTheme';
 import { lookState, lookTheme, useLook, type State } from '@/hooks/useTheme';
@@ -36,6 +36,7 @@ export function WhichTheme() {
         <Card as="section" aria-labelledby="which">
             <CardHeader
                 id="which"
+                icon="palette"
                 title="Which theme everywhere?"
                 actions={
                     <Button size="sm" variant="invisible" onClick={() => void followAccount(false)}>
@@ -43,10 +44,10 @@ export function WhichTheme() {
                     </Button>
                 }
             />
-            <div className="grid grid-cols-2 gap-2.5 px-4 pt-1 pb-4 sm:max-w-xl">
+            <CardBody className="grid grid-cols-2 gap-2.5 sm:max-w-xl">
                 <Side from="This browser" look={here} onUse={() => pickForAll('browser')} />
                 <Side from="Your account" look={lookState(look)} onUse={() => pickForAll('account')} />
-            </div>
+            </CardBody>
         </Card>
     );
 }

@@ -2,11 +2,13 @@ import { cn } from '@/lib/cn';
 import type { Tone } from '@/lib/status';
 import type { SiteStatus } from '@/types/models';
 
+import { MarkDrawing, type MarkShape } from './marks';
+
 /*
  * Status is told by shape as well as colour, so it reads without hue:
  *   healthy   a solid dot (muted green)
  *   moving    a ring with its top half filled (blue), turning once every 1.6 s
- *   failing   a diamond (red)
+ *   failing   a cross (red); a diamond below 12 px, where a cross cannot be read
  *   warning   a triangle (amber)
  *   finished  a check (graphite)
  *   waiting   an empty ring
@@ -21,6 +23,15 @@ const markColour: Record<Tone, string> = {
     info: 'text-info-fg',
 };
 
+const drawings: Record<Tone, MarkShape> = {
+    ok: 'up',
+    warn: 'look',
+    bad: 'failed',
+    done: 'done',
+    neutral: 'waiting',
+    info: 'running',
+};
+
 interface StatusMarkProps {
     tone: Tone;
     /** Pixel size of the 12 x 12 drawing. */
@@ -32,7 +43,7 @@ interface StatusMarkProps {
     className?: string;
 }
 
-export function StatusMark({ tone, size = 10, pulse, label, className }: StatusMarkProps) {
+export function StatusMark({ tone, size = 12, pulse, label, className }: StatusMarkProps) {
     const moving = pulse ?? tone === 'info';
     return (
         <svg
@@ -43,39 +54,11 @@ export function StatusMark({ tone, size = 10, pulse, label, className }: StatusM
             aria-label={label}
             aria-hidden={label ? undefined : true}
             focusable="false"
+            data-mark={drawings[tone]}
             className={cn('shrink-0', markColour[tone], moving && 'motion-safe:animate-spin-slow', className)}
         >
             {label && <title>{label}</title>}
-            {tone === 'ok' && <circle cx="6" cy="6" r="4" fill="currentColor" />}
-            {tone === 'info' && (
-                <>
-                    <circle cx="6" cy="6" r="4.25" fill="none" stroke="currentColor" strokeWidth="1.5" />
-                    <path d="M1.75 6A4.25 4.25 0 0 1 10.25 6Z" fill="currentColor" />
-                </>
-            )}
-            {tone === 'bad' && <path d="M6 1 11 6 6 11 1 6Z" fill="currentColor" />}
-            {tone === 'warn' && (
-                <path
-                    d="M6 2.2 10.3 9.8H1.7Z"
-                    fill="currentColor"
-                    stroke="currentColor"
-                    strokeWidth="1.4"
-                    strokeLinejoin="round"
-                />
-            )}
-            {tone === 'done' && (
-                <path
-                    d="M2.2 6.4 4.8 9 9.8 3.4"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.7"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                />
-            )}
-            {tone === 'neutral' && (
-                <circle cx="6" cy="6" r="3.75" fill="none" stroke="currentColor" strokeWidth="1.5" />
-            )}
+            <MarkDrawing shape={drawings[tone]} size={size} />
         </svg>
     );
 }

@@ -149,7 +149,7 @@ function EnvironmentRow({ siteId, entry, plain, canManage, onEdit }: Environment
                     title={secret ? 'Secret: can be replaced, not read' : undefined}
                     className="mt-0.5 inline-flex shrink-0 items-center gap-0.5 rounded border border-line bg-subtle px-1 text-[10px] font-medium text-fg-muted"
                 >
-                    {secret && <Lock size={10} />}
+                    {secret && <Lock size={12} />}
                     {secret ? 'Secret' : 'Config'}
                     {secret && <span className="sr-only">: can be replaced, not read</span>}
                 </span>
@@ -210,7 +210,7 @@ function EnvironmentRow({ siteId, entry, plain, canManage, onEdit }: Environment
                                     onClick={(event) => void toggle(event.detail > 0)}
                                 >
                                     <span className="relative block">
-                                        <Eye size={15} />
+                                        <Eye size={16} />
                                         {shown && (
                                             <span className="absolute top-1/2 left-0 h-px w-full rotate-45 bg-current" />
                                         )}

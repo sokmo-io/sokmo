@@ -27,8 +27,16 @@ interface DialogProps {
      * dialog it is a Back button before the title.
      */
     closeButton?: boolean;
+    /** 440 px for a question, 560 for a form or a list, 840 for two columns. There is no fourth width. */
+    size?: keyof typeof widths;
     className?: string;
 }
+
+const widths = {
+    md: 'w-[min(440px,calc(100vw-2rem))]',
+    lg: 'w-[min(560px,calc(100vw-2rem))]',
+    xl: 'w-[min(840px,calc(100vw-2rem))]',
+} as const;
 
 const NextStep = createContext(false);
 
@@ -57,6 +65,7 @@ export function Dialog({
     children,
     locked = false,
     closeButton = false,
+    size = 'md',
     className,
 }: DialogProps) {
     const ref = useRef<HTMLDialogElement>(null);
@@ -128,7 +137,7 @@ export function Dialog({
                             ref={heading}
                             id={titleId}
                             tabIndex={closeButton ? -1 : undefined}
-                            className="outline-none text-[14px] leading-5 font-semibold tracking-[-0.01em] text-balance [overflow-wrap:anywhere]"
+                            className="outline-none text-answer text-balance [overflow-wrap:anywhere]"
                         >
                             {title}
                         </h2>
@@ -226,7 +235,8 @@ export function Dialog({
                 }
             }}
             className={cn(
-                'ui-dialog mobile-sheet m-auto w-[min(440px,calc(100vw-2rem))] rounded-lg border border-line-strong bg-overlay p-0 text-fg shadow-[0_24px_60px_-12px_var(--s-shadow-strong)]',
+                'ui-dialog mobile-sheet m-auto rounded-lg border border-line-strong bg-overlay p-0 text-fg shadow-[0_24px_60px_-12px_var(--s-shadow-strong)]',
+                widths[size],
                 className,
             )}
         >

@@ -48,10 +48,7 @@ export function PairQuestion({ server }: { server: MakingServer }) {
                 <span aria-hidden="true" className="grid h-5 place-items-center text-attention-fg">
                     <Icon name="alert" size={16} />
                 </span>
-                <h3
-                    id={title}
-                    className="text-[14px] leading-5 font-semibold text-balance text-fg [overflow-wrap:anywhere]"
-                >
+                <h3 id={title} className="text-answer text-balance text-fg [overflow-wrap:anywhere]">
                     {foundTitle(programs)}
                 </h3>
                 <p className="col-start-2 mt-0.5 text-[12.5px] leading-[18px] text-pretty text-fg-2">

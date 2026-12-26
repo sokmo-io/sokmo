@@ -583,7 +583,7 @@ const factOnly = (shown: boolean) =>
     shown ? 'max-sm:col-start-2 max-sm:row-start-2 max-sm:text-right max-sm:max-w-28' : 'max-sm:hidden';
 
 const action =
-    'tap-compact ui-press relative z-[1] inline-flex size-7 shrink-0 items-center justify-center rounded-md text-fg-2 hover:bg-raised hover:text-fg @max-[50rem]:size-8 pointer-coarse:size-9! @max-[50rem]:border @max-[50rem]:border-line';
+    'tap-compact ui-press relative z-[1] inline-flex h-[26px] w-7 shrink-0 items-center justify-center rounded-md text-fg-2 hover:bg-raised hover:text-fg @max-[50rem]:size-8 pointer-coarse:size-9! @max-[50rem]:border @max-[50rem]:border-line';
 
 const nameLine =
     'stretch-link min-w-0 text-[13px] font-medium text-fg [overflow-wrap:anywhere] max-sm:truncate @min-[50rem]:truncate';
@@ -776,7 +776,7 @@ const SiteLine = memo(function SiteLine({
                         aria-label={`Latest log of ${site.name}`}
                         className={cn(action, '@max-[50rem]:hidden')}
                     >
-                        <Logs size={15} aria-hidden="true" />
+                        <Logs size={16} aria-hidden="true" />
                     </Link>
                 </Tip>
                 {deployable && (
@@ -787,7 +787,7 @@ const SiteLine = memo(function SiteLine({
                             onClick={() => previewDeploy(site.id)}
                             className={action}
                         >
-                            <Rocket size={15} aria-hidden="true" />
+                            <Rocket size={16} aria-hidden="true" />
                         </button>
                     </Tip>
                 )}

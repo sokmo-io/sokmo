@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
 import { Icon } from '@/components/Icon';
-import { ChevronRight } from '@/components/icons';
+import { ChevronRight, Plus } from '@/components/icons';
 import { PageHeader } from '@/components/PageHeader';
 import { DeleteProject, ProjectDialog } from '@/components/ProjectDialogs';
 import { RoleChip } from '@/components/ServerRole';
@@ -88,7 +88,7 @@ export default function Projects({ rows, can_manage }: { rows: Row[]; can_manage
                 description={roomy && about}
                 actions={
                     can_manage && (
-                        <Button variant="primary" onClick={() => setEdit({ open: true })}>
+                        <Button icon={Plus} variant="primary" onClick={() => setEdit({ open: true })}>
                             New project
                         </Button>
                     )
@@ -101,7 +101,7 @@ export default function Projects({ rows, can_manage }: { rows: Row[]; can_manage
                         <div className="flex items-start gap-3 border-b border-line-muted px-4 pt-4 pb-3">
                             <Icon name="folder" className="mt-0.5 text-fg-2" />
                             <div className="min-w-0 flex-1">
-                                <h2 className="text-sm font-semibold [overflow-wrap:anywhere]">
+                                <h2 className="text-answer [overflow-wrap:anywhere]">
                                     <Link
                                         href={`/projects/${project.id}`}
                                         className="relative hover:underline pointer-coarse:after:absolute pointer-coarse:after:-inset-x-2 pointer-coarse:after:-inset-y-3.5"
@@ -192,7 +192,7 @@ export default function Projects({ rows, can_manage }: { rows: Row[]; can_manage
                 ))}
                 {rows.length === 1 && (
                     <Card as="section" aria-labelledby="why-projects" className="p-4">
-                        <h2 id="why-projects" className="text-sm font-semibold">
+                        <h2 id="why-projects" className="text-answer">
                             More than one product?
                         </h2>
                         <ul className="mt-3 grid gap-3 text-ui text-fg-2">

@@ -73,7 +73,7 @@ export function DatabasePanel({
                         role={loading ? 'status' : undefined}
                     >
                         <span className="grid h-5 place-items-center">
-                            <StatusMark tone={facts ? 'ok' : 'neutral'} size={9} />
+                            <StatusMark tone={facts ? 'ok' : 'neutral'} />
                         </span>
                         {facts ? (
                             <span>
@@ -158,7 +158,7 @@ function NotYet({ kind, children }: { kind: string; children: ReactNode }) {
     return (
         <Card as="section" aria-label={`Not possible with ${kind} yet`}>
             <CardHeader title="Logins for people" icon="user" />
-            <p className="border-t border-line-muted p-4 text-[12.5px] leading-[18px] text-fg-2">{children}</p>
+            <p className="border-t border-line-muted p-4 pt-3 text-[12.5px] leading-[18px] text-fg-2">{children}</p>
         </Card>
     );
 }
@@ -169,7 +169,7 @@ export function DatabaseFile({ baseDir }: { baseDir: string }) {
     return (
         <Card as="section" aria-labelledby="database-file-title">
             <CardHeader id="database-file-title" title="One file" icon="database" />
-            <div className="flex flex-col gap-4 border-t border-line-muted p-4">
+            <div className="flex flex-col gap-4 border-t border-line-muted p-4 pt-3">
                 <div className="flex min-w-0 items-center gap-3.5">
                     <PartMark part="sqlite" size={30} />
                     <div className="min-w-0">
@@ -223,7 +223,7 @@ function AppConnection({
     return (
         <Card as="section" aria-labelledby="app-login-title">
             <CardHeader id="app-login-title" title="How your app gets in" icon="link" />
-            <div className="flex flex-col gap-4 border-t border-line-muted p-4">
+            <div className="flex flex-col gap-4 border-t border-line-muted p-4 pt-3">
                 <p className="text-[12.5px] leading-[18px] text-fg-2">
                     Sokmo made this login and gave it to the app. There is nothing for you to copy.
                 </p>
@@ -460,7 +460,7 @@ function LargestTables({ facts, loading }: { facts?: SiteDatabase['facts']; load
                 }
             />
             {facts && tables.length === 0 ? (
-                <p className="border-t border-line-muted p-4 text-fg-muted" role="status">
+                <p className="border-t border-line-muted p-4 pt-3 text-fg-muted" role="status">
                     No tables yet. Your app makes them when its migrations run.
                 </p>
             ) : (

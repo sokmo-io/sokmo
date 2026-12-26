@@ -5,6 +5,19 @@ import { Check, Minus } from '@/components/icons';
 import { StepIcon } from '@/components/Steps';
 import { cn } from '@/lib/cn';
 
+/*
+ * The square around an icon or a logo. There are three, and no page makes another one:
+ *   lg  44 px, for the answer of a page
+ *   md  36 px, for rows and card heads
+ *   sm  28 px, for banners and lists with little room
+ */
+export const tile = {
+    lg: 'grid size-11 shrink-0 place-items-center rounded-tile',
+    md: 'grid size-9 shrink-0 place-items-center rounded-lg',
+    sm: 'grid size-7 shrink-0 place-items-center rounded-md',
+} as const;
+export type TileSize = keyof typeof tile;
+
 /** `todo`: not there yet. `wait`: not there, and it holds something up. */
 export type TileState = 'ok' | 'running' | 'todo' | 'wait' | 'failed' | 'plain';
 
@@ -18,7 +31,7 @@ const edge: Record<TileState, string> = {
 };
 
 /** A picture of a thing or a place, with its state as a mark on the corner. */
-export function Tile({ state, large, children }: { state: TileState; large?: boolean; children: ReactNode }) {
+export function StateTile({ state, large, children }: { state: TileState; large?: boolean; children: ReactNode }) {
     return (
         <span
             aria-hidden="true"
@@ -31,17 +44,17 @@ export function Tile({ state, large, children }: { state: TileState; large?: boo
             {children}
             {state === 'ok' && (
                 <span className="absolute -right-[7px] -bottom-[7px] grid size-5 place-items-center rounded-full border-2 border-panel bg-cell-ok text-on-cell">
-                    <Check size={10} strokeWidth={2.25} />
+                    <Check size={12} />
                 </span>
             )}
             {(state === 'running' || state === 'failed') && (
                 <span className="absolute -right-[7px] -bottom-[7px] grid size-5 place-items-center rounded-full bg-panel">
-                    <StepIcon state={state} size={13} />
+                    <StepIcon state={state} size={14} />
                 </span>
             )}
             {state === 'wait' && (
                 <span className="absolute -right-[7px] -bottom-[7px] grid size-5 place-items-center rounded-full border-2 border-panel bg-attention-fg text-panel">
-                    <Minus size={10} strokeWidth={2.5} />
+                    <Minus size={12} />
                 </span>
             )}
         </span>
@@ -58,29 +71,23 @@ const inks: Record<IconTone, string> = {
     plain: 'border-line-strong bg-subtle text-fg-2',
 };
 
-/** The icon before a sentence, in the colour of its state: large for the head of a card, small for a row. */
+const inside = { lg: 20, md: 18, sm: 16 } as const;
+
+/** The icon before a sentence, in the colour of its state. */
 export function IconTile({
     icon,
     tone = 'plain',
-    large = false,
+    size = 'md',
     className,
 }: {
     icon: IconSource;
     tone?: IconTone;
-    large?: boolean;
+    size?: TileSize;
     className?: string;
 }) {
     return (
-        <span
-            aria-hidden="true"
-            className={cn(
-                'grid shrink-0 place-items-center rounded-tile border',
-                large ? 'size-11' : 'size-9',
-                inks[tone],
-                className,
-            )}
-        >
-            <Icon name={icon} size={large ? 20 : 18} />
+        <span aria-hidden="true" className={cn(tile[size], 'border', inks[tone], className)}>
+            <Icon name={icon} size={inside[size]} />
         </span>
     );
 }

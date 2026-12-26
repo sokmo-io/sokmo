@@ -367,28 +367,22 @@ const outOf = (use: string) => use.replace(/\s\/\s/, ' of ');
 
 export function NotMeasured() {
     return (
-        <Card
-            as="section"
-            aria-labelledby="health-title"
-            className="flex flex-wrap items-center gap-x-4 gap-y-2.5 px-4 py-3"
-        >
-            <Icon name="cpu" size={18} className="shrink-0 text-fg-subtle" />
-            <div className="min-w-0 flex-1 basis-56">
-                <h2 id="health-title" className="text-title text-fg">
-                    CPU, memory and disk are not measured yet
-                </h2>
-                <p className="text-[12.5px] text-fg-muted">
-                    They appear shortly after the server is ready, then every five minutes.
-                </p>
-            </div>
-            <Button
-                variant="default"
-                size="sm"
-                onClick={() => router.reload({ only: ['metrics', 'server', 'disk'] })}
-                className="ml-auto"
-            >
-                Refresh readings
-            </Button>
+        <Card as="section" aria-labelledby="health-title">
+            <CardHeader
+                id="health-title"
+                icon="gauge"
+                title={<span className="min-w-0 whitespace-normal">CPU, memory and disk are not measured yet</span>}
+                under="They appear shortly after the server is ready, then every five minutes."
+                actions={
+                    <Button
+                        variant="default"
+                        size="sm"
+                        onClick={() => router.reload({ only: ['metrics', 'server', 'disk'] })}
+                    >
+                        Refresh readings
+                    </Button>
+                }
+            />
         </Card>
     );
 }
@@ -456,6 +450,7 @@ export function Usage({
         <Card as="section" aria-labelledby="health-title" className="flex flex-col">
             <CardHeader
                 id="health-title"
+                icon="gauge"
                 title="Usage"
                 beside
                 className="mb-0 max-sm:gap-y-2.5 max-sm:[&>div]:basis-full max-sm:[&_[role=toolbar]]:flex-1 max-sm:[&_[role=toolbar]>button]:flex-1"
