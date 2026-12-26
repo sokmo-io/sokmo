@@ -204,11 +204,12 @@ async fn a_signed_mark_is_urgent_until_the_update_is_there(app: Application) -> 
         .count();
     assert_eq!(files, 2);
 
-    // The update is there: this version is the one that runs.
+    // The update is there: what runs is newer than the fix. A candidate comes before its own release, so the
+    // running version itself would not do here.
     let mut known = PanelRelease::current().await?;
     let running = panel_updates::running_version();
     let closed = SecurityFix {
-        version: running.parse()?,
+        version: "v0.0.2".parse()?,
         since: "v0.0.1".parse()?,
         about: HOLE.to_owned(),
     };
