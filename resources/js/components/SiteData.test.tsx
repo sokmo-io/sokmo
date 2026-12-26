@@ -410,6 +410,41 @@ it.each([390, 1440])('confirms a failed setup restart on the database host at %i
     );
 });
 
+it('says beside any reason that the database may still be open', () => {
+    const database = { id: 'db', name: 'db-east', database: 'store', network: null, restart_required: false };
+    const site = { ...props.site, setup_status: 'failed' as const, setup_error: 'The disk of web-east is full.' };
+    const warning = 'The database on db-east may still be open to this site.';
+    const show = (setup_status: 'failed' | 'running' | 'pending', may_be_open: boolean) => {
+        const page = { ...site, setup_status, setup_error: setup_status === 'failed' ? site.setup_error : null };
+        act(() => root.render(<Show {...props} site={page} database_host={{ ...database, may_be_open }} />));
+        return document.body.textContent;
+    };
+    expect(show('failed', true)).toContain(warning);
+    expect(document.body.textContent).toContain('The disk of web-east is full.');
+    expect(show('pending', true)).toContain(warning);
+    // A setup that runs opens it itself.
+    expect(show('running', true)).not.toContain(warning);
+    expect(show('failed', false)).not.toContain(warning);
+});
+
+it('offers the setup when a deletion that stopped took the database away', () => {
+    const host = { id: 'db', name: 'db-east', database: 'store', network: null, restart_required: false };
+    const site = { ...props.site, setup_status: 'ok' as const, removal_error: 'Could not remove the site.' };
+    const show = (more: { needs_setup: boolean; may_be_open?: boolean }, can_manage = true) => {
+        act(() =>
+            root.render(<Show {...props} site={site} can_manage={can_manage} database_host={{ ...host, ...more }} />),
+        );
+        return document.body.textContent;
+    };
+    expect(show({ needs_setup: true })).toContain('This site has no database until its setup runs again.');
+    expect(show({ needs_setup: true, may_be_open: true })).toContain('This site may have no database until');
+    expect(show({ needs_setup: true }, false)).not.toContain('Run setup');
+    expect(show({ needs_setup: false })).not.toContain('no database until');
+    show({ needs_setup: true });
+    click('Run setup');
+    expect(mock.post).toHaveBeenCalledExactlyOnceWith('/sites/shop/setup', {}, expect.anything());
+});
+
 it.each([
     ['db-east', '/servers/db#host-key'],
     ['web-east', '/servers/web#host-key'],

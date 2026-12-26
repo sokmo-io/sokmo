@@ -1383,8 +1383,8 @@ pub struct SiteStatus {
     pub site: Site,
     /// How its visitors arrive.
     pub arrival: Arrival,
-    /// Its setup on the server, while that is not done, also after a change of its settings. The first deploy
-    /// waits for it.
+    /// Its setup on the server, while that is not done, also after a change of its settings or a deletion that
+    /// stopped halfway. The first deploy waits for it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub setup: Option<SiteSetup>,
     /// The live release, or `null` before the first deploy.
@@ -1411,7 +1411,7 @@ pub struct SiteStatus {
 pub struct SiteSetup {
     /// waiting, installing_database, running or failed.
     pub state: String,
-    /// Why it failed.
+    /// Why it failed, or why it has to run again.
     pub error: Option<String>,
 }
 

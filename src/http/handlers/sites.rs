@@ -61,6 +61,7 @@ use crate::models::{
     SiteDatabaseLogin, SitePolicy, SiteStatus, StorageConnection, Team, TeamRole, Trigger, User, VisitorAnswer,
     short_sha, shown_teams,
 };
+use crate::support::writes::boxed_transaction;
 
 const DEPLOYMENTS_SHOWN: u64 = 20;
 
@@ -1173,6 +1174,8 @@ async fn database_host(site: &Site) -> laravel::Result<Option<serde_json::Value>
             "network": site.database_network,
             "database": site.database_name(),
             "restart_required": crate::actions::databases::needs_restart(site, &host),
+            "may_be_open": site.database_login_unsure,
+            "needs_setup": site.login_missing(),
             "unreachable": host.unreachable_since().is_some(),
         }))
     } else {
@@ -1187,7 +1190,7 @@ pub async fn update(
     mut site: Site,
     Valid(input): Valid<SiteSettings>,
 ) -> laravel::Result<Redirect> {
-    let reconfigure = db::transaction(async |_| {
+    let reconfigure = boxed_transaction(async || {
         let server = Server::query().lock_for_update().find_or_fail(site.server_id).await?;
         site = Site::query().lock_for_update().find_or_fail(site.id).await?;
         Team::lock(site.team_id).await?;

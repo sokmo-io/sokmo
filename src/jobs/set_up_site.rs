@@ -17,6 +17,7 @@ use crate::models::{
 use crate::services::commands;
 use crate::services::remote::{Connection, Remote};
 use crate::support::redact::Redactor;
+use crate::support::writes::boxed_transaction;
 
 /// Puts a new site on its server: the PHP version of a Laravel PHP site, a database and its user, the systemd units, the web server's file, the scheduler's timer, and the first `shared/.env`.
 ///
@@ -34,86 +35,19 @@ impl SetUpSite {
     }
 
     async fn handle(self, remote: Inject<dyn Remote>, attempt: &Attempt) -> laravel::Result<()> {
-        // A site on a server that is still provisioning waits: provisioning sets it up when it ends.
-        let server = Server::find_or_fail(self.site.server_id).await?;
-        if server.status != ServerStatus::Ready {
+        if !Box::pin(can_start(&self.site)).await? {
             return Ok(());
         }
-        // So does one whose database program is being installed: the end of that sends the setup again.
-        if matches!(database_programs::standing(&self.site).await?, Standing::Installing) {
-            return Ok(());
-        }
-
-        let mut site = match Box::pin(claim(self.site.server_id, self.site.id)).await? {
-            Claim::Taken(site) => *site,
+        let site = match Box::pin(claim(self.site.server_id, self.site.id)).await? {
+            Claim::Taken(site) => site,
             Claim::Busy => {
                 attempt.release(15.seconds());
                 return Ok(());
             }
             Claim::Over => return Ok(()),
         };
-
-        Box::pin(restore_tests::make_way_for(&*remote, &site)).await;
-        let initial_remote = site.database_server_id.is_some() && site.database_network.is_none();
-        // Boxed: the setup future is large enough to overflow a worker thread's stack in debug builds.
-        let mut result = Box::pin(set_up(&*remote, &mut site)).await;
-        let mut tried = kept_databases::Tried::default();
-        for _ in 0..kept_databases::TRIES {
-            let Err(error) = &result else { break };
-            match Box::pin(kept_databases::take_next_name(&*remote, &mut site, error, &mut tried)).await {
-                Ok(true) => result = Box::pin(set_up(&*remote, &mut site)).await,
-                Ok(false) => break,
-                Err(error) => {
-                    tracing::warn!(site_id = site.id, %error, "could not take another name for the database");
-                    break;
-                }
-            }
-        }
-        let mut site = Site::find_or_fail(site.id).await?;
-        // A later file or environment failure must not leave a new site reachable.
-        if initial_remote
-            && let Err(first) = &result
-            && site.database_network.is_some()
-            && let Err(error) = Box::pin(crate::actions::databases::undo_setup(&*remote, &mut site)).await
-        {
-            tracing::warn!(site_id = site.id, %error, "could not revoke the database grant of a failed setup");
-            let host = Box::pin(databases::host(&site)).await.map(|host| host.name);
-            result = Err(databases::may_be_open(first, host.as_deref().unwrap_or("its server")));
-        }
-
-        let reason = result
-            .err()
-            .map(|error| Redactor::for_site(&site).redact(&error.to_string()));
-        Box::pin(db::transaction(async |_| {
-            let mut site = Site::query().lock_for_update().find_or_fail(site.id).await?;
-            update!(site {
-                setup_status: if reason.is_some() {
-                    SetupStatus::Failed
-                } else {
-                    SetupStatus::Ok
-                },
-                arrival_reset: site.arrival_reset && reason.is_some(),
-                setup_started_at: None::<laravel::time::Timestamp>,
-                setup_error: reason.clone(),
-            })
-            .await?;
-            create!(AuditLog {
-                team_id: site.team_id,
-                actor_type: ActorType::Sokmo,
-                actor_name: "Sokmo",
-                action: "site.setup",
-                target: &site.domain,
-                result: if reason.is_some() { "failed" } else { "succeeded" },
-                meta: reason.as_ref().map_or(json!({}), |reason| json!({ "reason": reason })),
-            })
-            .await?;
-            Ok(())
-        }))
-        .await?;
-        if initial_remote && site.ssh_keys_version > site.ssh_keys_synced_version {
-            let _ = Box::pin(crate::actions::site_keys::sync(&*remote, &site)).await;
-        }
-        Ok(())
+        // Boxed, and in parts: the setup is large enough to overflow a worker thread's stack in debug builds.
+        Box::pin(run(&*remote, site)).await
     }
 
     /// Only a setup that still waits ends here. One that started reports its own end.
@@ -162,7 +96,7 @@ enum Claim {
 
 /// Marks the setup as running, unless something else works on the site.
 async fn claim(server_id: u64, site_id: u64) -> laravel::Result<Claim> {
-    db::transaction(async |_| {
+    boxed_transaction(async || {
         let server = Server::query()
             .filter(Server::id.eq(server_id))
             .lock_for_update()
@@ -235,6 +169,104 @@ impl SetUpSite {
     }
 }
 
+async fn can_start(site: &Site) -> laravel::Result<bool> {
+    // A site on a server that is still provisioning waits: provisioning sets it up when it ends.
+    if Server::find_or_fail(site.server_id).await?.status != ServerStatus::Ready {
+        return Ok(false);
+    }
+    // So does one whose database program is being installed: the end of that sends the setup again.
+    Ok(!matches!(
+        database_programs::standing(site).await?,
+        Standing::Installing
+    ))
+}
+
+async fn run(remote: &dyn Remote, mut site: Box<Site>) -> laravel::Result<()> {
+    Box::pin(restore_tests::make_way_for(remote, &site)).await;
+    let new_login =
+        site.database_server_id.is_some() && (site.database_network.is_none() || site.database_login_unsure);
+    let result = Box::pin(set_up_with_a_name(remote, &mut site)).await;
+    let site = Box::pin(end(remote, site.id, result)).await?;
+    if new_login && site.ssh_keys_version > site.ssh_keys_synced_version {
+        let _ = Box::pin(crate::actions::site_keys::sync(remote, &site)).await;
+    }
+    Ok(())
+}
+
+/// Tries other names when the server has its first one already.
+async fn set_up_with_a_name(remote: &dyn Remote, site: &mut Site) -> laravel::Result<()> {
+    let mut result = Box::pin(set_up(remote, site)).await;
+    let mut tried = kept_databases::Tried::default();
+    for _ in 0..kept_databases::TRIES {
+        let Err(error) = &result else { break };
+        match Box::pin(kept_databases::take_next_name(remote, site, error, &mut tried)).await {
+            Ok(true) => result = Box::pin(set_up(remote, site)).await,
+            Ok(false) => break,
+            Err(error) => {
+                tracing::warn!(site_id = site.id, %error, "could not take another name for the database");
+                break;
+            }
+        }
+    }
+    result
+}
+
+/// Closes what a failed setup opened, and saves how it ended.
+async fn end(remote: &dyn Remote, site_id: u64, result: laravel::Result<()>) -> laravel::Result<Box<Site>> {
+    let mut site = Site::find_or_fail(site_id).await?;
+    // A later file or environment failure must not leave a new site reachable. Closing the login would also take
+    // back the address that a restart has to bind, so then the next setup goes on with it.
+    if result
+        .as_ref()
+        .is_err_and(|error| !error.is::<databases::WaitsForRestart>())
+        && !site.may_be_running()
+        && site.database_login_unsure
+        && site.database_network.is_some()
+        && let Err(error) = Box::pin(crate::actions::databases::undo_setup(remote, &mut site)).await
+    {
+        tracing::warn!(site_id = site.id, %error, "could not revoke the database grant of a failed setup");
+        // The site keeps what `undo_setup` saved before it asked the server.
+        site = Site::find_or_fail(site.id).await?;
+    }
+
+    let reason = result
+        .err()
+        .map(|error| Redactor::for_site(&site).redact(&error.to_string()));
+    let told = match &reason {
+        Some(reason) => Some(databases::with_warning(&site, reason).await),
+        None => None,
+    };
+    boxed_transaction(async || {
+        let mut site = Site::query().lock_for_update().find_or_fail(site.id).await?;
+        update!(site {
+            setup_status: if reason.is_some() {
+                SetupStatus::Failed
+            } else {
+                SetupStatus::Ok
+            },
+            arrival_reset: site.arrival_reset && reason.is_some(),
+            setup_started_at: None::<laravel::time::Timestamp>,
+            setup_error: reason.clone(),
+            // The setup made the login and tried it.
+            database_login_unsure: site.database_login_unsure && reason.is_some(),
+        })
+        .await?;
+        create!(AuditLog {
+            team_id: site.team_id,
+            actor_type: ActorType::Sokmo,
+            actor_name: "Sokmo",
+            action: "site.setup",
+            target: &site.domain,
+            result: if reason.is_some() { "failed" } else { "succeeded" },
+            meta: told.as_ref().map_or(json!({}), |reason| json!({ "reason": reason })),
+        })
+        .await?;
+        Ok(())
+    })
+    .await?;
+    Ok(Box::new(site))
+}
+
 // Progress is best effort. A cache outage must never stop the setup.
 async fn progress(site: &Site, stage: &str) {
     let _ = cache::put(&format!("site-setup:{}", site.public_id), stage, 60.minutes()).await;
@@ -266,7 +298,10 @@ async fn set_up(remote: &dyn Remote, site: &mut Site) -> laravel::Result<()> {
         Box::pin(php_versions::install(&connection, &server.name, site, version)).await?;
     }
     // Apply restarts running units. Install trust and push the upgraded URL first.
-    let existing_public = site.database_network.as_deref() == Some("public");
+    // A login that is not sure is made again below, like that of a new site.
+    // An app that has another database by now needs neither.
+    let existing_public =
+        site.database_network.as_deref() == Some("public") && !site.database_login_unsure && !site.database_login_open;
     if existing_public {
         progress(site, "database").await;
         Box::pin(crate::actions::databases::refresh_public(
@@ -300,7 +335,10 @@ async fn set_up(remote: &dyn Remote, site: &mut Site) -> laravel::Result<()> {
     if existing_public && connection.agent() {
         return Ok(());
     }
-    if !existing_public && site.uses_program() && (!site.databases().exists().await? || lost_database_url(site).await?)
+    if !existing_public
+        && site.uses_program()
+        && !site.database_login_open
+        && (site.login_missing() || !site.databases().exists().await? || lost_database_url(site).await?)
     {
         progress(site, "database").await;
         if site.database_server_id.is_some() {

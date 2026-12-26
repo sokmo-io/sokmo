@@ -85,22 +85,30 @@ pub(crate) async fn allow(app: &Application, shop: &Shop, body: Value) -> TestRe
 }
 
 pub(crate) async fn set_up(app: &Application, shop: &Shop) -> laravel::Result<Site> {
-    let site = shop.fresh().await?;
-    Box::pin(app.job(SetUpSite { site }).into_future())
-        .await
-        .assert_succeeded();
-    let site = shop.fresh().await?;
-    assert_eq!(site.setup_status, SetupStatus::Ok, "{:?}", site.setup_error);
-    Ok(site)
+    // Boxed: a long test calls this often, and its stack keeps room for each call.
+    Box::pin(async {
+        let site = shop.fresh().await?;
+        Box::pin(app.job(SetUpSite { site }).into_future())
+            .await
+            .assert_succeeded();
+        let site = shop.fresh().await?;
+        assert_eq!(site.setup_status, SetupStatus::Ok, "{:?}", site.setup_error);
+        Ok(site)
+    })
+    .await
 }
 
 /// Saves it and brings it to the server.
 pub(crate) async fn choose(app: &Application, shop: &Shop, body: Value) -> laravel::Result<Site> {
-    put(app, shop, body)
-        .await
-        .assert_redirect()
-        .assert_session_missing("errors");
-    set_up(app, shop).await
+    // Boxed, as in `set_up`.
+    Box::pin(async {
+        put(app, shop, body)
+            .await
+            .assert_redirect()
+            .assert_session_missing("errors");
+        set_up(app, shop).await
+    })
+    .await
 }
 
 pub(crate) async fn prop(app: &Application, shop: &Shop) -> Value {
@@ -2579,29 +2587,7 @@ async fn allowing_an_address_does_not_answer_for_a_limit_that_is_off(app: Applic
         .into_iter()
         .enumerate()
     {
-        choose(&app, &shop, limits).await?;
-        let mut site = shop.fresh().await?;
-        let mut settings = site.protection.0.clone();
-        settings.sign_in.only_watches = true;
-        settings.sign_in.answered = false;
-        update!(site {
-            protection: Json(settings),
-            protection_needs: Some(ProtectionNeed::Look),
-        })
-        .await?;
-        let address = format!("203.0.113.{}", 80 + n);
-        let body = json!({ "what": "address", "check": "sign_in", "addresses": [address] });
-        allow(&app, &shop, body)
-            .await
-            .assert_redirect()
-            .assert_session_missing("errors");
-        let site = shop.fresh().await?;
-        let sign_in = &site.protection.sign_in;
-        assert_eq!((sign_in.only_watches, sign_in.answered), (true, false), "case {n}");
-        assert_eq!(site.protection_needs, Some(ProtectionNeed::Look));
-        choose(&app, &shop, json!({ "limits": true, "sign_in": { "on": true } })).await?;
-        let limit = last(&shop).sign_in.unwrap();
-        assert_eq!((limit.only_watches, limit.allowed.len()), (true, n + 1));
+        Box::pin(allows_while_off(&app, &shop, n, limits)).await?;
     }
 
     // Now the limit can start, and "Yes, allow" is an answer although the address is allowed already.
@@ -2613,6 +2599,34 @@ async fn allowing_an_address_does_not_answer_for_a_limit_that_is_off(app: Applic
     let said = AuditLog::query().count().await?;
     allow(&app, &shop, again).await.assert_redirect();
     assert_eq!(AuditLog::query().count().await?, said, "it is so already");
+    Ok(())
+}
+
+/// Allows one more address while the limit is off, and looks at what that changed.
+async fn allows_while_off(app: &Application, shop: &Shop, n: usize, limits: Value) -> laravel::Result<()> {
+    choose(app, shop, limits).await?;
+    let mut site = shop.fresh().await?;
+    let mut settings = site.protection.0.clone();
+    settings.sign_in.only_watches = true;
+    settings.sign_in.answered = false;
+    update!(site {
+        protection: Json(settings),
+        protection_needs: Some(ProtectionNeed::Look),
+    })
+    .await?;
+    let address = format!("203.0.113.{}", 80 + n);
+    let body = json!({ "what": "address", "check": "sign_in", "addresses": [address] });
+    allow(app, shop, body)
+        .await
+        .assert_redirect()
+        .assert_session_missing("errors");
+    let site = shop.fresh().await?;
+    let sign_in = &site.protection.sign_in;
+    assert_eq!((sign_in.only_watches, sign_in.answered), (true, false), "case {n}");
+    assert_eq!(site.protection_needs, Some(ProtectionNeed::Look));
+    choose(app, shop, json!({ "limits": true, "sign_in": { "on": true } })).await?;
+    let limit = last(shop).sign_in.unwrap();
+    assert_eq!((limit.only_watches, limit.allowed.len()), (true, n + 1));
     Ok(())
 }
 

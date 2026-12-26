@@ -87,7 +87,7 @@ impl DatabaseLogins {
             .get()
             .await?;
         // A login that is there can go, also when a later setup failed.
-        if logins.is_empty() && site.setup_status != SetupStatus::Ok {
+        if logins.is_empty() && (site.setup_status != SetupStatus::Ok || site.login_missing()) {
             return Ok(None);
         }
         Ok(Some(Self {

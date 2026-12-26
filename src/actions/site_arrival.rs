@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use laravel::db::{self, Json};
+use laravel::db::Json;
 use laravel::model::update;
 use laravel::prelude::*;
 use laravel::validation::{InvalidInput, invalid};
@@ -15,6 +15,7 @@ use sokmo_engine::arrival::{ARRIVAL_AGENT, Arrival, MAX_PROXIES, Network, Networ
 use super::server_visitors::agent_refusal;
 use super::site_domains::{self, DomainCheck, Domains, Seen};
 use crate::models::{AuditLog, Server, SetupStatus, Site, SitePolicy, User};
+use crate::support::writes::boxed_transaction;
 
 /// What stands in front of a server, as the addresses of a domain say it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -117,7 +118,7 @@ pub enum Saved {
 
 pub async fn save(user: &User, site: &Site, arrival: Arrival) -> laravel::Result<(Site, Saved)> {
     // Boxed: the row of a site is large, and a debug build would overflow a worker's stack.
-    Box::pin(db::transaction(async |_| {
+    Box::pin(boxed_transaction(async || {
         let (server, mut site) = site_domains::lock(site).await?;
         if site.removing() {
             invalid!(how => "This site is being removed.");
@@ -202,7 +203,7 @@ pub async fn remember(site: &Site, checks: &mut [DomainCheck]) -> laravel::Resul
     if !silent && with(&site.behind) == site.behind.0 {
         return Ok(());
     }
-    let known = db::transaction(async |_| {
+    let known = boxed_transaction(async || {
         let mut site = Site::query().lock_for_update().find_or_fail(site.id).await?;
         let mut next = with(&site.behind);
         let domains = Domains::of(&site);

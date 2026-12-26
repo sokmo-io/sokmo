@@ -115,6 +115,83 @@ async fn site_status_reports_scheduler_times_only_when_known(app: Application) -
 }
 
 #[laravel::test]
+async fn site_status_says_that_a_failed_setup_may_have_left_the_database_open(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let (mut site, _) = support::site_with_releases(&team, 0).await?;
+    let host = Server::factory()
+        .recycle(&team)
+        .create()
+        .name("db-east")
+        .role(ServerRole::Database)
+        .await?;
+    update!(site {
+        database: "server",
+        database_server_id: Some(host.id),
+        database_login_unsure: true,
+        setup_status: SetupStatus::Failed,
+        setup_error: "The disk is full",
+    })
+    .await?;
+    let token = AccessToken::issue(&user, "status", TokenScope::Read).await?;
+    let status = mcp(
+        &app,
+        Some(&token.plain_text),
+        call("site_status", json!({"site_id": site.id})),
+    )
+    .await
+    .json()["result"]["structuredContent"]
+        .clone();
+    assert_eq!(
+        status["setup"]["error"],
+        "The disk is full. The database on db-east may still be open to this site. Retry the setup, or remove the \
+         site to close it."
+    );
+    Ok(())
+}
+
+/// A deletion that stopped halfway leaves a setup that ended well and a first deploy that is refused.
+#[laravel::test]
+async fn site_status_says_that_a_site_without_a_sure_login_needs_its_setup(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let (mut site, _) = support::site_with_releases(&team, 0).await?;
+    let host = Server::factory()
+        .recycle(&team)
+        .create()
+        .role(ServerRole::Database)
+        .await?;
+    update!(site {
+        database: "server",
+        database_server_id: Some(host.id),
+        setup_status: SetupStatus::Ok,
+        setup_error: None::<String>,
+    })
+    .await?;
+    let token = AccessToken::issue(&user, "status", TokenScope::Read).await?;
+    for (unsure, network, words) in [
+        (true, Some("private"), Some("Sokmo cannot confirm")),
+        (false, None, Some("This site has no database")),
+        (false, Some("private"), None),
+    ] {
+        update!(site {
+            database_login_unsure: unsure,
+            database_network: network,
+        })
+        .await?;
+        let ask = call("site_status", json!({"site_id": site.id}));
+        let answer = mcp(&app, Some(&token.plain_text), ask).await;
+        let setup = answer.json()["result"]["structuredContent"]["setup"].clone();
+        let refused = app::actions::deployments::check_set_up(&site)
+            .err()
+            .map(|error| error.to_string());
+        assert_eq!(setup["error"].as_str(), refused.as_deref());
+        assert_eq!(setup["state"].as_str(), words.map(|_| "failed"));
+        assert_eq!(refused.is_some(), words.is_some());
+        assert!(refused.unwrap_or_default().starts_with(words.unwrap_or_default()));
+    }
+    Ok(())
+}
+
+#[laravel::test]
 async fn deployments_and_releases_say_what_built_them_when_known(app: Application) -> laravel::Result<()> {
     let (user, team) = support::owner().await?;
     let (site, mut releases) = support::site_with_releases(&team, 2).await?;

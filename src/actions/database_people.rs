@@ -21,6 +21,7 @@ use crate::models::{
 };
 use crate::services::commands;
 use crate::services::remote::{Connection, Remote};
+use crate::support::writes::boxed_transaction;
 
 /// The longest name of its own, so that the role is easy to type.
 const OWN_NAME: usize = 24;
@@ -80,7 +81,7 @@ async fn make(
     label: &str,
     access: LoginAccess,
 ) -> laravel::Result<AppLogin> {
-    let (site, mut login) = db::transaction(async |_| {
+    let (site, mut login) = boxed_transaction(async || {
         // A new site there takes its names under the same lock.
         kept_databases::lock_server(site).await?;
         let (site, switch) = locked(site).await?;
@@ -91,7 +92,7 @@ async fn make(
                 SWITCHING
             });
         }
-        if site.setup_status != SetupStatus::Ok {
+        if site.setup_status != SetupStatus::Ok || site.login_missing() {
             invalid!(login => "Finish the site setup first.");
         }
         let known = SiteDatabaseLogin::query()

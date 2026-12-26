@@ -16,7 +16,7 @@ use super::restore_tests;
 use crate::models::{ActorType, AuditLog, LineTone, PhpLeftover, PhpLine, Server, Site, SitePhpChange, User};
 use crate::services::jobs::{self, Next};
 use crate::services::remote::Remote;
-use crate::support::writes::won;
+use crate::support::writes::{boxed_transaction, won};
 
 const ACTION: &str = "server.php_remove";
 
@@ -77,7 +77,7 @@ pub(super) async fn left(server_id: u64, version: PhpVersion) -> laravel::Result
 
 /// Queues the removal. The server looks once more whether something uses the version.
 pub async fn remove(user: &User, site: &Site) -> laravel::Result<()> {
-    let queued = db::transaction(async |_| {
+    let queued = boxed_transaction(async || {
         let server = Server::query()
             .filter(Server::id.eq(site.server_id))
             .lock_for_update()

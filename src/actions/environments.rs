@@ -2,6 +2,7 @@
 //! to `shared/.env` on the server.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::net::IpAddr;
 
 use laravel::db;
 use laravel::model::update;
@@ -24,7 +25,7 @@ use crate::models::{
 use crate::services::commands;
 use crate::services::remote::{Connection, Remote};
 use crate::support::redact::worth_hiding;
-use crate::support::writes::once;
+use crate::support::writes::{boxed_transaction, once};
 
 #[laravel::input]
 #[validate(authorize(SitePolicy::update, route))]
@@ -269,7 +270,7 @@ async fn modify(
     change: impl FnOnce(&str, &mut Vec<String>) -> laravel::Result<String>,
 ) -> laravel::Result<()> {
     // Boxed: a site on two servers comes here in the middle of its setup, deep in the stack.
-    *site = Box::pin(db::transaction(async |_| {
+    *site = Box::pin(boxed_transaction(async || {
         let mut latest = Site::query()
             .filter(Site::id.eq(site.id) & Site::team_id.eq(site.team_id))
             .lock_for_update()
@@ -329,7 +330,7 @@ async fn save_checked(
         environment_id,
     };
     // Boxed: with the request around it, the future would be too large for the stack of a worker.
-    let result = Box::pin(db::transaction(async |_| {
+    let result = Box::pin(boxed_transaction(async || {
         let mut latest = databases::lock_placement(site).await?;
         if latest.environment_claimed || latest.revoking_database() {
             invalid!(key => "Wait for the current environment update to finish.");
@@ -758,7 +759,7 @@ pub(crate) async fn keep_pending_url(site: &mut Site) -> laravel::Result<()> {
 }
 
 pub(crate) async fn replace_database_url(remote: &dyn Remote, site: &mut Site) -> laravel::Result<()> {
-    let (claimed, host) = db::transaction(async |_| {
+    let (claimed, host) = boxed_transaction(async || {
         let mut latest = databases::lock_placement(site).await?;
         // Asked again: it was saved before the app started, and perhaps by an older panel.
         if keep_own_database(&mut latest).await? {
@@ -780,7 +781,7 @@ pub(crate) async fn replace_database_url(remote: &dyn Remote, site: &mut Site) -
         databases::revoke(&connection, claimed.database_identity()).await
     }
     .await;
-    *site = db::transaction(async |_| {
+    *site = boxed_transaction(async || {
         let mut latest = databases::finish_revoke(&claimed, result.is_ok()).await?;
         if result.is_ok() {
             let value = claimed
@@ -844,25 +845,52 @@ pub(super) async fn set_address(site: &mut Site, key: &str, url: &str) -> larave
         config.retain(|name| name != key);
         let mut environment = with_key(current, key, url);
         if php {
-            // PHP reads the authority of MySQL and MariaDB from a line of its own and not from the address.
-            let authority = ["mysql://", "mariadb://"]
-                .iter()
-                .find_map(|scheme| url.strip_prefix(scheme))
-                .and_then(|url| url.split(['?', '&']).find_map(|option| option.strip_prefix("ssl-ca=")));
-            let known = config.iter().any(|name| name == MYSQL_AUTHORITY);
-            config.retain(|name| name != MYSQL_AUTHORITY);
-            if let Some(file) = authority {
-                environment = with_key(&environment, MYSQL_AUTHORITY, file);
-                config.push(MYSQL_AUTHORITY.to_owned());
-            } else if known {
-                environment = without_key(&environment, MYSQL_AUTHORITY);
-            }
+            environment = with_authority_of(url, environment, config);
         }
         if !php || environment.lines().any(|line| environment_key(line) == Some("DB_URL")) {
             return Ok(environment);
         }
         config.push("DB_URL".to_owned());
         Ok(with_line(&environment, "DB_URL", PHP_DATABASE_URL))
+    })
+    .await
+}
+
+/// PHP reads the authority of MySQL and MariaDB from a line of its own and not from the address.
+fn with_authority_of(url: &str, environment: String, config: &mut Vec<String>) -> String {
+    let authority = ["mysql://", "mariadb://"]
+        .iter()
+        .find_map(|scheme| url.strip_prefix(scheme))
+        .and_then(|url| url.split(['?', '&']).find_map(|option| option.strip_prefix("ssl-ca=")));
+    let known = config.iter().any(|name| name == MYSQL_AUTHORITY);
+    config.retain(|name| name != MYSQL_AUTHORITY);
+    if let Some(file) = authority {
+        config.push(MYSQL_AUTHORITY.to_owned());
+        with_key(&environment, MYSQL_AUTHORITY, file)
+    } else if known {
+        without_key(&environment, MYSQL_AUTHORITY)
+    } else {
+        environment
+    }
+}
+
+/// Writes the login of the site's own database into the keys that Laravel PHP reads without a `DB_URL`. `url` is the
+/// same login as an address.
+pub(super) async fn set_parts(site: &mut Site, address: IpAddr, password: &str, url: &str) -> laravel::Result<()> {
+    let (host, name) = (address.to_string(), site.database_name());
+    modify(site, |current, config| {
+        let mut environment = current.to_owned();
+        for (key, value) in [
+            ("DB_HOST", host.as_str()),
+            ("DB_USERNAME", &name),
+            ("DB_PASSWORD", password),
+        ] {
+            if last_value(&environment, key).flatten().as_deref() != Some(value) {
+                environment = with_key(&environment, key, value);
+            }
+        }
+        config.retain(|key| key != "DB_PASSWORD");
+        Ok(with_authority_of(url, environment, config))
     })
     .await
 }

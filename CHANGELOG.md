@@ -15,6 +15,16 @@ hold. An update also no longer stops because the page with the signing key of th
 need, and the panel's scheduler no longer runs twice after an update that was cut off
 ([#635](https://github.com/sokmo-io/sokmo/issues/635)).
 
+**A site never gets ready with a closed database.** When a setup failed, Sokmo closed the login on the database server
+again. When the answer to that was lost, the next try took the login for open, called the site ready, and the app could
+not reach its database. Now Sokmo saves that the login is not sure before it asks the server, and the next setup makes it
+again with the same password. The site page says that the database may still be open, beside whatever stopped the last
+try, until a setup is done or the server confirms that it is closed. When a deletion stops after it closed the database,
+the page says that the site has none and offers the setup, and a first deploy waits for it. `site_status` for agents says
+so too. A setup never brings back a database that the app has left, and never closes a login that a running app may be
+using. When such a login is open at another address, the setup stops and says what to check. A Laravel PHP app that reads
+`DB_HOST` and the keys beside it gets its login there, and another `DATABASE_URL` stays as it is ([#826](https://github.com/sokmo-io/sokmo/issues/826)).
+
 **The panel has themes, and a new look at the start.** Settings, Appearance shows five, each as a small picture of the
 panel: Raised, Dark, Harbour, Light and Paper ([#228](https://github.com/sokmo-io/sokmo/issues/228)):
 

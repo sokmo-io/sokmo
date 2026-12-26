@@ -116,16 +116,6 @@ async fn names_of(site: &Site) -> laravel::Result<Vec<String>> {
     Ok(names)
 }
 
-/// The server dropped it. The site can still be there: its own server can fail after that.
-pub async fn dropped(site: &Site) -> laravel::Result<()> {
-    db::transaction(async |_| {
-        let server_id = lock_server(site).await?;
-        site.databases().delete().await?;
-        forget(server_id, site).await
-    })
-    .await
-}
-
 fn named(server_id: u64, site: &Site, names: &[String]) -> laravel::db::Builder<KeptDatabase> {
     KeptDatabase::query().filter(
         KeptDatabase::server_id.eq(server_id)
@@ -172,7 +162,7 @@ pub async fn take_next_name(
     tried: &mut Tried,
 ) -> laravel::Result<bool> {
     let reason = error.to_string();
-    if !refused(&reason) || site.current_release_id.is_some() || site.databases().exists().await? {
+    if !refused(&reason) || site.may_be_running() || site.databases().exists().await? {
         return Ok(false);
     }
     // PostgreSQL on the same server refuses before anything of the site is there. Elsewhere the server
@@ -242,7 +232,12 @@ pub async fn take_next_name(
                 &taken,
                 "_",
             );
-            update!(latest { database_role }).await?;
+            // Its server just said that nothing is open under the name before.
+            update!(latest {
+                database_role,
+                database_login_unsure: false,
+            })
+            .await?;
         }
         Ok(latest)
     })

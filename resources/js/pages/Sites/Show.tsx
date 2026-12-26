@@ -342,7 +342,8 @@ export default function SitesShow({
     const environmentPending = site.environment_status === 'pending';
     const setupStatus = site.setup_status ?? 'ok';
     // Before the first setup ends there is nothing to deploy to. Later a setup only writes new settings.
-    const setUp = setupStatus === 'ok' || Boolean(site.release_id);
+    const needsSetup = setupStatus === 'ok' && !site.removing && Boolean(database_host?.needs_setup);
+    const setUp = (setupStatus === 'ok' && !needsSetup) || Boolean(site.release_id);
     // Until the first deploy a checklist leads, and it holds the only deploy button.
     const beforeFirst = !site.release_id && !site.release_unknown && deployments.length === 0;
     const setupBusy = setupStatus === 'running' || setupStatus === 'pending';
@@ -952,21 +953,45 @@ export default function SitesShow({
                     role="alert"
                     title="Site deletion failed"
                     actions={
-                        canManage &&
-                        canRemove && (
-                            <RemoveSite
-                                site={site}
-                                database={database_choice}
-                                databaseHost={database_host}
-                                databaseCopy={database_copy}
-                                otherCopies={database_copies}
-                                access={ssh_access}
-                                insteadSites={instead_sites}
-                            />
+                        canManage && (
+                            <>
+                                {needsSetup && (
+                                    <Button
+                                        size="sm"
+                                        variant="default"
+                                        icon="settings"
+                                        onClick={() => runSetup()}
+                                        loading={settingUp || setupAsked > 0}
+                                        loadingText="Starting"
+                                    >
+                                        Run setup
+                                    </Button>
+                                )}
+                                {canRemove && (
+                                    <RemoveSite
+                                        site={site}
+                                        database={database_choice}
+                                        databaseHost={database_host}
+                                        databaseCopy={database_copy}
+                                        otherCopies={database_copies}
+                                        access={ssh_access}
+                                        insteadSites={instead_sites}
+                                    />
+                                )}
+                            </>
                         )
                     }
                 >
                     {site.removal_error}
+                    {needsSetup && (
+                        <>
+                            {' '}
+                            {database_host?.may_be_open
+                                ? 'This site may have no database until its setup runs again.'
+                                : 'This site has no database until its setup runs again.'}
+                            {setupError && ` ${setupError}`}
+                        </>
+                    )}
                 </Banner>
             )}
 
@@ -1201,7 +1226,7 @@ export default function SitesShow({
                     </FormLayout>
                 ) : beforeFirst ? (
                     <FirstDeploy
-                        site={site}
+                        site={needsSetup ? { ...site, setup_status: 'failed' } : site}
                         keys={env_keys.length}
                         canManage={canManage}
                         canDeploy={canDeploy}
@@ -2046,6 +2071,12 @@ function SetupBanner({
                     >
                         <OutputText text={error} />
                     </pre>
+                )}
+                {status !== 'running' && databaseHost?.may_be_open && (
+                    <p className="text-ui">
+                        The database on {databaseHost.name} may still be open to this site. Retry the setup, or remove
+                        the site to close it.
+                    </p>
                 )}
                 {hostKey && (
                     <p className="text-sm font-medium">

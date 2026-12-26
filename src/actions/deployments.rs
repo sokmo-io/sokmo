@@ -171,7 +171,7 @@ pub fn check_set_up(site: &Site) -> Result<(), NotSetUp> {
         return Ok(());
     }
     match site.setup_status {
-        SetupStatus::Ok => Ok(()),
+        SetupStatus::Ok => login_reason(site).map_or(Ok(()), |reason| Err(NotSetUp(reason))),
         SetupStatus::Failed => Err(NotSetUp(
             "The setup of this site failed. Fix it on the site page, then deploy.",
         )),
@@ -179,6 +179,15 @@ pub fn check_set_up(site: &Site) -> Result<(), NotSetUp> {
             Err(NotSetUp("This site is still being set up. Deploy when that is done."))
         }
     }
+}
+
+/// Why a site whose setup ended well needs another one: a deletion closed the login of its database and then stopped.
+pub fn login_reason(site: &Site) -> Option<&'static str> {
+    site.login_missing().then_some(if site.database_login_unsure {
+        "Sokmo cannot confirm that this site can use its database. Run its setup again on the site page, then deploy."
+    } else {
+        "This site has no database until its setup runs again. Run it on the site page, then deploy."
+    })
 }
 
 #[derive(Debug, thiserror::Error)]

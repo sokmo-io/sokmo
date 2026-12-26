@@ -308,6 +308,13 @@ impl OwnDatabase {
         self.is_at(&environments::last_value(environment, key)??, php)
     }
 
+    /// Whether PHP uses it through `DB_HOST` and the keys beside it. Laravel reads them only without a `DB_URL`.
+    pub fn is_in_parts(&self, environment: &str, php: bool) -> bool {
+        let address = environments::last_value(environment, "DB_URL");
+        php && address.is_none_or(|address| address.as_deref() == Some(""))
+            && self.is_used(environment, php) == Some(true)
+    }
+
     /// Whether an app with this environment uses it. `None` when it cannot be told.
     pub fn is_used(&self, environment: &str, php: bool) -> Option<bool> {
         if !php {

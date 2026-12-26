@@ -55,7 +55,7 @@ async fn live(team: &Team, agent: &str) -> laravel::Result<Site> {
     Ok(site)
 }
 
-fn versions(installed: &[&str], site: Option<(u64, &str)>) -> FakeResponse {
+pub(crate) fn versions(installed: &[&str], site: Option<(u64, &str)>) -> FakeResponse {
     let versions: Vec<_> = installed
         .iter()
         .map(|version| {
