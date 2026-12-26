@@ -87,6 +87,9 @@ pub struct SiteUsage {
     /// and changed back in between.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failures_since: Option<u64>,
+    /// Bytes of `laravel.log`, which nothing makes smaller. The first agents that count leave it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_file: Option<u64>,
     /// The last [`DAYS`].
     #[serde(flatten)]
     pub usage: PhpUsage,

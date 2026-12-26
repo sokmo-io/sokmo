@@ -20,6 +20,14 @@ refuses an agent version without one.
   Sokmo makes that key on the server, and another one could not read what the app encrypted with it
   ([#906](https://github.com/sokmo-io/sokmo/issues/906)).
 
+**A pasted `.env` no longer takes the log away.** Laravel's example file has `LOG_CHANNEL=stack`. Pasted into a site, it
+sent the errors to a file that grows without a limit, and the Logs tab stayed empty. Now the paste leaves such a channel
+out and says why. A person can still tick it. An app in Rust does not start with a channel that it does not know, and the
+paste says that too. When a site writes its log elsewhere, the Logs tab says where, how large the file is, and
+**Show errors here** brings it back. Until the app uses the new settings, the tab says so. The same place
+says when mail is only written to the log and reaches nobody
+([#856](https://github.com/sokmo-io/sokmo/issues/856)).
+
 **Sokmo copies itself every night, and gives you a recovery file.** When the panel's server is lost, these two bring Sokmo
 back on a new one ([#35](https://github.com/sokmo-io/sokmo/issues/35)). For the owner of the panel, on **Backups**:
 
@@ -2014,6 +2022,8 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 
 ### 0.17.0 — not published
 
+- `php usage` gives the size of the site's `laravel.log` (`log_file`), when the site wrote that file itself. A link in its
+  place does not count, and nothing in the file is read ([#856](https://github.com/sokmo-io/sokmo/issues/856)).
 - `db copies` lists the databases beside the one of a site: name, size and the job that made each one. It only reads, and it
   goes by the comment that the agent writes on a copy, not by the name. A database whose name looks like a copy but has no
   such comment stands in a list of its own, `unmarked`. Other databases of the site's user are in `others`. It also names

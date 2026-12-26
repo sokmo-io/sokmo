@@ -8,6 +8,7 @@ use laravel::validation::invalid;
 use serde::Serialize;
 
 use super::environments::{self, UpdateEnvironment};
+use super::log_channels;
 use crate::models::{Runtime, SetupStatus, Site, User, environment_key};
 
 #[laravel::input]
@@ -76,6 +77,10 @@ pub fn compare(site: &Site, pasted: &[PastedKey]) -> Vec<Comparison> {
         environments::baseline(site, None)
     };
     let backed_up = site.uses_program();
+    let pasted_value = |name: &str| {
+        let entry = pasted.iter().find(|entry| entry.key == name)?;
+        Some(entry.value.clone())
+    };
     pasted
         .iter()
         .map(|entry| {
@@ -101,6 +106,7 @@ pub fn compare(site: &Site, pasted: &[PastedKey]) -> Vec<Comparison> {
             };
             let hold = match key {
                 "SERVER_HOST" | "SERVER_PORT" => Some("Sokmo sets this itself and ignores the one in .env."),
+                "LOG_CHANNEL" | "LOG_STACK" => log_channels::takes_away(site, key, pasted_value),
                 _ if state != Difference::Changed => None,
                 _ if own_database && backed_up => {
                     Some("Sokmo sets this for the site’s own database, and backs up only that one.")

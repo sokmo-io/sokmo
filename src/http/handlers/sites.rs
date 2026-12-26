@@ -18,6 +18,7 @@ use crate::actions::database_answers::SiteDatabaseStopped;
 use crate::actions::database_programs::{NewProgram, Refusals, guest_refusals};
 use crate::actions::environments::PlainSettings;
 use crate::actions::health::Unchecked;
+use crate::actions::log_channels::AppOutput;
 use crate::actions::php_extensions::SiteExtensions;
 use crate::actions::php_settings::PhpValues;
 use crate::actions::php_usage::PhpLimit;
@@ -879,6 +880,12 @@ pub async fn show(
             daemons => inertia::lazy(async move || daemons(site_id).await),
             live_logs => inertia::lazy(page.callback(async |page| {
                 Ok::<_, laravel::Error>(crate::actions::log_sources::follows_sites(&page.with_server().await?.server))
+            })),
+            app_output => inertia::lazy(page.callback(async move |page| {
+                if !matches!(tab, SiteTab::Logs) {
+                    return Ok(None);
+                }
+                AppOutput::load(&page.site).await
             })),
             pulse => inertia::lazy(async move || pulse(site_id).await),
             answers_day => inertia::lazy(async move || AnswerTimes::load(site_id, Range::Day).await),

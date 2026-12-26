@@ -180,6 +180,11 @@ pub trait Host {
         fastcgi::fpm_status(socket, owner, limit)
     }
 
+    /// See [`usage::file_size`].
+    fn file_size(&self, path: &str, owner: u32) -> Option<u64> {
+        usage::file_size(path.as_ref(), owner)
+    }
+
     /// See [`usage::take_requests`].
     fn requests(&self, path: &str, owner: u32) -> Result<usage::Requests> {
         usage::take_requests(path, owner)

@@ -886,6 +886,17 @@ export interface PasswordChange {
     at: string;
 }
 
+/** What an app does not write to the log that Sokmo shows, and mail that nobody gets. */
+export interface AppOutput {
+    /** Where the log goes instead. `unknown`: the app has no such channel and does not start. */
+    log: 'file' | 'days' | 'elsewhere' | 'unknown' | null;
+    /** Bytes of the one file, when the server said it lately. */
+    size: number | null;
+    mail: 'log' | 'unset' | null;
+    /** The log settings are saved, and the app does not use them yet. */
+    waiting: boolean;
+}
+
 /** Requests that PHP ended in the last days, for the worst limit. */
 export interface PhpLimit {
     of: 'memory' | 'seconds';
@@ -913,6 +924,8 @@ export interface SiteShowPageProps {
     app_news?: AppNews | null;
     /** Null while no request ran into a limit since the values changed. */
     php_limit?: PhpLimit | null;
+    /** Only on the Logs tab, once the site is set up. */
+    app_output?: AppOutput | null;
     deployments: DeploymentRow[];
     daemons: Daemon[];
     /** Whether the server's agent can follow a log, so the Logs tab gets it as one stream. */

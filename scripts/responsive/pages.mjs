@@ -2607,6 +2607,18 @@ export function pages({
             answers: { '/logs/stream': liveLogOf(lines, reason) },
         })),
         {
+            name: 'site-logs-in-a-file',
+            path: `/sites/${longSite}/logs`,
+            props: { live_logs: false, app_output: { log: 'file', size: 1.2e9, mail: 'log', waiting: false } },
+            answers: { '/logs/lines': { lines: [], cursor: null, missing: false } },
+        },
+        {
+            name: 'site-logs-no-mail',
+            path: `/sites/${longSite}/logs`,
+            props: { live_logs: true, app_output: { log: null, size: null, mail: 'unset', waiting: true } },
+            answers: { '/logs/stream': liveLogOf(busyLog) },
+        },
+        {
             name: 'site-logs-empty',
             path: `/sites/${longSite}/logs`,
             props: { live_logs: false },

@@ -312,6 +312,7 @@ mod tests {
             .map(|site| SiteUsage {
                 log_read_at: Some(1_766_556_000),
                 failures_since: Some(1_766_556_000),
+                log_file: Some(1_200_000_000),
                 site,
                 read_at: 1_766_556_000,
                 running: Some(4),
