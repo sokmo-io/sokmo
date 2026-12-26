@@ -59,6 +59,13 @@ panel when you install it there. Sokmo never changes a database that exists: its
 restore gives a new one with the same encoding, so that every old backup still comes back
 ([#880](https://github.com/sokmo-io/sokmo/issues/880)).
 
+**When the first address of a name does not answer, Sokmo tries the next one.** Before the panel calls an address that
+somebody typed, it checks every address behind the name, but it then used only the first. A panel with an IPv6 address and
+no working way out over IPv6 could not reach a backup storage, a webhook, the sign of life, a site's icon or the domain of a
+status page, although IPv4 worked. Now it tries up to three addresses of each kind, all of them checked, and the time for
+the connection is shared between them. One private address still refuses the whole name
+([#881](https://github.com/sokmo-io/sokmo/issues/881)).
+
 **After an update of the panel that was cut off, PostgreSQL gets its security updates again.** During an update the
 database packages are on hold, so that the database does not restart. When the power went in between, the hold stayed, and
 nothing showed it. Now it ends however the update ends, at the latest at the next start of the server. When another

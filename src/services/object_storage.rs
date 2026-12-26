@@ -18,7 +18,7 @@ use laravel::http::client::{self, PendingRequest, reqwest};
 use laravel::stream::TryStreamExt;
 use sha2::{Digest, Sha256};
 use sokmo_engine::job::MAX_PARTS;
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout};
 use url::Url;
 
 use crate::models::{StorageConnection, StorageKeys};
@@ -342,7 +342,7 @@ impl<'a> Bucket<'a> {
     /// Reads the whole object back: its size and its SHA-256 sum. An answer that stops for a while
     /// is an error.
     pub async fn sum(&self, key: &str) -> Result<(u64, String), StorageError> {
-        let request = self.prepare(Operation::Read, key, "", &[])?.timeout(TIMEOUT);
+        let request = self.prepare(Operation::Read, key, "", &[], TIMEOUT)?;
         let answer = async {
             let response = request.stream().await?;
             let status = response.status().as_u16();
@@ -484,6 +484,7 @@ impl<'a> Bucket<'a> {
         key: &str,
         query: &str,
         body: &[u8],
+        time: Duration,
     ) -> Result<PendingRequest, StorageError> {
         let url = self.url(key, query);
         let mut request = match operation {
@@ -500,9 +501,10 @@ impl<'a> Bucket<'a> {
             request = request.header(&name, value);
         }
         if let Some(host) = &self.host {
-            request = host.pin(request);
+            request = host.pin(request, Instant::now() + time);
         }
         Ok(request
+            .timeout(time)
             .redact_url()
             .header("accept-encoding", "identity")
             .configure_transport(|transport| transport.no_proxy().redirect(reqwest::redirect::Policy::none())))
@@ -510,17 +512,17 @@ impl<'a> Bucket<'a> {
 
     /// The answer's body, the object's length for [`Operation::Size`], or the tag of a part.
     async fn send(&self, operation: Operation, key: &str, query: &str, body: &[u8]) -> Result<String, StorageError> {
-        let request = self.prepare(operation, key, query, body)?;
         let (time, limit) = match operation {
             Operation::Complete => (COMPLETE_TIMEOUT, ANSWER_LIMIT),
             Operation::WritePart => (PART_TIMEOUT, ANSWER_LIMIT),
             Operation::ListParts | Operation::ListUploads => (TIMEOUT, LIST_LIMIT),
             _ => (TIMEOUT, ANSWER_LIMIT),
         };
+        let request = self.prepare(operation, key, query, body, time)?;
 
         // The streaming client's own timeout resets for each chunk.
         let answer = timeout(time, async {
-            let response = request.timeout(time).stream().await?;
+            let response = request.stream().await?;
             let status = response.status().as_u16();
             if operation == Operation::Size && status == 200 {
                 let length = response.header("content-length").unwrap_or_default();

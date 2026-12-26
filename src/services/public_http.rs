@@ -1,12 +1,21 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
+use std::time::Duration;
 
 use laravel::config::app::Environment;
 use laravel::container::singleton;
 use laravel::http::client::PendingRequest;
+use laravel::http::client::reqwest::ClientBuilder;
 use laravel::task;
+use tokio::time::Instant;
 use url::{Host, Url};
 
 use crate::config::sokmo::Sokmo;
+
+/// How long the client waits for a connection when a request may take longer.
+const LONGEST_CONNECT: Duration = Duration::from_secs(10);
+
+/// How many addresses of IPv4, and how many of IPv6, a request tries.
+const MOST_TRIED: usize = 3;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ResolveError {
@@ -54,13 +63,14 @@ impl Resolver {
         };
         let port = url.port_or_known_default().unwrap_or(443);
         let addresses = self.lookup(name, port).await?;
-        let Some(&first) = addresses.first() else {
+        if addresses.is_empty() {
             return Err(ResolveError::Unresolved(name.to_owned()));
-        };
+        }
+        // Also one that is not tried later.
         if addresses.iter().any(|address| !is_public_ip(address.ip())) {
             return Err(ResolveError::Blocked);
         }
-        Ok(PublicHost(Some((name.to_owned(), first))))
+        Ok(PublicHost(Some((name.to_owned(), first_few(addresses)))))
     }
 
     async fn lookup(&self, name: &str, port: u16) -> Result<Vec<SocketAddr>, ResolveError> {
@@ -82,13 +92,46 @@ impl Resolver {
     }
 }
 
-pub struct PublicHost(Option<(String, SocketAddr)>);
+/// The addresses that a request tries, each of them once. They share the time for the connection, so with ten of them
+/// a server far away would get too little.
+pub fn first_few(addresses: impl IntoIterator<Item = SocketAddr>) -> Vec<SocketAddr> {
+    let mut few = Vec::new();
+    for address in addresses {
+        let same_kind = few
+            .iter()
+            .filter(|kept: &&SocketAddr| kept.is_ipv4() == address.is_ipv4());
+        if same_kind.count() < MOST_TRIED && !few.contains(&address) {
+            few.push(address);
+        }
+    }
+    few
+}
+
+/// How long all addresses together may take, for a request that has to be done then.
+pub fn time_to_connect(until: Instant) -> Duration {
+    until.duration_since(Instant::now()).min(LONGEST_CONNECT)
+}
+
+/// A name with the addresses that were checked. None for a URL that has an address and no name.
+pub struct PublicHost(Option<(String, Vec<SocketAddr>)>);
 
 impl PublicHost {
-    pub fn pin(&self, request: PendingRequest) -> PendingRequest {
-        match self.0.clone() {
-            Some((name, address)) => request.configure_transport(move |transport| transport.resolve(&name, address)),
-            None => request,
+    /// The request goes only to an address that was checked, without a second lookup. When one takes no connection,
+    /// the client tries the next. `until` is when the whole request has to be done. A lookup that belongs to the same
+    /// limit has used some of the time already.
+    pub fn pin(&self, request: PendingRequest, until: Instant) -> PendingRequest {
+        let host = Self(self.0.clone());
+        request.configure_transport(move |transport| host.prepare(transport, until))
+    }
+
+    fn prepare(&self, transport: ClientBuilder, until: Instant) -> ClientBuilder {
+        match &self.0 {
+            // The client divides the time for the connection by the number of addresses. With more time than the
+            // request has, the first one would take all of it.
+            Some((name, addresses)) => transport
+                .connect_timeout(time_to_connect(until))
+                .resolve_to_addrs(name, addresses),
+            None => transport,
         }
     }
 }
@@ -278,6 +321,123 @@ mod tests {
         }
         assert!(!gives_credentials("10.0.0.4".parse().unwrap()));
         assert!(!gives_credentials("169.254.7.7".parse().unwrap()));
+    }
+
+    fn checked(name: &str, addresses: &[SocketAddr]) -> PublicHost {
+        PublicHost(Some((name.to_owned(), addresses.to_vec())))
+    }
+
+    /// A server for one request, on this machine.
+    async fn answering() -> SocketAddr {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let _ = stream.read(&mut [0; 1024]).await;
+            let answer = b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n";
+            let _ = stream.write_all(answer).await;
+        });
+        address
+    }
+
+    /// An address of this machine that never answers a new connection, as a firewall does: nobody takes the ones that
+    /// wait, and there is no room for one more. It lasts as long as the sockets.
+    async fn silent() -> (SocketAddr, tokio::net::TcpListener, Vec<tokio::net::TcpStream>) {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind(SocketAddr::from(([127, 0, 0, 1], 0))).unwrap();
+        let listener = socket.listen(1).unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut waiting = Vec::new();
+        for _ in 0..64 {
+            let next = tokio::net::TcpStream::connect(address);
+            match tokio::time::timeout(Duration::from_millis(300), next).await {
+                Ok(stream) => waiting.push(stream.unwrap()),
+                Err(_) => return (address, listener, waiting),
+            }
+        }
+        panic!("{address} takes every connection");
+    }
+
+    /// Nobody can look up this name, so an answer also shows that the client asked nobody.
+    #[tokio::test]
+    async fn an_address_that_does_not_answer_leaves_time_for_the_next_one() {
+        let closed = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let (silent, _listener, _waiting) = silent().await;
+        for dead in [closed, silent] {
+            let host = checked("shop.example.invalid", &[dead, answering().await]);
+            let (start, limit) = (Instant::now(), Duration::from_secs(2));
+            let transport = host.prepare(ClientBuilder::new().no_proxy(), start + limit);
+            let request = transport.build().unwrap().get("http://shop.example.invalid/");
+            let answer = request.timeout(limit).send().await;
+            assert_eq!(answer.unwrap().status(), 204, "{dead}");
+            // The silent one had its half.
+            assert_eq!(start.elapsed() > limit / 3, dead == silent, "{dead}");
+        }
+        let client = checked("shop.example.invalid", &[closed])
+            .prepare(ClientBuilder::new().no_proxy(), Instant::now() + LONGEST_CONNECT);
+        let answer = client
+            .build()
+            .unwrap()
+            .get("http://other.example.invalid/")
+            .send()
+            .await;
+        assert!(answer.unwrap_err().is_connect());
+    }
+
+    #[tokio::test]
+    async fn every_address_is_checked_and_a_few_of_each_kind_are_tried() {
+        let url = Url::parse("https://shop.example.com:8443/").unwrap();
+        let resolve = async |answers: &[&str]| {
+            let answers = answers.iter().map(|ip| ip.parse().unwrap()).collect();
+            Resolver::fake(answers).resolve(&url).await
+        };
+        let kept = |host: PublicHost| host.0.unwrap().1.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let two = resolve(&["203.0.113.8", "2001:db8::8"]).await.unwrap();
+        assert_eq!(kept(two), ["203.0.113.8:8443", "[2001:db8::8]:8443"]);
+        let many = [
+            "203.0.113.1",
+            "203.0.113.2",
+            "203.0.113.3",
+            "203.0.113.4",
+            "2001:db8::1",
+            "203.0.113.5",
+        ];
+        assert_eq!(
+            kept(resolve(&many).await.unwrap()),
+            [
+                "203.0.113.1:8443",
+                "203.0.113.2:8443",
+                "203.0.113.3:8443",
+                "[2001:db8::1]:8443"
+            ]
+        );
+        // Some resolvers give an address more than once.
+        let again = [
+            "203.0.113.1",
+            "203.0.113.1",
+            "203.0.113.1",
+            "203.0.113.2",
+            "203.0.113.1",
+        ];
+        assert_eq!(
+            kept(resolve(&again).await.unwrap()),
+            ["203.0.113.1:8443", "203.0.113.2:8443"]
+        );
+        // One that would not be tried counts too.
+        for private in ["10.0.0.4", "127.0.0.1", "169.254.169.254", "fd00::1", "::ffff:10.0.0.4"] {
+            for place in 0..=many.len() {
+                let mut answers = many.to_vec();
+                answers.insert(place, private);
+                let refused = resolve(&answers).await;
+                assert!(matches!(refused, Err(ResolveError::Blocked)), "{private} at {place}");
+            }
+        }
+        assert!(matches!(resolve(&[]).await, Err(ResolveError::Unresolved(_))));
     }
 
     #[test]
