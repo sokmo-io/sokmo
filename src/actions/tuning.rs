@@ -23,6 +23,7 @@ use sokmo_engine::look::LoginLook;
 use sokmo_engine::{DeployOptions, RunnerError, SiteTarget};
 use sokmo_mcp::AppCommand;
 
+use super::environments::NoAppKey;
 use super::php_versions::{agent_refusal, away, server_at_work, site_at_work};
 use super::{agent_updates, databases, environments, health, sites};
 use crate::jobs::TuneServer;
@@ -614,12 +615,12 @@ enum Not {
 
 /// Why the new address does not stay.
 enum Failed {
+    /// Nothing was written.
+    Before(Not),
     /// Something was written.
     Back(String),
     /// Nobody knows what the server did, or still does.
     NoAnswer,
-    /// Nothing was written.
-    NotOurs,
     /// Another worker has the run.
     Lost,
 }
@@ -840,18 +841,14 @@ impl Run {
         };
         let opened = match Box::pin(self.look(remote, held, &place)).await {
             Ok(opened) => opened,
-            Err(Not::AtAll(reason)) => return self.end(held, End::Left(reason)).await,
-            Err(Not::Now(reason)) => {
-                self.set_down(held).await?;
-                return Ok(After::Wait(reason));
-            }
+            Err(not) => return self.not_tried(held, not).await,
         };
         self.goes_on().await?;
         let tried = Box::pin(self.try_new(remote, options, held, &place, opened)).await;
         let lost = matches!(tried, Err(Failed::NoAnswer));
         let reason = match tried {
             Ok(()) => return self.end(held, End::Done).await,
-            Err(Failed::NotOurs) => return self.end(held, End::Left(NOT_OURS.into())).await,
+            Err(Failed::Before(not)) => return self.not_tried(held, not).await,
             Err(Failed::Lost) => return Ok(After::Wait(String::new())),
             Err(Failed::Back(reason)) => reason,
             Err(Failed::NoAnswer) => NO_ANSWER.into(),
@@ -859,6 +856,28 @@ impl Run {
         // Saved first, so that the page says it and a later worker knows why.
         self.turn_back(held, &reason, lost).await?;
         Box::pin(self.put_back(remote, dns, options, held, &reason)).await
+    }
+
+    async fn not_tried(&self, held: &Held, not: Not) -> laravel::Result<After> {
+        match not {
+            Not::AtAll(reason) => self.end(held, End::Left(reason)).await,
+            Not::Now(reason) => {
+                self.set_down(held).await?;
+                Ok(After::Wait(reason))
+            }
+        }
+    }
+
+    /// For an error from before anything was written.
+    fn unread(&self, error: &laravel::Error) -> Not {
+        if error.is::<environments::NoAnswer>() {
+            return Not::Now(self.away());
+        }
+        if error.is::<environments::EnvNotKnown>() {
+            return Not::AtAll(NOT_OURS.into());
+        }
+        let said = environments::told(error);
+        Not::AtAll(said.unwrap_or_else(|| "Sokmo could not read the environment on the server.".into()))
     }
 
     fn away(&self) -> String {
@@ -951,13 +970,9 @@ impl Run {
         let not = |reason: &str| Not::AtAll(reason.to_owned());
         let now = || Not::Now(self.away());
         let mut site = held.site.clone();
-        environments::take_app_key(app, &mut site).await.map_err(|error| {
-            if error.is::<environments::NoAnswer>() {
-                now()
-            } else {
-                not("Sokmo could not read the environment on the server.")
-            }
-        })?;
+        environments::take_app_key(app, &mut site)
+            .await
+            .map_err(|error| self.unread(&error))?;
         let down = |place: &str| {
             let path = &site.health_path;
             Not::AtAll(format!("{path} did not answer with 200{place} before the change."))
@@ -1040,6 +1055,10 @@ impl Run {
         let Some(environment) = turned(&site, self.direction.to()) else {
             return back(Stay::OwnAddress.meanwhile());
         };
+        // From the write on, a site that does not work needs a way back.
+        let lines = environments::same_app_key(app, &site, &environment)
+            .await
+            .map_err(|error| Failed::Before(self.unread(&error)))?;
         let tried = self.with_rows(held, async |_, mut row| {
             update!(row { write_tried: true }).await?;
             Ok(())
@@ -1048,10 +1067,14 @@ impl Run {
         if tried.await.is_err() || !self.is_mine().await {
             return Err(Failed::Lost);
         }
-        if let Err(error) = environments::replace(app, &site, &environment, &[environments::contents(&site)]).await {
-            return if error.is::<environments::EnvNotKnown>() {
-                Err(Failed::NotOurs)
-            } else if error.is::<environments::EnvCutOff>() || error.is::<RunnerError>() {
+        let known = [environments::contents(&site)];
+        if let Err(error) = environments::replace(app, &site, &environment, &known, Some(lines)).await {
+            return if error.is::<environments::EnvNotKnown>() || error.is::<NoAppKey>() {
+                Err(Failed::Before(self.unread(&error)))
+            } else if error.is::<environments::NoAnswer>()
+                || error.is::<environments::EnvCutOff>()
+                || error.is::<RunnerError>()
+            {
                 Err(Failed::NoAnswer)
             } else {
                 back("Sokmo could not write the environment on the server.")
@@ -1128,11 +1151,17 @@ impl Run {
         let new = turned(&site, self.direction.to());
         // Nobody knows which of the two is there.
         let known: Vec<&str> = std::iter::once(old).chain(new.as_deref()).collect();
-        if let Err(error) = environments::replace(app, &site, old, &known).await {
+        if let Err(error) = environments::replace(app, &site, old, &known, None).await {
             if error.is::<environments::EnvNotKnown>() {
                 let reason =
                     format!("{reason} Somebody changed its .env on the server meanwhile, so Sokmo left it alone.");
                 return self.end(held, End::Changed(reason)).await;
+            }
+            // Only a person can repair that line, so to wait for it would hold up the run for ever.
+            if let Some(line) = error.downcast_ref::<NoAppKey>()
+                && !matches!(line, NoAppKey::Moves)
+            {
+                return self.end(held, End::Changed(format!("{reason} {line}"))).await;
             }
             return self.park(held).await;
         }

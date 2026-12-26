@@ -197,8 +197,9 @@ impl RunDeployment {
             tracing::warn!(site_id = site.id, %error, "could not read kept releases");
             actions::releases::read_soon(site.id).await;
         }
-        // The first deploy makes the key on the server, and a restored database cannot be read without it.
-        if matches!(&result, Ok((ending, _)) if ending.status == DeploymentStatus::Succeeded)
+        // A deploy makes a key when the server has none, and a restored database cannot be read without it. One that
+        // failed later may have used it in a migration. The panel can have an older one.
+        if result.is_ok()
             && let Ok(connection) = &connection
             && let Err(error) = Box::pin(actions::environments::take_app_key(connection, &mut site.clone())).await
         {

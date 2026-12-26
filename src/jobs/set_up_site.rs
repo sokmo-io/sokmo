@@ -388,7 +388,17 @@ async fn set_up(remote: &dyn Remote, site: &mut Site) -> laravel::Result<()> {
     progress(site, "environment").await;
     // The plan writes `.env` only when the server has none; writing it again keeps the server in
     // step with the panel when the setup runs a second time.
-    Box::pin(environments::push(&connection, site)).await
+    Box::pin(push_again(&connection, site)).await
+}
+
+/// The first file is on the server by now, so what stops this step must not sound as if nothing were there.
+async fn push_again(connection: &Connection, site: &mut Site) -> laravel::Result<()> {
+    environments::push(connection, site)
+        .await
+        .map_err(|error| match environments::told(&error) {
+            Some(said) => laravel::Error::msg(format!("The first shared/.env is there already. {said}")),
+            None => error,
+        })
 }
 
 /// Agents before 0.17 say it in other words.
@@ -470,7 +480,7 @@ async fn agent_files(connection: &Connection, site: &mut Site) -> laravel::Resul
     let directories = sokmo_engine::site::agent_directories(&site.target()?, environment)?;
     commands::require(connection, &directories).await?;
     progress(site, "environment").await;
-    environments::push(connection, site).await
+    push_again(connection, site).await
 }
 
 /// Whether the setup made the database and stopped before it saved the address. A site that went live

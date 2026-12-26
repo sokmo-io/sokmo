@@ -1,3 +1,4 @@
+pub(crate) mod app_key;
 pub mod first_run;
 pub mod fonts;
 pub mod look;

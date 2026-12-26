@@ -232,6 +232,12 @@ async fn sites(closed: &mut Closed) -> laravel::Result<()> {
     })
     .await?;
     closed.push(("environment changes", ended));
+    // The write that a person agreed to may have gone out after the copy, and a question of before is no longer the same.
+    update!(Site::query() {
+        app_key_replaces: None::<String>,
+        app_key_revision: Some(laravel::str::uuid()),
+    })
+    .await?;
     let ended = update!(Site::query().filter(Site::removing_at.is_not_null()) {
         removing_at: None::<Timestamp>,
         removal_id: None::<Uuid>,

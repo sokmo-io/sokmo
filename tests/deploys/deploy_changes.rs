@@ -444,6 +444,7 @@ async fn the_diary_keeps_whether_a_key_was_new_and_no_value(app: Application) ->
         kind: None,
         remove: false,
         restart: false,
+        replace_app_key: None,
         written: None,
     };
     Box::pin(environments::save(

@@ -131,7 +131,7 @@ export function siteParts(site: SiteDetail): PlacePart<SiteTab>[] {
     } = site.to_look_at ?? {};
     const problems: Partial<Record<SiteTab, number>> = {
         deployments: Number(deploy),
-        environment: Number(site.environment_status === 'failed'),
+        environment: Number(site.environment_status === 'failed') + Number(site.app_key_kept ?? false),
         backups: Number(backup) + Number(restore_test),
         queue: Number(worker),
         protection: Number(protection),

@@ -6,26 +6,32 @@ use std::net::IpAddr;
 use std::sync::LazyLock;
 
 use laravel::db;
-use laravel::model::update;
+use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::rate_limit::{self, Limit};
-use laravel::time::ToSpan;
-use laravel::validation::invalid;
+use laravel::str::Uuid;
+use laravel::time::{Timestamp, ToSpan};
+use laravel::validation::{InvalidInput, invalid};
 use regex::Regex;
 use serde::Serialize;
 use serde_json::json;
-use sokmo_engine::{ENV_NOT_KNOWN, ENV_NOT_REPLACED, RemoteCommand, env_replace_command, env_write_command};
+use sha2::{Digest, Sha256};
+use sokmo_engine::{
+    ENV_KEY_MOVED, ENV_NOT_KNOWN, ENV_NOT_REPLACED, ENV_UNCHANGED, RemoteCommand, app_key_command, env_replace_command,
+    env_write_command,
+};
 use sokmo_mcp::{EnvKey, EnvType};
 
 use super::database_logins::OwnDatabase;
 use super::databases;
 use crate::jobs::PushEnvironment;
 use crate::models::{
-    AuditLog, Deployment, DeploymentStatus, KeyChange, Runtime, Server, SetupStatus, Site, SitePolicy, SiteStatus,
-    StorageConnection, User, environment_key,
+    ActorType, AuditLog, Deployment, DeploymentStatus, KeyChange, Runtime, Server, SetupStatus, Site, SitePolicy,
+    SiteStatus, StorageConnection, User, environment_key,
 };
 use crate::services::commands;
 use crate::services::remote::{Connection, Remote};
+use crate::support::app_key::{self, Given};
 use crate::support::redact::worth_hiding;
 use crate::support::writes::{boxed_transaction, once};
 
@@ -43,6 +49,10 @@ pub struct UpdateEnvironment {
     pub remove: bool,
     #[serde(default)]
     pub restart: bool,
+    /// The person knows what the app cannot read any more with another `APP_KEY`. It is the `app_key_revision` that
+    /// came with the question, so it counts only for the key that the question was about.
+    #[serde(default)]
+    pub replace_app_key: Option<Uuid>,
     /// How `value` is written after the `=`, when it came from a pasted `.env`.
     #[serde(skip)]
     pub written: Option<String>,
@@ -414,6 +424,7 @@ async fn save_checked(
             let mut secrets = Vec::new();
             let old = contents(&latest).to_owned();
             for input in changes {
+                input.check_app_key(&latest)?;
                 let known = contents(&latest)
                     .lines()
                     .any(|line| environment_key(line) == Some(input.key.as_str()));
@@ -578,7 +589,8 @@ fn with_retired<'a>(site: &Site, gone: impl IntoIterator<Item = &'a str>) -> Opt
         .unwrap_or_default();
     let mut lines: Vec<&str> = old.lines().collect();
     for line in gone {
-        if environment_key(line).is_some() && worth_hiding(line, &site.environment_config_keys) {
+        let key = environment_key(line);
+        if key == Some(APP_KEY) || key.is_some() && worth_hiding(line, &site.environment_config_keys) {
             lines.retain(|known| *known != line);
             lines.push(line);
         }
@@ -602,10 +614,37 @@ impl UpdateEnvironment {
         }
     }
 
+    /// Another key makes what the app encrypted unreadable, so a key that Sokmo knows goes only when a person says so.
+    fn check_app_key(&self, site: &Site) -> laravel::Result<()> {
+        let revision = app_key_revision(site);
+        if self.key != APP_KEY || self.remove || self.replace_app_key == Some(revision) {
+            return Ok(());
+        }
+        let Some(written) = self.after_the_equals() else {
+            return Ok(());
+        };
+        if knows_another_app_key(site, &written) {
+            let question = "Sokmo knows another APP_KEY of this site. Confirm that the new one replaces it.";
+            return Err(InvalidInput::new()
+                .with("replace_app_key", question)
+                .with("app_key_revision", revision.to_string())
+                .into());
+        }
+        Ok(())
+    }
+
     async fn store(&self, site: &mut Site) -> laravel::Result<bool> {
         let mut config = site.environment_config_keys.0.clone();
         let environment = self.apply(contents(site), &mut config)?;
         let changed = environment != contents(site);
+        if self.key == APP_KEY && (self.remove || self.replacement().is_some()) {
+            update!(site {
+                app_key_kept_at: site.app_key_kept_at.filter(|_| self.remove),
+                app_key_replaces: self.given_up(site),
+                app_key_revision: laravel::str::uuid(),
+            })
+            .await?;
+        }
         if self.key == "DATABASE_URL" && site.database_server_id.is_some() {
             let replacement = if changed {
                 let value = (!self.remove).then(|| self.replacement()).flatten();
@@ -634,8 +673,30 @@ impl UpdateEnvironment {
         Ok(changed)
     }
 
+    /// The keys that the server may lose for this one: what [`Self::check_app_key`] asked about, together with those
+    /// of a change that did not reach the server yet.
+    fn given_up(&self, site: &Site) -> Option<String> {
+        let written = self.after_the_equals().filter(|_| !self.remove)?;
+        let mut keys: Vec<String> = given_up(site).map(str::to_owned).collect();
+        if let Some(known) = known_app_key(site).filter(|_| knows_another_app_key(site, &written)) {
+            let known = hash(&known);
+            keys.retain(|key| *key != known);
+            keys.push(known);
+        }
+        (!keys.is_empty()).then(|| keys.join(" "))
+    }
+
+    /// No key begins or ends with a space, and with one it would be another key.
     fn replacement(&self) -> Option<&str> {
-        self.value.as_deref().filter(|v| !v.trim().is_empty())
+        let value = self.value.as_deref().filter(|v| !v.trim().is_empty())?;
+        Some(if self.key == APP_KEY { value.trim() } else { value })
+    }
+
+    /// The value as it goes into `.env`.
+    fn after_the_equals(&self) -> Option<String> {
+        let value = self.replacement()?;
+        let written = self.written.as_ref().filter(|_| self.value.as_deref() == Some(value));
+        Some(written.cloned().unwrap_or_else(|| quote(value)))
     }
 
     fn apply(&self, current: &str, config: &mut Vec<String>) -> laravel::Result<String> {
@@ -646,7 +707,7 @@ impl UpdateEnvironment {
             config.retain(|name| name != key);
             return Ok(without_key(current, key));
         }
-        let Some(value) = self.replacement() else {
+        let Some((value, written)) = self.replacement().zip(self.after_the_equals()) else {
             if exists && readable && self.kind.as_deref() == Some("secret") {
                 config.retain(|name| name != key);
                 return Ok(current.to_owned());
@@ -664,10 +725,7 @@ impl UpdateEnvironment {
         if kind == EnvType::Config {
             config.push(self.key.clone());
         }
-        Ok(match &self.written {
-            Some(written) => with_line(current, key, written),
-            None => with_key(current, key, value),
-        })
+        Ok(with_line(current, key, &written))
     }
 }
 
@@ -846,6 +904,8 @@ pub(crate) async fn replace_database_url(remote: &dyn Remote, site: &mut Site) -
     result
 }
 
+/// Returns the text of the first `.env`. A key that waits for its one write stays out of it, because only [`put`]
+/// compares that key with the one on the server.
 pub async fn add_baseline(site: &mut Site) -> laravel::Result<String> {
     let defaults = baseline(site, None);
     modify(site, |current, config| {
@@ -861,7 +921,12 @@ pub async fn add_baseline(site: &mut Site) -> laravel::Result<String> {
         Ok(with_missing(current, &defaults))
     })
     .await?;
-    Ok(contents(site).to_owned())
+    let environment = contents(site);
+    Ok(if site.app_key_replaces.is_some() {
+        without_key(environment, APP_KEY)
+    } else {
+        environment.to_owned()
+    })
 }
 
 /// Laravel PHP reads `DB_URL`. As a reference the password stays in one line, so a change of it reaches
@@ -991,23 +1056,77 @@ pub fn with_missing(environment: &str, values: &[(&str, String)]) -> String {
 }
 
 /// Writes the site's `.env` to `shared/.env` (mode 600, as the site's own user).
-///
-/// The first deploy generates `APP_KEY` on the server, where the panel's copy does not have it. So
-/// before writing, a copy without `APP_KEY` first takes the server's: writing without it would make
-/// the next deploy generate a new key, and the app could no longer read what it encrypted.
 pub async fn push(connection: &Connection, site: &mut Site) -> laravel::Result<()> {
     // Boxed: every caller (setup, deploy, the environment job) awaits this large future inside
     // its own, and debug builds overflow the worker thread's stack without it.
-    Box::pin(push_inner(connection, site)).await
+    Box::pin(put(connection, site, None, whole)).await
 }
 
-async fn push_inner(connection: &Connection, site: &mut Site) -> laravel::Result<()> {
-    take_app_key(connection, site).await?;
-    write(connection, site, &on_server(site, contents(site))).await
+/// All that the server has to have now.
+pub(crate) fn whole(site: &Site) -> String {
+    on_server(site, contents(site))
+}
+
+const APP_KEY: &str = "APP_KEY";
+
+/// The app key in the text of a `.env` that the panel wrote.
+fn app_key(environment: &str) -> Option<String> {
+    read_app_key(last_line(environment, APP_KEY)?)
+}
+
+/// The panel knows what it meant with a line of its own, also when the loaders of the apps do not agree about it.
+fn read_app_key(raw: &str) -> Option<String> {
+    match app_key::read(raw) {
+        Given::Key(key) => Some(key),
+        Given::Nothing => None,
+        Given::Unsure => {
+            let raw = raw.trim();
+            let single = raw.strip_prefix('\'').and_then(|key| key.strip_suffix('\''));
+            let key = single.map_or_else(|| unquote(raw), str::to_owned);
+            app_key::is_key(&key).then_some(key)
+        }
+    }
+}
+
+/// The lines with a key that the panel had before, the newest last.
+fn left_app_keys(site: &Site) -> impl DoubleEndedIterator<Item = &str> {
+    let retired = site.environment_retired.as_deref().map_or("", String::as_str);
+    before(site)
+        .lines()
+        .chain(retired.lines())
+        .filter(|line| environment_key(line) == Some(APP_KEY))
+}
+
+/// A key that was removed here is still on the server.
+fn known_app_key(site: &Site) -> Option<String> {
+    let left = || {
+        left_app_keys(site)
+            .rev()
+            .find_map(|line| read_app_key(line.split_once('=')?.1))
+    };
+    app_key(contents(site)).or_else(left)
+}
+
+/// `written` is what comes after the `=`, so that the key counts which the app will read.
+pub(crate) fn knows_another_app_key(site: &Site, written: &str) -> bool {
+    known_app_key(site).is_some_and(|known| Some(known) != read_app_key(written))
+}
+
+fn given_up(site: &Site) -> impl Iterator<Item = &str> {
+    site.app_key_replaces.as_deref().unwrap_or_default().split_whitespace()
+}
+
+fn hash(key: &str) -> String {
+    hex::encode(Sha256::digest(key))
+}
+
+/// A site whose key did not change yet has none of its own.
+pub(crate) fn app_key_revision(site: &Site) -> Uuid {
+    site.app_key_revision.unwrap_or(site.public_id)
 }
 
 pub(crate) fn app_key_saved(site: &Site) -> bool {
-    has_value(contents(site), "APP_KEY")
+    app_key(contents(site)).is_some()
 }
 
 /// Whether the panel holds another key than the server, or may: its last change did not finish yet.
@@ -1036,7 +1155,7 @@ pub async fn take_app_keys(connection: &Connection, server: &Server) -> laravel:
         if laravel::now() > end {
             break;
         }
-        if let Err(error) = Box::pin(take_app_key(connection, &mut site)).await {
+        if let Err(error) = Box::pin(collect_app_key(connection, &mut site)).await {
             tracing::warn!(site_id = site.id, %error, "could not save the app key");
             if error.is::<NoAnswer>() {
                 break;
@@ -1050,48 +1169,224 @@ const TAKE_KEYS_MINUTES: i64 = 5;
 
 /// The connection broke, or ssh gave up on the server.
 #[derive(Debug, thiserror::Error)]
-#[error("The server did not answer. The environment was left unchanged.")]
+#[error(
+    "Sokmo could not read the APP_KEY in shared/.env, because the server did not answer. So that file was not updated. \
+     Retry in a few minutes."
+)]
 pub(crate) struct NoAnswer;
 
-pub(crate) async fn take_app_key(connection: &Connection, site: &mut Site) -> laravel::Result<()> {
-    if !app_key_saved(site) {
-        let read = commands::capture(
-            &*connection.runner,
-            &commands::read_app_key(&site.target()?, connection.agent()),
-        )
+/// The server has a key, or may have one, and nobody can say which. The number is the one of the line.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum NoAppKey {
+    #[error(
+        "Sokmo could not read the APP_KEY in shared/.env, so that file was not updated. Check who owns it, then retry."
+    )]
+    Unreadable,
+    #[error(
+        "The APP_KEY in shared/.env is too long to read, so that file was not updated. Shorten its line, then retry."
+    )]
+    TooLong,
+    #[error(
+        "Sokmo cannot tell which APP_KEY line {0} of shared/.env gives the app, so that file was not updated. Write \
+         it there as APP_KEY=value, with nothing behind it, then retry."
+    )]
+    Unsure(String),
+    #[error(
+        "shared/.env on the server has more than one APP_KEY. The one in line {0} is another than the one before it, so \
+         that file was not updated. Take out the wrong one, then retry."
+    )]
+    Several(String),
+    #[error(
+        "The APP_KEY in shared/.env changed each time Sokmo was about to save that file, so it was not updated. Retry in a \
+         few minutes."
+    )]
+    Moves,
+}
+
+/// What a person can read about a failed write. Other errors can echo what is in `.env`.
+pub(crate) fn told(error: &laravel::Error) -> Option<String> {
+    (error.is::<EnvCutOff>() || error.is::<NoAnswer>() || error.is::<NoAppKey>()).then(|| error.to_string())
+}
+
+/// The lines about `APP_KEY` as they were on the server. They are secret, so nothing prints them.
+pub(crate) struct KeyLines(Vec<String>);
+
+/// Asks the server for its `APP_KEY`, and takes one that nobody chose to replace: without it, the app can't read what
+/// it encrypted. That key also wins over another one in the panel. Nobody may be there to answer, so the work goes on
+/// with it, and the Environment page asks afterwards.
+pub(crate) async fn take_app_key(connection: &Connection, site: &mut Site) -> laravel::Result<KeyLines> {
+    take(connection, site, false).await
+}
+
+/// The same for a panel that has no key yet. One that comes from somewhere else meanwhile stays. Returns whether the
+/// panel has the key of the server now.
+pub(crate) async fn collect_app_key(connection: &Connection, site: &mut Site) -> laravel::Result<bool> {
+    let lines = take(connection, site, true).await?;
+    let there = key_in(site, &lines)?;
+    Ok(there.is_some_and(|there| app_key(contents(site)) == Some(there.key)))
+}
+
+async fn take(connection: &Connection, site: &mut Site, collect: bool) -> laravel::Result<KeyLines> {
+    for _ in 0..LOOKS {
+        let lines = read_key_lines(connection, site).await?;
+        let Some(there) = key_in(site, &lines)? else {
+            return Ok(lines);
+        };
+        if app_key(contents(site)).as_ref() == Some(&there.key) && site.app_key_replaces.is_none() {
+            return Ok(lines);
+        }
+        // Boxed: a site on two servers comes here in the middle of its setup, deep in the stack.
+        let (latest, kept) = Box::pin(boxed_transaction(async || keep_app_key(site, &there).await)).await?;
+        *site = latest;
+        if kept || collect && app_key_saved(site) {
+            return Ok(lines);
+        }
+    }
+    Err(NoAppKey::Moves.into())
+}
+
+async fn read_key_lines(connection: &Connection, site: &Site) -> laravel::Result<KeyLines> {
+    let command = app_key_command(&site.target()?, !connection.agent());
+    let read = commands::capture_data(&*connection.runner, &command)
         .await
-        .map_err(|error| {
+        .map_err(|error| -> laravel::Error {
             if error.is::<sokmo_engine::RunnerError>() {
                 NoAnswer.into()
             } else {
-                error
+                NoAppKey::TooLong.into()
             }
         })?;
-        if read.disconnected {
-            return Err(NoAnswer.into());
-        }
-        if !read.succeeded {
-            return Err(laravel::Error::msg(
-                "Could not read APP_KEY. The environment was left unchanged.",
-            ));
-        }
-        let key = read
-            .lines
-            .iter()
-            .rev()
-            .find_map(|line| line.strip_prefix("APP_KEY="))
-            .filter(|key| !key.trim().is_empty());
-        if let Some(key) = key {
-            modify(site, |current, config| {
-                if has_value(current, "APP_KEY") {
-                    return Ok(current.to_owned());
-                }
-                config.retain(|name| name != "APP_KEY");
-                Ok(with_key(current, "APP_KEY", key.trim()))
-            })
-            .await?;
-        }
+    if read.disconnected {
+        return Err(NoAnswer.into());
     }
+    if !read.succeeded {
+        return Err(NoAppKey::Unreadable.into());
+    }
+    Ok(KeyLines(read.lines))
+}
+
+struct KeyThere {
+    key: String,
+    /// How the panel writes it after the `=`.
+    written: String,
+}
+
+/// The one key that these lines give the app.
+fn key_in(site: &Site, lines: &KeyLines) -> Result<Option<KeyThere>, NoAppKey> {
+    let mut found: Option<KeyThere> = None;
+    for line in &lines.0 {
+        let numbered = line
+            .split_once(':')
+            .filter(|(number, _)| number.bytes().all(|byte| byte.is_ascii_digit()));
+        let (number, line) = numbered.unwrap_or(("?", line));
+        let unsure = || NoAppKey::Unsure(number.to_owned());
+        let raw = app_key::assigned(line).ok_or_else(unsure)?;
+        // The runner replaced letters that it could not read, and the server would never agree.
+        let given = if line.contains('\u{fffd}') {
+            Given::Unsure
+        } else {
+            app_key::read(raw)
+        };
+        let there = match given {
+            Given::Nothing => continue,
+            Given::Key(key) => KeyThere {
+                written: quote(&key),
+                key,
+            },
+            // The panel wrote this line, so it needs no guess, and it stays letter for letter.
+            Given::Unsure => {
+                let ours = contents(site)
+                    .lines()
+                    .chain(left_app_keys(site))
+                    .any(|known| known.trim() == line.trim());
+                let key = read_app_key(raw).filter(|_| ours).ok_or_else(unsure)?;
+                KeyThere {
+                    key,
+                    written: raw.trim().to_owned(),
+                }
+            }
+        };
+        if found.as_ref().is_some_and(|other| other.key != there.key) {
+            return Err(NoAppKey::Several(number.to_owned()));
+        }
+        found = Some(there);
+    }
+    Ok(found)
+}
+
+/// `site` is from before the server was asked. When the panel has something newer about the key by now, the answer is
+/// too old to say anything, and nothing changes.
+async fn keep_app_key(site: &Site, there: &KeyThere) -> laravel::Result<(Site, bool)> {
+    let mut latest = Site::query()
+        .filter(Site::id.eq(site.id) & Site::team_id.eq(site.team_id))
+        .lock_for_update()
+        .first_or_fail()
+        .await?;
+    if about_app_key(&latest) != about_app_key(site) {
+        return Ok((latest, false));
+    }
+    let ours = app_key(contents(&latest));
+    let same = ours.as_ref() == Some(&there.key);
+    let known = hash(&there.key);
+    if !same && ours.is_some() && given_up(&latest).any(|key| key == known) {
+        return Ok((latest, true));
+    }
+    // Used up: the server has the new key, or one that nobody agreed to lose.
+    if latest.app_key_replaces.is_some() {
+        update!(latest {
+            app_key_replaces: None::<String>
+        })
+        .await?;
+    }
+    if same {
+        return Ok((latest, true));
+    }
+    let mut config = latest.environment_config_keys.0.clone();
+    config.retain(|name| name != APP_KEY);
+    let environment = with_line(contents(&latest), APP_KEY, &there.written);
+    update!(latest {
+        environment_retired: retired_by(&latest, &environment),
+        environment: environment.as_str(),
+        environment_config_keys: config,
+        app_key_revision: laravel::str::uuid(),
+    })
+    .await?;
+    if ours.is_none() {
+        return Ok((latest, true));
+    }
+    let mut changes = latest.environment_changes.0.clone();
+    changes.retain(|name| name != APP_KEY);
+    update!(latest {
+        app_key_kept_at: laravel::now(),
+        environment_changes: changes,
+    })
+    .await?;
+    create!(AuditLog {
+        team_id: latest.team_id,
+        actor_type: ActorType::Sokmo,
+        actor_name: "Sokmo",
+        action: "site.app_key.keep",
+        target: &latest.domain,
+        result: "succeeded",
+    })
+    .await?;
+    Ok((latest, true))
+}
+
+fn about_app_key(site: &Site) -> (Option<Uuid>, Option<&str>) {
+    (site.app_key_revision, site.app_key_replaces.as_deref())
+}
+
+/// A person agrees with the key that the server has.
+pub async fn agree_to_app_key(user: &User, site: &mut Site) -> laravel::Result<()> {
+    if site.app_key_kept_at.is_none() {
+        return Ok(());
+    }
+    update!(site {
+        app_key_kept_at: None::<Timestamp>
+    })
+    .await?;
+    AuditLog::for_team(user, site.team_id, "site.app_key.keep", &site.domain, "succeeded", None).await?;
     Ok(())
 }
 
@@ -1105,48 +1400,170 @@ pub(crate) struct EnvCutOff(&'static str);
 #[error("{ENV_NOT_KNOWN}")]
 pub(crate) struct EnvNotKnown;
 
-/// Writes `environment` as it is, so [`take_app_key`] comes first.
-pub(crate) async fn write(connection: &Connection, site: &Site, environment: &str) -> laravel::Result<()> {
-    let command = env_write_command(&connection.target, &site.target()?, environment)?;
-    send(connection, &command).await
+/// The `APP_KEY` on the server is not the one that Sokmo just read.
+#[derive(Debug, thiserror::Error)]
+#[error("{ENV_KEY_MOVED}")]
+struct KeyMoved;
+
+/// How often a write looks again when somebody else changes the key at the same moment.
+const LOOKS: usize = 3;
+
+/// Writes `text` over the key that Sokmo saw, and over no other one. `seen` is from [`take_app_key`], when the caller
+/// had a reason to look earlier.
+pub(crate) async fn put(
+    connection: &Connection,
+    site: &mut Site,
+    mut seen: Option<KeyLines>,
+    text: impl Fn(&Site) -> String,
+) -> laravel::Result<()> {
+    for _ in 0..LOOKS {
+        let lines = match seen.take() {
+            Some(lines) => lines,
+            None => take_app_key(connection, site).await?,
+        };
+        let environment = text(site);
+        let command = env_write_command(&connection.target, &site.target()?, &environment, &lines.0)?;
+        let allowed = site.app_key_replaces.clone();
+        // Somebody changed the key meanwhile, so the next look begins with that one.
+        if allowed.is_some() && !use_up(site).await? {
+            continue;
+        }
+        let Err(NotSaved { error, unchanged }) = send(connection, &command).await else {
+            return Ok(());
+        };
+        if let Some(allowed) = allowed.filter(|_| unchanged) {
+            give_back(site, allowed).await;
+        }
+        if !error.is::<KeyMoved>() {
+            return Err(error);
+        }
+    }
+    // The page shows the key that is there, also when nothing could be written.
+    take_app_key(connection, site).await?;
+    Err(NoAppKey::Moves.into())
 }
 
-/// The same, but only over one of `known`: anything else fails with [`EnvNotKnown`].
+/// A permission to replace the key counts for one write, so it is gone before that goes out. When the answer gets
+/// lost, or the panel ends, nobody knows whether the server has the new key, and a person who brings the old one back
+/// wants that one. Says no when the panel has something newer about the key.
+async fn use_up(site: &mut Site) -> laravel::Result<bool> {
+    let used = boxed_transaction(async || {
+        let mut latest = Site::query().lock_for_update().find_or_fail(site.id).await?;
+        if about_app_key(&latest) != about_app_key(site) {
+            return Ok(false);
+        }
+        update!(latest {
+            app_key_replaces: None::<String>
+        })
+        .await?;
+        Ok(true)
+    })
+    .await?;
+    if used {
+        site.app_key_replaces = None;
+    }
+    Ok(used)
+}
+
+/// The server surely has what it had, so the next try needs no new question.
+async fn give_back(site: &mut Site, allowed: String) {
+    let given = boxed_transaction(async || {
+        let mut latest = Site::query().lock_for_update().find_or_fail(site.id).await?;
+        if about_app_key(&latest) != about_app_key(site) {
+            return Ok(false);
+        }
+        update!(latest {
+            app_key_replaces: allowed.as_str()
+        })
+        .await?;
+        Ok(true)
+    })
+    .await;
+    match given {
+        Ok(true) => site.app_key_replaces = Some(allowed),
+        Ok(false) => {}
+        // The server's key stays then, and the page asks again.
+        Err(error) => tracing::warn!(site_id = site.id, %error, "could not keep the permission to replace the app key"),
+    }
+}
+
+/// Writes `environment` as it is, but only over one of `known`: anything else fails with [`EnvNotKnown`]. The line of
+/// the key can look different there, as long as it gives the app the same one. `seen` is from [`same_app_key`], when the
+/// caller had a reason to look earlier. A [`NoAppKey`] says that nothing was written.
 pub(crate) async fn replace(
     connection: &Connection,
     site: &Site,
     environment: &str,
     known: &[&str],
+    mut seen: Option<KeyLines>,
 ) -> laravel::Result<()> {
-    let command = env_replace_command(&connection.target, &site.target()?, environment, known)?;
-    send(connection, &command).await
+    for _ in 0..LOOKS {
+        let lines = match seen.take() {
+            Some(lines) => lines,
+            None => same_app_key(connection, site, environment).await?,
+        };
+        let command = env_replace_command(&connection.target, &site.target()?, environment, known, &lines.0)?;
+        match send(connection, &command).await {
+            // Perhaps only the quotes around the key changed, so the next look compares it again.
+            Err(NotSaved { error, .. }) if error.is::<KeyMoved>() => {}
+            sent => return sent.map_err(|NotSaved { error, .. }| error),
+        }
+    }
+    Err(NoAppKey::Moves.into())
 }
 
-async fn send(connection: &Connection, command: &RemoteCommand) -> laravel::Result<()> {
-    let written = commands::capture(&*connection.runner, command).await?;
-    let says = |words: &str| !written.succeeded && written.lines.iter().any(|line| line == words);
-    if says(ENV_NOT_KNOWN) {
+/// Reads the key on the server. Another one than in `environment` fails with [`EnvNotKnown`].
+pub(crate) async fn same_app_key(connection: &Connection, site: &Site, environment: &str) -> laravel::Result<KeyLines> {
+    let lines = read_key_lines(connection, site).await?;
+    if key_in(site, &lines)?.is_some_and(|there| Some(there.key) != app_key(environment)) {
         return Err(EnvNotKnown.into());
     }
-    if written.disconnected {
-        return Err(EnvCutOff(
+    Ok(lines)
+}
+
+struct NotSaved {
+    error: laravel::Error,
+    /// The server has its old `.env` for certain.
+    unchanged: bool,
+}
+
+async fn send(connection: &Connection, command: &RemoteCommand) -> Result<(), NotSaved> {
+    let written = match commands::capture(&*connection.runner, command).await {
+        Ok(written) => written,
+        Err(error) => {
+            let unchanged = commands::never_ran(&error);
+            return Err(NotSaved { error, unchanged });
+        }
+    };
+    if written.succeeded {
+        return Ok(());
+    }
+    let says = |words: &str| written.lines.iter().any(|line| line == words);
+    let unchanged = says(ENV_UNCHANGED);
+    let error: laravel::Error = if says(ENV_KEY_MOVED) {
+        KeyMoved.into()
+    } else if says(ENV_NOT_KNOWN) {
+        EnvNotKnown.into()
+    } else if written.disconnected {
+        EnvCutOff(
             "The connection to the server broke while saving. Its .env is whole: the old one, or the new one already. \
              Retry to be sure.",
         )
-        .into());
-    }
-    if says(ENV_NOT_REPLACED) {
-        return Err(EnvCutOff(ENV_NOT_REPLACED).into());
-    }
-    if !written.succeeded {
-        return Err(laravel::Error::msg(format!(
+        .into()
+    } else if says(ENV_NOT_REPLACED) {
+        EnvCutOff(ENV_NOT_REPLACED).into()
+    } else {
+        let reason = written.lines.iter().rev();
+        let reason = reason
+            .map(String::as_str)
+            .find(|line| !line.trim().is_empty() && *line != ENV_UNCHANGED);
+        laravel::Error::msg(format!(
             "Writing shared/.env failed with {}: {}",
             written.exit,
-            written.last_line()
-        )));
-    }
-
-    Ok(())
+            reason.unwrap_or_default()
+        ))
+    };
+    Err(NotSaved { error, unchanged })
 }
 
 /// The scheme and what comes before the host, the host, and the rest.
@@ -1328,6 +1745,7 @@ mod tests {
             kind: Some("config".into()),
             remove: false,
             restart: false,
+            replace_app_key: None,
             written: None,
         };
         let legacy = "COLOR=private\n";

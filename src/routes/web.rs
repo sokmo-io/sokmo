@@ -402,6 +402,7 @@ pub fn routes(route: &mut Router) {
         route
             .post("/sites/{site}/app-key", site_app_keys::store)
             .middleware(Throttle::per_minute(10).bucket("site-app-keys"));
+        route.post("/sites/{site}/app-key/keep", site_app_keys::kept::store);
 
         route
             .post("/sites/{site}/backups", site_backups::store)

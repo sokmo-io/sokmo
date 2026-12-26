@@ -70,15 +70,21 @@ async fn save_and_restart_runs_once_off_request_and_checks_health(app: Applicati
     app.job(support::environment_job(&site).await?).await.assert_succeeded();
     assert_eq!(
         runner.keys(),
-        ["agent.version", "site.env", "site.restart", "site.status"]
+        [
+            "agent.version",
+            "site.app_key",
+            "site.env",
+            "site.restart",
+            "site.status"
+        ]
     );
     let commands = runner.history();
     assert_eq!(
-        commands[1].stdin.as_deref(),
+        commands[2].stdin.as_deref(),
         Some(format!("APP_KEY=kept\nAPI_TOKEN={}\n", support::SECRET).as_bytes())
     );
     assert!(
-        commands[2]
+        commands[3]
             .script
             .ends_with(&format!("unit {} restart environment", site.id))
     );
@@ -120,7 +126,7 @@ async fn plain_save_supersedes_a_queued_restart_and_can_be_applied_later(app: Ap
     app.job(old).await.assert_succeeded();
     assert!(runner.keys().is_empty());
     app.job(support::environment_job(&site).await?).await.assert_succeeded();
-    assert_eq!(runner.keys(), ["site.env"]);
+    assert_eq!(runner.keys(), ["site.app_key", "site.env"]);
     assert!(health.requests().is_empty());
     assert_eq!(Site::find_or_fail(site.id).await?.environment_status(), Some("saved"));
     app.post(format!("{path}/apply"))
@@ -128,8 +134,18 @@ async fn plain_save_supersedes_a_queued_restart_and_can_be_applied_later(app: Ap
         .await
         .assert_redirect();
     app.job(support::environment_job(&site).await?).await.assert_succeeded();
-    assert_eq!(runner.keys(), ["site.env", "site.env", "site.restart", "site.status"]);
-    let restart = &runner.history()[2].script;
+    assert_eq!(
+        runner.keys(),
+        [
+            "site.app_key",
+            "site.env",
+            "site.app_key",
+            "site.env",
+            "site.restart",
+            "site.status"
+        ]
+    );
+    let restart = &runner.history()[4].script;
     for unit in ["web.service", "worker@1.service", "worker@2.service", "scheduler.timer"] {
         assert!(restart.contains(unit));
     }
@@ -154,7 +170,10 @@ async fn failed_health_keeps_the_file_and_release_and_retry_checks_once(app: App
     assert_eq!(failed.current_release_id, site.current_release_id);
     assert!(failed.environment.as_deref().unwrap().contains(support::SECRET));
     assert_eq!(health.requests().len(), 1);
-    assert_eq!(runner.keys(), ["site.env", "site.restart", "site.status"]);
+    assert_eq!(
+        runner.keys(),
+        ["site.app_key", "site.env", "site.restart", "site.status"]
+    );
     app.post(format!("/sites/{}/environment/apply", site.public_id))
         .acting_as(&owner)
         .await
@@ -191,7 +210,10 @@ async fn restart_failure_never_exposes_output_and_blocks_competing_writes(app: A
         .assert_invalid(&["key"]);
     pause.resume.notify_one();
     attempt.await.assert_succeeded();
-    assert_eq!(runner.keys(), ["site.env", "site.restart", "site.status"]);
+    assert_eq!(
+        runner.keys(),
+        ["site.app_key", "site.env", "site.restart", "site.status"]
+    );
     let failed = Site::find_or_fail(site.id).await?;
     assert!(failed.environment.as_deref().unwrap().contains(support::SECRET));
     assert_eq!(failed.environment_status(), Some("failed"));
@@ -265,7 +287,10 @@ async fn an_update_restarts_the_app_after_the_restart_that_runs(app: Application
     };
     let (done, ()) = tokio::join!(app.job(job), other);
     done.assert_succeeded();
-    assert_eq!(runner.keys(), ["site.env", "site.restart", "site.status"]);
+    assert_eq!(
+        runner.keys(),
+        ["site.app_key", "site.env", "site.restart", "site.status"]
+    );
     Ok(())
 }
 

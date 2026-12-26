@@ -147,16 +147,18 @@ async fn a_new_app_key_after_a_failed_setup_is_not_on_the_server_yet(app: Applic
             .await
             .assert_inertia()
     };
-    let change = async |key: &str, value: &str| {
+    let change = async |key: &str, value: &str, answer: serde_json::Value| {
         app.post(format!("/sites/{}/environment", site.public_id))
             .signed_in_as(&owner)
-            .json(json!({"key": key, "value": value, "restart": false}))
+            .json(json!({"key": key, "value": value, "restart": false, "replace_app_key": answer}))
             .await
-            .assert_redirect();
     };
-    change("APP_NAME", "Shop").await;
+    change("APP_NAME", "Shop", json!(null)).await.assert_redirect();
     state().await.equals("backups.app_key", "saved");
-    change("APP_KEY", "base64:bmV3LW5ldy1uZXctbmV3LW5ldy1uZXctbmV3LW5ldzE=").await;
+    let new = "base64:bmV3LW5ldy1uZXctbmV3LW5ldy1uZXctbmV3LW5ldzE=";
+    let asked = change("APP_KEY", new, json!(null)).await;
+    let answer = asked.json()["errors"]["app_key_revision"][0].clone();
+    change("APP_KEY", new, answer).await.assert_redirect();
     state().await.equals("backups.app_key", "changing");
 
     // The setup writes the whole `.env`. The app still has to start again with it.
@@ -195,11 +197,14 @@ async fn a_new_app_key_counts_as_saved_only_when_the_server_has_it(app: Applicat
     state().await.equals("backups.app_key", "saved");
 
     let new = "base64:bmV3LW5ldy1uZXctbmV3LW5ldy1uZXctbmV3LW5ldzE=";
-    app.post(format!("/sites/{}/environment", site.public_id))
-        .signed_in_as(&owner)
-        .json(json!({"key": "APP_KEY", "value": new, "restart": false}))
-        .await
-        .assert_redirect();
+    let change = async |answer: serde_json::Value| {
+        app.post(format!("/sites/{}/environment", site.public_id))
+            .signed_in_as(&owner)
+            .json(json!({"key": "APP_KEY", "value": new, "restart": false, "replace_app_key": answer}))
+            .await
+    };
+    let answer = change(json!(null)).await.json()["errors"]["app_key_revision"][0].clone();
+    change(answer).await.assert_redirect();
     state().await.equals("backups.app_key", "changing");
     support::FakeRemote::new().refusing("no route to host").install(&app);
     push().await?;

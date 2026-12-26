@@ -48,7 +48,7 @@ use crate::health::HealthChecker;
 use crate::laravel_php::ReleaseTask;
 use crate::runner::{OutputStream, RemoteCommand, Runner};
 use crate::shell::quote;
-use crate::site::LOCK_ENV;
+use crate::site::{APP_KEY_EMPTY, APP_KEY_GIVEN, APP_KEY_LINE, LOCK_ENV};
 use crate::step::{self, Observer, PlannedStep, StepEvent, run_command_step};
 use crate::target::{
     Release, Runtime, ServerTarget, SiteTarget, parse_built_with, parse_release_folder, redact_url, release_folder,
@@ -1895,8 +1895,12 @@ built_with
         let body = format!(
             r#"{header}complete "$folder" || fail "Release $folder was not downloaded completely."
 [ -f shared/.env ] || fail "shared/.env is missing. Save the site's environment before deploying."
+key_given() {{
+  lines=$(LC_ALL=C grep -aE '{APP_KEY_GIVEN}' shared/.env) || return
+  printf '%s\n' "$lines" | LC_ALL=C grep -aqvE '{APP_KEY_EMPTY}'
+}}
 key_missing=0
-grep -Eq '^APP_KEY=.*[[:alnum:]]' shared/.env || key_missing=$?
+key_given || key_missing=$?
 [ "$key_missing" -le 1 ] || fail "Sokmo cannot read shared/.env as the site's user. Check who owns the file."
 mkdir -p shared/storage
 for item in .env storage; do
@@ -1907,12 +1911,12 @@ for item in .env storage; do
   ln -s "$base/shared/$item" "$rel/$item"
 done
 echo "Linked shared/.env and shared/storage into $rel"
-{prepare}{LOCK_ENV}if [ "$key_missing" -eq 1 ] && ! grep -Eq '^APP_KEY=.*[[:alnum:]]' shared/.env; then
+{prepare}{LOCK_ENV}if [ "$key_missing" -eq 1 ] && ! key_given; then
 {new_key}  case "$key" in
     base64:?*) ;;
     *) fail "key:generate --show did not print a key." ;;
   esac
-  (umask 077; {{ grep -v '^APP_KEY=' shared/.env || [ $? -eq 1 ]; printf 'APP_KEY=%s\n' "$key"; }} > shared/.env.sokmo-new)
+  (umask 077; {{ LC_ALL=C grep -avE '{APP_KEY_LINE}' shared/.env || [ $? -eq 1 ]; printf 'APP_KEY=%s\n' "$key"; }} > shared/.env.sokmo-new)
   mv -f shared/.env.sokmo-new shared/.env
   echo "Generated APP_KEY on the server and saved it in shared/.env. It is not shown here."
 fi

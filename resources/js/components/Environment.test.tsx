@@ -328,3 +328,92 @@ it('opens no editor for a person who may only look, nor for a name that cannot b
         expect(dialog(), key).toBeNull();
     }
 });
+
+const pressIn = (where: ParentNode, label: string) =>
+    act(() => [...where.querySelectorAll('button')].find((item) => item.textContent?.includes(label))!.click());
+
+it('asks in the same dialog before a known APP_KEY goes, and keeps the value on the way back', () => {
+    const post = vi.spyOn(router, 'post').mockImplementation(() => {});
+    link('APP_KEY');
+    render();
+    const area = () => dialog()!.querySelector('textarea')!;
+    type(area(), 'entered-key');
+    act(() => dialog()!.querySelector('form')!.requestSubmit());
+    expect(post.mock.lastCall![1]).toMatchObject({ key: 'APP_KEY', replace_app_key: null });
+
+    const refuse = (revision = 'first') =>
+        act(() => {
+            post.mock.lastCall![2]!.onError!({ replace_app_key: 'Confirm it.', app_key_revision: revision });
+            post.mock.lastCall![2]!.onFinish!({} as never);
+        });
+    refuse();
+    expect(document.querySelectorAll('dialog[open]')).toHaveLength(1);
+    expect(dialog()?.textContent).toContain('Replace APP_KEY?');
+    expect(dialog()?.textContent).toContain('everybody has to sign in again');
+    expect(area().closest('.hidden')).toBeTruthy();
+    expect(document.activeElement?.textContent).toContain('Back');
+
+    pressIn(dialog()!, 'Back');
+    expect(dialog()?.textContent).not.toContain('Replace APP_KEY?');
+    expect(area().value).toBe('entered-key');
+    expect(document.activeElement).toBe(area());
+
+    act(() => dialog()!.querySelector('form')!.requestSubmit());
+    expect(post.mock.lastCall![1]).toMatchObject({ replace_app_key: null });
+    refuse();
+    act(() => dialog()!.querySelector('form')!.requestSubmit());
+    expect(post.mock.lastCall![1]).toMatchObject({ value: 'entered-key', replace_app_key: 'first' });
+    expect(dialog()?.textContent).not.toContain('changed meanwhile');
+
+    // Somebody else replaced the key while the question was open, so it is asked about the new one.
+    pressIn(dialog()!, 'Back');
+    act(() => dialog()!.querySelector('form')!.requestSubmit());
+    refuse();
+    act(() => dialog()!.querySelector('form')!.requestSubmit());
+    refuse('second');
+    expect(dialog()?.textContent).toContain('Replace APP_KEY?');
+    expect(dialog()?.querySelector('[role=alert]')?.textContent).toContain('changed meanwhile');
+    expect(document.activeElement?.textContent).toContain('Back');
+    act(() => dialog()!.querySelector('form')!.requestSubmit());
+    expect(post.mock.lastCall![1]).toMatchObject({ value: 'entered-key', replace_app_key: 'second' });
+
+    // The next key starts without that answer.
+    act(() => post.mock.lastCall![2]!.onFinish!({} as never));
+    pressIn(dialog()!, 'Back');
+    cancel();
+    link('STRIPE_KEY');
+    act(() => root.unmount());
+    root = createRoot(document.body.appendChild(document.createElement('div')));
+    render();
+    type(area(), 'other');
+    act(() => dialog()!.querySelector('form')!.requestSubmit());
+    expect(post.mock.lastCall![1]).toMatchObject({ key: 'STRIPE_KEY', replace_app_key: null });
+});
+
+it('says that the server kept its APP_KEY until somebody decides', () => {
+    const post = vi.spyOn(router, 'post').mockImplementation(() => {});
+    const title = 'The server has another APP_KEY';
+    const show = (app_key_kept: boolean, can_manage = true) =>
+        act(() =>
+            root.render(
+                <Environment
+                    site={{ ...site, app_key_kept }}
+                    keys={[{ key: 'APP_KEY', type: 'secret' }]}
+                    can_manage={can_manage}
+                />,
+            ),
+        );
+    show(false);
+    expect(document.body.textContent).not.toContain(title);
+    show(true, false);
+    expect(document.body.textContent).toContain(title);
+    expect(document.body.textContent).not.toContain('Keep it');
+
+    show(true);
+    pressIn(document, 'Keep it');
+    expect(post.mock.lastCall?.[0]).toBe('/sites/site/app-key/keep');
+    act(() => post.mock.lastCall![2]!.onFinish!({} as never));
+    pressIn(document, 'Replace it');
+    expect(dialog()?.textContent).toContain('APP_KEY');
+    expect(document.activeElement).toBe(dialog()!.querySelector('textarea'));
+});

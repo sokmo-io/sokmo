@@ -577,6 +577,30 @@ async fn nothing_that_was_unfinished_goes_on(app: Application) -> laravel::Resul
     Ok(())
 }
 
+/// The write that a person agreed to went out long ago, and the server can have the old key again since.
+#[laravel::test(app = local_storage)]
+async fn no_permission_to_replace_an_app_key_comes_back(app: Application) -> laravel::Result<()> {
+    let world = World::ready(app).await?;
+    let asked = laravel::str::uuid();
+    for pending in [true, false] {
+        let mut site = another_site(&world).await?;
+        update!(site {
+            environment_id: Some(laravel::str::uuid()),
+            environment_pending_at: pending.then(|| laravel::now().timestamp()),
+            app_key_replaces: Some("0123abcd"),
+            app_key_revision: Some(asked),
+        })
+        .await?;
+    }
+    after_restore(&world.app).await;
+    for site in Site::query().get().await? {
+        assert_eq!(site.app_key_replaces, None);
+        // A question of before is no question about this key.
+        assert!(site.app_key_revision.is_some_and(|now| now != asked));
+    }
+    Ok(())
+}
+
 /// The server can have newer settings and keys than the copy.
 #[laravel::test(app = local_storage)]
 async fn the_next_visit_sends_a_server_nothing_old(app: Application) -> laravel::Result<()> {

@@ -70,6 +70,17 @@ open, and a tab that shows this page already opens it too ([#910](https://github
   Sokmo makes that key on the server, and another one could not read what the app encrypted with it
   ([#906](https://github.com/sokmo-io/sokmo/issues/906)).
 
+**Adding `APP_KEY` by hand no longer replaces a key that the server has.** The first deploy makes that key on the
+server. When it failed later, Sokmo did not know the key, and one that was added then took its place: what the app had
+encrypted could not be read any more. Now Sokmo reads the server's key each time before it writes `.env`. When the server
+has one that Sokmo has never seen, that key stays, everything else is saved, and the Environment page asks: **Keep it** or
+**Replace it**. A deploy that fails after it made the key brings it to Sokmo too. Replacing a key that Sokmo knows needs a
+confirmation on the page, in a pasted `.env` and over MCP, where `set_env` has `replace_app_key` for it. The answer counts
+only for the key that the question was about, and for one write: when the server's answer gets lost, Sokmo asks again.
+When the server does not answer, `.env` is not updated. The same goes for a line that not every app reads alike, such as
+`APP_KEY=abc#note`: Sokmo says which line it is. `export APP_KEY=…` and a comment behind the key are read, also by the deploy, which made a
+second key before ([#915](https://github.com/sokmo-io/sokmo/issues/915)).
+
 **A pasted `.env` no longer takes the log away.** Laravel's example file has `LOG_CHANNEL=stack`. Pasted into a site, it
 sent the errors to a file that grows without a limit, and the Logs tab stayed empty. Now the paste leaves such a channel
 out and says why. A person can still tick it. An app in Rust does not start with a channel that it does not know, and the

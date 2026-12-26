@@ -907,6 +907,7 @@ impl PanelApi for Panel {
                     }),
                     remove: false,
                     restart: input.restart,
+                    replace_app_key: input.replace_app_key.and_then(|answer| answer.parse().ok()),
                     written: None,
                 };
                 change.validate().await.map_err(|_| {
@@ -915,8 +916,12 @@ impl PanelApi for Panel {
                     )
                 })?;
                 let site = Box::pin(actions::environments::save(&user, &site, std::slice::from_ref(&change))).await.map_err(|error| {
-                    if error.is::<laravel::validation::InvalidInput>() {
-                        PanelError::InvalidInput("Check the value and site status. Wait for active operations to finish before retrying.".into())
+                    if let Some(errors) = error.downcast_ref::<laravel::validation::InvalidInput>() {
+                        PanelError::InvalidInput(if let Some(revision) = errors.errors().get("app_key_revision").and_then(|all| all.first()) {
+                            format!("The site has another APP_KEY, and the app can’t read what it encrypted with that one after a change: ask the person, then send the same call with replace_app_key set to {revision}.")
+                        } else {
+                            "Check the value and site status. Wait for active operations to finish before retrying.".into()
+                        })
                     } else {
                         internal(error)
                     }

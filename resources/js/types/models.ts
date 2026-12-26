@@ -871,6 +871,8 @@ export interface SiteDetail {
     environment_restart?: boolean;
     environment_claimed?: boolean;
     environment_error?: string | null;
+    /** The server had another APP_KEY than the one that was added here, and nobody decided yet. */
+    app_key_kept?: boolean;
     removing?: boolean;
     removal_error?: string | null;
     id: PublicId;
