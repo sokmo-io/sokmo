@@ -66,6 +66,13 @@ status page, although IPv4 worked. Now it tries up to three addresses of each ki
 the connection is shared between them. One private address still refuses the whole name
 ([#881](https://github.com/sokmo-io/sokmo/issues/881)).
 
+**A server that does not see its own public address connects with the same command.** On clouds such as Google Cloud the
+server has only a private address, and the command stopped with "Assign a public IP to the server". Now Sokmo shows the
+address that the command called from, and an owner confirms it. Sokmo then signs in there once and goes on only when the
+SSH host key is the one of this server. Before that it connects to nothing. When there is no public address at all, the
+command and the page say which addresses were found, and the page offers to enter the details by hand. Details entered by
+hand now also end a command whose checks failed ([#879](https://github.com/sokmo-io/sokmo/issues/879)).
+
 **After an update of the panel that was cut off, PostgreSQL gets its security updates again.** During an update the
 database packages are on hold, so that the database does not restart. When the power went in between, the hold stayed, and
 nothing showed it. Now it ends however the update ends, at the latest at the next start of the server. When another

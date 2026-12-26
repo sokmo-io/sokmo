@@ -238,6 +238,9 @@ pub fn switch_from(runner: &sokmo_engine::FakeRunner, previous: &str) {
     );
 }
 
+/// The address, the port and the trusted host key of a connection.
+pub type Asked = (String, i32, Option<String>);
+
 /// A remote over the engine's `FakeRunner` and `FakeHealthChecker`: nothing leaves the machine.
 /// Clones of the runner share its rules and history, so the test keeps one to script answers and
 /// read what ran.
@@ -255,6 +258,7 @@ pub struct FakeRemote {
     pub answers: Option<bool>,
     pub tried: std::sync::Arc<std::sync::Mutex<Vec<std::net::IpAddr>>>,
     pub connections: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    pub asked: std::sync::Arc<std::sync::Mutex<Vec<Asked>>>,
     paused: Option<std::sync::Arc<PausedCommand>>,
 }
 
@@ -271,6 +275,7 @@ impl FakeRemote {
             answers: Some(true),
             tried: Default::default(),
             connections: Default::default(),
+            asked: Default::default(),
             paused: None,
         }
     }
@@ -322,6 +327,8 @@ impl app::services::remote::Remote for FakeRemote {
         _timeout: Option<std::time::Duration>,
     ) -> laravel::Result<app::services::remote::Connection> {
         self.connections.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let asked = (server.ip_address.to_string(), server.ssh_port, server.host_key.clone());
+        self.asked.lock().unwrap().push(asked);
         if self.paused.is_some() {
             assert!(!laravel::db::in_transaction()?, "SSH connection inside a transaction");
         }

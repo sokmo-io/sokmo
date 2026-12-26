@@ -71,7 +71,9 @@ type Checked = Pick<ServerDetail, 'connection' | 'size_label' | 'ip_address' | '
 };
 
 export function checkGroups(server: Checked): CheckGroup[] {
-    const { checks = [], failures = [] } = server.connection ?? {};
+    const { checks = [], failures = [], confirmation } = server.connection ?? {};
+    // Until somebody confirms the report, the server still has the port that every new one starts with.
+    const port = confirmation ? confirmation.port : server.ssh_port;
     // "3.8 GB · 2 vCPU · 85 GB"
     const measured = formatServerSize(server.size_label).split(' · ');
     const [memory, , disk] = measured.length === 3 ? measured : [];
@@ -80,8 +82,9 @@ export function checkGroups(server: Checked): CheckGroup[] {
         system: server.os_version ? `Ubuntu ${server.os_version}` : undefined,
         memory,
         storage: disk,
-        network: server.ip_address === '0.0.0.0' ? undefined : server.ip_address,
-        ssh: server.ssh_port ? `Port ${server.ssh_port}` : undefined,
+        // One that nobody confirmed yet is not the server's.
+        network: confirmation ? 'Address to confirm' : server.ip_address === '0.0.0.0' ? undefined : server.ip_address,
+        ssh: port ? `Port ${port}` : undefined,
     };
     const known = new Set(groups.flatMap((group) => group.checks));
 

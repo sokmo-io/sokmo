@@ -6,6 +6,7 @@ use crate::models::{
     Provider, Server, ServerPair, ServerRole, ServerStatus, SshKey, Team, TeamRole, User, WebServer, parse_public_key,
 };
 use crate::notifications::is_public_ip;
+use crate::services::public_http::is_own_public;
 use crate::services::remote::Remote;
 use crate::services::{commands, health_report, ssh_keys};
 use laravel::db::exists;
@@ -16,7 +17,9 @@ use laravel::stream::TryStreamExt;
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sokmo_engine::RunnerError;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::time::Duration;
 
 #[derive(Serialize)]
 pub struct Command {
@@ -432,6 +435,11 @@ pub async fn start(mut server: Server, console_access: bool) -> laravel::Result<
     Ok(())
 }
 
+/// How long the panel tries to sign in at an address while an owner waits for the page.
+const LOOK_FOR: Duration = Duration::from_secs(20);
+
+const PUBLIC_IP: &str = "Public IP";
+
 /// Checks that the panel does itself.
 const TWICE: &str = "Not in Sokmo yet";
 const IN_THE_WAY: &str = "Room for Sokmo";
@@ -455,6 +463,13 @@ pub(crate) struct Report {
     ipv4: Option<Ipv4Addr>,
     private_ipv4: Option<Ipv4Addr>,
     ipv6: Option<Ipv6Addr>,
+    /// Every address that the server found on itself.
+    #[serde(default)]
+    addresses: Vec<IpAddr>,
+    /// The panel writes it, never the server: the public address that the command called from, when the server has
+    /// none of its own.
+    #[serde(default)]
+    seen: Option<IpAddr>,
     ports: Vec<u16>,
     host_key: String,
     root_keys: Vec<String>,
@@ -621,9 +636,9 @@ impl Report {
             ),
             ("Panel reachable", self.panel, "Allow outbound HTTPS to the panel."),
             (
-                "Public IP",
-                self.ipv4.is_some() || self.ipv6.is_some(),
-                "Assign a public IP to the server.",
+                PUBLIC_IP,
+                self.ipv4.is_some() || self.ipv6.is_some() || self.seen.is_some(),
+                "Give it one, or enter its details by hand.",
             ),
             (
                 "OpenSSH port",
@@ -641,6 +656,11 @@ impl Report {
                 "Allow root key login during setup. Set PermitRootLogin prohibit-password and reload SSH.",
             ),
         ]
+    }
+
+    /// Where Sokmo signs in.
+    pub(crate) fn port(&self) -> u16 {
+        self.ports.first().copied().unwrap_or(22)
     }
 
     pub(crate) fn checks(&self, state: &Value) -> Vec<(&'static str, crate::models::StepStatus)> {
@@ -691,7 +711,14 @@ impl Report {
             self.requirements()
                 .into_iter()
                 .filter(|(_, ok, _)| !ok)
-                .map(|(_, _, hint)| hint.to_owned()),
+                .map(|(label, _, hint)| match (label, self.addresses.as_slice()) {
+                    (PUBLIC_IP, []) => format!("Sokmo found no public address on this server. {hint}"),
+                    (PUBLIC_IP, own) => {
+                        let own = own.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");
+                        format!("Sokmo found only {own} on this server, and no public address. {hint}")
+                    }
+                    _ => hint.to_owned(),
+                }),
         );
         if self.ram_mb < 900 {
             failures.push(format!("Needs at least 1 GB of RAM (found {} MiB)", self.ram_mb));
@@ -752,6 +779,7 @@ impl Report {
             || self.private_ipv4.is_some_and(|ip| !ip.is_private())
             || self.ipv4.is_some_and(|ip| !is_public_ip(ip.into()))
             || self.ipv6.is_some_and(|ip| !is_public_ip(ip.into()))
+            || self.addresses.len() > 8
             || self.root_keys.len() > 256
             || self.signed_in_keys.len() > 50
             || self.root_keys.iter().chain(&self.signed_in_keys).any(|k| {
@@ -784,12 +812,53 @@ pub(crate) async fn main_address(report: &Report, source: IpAddr, remote: &dyn R
     else {
         return source;
     };
-    let port = report.ports.first().copied().unwrap_or(22);
+    let port = report.port();
     if remote.reaches(SocketAddr::new(source, port)).await {
         source
     } else {
         v4.into()
     }
+}
+
+/// Why the address that an owner confirms is not the one of this server. Only for an address that the server did not
+/// name itself: the way out of its network can be another machine. Signs in there, with the host key of the report.
+pub(crate) async fn wrong_address(
+    server: &Server,
+    token: &ConnectToken,
+    remote: &dyn Remote,
+) -> laravel::Result<Option<String>> {
+    let report = token.report.as_ref().or_abort(409)?;
+    let facts: Report = serde_json::from_value(report["facts"].clone())?;
+    let Some(address) = facts.seen else { return Ok(None) };
+    let port = facts.port();
+    let mut there = server.clone();
+    there.ip_address = address;
+    there.ssh_port = i32::from(port);
+    there.host_key = Some(facts.host_key);
+    let look = async {
+        let connection = remote.connect(&there).await?;
+        commands::require(&connection, &commands::sign_in()).await
+    };
+    let error = match tokio::time::timeout(LOOK_FOR, look).await {
+        Ok(Ok(_)) => return Ok(None),
+        Ok(Err(error)) => Some(error),
+        Err(_) => None,
+    };
+    let other = error
+        .as_ref()
+        .and_then(|error| error.downcast_ref())
+        .is_some_and(|error| matches!(error, RunnerError::HostKeyMismatch { .. }));
+    Ok(Some(if other {
+        format!(
+            "Another machine answers at {address}, port {port}: it has another SSH host key than your server. Enter the \
+             address and the port that lead to your server."
+        )
+    } else {
+        format!(
+            "Sokmo can’t sign in at {address}, port {port}. Let Sokmo reach this port in the firewall of your provider and \
+             try again, or enter another address."
+        )
+    }))
 }
 
 /// Called with the draft locked so only one successful report can consume its token.
@@ -817,6 +886,7 @@ pub(crate) async fn record(
         .into_iter()
         .map(|key| key.line)
         .collect();
+    report.seen = Some(source).filter(|ip| report.ipv4.is_none() && report.ipv6.is_none() && is_own_public(*ip));
     let mut failures = report.failures();
     let host_changed =
         !report.host_key.is_empty() && server.host_key.as_ref().is_some_and(|old| old != &report.host_key);
@@ -867,11 +937,13 @@ pub(crate) async fn record(
     let ip = if matched {
         main
     } else {
-        v4.or(v6).unwrap_or(server.ip_address)
+        // One that was only seen is not the server's until an owner says so, also beside a check that failed.
+        let seen = report.seen.filter(|_| confirmed || failures.is_empty());
+        v4.or(v6).or(seen).unwrap_or(server.ip_address)
     };
     let second = server_addresses::beside(ip, v4, v6);
     let tried = second.is_some() && second == server.second_ip_address;
-    let port = i32::from(report.ports.first().copied().unwrap_or(22));
+    let port = i32::from(report.port());
     let name = if token.use_hostname {
         let name = report.hostname.to_ascii_lowercase().replace(['.', '_'], "-");
         name.trim_start_matches('-').chars().take(64).collect::<String>()
@@ -883,7 +955,10 @@ pub(crate) async fn record(
     }
     let mismatch = !confirmed && !matched;
     if mismatch && failures.is_empty() {
-        let confirmation = json!({"source":source, "address":ip, "nonce":laravel::str::random(32)});
+        let mut confirmation = json!({"source":source, "address":ip, "nonce":laravel::str::random(32)});
+        if report.seen.is_some() {
+            confirmation["own"] = json!(report.addresses);
+        }
         update!(token {
             report: Some(json!({"facts":report, "failures":failures, "confirmation":confirmation})),
             used_at: Some(laravel::now().timestamp())
@@ -898,7 +973,7 @@ pub(crate) async fn record(
             Some(json!({"server":server.public_id, "source":source, "address":ip, "queued":false})),
         )
         .await?;
-        return Ok(json!({"proceed":false,"connected":true,"retryable":false}));
+        return Ok(json!({"proceed":false,"connected":true,"answer":true,"retryable":false}));
     }
     if !mismatch && !report.host_key.is_empty() && server.host_key.is_none() {
         update!(server {

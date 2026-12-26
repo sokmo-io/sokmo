@@ -3,6 +3,7 @@ use crate::models::{
     AccessToken, ConnectToken, PostgresVersion, Provider, Server, ServerPolicy, ServerRole, ServerStatus, User,
     WebServer,
 };
+use crate::services::public_http::is_own_public;
 use crate::services::remote::Remote;
 use crate::services::{commands, ssh_keys};
 use laravel::container::Inject;
@@ -150,6 +151,12 @@ fn render(
         .replace("@PANEL@", panel)
         .replace("@TOKEN@", secret)
         .replace("@SOURCE@", &source.to_string())
+        .replace(
+            "@SEEN@",
+            &Some(source)
+                .filter(|address| is_own_public(*address))
+                .map_or_else(String::new, |address| address.to_string()),
+        )
         .replace("@SERVER@", id)
         .replace("@NAME@", name)
         .replace("@ROLE@", role)
@@ -170,8 +177,20 @@ pub mod confirmations {
     pub async fn store(
         Authenticated(user): Authenticated<User>,
         server: Server,
+        remote: Inject<dyn Remote>,
         Valid(input): Valid<Confirmation>,
     ) -> laravel::Result<Redirect> {
+        // SSH takes a while, so it is not in the transaction. The same nonce there means the same report.
+        let token = ConnectToken::for_server(server.id).await?.or_abort(404)?;
+        if server.status == ServerStatus::Waiting
+            && token.team_id == server.team_id
+            && token
+                .confirmation()
+                .is_some_and(|confirmation| confirmation["nonce"] == input.nonce)
+            && let Some(problem) = connect::wrong_address(&server, &token, &*remote).await?
+        {
+            invalid!(address => problem);
+        }
         laravel::db::transaction(async |_| {
             let current = Server::query()
                 .filter(Server::id.eq(server.id) & Server::team_id.eq(user.current_team_id))
@@ -181,13 +200,13 @@ pub mod confirmations {
             let token = ConnectToken::for_server(current.id).await?.or_abort(404)?;
             let report = token.report.as_ref().or_abort(409)?;
             let Some(confirmation) = token.confirmation() else {
-                invalid!(server => "This report no longer needs confirmation.");
+                invalid!(address => "This report no longer needs confirmation.");
             };
             if current.status != ServerStatus::Waiting
                 || token.team_id != current.team_id
                 || confirmation["nonce"] != input.nonce
             {
-                invalid!(server => "The report changed. Reload before confirming.");
+                invalid!(address => "The report changed. Reload before confirming.");
             }
             let source = serde_json::from_value(confirmation["source"].clone())?;
             let facts = serde_json::from_value(report["facts"].clone())?;
@@ -398,7 +417,8 @@ hostname() { echo server; }
 ip() {
     case "$*" in
         *"route show default") echo 'default via 10.1.0.1 dev eth0' ;;
-        *) printf '1: eth0 inet 10.1.0.2/24\n1: eth0 inet 203.0.113.8/24\n1: eth0 inet 203.0.113.9/24\n1: eth0 inet6 2001:db8::1/64\n2: eth1 inet 172.32.1.1/24\n2: eth1 inet 172.31.1.2/24\n' ;;
+        *) [ -n "${INSIDE:-}" ] && printf '1: eth0 inet 10.1.0.2/24\n1: eth0 inet6 fd00::2/64\n' ||
+            printf '1: eth0 inet 10.1.0.2/24\n1: eth0 inet 203.0.113.8/24\n1: eth0 inet 203.0.113.9/24\n1: eth0 inet6 2001:db8::1/64\n2: eth1 inet 172.32.1.1/24\n2: eth1 inet 172.31.1.2/24\n' ;;
     esac
 }
 fake_sshd() { printf 'port 2222\nport 22\npermitrootlogin %s\npubkeyauthentication yes\n' "$LOGIN"; }
@@ -692,6 +712,58 @@ deb [arch=amd64 signed-by=/etc/apt/key] http://legacy.test/ubuntu/ {codename}-se
         let question: Report = serde_json::from_slice(&fs::read(root.join("question")).unwrap()).unwrap();
         question.validate().unwrap();
         assert!(question.failures().is_empty());
+
+        // The public address is translated outside the server, and the panel saw it.
+        let inside = |source: &str, seen: &str| {
+            fs::write(root.join("mem"), "MemTotal: 2000000 kB\n").unwrap();
+            fs::write(&keys, format!("{owner}\n")).unwrap();
+            fs::write(root.join("report"), "").unwrap();
+            let script = script
+                .replace("source_ip='203.0.113.9'", &format!("source_ip='{source}'"))
+                .replace("seen_ip='203.0.113.9'", &format!("seen_ip='{seen}'"));
+            let result = Command::new("sh")
+                .current_dir(root)
+                .envs([
+                    ("LOGIN", "yes"),
+                    ("DOWN", ""),
+                    ("CLIENT", "curl"),
+                    ("INSIDE", "yes"),
+                    ("ANSWER", r#"{"add_key":true,"retryable":true}"#),
+                ])
+                .args(["-c", &format!("{commands}\n{script}")])
+                .output()
+                .unwrap();
+            let report: serde_json::Value = serde_json::from_slice(&fs::read(root.join("report")).unwrap()).unwrap();
+            assert_eq!(
+                (&report["ipv4"], &report["ipv6"]),
+                (&serde_json::Value::Null, &serde_json::Value::Null)
+            );
+            assert_eq!(report["addresses"], serde_json::json!(["10.1.0.2", "fd00::2"]));
+            let facts: Report = serde_json::from_value(report).unwrap();
+            facts.validate().unwrap();
+            (
+                result.status.success(),
+                String::from_utf8_lossy(&result.stdout).into_owned(),
+            )
+        };
+        let (passed, output) = inside("198.51.100.7", "198.51.100.7");
+        assert!(passed, "{output}");
+        assert!(
+            output.contains(
+                "[ok] Public IP: Sokmo sees this server at 198.51.100.7. The server itself has only 10.1.0.2, fd00::2\n"
+            ),
+            "{output}"
+        );
+        let (passed, output) = inside("10.1.0.7", "");
+        assert!(!passed);
+        assert!(
+            output.contains(
+                "[fail] Public IP. Found only 10.1.0.2, fd00::2. Assign a public IP, or enter the server details by hand \
+                 in the panel: https://panel.test/servers/abc-123\n"
+            ),
+            "{output}"
+        );
+        assert_eq!(fs::read_to_string(&keys).unwrap(), format!("{owner}\n"));
 
         // Only the panel's own refusal says that the command is of no use any more. A gateway can lose the answer
         // to a report that arrived.

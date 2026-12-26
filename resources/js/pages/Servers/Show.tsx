@@ -33,6 +33,7 @@ import { Tuning } from '@/components/server/Tuning';
 import { openAll, ServerScope, useHasOthers } from '@/components/server/ServerScope';
 import { RemoveServer, RemoveServerButton } from '@/components/server/RemoveServer';
 import { RootAccess } from '@/components/server/RootAccess';
+import { SeenAddress } from '@/components/server/SeenAddress';
 import { askForProgram } from '@/components/server/ServerPrograms';
 import { ServerSites } from '@/components/server/ServerSites';
 import { Settings } from '@/components/server/Settings';
@@ -264,6 +265,23 @@ export default function ServersShow(page: ServerShowPageProps) {
                 ) : (
                     <WaitingFor server={server} />
                 )}
+            </>
+        );
+    }
+    if (waiting && connection?.confirmation?.own) {
+        return (
+            <>
+                <PageHeader
+                    icon="server"
+                    crumbs={[
+                        { label: 'Servers', href: '/servers' },
+                        { label: server.name, switcher },
+                    ]}
+                    title="Connect your server"
+                    actions={project}
+                />
+                <SeenAddress server={server} reveal={awaitingReport} />
+                {canManage && <RemoveServerButton server={server} disabled={false} />}
             </>
         );
     }

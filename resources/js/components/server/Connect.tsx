@@ -206,6 +206,8 @@ export function Waiting({ server, reveal }: { server: ServerDetail; reveal: bool
     // The card of the host key below says this at length.
     const hints = state.failures.filter((hint) => !(state.host_changed && hint.startsWith(HOST_CHANGED)));
 
+    const byHand = Boolean(state.checks?.some(([check, result]) => check === 'Public IP' && result === 'failed'));
+
     async function replace() {
         setError('');
         try {
@@ -291,8 +293,8 @@ export function Waiting({ server, reveal }: { server: ServerDetail; reveal: bool
                         </ActionBar>
                     </div>
                 </div>
-                {!state.reported && !server.droplet && (
-                    <details className="group border-t border-line">
+                {(!state.reported || byHand) && !server.droplet && (
+                    <details className="group border-t border-line" open={byHand}>
                         <Summary icon="ssh-key">Can’t run commands on it?</Summary>
                         <div className="flex flex-wrap items-center gap-x-4 gap-y-3 px-4 pb-4 text-ui sm:px-5">
                             <p className="min-w-0 flex-[1_1_18rem] text-fg-muted">
@@ -351,7 +353,7 @@ export function ConnectSteps({ server, reveal = false }: { server: ServerDetail;
     const answered = Boolean(state ? state.reported : server.found);
     const failed = Boolean(state?.failures.length);
     const passed = answered && !failed;
-    const setup: Progress = server.status === 'failed' ? 'failed' : passed ? 'now' : 'later';
+    const setup: Progress = server.status === 'failed' ? 'failed' : passed && !state?.confirmation ? 'now' : 'later';
     const parts = [
         ...(server.programs ?? [])
             .filter((program) => program.state !== 'failed')

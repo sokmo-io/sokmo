@@ -7,7 +7,8 @@ Sokmo can use a server from any provider. You run one command on it, and Sokmo d
 - Ubuntu 24.04 or 26.04 LTS on an x86-64 processor, as a virtual or physical server (not a container)
 - 1 GB of memory, and 2 GB when one server should run your sites with MySQL or MariaDB beside PostgreSQL
 - 2 GB of free storage
-- A public address, and login as `root` with an SSH key
+- A public address, and login as `root` with an SSH key. The address may be translated outside the server, as on Google
+  Cloud: see [below](#when-the-server-does-not-see-its-public-address)
 
 A new, empty server is best. A server that is in use works too, but read the next part first.
 
@@ -29,6 +30,23 @@ the team, and is not saved in your settings. Without a key, choose your provider
 this too when the server keeps no log of sign-ins.
 
 A command works for one hour and one server. When a check fails, fix it and run the same command again.
+
+### When the server does not see its public address
+
+On some clouds the server has only a private address, such as `10.128.0.2`, and the cloud translates the public one. The
+command then tells Sokmo that the server names no public address, and Sokmo shows the address that the command called from:
+
+1. Compare it with the address that your provider shows for this server.
+2. Press **Use this address**. Only an owner of the team can. Sokmo does not connect to the address before that.
+3. Sokmo signs in there once and compares the SSH host key with the one that the command reported. When it is the same
+   server, the setup goes on as usual. If not, nothing changes, and the page says why.
+
+Is it another address, or another SSH port from outside? Press **Enter server details**. This happens when several servers
+share one way out: the address that Sokmo sees is then the one of the gateway.
+
+When Sokmo sees no public address either, for example because the panel is in the same private network, the check **Public
+IP** fails and names the addresses that it found. Give the server a public address and run the command again, or enter its
+details by hand. A private address works there unless `SOKMO_PRIVATE_SERVERS=false` is set.
 
 ## An app server and a database server
 
