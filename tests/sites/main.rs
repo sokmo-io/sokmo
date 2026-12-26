@@ -11,6 +11,7 @@ mod database_people;
 mod environment;
 mod environment_imports;
 mod hidden_values;
+mod log_channels;
 mod missing_certificates;
 mod php_sites;
 mod protected_files;

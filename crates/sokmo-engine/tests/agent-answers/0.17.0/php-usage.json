@@ -4,6 +4,7 @@
 "read_at":1766484000,
 "log_read_at":1766484000,
 "failures_since":1766484000,
+"log_file":2048,
 "since":1766484000,
 "requests":10,
 "memory":{

@@ -81,6 +81,7 @@ import { BackupsPanel, NoBackups } from '@/pages/Sites/Backups';
 import { passwordMoves } from '@/components/database/NewPassword';
 import { DatabaseFile, DatabasePanel } from '@/pages/Sites/Database';
 import { partName } from '@/components/icons/Chips';
+import { AppOutputNotice } from '@/components/logs/AppOutputNotice';
 import { LogsPanel } from '@/pages/Sites/Logs';
 import { PhpPanel } from '@/pages/Sites/Php';
 import { QueuePanel, WorkerDetail } from '@/pages/Sites/Queue';
@@ -311,6 +312,7 @@ export default function SitesShow({
     backups,
     outage,
     database_stopped,
+    app_output,
     what_changed,
     where_it_stops,
     failed_build,
@@ -386,6 +388,7 @@ export default function SitesShow({
         'what_changed',
         'failed_build',
         'app_news',
+        'app_output',
         'php_limit',
         'fleet',
     ]);
@@ -1084,16 +1087,27 @@ export default function SitesShow({
                         )}
                     </section>
                 ) : tab === 'logs' ? (
-                    <LogsPanel
-                        key={site.id}
-                        siteId={site.id}
-                        name={site.name}
-                        source={logSource}
-                        streams={live_logs}
-                        marks={deploysLive}
-                        server={site.server_id && `/servers/${site.server_id}`}
-                        onSourceChange={setLogSource}
-                    />
+                    <>
+                        {app_output && (
+                            <AppOutputNotice
+                                key={site.id}
+                                site={site}
+                                output={app_output}
+                                canManage={canManage}
+                                locked={busy || deploying || environmentPending || setupBusy}
+                            />
+                        )}
+                        <LogsPanel
+                            key={`log-${site.id}`}
+                            siteId={site.id}
+                            name={site.name}
+                            source={logSource}
+                            streams={live_logs}
+                            marks={deploysLive}
+                            server={site.server_id && `/servers/${site.server_id}`}
+                            onSourceChange={setLogSource}
+                        />
+                    </>
                 ) : tab === 'environment' ? (
                     <EnvironmentPanel
                         remoteDatabase={database_choice === 'server'}

@@ -20,7 +20,13 @@ const parts: Record<SiteTab, { label: string; icon: IconName; about: string; fin
         finds: 'commit build version history',
         asks: ['deployments', 'rollback_target'],
     },
-    logs: { label: 'Logs', icon: 'logs', about: 'What the app writes, live', finds: 'errors output laravel' },
+    logs: {
+        label: 'Logs',
+        icon: 'logs',
+        about: 'What the app writes, live',
+        finds: 'errors output laravel',
+        asks: ['app_output'],
+    },
     environment: {
         label: 'Environment',
         icon: 'env',

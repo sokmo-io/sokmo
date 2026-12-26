@@ -34,6 +34,7 @@ pub mod health;
 pub mod incidents;
 pub mod invitation_codes;
 pub mod kept_databases;
+pub mod log_channels;
 pub mod log_sources;
 pub mod metric_alerts;
 pub mod metrics;

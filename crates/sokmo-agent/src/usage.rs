@@ -247,6 +247,7 @@ fn count(host: &impl Host, now: u64) -> Result<Vec<SiteUsage>> {
             running: fpm.as_ref().map(|fpm| fpm.total),
             log_read_at: None,
             failures_since: None,
+            log_file: host.file_size(&log_file(record)?, record.uid),
             usage: PhpUsage::default(),
         });
     }
@@ -416,6 +417,20 @@ pub fn take_requests(path: &str, owner: u32) -> Result<Requests> {
     found
 }
 
+/// Where Laravel writes when its log goes to one file. Every release has the same folder.
+fn log_file(record: &Record) -> Result<String> {
+    Ok(format!(
+        "{}/shared/storage/logs/laravel.log",
+        record.site.target()?.base_dir
+    ))
+}
+
+/// `None` when there is no such file, or one that the site did not write: its folder can hold a link to anything.
+pub fn file_size(path: &Path, owner: u32) -> Option<u64> {
+    let about = fs::symlink_metadata(path).ok()?;
+    (about.is_file() && about.uid() == owner).then_some(about.len())
+}
+
 /// The folder belongs to the site, so anything can be there.
 fn open_requests(path: &Path, owner: u32) -> Result<Option<File>> {
     let file = match OpenOptions::new()
@@ -551,6 +566,8 @@ mod tests {
         asked: RefCell<Vec<String>>,
         /// The values of the first site.
         settings: Cell<PhpSettings>,
+        /// Bytes of the log file of the first site.
+        log: Cell<Option<u64>>,
     }
 
     impl Host for Server {
@@ -600,6 +617,12 @@ mod tests {
             *self.state.borrow_mut() = Some(String::from_utf8(data.to_vec())?);
             Ok(())
         }
+        fn file_size(&self, path: &str, owner: u32) -> Option<u64> {
+            assert_eq!(owner, 1000);
+            self.log
+                .get()
+                .filter(|_| path.ends_with("/shop/shared/storage/logs/laravel.log"))
+        }
         fn requests(&self, path: &str, _: u32) -> Result<Requests> {
             Ok(if path == "/run/shop-web/requests.log" {
                 self.requests.take()
@@ -645,6 +668,7 @@ mod tests {
             work: 7,
             slowest: 9,
         });
+        server.log.set(Some(2_048));
         let first = server.shop(MONDAY);
         crate::kept_answers::keep("php-usage", &count(&server, MONDAY).unwrap());
         assert_eq!((first.usage.since, first.usage.requests), (MONDAY, 10));
@@ -661,6 +685,29 @@ mod tests {
         let next = server.shop(MONDAY + 7 * DAY).usage;
         assert_eq!((next.requests, next.since), (5, MONDAY + 3 * DAY));
         assert_eq!((next.memory.unwrap().most, next.slowest), (40, None));
+    }
+
+    #[test]
+    fn the_size_of_a_log_file_goes_with_the_numbers() {
+        let server = Server::new();
+        assert_eq!(server.shop(MONDAY).log_file, None);
+        server.log.set(Some(1_200_000_000));
+        let sites = count(&server, MONDAY + 300).unwrap();
+        assert_eq!((sites[0].log_file, sites[1].log_file), (Some(1_200_000_000), None));
+    }
+
+    #[test]
+    fn only_a_file_that_the_site_wrote_has_a_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let (file, link) = (dir.path().join("laravel.log"), dir.path().join("link.log"));
+        assert_eq!(file_size(&file, 0), None, "no file");
+        fs::write(&file, "0123456789").unwrap();
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        let owner = fs::metadata(&file).unwrap().uid();
+        assert_eq!(file_size(&file, owner), Some(10));
+        assert_eq!(file_size(&file, owner + 1), None, "of somebody else");
+        assert_eq!(file_size(&link, owner), None, "a link");
+        assert_eq!(file_size(dir.path(), owner), None, "a folder");
     }
 
     #[test]

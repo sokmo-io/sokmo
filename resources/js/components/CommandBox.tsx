@@ -17,7 +17,7 @@ const tones: Record<CommandPart, string | undefined> = {
 };
 
 /** Lets a long path break after a slash. A `<wbr>` is nothing in a copy. */
-const breaks = (text: string) =>
+export const breaks = (text: string) =>
     text.split(/(?<=[^/:]\/)(?=[^/])/).map((part, index) => (
         <Fragment key={index}>
             {index > 0 && <wbr />}
