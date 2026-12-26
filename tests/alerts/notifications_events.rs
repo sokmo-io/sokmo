@@ -344,7 +344,7 @@ async fn provisioning_reports_ready_and_failed_servers(app: Application) -> lara
 }
 
 #[laravel::test]
-async fn a_site_incident_sends_one_alert_and_one_recovery(_app: Application) -> laravel::Result<()> {
+async fn a_site_incident_sends_one_alert_and_one_recovery(app: Application) -> laravel::Result<()> {
     let (_, team) = support::owner().await?;
     let (site, _) = support::site_with_releases(&team, 1).await?;
     let channel = slack_channel(&team, "pager", vec![EventType::SiteDown, EventType::SiteRecovered]).await?;
@@ -360,19 +360,24 @@ async fn a_site_incident_sends_one_alert_and_one_recovery(_app: Application) -> 
         FakeHealth::Status(502),
         FakeHealth::Status(200),
         FakeHealth::Status(200),
+        FakeHealth::Status(200),
+        FakeHealth::Status(200),
         FakeHealth::Status(503),
     ]);
+    let checks = async |count: usize| {
+        for _ in 0..count {
+            health::check_all(&checker).await?;
+            app.travel(1.minutes());
+        }
+        laravel::Result::<()>::Ok(())
+    };
 
     // Two failures then a 200: not an incident yet.
-    for _ in 0..3 {
-        health::check_all(&checker).await?;
-    }
+    checks(3).await?;
     assert!(deliveries(&channel).await?.is_empty());
 
     // Three in a row: one alert, and a fourth failure doesn't repeat it.
-    for _ in 0..3 {
-        health::check_all(&checker).await?;
-    }
+    checks(3).await?;
     let sent = deliveries(&channel).await?;
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].event, EventType::SiteDown);
@@ -384,13 +389,13 @@ async fn a_site_incident_sends_one_alert_and_one_recovery(_app: Application) -> 
             .text
             .contains("failed 3 checks in a row; the last one got no answer at all")
     );
-    health::check_all(&checker).await?;
+    checks(1).await?;
     assert_eq!(deliveries(&channel).await?.len(), 1);
 
-    // Back up: one recovery, and the next 200 and a single new failure stay quiet.
-    for _ in 0..3 {
-        health::check_all(&checker).await?;
-    }
+    // Back up for three checks: one recovery, and the next 200 and a single new failure stay quiet.
+    checks(2).await?;
+    assert_eq!(deliveries(&channel).await?.len(), 1);
+    checks(3).await?;
     let sent = deliveries(&channel).await?;
     assert_eq!(sent.len(), 2);
     assert_eq!(sent[1].event, EventType::SiteRecovered);
@@ -912,25 +917,32 @@ async fn the_end_of_an_outage_says_only_what_was_seen(app: Application) -> larav
         }
         laravel::Result::<()>::Ok(())
     };
+    let recover = async || {
+        for _ in 0..3 {
+            health::check_all(&up).await?;
+            app.travel(1.minutes());
+        }
+        laravel::Result::<()>::Ok(())
+    };
 
     fail(3).await?;
-    health::check_all(&up).await?;
+    recover().await?;
     assert_eq!(told(&channel).await?[1], "/health answers 200 again after 3 minutes.");
 
-    // From 09:03 to 09:05, and then no check until 15:06.
+    // From 09:06 to 09:08, and then no check until 15:09.
     fail(3).await?;
     app.travel(6.hours());
-    health::check_all(&up).await?;
+    recover().await?;
     assert_eq!(
         told(&channel).await?[3],
-        "/health failed until 09:05 UTC and answers 200 again since 15:06 UTC. Not checked in between."
+        "/health failed until 09:08 UTC and answers 200 again since 15:09 UTC, with a time without checks in between."
     );
 
     fail(3).await?;
     app.travel(6.hours());
     fail(2).await?;
     assert_eq!(told(&channel).await?.len(), 5, "the alert that was sent stays open");
-    health::check_all(&up).await?;
+    recover().await?;
     assert_eq!(
         told(&channel).await?[5],
         "/health answers 200 again after 2 minutes. It was down before that too, with a time without checks in between."

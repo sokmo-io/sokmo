@@ -18,9 +18,10 @@ import { tuned } from './tuningTesting';
 import { ServerPlace } from './ServerPlace';
 
 const at = new Date().toISOString();
-const { member, shared } = vi.hoisted(() => ({
+const { member, shared, polled } = vi.hoisted(() => ({
     member: { id: 'team', role: 'owner' },
     shared: {} as Record<string, unknown>,
+    polled: [] as string[][],
 }));
 
 vi.mock('@inertiajs/react', async (original) => ({
@@ -31,7 +32,10 @@ vi.mock('@inertiajs/react', async (original) => ({
         </a>
     ),
     usePage: () => ({ url: '/servers/one', props: { team: member, teams: [member], ...shared } }),
-    usePoll: () => ({ start: vi.fn(), stop: vi.fn() }),
+    usePoll: (_interval: number, options: () => { only: string[] }) => {
+        polled.push(options().only);
+        return { start: vi.fn(), stop: vi.fn() };
+    },
 }));
 
 const server: ServerDetail = {
@@ -237,6 +241,30 @@ it('shows the first databases of a database server on its overview, and leads to
     const box = page('overview', 0, { databases, server: { ...server, role: 'database' } });
     expect(box.querySelectorAll('a[href^="/sites/s"][href$="/database"]')).toHaveLength(5);
     expect(box.querySelector('section a[href="/servers/one/databases"]')?.textContent).toContain('See all 40');
+});
+
+it('does not say on an open overview that a server is away and answers again', () => {
+    const outage = {
+        id: 1,
+        kind: 'server',
+        name: 'web',
+        url: '/',
+        since: at,
+        reacted_at: null,
+        reacted_by: null,
+    } as const;
+    const away = props('overview', 1, { server: { ...server, unreachable_since: at }, outage });
+    const says = (now: ServerShowPageProps) => renderToStaticMarkup(<Show {...now} />).replace(/<[^>]+>/g, ' ');
+    polled.length = 0;
+    expect(says(away)).toContain('Check first that it runs');
+
+    // A poll brings only what it asks for. The rest of the page stays as it was.
+    const asks = polled.find((only) => only.includes('outage'))!;
+    const back = { ...away, server, outage: { ...outage, answers_since: at } };
+    const fresh = Object.fromEntries(Object.entries(back).filter(([key]) => asks.includes(key)));
+    const open = says({ ...away, ...fresh });
+    expect(open).toContain('The server answers again.');
+    expect(open).not.toContain('Check first that it runs');
 });
 
 it('has the backups of its own sites, and leaves the plan of new sites to the page of the team', () => {

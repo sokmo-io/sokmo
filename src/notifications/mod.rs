@@ -50,8 +50,10 @@ pub use events::{
 pub use heartbeat::{PanelHeartbeat, heartbeat_url, send_heartbeat};
 pub use held::release_held;
 pub use monitor::{SiteMonitor, observe};
+pub(crate) use outages::{
+    Answered, Ended, Subject, answered as outage_answered, ended as outage_ended, failed as outage_failed,
+};
 pub use outages::{Outage, OutagePolicy, prune_outages};
-pub(crate) use outages::{Subject, ended as outage_ended, failed as outage_failed, lasted as outage_lasted};
 pub use rules::{ChannelRules, MinSeverity};
 pub(crate) use transport::is_local_name;
 pub use transport::{NO_MAIL_SERVER, is_public_ip, signature};
@@ -305,6 +307,22 @@ pub(crate) async fn notify_with(notice: Notice, told: &[u64]) -> laravel::Result
     }
 
     Ok(queued)
+}
+
+/// [`notify`] without the channels that subscribe to `heard`: they know already.
+pub(crate) async fn notify_others(notice: Notice, heard: EventType) -> laravel::Result<()> {
+    let channels = Channel::query()
+        .filter(Channel::team_id.eq(notice.team_id))
+        .order_by(Channel::id)
+        .get()
+        .await?;
+    for channel in channels
+        .iter()
+        .filter(|channel| notice.reaches(channel) && !channel.subscribes_to(heard))
+    {
+        deliver(channel, notice.event, &notice.message).await?;
+    }
+    Ok(())
 }
 
 /// [`notify`] for code that must carry on whatever happens, such as a deploy: a failure is

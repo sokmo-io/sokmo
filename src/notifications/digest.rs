@@ -74,15 +74,19 @@ async fn digest(channel: &Channel, now: &ZonedDateTime) -> laravel::Result<Messa
 
     let outages = Outage::query()
         .filter(Outage::team_id.eq(channel.team_id))
-        .filter(Outage::ended_at.is_null() | Outage::ended_at.gt(since))
+        // What answered again before the last summary was in that one, also when it was not sure yet.
+        .filter(
+            Outage::ended_at.gt(since)
+                | (Outage::ended_at.is_null() & (Outage::answers_since.is_null() | Outage::answers_since.gt(since))),
+        )
         .with((Outage::site, Outage::server))
         .order_by(Outage::started_at)
         .order_by(Outage::id)
         .get()
         .await?;
-    let (down, over): (Vec<&Outage>, Vec<&Outage>) = outages.iter().partition(|outage| outage.ended_at.is_none());
+    let (down, over) = down_and_over(&outages);
     let lasted = |outage: &&Outage| {
-        let end = outage.ended_at.unwrap_or(now);
+        let end = outage.over_since().unwrap_or(now);
         format!("{} ({})", outage.name(), outage.length(end))
     };
 
@@ -199,6 +203,12 @@ async fn digest(channel: &Channel, now: &ZonedDateTime) -> laravel::Result<Messa
     })
 }
 
+/// What answers again counts as over, also while Sokmo makes sure that it stays: when it does, its end is before
+/// this summary, and the next one has nothing to say about it.
+fn down_and_over(outages: &[Outage]) -> (Vec<&Outage>, Vec<&Outage>) {
+    outages.iter().partition(|outage| outage.over_since().is_none())
+}
+
 /// The sites whose checks fail while nobody was told, because Sokmo still looks for the reason. Not when a server or
 /// a database is down: that is the reason.
 async fn failing(incidents: &[SiteIncident], down: &[&Outage], now: Timestamp) -> laravel::Result<Vec<(u64, String)>> {
@@ -241,7 +251,7 @@ async fn day(channel: &Channel, seen: Seen<'_>, since: Timestamp, now: Timestamp
         deploys,
     } = seen;
     // Those that are down now stand first.
-    let (down, over): (Vec<&Outage>, Vec<&Outage>) = outages.iter().partition(|outage| outage.ended_at.is_none());
+    let (down, over) = down_and_over(outages);
     // Only the lines that are drawn are worked out: a large team can have thousands of outages.
     let mut drawn: Vec<(About, Row)> = Vec::new();
     let mut known: HashSet<About> = HashSet::new();
@@ -278,7 +288,7 @@ async fn day(channel: &Channel, seen: Seen<'_>, since: Timestamp, now: Timestamp
             .filter(|outage| About::outage(outage) == *about)
             .collect();
         for outage in &its_outages {
-            let end = outage.ended_at.unwrap_or(now);
+            let end = outage.over_since().unwrap_or(now);
             let (began, seen) = outage.seen(end);
             row.down.push((began, seen));
             if began > outage.started_at {
@@ -293,7 +303,10 @@ async fn day(channel: &Channel, seen: Seen<'_>, since: Timestamp, now: Timestamp
         let is_failing = failing.iter().any(|(site, _)| *site == id);
         // From the outages' first start to their last end, so each incident is looked at once.
         let from = its_outages.iter().map(|outage| outage.started_at).min();
-        let until = its_outages.iter().map(|outage| outage.ended_at.unwrap_or(now)).max();
+        let until = its_outages
+            .iter()
+            .map(|outage| outage.over_since().unwrap_or(now))
+            .max();
         row.down.extend(
             incidents
                 .iter()

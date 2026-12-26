@@ -1,5 +1,5 @@
 //! Turning the minute-by-minute `/up` checks into incidents: one alert when a site has failed
-//! enough checks in a row, and one message when it answers again.
+//! enough checks in a row, and one message when it answers again and stayed well.
 
 use laravel::db;
 use laravel::model::{BelongsTo, create, model, update};
@@ -13,8 +13,8 @@ use crate::models::{HealthCheck, Site};
 use crate::notifications::email::status;
 use crate::notifications::events::{NEAR_MINUTES, minutes};
 use crate::notifications::{
-    Check, NotificationSettings, OutagePicture, Picture, SeenOutage, Step, Subject, notify, notify_with, outage_ended,
-    outage_failed, site_down, site_recovered,
+    Answered, Check, NotificationSettings, OutagePicture, Picture, SeenOutage, Step, Subject, notify, notify_with,
+    outage_answered, outage_failed, site_down, site_recovered,
 };
 use crate::support::writes::once;
 
@@ -28,9 +28,9 @@ pub struct SiteMonitor {
     pub site_id: u64,
     #[default]
     pub consecutive_failures: i32,
-    /// When the current run of failed checks began.
+    /// When the current run of failed checks began. Once the team was told, a good check in between does not end it.
     pub failing_since: Option<Timestamp>,
-    /// Set when the team was told the site is down; cleared when it recovers.
+    /// Set when the team was told the site is down; cleared when it answers again and stayed well.
     pub down_since: Option<Timestamp>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
@@ -58,47 +58,27 @@ async fn record(site: &Site, status_code: i32) -> laravel::Result<()> {
     };
     let this_site = SiteMonitor::query().filter(SiteMonitor::site_id.eq(site.id));
     let now = laravel::now().timestamp();
-    // Each failed check updates the row. Nobody knows how the site was in a longer time without one.
-    let unseen = monitor.consecutive_failures > 0 && monitor.updated_at < silent_since(now);
+    if monitor.down_since.is_some() {
+        return Box::pin(told(site, status_code)).await;
+    }
+    // Each check that says something about it updates the row. Nobody knows how the site was in a longer time
+    // without one.
+    let failing = monitor.consecutive_failures > 0;
+    let unseen = failing && monitor.updated_at < silent_since(now);
 
     if status_code == 200 {
-        if monitor.down_since.is_none() {
-            if monitor.consecutive_failures > 0 {
-                update!(this_site {
-                    consecutive_failures: 0,
-                    failing_since: None::<Timestamp>,
-                })
-                .await?;
-            }
-            return Ok(());
-        }
-
-        return db::transaction(async |_| {
-            keep(site).await?;
-            let recovered = update!(this_site.filter(SiteMonitor::down_since.is_not_null()) {
+        if failing {
+            update!(this_site {
                 consecutive_failures: 0,
                 failing_since: None::<Timestamp>,
-                down_since: None::<Timestamp>,
             })
             .await?;
-            if recovered == 1 {
-                let since = monitor.failing_since.or(monitor.down_since);
-                let outage = SeenOutage {
-                    lasted: since.map(|since| now.duration_since(since).unsigned_abs()),
-                    seen_until: unseen.then_some(monitor.updated_at),
-                    // A new run of failures began after the alert, so there was a time without checks.
-                    before: monitor.down_since < monitor.failing_since,
-                };
-                let told = outage_ended(Subject::Site(site)).await?;
-                Box::pin(notify_with(site_recovered(site, &outage), &told)).await?;
-            }
-            Ok(())
-        })
-        .await;
+        }
+        return Ok(());
     }
 
     let failing_since = match monitor.failing_since {
-        Some(since) if monitor.consecutive_failures > 0 && !unseen => {
+        Some(since) if failing && !unseen => {
             once(update!(this_site.clone() { consecutive_failures += 1 })).await?;
             since
         }
@@ -113,9 +93,6 @@ async fn record(site: &Site, status_code: i32) -> laravel::Result<()> {
         }
     };
 
-    if monitor.down_since.is_some() {
-        return outage_failed(Subject::Site(site), failing_since).await;
-    }
     let threshold = NotificationSettings::current().down_after_checks.max(1);
     let threshold = i32::try_from(threshold).unwrap_or(i32::MAX);
     let failures = if unseen {
@@ -123,8 +100,11 @@ async fn record(site: &Site, status_code: i32) -> laravel::Result<()> {
     } else {
         monitor.consecutive_failures.saturating_add(1)
     };
-    if failures < threshold || server_alerts::explains(site, failing_since).await? {
+    if failures < threshold {
         return Ok(());
+    }
+    if server_alerts::explains(site, failing_since).await? {
+        return Box::pin(server_alerts::site_stays_quiet(site)).await;
     }
     if database_answers::explained(std::slice::from_ref(site))
         .await?
@@ -181,6 +161,101 @@ async fn record(site: &Site, status_code: i32) -> laravel::Result<()> {
         Ok(())
     })
     .await
+}
+
+/// One check of a site that the team was told is down. The count of the site and its outage are saved together.
+async fn told(site: &Site, status_code: i32) -> laravel::Result<()> {
+    let unseen = db::transaction(async |_| {
+        // Another check can have ended the outage since. Then the next failed one begins from the start.
+        let Some(monitor) = told_down(site).await? else {
+            return Ok(false);
+        };
+        if status_code == 200 {
+            Box::pin(answers(site, monitor)).await?;
+            return Ok(false);
+        }
+        Box::pin(fails(site, &monitor)).await
+    })
+    .await?;
+    if unseen {
+        server_alerts::check_soon(site).await?;
+    }
+    Ok(())
+}
+
+/// Says whether nobody checked for a while before this run of failed checks.
+async fn fails(site: &Site, monitor: &SiteMonitor) -> laravel::Result<bool> {
+    let now = laravel::now().timestamp();
+    let since = monitor.failing_since.unwrap_or(now);
+    let unseen = outage_failed(Subject::Site(site), since).await? || monitor.updated_at < silent_since(now);
+    let failures = monitor.consecutive_failures.saturating_add(1);
+    update!(SiteMonitor::query().filter(SiteMonitor::id.eq(monitor.id)) {
+        consecutive_failures: if unseen { 1 } else { failures },
+        failing_since: Some(if unseen { now } else { since }),
+    })
+    .await?;
+    Ok(unseen)
+}
+
+/// A failed check that was stored after the good ones before this, and whose worker died before it came here. After a
+/// time without checks the good ones are counted from the start anyway.
+async fn missed_failure(monitor: &SiteMonitor) -> laravel::Result<bool> {
+    let answered = monitor.consecutive_failures == 0;
+    if !answered || monitor.updated_at < silent_since(laravel::now().timestamp()) {
+        return Ok(false);
+    }
+    HealthCheck::query()
+        .filter(HealthCheck::site_id.eq(monitor.site_id) & HealthCheck::checked_at.gt(monitor.updated_at))
+        .filter(HealthCheck::status_code.ne(200))
+        .exists()
+        .await
+}
+
+/// The site answers after the team was told that it is down. Only when it has stayed well, the team hears that too.
+async fn answers(site: &Site, mut monitor: SiteMonitor) -> laravel::Result<()> {
+    if missed_failure(&monitor).await? {
+        fails(site, &monitor).await?;
+        monitor = SiteMonitor::find_or_fail(monitor.id).await?;
+    }
+    let this_site = SiteMonitor::query().filter(SiteMonitor::id.eq(monitor.id));
+    let (at, last_failed_at, times, told) = match outage_answered(Subject::Site(site)).await? {
+        Answered::NotYet => {
+            update!(this_site {
+                consecutive_failures: 0
+            })
+            .await?;
+            return Ok(());
+        }
+        Answered::Over(ended) => (ended.at, ended.outage.last_failed_at, ended.outage.times, ended.told),
+        Answered::Nothing => (laravel::now().timestamp(), monitor.updated_at, 1, Vec::new()),
+    };
+    update!(this_site {
+        consecutive_failures: 0,
+        failing_since: None::<Timestamp>,
+        down_since: None::<Timestamp>,
+    })
+    .await?;
+    let since = monitor.failing_since.or(monitor.down_since);
+    let outage = SeenOutage {
+        lasted: since.map(|since| at.duration_since(since).unsigned_abs()),
+        answers_since: at,
+        seen_until: (last_failed_at < silent_since(at)).then_some(last_failed_at),
+        // A new run of failures began after the alert, so there was a time without checks.
+        before: monitor.down_since < monitor.failing_since,
+        times,
+    };
+    Box::pin(notify_with(site_recovered(site, &outage), &told)).await?;
+    Ok(())
+}
+
+/// The monitor of a site that the team was told is down. Two checks at once come one after the other here.
+async fn told_down(site: &Site) -> laravel::Result<Option<SiteMonitor>> {
+    keep(site).await?;
+    SiteMonitor::query()
+        .filter(SiteMonitor::site_id.eq(site.id) & SiteMonitor::down_since.is_not_null())
+        .lock_for_update()
+        .first()
+        .await
 }
 
 /// The last checks and what happened around the first that failed, for the email.

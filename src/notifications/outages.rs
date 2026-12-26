@@ -12,10 +12,17 @@ use sokmo_engine::database::DatabaseKind;
 
 use crate::actions::incidents::silent_since;
 use crate::models::{Server, Site, TeamRole, User, team_access};
-use crate::notifications::events;
+use crate::notifications::{OutageEscalation, events};
 
 /// How long an outage stays in the table after it ended. The daily summary looks back seven days.
 const KEPT_DAYS: i64 = 30;
+
+/// So many good checks in a row end an outage. One is not enough: what goes up and down would send "down" and
+/// "back" again and again.
+const GOOD_CHECKS: i32 = 3;
+
+/// Checks that come closer together count as one, such as that of a deploy beside that of the minute.
+const APART_SECONDS: i64 = 30;
 
 /// An outage whose last failed check is older says nothing about this moment: the panel was off, or its
 /// checks are paused by a deploy. Sites are checked every minute, unreachable servers every five.
@@ -43,6 +50,16 @@ pub struct Outage {
     /// The first failed check after the last time without checks.
     pub seen_again_at: Option<Timestamp>,
     pub last_failed_at: Timestamp,
+    /// The first of the good checks in a row since then. The outage is still open: it has to stay well first.
+    pub answers_since: Option<Timestamp>,
+    /// The last of them that counts.
+    pub answered_at: Option<Timestamp>,
+    #[default]
+    pub good_checks: i32,
+    /// How often it went away in this outage.
+    #[default]
+    pub times: i32,
+    /// The first good check after which it stayed well.
     pub ended_at: Option<Timestamp>,
     pub reacted_at: Option<Timestamp>,
     pub reacted_by_id: Option<u64>,
@@ -58,6 +75,17 @@ pub struct Outage {
 }
 
 impl Outage {
+    /// When it began to answer, whether it is sure yet that it stays or not.
+    pub(super) fn over_since(&self) -> Option<Timestamp> {
+        self.ended_at.or(self.answers_since)
+    }
+
+    /// It answered at the last check, and since then nobody checked for a while.
+    pub fn unchecked(&self) -> bool {
+        self.answered_at
+            .is_some_and(|last| last < silent_since(laravel::now().timestamp()))
+    }
+
     /// How long the checks saw it down, up to `end`, and whether that is all: nobody knows about a time
     /// without checks.
     pub(super) fn lasted(&self, end: Timestamp) -> (Duration, bool) {
@@ -158,63 +186,130 @@ impl Subject<'_> {
     }
 }
 
-/// Notes a failed check of something the team was told is down. Opens the outage the first time.
-pub(crate) async fn failed(subject: Subject<'_>, since: Timestamp) -> laravel::Result<()> {
-    let (site_id, server_id, database_kind) = subject.ids();
-    let team_id = subject.team_id();
-    let now = laravel::now().timestamp();
-    let quiet = quiet_since(now, site_id.is_some());
-    let seen = db::query!(
-        "UPDATE outages SET last_failed_at = {now}, updated_at = {now},
-            seen_again_at = CASE WHEN last_failed_at < {quiet} OR last_failed_at < {since} THEN {now} ELSE seen_again_at END
-         WHERE ended_at IS NULL AND (site_id = {site_id} OR server_id = {server_id})
-            AND database_kind IS NOT DISTINCT FROM {database_kind}"
-    )
-    .update()
-    .await?;
-    if seen == 0 {
-        // Another worker may have opened it since: the partial unique index keeps one.
-        db::query!(
-            "INSERT INTO outages (team_id, site_id, server_id, database_kind, started_at, last_failed_at, created_at, updated_at)
-             VALUES ({team_id}, {site_id}, {server_id}, {database_kind}, {since}, {now}, {now}, {now})
-             ON CONFLICT DO NOTHING"
-        )
-        .insert()
-        .await?;
-    }
-    Ok(())
-}
-
-/// How long its open outage lasted, for the message that it is over.
-pub(crate) async fn lasted(subject: Subject<'_>) -> laravel::Result<Option<String>> {
-    let open = Outage::query().filter(Outage::ended_at.is_null());
-    let open = match subject {
+/// The open outage of this subject. In a transaction, two checks of it come one after the other.
+fn open(subject: &Subject<'_>) -> db::Builder<Outage> {
+    let open = Outage::query().filter(Outage::ended_at.is_null()).lock_for_update();
+    match subject {
         Subject::Site(site) => open.filter(Outage::site_id.eq(site.id)),
         Subject::Server(server) => open.filter(Outage::server_id.eq(server.id) & Outage::database_kind.is_null()),
         Subject::Database(server, kind) => {
             open.filter(Outage::server_id.eq(server.id) & Outage::database_kind.eq(kind.key()))
         }
-    };
-    let now = laravel::now().timestamp();
-    Ok(open.first().await?.map(|outage| outage.length(now)))
+    }
 }
 
-/// Closes the outage and returns the channels that were told nobody reacted: they must hear the end too.
-pub(crate) async fn ended(subject: Subject<'_>) -> laravel::Result<Vec<u64>> {
+/// Notes a failed check of something the team was told is down. Opens the outage the first time. After good checks
+/// that were not enough, it goes on. Says whether nobody checked for a while before this run of failed checks.
+/// Call it in a transaction, with the state that belongs to it.
+pub(crate) async fn failed(subject: Subject<'_>, since: Timestamp) -> laravel::Result<bool> {
     let (site_id, server_id, database_kind) = subject.ids();
     let now = laravel::now().timestamp();
-    let channels = db::query!(
-        "WITH over AS (
-             UPDATE outages SET ended_at = {now}, updated_at = {now}
-             WHERE ended_at IS NULL AND (site_id = {site_id} OR server_id = {server_id})
-                AND database_kind IS NOT DISTINCT FROM {database_kind}
-             RETURNING id
-         )
-         SELECT DISTINCT e.channel_id FROM outage_escalations e JOIN over ON over.id = e.outage_id"
+    if let Some(mut outage) = open(&subject).first().await? {
+        let quiet = |moment| quiet_since(moment, site_id.is_some());
+        let last_check = outage.answered_at.unwrap_or(outage.last_failed_at);
+        let unseen = last_check < quiet(now)
+            || outage.last_failed_at < since
+            // That time ended with a good check.
+            || outage.answers_since.is_some_and(|good| outage.last_failed_at < quiet(good));
+        let times = outage.times + i32::from(outage.answers_since.is_some());
+        update!(outage {
+            last_failed_at: now,
+            seen_again_at: if unseen { Some(now) } else { outage.seen_again_at },
+            times,
+            answers_since: None::<Timestamp>,
+            answered_at: None::<Timestamp>,
+            good_checks: 0,
+        })
+        .await?;
+        return Ok(unseen);
+    }
+    let team_id = subject.team_id();
+    // Another worker may have opened it since: the partial unique index keeps one.
+    db::query!(
+        "INSERT INTO outages (team_id, site_id, server_id, database_kind, started_at, last_failed_at, created_at, updated_at)
+         VALUES ({team_id}, {site_id}, {server_id}, {database_kind}, {since}, {now}, {now}, {now})
+         ON CONFLICT DO NOTHING"
     )
-    .select_as::<i64>()
+    .insert()
     .await?;
-    Ok(channels.into_iter().filter_map(|id| u64::try_from(id).ok()).collect())
+    Ok(false)
+}
+
+/// An outage that is over, for the message about it.
+pub(crate) struct Ended {
+    pub outage: Outage,
+    /// When it began to answer for good.
+    pub at: Timestamp,
+    /// The channels that were told nobody reacted: they must hear the end too.
+    pub told: Vec<u64>,
+}
+
+impl Ended {
+    /// How long it lasted, in words.
+    pub fn length(&self) -> String {
+        self.outage.length(self.at)
+    }
+}
+
+/// What a good check says about the outage.
+pub(crate) enum Answered {
+    /// It has to stay well a little longer.
+    NotYet,
+    /// It stayed well, and the outage is closed.
+    Over(Box<Ended>),
+    /// No outage is open.
+    Nothing,
+}
+
+/// Notes a good check of something the team was told is down. The third in a row closes the outage, which then ended
+/// with the first of them. A longer time without checks is no good check, so they are counted from the start again.
+/// Call it in a transaction, with the state that it changes and the message.
+pub(crate) async fn answered(subject: Subject<'_>) -> laravel::Result<Answered> {
+    let Some(mut outage) = open(&subject).first().await? else {
+        return Ok(Answered::Nothing);
+    };
+    let now = laravel::now().timestamp();
+    match outage.answered_at.filter(|last| *last >= silent_since(now)) {
+        Some(last) if last > now.minus(APART_SECONDS.seconds()) => return Ok(Answered::NotYet),
+        Some(_) => {
+            let good_checks = outage.good_checks.saturating_add(1);
+            update!(outage {
+                good_checks,
+                answered_at: Some(now),
+            })
+            .await?;
+        }
+        None => {
+            update!(outage {
+                good_checks: 1,
+                answers_since: Some(now),
+                answered_at: Some(now),
+            })
+            .await?;
+        }
+    }
+    if outage.good_checks < GOOD_CHECKS {
+        return Ok(Answered::NotYet);
+    }
+    Ok(Answered::Over(Box::new(close(outage).await?)))
+}
+
+/// Closes the outage at once, whatever the checks say. Call it in a transaction.
+pub(crate) async fn ended(subject: Subject<'_>) -> laravel::Result<Option<Ended>> {
+    match open(&subject).first().await? {
+        Some(outage) => Ok(Some(close(outage).await?)),
+        None => Ok(None),
+    }
+}
+
+async fn close(mut outage: Outage) -> laravel::Result<Ended> {
+    let at = outage.answers_since.unwrap_or_else(|| laravel::now().timestamp());
+    update!(outage { ended_at: Some(at) }).await?;
+    let told = OutageEscalation::query()
+        .filter(OutageEscalation::outage_id.eq(outage.id))
+        .pluck(OutageEscalation::channel_id)
+        .await?;
+    Ok(Ended { outage, at, told })
 }
 
 pub async fn prune_outages() -> laravel::Result<()> {

@@ -47,7 +47,7 @@ async fn escalate_to(channel: &Channel) -> laravel::Result<()> {
             .select_column(OutageEscalation::outage_id);
         // The lock makes a click on "I am on it" and this message come one after the other.
         let due = Outage::open_for_team(channel.team_id)
-            .filter(Outage::reacted_at.is_null())
+            .filter(Outage::reacted_at.is_null() & Outage::answers_since.is_null())
             .filter(Outage::created_at.le(&told_before) & Outage::last_failed_at.ge(fresh(false)))
             .filter(Outage::site_id.is_null() | Outage::last_failed_at.ge(fresh(true)))
             .filter(Outage::id.is_not_in(told))

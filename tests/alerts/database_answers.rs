@@ -217,6 +217,15 @@ async fn a_database_that_stops_is_one_message_for_all_its_sites(app: Application
     assert_eq!(outage.len(), 1);
     assert_eq!(outage[0].database_kind.as_deref(), Some("mysql"));
 
+    // It comes and goes: the pages follow it at once, and the message waits until it stays.
+    let stopped = async || shop.page(&app, format!("/servers/{}", shop.db.public_id)).await;
+    for answers in [true, true, false, true, true] {
+        shop.minute(&app, answer(answers, HOUR, false), &AllButTheFirst).await?;
+        let page = stopped().await;
+        assert_eq!(page["stopped"].as_array().map(Vec::len), Some(usize::from(!answers)));
+        assert_eq!(page["outage"]["answers_since"].is_string(), answers);
+        assert_eq!(shop.events().await?, [DatabaseDown]);
+    }
     for _ in 0..2 {
         shop.minute(&app, answer(true, HOUR, false), &FakeHealthChecker::always(200))
             .await?;
@@ -224,6 +233,11 @@ async fn a_database_that_stops_is_one_message_for_all_its_sites(app: Application
     assert_eq!(shop.events().await?, [DatabaseDown, DatabaseRecovered]);
     let message = &shop.sent().await?[1].message;
     assert_eq!(message.title, "MySQL works again on db-1");
+    assert_eq!(
+        message.text,
+        "It takes connections again after 9 minutes. It went away 2 times. \
+         A site that stays down gets its own alert in a few minutes."
+    );
     assert_eq!(DatabaseMonitor::query().count().await?, 0);
     assert_eq!(Outage::query().filter(Outage::ended_at.is_null()).count().await?, 0);
     Ok(())
@@ -234,10 +248,11 @@ async fn a_site_that_stays_down_gets_its_own_alert_afterwards(app: Application) 
     let _queue = queue::fake();
     let shop = Shop::new(&app, "0.15.0").await?;
     shop.stopped(&app, 4).await?;
-    for _ in 0..2 {
+    for minute in 0..4 {
+        assert_eq!(shop.events().await?.len(), 1 + minute / 3);
         shop.minute(&app, answer(true, HOUR, false), &AllButTheFirst).await?;
-        assert_eq!(shop.events().await?, [DatabaseDown, DatabaseRecovered]);
     }
+    assert_eq!(shop.events().await?, [DatabaseDown, DatabaseRecovered]);
     // The site's own server is asked first whether something changed there, which can take some minutes.
     for _ in 0..6 {
         shop.minute(&app, answer(true, HOUR, false), &AllButTheFirst).await?;
@@ -537,6 +552,74 @@ async fn an_agent_hears_the_same_over_mcp(app: Application) -> laravel::Result<(
     Ok(())
 }
 
+#[laravel::test]
+async fn the_page_says_since_when_it_is_stopped_this_time(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let shop = Shop::new(&app, "0.15.0").await?;
+    // From 06:00:30 on.
+    shop.stopped(&app, 3).await?;
+    for _ in 0..2 {
+        shop.minute(&app, answer(true, HOUR, false), &FakeHealthChecker::always(200))
+            .await?;
+    }
+    shop.stopped(&app, 2).await?;
+    let props = shop.page(&app, format!("/servers/{}", shop.db.public_id)).await;
+    assert_eq!(props["stopped"][0]["since"], "2026-12-22T06:05:30Z", "{props}");
+    // The outage keeps its start, and the message says how long all of it was.
+    for _ in 0..3 {
+        shop.minute(&app, answer(true, HOUR, false), &FakeHealthChecker::always(200))
+            .await?;
+    }
+    let messages = shop.sent().await?;
+    let back = messages.iter().find(|sent| sent.event == DatabaseRecovered).unwrap();
+    let said = "It takes connections again after 7 minutes. It went away 2 times.";
+    assert!(back.message.text.starts_with(said), "{}", back.message.text);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_start_that_did_not_work_ends_the_good_checks(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let shop = Shop::new(&app, "0.15.0").await?;
+    let good = async || {
+        shop.minute(&app, answer(true, HOUR, false), &FakeHealthChecker::always(200))
+            .await
+    };
+    shop.stopped(&app, 3).await?;
+    good().await?;
+    good().await?;
+    // It stops again, and somebody presses Start on a page that is still open.
+    starting(false, &["[ERROR] No space left on device"])(&app);
+    shop.start(&app, &shop.owner, "mysql").await.assert_redirect();
+    let monitor = DatabaseMonitor::query().first_or_fail().await?;
+    assert_eq!(monitor.consecutive_failures, 1);
+    good().await?;
+    good().await?;
+    assert_eq!(shop.events().await?, [DatabaseDown]);
+    good().await?;
+    assert_eq!(shop.events().await?, [DatabaseDown, DatabaseRecovered]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_end_of_its_outage_keeps_failures_of_a_site_that_began_after_it(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let shop = Shop::new(&app, "0.15.0").await?;
+    for _ in 0..3 {
+        shop.minute(&app, answer(false, HOUR, false), &FakeHealthChecker::always(200))
+            .await?;
+    }
+    for _ in 0..3 {
+        shop.minute(&app, answer(true, HOUR, false), &AllButTheFirst).await?;
+    }
+    let failures: Vec<i32> = SiteMonitor::query()
+        .filter(SiteMonitor::site_id.eq(shop.sites[1].id))
+        .pluck(SiteMonitor::consecutive_failures)
+        .await?;
+    assert_eq!(failures, [3]);
+    Ok(())
+}
+
 /// Nobody knows how the program was while the panel was off.
 #[laravel::test]
 async fn a_database_that_is_back_was_not_down_for_the_hours_without_checks(app: Application) -> laravel::Result<()> {
@@ -544,8 +627,10 @@ async fn a_database_that_is_back_was_not_down_for_the_hours_without_checks(app: 
     let shop = Shop::new(&app, "0.15.0").await?;
     shop.stopped(&app, 5).await?;
     app.travel(6.hours());
-    shop.minute(&app, answer(true, HOUR, false), &FakeHealthChecker::always(200))
-        .await?;
+    for _ in 0..3 {
+        shop.minute(&app, answer(true, HOUR, false), &FakeHealthChecker::always(200))
+            .await?;
+    }
     let messages = shop.sent().await?;
     let back = messages.iter().find(|sent| sent.event == DatabaseRecovered).unwrap();
     let said = "It takes connections again after 4 minutes or more, with a time without checks.";

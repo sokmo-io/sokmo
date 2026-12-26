@@ -31,6 +31,18 @@ They also hear "Security release of Sokmo": a new version closes a security prob
 problem, says what could happen, and has the command to update. Only the channels of the team that was made at the
 installation get it. It does not wait for the end of quiet hours, unless you hold "down" messages back too.
 
+## When something comes and goes
+
+One good answer does not end an outage. "Back" is sent after three good checks in a row, so a site that goes up and down
+sends one message when it begins and one when it has stayed well. The page of the site says at once that it answers again.
+
+- When it fails again before that, it is the same outage. It keeps its start and who is on it, and nobody is called a second time.
+- The message says how long it lasted, up to the first good answer that stayed, and how often the site went away.
+- Checks run every minute. After five minutes without one, because the panel was stopped, the three are counted from the start
+  again.
+- The same goes for a server and for a database. A database that you start on the page of its server is back at once.
+- When only the server was away at first and its sites go down with it later, channels that follow only sites hear it then.
+
 ## After an update or a restart of a server
 
 A server installs security updates by itself. When sites stop answering at that moment, they share one message, with the

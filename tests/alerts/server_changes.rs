@@ -201,7 +201,9 @@ async fn sites_that_stop_after_an_update_share_one_message(app: Application) -> 
     assert_eq!(change.said_sites().as_deref(), Some("All 3 sites stopped answering"));
 
     // Each one is down by itself from here on.
-    fleet.minute(&app, 200).await?;
+    for _ in 0..3 {
+        fleet.minute(&app, 200).await?;
+    }
     assert_eq!(
         fleet.events().await?,
         [SiteDown, SiteRecovered, SiteRecovered, SiteRecovered]

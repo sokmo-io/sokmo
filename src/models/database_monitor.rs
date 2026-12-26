@@ -14,10 +14,11 @@ pub struct DatabaseMonitor {
     pub kind: String,
     #[default]
     pub consecutive_failures: i32,
-    /// When the current run of failed checks began.
+    /// When the current run of failed checks began. The outage has the start of all of it.
     pub failing_since: Timestamp,
     pub checked_at: Timestamp,
-    /// Set after as many checks as for a site. Only from then on a page or a message says it.
+    /// Set after as many checks as for a site. Only from then on a page or a message says it. It stays while the
+    /// program answers again and has not stayed well yet; `consecutive_failures` is 0 then.
     pub down_since: Option<Timestamp>,
     /// What systemd says about it: `running`, `restarting`, `failed` or `stopped`.
     pub unit_state: Option<String>,

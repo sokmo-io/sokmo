@@ -1178,12 +1178,20 @@ async fn failed_ssh_polls_back_off_until_a_successful_connection(app: Applicatio
     Box::pin(app.job(poll()).into_future()).await.assert_succeeded();
     let saved = Server::find_or_fail(server.id).await?;
     assert_eq!(saved.metrics_failures, 0);
-    assert_eq!(saved.metrics_failed_at, None);
     assert_eq!(saved.metrics_error, None);
-    assert_eq!(
-        saved.next_metrics_at,
-        Some(laravel::now().plus(5.minutes()).timestamp())
-    );
+    assert_eq!(saved.unreachable_since(), None);
+    // The team was told that it is down, so it is asked every minute until it is sure that the server stays.
+    assert_eq!(saved.metrics_failed_at, Some(first));
+    for minutes in [1, 1, 1, 5] {
+        let saved = Server::find_or_fail(server.id).await?;
+        assert_eq!(
+            saved.next_metrics_at,
+            Some(laravel::now().plus(minutes.minutes()).timestamp())
+        );
+        app.travel(minutes.minutes());
+        Box::pin(app.job(poll()).into_future()).await.assert_succeeded();
+    }
+    assert_eq!(Server::find_or_fail(server.id).await?.metrics_failed_at, None);
     Ok(())
 }
 

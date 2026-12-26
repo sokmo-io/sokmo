@@ -153,6 +153,7 @@ export function siteStory({
     canDeploy,
     canRestart,
     toldDown = false,
+    answersAgain = false,
     changed,
     reason,
     databaseStopped,
@@ -169,6 +170,8 @@ export function siteStory({
     canRestart: boolean;
     /** The team was told that the site is down, and it did not come back since. */
     toldDown?: boolean;
+    /** The team was told that the site is down. It answers again, and Sokmo makes sure that it stays. */
+    answersAgain?: boolean;
     /** What changed before it went down. */
     changed?: WhatChanged | null;
     /** Where it stops, when a fact says so. */
@@ -288,6 +291,10 @@ export function siteStory({
                     ? 'The site is up, but its database does not answer.'
                     : 'The database of this site does not answer.',
         };
+    }
+    // Whoever repairs the site looks for this. News about a deploy can wait the two minutes.
+    if (answersAgain && !late) {
+        return { ...story('ok', ['Making sure that it stays.']), title: 'This site answers again.' };
     }
     if (running) return null;
     if (late) return story('warn', [RESTARTED], restart, log);
