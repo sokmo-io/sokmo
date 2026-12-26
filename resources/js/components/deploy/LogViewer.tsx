@@ -525,6 +525,7 @@ export const LogViewer = memo(function LogViewer({
     const scroller = useRef<HTMLDivElement>(null);
     const search = useRef<HTMLInputElement>(null);
     const pendingScroll = useRef<{ line: number; page: boolean } | null>(null);
+    const stopBringing = useRef<(() => void) | null>(null);
     const glide = useRef<HTMLDivElement>(null);
     const rowsBox = useRef<HTMLDivElement>(null);
 
@@ -674,9 +675,14 @@ export const LogViewer = memo(function LogViewer({
                     target.scrollIntoView({ block: 'center' });
                 }
             };
-            window.requestAnimationFrame(bring);
+            stopBringing.current?.();
+            const frame = window.requestAnimationFrame(bring);
             // Inertia restores the page's scroll once it has loaded; check again after it.
-            window.setTimeout(bring, 250);
+            const timer = window.setTimeout(bring, 250);
+            stopBringing.current = () => {
+                window.cancelAnimationFrame(frame);
+                window.clearTimeout(timer);
+            };
         }
     }
 
@@ -818,6 +824,8 @@ export const LogViewer = memo(function LogViewer({
         atEnd();
         check();
     }, [pick]);
+
+    useEffect(() => () => stopBringing.current?.(), []);
 
     // Runs after the rows a scroll needs are on the page.
     useLayoutEffect(() => {

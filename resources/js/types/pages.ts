@@ -1020,6 +1020,8 @@ export interface SiteShowPageProps {
     /** The .env keys, for the Environment tab. */
     env_keys?: EnvKey[];
     env_plain?: PlainSettings;
+    /** The keys for the browser that changed after the live release was built. A removed one has its type from before. */
+    env_next_build?: EnvKey[];
     /** The team's buckets, for the Environment tab; empty for people who can't change settings. */
     storage_connections?: SiteStorage[];
     /** The Backups tab, loaded when it opens; null for a site without a database. */
@@ -1213,6 +1215,8 @@ export interface SiteEnvironmentPageProps {
     keys: EnvKey[];
     plain?: PlainSettings;
     storage?: SiteStorage[];
+    /** The keys for the browser that changed after the live release was built. */
+    nextBuild?: EnvKey[];
     /** Owners and admins change settings; when false, owner/admin-only actions are hidden. */
     can_manage: boolean;
 }

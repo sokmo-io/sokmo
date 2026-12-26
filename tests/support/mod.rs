@@ -675,5 +675,5 @@ pub async fn rebuild(site: &Site, original: &Release, id: u64) -> laravel::Resul
     let mut response: serde_json::Value = serde_json::from_str(&artifacts_json(&original.sha))?;
     response["artifacts"][0]["id"] = serde_json::json!(id);
     let artifact = serde_json::from_value(response["artifacts"][0].take())?;
-    Release::for_artifact(site, &original.sha, "Rebuilt", 77, 555, &artifact).await
+    Release::for_artifact(site, &original.sha, "Rebuilt", 77, 555, None, &artifact).await
 }

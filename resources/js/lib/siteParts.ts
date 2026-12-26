@@ -32,7 +32,7 @@ const parts: Record<SiteTab, { label: string; icon: IconName; about: string; fin
         icon: 'env',
         about: 'The .env file and object storage',
         finds: 'variables secrets keys s3 bucket',
-        asks: ['env_keys', 'env_plain', 'storage_connections'],
+        asks: ['env_keys', 'env_plain', 'env_next_build', 'storage_connections'],
     },
     database: {
         label: 'Database',

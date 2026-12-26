@@ -57,6 +57,7 @@ jobs:
                   node-version: 24
                   cache: npm
 
+            # A value for the browser, such as VITE_API_URL, stands here under `env:`. Everybody can read it.
             - name: Build frontend
               run: |
                   npm ci

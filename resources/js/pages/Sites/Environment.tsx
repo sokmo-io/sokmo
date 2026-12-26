@@ -2,6 +2,7 @@ import { Tip } from '@/components/Tip';
 import { ActionBar } from '@/components/ActionBar';
 import { MovesDatabase, PasteEnv } from '@/components/PasteEnv';
 import { AttachStorage } from '@/components/AttachStorage';
+import { BrowserMark, NextBuild } from '@/components/BrowserValues';
 import { usePermissions } from '@/hooks/usePermissions';
 import { HttpCancelledError } from '@inertiajs/core';
 import { http, router, useForm } from '@inertiajs/react';
@@ -28,17 +29,11 @@ import { useRoomy } from '@/hooks/useWide';
 import { useTableSort } from '@/hooks/useTableSort';
 import { sortRows } from '@/lib/sort';
 import { looksLikeEnv } from '@/lib/env';
+import { defaultType } from '@/lib/envSecrets';
 import { checkEnvKey, compact } from '@/lib/validate';
 import type { SiteEnvironmentPageProps } from '@/types/pages';
 
 type KeyType = EnvKey['type'];
-
-function defaultType(key: string, value: string): KeyType {
-    const name = key.toUpperCase();
-    const sensitive = /KEY|SECRET|TOKEN|PASSWORD|PASS|PASSWD|PRIVATE|CREDENTIAL|AUTH|SALT|DSN/;
-    const credentials = name.endsWith('_URL') && /:\/\/[^/?#]*@/.test(value);
-    return sensitive.test(name) || name === 'DATABASE_URL' || name === 'REDIS_URL' || credentials ? 'secret' : 'config';
-}
 
 const columns: Array<Column<EnvKey>> = [
     { key: 'key', label: 'Key', width: 'minmax(0, 1fr)', value: (entry) => entry.key },
@@ -147,6 +142,7 @@ function EnvironmentRow({ siteId, entry, plain, canManage, onEdit }: Environment
                     />
                 )}
                 {entry.key}
+                <BrowserMark entry={entry} />
             </Cell>
             <Cell className="flex @max-[36rem]:row-start-2 @max-[36rem]:self-start">
                 <span
@@ -271,6 +267,7 @@ export function EnvironmentPanel({
     remoteDatabase,
     backedUp = false,
     storage = [],
+    nextBuild = [],
 }: SiteEnvironmentPageProps) {
     const canManage = can_manage === true;
     const { deploy } = usePermissions();
@@ -642,6 +639,8 @@ export function EnvironmentPanel({
                     Only owners and admins of this team can add, change or remove keys.
                 </Banner>
             )}
+
+            <NextBuild site={site} keys={keys} changed={nextBuild} />
 
             {inventory}
 

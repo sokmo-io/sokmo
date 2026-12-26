@@ -32,8 +32,8 @@ pub use crate::actions::sites::NewSite;
 use crate::actions::sites::{check_hostnames, check_name, check_port};
 use crate::actions::what_changed::WhatChanged;
 use crate::actions::{
-    app_readings, failed_builds, php_versions, projects, restores, server_builds, server_composers, site_data,
-    site_protection, sites, status_pages,
+    app_readings, deploy_changes, failed_builds, php_versions, projects, restores, server_builds, server_composers,
+    site_data, site_protection, sites, status_pages,
 };
 use crate::http::answers::{AnswerTimes, Range};
 use crate::http::changes::Changes;
@@ -1023,6 +1023,13 @@ pub async fn show(
                 } else {
                     PlainSettings::default()
                 })
+            })),
+            env_next_build => inertia::lazy(page.callback(async move |page| {
+                if matches!(tab, SiteTab::Environment) && page.can_manage().await? {
+                    deploy_changes::after_the_build(&page.site).await
+                } else {
+                    Ok(Vec::new())
+                }
             })),
             env_keys => inertia::lazy(page.callback(async |page| crate::actions::environments::keys(&page.site))),
             database => inertia::optional(page.callback(async move |page| {

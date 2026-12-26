@@ -32,6 +32,10 @@ pub struct Release {
     pub artifact_digest: Option<String>,
     /// What compiled it, such as `Go 1.27.1`, once a deploy has read it from the build.
     pub built_with: Option<String>,
+    /// When its run on GitHub began, when known. Only says which values the build can have. The order of releases is
+    /// that of `created_at`.
+    #[serde(skip)]
+    pub built_at: Option<Timestamp>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 
@@ -55,9 +59,11 @@ impl Release {
         message: &str,
         installation_id: u64,
         run_id: u64,
+        began: Option<Timestamp>,
         artifact: &sokmo_github::Artifact,
     ) -> laravel::Result<Self> {
         let folder = sokmo_engine::target::release_folder(sha, Some(artifact.id));
+        let uploaded = || artifact.created_at.as_deref()?.parse().ok();
         Release::first_or_create(
             Release::site_id.eq(site.id) & Release::sha.eq(sha) & Release::build_id.eq(artifact.id),
             create!(Release {
@@ -66,6 +72,7 @@ impl Release {
                 branch: Some(site.branch.as_str()),
                 github_installation_id: Some(installation_id),
                 github_run_id: Some(run_id),
+                built_at: began.or_else(uploaded),
                 github_artifact_id: Some(artifact.id),
                 artifact_digest: artifact_digest(artifact),
                 artifact_size_bytes: i64::try_from(artifact.size_in_bytes).ok(),

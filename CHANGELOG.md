@@ -7,6 +7,12 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+**A value for the browser says that it needs a new build.** A key that begins with `VITE_` is written into the JavaScript
+at the build, so a restart changes nothing for visitors. The Environment page now marks such keys. After a change it says
+where the value has to stand for the next build: in the build file on GitHub, or, for a site that its server builds, where
+you run `npm run build`. A name such as `VITE_STRIPE_SECRET` gets a warning, because everybody can read what is in a
+build ([#860](https://github.com/sokmo-io/sokmo/issues/860)).
+
 **The installer says what is ready and what still waits.** "Sokmo is ready" stood at the end also when nobody could
 open the panel yet, and nothing was said when the DNS did not answer. Now the end has a second line for the address:
 it leads to this server, it does not lead here yet, or Sokmo could not check it, with what to do. An address that the

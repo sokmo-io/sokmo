@@ -611,6 +611,22 @@ async fn may_be_older(site: &Site, build: Build) -> laravel::Result<bool> {
         })
 }
 
+/// The live release. While nobody knows which one it is: the last that surely went live, and the one of the last deploy
+/// that can have changed that.
+pub async fn perhaps_live(site: &Site) -> laravel::Result<Vec<Release>> {
+    let ids = if let Some(live) = site.current_release_id {
+        vec![live]
+    } else if site.release_unknown() {
+        let before = site.deployments().filter(went_live(site));
+        let before = before.order_by(Deployment::id.desc()).first().await?;
+        let last = may_have_switched(site).order_by(Deployment::id.desc()).first().await?;
+        before.into_iter().chain(last).map(|deploy| deploy.release_id).collect()
+    } else {
+        return Ok(Vec::new());
+    };
+    site.releases().filter(Release::id.is_in(ids)).get().await
+}
+
 /// Whether Deploy now may not offer this build: newer code is live, or on its way. One whose age nobody knows may be
 /// offered, and its reason says so.
 pub async fn is_old_code(site: &Site, build: Build) -> laravel::Result<bool> {
@@ -640,7 +656,16 @@ pub async fn release_of(
         if locked.branch != site.branch {
             return Err(NotForThisSite(NotForThisSite::OTHER_BRANCH).into());
         }
-        let mut release = Release::for_artifact(site, sha, message, installation_id, build.run_id, artifact).await?;
+        let mut release = Release::for_artifact(
+            site,
+            sha,
+            message,
+            installation_id,
+            build.run_id,
+            build.started_at,
+            artifact,
+        )
+        .await?;
         // Only what is known. What is perhaps live is asked again each time.
         let outdated = is_old_code(&locked, build).await?;
         if release.outdated != outdated && !was_tried(&locked, &release).await? {

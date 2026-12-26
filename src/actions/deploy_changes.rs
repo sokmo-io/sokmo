@@ -1,19 +1,21 @@
 //! What was new in a deploy: its commits, asked from GitHub once, and what people changed on the site
 //! since the release before, from Sokmo's own records.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use laravel::db::Json;
+use laravel::db::{self, Json};
 use laravel::model::row;
 use laravel::time::Timestamp;
 use serde::Serialize;
 use serde_json::Value;
+use sokmo_mcp::{EnvKey, EnvType};
 
 use crate::actions::deployments::DEPLOY_STEPS;
-use crate::actions::{php_extensions, php_settings, what_changed};
+use crate::actions::{deployments, environments, php_extensions, php_settings, what_changed};
 use crate::models::{
     ActorType, AuditLog, CommitSource, Deployment, DeploymentChange, DeploymentStatus, DeploymentStep, FileCounts,
-    GitHubApp, KeyChange, KeyFact, PhpChangeState, PhpFact, SettingFacts, Site, SitePhpChange, StepStatus,
+    GitHubApp, KeyChange, KeyFact, PhpChangeState, PhpFact, Release, SettingFacts, Site, SitePhpChange, StepStatus,
 };
 use crate::services::github::GitHub;
 use crate::services::github::compare::Comparison;
@@ -117,7 +119,7 @@ async fn commits(github: &GitHub, deployment: &Deployment) -> laravel::Result<Co
 pub async fn settings(site: &Site, since: Timestamp, until: Timestamp) -> laravel::Result<SettingFacts> {
     let entries = AuditLog::query()
         .filter(AuditLog::team_id.eq(site.team_id))
-        .filter(AuditLog::target.is_in(what_changed::names_of(site).await?))
+        .filter(what_changed::entries_of(site).await?)
         .filter(AuditLog::action.is_in(["env.update", "set_env"]))
         .filter(AuditLog::created_at.gt(since) & AuditLog::created_at.le(until))
         .order_by(AuditLog::created_at.desc())
@@ -142,6 +144,75 @@ pub async fn settings(site: &Site, since: Timestamp, until: Timestamp) -> larave
         more_keys,
         php: changes.iter().filter_map(php).collect(),
     })
+}
+
+/// Vite writes the values of names with this beginning into the JavaScript.
+const FOR_THE_BROWSER: &str = "VITE_";
+
+/// The keys for the browser that people changed after the live release was built, so its JavaScript has the
+/// values from before. A removed one has the type that it had.
+pub async fn after_the_build(site: &Site) -> laravel::Result<Vec<EnvKey>> {
+    // Two of them when nobody knows which is live. The older one says more.
+    let mut built: Option<Timestamp> = None;
+    for release in deployments::perhaps_live(site).await? {
+        let made = javascript_made(site, &release).await?;
+        built = Some(built.map_or(made, |before| before.min(made)));
+    }
+    let Some(built) = built else {
+        return Ok(Vec::new());
+    };
+    let for_the_browser = format!("\"{FOR_THE_BROWSER}");
+    let entries = AuditLog::query()
+        .filter(AuditLog::team_id.eq(site.team_id))
+        .filter(what_changed::entries_of(site).await?)
+        .filter(AuditLog::action.eq("env.update") & AuditLog::created_at.gt(built))
+        // Only an entry of a change has the kinds. A result of the worker and a restart have none. Without a limit: a
+        // key that somebody changes often must not push out one that was removed.
+        .filter(db::raw!("strpos(meta->>'kinds', {for_the_browser}) > 0"))
+        .order_by(AuditLog::created_at)
+        .order_by(AuditLog::id)
+        .pluck(AuditLog::meta)
+        .await?;
+    let mut changed = BTreeMap::new();
+    let mut were_secret = BTreeSet::new();
+    for meta in entries.into_iter().flatten() {
+        for (name, what) in named(&meta) {
+            if name.starts_with(FOR_THE_BROWSER)
+                && let Some(what) = together(changed.remove(&name), what)
+            {
+                changed.insert(name, what);
+            }
+        }
+        let secrets = meta["removed_secrets"].as_array().into_iter().flatten();
+        were_secret.extend(secrets.filter_map(Value::as_str).map(str::to_owned));
+    }
+    let here = environments::keys(site);
+    Ok(changed
+        .into_keys()
+        .map(|key| {
+            let kind = match here.iter().find(|entry| entry.key == key) {
+                Some(entry) => entry.kind,
+                None if were_secret.contains(&key) => EnvType::Secret,
+                None => EnvType::Config,
+            };
+            EnvKey { key, kind }
+        })
+        .collect())
+}
+
+/// When the JavaScript of a release was made, or a little later. GitHub can have built it long before Sokmo made the
+/// release. A server builds none and takes the files of the commit, which are as old as Sokmo's first release of it.
+async fn javascript_made(site: &Site, release: &Release) -> laravel::Result<Timestamp> {
+    if !release.built_here {
+        return Ok(release.built_at.unwrap_or(release.created_at));
+    }
+    let first: Option<Timestamp> = site
+        .releases()
+        .filter(Release::sha.eq(release.sha.as_str()))
+        .order_by(Release::created_at)
+        .value(Release::created_at)
+        .await?;
+    Ok(first.unwrap_or(release.created_at))
 }
 
 /// The keys that the server got, from the Diary's entries with the oldest first. The entry of a person

@@ -14,6 +14,7 @@ mod failed_builds;
 mod first_builds;
 mod github;
 mod missed_builds;
+mod next_build;
 mod recovery;
 mod run_deployment_job;
 mod server_build_claims;

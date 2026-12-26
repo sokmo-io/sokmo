@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 
+use laravel::db;
 use laravel::str::Uuid;
 use laravel::time::{Dates, Timestamp, ToSpan};
 use serde::Serialize;
@@ -163,7 +164,7 @@ impl WhatChanged {
 }
 
 /// The names that the Diary has for a site: its main domain, now and before.
-pub(super) async fn names_of(site: &Site) -> laravel::Result<Vec<String>> {
+async fn names_of(site: &Site) -> laravel::Result<Vec<String>> {
     let mut domains = SiteDomainChange::query()
         .filter(SiteDomainChange::site_id.eq(site.id) & SiteDomainChange::state.eq(DomainChangeState::Done))
         .pluck(SiteDomainChange::from_domain)
@@ -172,13 +173,21 @@ pub(super) async fn names_of(site: &Site) -> laravel::Result<Vec<String>> {
     Ok(domains)
 }
 
+/// The entries of the Diary about a site. Another site can have its former domain today, so the ID counts where an
+/// entry has one. The older ones have only the name.
+pub(super) async fn entries_of(site: &Site) -> laravel::Result<db::Condition> {
+    let id = site.id.to_string();
+    Ok(db::raw!("meta->>'site_id' = {id}")
+        | (db::raw!("meta->>'site_id' IS NULL") & AuditLog::target.is_in(names_of(site).await?)))
+}
+
 async fn diary(site: &Site, servers: &[Server], since: Timestamp) -> laravel::Result<Vec<Change>> {
-    let domains = names_of(site).await?;
+    let of_the_site = entries_of(site).await?;
     let names: Vec<&str> = servers.iter().map(|server| server.name.as_str()).collect();
     let mut entries = AuditLog::query()
         .filter(AuditLog::team_id.eq(site.team_id))
         .filter(
-            (AuditLog::target.is_in(domains) & AuditLog::action.is_in(ON_THE_SITE))
+            (of_the_site & AuditLog::action.is_in(ON_THE_SITE))
                 | (AuditLog::target.is_in(names) & AuditLog::action.is_in(ON_THE_SERVER)),
         )
         .filter(AuditLog::created_at.ge(since.minus(HOURS.hours())))
