@@ -175,7 +175,7 @@ it('keeps the list calm, and opens the way, the facts and the actions of a copy'
     expect(text()).toContain('age --decrypt -i sokmo-backup-key.txt -o restore.dump shop.example.com-2026.dump.age');
     // One command: when the name is taken, nothing is read into the database that has it.
     expect(text()).toContain(
-        'createdb -T template0 shop_example_com_restored && pg_restore --no-owner --no-privileges --exit-on-error -d shop_example_com_restored restore.dump',
+        'createdb -T template0 -E UTF8 shop_example_com_restored && pg_restore --no-owner --no-privileges --exit-on-error -d shop_example_com_restored restore.dump',
     );
     expect(dialog()!.textContent).toContain('Nothing you have is changed.');
     expect(dialog()!.textContent).toContain(

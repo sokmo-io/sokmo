@@ -208,7 +208,8 @@ export function byHand(program: DatabaseKind, file: string, database: string) {
         return {
             file: 'restore.dump',
             open: open('restore.dump'),
-            restore: `createdb -T template0 ${database} && pg_restore --no-owner --no-privileges --exit-on-error -d ${database} restore.dump`,
+            // A server can make its databases in another encoding, which this text would not fit.
+            restore: `createdb -T template0 -E UTF8 ${database} && pg_restore --no-owner --no-privileges --exit-on-error -d ${database} restore.dump`,
         };
     }
     const client = program === 'mariadb' ? 'mariadb' : 'mysql';

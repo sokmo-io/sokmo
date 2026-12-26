@@ -32,6 +32,16 @@ pub const RESERVE: u64 = 512 * 1024 * 1024;
 /// A compressed dump grows about this much, with its indexes.
 const GROWTH: u64 = 4;
 const SWITCH_TRIES: usize = 3;
+/// The end of a `CREATE DATABASE` for `\gexec`: like the database in the row `d` of `pg_database`, whatever the cluster
+/// has. The names of two columns depend on the version (`daticulocale` until 16, `daticurules` from 16), so they are
+/// read as JSON. `ops/restore.sh` has the same.
+const LIKE_THIS_ONE: &str = "format(' TEMPLATE template0 ENCODING %L LC_COLLATE %L LC_CTYPE %L', \
+    pg_encoding_to_char(encoding), datcollate, datctype) || CASE datlocprovider \
+    WHEN 'i' THEN ' LOCALE_PROVIDER icu ICU_LOCALE ' \
+    || quote_literal(coalesce(to_jsonb(d)->>'datlocale', to_jsonb(d)->>'daticulocale')) \
+    || coalesce(' ICU_RULES ' || quote_literal(to_jsonb(d)->>'daticurules'), '') \
+    WHEN 'b' THEN ' LOCALE_PROVIDER builtin BUILTIN_LOCALE ' || quote_literal(to_jsonb(d)->>'datlocale') \
+    ELSE ' LOCALE_PROVIDER libc' END";
 
 /// The PostgreSQL programs and how to reach them.
 pub struct Programs {
@@ -281,6 +291,10 @@ impl<H: Host> Restore<'_, H> {
     /// Makes the empty database, and a login that has the rights of the site's role and no more.
     /// With a superuser's login, SQL inside a dump could become superuser too. The rows of the site's own tables that
     /// it hides from itself still count.
+    ///
+    /// It takes the place of the site's database, so it has the encoding and the locale of that one and not of the
+    /// server. A database that never checked its text can hold some that is not UTF-8, and its backup still has to come
+    /// back.
     fn create(&self, special: &[String]) -> Result<String> {
         clean(self.host, self.id)?;
         let password = random()?;
@@ -291,7 +305,7 @@ CREATE ROLE "{name}" LOGIN PASSWORD '{password}' CONNECTION LIMIT 5 BYPASSRLS IN
 ALTER ROLE "{name}" SET lc_messages = 'C';
 COMMENT ON ROLE "{name}" IS '{mark}';
 COMMIT;
-CREATE DATABASE "{name}" TEMPLATE template0;
+SELECT 'CREATE DATABASE "{name}"' || {LIKE_THIS_ONE} FROM pg_database d WHERE datname = '{site}' \gexec
 COMMENT ON DATABASE "{name}" IS '{mark}';
 REVOKE ALL ON DATABASE "{name}" FROM PUBLIC;
 "#,

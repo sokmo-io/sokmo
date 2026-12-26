@@ -128,6 +128,15 @@ if command -v cloud-init >/dev/null; then
         warn "cloud-init did not report a clean finish; continuing."
 fi
 wait_for_apt
+# BEGIN PENDING POSTGRESQL
+# A run that was cut off can have unpacked PostgreSQL without configuring it, and the repair does that now. The package
+# would make its cluster in the language of the server. Step 5 makes it, and says why. It writes the source first.
+if grep -qs '^# Managed by Sokmo\.' /etc/apt/sources.list.d/pgdg.sources; then
+    install -d -m 755 /etc/postgresql-common/createcluster.d
+    printf '# Managed by Sokmo.\ncreate_main_cluster = false\n' >/etc/postgresql-common/createcluster.d/50-sokmo.conf
+    chmod 644 /etc/postgresql-common/createcluster.d/50-sokmo.conf
+fi
+# END PENDING POSTGRESQL
 recover_dpkg
 
 info "Updating package lists"

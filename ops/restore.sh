@@ -249,7 +249,18 @@ restore() {
     panel_id=$(id_of "$db") release=$wanted version=$(saved_version)
     save_note filling
     info "Restoring $file into a new database. The panel goes on meanwhile."
-    psql_admin -v name="$incoming" -v owner="$db" <<<'CREATE DATABASE :"name" OWNER :"owner";' >/dev/null
+    # It takes the place of the panel's database, so it has the same encoding and locale (LIKE_THIS_ONE in
+    # crates/sokmo-agent/src/jobs/restore.rs).
+    psql_admin -v name="$incoming" -v owner="$db" <<'SQL' >/dev/null
+SELECT format('CREATE DATABASE %I OWNER %I', :'name', :'owner')
+    || format(' TEMPLATE template0 ENCODING %L LC_COLLATE %L LC_CTYPE %L', pg_encoding_to_char(encoding), datcollate, datctype)
+    || CASE datlocprovider
+        WHEN 'i' THEN ' LOCALE_PROVIDER icu ICU_LOCALE ' || quote_literal(coalesce(to_jsonb(d)->>'datlocale', to_jsonb(d)->>'daticulocale'))
+            || coalesce(' ICU_RULES ' || quote_literal(to_jsonb(d)->>'daticurules'), '')
+        WHEN 'b' THEN ' LOCALE_PROVIDER builtin BUILTIN_LOCALE ' || quote_literal(to_jsonb(d)->>'datlocale')
+        ELSE ' LOCALE_PROVIDER libc' END
+FROM pg_database d WHERE datname = :'owner' \gexec
+SQL
     # Root opens the file, so the postgres user needs no access to the folder.
     runuser -u postgres -- pg_restore --exit-on-error --dbname="$incoming" <"$backup_dir/$file" ||
         fail 3 "The backup could not be restored, for the reason above. The panel was not touched. If the disk is full, free some space. If the file is damaged, use another backup."

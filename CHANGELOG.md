@@ -51,6 +51,14 @@ how often the site went away. A time in which the panel was stopped does not cou
 follow the same rule, and a server that just came back is asked every minute until it is sure
 ([#861](https://github.com/sokmo-io/sokmo/issues/861)).
 
+**PostgreSQL is in UTF-8 on every server.** On a server whose language is `C`, the PostgreSQL that Sokmo installed kept
+text as SQL_ASCII: nothing checked it, `length('Zoë')` was 4, and sorting was wrong. On a server with a language that is
+not installed, the setup stopped at the database. Now the language of the server does not count. On a server that has
+such a PostgreSQL already, a new database for a site is in UTF-8 too, from sokmo-agent 0.17.0, and so is the one of the
+panel when you install it there. Sokmo never changes a database that exists: its page says when it is not in UTF-8, and a
+restore gives a new one with the same encoding, so that every old backup still comes back
+([#880](https://github.com/sokmo-io/sokmo/issues/880)).
+
 **After an update of the panel that was cut off, PostgreSQL gets its security updates again.** During an update the
 database packages are on hold, so that the database does not restart. When the power went in between, the hold stayed, and
 nothing showed it. Now it ends however the update ends, at the latest at the next start of the server. When another
@@ -2022,6 +2030,10 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 
 ### 0.17.0 — not published
 
+- A new database in PostgreSQL is always in UTF-8. When PostgreSQL itself was made in another encoding, the database gets
+  the locale `C.UTF-8`; otherwise it is a copy of `template1`, as before. A restored database has the encoding and locale
+  of the site's database, also with a locale of ICU or of PostgreSQL itself. The report of a database names its encoding
+  ([#880](https://github.com/sokmo-io/sokmo/issues/880)).
 - `php usage` gives the size of the site's `laravel.log` (`log_file`), when the site wrote that file itself. A link in its
   place does not count, and nothing in the file is read ([#856](https://github.com/sokmo-io/sokmo/issues/856)).
 - `db copies` lists the databases beside the one of a site: name, size and the job that made each one. It only reads, and it
