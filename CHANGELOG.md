@@ -7,6 +7,14 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+**After an update of the panel that was cut off, PostgreSQL gets its security updates again.** During an update the
+database packages are on hold, so that the database does not restart. When the power went in between, the hold stayed, and
+nothing showed it. Now it ends however the update ends, at the latest at the next start of the server. When another
+program uses `apt` at that moment, Sokmo tries again every 10 minutes. A package that you put on hold yourself stays on
+hold. An update also no longer stops because the page with the signing key of the web server is away, which it does not
+need, and the panel's scheduler no longer runs twice after an update that was cut off
+([#635](https://github.com/sokmo-io/sokmo/issues/635)).
+
 **Sokmo asks the server which copies of a database there are, and which restore made them.** This needs sokmo-agent 0.17.0
 and PostgreSQL ([#819](https://github.com/sokmo-io/sokmo/issues/819),
 [#831](https://github.com/sokmo-io/sokmo/issues/831)):
@@ -78,7 +86,8 @@ paste, which started the panel also when the backup was only half restored.
   on. Only a whole one takes its place, in one step, and the version of the backup has to work with it before anybody
   reaches the panel again. When anything fails, the panel runs as before, also after a power cut in the middle or
   when the connection to the server is lost. When Sokmo cannot make sure of that, the panel stays off and the script says
-  what to do. The database from before stays, and the script says how to remove it
+  what to do. The database from before stays, and the script says how to remove it. An upgrade over SSH that is stopped
+  also goes back when more than one signal comes
   ([#839](https://github.com/sokmo-io/sokmo/issues/839), [#853](https://github.com/sokmo-io/sokmo/issues/853)).
 - After that, the panel can know a site by a number that another site on the server has by now. Every command that changes
   a site by its number now names whose site it means, and the server refuses it for another one. Removing such a site

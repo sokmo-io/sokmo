@@ -408,7 +408,8 @@ An owner starts it in Settings, About. The panel has no root rights: it sends a 
 | `/run/sokmo-update.sock` | Only root and `sokmo-panel` can connect. Takes one line, such as `v0.2.0`, and answers `accepted`, `refused busy`, `refused version` or `refused setup` |
 | `sokmo-update@.service` | Reads the line and answers it |
 | `sokmo-update-run@.service` | The update. It goes on when the panel restarts or the connection is lost, and stops after 50 minutes at the latest |
-| `sokmo-update-boot.service` | At boot, goes back to the old release if a restart cut an update or an install off, and finishes or undoes a [restore](#database-backups) |
+| `sokmo-update-boot.service` | At boot, goes back to the old release if a restart cut an update or an install off, and finishes or undoes a [restore](#database-backups). It also ends the hold on the database packages that a cut-off run left |
+| `sokmo-release-packages.service` | Only there when `apt` was busy at the end of a run. Tries every 10 minutes to end the hold on the database packages |
 | `/usr/local/lib/sokmo-update/current/` | The updater and its own copy of the installer, with the signing key it trusts. Root only |
 | `/var/lib/sokmo-update/status.json` | The progress, which the panel shows. The panel can read it, not change it |
 | `/var/lib/sokmo-update/log` | Everything the last update printed |

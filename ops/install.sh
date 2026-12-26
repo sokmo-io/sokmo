@@ -81,6 +81,8 @@ restore_note=$state_dir/restoring
 # What a person answered. A first install that was stopped offers it again.
 answers=$settings.asked
 log=/var/log/sokmo-install.log
+# The database packages that step 02-packages has put on hold.
+held_list=/var/lib/sokmo-held-packages
 # The updater's scripts, and the progress it shows to the panel.
 updater_dir=/usr/local/lib/sokmo-update
 update_dir=/var/lib/sokmo-update
@@ -1164,9 +1166,9 @@ roll_back() {
         mv -fT "/etc/systemd/system/${file##*/}.tmp" "/etc/systemd/system/${file##*/}"
     done
     if [[ -f $rollback_dir/sokmo-panel ]]; then
-        # cron skips files whose names contain a dot, so the temporary name has none.
-        cp -p "$rollback_dir/sokmo-panel" /etc/cron.d/sokmo-panel-new
-        mv -fT /etc/cron.d/sokmo-panel-new /etc/cron.d/sokmo-panel
+        # cron skips a file with a dot in its name, so it never runs this one beside the real one.
+        cp -p "$rollback_dir/sokmo-panel" /etc/cron.d/sokmo-panel.tmp
+        mv -fT /etc/cron.d/sokmo-panel.tmp /etc/cron.d/sokmo-panel
     fi
     systemctl daemon-reload
     # A maintenance unit newer than that release stays: it runs the jobs the migration moved to its queue.
@@ -1177,6 +1179,32 @@ roll_back() {
     else
         warn "The panel is back on $serving, but it is not healthy: $problem. See: journalctl -u sokmo-web -n 100"
     fi
+}
+
+# As in ops/provision/02-packages.sh. A hold that stays would keep security updates from the database.
+release_databases() {
+    local held packages
+    [[ -s $held_list ]] || return 0
+    held=$(dpkg-query -W -f='${db:Status-Want} ${binary:Package}\n') || return 1
+    held=$(sed -n 's/^hold //p' <<<"$held") || return 1
+    # Only what is still on hold: apt refuses all of them when one is no longer there. grep ends with 1
+    # when that is nothing, and with more when it could not look. Then the list has to stay.
+    held=$(grep -Fxf "$held_list" <<<"$held") || (($? == 1)) || return 1
+    if [[ -n $held ]]; then
+        mapfile -t packages <<<"$held"
+        apt-mark unhold "${packages[@]}" >/dev/null || return 1
+    fi
+    rm -f "$held_list"
+}
+
+# Tries again every 10 minutes until apt is free. A restart of the server ends that, and `finish` begins again.
+# A try that hangs ends before `finish` stops waiting for the lock.
+release_databases_later() {
+    warn "Another program uses apt, so the database packages are still on hold. See: apt-mark showhold"
+    # Not in the updater of an older release.
+    grep -qs '^release() {' "$updater_dir/current/update.sh" || return 0
+    systemd-run --quiet --collect --unit=sokmo-release-packages --property=Restart=on-failure --property=RestartSec=600 \
+        --property=RuntimeMaxSec=8 /bin/bash "$updater_dir/current/update.sh" release 2>/dev/null
 }
 
 # Ends a run that may have failed. The record exists only while a release is not proven healthy, so
@@ -1194,7 +1222,16 @@ clean_up() {
         (($? == 0)) || warn "Going back did not finish. Run the installer again, or check: systemctl status sokmo-web"
     fi
     rm -rf /root/sokmo-release.* "$rollback_dir.new" "$first_backup.new" "$restore_note.new" "$settings.restore" "$backup_dir"/*.tmp
+    # Installers from before wrote sokmo-panel-new, which cron runs too.
+    rm -f /etc/cron.d/sokmo-panel.tmp /etc/cron.d/sokmo-panel-new "$held_list.new"
     remove_unpacked_halves
+    release_databases || release_databases_later
+}
+
+# After signal $1 - 128. An `exit` while on_exit runs would end it, so a second signal must not come to one.
+stopped() {
+    trap '' HUP INT TERM PIPE
+    [[ " ${FUNCNAME[*]} " == *' on_exit '* ]] || exit "$1"
 }
 
 on_exit() {
@@ -1301,8 +1338,8 @@ install_services() {
     write_unit sokmo-maintenance "Sokmo server maintenance" "$app_dir/current/$binary queue:work --queue=maintenance --concurrency=4 --sleep=1" 21900
     write_unit sokmo-background "Sokmo panel polling" "$app_dir/current/$binary queue:work --queue=default,background --concurrency=8 --sleep=1" 6900
 
-    # cron skips files whose names contain a dot, so the temporary name has none.
-    cat >/etc/cron.d/sokmo-panel-new <<EOF
+    # cron skips a file with a dot in its name, so it never runs this one beside the real one.
+    cat >/etc/cron.d/sokmo-panel.tmp <<EOF
 # Managed by the Sokmo installer: the panel's scheduler, every minute.
 SHELL=/bin/sh
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -1310,8 +1347,8 @@ MAILTO=""
 
 * * * * * $user [ ! -d $app_dir/current ] || { cd $app_dir/current && ./$binary schedule:run; } 2>&1 | systemd-cat -t sokmo-scheduler
 EOF
-    chmod 644 /etc/cron.d/sokmo-panel-new
-    mv -f /etc/cron.d/sokmo-panel-new /etc/cron.d/sokmo-panel
+    chmod 644 /etc/cron.d/sokmo-panel.tmp
+    mv -f /etc/cron.d/sokmo-panel.tmp /etc/cron.d/sokmo-panel
 
     systemctl daemon-reload
     systemctl enable sokmo-web.service sokmo-worker.service sokmo-maintenance.service sokmo-background.service >/dev/null
@@ -1752,10 +1789,10 @@ main() {
         domain=$(<"$domain_note") named=1
         info "The last run changed the domain to $domain and was cut off. This run finishes that."
     fi
-    trap 'exit 129' HUP
-    trap 'exit 130' INT
-    trap 'exit 141' PIPE
-    trap 'exit 143' TERM
+    trap 'stopped 129' HUP
+    trap 'stopped 130' INT
+    trap 'stopped 141' PIPE
+    trap 'stopped 143' TERM
     trap on_exit EXIT
     # The provision steps may load the web server's files.
     put_site_back
