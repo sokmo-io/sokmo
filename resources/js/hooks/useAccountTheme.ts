@@ -9,6 +9,7 @@ import { notify } from '@/lib/toasts';
 import {
     browserLook,
     chooseLook,
+    endTrial,
     currentLook,
     leaveOldOwn,
     lookIsStored,
@@ -591,7 +592,10 @@ export function pickForAll(which: 'browser' | 'account'): void {
     // The one that is not chosen can have an own theme too.
     adopt(oldOwn(account.look));
     if (which === 'account') chooseLook(account.look, held);
-    else pressed();
+    else {
+        endTrial();
+        pressed();
+    }
 }
 
 /** The account stays as it is, so what was refused with the choice does not go there. Returns it, for Undo. */

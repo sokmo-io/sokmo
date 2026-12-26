@@ -887,8 +887,8 @@ export interface AppNews {
     extensions: MissingExtension[];
     /** Those that it needs and the site has, but PHP does not load. */
     failing: MissingExtension[];
-    /** `sync`: the app runs its jobs at once, so the workers have nothing to do. */
-    queue: { workers: number; sync: boolean } | null;
+    /** With some drivers the workers have nothing to do. */
+    queue: { workers: number; driver: QueueDriver; waits_for_restart: boolean } | null;
 }
 
 /** The last new password of the app's own database login, while it still says something. */
@@ -1007,6 +1007,7 @@ export interface SiteShowPageProps {
         needs_setup?: boolean;
         unreachable?: boolean;
     } | null;
+    queue?: SiteQueue;
     queue_status?: QueueStatus | Locked | null;
     worker_states?: string[] | null;
     /** The domains, for the Settings tab. */
@@ -1149,10 +1150,45 @@ export interface DatabaseLogins {
 /** Something else holds a table, for example a migration. */
 export type Locked = 'locked';
 
+/** What Laravel's own queue connections do with a job. `other` is a connection of the app's own. */
+export type QueueDriver =
+    | 'database'
+    | 'sqs'
+    | 'redis'
+    | 'beanstalkd'
+    | 'failover'
+    | 'other'
+    | 'sync'
+    | 'deferred'
+    | 'background'
+    | 'discard';
+
+export interface SiteQueue {
+    /** The value of QUEUE_CONNECTION. Null when only the app can read it. */
+    connection: string | null;
+    driver: QueueDriver;
+    /** The value was saved, and the running app still has the one from before. */
+    waits_for_restart: boolean;
+}
+
 export interface QueueStatus {
     state: 'ready' | 'missing' | 'unsupported';
+    /** Whether the app records its failed jobs in the table that Sokmo reads. Only then it changes them. */
+    failed_store: 'here' | 'unknown' | 'elsewhere';
+    /** Empty with `missing`: an agent before 0.17.0 does not say which. */
+    missing_tables?: string[];
+    /** Where a retry sends all of them, not only those in `failed`. Null when nobody can say it. */
+    origins?: Array<{ connection: string | null; queue: string }> | null;
     queues: Array<{ queue: string; pending: number; reserved: number; failed: number; oldest_seconds: number | null }>;
-    failed: Array<{ job_id: string; name: string; queue: string; failed_at: string; error: string }>;
+    failed: Array<{
+        job_id: string;
+        name: string;
+        /** Where a retry sends it. Missing from an older agent. */
+        connection?: string | null;
+        queue: string;
+        failed_at: string;
+        error: string;
+    }>;
 }
 
 /** A developer SSH key as a site lists it. */

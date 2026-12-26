@@ -10,6 +10,11 @@ use crate::services::{
     ssh_keys,
 };
 
+/// An installation can bring a newer one, so the next try installs again.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+struct TooOld(String);
+
 pub async fn enroll(remote: &dyn Remote, server: &mut Server) -> laravel::Result<()> {
     if server.ssh_user == agent::USER {
         let (connection, _) = verify(remote, server).await?;
@@ -78,19 +83,24 @@ pub async fn enroll(remote: &dyn Remote, server: &mut Server) -> laravel::Result
         })
         .await?;
     }
-    let (connection, version) = verify(remote, &candidate(server)).await?;
-    if !imports.is_empty() && version < agent::IMPORT_AGENT {
-        // The next try installs the agent again.
+    let verified = match verify(remote, &candidate(server)).await {
+        Ok((_, version)) if !imports.is_empty() && version < agent::IMPORT_AGENT => {
+            let (major, minor, patch) = agent::IMPORT_AGENT;
+            Err(TooOld(format!(
+                "This server has sites, so it needs sokmo-agent {major}.{minor}.{patch} or later. Its sites did not \
+                 change. Try again later."
+            ))
+            .into())
+        }
+        verified => verified,
+    };
+    if verified.as_ref().is_err_and(|error| error.is::<TooOld>()) {
         update!(server {
             agent_phase: Some(AgentPhase::KeyStored)
         })
         .await?;
-        let (major, minor, patch) = agent::IMPORT_AGENT;
-        return Err(laravel::Error::msg(format!(
-            "This server has sites, so it needs sokmo-agent {major}.{minor}.{patch} or later. Its sites did not \
-             change. Try again later."
-        )));
     }
+    let (connection, (major, minor, patch)) = verified?;
     for command in applications {
         require(&connection, &command).await?;
     }
@@ -106,6 +116,7 @@ pub async fn enroll(remote: &dyn Remote, server: &mut Server) -> laravel::Result
         update!(server {
             ssh_user: agent::USER,
             agent_phase: Some(AgentPhase::Verified),
+            agent_version: Some(format!("{major}.{minor}.{patch}")),
         })
         .await?;
         Ok(())
@@ -139,7 +150,15 @@ async fn verify(remote: &dyn Remote, server: &Server) -> laravel::Result<(Connec
     }
     // A new server must end up with the agent this panel needs, with its settings applied.
     let required = server.required_agent().await?;
-    let version = agent::parse_version(&text).filter(|version| *version >= required);
+    let version = agent::parse_version(&text);
+    if let Some((major, minor, patch)) = version.filter(|version| *version < required) {
+        let (least, needed, least_patch) = required;
+        return Err(TooOld(format!(
+            "This server needs sokmo-agent {least}.{needed}.{least_patch} or later, and it has \
+             {major}.{minor}.{patch}. Try again later."
+        ))
+        .into());
+    }
     let Some(version) = version.filter(|_| agent::is_configured(&text)) else {
         return Err(laravel::Error::msg(format!(
             "The Sokmo agent on the server is not ready: {}",

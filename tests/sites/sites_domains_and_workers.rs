@@ -252,6 +252,73 @@ async fn saving_the_settings_sets_the_site_up_again(app: Application) -> laravel
     Ok(())
 }
 
+/// Amazon SQS takes 80 characters. An agent before 0.17.0 refuses the whole site for more than 64.
+#[laravel::test]
+async fn a_long_queue_name_waits_for_an_agent_that_takes_it(app: Application) -> laravel::Result<()> {
+    let _queue = laravel::queue::fake();
+    let (user, team) = support::owner().await?;
+    let mut site = Site::factory().recycle(&team).create().await?;
+    update!(site {
+        setup_status: SetupStatus::Ok
+    })
+    .await?;
+    let server = site.server().first_or_fail().await?;
+    let url = format!("/sites/{}", site.public_id);
+    let save = |name: String| app.put(url.clone()).acting_as(&user).json(json!({ "queues": [name] }));
+    let new = |name: String| {
+        app.post("/sites").acting_as(&user).json(json!({
+            "server_id": server.public_id,
+            "name": "queues",
+            "domain": "queues.example.com",
+            "repository": "acme/queues",
+            "branch": "main",
+            "runtime": "rust",
+            "binary_name": "queues",
+            "queues": [name],
+        }))
+    };
+    let (short, long, longer) = ("q".repeat(64), "q".repeat(80), "q".repeat(81));
+
+    save(longer.clone()).await.assert_invalid(&["queues.0"]);
+    new(longer).await.assert_invalid(&["queues.0"]);
+
+    let agent = |version: Option<&'static str>| {
+        let mut server = server.clone();
+        async move {
+            update!(server {
+                ssh_user: sokmo_engine::agent::USER,
+                agent_private_key: app::services::ssh_keys::generate("sokmo@test")?.private_key,
+                agent_version: version,
+            })
+            .await
+        }
+    };
+    for unknown in [None, Some("soon")] {
+        agent(unknown).await?;
+        for answer in [save(long.clone()).await, new(long.clone()).await] {
+            let said = answer.assert_invalid(&["queues"]).json()["errors"]["queues"].to_string();
+            assert!(said.contains("does not know yet which sokmo-agent"), "{said}");
+        }
+        save(short.clone()).await.assert_redirect();
+    }
+    agent(Some("0.16.0")).await?;
+    let needs = "Queue names over 64 characters need sokmo-agent 0.17.0 or later";
+    for answer in [save(long.clone()).await, new(long.clone()).await] {
+        let said = answer.assert_invalid(&["queues"]).json()["errors"]["queues"].to_string();
+        assert!(said.contains(needs), "{said}");
+    }
+    assert_eq!(
+        Site::find_or_fail(site.id).await?.queues.0,
+        std::slice::from_ref(&short)
+    );
+    save(short).await.assert_redirect();
+
+    agent(Some("0.17.0")).await?;
+    save(long.clone()).await.assert_redirect();
+    assert_eq!(Site::find_or_fail(site.id).await?.queues.0, [long]);
+    Ok(())
+}
+
 #[laravel::test]
 async fn a_site_not_set_up_yet_is_only_saved(app: Application) -> laravel::Result<()> {
     let queue = laravel::queue::fake();

@@ -160,6 +160,9 @@ pub const MAX_ALIASES: usize = 20;
 pub const MAX_WORKERS: u8 = 8;
 /// The most queue names a site's workers may list.
 pub const MAX_QUEUES: usize = 10;
+/// The longest name of a queue, the same as in Amazon SQS. Older agents take 64 characters, see
+/// [`LONG_QUEUE_NAMES_AGENT`](crate::agent::LONG_QUEUE_NAMES_AGENT).
+pub const MAX_QUEUE_NAME: usize = 80;
 
 /// A site's queue workers: `count` instances of `<slug>-worker@.service`, each running
 /// `queue:work`, with `--queue=<queues>` when `queues` is not empty.
@@ -211,10 +214,10 @@ impl Workers {
     }
 }
 
-/// A queue name: `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`. No commas (they separate names), no colons
+/// A queue name: `^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$`. No commas (they separate names), no colons
 /// (`connection:queue`), and no `%` (a systemd specifier).
 pub fn is_queue_name(name: &str) -> bool {
-    (1..=64).contains(&name.len())
+    (1..=MAX_QUEUE_NAME).contains(&name.len())
         && name.starts_with(|c: char| c.is_ascii_alphanumeric())
         && name
             .bytes()
@@ -979,6 +982,8 @@ mod tests {
             let bad = Workers { count, queues: vec![] };
             assert_eq!(bad.validate(), Err(ValidationError::Workers(count)));
         }
+        assert!(is_queue_name(&"q".repeat(MAX_QUEUE_NAME)));
+        assert!(!is_queue_name(&"q".repeat(MAX_QUEUE_NAME + 1)));
         for queue in ["", "a,b", "redis:high", "%i", "-x", "a b", "$(id)", "high\n"] {
             let bad = Workers {
                 count: 1,

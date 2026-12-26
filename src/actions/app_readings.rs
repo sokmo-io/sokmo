@@ -5,6 +5,7 @@ use laravel::db::Json;
 use laravel::model::{row, update};
 use serde::Serialize;
 use sokmo_engine::protection::Check;
+use sokmo_mcp::QueueDriver;
 
 use crate::actions::environments;
 use crate::actions::php_extensions::{self, Missing};
@@ -180,8 +181,10 @@ pub struct PhpNews {
 #[derive(Serialize)]
 pub struct QueueNews {
     pub workers: i16,
-    /// The app runs its jobs at once, so the workers have nothing to do.
-    pub sync: bool,
+    /// With some of them no worker gets a job.
+    pub driver: QueueDriver,
+    /// The running app still has the one from before.
+    pub waits_for_restart: bool,
 }
 
 /// `newest` is the release of the last deploy or rollback. An older reading says nothing any more.
@@ -208,9 +211,13 @@ pub async fn news(site: &Site, newest: Option<u64>) -> laravel::Result<Option<Ap
         Some(asked) => php_extensions::news(site, asked).await?,
         None => Default::default(),
     };
-    let queue = (live && reading.facts.jobs_began).then(|| QueueNews {
-        workers: site.workers,
-        sync: environments::plain_value(site, "QUEUE_CONNECTION").as_deref() == Some("sync"),
+    let queue = (live && reading.facts.jobs_began).then(|| {
+        let now = environments::queue(site);
+        QueueNews {
+            workers: site.workers,
+            driver: now.driver,
+            waits_for_restart: now.waits_for_restart,
+        }
     });
     if php.is_none() && extensions.is_empty() && failing.is_empty() && queue.is_none() {
         return Ok(None);

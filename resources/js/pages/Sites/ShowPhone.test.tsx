@@ -228,7 +228,14 @@ it('opens a failed job with its error and what can be done', () => {
         { job_id: '83', name: 'SendMail', queue: 'high', failed_at: '2026-12-20T00:00:00Z', error: 'No route\nat 1' },
     ];
     act(() =>
-        root.render(<QueuePanel site={site} canDeploy states={null} status={{ state: 'ready', queues: [], failed }} />),
+        root.render(
+            <QueuePanel
+                site={site}
+                canDeploy
+                states={null}
+                status={{ state: 'ready', failed_store: 'here', queues: [], failed }}
+            />,
+        ),
     );
     expect(button('Retry', document.querySelector('ul')!)).toBeUndefined();
     press('SendMail');

@@ -834,6 +834,17 @@ pub const OLDER_POSTGRES_AGENT: (u64, u64, u64) = (0, 15, 0);
 /// Serve sites with a web server other than Caddy. Older agents know no other.
 pub const WEB_SERVER_AGENT: (u64, u64, u64) = (0, 15, 0);
 
+/// Workers for a queue whose name has more than [`SHORT_QUEUE_NAME`] characters. Older agents refuse the site.
+pub const LONG_QUEUE_NAMES_AGENT: (u64, u64, u64) = (0, 17, 0);
+/// The longest name of a queue that every agent takes.
+pub const SHORT_QUEUE_NAME: usize = 64;
+
+/// The agent that workers for these queues need, when not every one can run them.
+pub fn agent_for_queues(queues: &[String]) -> Option<(u64, u64, u64)> {
+    let long = queues.iter().any(|queue| queue.len() > SHORT_QUEUE_NAME);
+    long.then_some(LONG_QUEUE_NAMES_AGENT)
+}
+
 /// Redirect other domains of a site to its main one.
 pub const REDIRECTS_AGENT: (u64, u64, u64) = (0, 13, 0);
 

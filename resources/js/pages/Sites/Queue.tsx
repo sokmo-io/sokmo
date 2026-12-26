@@ -8,6 +8,7 @@ import { Card, CardHeader } from '@/components/Card';
 import { Cell, columnsFrom, DataTable, Row, type Column } from '@/components/DataTable';
 import { Banner } from '@/components/FormAlert';
 import { SettingRow } from '@/components/PhoneRows';
+import { Icon } from '@/components/Icon';
 import { Skeleton } from '@/components/Skeleton';
 import { Time } from '@/components/Time';
 import { Unknown } from '@/components/Unknown';
@@ -18,19 +19,35 @@ import { useRoomy } from '@/hooks/useWide';
 import { cn } from '@/lib/cn';
 import { sortRows, UNSORTED } from '@/lib/sort';
 import { TABLE_LOCKED } from '@/lib/databaseChoice';
+import { queueWords, USUAL_QUEUE, withoutWorkers } from '@/lib/queue';
+import { siteTabHref } from '@/lib/siteParts';
 import { lookFor, processStatus } from '@/lib/status';
 import type { Daemon, SiteDetail } from '@/types/models';
-import type { Locked, QueueStatus } from '@/types/pages';
+import type { Locked, QueueStatus, SiteQueue } from '@/types/pages';
 
 /** `shop-example-com-worker@.service` → `…-worker@1.service` up to `@count`. */
 function workerInstances(unit: string, count: number): string[] {
     return unit.includes('@.') ? Array.from({ length: count }, (_, i) => unit.replace('@.', `@${i + 1}.`)) : [unit];
 }
 
+/** The settings are saved before the server gets them, so what they say about the workers can be wrong until then. */
+const isSetUp = (site: SiteDetail) => (site.setup_status ?? 'ok') === 'ok' && !site.setup_waiting;
+
 /** The worker's instances and the queues they take jobs from. */
-export function WorkerDetail({ daemon, site, states }: { daemon: Daemon; site: SiteDetail; states?: string[] | null }) {
+export function WorkerDetail({
+    daemon,
+    site,
+    states,
+    queue,
+}: {
+    daemon: Daemon;
+    site: SiteDetail;
+    states?: string[] | null;
+    queue: SiteQueue;
+}) {
     const instances = workerInstances(daemon.unit_name, site.workers ?? 1);
     const queues = site.queues ?? [];
+    const jobless = !queue.waits_for_restart && withoutWorkers(queue.driver);
     return (
         <div className="flex flex-col gap-1.5 pl-[18px] text-xs text-fg-muted">
             {states !== undefined ? (
@@ -59,7 +76,9 @@ export function WorkerDetail({ daemon, site, states }: { daemon: Daemon; site: S
                 )
             )}
             <p>
-                {queues.length === 0 ? (
+                {jobless ? (
+                    `Gets no jobs, because QUEUE_CONNECTION is ${queue.driver}.`
+                ) : queues.length === 0 ? (
                     'Takes jobs from the default queue.'
                 ) : (
                     <>
@@ -68,6 +87,7 @@ export function WorkerDetail({ daemon, site, states }: { daemon: Daemon; site: S
                     </>
                 )}
             </p>
+            {!jobless && !isSetUp(site) && <p>Until the setup is done, the workers can still take others.</p>}
         </div>
     );
 }
@@ -86,7 +106,7 @@ const queueColumns: Array<Column<QueueRow>> = [
 // The server sends the latest 50, so the heads do not sort: a sort would leave out the older ones.
 const failedColumns: Array<Column<FailedJob>> = [
     { key: 'job', label: 'Job', width: 'minmax(0, 1fr)' },
-    { key: 'queue', label: 'Queue', width: '8rem' },
+    { key: 'queue', label: 'Queue', width: 'minmax(8rem, 0.5fr)' },
     { key: 'when', label: 'Failed at', width: '8.5rem' },
     { key: 'actions', label: 'Actions', width: '8.5rem', quiet: true },
     // Its cell takes a line of its own under the others.
@@ -98,20 +118,47 @@ const queueRow = cn(
     columnsFrom['36rem'],
 );
 
-const queueProps = ['queue_status', 'worker_states', 'daemons', 'site', 'can_deploy'];
+const queueProps = ['queue', 'queue_status', 'worker_states', 'daemons', 'site', 'can_deploy'];
 
 interface QueueProps {
     site: SiteDetail;
     worker?: Daemon;
     states?: string[] | null;
+    queue?: SiteQueue;
     status?: QueueStatus | Locked | null;
     canDeploy: boolean;
 }
 
-export function QueuePanel({ site, worker, states, status: read, canDeploy }: QueueProps) {
+export function QueuePanel({ site, worker, states, queue = USUAL_QUEUE, status: read, canDeploy }: QueueProps) {
     const locked = read === 'locked';
     const status = locked ? null : read;
     const unread = locked ? TABLE_LOCKED : 'Queue status is unavailable. Check site setup and the server connection.';
+    // What the environment says is not what runs before the restart.
+    const settled = !queue.waits_for_restart;
+    const inDatabase = settled && queue.driver === 'database';
+    const workers = !settled || withoutWorkers(queue.driver) === null;
+    // The connection that the workers read. Unknown for the app's own ones and for a failover.
+    const readsFrom = !settled || queue.driver === 'failover' || queue.driver === 'other' ? null : queue.connection;
+    const reads = readsFrom && isSetUp(site) && site.queues?.length ? site.queues : null;
+    /** What no worker reads any more: the connection of a failed job, or its queue. */
+    const strayFrom = ({ connection, queue: name }: Pick<FailedJob, 'connection' | 'queue'>) => {
+        if (readsFrom && connection && connection !== readsFrom) return connection;
+        // PHP records the whole address of a queue in Amazon SQS, and an app can add to the name.
+        return reads && !name.includes('/') && !reads.includes(name) ? `queue ${name}` : undefined;
+    };
+    const strays = [...new Set((status?.origins ?? status?.failed ?? []).flatMap((job) => strayFrom(job) ?? []))];
+    // With more than the latest 50, an older agent does not say where the others came from.
+    const othersUnknown = !status?.origins && status?.failed.length === 50;
+    const waiting = (status?.queues ?? []).filter((row) => inDatabase || row.pending + row.reserved > 0);
+    const noTable = (name: string) => status?.state === 'ready' && status.missing_tables?.includes(name);
+    const store = status?.failed_store;
+    // Sokmo changes a failed job with the app's own command, which works where the app keeps them.
+    const canChange = canDeploy && store === 'here';
+    // Without the tables there is nothing to tell when the app would not write into them.
+    const hidden =
+        status?.state === 'missing'
+            ? !inDatabase && (!workers || store !== 'here')
+            : status?.state === 'unsupported' && !workers;
     const [running, setRunning] = useState<string | null>(null);
     const busy = running !== null;
     const roomy = useRoomy();
@@ -139,7 +186,7 @@ export function QueuePanel({ site, worker, states, status: read, canDeploy }: Qu
     }
 
     const jobActions = (job: FailedJob) =>
-        canDeploy &&
+        canChange &&
         job.job_id && (
             <>
                 <Button
@@ -165,11 +212,12 @@ export function QueuePanel({ site, worker, states, status: read, canDeploy }: Qu
 
     return (
         <div className="flex min-w-0 flex-col gap-3.5 text-ui tabular-nums">
+            <WhereJobsGo site={site} queue={queue} />
             <Card as="section">
                 <CardHeader title="Workers" icon="worker" description="Updates every 15 seconds" />
                 <div className="pb-4 pr-4">
                     {worker ? (
-                        <WorkerDetail site={site} daemon={worker} states={states ?? null} />
+                        <WorkerDetail site={site} daemon={worker} states={states ?? null} queue={queue} />
                     ) : (
                         <p className="pl-4 text-fg-muted">No workers configured.</p>
                     )}
@@ -177,9 +225,11 @@ export function QueuePanel({ site, worker, states, status: read, canDeploy }: Qu
             </Card>
             {error && <Banner tone="danger">{error}</Banner>}
             {status === undefined ? (
-                <QueuesLoading queues={site.queues?.length ? site.queues : ['default']} />
+                workers && (
+                    <QueuesLoading queues={!inDatabase ? null : site.queues?.length ? site.queues : ['default']} />
+                )
             ) : status === null ? (
-                roomy ? (
+                !workers ? null : roomy ? (
                     <p role="status" className="text-fg-muted">
                         {unread}
                     </p>
@@ -188,184 +238,275 @@ export function QueuePanel({ site, worker, states, status: read, canDeploy }: Qu
                         {unread}
                     </Banner>
                 )
-            ) : status.state === 'unsupported' ? (
+            ) : hidden ? null : status.state === 'unsupported' ? (
                 <Banner tone="info">
-                    Sokmo can show jobs only for the database queue driver. Check <code>QUEUE_CONNECTION</code> in
-                    Environment.
+                    This site has no database that Sokmo can look into, so its jobs are not listed here.
+                </Banner>
+            ) : status.state === 'missing' && !status.missing_tables?.length ? (
+                <Banner tone="info" title="Sokmo cannot tell which queue tables are there">
+                    To look, the server of the database needs sokmo-agent 0.17.0.
                 </Banner>
             ) : status.state === 'missing' ? (
-                <Banner tone="info" title="This app has no queue tables. Run its migrations.">
+                <Banner
+                    tone="info"
+                    title={
+                        inDatabase
+                            ? 'This app has no queue tables. Run its migrations.'
+                            : 'Failed jobs need the queue tables. Run the migrations.'
+                    }
+                >
                     Include the queue tables in your migrations and deploy, or run{' '}
                     <code>{site.runtime === 'php' ? 'php artisan' : `./${site.binary_name}`} migrate --force</code> in
                     the current release.
                 </Banner>
             ) : (
                 <>
-                    <Card as="section">
-                        <CardHeader id="queues-title" title="Jobs by queue" />
-                        {status.queues.length === 0 ? (
-                            <p className="px-4 pb-4 text-fg-muted">No jobs in any queue.</p>
-                        ) : (
-                            <DataTable
-                                labelledBy="queues-title"
-                                columns={queueColumns}
-                                stack="36rem"
-                                sorting={sorting}
-                                onSort={status.queues.length > 1 ? setSorting : undefined}
-                            >
-                                {sortRows(status.queues, queueColumns, sorting).map((row) => (
-                                    <Row key={status.queues.indexOf(row)} className={queueRow}>
-                                        <Cell head className="@max-[36rem]:col-span-2">
-                                            <code className="[overflow-wrap:anywhere]">{row.queue}</code>
-                                        </Cell>
-                                        <Count label="Pending" value={row.pending} />
-                                        <Count
-                                            label="Oldest"
-                                            value={
-                                                row.oldest_seconds === null ? (
-                                                    <Unknown label="No jobs waiting" />
-                                                ) : (
-                                                    formatDuration(row.oldest_seconds * 1000)
-                                                )
-                                            }
-                                        />
-                                        <Count label="Running" value={row.reserved} />
-                                        <Count label="Failed" value={row.failed} />
-                                    </Row>
-                                ))}
-                            </DataTable>
-                        )}
-                    </Card>
-                    <Card as="section">
-                        <CardHeader
-                            id="failed-title"
-                            title="Failed jobs"
-                            description={status.failed.length === 50 ? 'Latest 50' : undefined}
-                            actions={
-                                canDeploy &&
-                                status.failed.length > 0 && (
-                                    <>
-                                        <ConfirmButton
-                                            size="sm"
-                                            question="Retry all failed jobs?"
-                                            description="The app will requeue every failed job, including those outside this list."
-                                            confirmLabel="Retry all"
-                                            disabled={busy}
-                                            onConfirm={() => run('retry_all')}
-                                        >
-                                            Retry all
-                                        </ConfirmButton>
-                                        <ConfirmButton
-                                            size="sm"
-                                            variant="danger"
-                                            question="Delete all failed jobs?"
-                                            description="This permanently removes every failure, including those outside this list."
-                                            confirmLabel="Delete all failed"
-                                            disabled={busy}
-                                            onConfirm={() => run('flush')}
-                                        >
-                                            Delete all failed
-                                        </ConfirmButton>
-                                    </>
-                                )
-                            }
-                        />
-                        {status.failed.length === 0 ? (
-                            <p className="px-4 pb-4 text-fg-muted">No failed jobs.</p>
-                        ) : !roomy ? (
-                            <ul className="divide-y divide-line-muted">
-                                {status.failed.map((job, index) => (
-                                    <li key={job.job_id || index}>
-                                        <SettingRow
-                                            mono="name"
-                                            name={job.name}
-                                            note={job.error.split(/\r?\n/, 1)[0]}
-                                            bad
-                                            about={
-                                                <>
-                                                    Queue {job.queue} · <Time at={job.failed_at} mode="date" />
-                                                </>
-                                            }
-                                        >
-                                            <pre className="max-h-72 overflow-y-auto rounded-md bg-subtle p-3 text-xs whitespace-pre-wrap [overflow-wrap:anywhere]">
-                                                {job.error || 'No error text.'}
-                                            </pre>
-                                            <div className="flex justify-end gap-2">{jobActions(job)}</div>
-                                        </SettingRow>
-                                    </li>
-                                ))}
-                            </ul>
-                        ) : (
-                            <DataTable labelledBy="failed-title" columns={failedColumns} stack="44rem">
-                                {status.failed.map((job, index) => (
-                                    <Row
-                                        key={job.job_id || index}
-                                        className={cn(
-                                            'items-center gap-y-1 py-3 @max-[44rem]:flex @max-[44rem]:flex-wrap',
-                                            columnsFrom['44rem'],
-                                        )}
-                                    >
-                                        <Cell head className="[overflow-wrap:anywhere] @max-[44rem]:w-full">
-                                            <code>{job.name}</code>
-                                        </Cell>
-                                        <Cell className="text-fg-muted [overflow-wrap:anywhere]">{job.queue}</Cell>
-                                        <Cell className="text-xs text-fg-muted">
-                                            <Time at={job.failed_at} mode="date" />
-                                        </Cell>
-                                        <Cell className="flex justify-end gap-2 @max-[44rem]:order-1 @max-[44rem]:w-full @max-[44rem]:justify-start @max-[44rem]:empty:hidden">
-                                            {jobActions(job)}
-                                        </Cell>
-                                        <Cell className="col-span-full @max-[44rem]:w-full">
-                                            <details className="text-xs [overflow-wrap:anywhere]">
-                                                <summary className="cursor-pointer text-danger-fg">
-                                                    {job.error.split(/\r?\n/, 1)[0] || 'Show error'}
-                                                </summary>
-                                                <pre className="mt-2 max-h-72 overflow-y-auto rounded-md bg-subtle p-3 whitespace-pre-wrap">
-                                                    {job.error}
+                    {inDatabase && noTable('jobs') && (
+                        <Banner tone="info" title="This app has no table for its jobs. Run its migrations." />
+                    )}
+                    {((inDatabase && !noTable('jobs')) || waiting.length > 0) && (
+                        <Card as="section">
+                            <CardHeader
+                                id="queues-title"
+                                title={
+                                    inDatabase
+                                        ? 'Jobs by queue'
+                                        : readsFrom
+                                          ? 'Left in the database'
+                                          : 'Jobs in the database'
+                                }
+                                description={!inDatabase && readsFrom ? 'The workers do not take these.' : undefined}
+                            />
+                            {waiting.length === 0 ? (
+                                <p className="px-4 pb-4 text-fg-muted">No jobs in any queue.</p>
+                            ) : (
+                                <DataTable
+                                    labelledBy="queues-title"
+                                    columns={queueColumns}
+                                    stack="36rem"
+                                    sorting={sorting}
+                                    onSort={waiting.length > 1 ? setSorting : undefined}
+                                >
+                                    {sortRows(waiting, queueColumns, sorting).map((row) => (
+                                        <Row key={row.queue} className={queueRow}>
+                                            <Cell head className="@max-[36rem]:col-span-2">
+                                                <code className="[overflow-wrap:anywhere]">{row.queue}</code>
+                                            </Cell>
+                                            <Count label="Pending" value={row.pending} />
+                                            <Count
+                                                label="Oldest"
+                                                value={
+                                                    row.oldest_seconds === null ? (
+                                                        <Unknown label="No jobs waiting" />
+                                                    ) : (
+                                                        formatDuration(row.oldest_seconds * 1000)
+                                                    )
+                                                }
+                                            />
+                                            <Count label="Running" value={row.reserved} />
+                                            <Count label="Failed" value={row.failed} />
+                                        </Row>
+                                    ))}
+                                </DataTable>
+                            )}
+                        </Card>
+                    )}
+                    {(workers || status.failed.length > 0) && (
+                        <Card as="section">
+                            <CardHeader
+                                id="failed-title"
+                                title="Failed jobs"
+                                description={status.failed.length === 50 ? 'Latest 50' : undefined}
+                                actions={
+                                    canChange &&
+                                    status.failed.length > 0 && (
+                                        <>
+                                            <ConfirmButton
+                                                size="sm"
+                                                question="Retry all failed jobs?"
+                                                description={`The app will requeue every failed job, including those outside this list.${
+                                                    strays.length > 0
+                                                        ? ` No worker takes those from ${strays.join(', ')}.`
+                                                        : othersUnknown
+                                                          ? ' Sokmo cannot tell where the older ones go back to.'
+                                                          : ''
+                                                }`}
+                                                confirmLabel="Retry all"
+                                                disabled={busy}
+                                                onConfirm={() => run('retry_all')}
+                                            >
+                                                Retry all
+                                            </ConfirmButton>
+                                            <ConfirmButton
+                                                size="sm"
+                                                variant="danger"
+                                                question="Delete all failed jobs?"
+                                                description="This permanently removes every failure, including those outside this list."
+                                                confirmLabel="Delete all failed"
+                                                disabled={busy}
+                                                onConfirm={() => run('flush')}
+                                            >
+                                                Delete all failed
+                                            </ConfirmButton>
+                                        </>
+                                    )
+                                }
+                            />
+                            {status.failed.length > 0 && store !== 'here' && (
+                                <p className="px-4 pb-3 text-xs text-fg-muted">
+                                    {store === 'elsewhere'
+                                        ? 'This app keeps its failed jobs elsewhere now. Sokmo does not change these.'
+                                        : 'The app may keep its failed jobs elsewhere now, so Sokmo does not change these.'}
+                                </p>
+                            )}
+                            {strays.length > 0 && (
+                                <p className="px-4 pb-3 text-xs text-fg-muted">
+                                    No worker takes jobs from <code>{strays.join(', ')}</code> now.
+                                    {store === 'here' && ' Retry sends them back there.'}
+                                </p>
+                            )}
+                            {status.failed.length === 0 ? (
+                                <p className="px-4 pb-4 text-fg-muted">
+                                    {store === 'elsewhere'
+                                        ? 'This app keeps its failed jobs elsewhere.'
+                                        : store !== 'here'
+                                          ? 'None in this database. The app may keep its failed jobs elsewhere.'
+                                          : noTable('failed_jobs')
+                                            ? 'This app has no table for its failed jobs. Run its migrations.'
+                                            : 'No failed jobs.'}
+                                </p>
+                            ) : !roomy ? (
+                                <ul className="divide-y divide-line-muted">
+                                    {status.failed.map((job, index) => (
+                                        <li key={job.job_id || index}>
+                                            <SettingRow
+                                                mono="name"
+                                                name={job.name}
+                                                note={job.error.split(/\r?\n/, 1)[0]}
+                                                bad
+                                                about={
+                                                    <>
+                                                        Queue {job.queue}
+                                                        {strayFrom(job) && ` from ${strayFrom(job)}`} ·{' '}
+                                                        <Time at={job.failed_at} mode="date" />
+                                                    </>
+                                                }
+                                            >
+                                                <pre className="max-h-72 overflow-y-auto rounded-md bg-subtle p-3 text-xs whitespace-pre-wrap [overflow-wrap:anywhere]">
+                                                    {job.error || 'No error text.'}
                                                 </pre>
-                                            </details>
-                                        </Cell>
-                                    </Row>
-                                ))}
-                            </DataTable>
-                        )}
-                    </Card>
+                                                <div className="flex justify-end gap-2">{jobActions(job)}</div>
+                                            </SettingRow>
+                                        </li>
+                                    ))}
+                                </ul>
+                            ) : (
+                                <DataTable labelledBy="failed-title" columns={failedColumns} stack="44rem">
+                                    {status.failed.map((job, index) => (
+                                        <Row
+                                            key={job.job_id || index}
+                                            className={cn(
+                                                'items-center gap-y-1 py-3 @max-[44rem]:flex @max-[44rem]:flex-wrap',
+                                                columnsFrom['44rem'],
+                                            )}
+                                        >
+                                            <Cell head className="[overflow-wrap:anywhere] @max-[44rem]:w-full">
+                                                <code>{job.name}</code>
+                                            </Cell>
+                                            <Cell className="text-fg-muted [overflow-wrap:anywhere]">
+                                                {job.queue}
+                                                {strayFrom(job) && (
+                                                    <span className="block text-xs">from {strayFrom(job)}</span>
+                                                )}
+                                            </Cell>
+                                            <Cell className="text-xs text-fg-muted">
+                                                <Time at={job.failed_at} mode="date" />
+                                            </Cell>
+                                            <Cell className="flex justify-end gap-2 @max-[44rem]:order-1 @max-[44rem]:w-full @max-[44rem]:justify-start @max-[44rem]:empty:hidden">
+                                                {jobActions(job)}
+                                            </Cell>
+                                            <Cell className="col-span-full @max-[44rem]:w-full">
+                                                <details className="text-xs [overflow-wrap:anywhere]">
+                                                    <summary className="cursor-pointer text-danger-fg">
+                                                        {job.error.split(/\r?\n/, 1)[0] || 'Show error'}
+                                                    </summary>
+                                                    <pre className="mt-2 max-h-72 overflow-y-auto rounded-md bg-subtle p-3 whitespace-pre-wrap">
+                                                        {job.error}
+                                                    </pre>
+                                                </details>
+                                            </Cell>
+                                        </Row>
+                                    ))}
+                                </DataTable>
+                            )}
+                        </Card>
+                    )}
                 </>
             )}
         </div>
     );
 }
 
-/** The two cards as they usually are: a row for each queue the workers take, and no failed jobs. */
-function QueuesLoading({ queues }: { queues: string[] }) {
+/** The connection of the app, and what that means for its jobs. */
+function WhereJobsGo({ site, queue }: { site: SiteDetail; queue: SiteQueue }) {
+    const { title, note } = queueWords(queue);
+    return (
+        <Card as="section" className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 px-4 py-3">
+            <Icon name="bolt" className="text-fg-muted sm:row-span-2" />
+            <h2 className="font-semibold [overflow-wrap:anywhere] sm:self-end">{title}</h2>
+            <Button
+                size="sm"
+                variant="default"
+                href={siteTabHref(site.id, 'environment')}
+                className="sm:order-1 sm:col-start-3 sm:row-span-2 sm:row-start-1"
+            >
+                Environment
+            </Button>
+            <p className="flex flex-wrap gap-x-3 text-xs text-fg-muted max-sm:col-span-full max-sm:mt-2 sm:col-start-2 sm:self-start">
+                {queue.connection && (
+                    <code className="[overflow-wrap:anywhere]">QUEUE_CONNECTION={queue.connection}</code>
+                )}
+                {note && <span>{note}</span>}
+            </p>
+        </Card>
+    );
+}
+
+/**
+ * The two cards as they usually are: a row for each queue the workers take, and no failed jobs. Null: the jobs wait
+ * outside the database, and only the failed ones come.
+ */
+function QueuesLoading({ queues }: { queues: string[] | null }) {
     const bar = <Skeleton className="w-6" />;
     return (
         <>
             <p role="status" className="sr-only">
                 Reading queues…
             </p>
-            <Card as="section">
-                <CardHeader id="queues-title" title="Jobs by queue" />
-                <DataTable
-                    labelledBy="queues-title"
-                    columns={queueColumns}
-                    stack="36rem"
-                    sorting={UNSORTED}
-                    onSort={queues.length > 1 ? () => {} : undefined}
-                >
-                    {queues.map((queue) => (
-                        <Row key={queue} className={queueRow}>
-                            <Cell head className="@max-[36rem]:col-span-2">
-                                <code className="[overflow-wrap:anywhere]">{queue}</code>
-                            </Cell>
-                            <Count label="Pending" value={bar} />
-                            <Count label="Oldest" value={bar} />
-                            <Count label="Running" value={bar} />
-                            <Count label="Failed" value={bar} />
-                        </Row>
-                    ))}
-                </DataTable>
-            </Card>
+            {queues && (
+                <Card as="section">
+                    <CardHeader id="queues-title" title="Jobs by queue" />
+                    <DataTable
+                        labelledBy="queues-title"
+                        columns={queueColumns}
+                        stack="36rem"
+                        sorting={UNSORTED}
+                        onSort={queues.length > 1 ? () => {} : undefined}
+                    >
+                        {queues.map((queue) => (
+                            <Row key={queue} className={queueRow}>
+                                <Cell head className="@max-[36rem]:col-span-2">
+                                    <code className="[overflow-wrap:anywhere]">{queue}</code>
+                                </Cell>
+                                <Count label="Pending" value={bar} />
+                                <Count label="Oldest" value={bar} />
+                                <Count label="Running" value={bar} />
+                                <Count label="Failed" value={bar} />
+                            </Row>
+                        ))}
+                    </DataTable>
+                </Card>
+            )}
             <Card as="section">
                 <CardHeader title="Failed jobs" />
                 <p className="px-4 pb-4">

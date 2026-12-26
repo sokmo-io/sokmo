@@ -16,6 +16,7 @@ mod mcp_new_sites;
 mod oauth;
 mod passkeys;
 mod profile;
+mod session_cookie;
 mod team_invitations;
 mod team_members;
 mod team_scoping;

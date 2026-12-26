@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, it, vi } from 'vite-plus/test';
 
-import type { AppNews as News } from '@/types/pages';
+import type { AppNews as News, QueueDriver } from '@/types/pages';
 
 import { AppNews, RanOut } from './AppNews';
 
@@ -22,10 +22,19 @@ it('says in one line what the app asks for now', () => {
     expect(text({ php: { ...php, blocked_by: 'acme/stock', suggested: null } })).toBe(
         'In release a1b2c3d the package acme/stock does not accept PHP 8.4, which this site runs.Open PHP',
     );
-    expect(text({ queue: { workers: 1, sync: false } })).toBe(
+    expect(text({ queue: { workers: 1, driver: 'sqs', waits_for_restart: false } })).toBe(
         'Release a1b2c3d began to use a queue. 1 worker runs its jobs.Open queue',
     );
-    expect(text({ queue: { workers: 2, sync: true } })).toContain('QUEUE_CONNECTION is sync');
+    expect(text({ queue: { workers: 1, driver: 'redis', waits_for_restart: true } })).toBe(
+        'Release a1b2c3d began to use a queue. QUEUE_CONNECTION has changed, and the app uses the new one after a restart or a deploy.Open environment',
+    );
+    const without = (driver: QueueDriver) => text({ queue: { workers: 2, driver, waits_for_restart: false } });
+    expect(without('sync')).toContain('QUEUE_CONNECTION is sync, so its jobs run inside the web request.');
+    expect(without('deferred')).toBe(
+        'Release a1b2c3d began to use a queue. QUEUE_CONNECTION is deferred, so its jobs run right after the web request, without a worker.Open environment',
+    );
+    expect(without('background')).toContain('after the web request in a process of their own, without a worker.');
+    expect(without('discard')).toContain('so its jobs are thrown away.');
 });
 
 it('names an extension that PHP does not load, with a button that tries it again', () => {

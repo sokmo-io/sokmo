@@ -3,13 +3,13 @@ use crate::support;
 use crate::support::SignsIn as _;
 use app::actions::retention::delete_old_history;
 use app::models::{AccessToken, AuditLog, Membership, RememberedDevice, TeamRole, TokenScope, User};
+use app::services::trusted_devices::cookie_name;
 use app::services::two_factor;
 use laravel::model::update;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use totp_rs::{Builder, Secret};
 
-const COOKIE: &str = "sokmo_device";
 const SECURITY: &str = "/settings/security";
 const EVERYWHERE: &str = "/settings/security/sessions";
 
@@ -28,13 +28,13 @@ async fn sign_in(app: &Application, user: &User, remember: bool) -> TestResponse
 }
 
 fn device_cookie(response: &TestResponse) -> String {
-    response.assert_cookie_present(COOKIE);
-    response.cookie(COOKIE).unwrap()
+    response.assert_cookie_present(&cookie_name());
+    response.cookie(&cookie_name()).unwrap()
 }
 
 /// A browser whose session is gone and that still has this device cookie.
 async fn reopen(app: &Application, cookie: &str) -> TestResponse {
-    app.get(SECURITY).cookie(COOKIE, cookie).await
+    app.get(SECURITY).cookie(&cookie_name(), cookie).await
 }
 
 /// The same browser as in `response`, a moment later.
@@ -82,7 +82,7 @@ async fn staying_signed_in_is_off_unless_asked_for(app: Application) -> laravel:
         .form([("email", user.email.as_str()), ("password", "password")])
         .await
         .assert_authenticated_as(&user)
-        .assert_cookie_expired(COOKIE)
+        .assert_cookie_expired(&cookie_name())
         .assert_cookie_missing("remember_web");
     assert!(devices(&user).await?.is_empty());
     Ok(())
@@ -111,7 +111,10 @@ async fn a_remembered_device_signs_in_again_with_a_new_secret_each_time(app: App
     assert_ne!(next, cookie);
     assert!(next.starts_with(id), "it is still the same device");
 
-    carry_on(&app, &back).await.assert_ok().assert_cookie_missing(COOKIE);
+    carry_on(&app, &back)
+        .await
+        .assert_ok()
+        .assert_cookie_missing(&cookie_name());
     app.travel(3.days());
     reopen(&app, &next).await.assert_ok().assert_authenticated_as(&user);
     assert_eq!(devices(&user).await?.len(), 1);
@@ -183,7 +186,7 @@ async fn two_tabs_opened_together_both_sign_in_without_an_alarm(app: Application
     second
         .assert_ok()
         .assert_authenticated_as(&user)
-        .assert_cookie_missing(COOKIE);
+        .assert_cookie_missing(&cookie_name());
 
     // Both go on, and the browser keeps the first tab's cookie.
     carry_on(&app, &first).await.assert_ok();
@@ -208,7 +211,7 @@ async fn an_old_token_forgets_the_device_and_goes_in_the_diary(app: Application)
         .await
         .assert_redirect_to("/login")
         .assert_guest()
-        .assert_cookie_expired(COOKIE);
+        .assert_cookie_expired(&cookie_name());
 
     // Whoever holds the newer copy is out as well, in the open session and later.
     carry_on(&app, &thief).await.assert_redirect_to("/login");
@@ -273,7 +276,7 @@ async fn thirty_days_count_from_the_sign_in_however_often_it_is_used(app: Applic
     reopen(&app, &device_cookie(&last))
         .await
         .assert_redirect_to("/login")
-        .assert_cookie_expired(COOKIE);
+        .assert_cookie_expired(&cookie_name());
     assert!(diary("device.reuse").await?.is_empty());
     Ok(())
 }
@@ -287,7 +290,7 @@ async fn a_planted_cookie_is_never_taken_over_at_sign_in(app: Application) -> la
 
     let response = app
         .post("/login")
-        .cookie(COOKIE, &planted)
+        .cookie(&cookie_name(), &planted)
         .json(json!({"email": user.email, "password": "password", "remember": true}))
         .await;
     let fresh = device_cookie(&response);
@@ -299,7 +302,7 @@ async fn a_planted_cookie_is_never_taken_over_at_sign_in(app: Application) -> la
         reopen(&app, broken)
             .await
             .assert_redirect_to("/login")
-            .assert_cookie_expired(COOKIE);
+            .assert_cookie_expired(&cookie_name());
     }
     Ok(())
 }
@@ -314,7 +317,7 @@ async fn signing_out_forgets_the_device(app: Application) -> laravel::Result<()>
         .await
         .assert_redirect_to("/login")
         .assert_guest()
-        .assert_cookie_expired(COOKIE);
+        .assert_cookie_expired(&cookie_name());
 
     reopen(&app, &device_cookie(&here)).await.assert_redirect_to("/login");
     reopen(&app, &device_cookie(&there)).await.assert_ok();
@@ -339,7 +342,7 @@ async fn a_new_password_forgets_every_device_and_the_last_confirmation(app: Appl
         .await;
     changed
         .assert_redirect_to("/settings/profile")
-        .assert_cookie_expired(COOKIE);
+        .assert_cookie_expired(&cookie_name());
     assert!(devices(&user).await?.is_empty());
 
     carry_on(&app, &changed).await.assert_ok();
@@ -386,7 +389,9 @@ async fn changing_two_factor_forgets_every_device_but_not_this_session(app: Appl
         .with_cookies_from(&here)
         .form([("code", code_for(&secret))])
         .await;
-    turned_on.assert_redirect_to(SECURITY).assert_cookie_expired(COOKIE);
+    turned_on
+        .assert_redirect_to(SECURITY)
+        .assert_cookie_expired(&cookie_name());
     assert!(devices(&user).await?.is_empty());
     carry_on(&app, &turned_on).await.assert_ok();
     carry_on(&app, &there).await.assert_redirect_to("/login");
@@ -430,7 +435,7 @@ async fn leaving_every_team_forgets_the_devices(app: Application) -> laravel::Re
             .await
             .assert_redirect_to("/login")
             .assert_guest()
-            .assert_cookie_expired(COOKIE);
+            .assert_cookie_expired(&cookie_name());
     }
     assert!(RememberedDevice::query().get().await?.is_empty());
     Ok(())
@@ -493,7 +498,7 @@ async fn devices_are_listed_and_signed_out_one_by_one(app: Application) -> larav
         .await
         .assert_redirect_to("/login")
         .assert_guest()
-        .assert_cookie_expired(COOKIE);
+        .assert_cookie_expired(&cookie_name());
     assert!(devices(&user).await?.is_empty());
     assert_eq!(diary("device.forget").await?.len(), 2);
     Ok(())
@@ -514,7 +519,7 @@ async fn signing_out_everywhere_ends_every_session_but_no_token(app: Application
         .await
         .assert_redirect_to("/login")
         .assert_guest()
-        .assert_cookie_expired(COOKIE);
+        .assert_cookie_expired(&cookie_name());
     for other in [&here, &there, &plain] {
         carry_on(&app, other).await.assert_redirect_to("/login");
     }
@@ -550,7 +555,7 @@ async fn a_new_device_is_remembered_only_after_the_second_factor(app: Applicatio
     password
         .assert_redirect_to("/two-factor-challenge")
         .assert_guest()
-        .assert_cookie_missing(COOKIE);
+        .assert_cookie_missing(&cookie_name());
     assert!(devices(&user).await?.is_empty());
 
     let finished = app

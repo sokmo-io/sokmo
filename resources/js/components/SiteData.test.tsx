@@ -1,12 +1,12 @@
 // @vitest-environment happy-dom
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import Show from '@/pages/Sites/Show';
 import Deployment from '@/pages/Deployments/Show';
 import { QueuePanel } from '@/pages/Sites/Queue';
 import { siteTabHref } from '@/lib/siteParts';
-import type { QueueStatus, SiteShowPageProps, SiteTab } from '@/types/pages';
+import type { SiteQueue, QueueStatus, SiteShowPageProps, SiteTab } from '@/types/pages';
 
 const mock = vi.hoisted(() => ({
     request: vi.fn(),
@@ -73,10 +73,18 @@ const props: SiteShowPageProps = {
         role: 'shop_2',
         facts: { version: 18, connections: 2, bytes: 4096, tables: 1, largest: [{ name: 'public.jobs', bytes: 1024 }] },
     },
-    queue_status: { state: 'missing', queues: [], failed: [] },
+    queue: { connection: 'database', driver: 'database' as const, waits_for_restart: false },
+    queue_status: {
+        state: 'missing',
+        failed_store: 'here',
+        missing_tables: ['jobs', 'failed_jobs'],
+        queues: [],
+        failed: [],
+    },
 };
 const status: QueueStatus = {
     state: 'ready',
+    failed_store: 'here',
     queues: [{ queue: 'high', pending: 2, oldest_seconds: 45, reserved: 1, failed: 1 }],
     failed: [
         {
@@ -160,10 +168,15 @@ it('polls only on Queue and handles both empty states and per-instance unit stat
     expect(document.body.textContent).toContain('shop-worker@2.serviceFailed');
     act(() =>
         root.render(
-            <Show key="queue" {...props} tab="queue" queue_status={{ state: 'unsupported', queues: [], failed: [] }} />,
+            <Show
+                key="queue"
+                {...props}
+                tab="queue"
+                queue_status={{ state: 'unsupported', failed_store: 'unknown', queues: [], failed: [] }}
+            />,
         ),
     );
-    expect(document.body.textContent).toContain('database queue driver');
+    expect(document.body.textContent).toContain('This site has no database that Sokmo can look into');
     act(() => root.render(<Show key="queue" {...props} tab="queue" queue_status="locked" />));
     expect(document.body.textContent).toContain('A table is in use, for example by a migration.');
     mock.stop.mockClear();
@@ -172,13 +185,13 @@ it('polls only on Queue and handles both empty states and per-instance unit stat
 });
 
 it('escapes job text and asks before retrying all jobs', () => {
-    act(() => root.render(<QueuePanel site={props.site} status={status} canDeploy={false} />));
+    act(() => root.render(<QueuePanel site={props.site} queue={props.queue} status={status} canDeploy={false} />));
     expect(document.body.textContent).not.toContain('Retry');
     expect(document.body.textContent).toContain('<b>Mail</b>');
     expect(document.querySelector('script')).toBeNull();
     expect(document.querySelector('summary')?.textContent).toBe('First line');
     expect(document.querySelector('pre')?.textContent).toContain('<script>bad()</script>');
-    act(() => root.render(<QueuePanel site={props.site} status={status} canDeploy />));
+    act(() => root.render(<QueuePanel site={props.site} queue={props.queue} status={status} canDeploy />));
     click('Retry all');
     expect(mock.post).not.toHaveBeenCalled();
     expect(document.querySelector('dialog[open]')?.textContent).toContain('Retry all failed jobs?');
@@ -498,7 +511,7 @@ it('shows a stopped scheduler with its last run and opens its log', () => {
 it('has sort buttons for the queues only when there is something to sort', () => {
     const heads = () => [...document.querySelectorAll('[aria-labelledby="queues-title"] button')].length;
     const show = (queues: QueueStatus) =>
-        act(() => root.render(<QueuePanel site={props.site} status={queues} canDeploy={false} />));
+        act(() => root.render(<QueuePanel site={props.site} queue={props.queue} status={queues} canDeploy={false} />));
     show(status);
     expect(heads()).toBe(0);
     if (status.state !== 'ready') throw new Error('the test needs a status that was read');
@@ -515,4 +528,207 @@ it('folds the facts of a site on a phone until somebody asks for them', () => {
     act(() => button.click());
     expect(button.getAttribute('aria-expanded')).toBe('true');
     expect(facts.className).not.toContain('max-sm:[&_[data-more]]:hidden');
+});
+
+describe('the queue connection', () => {
+    const ready: QueueStatus = { state: 'ready', failed_store: 'here', queues: [], failed: [] };
+    const elsewhere: QueueStatus = { ...ready, failed_store: 'elsewhere' };
+    const page = (queue: SiteQueue, queue_status: QueueStatus | null = ready) => {
+        history.replaceState(null, '', siteTabHref('shop', 'queue'));
+        act(() =>
+            root.render(
+                <Show key="queue" {...props} can_deploy tab="queue" queue={queue} queue_status={queue_status} />,
+            ),
+        );
+        return document.body.textContent;
+    };
+    const on = (connection: string | null, driver: SiteQueue['driver'], waits_for_restart = false) => ({
+        connection,
+        driver,
+        waits_for_restart,
+    });
+    const buttons = () => [...document.querySelectorAll('button')].map((button) => button.textContent?.trim());
+
+    it('is named, and jobs that wait elsewhere are not counted as none', () => {
+        const text = page(on('sqs', 'sqs'));
+        expect(text).toContain('Jobs go to Amazon SQS');
+        expect(text).toContain('QUEUE_CONNECTION=sqs');
+        expect(text).toContain('Sokmo does not count the jobs that wait there.');
+        expect(text).toContain('No failed jobs.');
+        expect(text).not.toContain('Jobs by queue');
+        expect(text).not.toContain('No jobs in any queue.');
+        expect(page(on('database', 'database'))).toContain('Jobs by queue');
+        expect(page(on('orders', 'other'))).toContain('Jobs go to orders');
+        expect(page(on(null, 'other'))).toContain('Only the app can read QUEUE_CONNECTION.');
+    });
+
+    it('says that no worker sees the jobs, and never that none failed', () => {
+        for (const driver of ['sync', 'deferred', 'background', 'discard'] as const) {
+            const text = page(on(driver, driver));
+            expect(text).toContain(`Gets no jobs, because QUEUE_CONNECTION is ${driver}.`);
+            expect(text).not.toContain('Takes jobs from');
+            expect(text).not.toContain('Queues, first to last');
+            expect(text).not.toContain('No failed jobs.');
+            expect(text).not.toContain('Jobs by queue');
+            // Neither the missing tables nor a server that is away matter then.
+            expect(page(on(driver, driver), { ...ready, state: 'missing' })).not.toContain('Run the migrations');
+            expect(page(on(driver, driver), null)).not.toContain('unavailable');
+        }
+        expect(page(on('deferred', 'deferred'))).toContain('Jobs run right after the web request');
+    });
+
+    it('shows what is left in the database after a change of the connection', () => {
+        if (status.state !== 'ready') throw new Error('the test needs a status that was read');
+        const old = { ...status, failed: [{ ...status.failed[0], connection: 'database' }] };
+        const text = page(on('sqs', 'sqs'), old);
+        expect(text).toContain('Left in the database');
+        expect(text).toContain('The workers do not take these.');
+        expect(text).toContain('No worker takes jobs from database now. Retry sends them back there.');
+        expect(text).toContain('from database');
+        const same = { ...old, queues: [{ ...old.queues[0], pending: 0, reserved: 0 }] };
+        same.failed = [{ ...old.failed[0], connection: 'sqs' }];
+        expect(page(on('sqs', 'sqs'), same)).not.toContain('Left in the database');
+        expect(page(on('sqs', 'sqs'), same)).not.toContain('from database');
+        // Its workers do read the first of its connections, and that can be the database.
+        expect(page(on('failover', 'failover'), old)).not.toContain('from database');
+        expect(page(on('failover', 'failover'), old)).toContain('Jobs in the database');
+    });
+
+    it('says where failed jobs are when they are not in the database', () => {
+        expect(page(on('sqs', 'sqs'), elsewhere)).toContain('This app keeps its failed jobs elsewhere.');
+        const unsure = page(on('sqs', 'sqs'), { ...ready, failed_store: 'unknown' });
+        expect(unsure).toContain('None in this database. The app may keep its failed jobs elsewhere.');
+        expect(unsure).not.toContain('No failed jobs.');
+        // The jobs themselves still need their table.
+        const missing_tables = ['jobs', 'failed_jobs'];
+        const own = page(on('database', 'database'), { ...elsewhere, state: 'missing', missing_tables });
+        expect(own).toContain('This app has no queue tables.');
+        const missing = page(on('sqs', 'sqs'), { ...ready, state: 'missing', missing_tables });
+        expect(missing).toContain('Failed jobs need the queue tables. Run the migrations.');
+    });
+
+    it('offers no Retry and no Delete for a table that the app may not use', () => {
+        const failed = [{ ...status.failed[0], connection: 'database' }];
+        page(on('database', 'database'), { ...ready, failed });
+        for (const label of ['Retry', 'Delete', 'Retry all', 'Delete all failed']) expect(buttons()).toContain(label);
+        for (const failed_store of ['elsewhere', 'unknown'] as const) {
+            const text = page(on('database', 'database'), { ...ready, failed, failed_store });
+            expect(text).toContain('<b>Mail</b>');
+            expect(text).toContain('Sokmo does not change these.');
+            for (const label of ['Retry', 'Delete', 'Retry all', 'Delete all failed'])
+                expect(buttons()).not.toContain(label);
+        }
+    });
+
+    it('reads one table without the other', () => {
+        const failed = [{ ...status.failed[0], connection: 'database' }];
+        const jobless = page(on('database', 'database'), { ...ready, failed, missing_tables: ['jobs'] });
+        expect(jobless).toContain('This app has no table for its jobs. Run its migrations.');
+        expect(jobless).not.toContain('No jobs in any queue.');
+        expect(jobless).toContain('<b>Mail</b>');
+        // With Amazon SQS the app does not need that one.
+        expect(page(on('sqs', 'sqs'), { ...ready, missing_tables: ['jobs'] })).not.toContain('migrations');
+        const text = page(on('sqs', 'sqs'), { ...ready, missing_tables: ['failed_jobs'] });
+        expect(text).toContain('This app has no table for its failed jobs. Run its migrations.');
+        expect(text).not.toContain('No failed jobs.');
+    });
+
+    it('does not take the silence of an old agent for missing tables', () => {
+        // Agents before 0.17.0 say only this, also when one of the two tables is there.
+        for (const connection of [on('database', 'database'), on('redis', 'redis')]) {
+            const old = page(connection, { ...ready, state: 'missing' });
+            expect(old).toContain('needs sokmo-agent 0.17.0');
+            expect(old).not.toContain('igrations');
+            const both = { ...ready, state: 'missing' as const, missing_tables: ['jobs', 'failed_jobs'] };
+            expect(page(connection, both)).toContain('igrations');
+        }
+    });
+
+    it('says nothing certain about the workers before their setup is done', () => {
+        const queue = { ...status.failed[0], connection: 'database', queue: 'reports' };
+        const show = (site: Partial<typeof props.site> & object) => {
+            act(() =>
+                root.render(
+                    <Show
+                        key="queue"
+                        {...props}
+                        site={{ ...props.site, queues: ['high'], ...site }}
+                        tab="queue"
+                        queue={on('database', 'database')}
+                        queue_status={{ ...ready, failed: [queue], origins: [queue] }}
+                    />,
+                ),
+            );
+            return document.body.textContent;
+        };
+        const unsure = 'Until the setup is done, the workers can still take others.';
+        expect(show({ setup_status: 'ok' })).toContain('No worker takes jobs from queue reports now.');
+        expect(show({ setup_status: 'ok' })).not.toContain(unsure);
+        for (const site of [
+            { setup_status: 'ok', setup_waiting: true },
+            { setup_status: 'running' },
+            { setup_status: 'failed' },
+            { setup_status: 'pending' },
+        ] as const) {
+            expect(show(site)).toContain(unsure);
+            expect(show(site)).not.toContain('No worker takes jobs from queue');
+        }
+    });
+
+    it('says nothing certain about a connection that waits for a restart', () => {
+        const old = { ...status, failed: [{ ...status.failed[0], connection: 'database' }] };
+        for (const driver of ['sync', 'sqs'] as const) {
+            const text = page(on(driver, driver, true), old);
+            expect(text).toContain('The queue connection has changed');
+            expect(text).toContain('The app uses the new one after a restart or a deploy.');
+            expect(text).not.toContain('Gets no jobs');
+            expect(text).not.toContain('The workers do not take these.');
+            expect(text).not.toContain('No worker takes jobs');
+        }
+    });
+
+    it('warns about failures outside the list, and about a queue that no worker takes', () => {
+        const failed = Array.from({ length: 50 }, (_, index) => ({
+            ...status.failed[0],
+            job_id: `${index + 1}`,
+            connection: 'sqs',
+        }));
+        const origins = [
+            { connection: 'sqs', queue: 'high' },
+            { connection: 'database', queue: 'high' },
+        ];
+        expect(page(on('sqs', 'sqs'), { ...ready, failed, origins })).toContain(
+            'No worker takes jobs from database now.',
+        );
+        click('Retry all');
+        expect(document.body.textContent).toContain('No worker takes those from database.');
+        // An older agent does not send them.
+        page(on('sqs', 'sqs'), { ...ready, failed });
+        expect(document.body.textContent).toContain('Sokmo cannot tell where the older ones go back to.');
+
+        const queue = { ...status.failed[0], connection: 'database', queue: 'reports' };
+        const taken = { ...props, site: { ...props.site, queues: ['high'] } };
+        const show = (on: SiteQueue) =>
+            act(() =>
+                root.render(
+                    <Show
+                        key="queue"
+                        {...taken}
+                        tab="queue"
+                        queue={on}
+                        queue_status={{ ...ready, failed: [queue], origins: [queue] }}
+                    />,
+                ),
+            );
+        show(on('database', 'database'));
+        expect(document.body.textContent).toContain('No worker takes jobs from queue reports now.');
+        queue.connection = 'sqs';
+        queue.queue = 'https://sqs.eu-central-1.amazonaws.com/123456789012/high';
+        show(on('sqs', 'sqs'));
+        expect(document.body.textContent).not.toContain('No worker takes jobs from');
+        // Only PHP records the whole address. A plain name can be compared.
+        queue.queue = 'reports';
+        show(on('sqs', 'sqs'));
+        expect(document.body.textContent).toContain('No worker takes jobs from queue reports now.');
+    });
 });

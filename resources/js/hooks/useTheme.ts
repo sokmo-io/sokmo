@@ -1,4 +1,5 @@
 import { useCallback, useSyncExternalStore } from 'react';
+import { flushSync } from 'react-dom';
 
 import {
     asCorners,
@@ -27,6 +28,7 @@ import {
     type Theme,
     type ThemeChange,
 } from '@/lib/theme';
+import { surprise } from '@/lib/surprise';
 import { notify } from '@/lib/toasts';
 
 /*
@@ -167,6 +169,30 @@ function read(): State {
 }
 const readMode = () => read().mode;
 
+/**
+ * A theme from "Surprise me" that nobody kept yet. It is only here, in the memory of this tab: the browser and the
+ * account still have the theme from before, so that one is back when the page loads again.
+ */
+let trial: Trial | null = null;
+interface Trial {
+    theme: Theme;
+    /** What somebody wrote to keep it under. */
+    name: string;
+    /** What shows with it, and the choice that this was made from. */
+    look: State;
+    from: State;
+}
+/** All that this tab showed, so that the next one is another one, also after Undo. */
+const tried: Theme[] = [];
+/** The key of a theme that is in no list. */
+const TRIAL = 'trial';
+/** What shows: the theme that is tried out, or the one that was chosen. */
+function shown(): State {
+    // The other half of the day can have changed: renamed or removed here, or in another tab.
+    if (trial && trial.from !== read()) tryOut(trial.theme, trial.name);
+    return trial?.look ?? read();
+}
+
 /** Which base shows for this mode, on this device, now. */
 function baseNow(mode: ThemeChoice): Base {
     if (mode !== 'system') return mode;
@@ -191,7 +217,7 @@ export function pickedTheme(picks: Picks, base: Base): Theme {
 }
 
 function apply(): void {
-    const { mode, ...picks } = read();
+    const { mode, ...picks } = shown();
     const base = baseNow(mode);
     const theme = pickedTheme(picks, base);
     const root = document.documentElement;
@@ -295,7 +321,7 @@ export function showLook(look: unknown): void {
         }
     }
     past = [];
-    latest = drag = null;
+    latest = drag = trial = null;
     left = stored(LOOK);
     tell();
 }
@@ -309,12 +335,14 @@ const LEFT_OUT: Record<Optional, undefined> = {
 };
 
 /** The same as a press, so Undo goes back from it, with `back` for the list. The own theme from before is the list's. */
-export const chooseLook = (look: unknown, back: ThemeChange[] = []) =>
+export function chooseLook(look: unknown, back: ThemeChange[] = []): void {
+    if (may()) trial = null;
     change(
         { ...LEFT_OUT, ...asState(asText(look)), own: undefined },
         undefined,
         back.length > 0 ? { now: [], back } : undefined,
     );
+}
 
 /**
  * Once for each load of the page. A record that is there is only read. It is written when it comes from before
@@ -404,6 +432,8 @@ function dragged(what?: string): State | null {
 /** `what` names a field that is dragged or typed in: its steps count as one. */
 function change(next: Partial<State>, what?: string, list?: { now: ThemeChange[]; back: ThemeChange[] }): void {
     if (!may()) return;
+    // Whoever chooses something else is done with it. To remove or rename one of the list is no choice.
+    if (!list || list.now.some((one) => one.add)) trial = null;
     const before = read();
     const after = asState(JSON.stringify({ ...before, ...next }));
     if (!dragged(what)) past = [...steps(), { state: before, ...(list && { list: list.back }) }].slice(-STEPS);
@@ -418,7 +448,16 @@ function change(next: Partial<State>, what?: string, list?: { now: ThemeChange[]
     write(after, what, list?.now);
 }
 
-export function undoTheme(): void {
+/** The theme from before the surprise shows again. */
+export function endTrial(): void {
+    if (!trial) return;
+    trial = null;
+    fade(tell);
+}
+
+export const undoTheme = () => (trial ? endTrial() : stepBack());
+
+function stepBack(): void {
     const before = steps().at(-1);
     if (!before || !may()) return;
     past = past.slice(0, -1);
@@ -461,14 +500,13 @@ function place(theme: OwnTheme, mode = showing(theme.base), from = read()): Part
 export const chooseOwn = (theme: OwnTheme) => change(place(theme));
 
 /** Adds a theme to the list, and shows it. It never takes the place of another one. */
-export function addTheme(theme: Theme): void {
-    const key = newKey();
+export function addTheme(theme: Theme, key = newKey()): void {
     change(place({ key, ...theme }), undefined, { now: [{ key, theme, add: true }], back: [{ key, theme: null }] });
 }
 
 /** Starts a theme of one's own from the one that shows. */
 export function ownTheme(name: string): void {
-    const { mode, ...picks } = read();
+    const { mode, ...picks } = shown();
     addTheme({ ...pickedTheme(picks, baseNow(mode)), name });
 }
 
@@ -488,7 +526,7 @@ export function removeTheme(theme: OwnTheme): () => void {
     const [now, back] = [[{ key, theme: null }], [{ key, theme: withoutKey(theme) }]];
     change(Object.fromEntries(picksOf(key).map((base) => [base, readyPick(base)])), undefined, { now, back });
     const step = past.at(-1);
-    return () => (step && steps().at(-1) === step ? undoTheme() : change({}, undefined, { now: back, back: now }));
+    return () => (step && steps().at(-1) === step ? stepBack() : change({}, undefined, { now: back, back: now }));
 }
 
 const listed = (now: OwnTheme, back: OwnTheme) => ({
@@ -496,7 +534,62 @@ const listed = (now: OwnTheme, back: OwnTheme) => ({
     back: [{ key: back.key, theme: withoutKey(back) }],
 });
 
+/**
+ * The colours change softly. A second one never waits for the first, and nothing moves for whoever wants it calm.
+ * `drawn` comes when the new ones are on the screen, and not at all when another press was quicker.
+ */
+function fade(show: () => void, drawn = () => {}): void {
+    const calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (calm || !document.startViewTransition) {
+        show();
+        return drawn();
+    }
+    document.documentElement.dataset.fade = '';
+    const run = document.startViewTransition(() => flushSync(show));
+    // The next one ends this one early.
+    run.ready.then(drawn, () => {});
+    void run.finished.finally(() => {
+        if (run === fading) delete document.documentElement.dataset.fade;
+    });
+    fading = run;
+}
+let fading: ViewTransition | null = null;
+
+/** It shows until somebody is done with it, also when the device goes from dark to light meanwhile. */
+function tryOut(theme: Theme, name = theme.name): void {
+    const from = read();
+    trial = { theme, name, from, look: { ...from, ...place({ key: TRIAL, ...theme }, theme.base, from) } };
+}
+
+/** The name to keep it under. It is here and not in the page, which is gone while somebody looks at another one. */
+export const trialName = () => trial?.name ?? '';
+export function nameTrial(name: string): void {
+    if (trial) trial.name = name;
+}
+
+/** Shows a theme at random. Whoever follows the device gets one for this half of the day. `taken`: of the own themes. */
+export function surpriseMe(taken: string[], drawn?: () => void): void {
+    const { mode } = read();
+    const theme = surprise({ before: tried, taken, only: mode === 'system' ? baseNow(mode) : undefined });
+    tried.push(theme);
+    tryOut(theme);
+    fade(tell, drawn);
+}
+
+/** Now it is an own theme like the others, and goes where they go. Returns its key. */
+export function keepTrial(name: string): string {
+    const key = newKey();
+    if (trial) addTheme({ ...trial.theme, name }, key);
+    return key;
+}
+
 export function editTheme(next: Partial<Omit<Theme, 'base'>>, what?: string): void {
+    if (trial) {
+        const theme = { ...trial.theme, ...next };
+        tryOut({ ...theme, base: baseOf(theme.page) }, trial.name);
+        tell();
+        return;
+    }
     const { mode, ...picks } = read();
     const base = baseNow(mode);
     const pick = picks[base];
@@ -526,8 +619,21 @@ export function editTheme(next: Partial<Omit<Theme, 'base'>>, what?: string): vo
 }
 
 /** What the page of themes shows. */
-export function useLook(): { state: State; base: Base; theme: Theme; canUndo: boolean } {
-    const state = useSyncExternalStore(subscribe, read, () => FIRST);
+export function useLook(): {
+    state: State;
+    kept: State;
+    base: Base;
+    theme: Theme;
+    trial: Theme | null;
+    canUndo: boolean;
+} {
+    const state = useSyncExternalStore(subscribe, shown, () => FIRST);
+    const kept = useSyncExternalStore(subscribe, read, () => FIRST);
+    const shows = useSyncExternalStore(
+        subscribe,
+        () => trial?.theme ?? null,
+        () => null,
+    );
     const base = useSyncExternalStore(
         subscribe,
         () => baseNow(state.mode),
@@ -535,8 +641,8 @@ export function useLook(): { state: State; base: Base; theme: Theme; canUndo: bo
     );
     const canUndo = useSyncExternalStore(
         subscribe,
-        () => steps().length > 0,
+        () => trial !== null || steps().length > 0,
         () => false,
     );
-    return { state, base, theme: pickedTheme(state, base), canUndo };
+    return { state, kept, base, theme: pickedTheme(state, base), trial: shows, canUndo };
 }

@@ -2,6 +2,7 @@ pub mod backup_files;
 pub mod build_file;
 pub mod commands;
 pub mod confirmation;
+pub mod cookies;
 pub mod digitalocean;
 pub mod dns;
 pub mod github;

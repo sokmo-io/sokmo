@@ -12,6 +12,14 @@ the last few milliseconds of that, PHP lost the signal to stop. The restart then
 PHP had in hand at its end were cut off. Now PHP is asked again until it stops. Your PHP sites get this with sokmo-agent
 0.17.0, and PHP does not restart for it ([#917](https://github.com/sokmo-io/sokmo/issues/917)).
 
+**The sign-in belongs to the exact address of the panel.** A cookie can be set for a whole domain, and the panel cannot
+see who set it. So a page at a neighbour's address, such as another name below `sslip.io` or a site below your own
+domain, could put its own session into your browser, and you worked in somebody else's account without seeing it. Over
+HTTPS the cookie now has a name that browsers accept only from the panel's own address. Two panels on one computer no
+longer sign each other out. After this update, everybody signs in once more. Over HTTPS, a browser that stays signed in
+for 30 days does that by itself. Over plain HTTP, and with a port in the address, it asks once too
+([#871](https://github.com/sokmo-io/sokmo/issues/871)).
+
 **A value for the browser says that it needs a new build.** A key that begins with `VITE_` is written into the JavaScript
 at the build, so a restart changes nothing for visitors. The Environment page now marks such keys. After a change it says
 where the value has to stand for the next build: in the build file on GitHub, or, for a site that its server builds, where
@@ -34,6 +42,14 @@ connect to a PostgreSQL are fine, and a run that was cut off still goes on. The 
 that you add for databases: before, it let you agree to a program on port 5432, and the setup stopped in the middle.
 A server that cannot say what runs on it is no longer taken for an empty one
 ([#908](https://github.com/sokmo-io/sokmo/issues/908)).
+
+**The Queue page works with every queue connection.** It showed jobs only for the `database` driver. Now it names the
+connection of the app, such as Amazon SQS or Redis, and lists the failed jobs with **Retry**, wherever the jobs wait.
+With `sync`, `deferred` or `background` it says that no worker gets the jobs and that failed ones are in the logs. After
+a change of the connection it shows what is left in the database, and which failed jobs a retry would send where no
+worker looks. Sokmo does not count the jobs that wait outside the database. An app that keeps its failed jobs in another
+table or place gets no **Retry** and no **Delete**, because they would change jobs that the page does not show. Queue
+names can have 80 characters, as in Amazon SQS. More than 64 need sokmo-agent 0.17.0 ([#935](https://github.com/sokmo-io/sokmo/issues/935)).
 
 **Before its first deploy, a site says which keys only you know.** Sokmo reads the names in `.env.example` on the branch
 of the site and shows those that have no value there and are not on the site yet. A press on a name opens the editor for
@@ -211,6 +227,10 @@ panel: Raised, Dark, Harbour, Light and Paper ([#228](https://github.com/sokmo-i
   theme before it is added. A file holds only a name, colours and the style; everything else in it is left out and
   named. An imported theme never takes the place of one that you have. You can rename, copy and remove your themes, and Undo
   brings a removed one back. The one that you made before is the first in the list.
+- **"Surprise me" makes a theme for you.** Each press shows another one, with page, accent, cards, corners and menu that go
+  together, and every text in it can be read. It only shows in this tab until you press Keep and give it a name. Undo
+  brings back the theme from before the first press, and so does loading the page again
+  ([#943](https://github.com/sokmo-io/sokmo/issues/943)).
 - **Your theme follows your account.** A new browser has it from the first page after you sign in, and a change on one
   device comes to the others with their next page. "Follow this device" is part of it: each device then goes by its own
   day and dark. When a browser and the account had different themes before, nothing changes until you choose one under

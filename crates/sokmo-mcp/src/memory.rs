@@ -359,6 +359,12 @@ impl PanelApi for InMemoryPanel {
         lock(&self.state).site_mut(caller, site_id)?;
         Ok(crate::QueueStatus {
             state: crate::QueueState::Ready,
+            connection: Some("database".into()),
+            driver: crate::QueueDriver::Database,
+            waits_for_restart: false,
+            failed_store: crate::FailedStore::Here,
+            missing_tables: vec![],
+            origins: Some(vec![]),
             queues: vec![],
             failed: vec![],
         })

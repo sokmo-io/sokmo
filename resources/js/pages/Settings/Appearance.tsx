@@ -1,9 +1,11 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 
 import { AccountSwitch, WhichTheme } from '@/components/appearance/AccountTheme';
 import { Became, ColourField, ColourInHeading } from '@/components/appearance/ColourField';
+import { Die, rollDie } from '@/components/appearance/Die';
 import { ExportTheme } from '@/components/appearance/ExportTheme';
 import { ImportTheme } from '@/components/appearance/ImportTheme';
+import { KeepTrial } from '@/components/appearance/KeepTrial';
 import { RenameTheme } from '@/components/appearance/RenameTheme';
 import { CardPicture, CornerPicture, MenuPicture, ThemePicture } from '@/components/appearance/ThemePicture';
 import { Button } from '@/components/Button';
@@ -23,6 +25,7 @@ import {
     ownTheme,
     pickedTheme,
     removeTheme,
+    surpriseMe,
     undoTheme,
     useLook,
     useTheme,
@@ -55,7 +58,7 @@ const cornerNames = [
 ] as const;
 
 export default function Appearance({ themes }: { themes: OwnTheme[] }) {
-    const { state, base, theme, canUndo } = useLook();
+    const { state, kept, base, theme, trial, canUndo } = useLook();
     const [mode, setMode] = useTheme();
     const [importing, setImporting] = useState(false);
     const [exporting, setExporting] = useState<{ theme: Theme; own: boolean } | null>(null);
@@ -68,10 +71,11 @@ export default function Appearance({ themes }: { themes: OwnTheme[] }) {
         title.tabIndex = -1;
         title.focus();
     }, [started]);
+    const die = useRef<SVGSVGElement>(null);
     const pick = state[base];
     const own = pick.id === 'own';
     const device = mode === 'system';
-    const mine = useOwnThemes(themes, state);
+    const mine = useOwnThemes(themes, kept);
     const names = mine.map((one) => one.name);
     const full = mine.length >= MOST_THEMES;
     const picked = device ? [state.dark, state.light] : [pick];
@@ -133,16 +137,26 @@ export default function Appearance({ themes }: { themes: OwnTheme[] }) {
                             onClick={() => chooseTheme(id)}
                         />
                     ))}
-                    <button
-                        type="button"
-                        disabled={full}
-                        onClick={() => start(() => ownTheme(freeName('My theme', names)))}
-                        className="ui-press flex min-h-32 flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-line-strong p-2 text-[13px] font-medium text-fg-2 focus-visible:outline-fg enabled:hover:bg-hover enabled:hover:text-fg disabled:text-fg-muted"
-                    >
-                        <Plus size={20} aria-hidden="true" className="text-fg-muted" />
-                        Make your own
-                    </button>
+                    <div className="grid min-h-32 grid-rows-2 gap-2.5">
+                        <Start
+                            icon={<Plus size={18} aria-hidden="true" className="text-fg-muted" />}
+                            disabled={full}
+                            onClick={() => start(() => ownTheme(freeName('My theme', names)))}
+                        >
+                            Make your own
+                        </Start>
+                        <Start
+                            id="surprise"
+                            icon={<Die ref={die} />}
+                            on={trial !== null}
+                            // Drawing the page takes longer than the first half of the roll.
+                            onClick={() => surpriseMe(names, () => rollDie(die.current))}
+                        >
+                            Surprise me
+                        </Start>
+                    </div>
                 </div>
+                <KeepTrial theme={trial} names={names} />
                 {mine.length > 0 && (
                     <>
                         <div className="flex items-baseline justify-between gap-3 px-4 pt-5 pb-2">
@@ -167,7 +181,7 @@ export default function Appearance({ themes }: { themes: OwnTheme[] }) {
                             className="grid grid-cols-2 gap-2.5 px-4 min-[1200px]:grid-cols-3"
                         >
                             {mine.map((one) => (
-                                <div key={one.key} className="relative grid min-w-0">
+                                <div key={one.key} data-key={one.key} className="relative grid min-w-0">
                                     <Tile
                                         on={picked.some((now) => now.id === 'own' && now.theme.key === one.key)}
                                         theme={one}
@@ -232,6 +246,7 @@ export default function Appearance({ themes }: { themes: OwnTheme[] }) {
             <div className="grid min-w-0 gap-3.5 min-[1400px]:grid-cols-2">
                 {own ? (
                     <OwnTheme
+                        tried={trial !== null}
                         key={pick.theme.key}
                         theme={theme}
                         others={mine.filter((one) => one.key !== pick.theme.key).map((one) => one.name)}
@@ -280,6 +295,41 @@ export default function Appearance({ themes }: { themes: OwnTheme[] }) {
                 onClose={() => setExporting(null)}
             />
         </SettingsLayout>
+    );
+}
+
+/** Half a tile: a theme that is not there yet. */
+function Start({
+    id,
+    icon,
+    on = false,
+    disabled,
+    onClick,
+    children,
+}: {
+    id?: string;
+    icon: ReactNode;
+    on?: boolean;
+    disabled?: boolean;
+    onClick: () => void;
+    children: ReactNode;
+}) {
+    return (
+        <button
+            type="button"
+            id={id}
+            disabled={disabled}
+            onClick={onClick}
+            className={cn(
+                'ui-press flex min-w-0 items-center justify-center gap-2 rounded-lg border px-2 text-[13px] font-medium focus-visible:outline-fg disabled:text-fg-muted max-[359px]:flex-col max-[359px]:gap-1',
+                on
+                    ? 'border-accent-fg bg-accent-muted text-fg'
+                    : 'border-dashed border-line-strong text-fg-2 enabled:hover:bg-hover enabled:hover:text-fg',
+            )}
+        >
+            {icon}
+            {children}
+        </button>
     );
 }
 
@@ -390,13 +440,18 @@ function Accents({ value }: { value: string }) {
                     aria-pressed={value === colour}
                     title={name}
                     onClick={() => editTheme({ accent: colour })}
-                    style={{ background: colour }}
-                    className={cn(
-                        'tap-compact ui-press grid size-[26px] place-items-center pointer-coarse:size-8 max-sm:size-9 rounded-full ring-offset-2 ring-offset-panel',
-                        value === colour && 'ring-2 ring-fg-2',
-                    )}
+                    className="tap-compact ui-press -m-[3px] grid size-8 place-items-center rounded-full pointer-coarse:m-0 max-sm:m-0 max-sm:size-9"
                 >
-                    {value === colour && <Check size={16} aria-hidden="true" className="text-[#0b0d10]" />}
+                    {/* The dot is smaller than the button, which is as tall as the field beside it. */}
+                    <span
+                        style={{ background: colour }}
+                        className={cn(
+                            'grid size-[26px] place-items-center rounded-full ring-offset-2 ring-offset-panel pointer-coarse:size-8 max-sm:size-9',
+                            value === colour && 'ring-2 ring-fg-2',
+                        )}
+                    >
+                        {value === colour && <Check size={16} aria-hidden="true" className="text-[#0b0d10]" />}
+                    </span>
                 </button>
             ))}
         </div>
@@ -537,7 +592,7 @@ const because: Record<Move['why'], string> = {
     apart: 'so that cards stand out',
 };
 
-function OwnTheme({ theme, others }: { theme: Theme; others: string[] }) {
+function OwnTheme({ theme, others, tried }: { theme: Theme; others: string[]; tried: boolean }) {
     const { moved, text } = derive(theme, true);
     const [name, setName] = useState(theme.name);
     const [shown, setShown] = useState(theme.name);
@@ -553,30 +608,33 @@ function OwnTheme({ theme, others }: { theme: Theme; others: string[] }) {
         <Card as="section" aria-labelledby="own">
             <CardHeader
                 id="own"
-                title="Your own theme"
+                title={tried ? 'Colours' : 'Your own theme'}
                 description={<span className="nums">Text contrast {formatNumber(text, 1)}:1</span>}
                 beside
             />
             <div className="flex flex-col gap-4 px-4 pt-1.5 pb-4">
-                <Field label="Name" error={name === theme.name ? undefined : nameProblem(name, others)}>
-                    {({ id, describedBy, invalid }) => (
-                        <TextInput
-                            id={id}
-                            value={name}
-                            maxLength={40}
-                            aria-describedby={describedBy}
-                            aria-invalid={invalid || undefined}
-                            autoComplete="off"
-                            onChange={(event) => {
-                                setName(event.target.value);
-                                if (!nameProblem(event.target.value, others)) {
-                                    setShown(event.target.value);
-                                    editTheme({ name: event.target.value }, 'name');
-                                }
-                            }}
-                        />
-                    )}
-                </Field>
+                {/* One that is tried out has its name beside Keep. */}
+                {!tried && (
+                    <Field label="Name" error={name === theme.name ? undefined : nameProblem(name, others)}>
+                        {({ id, describedBy, invalid }) => (
+                            <TextInput
+                                id={id}
+                                value={name}
+                                maxLength={40}
+                                aria-describedby={describedBy}
+                                aria-invalid={invalid || undefined}
+                                autoComplete="off"
+                                onChange={(event) => {
+                                    setName(event.target.value);
+                                    if (!nameProblem(event.target.value, others)) {
+                                        setShown(event.target.value);
+                                        editTheme({ name: event.target.value }, 'name');
+                                    }
+                                }}
+                            />
+                        )}
+                    </Field>
+                )}
                 <div className="grid grid-cols-1 gap-x-3 gap-y-4 min-[400px]:grid-cols-2">
                     <ColourField
                         label="Page"

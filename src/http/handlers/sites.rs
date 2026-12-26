@@ -99,7 +99,7 @@ pub struct SiteSettings {
         max_items(10),
         distinct,
         each(
-            max_length(64),
+            max_length(80),
             regex(r"\A[A-Za-z0-9][A-Za-z0-9._-]*\z")
                 .message("Use letters, digits, dots, dashes and underscores, like high or emails.")
         )
@@ -1041,6 +1041,7 @@ pub async fn show(
             worker_states => inertia::optional(page.callback(async |page| {
                 Ok::<_, laravel::Error>(site_data::workers(page.with_server().await?).await.ok())
             })),
+            queue => crate::actions::environments::queue(&page.site),
             queue_status => inertia::optional(page.callback(async |page| {
                 Ok::<_, laravel::Error>(Seen::of(site_data::queue(page.with_server().await?).await))
             })),
@@ -1221,6 +1222,11 @@ pub async fn update(
 
         if reconfigure || input.port.is_some() {
             check_port(port)?;
+        }
+        if let Some(queues) = input.queues.present().filter(|queues| *queues != &site.queues.0)
+            && let Some(reason) = sites::queues_refusal(&server, queues)
+        {
+            invalid!(queues => reason);
         }
         if reconfigure {
             check_hostnames(

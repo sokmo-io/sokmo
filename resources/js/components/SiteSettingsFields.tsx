@@ -236,8 +236,8 @@ export function WorkerFields({
                     addLabel="Add queue"
                     normalise={(raw) => raw.trim()}
                     check={(item, items) =>
-                        item.length > 64
-                            ? 'Keep a queue name to 64 characters.'
+                        item.length > 80
+                            ? 'Keep a queue name to 80 characters.'
                             : !QUEUE.test(item)
                               ? 'Use letters, digits, dots, dashes and underscores, like high or emails.'
                               : items.includes(item)

@@ -2,7 +2,7 @@
 //! to `shared/.env` on the server.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::LazyLock;
 
 use laravel::db;
@@ -20,9 +20,9 @@ use sokmo_engine::{
     ENV_KEY_MOVED, ENV_NOT_KNOWN, ENV_NOT_REPLACED, ENV_UNCHANGED, RemoteCommand, app_key_command, env_replace_command,
     env_write_command,
 };
-use sokmo_mcp::{EnvKey, EnvType};
+use sokmo_mcp::{EnvKey, EnvType, FailedStore, QueueDriver};
 
-use super::database_logins::OwnDatabase;
+use super::database_logins::{OwnDatabase, names_only_the_place};
 use super::databases;
 use crate::jobs::PushEnvironment;
 use crate::models::{
@@ -111,12 +111,15 @@ fn plain(environment: &str) -> impl Iterator<Item = (String, String)> {
     environment.lines().filter_map(|line| {
         let key = environment_key(line).filter(|key| PLAIN_KEYS.contains(key))?;
         let value = unquote(line.split_once('=')?.1);
-        let setting = value.len() <= 100
-            && value
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b" ._:/-".contains(&byte));
-        setting.then(|| (key.to_owned(), value))
+        looks_like_setting(&value).then(|| (key.to_owned(), value))
     })
+}
+
+fn looks_like_setting(value: &str) -> bool {
+    value.len() <= 100
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b" ._:/-".contains(&byte))
 }
 
 /// Turns the chosen Secret settings into Config without a new value. Only the ones
@@ -238,12 +241,155 @@ pub(crate) fn contents(site: &Site) -> &str {
     site.environment.as_deref().map(String::as_str).unwrap_or_default()
 }
 
-pub fn database_queue(site: &Site) -> bool {
-    // Nor can Sokmo look into the file of a SQLite database.
-    if !site.uses_program() {
-        return false;
+/// The queue connection of the app, as far as its environment says it.
+#[derive(Serialize)]
+pub struct Queue {
+    /// `None` when only the app can read the value.
+    pub connection: Option<String>,
+    pub driver: QueueDriver,
+    /// The value was saved, and the running app still has the one from before.
+    pub waits_for_restart: bool,
+}
+
+/// A connection usually has the name of its driver. One with another name is the app's own.
+pub fn queue(site: &Site) -> Queue {
+    let environment = contents(site);
+    let php = site.runtime == Runtime::Php;
+    let connection = match last_value(environment, "QUEUE_CONNECTION") {
+        Some(value) if php || !is_blank(value.as_deref()) => value,
+        // Go has no other place without a database.
+        _ if site.runtime == Runtime::Go && setting(environment, "DATABASE_URL", php).is_none() => {
+            Some("sync".to_owned())
+        }
+        _ => Some("database".to_owned()),
+    };
+    let driver = match connection.as_deref() {
+        Some("database") => QueueDriver::Database,
+        Some("sync") => QueueDriver::Sync,
+        Some("sqs") => QueueDriver::Sqs,
+        Some("redis") => QueueDriver::Redis,
+        Some("deferred") if php => QueueDriver::Deferred,
+        Some("background") if php => QueueDriver::Background,
+        Some("failover") if php => QueueDriver::Failover,
+        Some("beanstalkd") if php => QueueDriver::Beanstalkd,
+        Some("discard") if !php => QueueDriver::Discard,
+        Some("null" | "(null)") if php => QueueDriver::Discard,
+        _ => QueueDriver::Other,
+    };
+    Queue {
+        connection: connection.filter(|name| looks_like_setting(name)),
+        driver,
+        waits_for_restart: waits_for_restart(site, &["QUEUE_CONNECTION"]),
     }
-    last_line(contents(site), "QUEUE_CONNECTION").is_none_or(|value| unquote(value) == "database")
+}
+
+/// Whether one of these keys was saved without the running app having it.
+fn waits_for_restart(site: &Site, keys: &[&str]) -> bool {
+    site.environment_changes.iter().any(|key| keys.contains(&key.as_str()))
+}
+
+/// What Laravel for Rust and Go take for no value.
+fn is_blank(value: Option<&str>) -> bool {
+    value.is_some_and(|value| {
+        ["", "null", "(null)", "empty", "(empty)"]
+            .iter()
+            .any(|word| value.eq_ignore_ascii_case(word))
+    })
+}
+
+/// Like [`last_value`], without a key that is there and says nothing.
+fn setting(environment: &str, key: &str, php: bool) -> Option<Option<String>> {
+    last_value(environment, key).filter(|value| match value.as_deref() {
+        Some("") => false,
+        value => php || !is_blank(value),
+    })
+}
+
+/// With these the app can write to another database than the one in its address, or `failed_jobs` can be another table
+/// there. The frameworks, the drivers of PostgreSQL and many a `config/database.php` read them.
+const ANOTHER_TABLE: &[&str] = &[
+    "DB_WRITE_URL",
+    "DB_READ_URL",
+    "DB_READ_HOSTS",
+    "DB_WRITE_HOST",
+    "DB_READ_HOST",
+    "DB_HOST_WRITE",
+    "DB_HOST_READ",
+    "DB_SOCKET",
+    "DB_SCHEMA",
+    "DB_SEARCH_PATH",
+    "DB_PREFIX",
+    "DB_TABLE_PREFIX",
+    "PGOPTIONS",
+    "PGHOSTADDR",
+    "PGSERVICE",
+    "PGSERVICEFILE",
+];
+
+/// Whether the app records its failed jobs in the table that Sokmo reads. `queue:retry` and `queue:flush` work in the
+/// place that the app uses, so Sokmo runs them only when both are the same.
+pub async fn failed_store(site: &Site) -> laravel::Result<FailedStore> {
+    const KEYS: &[&str] = &[
+        "QUEUE_FAILED_DRIVER",
+        "DB_QUEUE_FAILED_TABLE",
+        "DB_QUEUE_FAILED_CONNECTION",
+        "DATABASE_URL",
+        "DB_URL",
+        "DB_CONNECTION",
+        "DB_HOST",
+        "DB_PORT",
+        "DB_DATABASE",
+    ];
+    if !site.uses_program() || waits_for_restart(site, KEYS) || waits_for_restart(site, ANOTHER_TABLE) {
+        return Ok(FailedStore::Unknown);
+    }
+    let environment = contents(site);
+    let php = site.runtime == Runtime::Php;
+    let value = |key| setting(environment, key, php);
+    let driver = match value("QUEUE_FAILED_DRIVER").filter(|_| php) {
+        None => FailedStore::Here,
+        Some(driver) => match driver.as_deref() {
+            Some("database-uuids" | "database") => FailedStore::Here,
+            Some("dynamodb" | "file" | "null" | "(null)") => FailedStore::Elsewhere,
+            _ => FailedStore::Unknown,
+        },
+    };
+    // Laravel for PHP has the name in `config/queue.php`, where an app can read this key too.
+    let table = match value("DB_QUEUE_FAILED_TABLE") {
+        None => FailedStore::Here,
+        Some(None) => FailedStore::Unknown,
+        Some(Some(name)) if name == "failed_jobs" => FailedStore::Here,
+        Some(Some(_)) => FailedStore::Elsewhere,
+    };
+    let connection = match value("DB_QUEUE_FAILED_CONNECTION") {
+        None => FailedStore::Here,
+        Some(_) => FailedStore::Unknown,
+    };
+    let own = own_database(site).await?;
+    let database = match own.as_ref().and_then(|own| own.is_used(environment, php)) {
+        Some(true) => FailedStore::Here,
+        Some(false) => FailedStore::Elsewhere,
+        None => FailedStore::Unknown,
+    };
+    let usual = |(key, value): (&str, Option<String>)| {
+        matches!(key, "DB_SCHEMA" | "DB_SEARCH_PATH") && value.as_deref() == Some("public")
+    };
+    let moved = ANOTHER_TABLE
+        .iter()
+        .filter_map(|key| Some((*key, value(key)?)))
+        .any(|found| !usual(found))
+        // Go takes one of the app's own connections then. For Rust it is only the name of this one.
+        || site.runtime == Runtime::Go && value("DB_CONNECTION").is_some()
+        // An older Laravel for PHP reads this one and not `DB_URL`.
+        || php
+            && value("DATABASE_URL").is_some()
+            && own.and_then(|own| own.is_in(environment, "DATABASE_URL", php)) != Some(true)
+        || ["DATABASE_URL", "DB_URL"]
+            .into_iter()
+            .filter_map(|key| value(key)?)
+            .any(|address| !names_only_the_place(&address, php));
+    let sure = if moved { FailedStore::Unknown } else { FailedStore::Here };
+    Ok(driver.max(table).max(connection).max(database).max(sure))
 }
 
 fn last_line<'a>(environment: &'a str, key: &str) -> Option<&'a str> {
@@ -736,20 +882,29 @@ pub(crate) async fn cancel_revoke(site: &mut Site) -> laravel::Result<()> {
     Ok(())
 }
 
-/// Whether an app with this `environment` uses the site's database on another server.
-async fn uses_own_database(site: &Site, environment: &str) -> laravel::Result<bool> {
-    let Some(id) = site.database_server_id else {
-        return Ok(false);
-    };
-    let Some(host) = Server::find(id).await? else {
-        return Ok(false);
-    };
-    let own = OwnDatabase {
+/// The site's database, with every address where the app can reach it.
+async fn own_database(site: &Site) -> laravel::Result<Option<OwnDatabase>> {
+    let here = site.database_server_id.is_none();
+    let host = Server::find(site.database_server_id.unwrap_or(site.server_id)).await?;
+    Ok(host.map(|host| OwnDatabase {
         kind: site.database_program(),
         name: site.database_name(),
-        addresses: std::iter::once(host.ip_address)
+        addresses: here
+            .then_some(Ipv4Addr::LOCALHOST.into())
+            .into_iter()
+            .chain([host.ip_address])
             .chain(host.private_ip_address)
             .collect(),
+    }))
+}
+
+/// Whether an app with this `environment` uses the site's database on another server.
+async fn uses_own_database(site: &Site, environment: &str) -> laravel::Result<bool> {
+    if site.database_server_id.is_none() {
+        return Ok(false);
+    }
+    let Some(own) = own_database(site).await? else {
+        return Ok(false);
     };
     let php = site.runtime == Runtime::Php;
     let used = own.is_used(environment, php);
