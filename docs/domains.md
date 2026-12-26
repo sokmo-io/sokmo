@@ -41,7 +41,8 @@ Add only addresses that are yours. Whoever is in the list may say who a visitor 
 **At Cloudflare, set SSL/TLS to "Full (strict)".** You find it under **SSL/TLS** → **Overview** → **Configure**, as the
 **Encryption mode**. Cloudflare then asks your server over HTTPS and checks its certificate. With **Flexible**, it asks
 over HTTP. Your server sends everybody from HTTP to HTTPS, so visitors go in circles and see "too many redirects". Sokmo
-says "Goes in circles" under **Domains** when the answers of Cloudflare and of your server show it.
+says "Goes in circles" under **Domains** when the answers of Cloudflare and of your server show it. The page of the site,
+the "Site down" message and `site_status` for AI clients then name the same setting.
 
 **Before the server has a certificate for the domain**, "Full (strict)" gives error 525. Set the record at Cloudflare to
 **DNS only** first. When Sokmo shows the domain as **Live**, turn the proxy on, with the mode "Full (strict)".
@@ -59,6 +60,25 @@ the server saw that Cloudflare stands in between.
 which server a domain leads to, and an old server can answer as well as the new one. When the record leads straight to your
 server, **Make main** works. Turn the proxy on again when the change is done. The same goes for a domain that redirects:
 Cloudflare can do that by itself. **Undo** needs the step too when the old main domain is behind Cloudflare.
+
+## A new version works, but visitors do not reach it
+
+After each deploy Sokmo asks for the health page twice: on the server, and at your domain as a visitor. When only the
+second one fails, Sokmo looks at the way between them. A return to the version before cannot repair these causes, so
+**the new version stays live**:
+
+| What Sokmo finds | What visitors see | What to do |
+|---|---|---|
+| Cloudflare and the server send the visitor in circles | "too many redirects" | Set the encryption mode to "Full (strict)" |
+| The server has no certificate that counts, behind Cloudflare | Error 525 or 526 | Set the record to **DNS only** until the domain is **Live** |
+| A DNS record leads to another server | Another page, or none | Change the address that Sokmo names |
+
+The deploy then says "Failed", with the cause and what to do, and that the version stays live. The next deploy does not
+count it as one that never worked, and you can go back to it later.
+
+Sokmo keeps the version only when all of this is true: the app answered on its server, the look at the server found
+nothing wrong, and for a circle or another server, your server itself gave the page over HTTPS with a good certificate.
+In every other case it goes back to the version before, as always.
 
 ## Visitors see "too many redirects"
 

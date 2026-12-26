@@ -6,6 +6,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use sokmo_engine::database::{DATABASE, QUEUE};
+use sokmo_engine::failures::{self, Answer, Ask};
 
 const RUST: &str = "
 CREATE TABLE jobs (id bigserial PRIMARY KEY, queue text NOT NULL, payload text NOT NULL, attempts int NOT NULL,
@@ -189,6 +190,158 @@ fn it_tells_where_the_older_failures_go_back_to() {
             serde_json::json!({"connection":"sqs","queue":"mail"}),
         ]
     );
+}
+
+fn failures(name: &str, tables: &str, ask: Ask) -> Answer {
+    serde_json::from_value(report(name, tables, &failures::postgresql(ask))).unwrap()
+}
+
+/// Two texts that only differ in what Laravel puts behind them, and one that differs in itself.
+#[test]
+fn failures_come_together_by_reason_in_the_tables_of_each_laravel() {
+    for (name, tables, id, error, more) in [
+        ("rust", RUST, "job_id", "error", ""),
+        ("php", PHP, "uuid", "exception", ", connection"),
+        ("old_php", OLD_PHP, "", "exception", ", connection"),
+    ] {
+        let (ids, id) = if id.is_empty() {
+            (String::new(), "")
+        } else {
+            (format!("{id}, "), "n + 1000, ")
+        };
+        let from = if more.is_empty() { "" } else { ", 'redis'" };
+        let rows = format!(
+            "SET TIME ZONE 'UTC';
+            DELETE FROM failed_jobs;
+            INSERT INTO failed_jobs (id, {ids}queue, payload, {error}, failed_at{more})
+                SELECT n, {id}'mail', '{{\"displayName\":\"App\\\\Jobs\\\\Sync\",\"data\":\"' || n || '\"}}',
+                    'Order ' || n || ' is gone' || E'\\nStack trace:\\n#' || n,
+                    '2026-12-01 08:00:00'::timestamp + n * interval '1 second'{from} FROM generate_series(10, 19) n;
+            INSERT INTO failed_jobs (id, {ids}queue, payload, {error}, failed_at{more})
+                SELECT n, {id}'mail', '{{\"job\":\"sync\"}}', 'HTTP ' || (CASE n WHEN 20 THEN 404 ELSE 500 END),
+                    '2026-12-02 08:00:00'{from} FROM generate_series(20, 21) n;"
+        );
+        let tables = format!("{tables}{rows}");
+        let answer = failures(&format!("reasons_{name}"), &tables, Ask::Together {});
+        assert!(answer.ready, "{name}");
+        let reasons = failures::by_reason(answer.rows);
+        assert_eq!(reasons.len(), 3, "{name}: {reasons:?}");
+        let most = &reasons[0].failures;
+        assert_eq!((most.times, most.oldest, most.newest), (10, 10, 19), "{name}");
+        assert_eq!(
+            (most.head.as_str(), most.name.as_str()),
+            ("Order 19 is gone", "App\\\\Jobs\\\\Sync"),
+            "{name}"
+        );
+        assert_eq!(
+            (most.first.as_str(), most.last.as_str()),
+            ("2026-12-01T08:00:10+00:00", "2026-12-01T08:00:19+00:00"),
+            "{name}"
+        );
+        assert_eq!(
+            most.connection.as_deref(),
+            (!more.is_empty()).then_some("redis"),
+            "{name}"
+        );
+
+        // Exactly the jobs of this reason, although others stand between the two numbers.
+        let ask = Ask::Each { oldest: 12, newest: 20 };
+        let each = failures(&format!("each_{name}"), &tables, ask).rows;
+        let (own, others): (Vec<_>, Vec<_>) = each.iter().partition(|row| failures::key(row) == reasons[0].key);
+        assert_eq!((own.len(), others.len()), (8, 1), "{name}");
+        assert!(
+            own.iter().all(|row| row.times == 1 && row.oldest == row.newest),
+            "{name}"
+        );
+        let first = if id.is_empty() { 12 } else { 1012 };
+        assert_eq!(own[0].job_id, Some(first.to_string()), "{name}");
+
+        let error = failures(&format!("error_{name}"), &tables, Ask::Error { id: 15 }).error;
+        assert_eq!(error.as_deref(), Some("Order 15 is gone\nStack trace:\n#15"), "{name}");
+        assert_eq!(
+            failures(&format!("gone_{name}"), &tables, Ask::Error { id: 7 }).error,
+            None,
+            "{name}"
+        );
+    }
+    let half = format!("{PHP}ALTER TABLE failed_jobs DROP COLUMN exception;");
+    for (name, tables) in [("none", ""), ("half", half.as_str())] {
+        assert!(
+            !failures(&format!("reasons_{name}"), tables, Ask::Together {}).ready,
+            "{name}"
+        );
+    }
+}
+
+/// The name stands in JSON that another program can write with spaces. Without a name two jobs are never one.
+#[test]
+fn two_jobs_never_become_one_because_of_how_their_json_is_written() {
+    let more = r#"INSERT INTO failed_jobs (id, connection, queue, payload, exception)
+        SELECT row_number() OVER (), 'redis', 'mail', payload, 'Connection refused' FROM unnest(ARRAY[
+            '{"job": "SendInvoice"}', '{"job": "SendInvoice"}', '{"job": "SyncStock"}', '{"job" : "One"}', '{"job" : "Two"}',
+            '{"displayName":"Say \"hi\""}', '{"displayName":"Say \"bye\""}',
+            '{"data":{"id":1},"job":"Late"}', '{"data":{"id":1},"job":"Later"}']) payload;"#;
+    let tables = format!("{PHP}DELETE FROM failed_jobs;{more}");
+    let reasons = failures::by_reason(failures("spaces", &tables, Ask::Together {}).rows);
+    let times: Vec<_> = reasons.iter().map(|reason| reason.failures.times).collect();
+    assert_eq!(times, [2, 1, 1, 1, 1, 1, 1, 1], "{reasons:?}");
+    assert_eq!(reasons[0].failures.name, "SendInvoice");
+}
+
+/// PHP puts the error that came of the first one behind its calls. That one can be the reason.
+#[test]
+fn an_error_that_led_to_another_one_counts_with_it() {
+    let more = "INSERT INTO failed_jobs (connection, queue, payload, exception)
+        SELECT 'redis', 'mail', '{}', E'Reset\nStack trace:\n#0 {main}' || next FROM unnest(ARRAY['', '',
+            E'\n\nNext PaymentDeclined: Card declined\nStack trace:\n#0 {main}',
+            E'\n\nNext PaymentDeclined: Card declined\nStack trace:\n#0 {main}',
+            E'\n\nNext PaymentPending: Settlement unknown\nStack trace:\n#0 {main}']) next;";
+    let tables = format!("{PHP}DELETE FROM failed_jobs;{more}");
+    let reasons = failures::by_reason(failures("next", &tables, Ask::Together {}).rows);
+    let times: Vec<_> = reasons.iter().map(|reason| reason.failures.times).collect();
+    assert_eq!(times, [2, 2, 1], "{reasons:?}");
+    assert!(reasons.iter().all(|reason| reason.failures.head == "Reset"));
+}
+
+/// Only the end of two long texts differs. The database compares the whole of both.
+#[test]
+fn long_errors_that_differ_at_their_end_stay_apart() {
+    let more = "INSERT INTO failed_jobs (connection, queue, payload, exception)
+        SELECT 'redis', 'mail', '{}', repeat('é', 3000) || n FROM unnest(ARRAY['a', 'a', 'b']) n;";
+    let answer = failures(
+        "long",
+        &format!("{PHP}DELETE FROM failed_jobs;{more}"),
+        Ask::Together {},
+    );
+    let mut times: Vec<_> = failures::by_reason(answer.rows)
+        .iter()
+        .map(|reason| reason.failures.times)
+        .collect();
+    times.sort_unstable();
+    assert_eq!(times, [1, 2]);
+}
+
+/// The panel reads 1 MB of an answer. Thousands of long texts that all differ have more.
+#[test]
+fn an_answer_has_only_as_many_rows_as_the_panel_reads() {
+    let more = "INSERT INTO failed_jobs (id, connection, queue, payload, exception)
+        SELECT n, 'redis', 'mail', '{}', 'Order ' || n || repeat(' é', 400) FROM generate_series(100, 6000) n;";
+    let tables = format!("{PHP}DELETE FROM failed_jobs;{more}");
+    let answer = failures("room", &tables, Ask::Together {});
+    assert!(answer.more && serde_json::to_string(&answer).unwrap().len() < 1_000_000);
+    assert!(answer.rows.len() > 300 && answer.rows[0].newest == 6000);
+    let ask = Ask::Each {
+        oldest: 200,
+        newest: 6000,
+    };
+    let answer = failures("room_each", &tables, ask);
+    assert!(answer.more && answer.rows.iter().zip(200..).all(|(row, id)| row.newest == id));
+    let ask = Ask::Each {
+        oldest: 200,
+        newest: 210,
+    };
+    let answer = failures("room_few", &tables, ask);
+    assert_eq!((answer.rows.len(), answer.more), (11, false));
 }
 
 /// A migration can hold a table for minutes, and the command of the panel ends long before.

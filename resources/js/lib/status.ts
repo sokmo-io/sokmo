@@ -1,5 +1,6 @@
 import type {
     BackupCoverage,
+    DeploymentRow,
     DeploymentStep,
     BackupStatus,
     RestoreStatus,
@@ -196,6 +197,10 @@ export const backupCoverage: Record<BackupCoverage, StatusLook> = {
     pending: { label: 'First one to come', tone: 'neutral', icon: 'pending' },
     good: { label: 'Backed up', tone: 'ok', icon: 'badge-up' },
 };
+
+/** Its release worked and went live, also when visitors did not reach it. */
+export const wentLive = ({ status, cause }: Pick<DeploymentRow, 'status' | 'cause'>) =>
+    status === 'succeeded' || cause === 'domain';
 
 /**
  * A deployment's look. A rollback that brought back a release which is failing too is not a

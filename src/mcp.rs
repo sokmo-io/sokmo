@@ -1050,7 +1050,8 @@ impl PanelApi for Panel {
                 may_create_sites(&self.call, caller).await?;
                 let server = team_server(caller, server_id).await?;
                 let resolver = laravel::resolve::<dyn dns::Resolver>().await.map_err(internal)?;
-                let answer = dns::status(&*resolver, &domain.to_ascii_lowercase(), &server.public_addresses())
+                let name = domain.to_ascii_lowercase();
+                let answer = actions::site_domains::dns_of(&name, &server.public_addresses(), &*resolver)
                     .await
                     .map_err(lookup_error)?;
                 Ok(sokmo_mcp::DnsStatus {
@@ -1435,6 +1436,7 @@ impl PanelApi for Panel {
                         })
                         .collect(),
                     stops_at: stops.map(|stops| sokmo_mcp::StopsAt {
+                        repair: stops.reason.as_ref().and_then(|reason| reason.repair.clone()),
                         reason: stops.reason.map(|reason| reason.text),
                         asked_at: stops.asked_at.map(time),
                         last_error_count: stops.said.as_ref().map(|said| said.count),

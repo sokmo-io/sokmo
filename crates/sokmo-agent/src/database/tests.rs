@@ -116,6 +116,10 @@ struct Server {
     calls: RefCell<Vec<String>>,
     /// The folders that the agent made. The others are [`FOLDERS`].
     made: RefCell<BTreeSet<String>>,
+    /// The user of each question to MySQL.
+    users: RefCell<Vec<(String, String)>>,
+    /// The site goes away right after the question for its columns, and another one gets its name.
+    replaced: Cell<bool>,
     /// How many seconds each question to MySQL may take.
     limits: RefCell<Vec<u64>>,
     locks: tempfile::TempDir,
@@ -165,6 +169,8 @@ impl Server {
             live: RefCell::default(),
             calls: RefCell::default(),
             made: RefCell::default(),
+            users: RefCell::default(),
+            replaced: Cell::new(false),
             limits: RefCell::default(),
             locks: tempfile::tempdir().unwrap(),
         }
@@ -325,6 +331,38 @@ impl Server {
                 .filter(|((user, _), _)| user == name)
                 .map(|((_, host), (mark, _))| format!("account\t{host}\t{mark}\n"));
             return Some(database.into_iter().chain(accounts).collect());
+        }
+        if sql.contains("FROM information_schema.columns") {
+            if self.replaced.get() {
+                for (mark, _) in self.accounts.borrow_mut().values_mut() {
+                    *mark = mark.replace("owner-shop", "owner-b");
+                }
+            }
+            let columns = [
+                "id\tbigint",
+                "uuid\tvarchar",
+                "queue\tvarchar",
+                "payload\tlongtext",
+                "exception\tlongtext",
+                "failed_at\ttimestamp",
+            ];
+            return Some(columns.map(|column| format!("failed_jobs\t{column}\n")).concat());
+        }
+        if sql.contains("SELECT JSON_OBJECT('error'") {
+            return Some("{\"error\": \"Order 9 is gone\\nStack trace:\\n#0 main\"}\n".into());
+        }
+        if sql.contains("SELECT JSON_OBJECT('job_id'") {
+            let (job, times, oldest) = if sql.contains("WHERE id BETWEEN 9 AND 9") {
+                ("\"68ed8953-8ac5-4cd1-8df8-294d483a3d73\"", 1, 9)
+            } else {
+                ("null", 2, 4)
+            };
+            let row = format!(
+                "{{\"job_id\": {job}, \"head\": \"Order 9 is gone\", \"rest\": \"\", \"name\": \"SendReceipt\",
+                \"queue\": \"mail\", \"connection\": null, \"times\": {times}, \"first\": \"2026-12-01T08:00:00+00:00\",
+                \"last\": \"2026-12-01T09:00:00+00:00\", \"oldest\": {oldest}, \"newest\": 9}}"
+            );
+            return Some(row.replace('\n', "") + "\n");
         }
         if sql.starts_with("SELECT id FROM information_schema.processlist") {
             return Some(self.open.borrow().iter().map(|id| format!("{id}\n")).collect());
@@ -501,6 +539,10 @@ impl Host for Server {
                     assert_eq!(args.contains(&option), self.mariadb());
                 }
                 self.limits.borrow_mut().push(args[1].parse()?);
+                let user = args.iter().find_map(|arg| arg.strip_prefix("--user=")).unwrap();
+                self.users
+                    .borrow_mut()
+                    .push((user.into(), std::str::from_utf8(input)?.into()));
                 format!("sql {}", std::str::from_utf8(input)?)
             }
             "/usr/bin/dash" if args[0] == "-ec" => "first data".into(),
@@ -1790,6 +1832,74 @@ fn a_database_server_opens_mysql_for_one_address_and_closes_it_again() -> Result
     remote(&server, &revoke("shop", false))?;
     remote(&server, &grant("shop", "203.0.113.4", "203.0.113.9", true))?;
     assert_eq!(server.live.borrow()["bind_address"], "127.0.0.1,203.0.113.9");
+    Ok(())
+}
+
+#[test]
+fn the_failed_jobs_are_read_as_the_site_and_only_for_its_owner() -> Result<()> {
+    use sokmo_engine::agent::DatabaseIdentity;
+    use sokmo_engine::failures::{Answer, Ask};
+
+    let server = database_server();
+    remote(&server, &grant("shop", NEAR, HERE, false))?;
+    server.calls.take();
+    server.limits.take();
+    let shop: DatabaseIdentity = serde_json::from_value(site("shop"))?;
+    for (name, ask) in [
+        ("db-failures", Ask::Together {}),
+        ("db-failures.each", Ask::Each { oldest: 9, newest: 9 }),
+        ("db-failures.error", Ask::Error { id: 9 }),
+    ] {
+        let answer = sites::report(&server, &shop, sites::Look::Failures(ask))?;
+        let answer: Answer = serde_json::from_str(&answer.replace('\n', ""))?;
+        assert!(answer.ready, "{name}");
+        keep(name, &answer);
+        // The same question through the command for a database server.
+        remote(
+            &server,
+            &serde_json::json!({ "operation": "failures", "site": site("shop"), "ask": ask }),
+        )?;
+    }
+    // Only the site's own account reads its tables, and it reads nothing else.
+    let users = server.users.take();
+    assert!(users.iter().any(|(_, sql)| sql.contains(".`failed_jobs`")), "{users:?}");
+    for (user, sql) in &users {
+        let site = sql.contains(".`failed_jobs`");
+        assert_eq!(user, if site { "shop" } else { "root" }, "{sql}");
+    }
+    // Those of the site stand between two for the mark, and end before the panel stops waiting.
+    let limits = server.limits.take();
+    assert!(
+        limits.len() == 24 && limits.chunks(4).all(|limits| limits[1..3] == [12, 12]),
+        "{limits:?}"
+    );
+    assert!(
+        !server
+            .calls
+            .borrow()
+            .iter()
+            .any(|call| call.contains("DELETE") || call.contains("UPDATE"))
+    );
+
+    let other = serde_json::json!({ "name": "shop", "owner": "somebody-else", "kind": "mysql" });
+    let ask = serde_json::json!({ "operation": "failures", "site": other, "ask": { "together": {} } });
+    server.calls.take();
+    assert!(remote(&server, &ask).is_err());
+    assert!(
+        sites::report(
+            &server,
+            &serde_json::from_value(other)?,
+            sites::Look::Failures(Ask::Together {})
+        )
+        .is_err()
+    );
+    assert_eq!(server.called("failed_jobs"), 0);
+
+    // Its database is gone by now, and the rows are those of the next site with this name.
+    server.replaced.set(true);
+    let error = sites::report(&server, &shop, sites::Look::Failures(Ask::Together {})).unwrap_err();
+    assert_eq!(error.to_string(), "Unknown database");
+    assert_eq!(server.called(".`failed_jobs`"), 1);
     Ok(())
 }
 

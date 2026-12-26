@@ -13,7 +13,7 @@ use crate::actions::database_answers;
 use crate::actions::health::Unchecked;
 use crate::http::disk::DiskOutlook;
 use crate::http::fleet_map::SLOW_MS;
-use crate::models::Server;
+use crate::models::{OUT_OF_REACH, Server};
 
 #[derive(Default, Serialize)]
 pub struct ServerMarks {
@@ -47,13 +47,14 @@ impl ServerMarks {
                 SELECT response_ms FROM health_checks WHERE site_id = s.id ORDER BY checked_at DESC, id DESC LIMIT 1
              ) c ON true
              LEFT JOIN LATERAL (
-                SELECT status, build_stopped FROM deployments WHERE site_id = s.id ORDER BY created_at DESC, id DESC LIMIT 1
+                SELECT status, build_stopped, cause FROM deployments WHERE site_id = s.id ORDER BY created_at DESC, id DESC LIMIT 1
              ) d ON true
              CROSS JOIN LATERAL (
                 SELECT COALESCE(c.response_ms >= {SLOW_MS}, false)
                         AND NOT s.id = ANY({unchecked}::bigint[]) AS slow,
                     COALESCE(d.status IN ('queued', 'running'), false) AS deploys,
-                    COALESCE(d.status IN ('failed', 'rolled_back') AND NOT d.build_stopped, false) AS failed
+                    COALESCE(d.status IN ('failed', 'rolled_back') AND NOT d.build_stopped
+                        AND d.cause IS DISTINCT FROM {OUT_OF_REACH}, false) AS failed
              ) k
              WHERE s.team_id = {team_id} GROUP BY s.server_id"
         )

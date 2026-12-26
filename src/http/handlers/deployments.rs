@@ -17,8 +17,8 @@ use crate::http::deploy_changes::DeployChanges;
 use crate::http::handlers::deployment_builds::DeploymentBuild;
 use crate::http::resources::{ProjectRef, SiteDetail};
 use crate::models::{
-    Deployment, DeploymentPolicy, DeploymentStatus, DeploymentStep, Project, Runtime, Site, SitePolicy, StepStatus,
-    Team, Trigger, User,
+    Deployment, DeploymentPolicy, DeploymentStatus, DeploymentStep, OUT_OF_REACH, Project, Runtime, Site, SitePolicy,
+    StepStatus, Team, Trigger, User,
 };
 
 #[derive(Serialize)]
@@ -30,6 +30,8 @@ struct DeploymentDetail {
     cause: Option<String>,
     findings: Option<laravel::db::Json<Vec<sokmo_engine::Finding>>>,
     restored_healthy: Option<bool>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    reached: bool,
     build_stopped: bool,
     trigger: Trigger,
     actor: String,
@@ -453,7 +455,8 @@ fn log(deployment: &Deployment, steps: &[DeploymentStep]) -> Vec<LogLine> {
         if step.status == StepStatus::Skipped && !stopped {
             push(start, format!("{}: skipped", step.label), LogKind::Warn);
             // A trial that the server could not run began, and says why it was left out.
-            if (step.key == "rollback" && deployment.cause.as_deref() == Some("server")) || step.started_at.is_some() {
+            let stayed = matches!(deployment.cause.as_deref(), Some("server" | OUT_OF_REACH));
+            if (step.key == "rollback" && stayed) || step.started_at.is_some() {
                 push(start, step.output.trim().to_owned(), LogKind::Warn);
             }
             continue;
@@ -618,7 +621,7 @@ fn median(values: &mut [i64]) -> i64 {
 /// What went wrong after visitors got the release.
 fn warnings(deployment: &Deployment, steps: &[DeploymentStep]) -> Vec<&'static str> {
     let failed = |step: &DeploymentStep| step.key == AFTER_LIVE.0 && step.status == StepStatus::Failed;
-    if deployment.status == DeploymentStatus::Succeeded && steps.iter().any(failed) {
+    if deployment.has_worked() && steps.iter().any(failed) {
         vec!["The command after going live failed. The release went live. The log says why."]
     } else {
         Vec::new()
@@ -710,6 +713,7 @@ impl From<Deployment> for DeploymentDetail {
             cause: deployment.cause,
             findings: deployment.findings,
             restored_healthy: deployment.restored_healthy,
+            reached: deployment.reached_at.is_some(),
             build_stopped: deployment.build_stopped,
             trigger: deployment.trigger,
             actor: deployment.actor,

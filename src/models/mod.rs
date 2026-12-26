@@ -79,7 +79,8 @@ pub use connect_token::ConnectToken;
 pub use daemon::{Daemon, DaemonKind, DaemonStatus};
 pub use database_monitor::DatabaseMonitor;
 pub use deployment::{
-    Deployment, DeploymentFactory, DeploymentPolicy, DeploymentStatus, DeploymentStep, StepStatus, Trigger,
+    Deployment, DeploymentFactory, DeploymentPolicy, DeploymentStatus, DeploymentStep, OUT_OF_REACH, StepStatus,
+    Trigger,
 };
 pub use deployment_change::{
     CommitSource, DeployCommit, DeploymentChange, FileCounts, KeyChange, KeyFact, PhpFact, SettingFacts,

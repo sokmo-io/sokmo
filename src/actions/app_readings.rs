@@ -11,8 +11,8 @@ use crate::actions::environments;
 use crate::actions::php_extensions::{self, Missing};
 use crate::actions::site_protection::live_code;
 use crate::models::{
-    AppFacts, AskedExtension, AskedExtensions, AskedPhp, Deployment, DeploymentStatus, GitHubApp, LiveCode, RefusedPhp,
-    Release, Runtime, Site, SiteAppReading, short_sha,
+    AppFacts, AskedExtension, AskedExtensions, AskedPhp, Deployment, GitHubApp, LiveCode, RefusedPhp, Release, Runtime,
+    Site, SiteAppReading, short_sha,
 };
 use crate::services::github::GitHub;
 use crate::services::recognise::{Certainty, Feature, Kind, Project};
@@ -46,7 +46,7 @@ pub async fn read(github: &GitHub, site: &Site, release: &Release) -> laravel::R
         // Jobs that came with a release which never went live are still news.
         let seen = !last.facts.jobs_began
             || Deployment::query()
-                .filter(Deployment::release_id.eq(last.release_id) & Deployment::status.eq(DeploymentStatus::Succeeded))
+                .filter(Deployment::release_id.eq(last.release_id) & Deployment::worked())
                 .exists()
                 .await?;
         had_jobs = Some(last.facts.jobs && seen);

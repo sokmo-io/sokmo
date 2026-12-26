@@ -20,6 +20,17 @@ longer sign each other out. After this update, everybody signs in once more. Ove
 for 30 days does that by itself. Over plain HTTP, and with a port in the address, it asks once too
 ([#871](https://github.com/sokmo-io/sokmo/issues/871)).
 
+**Sokmo names the setting at Cloudflare that keeps visitors away.** With the encryption mode "Flexible", visitors see "too
+many redirects" although the server and the app are fine. Only the Domains card said so. Now "Where it stops" on the page
+of the site, the "Site down" message and `site_status` for AI clients say it too, with the setting to change. The same goes
+for a server without a certificate behind Cloudflare and for a DNS record that leads to another server. `dns_status` no
+longer calls Cloudflare's own addresses wrong ([#939](https://github.com/sokmo-io/sokmo/issues/939)).
+
+**A new version stays live when going back repairs nothing.** A deploy whose app worked on its server was taken back also
+when only the way to it was broken, such as a setting at Cloudflare. The version before had the same problem. Sokmo now
+keeps the new one and says why in the log of the deploy, the Diary, the message to the team and for AI clients. Everything
+else goes back as before ([#939](https://github.com/sokmo-io/sokmo/issues/939)).
+
 **A value for the browser says that it needs a new build.** A key that begins with `VITE_` is written into the JavaScript
 at the build, so a restart changes nothing for visitors. The Environment page now marks such keys. After a change it says
 where the value has to stand for the next build: in the build file on GitHub, or, for a site that its server builds, where
@@ -2192,6 +2203,12 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
   comment of its own on its temporary database and login. Without that comment they are in `others`, also those that an
   older agent left. For MySQL and MariaDB `copies` is null, because they keep no such comment. A site of another owner gets
   an error that says nothing about it.
+- `db failures` reads the failed jobs of a site in MySQL or MariaDB, and `db remote` with `failures` those of a site on a
+  database server, for a Queue page that shows them by reason. The newest 5,000 come together by error, or each job
+  between two numbers has its own row, or it is the error of one job, up to 8,192 characters. An answer has at most
+  800 KB of rows and says when some are missing (`more`). It reads with the rights of the site and changes nothing. `db failures`
+  works only with `--owner`, so a site never gets the failed jobs of another one that had its number or its name
+  ([#946](https://github.com/sokmo-io/sokmo/issues/946)).
 - `job clear` removes the temporary database and login that one job left. It compares the owner of the site and the job,
   does nothing while the job or a session of it works, and ends no work of PostgreSQL. It never touches the site's
   database, a finished copy or something without the comment of a restore. The answer is `gone`, `working` or `unproven`.

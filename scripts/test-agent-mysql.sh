@@ -605,6 +605,17 @@ sites_here() {
     check "nor root" fails runuser -u shop_1 -- "$client" --no-defaults --user=root -e 'SELECT 1'
     check "a site has 31 connections" is "$(sql "SELECT max_user_connections FROM mysql.user WHERE user = 'shop_1' AND host = '127.0.0.1'")" 31
     check "the panel can read its size" has "$("$agent" db status 1)" '"tables":1'
+    sql "CREATE TABLE shop_1.failed_jobs (id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, uuid VARCHAR(255), connection TEXT, queue TEXT,
+        payload LONGTEXT, exception LONGTEXT, failed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP);
+        INSERT INTO shop_1.failed_jobs (uuid, connection, queue, payload, exception)
+        VALUES ('a', 'database', 'mail', '{\"displayName\":\"Send\"}', 'No route'), ('b', 'database', 'mail', '{\"displayName\":\"Send\"}', 'No route')"
+    check "its failed jobs come together" has "$("$agent" --owner "$(owner shop_1)" db failures 1 <<<'{"together":{}}')" '"times":2'
+    check "or one by one" has "$("$agent" --owner "$(owner shop_1)" db failures 1 <<<'{"each":{"oldest":2,"newest":2}}')" '"job_id":"b"'
+    check "with the whole error" has "$("$agent" --owner "$(owner shop_1)" db failures 1 <<<'{"error":{"id":1}}')" '"error":"No route"'
+    check "not without its owner" fails "$agent" db failures 1 <<<'{"together":{}}'
+    check "nor for another one" fails "$agent" --owner "$(owner shopx1)" db failures 1 <<<'{"together":{}}'
+    sql 'DROP TABLE shop_1.failed_jobs'
+    check "a site without the table has none" has "$("$agent" --owner "$(owner shop_1)" db failures 1 <<<'{"together":{}}')" '"ready":false'
     check "another password" create 1 "$second"
     check "is the only one" fails "${to[@]}" shop_1 "$first" 'SELECT 1'
     check "and works" "${to[@]}" shop_1 "$second" 'SELECT 1'

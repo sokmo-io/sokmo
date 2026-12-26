@@ -2,10 +2,8 @@
 //! of the main one.
 
 use std::net::IpAddr;
-use std::time::Duration;
 
 use laravel::db;
-use laravel::http::client::{self, reqwest};
 use laravel::model::{create, update};
 use laravel::task;
 use laravel::validation::invalid;
@@ -13,11 +11,12 @@ use serde::Serialize;
 use serde_json::json;
 use sokmo_engine::arrival::Arrival;
 use sokmo_engine::target::MAX_ALIASES;
-use sokmo_engine::{CloudflareNetworks, Finding, HealthChecker, agent, www_counterpart};
+use sokmo_engine::{CloudflareNetworks, DomainTrouble, HealthChecker, agent, www_counterpart};
 use tokio::time::{Instant, timeout_at};
 use url::Url;
 
 use crate::actions::certificates::{self, CertificateReason};
+use crate::actions::domain_way::{self, CERTIFICATE_REPAIR, CIRCLES_REPAIR, HTTPS, first_answer};
 use crate::actions::site_arrival::{self, Behind};
 use crate::actions::{environments, sites};
 use crate::jobs::{ChangeMainDomain, SetUpSite};
@@ -29,7 +28,6 @@ use crate::services::remote::Remote;
 use crate::services::{dns, public_http};
 use crate::support::writes::boxed_transaction;
 
-const HTTPS: Duration = Duration::from_secs(5);
 const AT_ONCE: usize = 8;
 
 /// The names of a site and what each one does.
@@ -391,12 +389,15 @@ impl DomainCheck {
                 format!("{name} does not lead to this server yet. {advice}")
             }
             Seen::Circles => format!(
-                "Visitors of {name} go in circles. The likely cause is the SSL/TLS mode at Cloudflare: set it to \
-                 \"Full (strict)\". If it is set already, look for a redirect rule there."
+                "Visitors of {name} see \"too many redirects\". The likely cause is one setting at Cloudflare. \
+                 {CIRCLES_REPAIR}"
             ),
             Seen::Certificate => match &self.certificate {
                 Some(reason) if reason.expired => reason.sentence(),
                 Some(reason) if !reason.waits => format!("{name} has no certificate yet. {}", reason.sentence()),
+                None if self.behind == Some(Behind::Cloudflare) => {
+                    format!("{name} has no certificate that counts. {CERTIFICATE_REPAIR}")
+                }
                 _ => format!("{name} does not answer over HTTPS yet. Wait for its certificate."),
             },
             Seen::Unknown => format!("Sokmo could not look up {name}. Try again."),
@@ -405,15 +406,37 @@ impl DomainCheck {
 }
 
 /// All that leads away leads to Cloudflare, which hides the server behind it.
-fn behind_cloudflare(found: &dns::DnsStatus, cloudflare: &CloudflareNetworks) -> bool {
+pub(super) fn behind_cloudflare(found: &dns::DnsStatus, cloudflare: &CloudflareNetworks) -> bool {
     let mut wrong = found.wrong.iter().map(|record| record.address).peekable();
     wrong.peek().is_some() && wrong.all(|address| cloudflare.contains(address))
+}
+
+/// These records are Cloudflare's own, and right. The one to look at is inside Cloudflare.
+fn look_inside_cloudflare(found: &mut dns::DnsStatus) {
+    found.wrong.clear();
+    found.advice = Some(format!(
+        "It goes through Cloudflare, which hides the server behind it. Let its record there lead to {}.",
+        found.value
+    ));
+}
+
+/// Where a name leads, for somebody who does not see that it goes through Cloudflare.
+pub async fn dns_of(name: &str, server: &dns::Addresses, dns: &dyn dns::Resolver) -> laravel::Result<dns::DnsStatus> {
+    let mut found = dns::status(dns, name, server).await?;
+    let cloudflare = CloudflareList::current().await?.list();
+    if behind_cloudflare(&found, &cloudflare) {
+        found.status = "proxied";
+        look_inside_cloudflare(&mut found);
+    } else {
+        found.accept(|address| cloudflare.contains(address));
+    }
+    Ok(found)
 }
 
 /// The same answer when it surely keeps visitors away from the server: there is no record, or one leads somewhere
 /// else. Behind Cloudflare and behind the team's own proxies nobody can say, and a name below sslip.io has its address
 /// in it and needs no record.
-pub async fn leads_away(site: &Site, found: dns::DnsStatus) -> laravel::Result<Option<dns::DnsStatus>> {
+pub async fn leads_away(site: &Site, mut found: dns::DnsStatus) -> laravel::Result<Option<dns::DnsStatus>> {
     let by_own_proxy = match &site.arrival.0 {
         Arrival::Proxies(proxies) => {
             let mut wrong = found.wrong.iter();
@@ -421,31 +444,16 @@ pub async fn leads_away(site: &Site, found: dns::DnsStatus) -> laravel::Result<O
         }
         Arrival::Direct | Arrival::Cloudflare => false,
     };
+    let cloudflare = CloudflareList::current().await?.list();
     if found.status == "matches"
         || by_own_proxy
         || found.name.ends_with(".sslip.io")
-        || behind_cloudflare(&found, &CloudflareList::current().await?.list())
+        || behind_cloudflare(&found, &cloudflare)
     {
         return Ok(None);
     }
+    found.accept(|address| cloudflare.contains(address));
     Ok(Some(found))
-}
-
-/// The reason of a deploy whose app answered on its server, but not at this domain.
-pub fn domain_finding(found: &dns::DnsStatus) -> Finding {
-    let name = &found.name;
-    let (message, action) = match &found.advice {
-        Some(advice) if found.partly() => (format!("Some visitors of {name} reach another server"), advice.clone()),
-        Some(advice) => (format!("{name} does not lead to this server"), advice.clone()),
-        None => (
-            format!("{name} has no DNS record yet"),
-            format!("Add an {} record for it to {}.", found.record_type, found.value),
-        ),
-    };
-    Finding {
-        message,
-        action: format!("{action} The app itself answered on its server."),
-    }
 }
 
 /// Looks at these names of the site, a few at a time.
@@ -510,21 +518,20 @@ async fn check(
         Some(found) if by_cloudflare && state == Seen::Elsewhere => {
             // All of them are Cloudflare's. Another lookup could say something else by now.
             let cloudflare: Vec<_> = found.wrong.iter().map(|record| record.address).collect();
-            match goes_in_circles(&name, path, &cloudflare, found.value, first_answer).await {
-                Some(true) => Seen::Circles,
+            let through = domain_way::through_cloudflare(&name, path, &cloudflare, found.value, first_answer).await;
+            match through.map(|through| through.trouble) {
+                Some(DomainTrouble::Circles) => Seen::Circles,
+                Some(DomainTrouble::NoCertificate) => Seen::Certificate,
                 _ => state,
             }
         }
         _ => state,
     };
     let mut found = found.unwrap_or_else(|| dns::DnsStatus::new(&name, Vec::new(), server));
-    if by_cloudflare && matches!(state, Seen::Elsewhere | Seen::Circles) {
-        // These records are Cloudflare's own, and right. The one to look at is inside Cloudflare.
-        found.wrong.clear();
-        found.advice = Some(format!(
-            "It goes through Cloudflare. Let its record there lead to {}.",
-            found.value
-        ));
+    if by_cloudflare && matches!(state, Seen::Elsewhere | Seen::Circles | Seen::Certificate) {
+        look_inside_cloudflare(&mut found);
+    } else if !by_cloudflare {
+        found.accept(|address| cloudflare.contains(address));
     }
     DomainCheck {
         behind: match state {
@@ -557,67 +564,6 @@ async fn redirects_to(http: &public_http::Resolver, name: &str, main: &str) -> b
     timeout_at(until, answer).await.ok().flatten().unwrap_or(false)
 }
 
-/// Whether visitors come back to the same address again and again, and not because of the app. Three answers show
-/// it. Through Cloudflare, the address redirects to itself. Port 80 of this server gives the same answer. And over
-/// HTTPS this server does not. `ask` gets one answer from a host.
-async fn goes_in_circles(
-    name: &str,
-    path: &str,
-    cloudflare: &[IpAddr],
-    server: IpAddr,
-    ask: impl AsyncFn(public_http::PublicHost, Url, Instant) -> Option<Answer>,
-) -> Option<bool> {
-    let until = Instant::now() + HTTPS;
-    let look = async {
-        let secure = Url::parse(&format!("https://{name}{path}")).ok()?;
-        let plain = Url::parse(&format!("http://{name}{path}")).ok()?;
-        let through_cloudflare = public_http::PublicHost::at(name, cloudflare)?;
-        let here = || public_http::PublicHost::at(name, &[server]);
-        let around = ask(through_cloudflare, secure.clone(), until).await?;
-        if around.to.as_ref() != Some(&secure) {
-            return Some(false);
-        }
-        let (over_http, over_https) = tokio::join!(ask(here()?, plain, until), ask(here()?, secure.clone(), until));
-        Some(over_http? == around && over_https?.to != Some(secure))
-    };
-    timeout_at(until, look).await.ok().flatten()
-}
-
-/// What a server says to one request.
-#[derive(Debug, PartialEq, Eq)]
-struct Answer {
-    status: u16,
-    /// Where it sends the visitor.
-    to: Option<Url>,
-}
-
-impl Answer {
-    /// With any other status a browser stays where it is, whatever `location` says.
-    fn new(status: u16, location: Option<&str>, asked: &Url) -> Self {
-        let to = location.filter(|_| matches!(status, 301 | 302 | 303 | 307 | 308));
-        Self {
-            status,
-            to: to.and_then(|to| asked.join(to).ok()),
-        }
-    }
-}
-
-/// The answer of this host itself. Nobody follows a redirect.
-async fn first_answer(host: public_http::PublicHost, url: Url, until: Instant) -> Option<Answer> {
-    let response = host
-        .pin(client::get(url.as_str()), until)
-        .timeout(HTTPS)
-        .configure_transport(|transport| transport.no_proxy().redirect(reqwest::redirect::Policy::none()))
-        .stream()
-        .await
-        .ok()?;
-    Some(Answer::new(
-        response.status().as_u16(),
-        response.header("location"),
-        &url,
-    ))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -629,31 +575,6 @@ mod tests {
             redirects: vec!["old.example.com".into()],
             www_redirect: true,
         }
-    }
-
-    /// The HTTP client of the tests looks only at the URL, so here each address has its own answers.
-    #[tokio::test]
-    async fn circles_show_in_the_answers_of_cloudflare_and_of_the_server_itself() {
-        let cloudflare: IpAddr = "104.16.0.9".parse().unwrap();
-        let server: IpAddr = "203.0.113.7".parse().unwrap();
-        let asked = std::sync::Mutex::new(Vec::new());
-        let ask = async |host: public_http::PublicHost, url: Url, _: Instant| {
-            let address = host.addresses().next().unwrap();
-            asked.lock().unwrap().push((address, url.to_string()));
-            let secure = "https://shop.example.com/up";
-            // With "Flexible", Cloudflare hands on what port 80 says. Only the server's own HTTPS gives the page.
-            let page = address == server && url.scheme() == "https";
-            let (status, to) = if page { (200, None) } else { (301, Some(secure)) };
-            Some(Answer::new(status, to, &url))
-        };
-        let seen = goes_in_circles("shop.example.com", "/up", &[cloudflare], server, ask).await;
-        assert_eq!(seen, Some(true));
-        let expected = [
-            (cloudflare, "https://shop.example.com/up".to_owned()),
-            (server, "http://shop.example.com/up".to_owned()),
-            (server, "https://shop.example.com/up".to_owned()),
-        ];
-        assert_eq!(*asked.lock().unwrap(), expected);
     }
 
     #[test]

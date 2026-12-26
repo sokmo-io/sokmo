@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 
-use crate::Finding;
+use crate::deploy::DomainProblem;
 use crate::error::HealthError;
 
 /// The answer to one health check request.
@@ -34,7 +34,7 @@ pub trait HealthChecker: Send + Sync {
 
     /// What is wrong with the domain, when this checker can say it. Asked only after the public address failed for an
     /// app that answers on its own server.
-    async fn domain_problem(&self) -> Option<Finding> {
+    async fn domain_problem(&self) -> Option<DomainProblem> {
         None
     }
 }
@@ -45,7 +45,7 @@ impl<H: HealthChecker + ?Sized> HealthChecker for Arc<H> {
         (**self).check(url).await
     }
 
-    async fn domain_problem(&self) -> Option<Finding> {
+    async fn domain_problem(&self) -> Option<DomainProblem> {
         (**self).domain_problem().await
     }
 }
@@ -56,7 +56,7 @@ impl<H: HealthChecker + ?Sized> HealthChecker for &H {
         (**self).check(url).await
     }
 
-    async fn domain_problem(&self) -> Option<Finding> {
+    async fn domain_problem(&self) -> Option<DomainProblem> {
         (**self).domain_problem().await
     }
 }

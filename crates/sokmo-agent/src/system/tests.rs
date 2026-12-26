@@ -159,6 +159,8 @@ struct Machine {
     /// The folders that the agent made. The others are [`FOLDERS`].
     folders: RefCell<BTreeSet<String>>,
     reject: Cell<&'static str>,
+    /// The database of the site goes away while somebody reads it.
+    leaves: Cell<bool>,
     /// How many files can still be written before the power goes. After that nothing works.
     power: Cell<Option<usize>>,
     /// The same, for files and commands together.
@@ -736,7 +738,13 @@ impl Host for Machine {
                     _ if sql.contains("'job', CASE WHEN") => self.copies.get(),
                     // What there was before the removal of a database, and what is left after it.
                     _ if sql.contains("DROP DATABASE") => "[\"shop\", \"shop_old\"]\n[\"shop_old\"]",
-                    _ if sql.contains("\\connect ") => "{}",
+                    _ if sql.contains("\\connect ") => {
+                        if self.leaves.get() {
+                            let state = "/var/lib/sokmo/databases.json";
+                            self.files.borrow_mut().insert(state.into(), "[]".into());
+                        }
+                        "{}"
+                    }
                     _ if sql.starts_with("DROP ROLE IF EXISTS sokmo_reader_") => "",
                     _ => panic!("unexpected query"),
                 }
@@ -2749,6 +2757,22 @@ fn remote_grants_share_a_firewall_rule_and_revoke_only_the_owned_database() -> R
             .any(|s| s.contains(" dbname=shop user=sokmo_reader_") && s.contains("pg_database_size"))
     );
     assert!(host.calls.borrow().iter().any(|s| s.contains("public.failed_jobs")));
+    let failures = |ask| json!({"operation":"failures","site":first["site"],"ask":ask});
+    let each = failures(json!({"each":{"oldest":3,"newest":9}}));
+    assert_eq!(limit(each.clone())?, 14);
+    assert!(
+        host.calls
+            .borrow()
+            .iter()
+            .any(|s| s.contains(" dbname=shop user=sokmo_reader_") && s.contains("id BETWEEN 3 AND 9"))
+    );
+    // The next site can have its name by then.
+    let state = host.config("/var/lib/sokmo/databases.json")?.unwrap();
+    host.leaves.set(true);
+    let late = remote(&host, each.clone()).map_err(|error| error.to_string());
+    assert_eq!(late, Err("Unknown database".into()));
+    host.leaves.set(false);
+    host.save("/var/lib/sokmo/databases.json", state.as_bytes())?;
     let revoke = json!({"operation":"revoke","site":first["site"],"drop_database":false});
     remote(&host, revoke.clone())?;
     remote(&host, revoke)?;
@@ -2762,6 +2786,7 @@ fn remote_grants_share_a_firewall_rule_and_revoke_only_the_owned_database() -> R
             .any(|s| s.contains("delete allow") || s.contains("DROP DATABASE"))
     );
     assert!(remote(&host, json!({"operation":"status","site":first["site"],"queue":false})).is_err());
+    assert!(remote(&host, each).is_err());
     let drop = json!({"operation":"revoke","site":second["site"],"drop_database":true,"copies":[]});
     for _ in 0..2 {
         remote(&host, drop.clone())?;
@@ -5859,6 +5884,20 @@ fn a_command_for_another_owner_of_the_number_is_refused() -> Result<()> {
     let error = crate::apply(&host, docs, &records).unwrap_err();
     assert_eq!(error.to_string(), NUMBER_TAKEN);
     assert!(host.calls.borrow().is_empty() && *host.files.borrow() == before);
+
+    // The failed jobs of a site can have data of its customers. Nobody reads them without a word about the owner.
+    let look = crate::database::sites::Look::Failures(sokmo_engine::failures::Ask::Together {});
+    for (owner, said) in [(None, "Name the owner"), (Some("docs"), NUMBER_TAKEN)] {
+        let error = crate::site_report(&host, &records, 1, owner, look).unwrap_err();
+        assert_eq!(error.to_string(), said);
+    }
+    assert!(host.calls.borrow().is_empty());
+    let asked = sokmo_engine::agent::site_database_failures(1, "docs", sokmo_engine::failures::Ask::Together {})?;
+    assert!(
+        asked.script.ends_with(" --owner docs db failures 1"),
+        "{}",
+        asked.script
+    );
 
     for name in BY_NUMBER {
         let words: Vec<_> = ["--owner", "docs"]

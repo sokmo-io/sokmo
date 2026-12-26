@@ -476,7 +476,7 @@ async fn the_check_of_the_domains_knows_cloudflare(app: Application) -> laravel:
     assert_eq!(
         bad["advice"],
         format!(
-            "It goes through Cloudflare. Let its record there lead to {}.",
+            "It goes through Cloudflare, which hides the server behind it. Let its record there lead to {}.",
             shop.server.ip_address
         )
     );
@@ -639,6 +639,39 @@ async fn a_domain_goes_in_circles_only_when_the_answers_of_the_server_show_it(ap
     Ok(())
 }
 
+/// The server of this shop is too old to say that it has no certificate. The errors of Cloudflare say it as well.
+#[laravel::test]
+async fn cloudflare_says_that_the_server_has_no_certificate(app: Application) -> laravel::Result<()> {
+    const SELF: &str = "https://new.example.org/up";
+    let mut shop = shop(&app, vec![FakeHealth::Status(525)]).await?;
+    shop.with_names(&["new.example.org"], &[]).await?;
+    shop.dns.says("new.example.org", Some(vec![CLOUDFLARE]));
+    for (status, state) in [(525, "certificate"), (526, "certificate"), (522, "elsewhere")] {
+        let _http = client::fake().prevent_stray_requests().with(SELF, says(status, ""));
+        let seen = app
+            .get(shop.path("/domains?name=new.example.org"))
+            .acting_as(&shop.owner)
+            .await;
+        let seen = seen.assert_ok().json()[0].clone();
+        assert_eq!(
+            (&seen["state"], &seen["wrong"]),
+            (&json!(state), &json!([])),
+            "{status}"
+        );
+        assert_eq!(seen["advice"].is_null(), state == "certificate", "{status}");
+        let main = shop.make_main(&app, "new.example.org", "serve", false).await;
+        if state == "certificate" {
+            main.assert_invalid_messages(&[(
+                "domain",
+                "new.example.org has no certificate that counts. Set the record at Cloudflare to \"DNS only\", and the \
+                 server gets a certificate, usually within minutes. After that, turn the proxy on again with the \
+                 encryption mode \"Full (strict)\".",
+            )]);
+        }
+    }
+    Ok(())
+}
+
 #[laravel::test]
 async fn the_main_domain_and_one_that_redirects_go_in_circles_too(app: Application) -> laravel::Result<()> {
     let queue = queue::fake();
@@ -679,8 +712,8 @@ async fn the_main_domain_and_one_that_redirects_go_in_circles_too(app: Applicati
         .await
         .assert_invalid_messages(&[(
             "domain",
-            "Visitors of old.example.org go in circles. The likely cause is the SSL/TLS mode at Cloudflare: set it to \
-             \"Full (strict)\". If it is set already, look for a redirect rule there.",
+            "Visitors of old.example.org see \"too many redirects\". The likely cause is one setting at Cloudflare. Set the \
+             encryption mode there to \"Full (strict)\". If it is set already, look for a redirect rule there.",
         )]);
     queue.assert_nothing_pushed();
     Ok(())

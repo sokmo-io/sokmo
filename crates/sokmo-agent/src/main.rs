@@ -167,17 +167,22 @@ fn main() -> Result<()> {
             println!("{}", look::health(&System, &registry::load()?, id.parse()?, path)?);
             return Ok(());
         }
-        ["db", report @ ("status" | "queue"), id] => {
-            ensure!(data.is_empty(), "Unexpected input");
+        ["db", report @ ("status" | "queue" | "failures"), id] => {
+            let look = match *report {
+                "failures" => {
+                    database::sites::Look::Failures(serde_json::from_slice(&data).context("Invalid request")?)
+                }
+                _ if !data.is_empty() => bail!("Unexpected input"),
+                "queue" => database::sites::Look::Queue,
+                _ => database::sites::Look::Facts,
+            };
             System.check_directory("/var/lib/sokmo")?;
             System.check_directory(registry::DIR)?;
             registry::check_parents()?;
-            let (id, records): (u64, _) = (id.parse()?, registry::load()?);
-            let record = records.iter().find(|r| r.site.id == id).context("Unregistered site")?;
-            let site = record.site.database_identity();
-            // PostgreSQL answers the site's own user, without the agent.
-            ensure!(site.kind != DatabaseKind::Postgresql, "Unknown database");
-            print!("{}", database::sites::report(&System, &site, *report == "queue")?);
+            print!(
+                "{}",
+                site_report(&System, &registry::load()?, id.parse()?, owner, look)?
+            );
             return Ok(());
         }
         ["db", "remote"] if remote_db::only_reads(&data) => {
@@ -464,6 +469,27 @@ fn same_owner(host: &impl Host, records: &[Record], id: u64, owner: Option<&str>
     };
     ensure!(known.is_none_or(|known| known == owner), NUMBER_TAKEN);
     Ok(())
+}
+
+/// What is in the database of a site on this server.
+fn site_report(
+    host: &impl Host,
+    records: &[Record],
+    id: u64,
+    owner: Option<&str>,
+    look: database::sites::Look,
+) -> Result<String> {
+    // The older commands come without it.
+    ensure!(
+        owner.is_some() || !matches!(look, database::sites::Look::Failures(_)),
+        "Name the owner"
+    );
+    same_owner(host, records, id, owner)?;
+    let record = records.iter().find(|r| r.site.id == id).context("Unregistered site")?;
+    let site = record.site.database_identity();
+    // PostgreSQL answers the site's own user, without the agent.
+    ensure!(site.kind != DatabaseKind::Postgresql, "Unknown database");
+    database::sites::report(host, &site, look)
 }
 
 /// The lock of the command's own site, when it works with the units of one, and the locks for sites.

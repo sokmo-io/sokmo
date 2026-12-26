@@ -27,7 +27,8 @@
 //!    Only then releases beyond the newest 5 go (never the new or the previous one). Marked ones do
 //!    not count.
 //! 9. `rollback`: only when step 6, 7 or 8 failed, or the switch was cut off after it read
-//!    `current`: diagnose, then restore and check the previous release unless the server failed.
+//!    `current`: diagnose, then restore and check the previous release unless the server failed. A release
+//!    that works stays live when only the way from the visitors to the server is broken: see `reach.rs`.
 //!
 //! For Laravel PHP the agent runs the app's part of steps 2, 3 and 7, in the sandbox of the site's
 //! services: a check of the PHP version and its extensions, `migrate`, `optimize`, `storage:link` and
@@ -56,6 +57,10 @@ use crate::target::{
 };
 use crate::trial::{self, Trial};
 use crate::web_server::WebServer;
+
+mod reach;
+
+pub use reach::{DomainProblem, DomainTrouble};
 
 /// The most byte ranges an artifact downloads in at once.
 const DOWNLOAD_PARTS: u32 = 32;
@@ -200,6 +205,15 @@ pub enum DeployOutcome {
         /// The switched release, or unknown if the switch was interrupted.
         live: LiveRelease,
     },
+    /// The new release answers on its server and stays live. Visitors do not reach it, and going back would not help.
+    OutOfReach {
+        /// The failed step.
+        step: &'static str,
+        /// Why rollback was skipped.
+        reason: String,
+        /// Where the way from the visitors breaks.
+        problem: DomainProblem,
+    },
     /// A step after the switch failed, and `current` went back to the previous release.
     RolledBack {
         /// The key of the step that failed.
@@ -220,7 +234,9 @@ impl DeployOutcome {
     pub fn status(&self) -> &'static str {
         match self {
             DeployOutcome::Succeeded { .. } => "succeeded",
-            DeployOutcome::Failed { .. } | DeployOutcome::ServerProblem { .. } => "failed",
+            DeployOutcome::Failed { .. } | DeployOutcome::ServerProblem { .. } | DeployOutcome::OutOfReach { .. } => {
+                "failed"
+            }
             DeployOutcome::RolledBack { .. } => "rolled_back",
         }
     }
@@ -401,6 +417,30 @@ impl DeployPlan {
         )
     }
 
+    /// What a release gets that stays live. `Err` when PHP could not start with it again, so it is none to keep.
+    async fn keep(
+        &self,
+        runner: &(impl Runner + ?Sized),
+        observer: &mut (impl Observer + ?Sized),
+        planned: &PlannedStep,
+        previous: Option<&str>,
+    ) -> Result<(), String> {
+        if let Some(reload) = self.reload_command()
+            && let Err(error) = step::run_command(runner, observer, planned, &reload).await.result
+        {
+            // PHP would answer nothing after its next start.
+            if error.contains(crate::uploads::UNUSABLE) {
+                return Err(format!("PHP did not reload: {error}"));
+            }
+            let line = format!("The release is healthy, but the web server did not reload: {error}");
+            step::say(observer, planned, line);
+        }
+        let folder = release_folder(&self.release.sha, self.release.build_id);
+        let prune = self.scripts.prune_command(&folder, previous);
+        prune_releases(&prune, runner, observer, planned).await;
+        Ok(())
+    }
+
     /// The site being deployed.
     pub fn site(&self) -> &SiteTarget {
         &self.scripts.site
@@ -509,6 +549,7 @@ where
     let mut previous = None;
     let mut new_or_unknown = LiveRelease::New;
     let mut failure = None;
+    let mut out_of_reach = None;
     for index in switch..steps.len() {
         let planned = &steps[index];
         let started = step::start(observer, planned);
@@ -524,22 +565,8 @@ where
         let result = if planned.key == keys::HEALTH_CHECK {
             let mut check = health_check(plan.site(), &plan.options, runner, health, observer, planned).await;
             answered = check.answered(plan.site(), health).await;
-            if check.result.is_ok()
-                && let Some(reload) = plan.reload_command()
-                && let Err(error) = step::run_command(runner, observer, planned, &reload).await.result
-            {
-                // PHP would answer nothing after its next start, so this is no release to keep.
-                if error.contains(crate::uploads::UNUSABLE) {
-                    check.result = Err(format!("PHP did not reload: {error}"));
-                } else {
-                    let line = format!("The release is healthy, but the web server did not reload: {error}");
-                    step::say(observer, planned, line);
-                }
-            }
             if check.result.is_ok() {
-                let folder = release_folder(&plan.release.sha, plan.release.build_id);
-                let prune = plan.scripts.prune_command(&folder, previous.as_deref());
-                prune_releases(&prune, runner, observer, planned).await;
+                check.result = plan.keep(runner, observer, planned, previous.as_deref()).await;
             }
             check.result
         } else {
@@ -572,19 +599,45 @@ where
             step::finish(observer, planned, started, &result);
             continue;
         };
-        let cause = if new_or_unknown == LiveRelease::Unchanged {
+        let mut cause = if new_or_unknown == LiveRelease::Unchanged {
             Cause::Unknown
         } else {
             plan.scripts
                 .diagnose(runner, observer, planned, since, answered, false)
                 .await
         };
+        if let Cause::Domain(problem) = &cause
+            && reach::stays_live(new_or_unknown, problem)
+        {
+            match plan.keep(runner, observer, planned, previous.as_deref()).await {
+                Ok(()) => {
+                    step::finish(observer, planned, started, &result);
+                    out_of_reach = Some((planned.key, reason.clone(), problem.clone()));
+                    // It is live, so the command for after that runs too.
+                    continue;
+                }
+                Err(error) => {
+                    step::say(observer, planned, error);
+                    cause = Cause::Unknown;
+                }
+            }
+        }
         step::finish(observer, planned, started, &result);
         failure = Some((planned.key, reason.clone(), cause));
         skip_from(observer, steps, index + 1, "An earlier step failed.");
         break;
     }
 
+    if let Some((step, reason, problem)) = out_of_reach {
+        let Finding { message: said, action } = &problem.finding;
+        let why = format!("This version works, but visitors do not reach it, so it stays live. {said}. {action}");
+        step::skip(observer, rollback_step, &why);
+        return DeployOutcome::OutOfReach {
+            step,
+            reason: format!("Not rolled back: this version works, but visitors do not reach it. {said}. {reason}"),
+            problem,
+        };
+    }
     let Some((step, reason, cause)) = failure else {
         step::skip(observer, rollback_step, "The new release is healthy.");
         return DeployOutcome::Succeeded {
@@ -732,6 +785,7 @@ fn ran_migrations(event: &StepEvent) -> bool {
         if *key == keys::MIGRATE && line.text.contains("Running migrations."))
 }
 
+const VISITORS_AWAY: &str = "The release from before is back, and visitors do not reach it either";
 const RESTORED_FAILED: &str = "Rolled back, but the previous release is failing too: the server may be the problem";
 
 // Use the journal host's clock unless the switch was cut short.
@@ -804,6 +858,15 @@ pub enum RollbackOutcome {
         cause: Cause,
         /// The result of checking the chosen release, if switched.
         restored_healthy: Option<bool>,
+    },
+    /// The release is live and answers on its server, but visitors do not reach it.
+    OutOfReach {
+        /// The failed step.
+        step: &'static str,
+        /// What the check saw.
+        reason: String,
+        /// Where the way from the visitors breaks.
+        problem: DomainProblem,
     },
 }
 
@@ -925,6 +988,19 @@ where
         .await
     {
         step::finish(observer, planned, started, &Err(reason.clone()));
+        if let Cause::Domain(problem) = &cause
+            && failure.is_none()
+            && reach::stays_live(LiveRelease::New, problem)
+        {
+            return RollbackOutcome::OutOfReach {
+                step: planned.key,
+                reason: format!(
+                    "This version works, but visitors do not reach it. {}. {reason}",
+                    problem.finding.message
+                ),
+                problem: problem.clone(),
+            };
+        }
         let (step, reason) = match failure {
             Some((key, earlier)) => (key, format!("{reason}. {earlier}")),
             None => (planned.key, reason),
@@ -1011,8 +1087,8 @@ struct HealthReport {
 enum Answered<'a> {
     /// The app was asked for this path. Without one, only the public address gave this status.
     Status(Option<&'a str>, u16),
-    /// The app is fine, and its domain leads somewhere else or nowhere.
-    Domain(Finding),
+    /// The app is fine, and visitors do not reach its server.
+    Domain(DomainProblem),
 }
 
 impl HealthReport {
@@ -1514,7 +1590,11 @@ impl Scripts {
         let answered = check.answered(&self.site, health).await;
         if let Err(error) = check.result {
             let cause = self.diagnose(runner, observer, planned, since, answered, true).await;
-            return Err((format!("{RESTORED_FAILED}. {error}"), cause));
+            let said = match &cause {
+                Cause::Domain(_) => VISITORS_AWAY,
+                _ => RESTORED_FAILED,
+            };
+            return Err((format!("{said}. {error}"), cause));
         }
         step::say(observer, planned, "The previous release is up again.".into());
         Ok(())
@@ -1530,7 +1610,7 @@ impl Scripts {
         restored: bool,
     ) -> Cause {
         let trial = planned.key == keys::TRY_RELEASE;
-        let mut cause = diagnosis::inspect(
+        let found = diagnosis::inspect(
             runner,
             &self.site,
             self.agent,
@@ -1539,14 +1619,20 @@ impl Scripts {
             since,
             trial,
         )
-        .await
-        .unwrap_or_else(|| {
+        .await;
+        let looked = found.is_some();
+        let mut cause = found.unwrap_or_else(|| {
             step::say(observer, planned, "Diagnosis unavailable.".into());
             Cause::Unknown
         });
         match answered {
             Some(Answered::Status(path, status)) => cause.add_health_response(path, status),
-            Some(Answered::Domain(problem)) if cause == Cause::Unknown => cause = Cause::Domain(problem),
+            Some(Answered::Domain(problem)) if cause == Cause::Unknown => {
+                cause = Cause::Domain(DomainProblem {
+                    nothing_found: looked,
+                    ..problem
+                });
+            }
             _ => {}
         }
         if restored && let Cause::App(findings) = &mut cause {

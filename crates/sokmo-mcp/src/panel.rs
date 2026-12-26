@@ -1383,7 +1383,9 @@ pub struct Deployment {
     pub actor: String,
     /// The state.
     pub status: DeploymentStatus,
-    /// The likely cause, server or app, when known. A domain that leads elsewhere is only in the findings.
+    /// The likely cause when known: `server`, `app`, or `domain`. With `domain` the release works and stays live
+    /// although the deploy `failed`, because visitors do not reach its server. The findings say why. Going back would
+    /// not help.
     pub cause: Option<String>,
     /// A person stopped its build. Then `failed` is no fault.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -1503,6 +1505,9 @@ pub struct SiteSetup {
 pub struct StopsAt {
     /// One sentence, or `null` when no fact explains the outage.
     pub reason: Option<String>,
+    /// What to do about it, when it is known: the setting at Cloudflare, or the DNS record to change.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repair: Option<String>,
     /// When the server was asked, in RFC 3339 format. `null` when it did not answer.
     pub asked_at: Option<String>,
     /// The first line of the newest error in the app's own log, with secrets removed.
@@ -1734,7 +1739,8 @@ pub struct BuildWorkflow {
 pub struct DnsStatus {
     /// All observed A and AAAA answers.
     pub addresses: Vec<std::net::IpAddr>,
-    /// matches, elsewhere or missing. It matches when every answer is an address of the server.
+    /// matches, elsewhere, missing or proxied. It matches when every answer is an address of the server. `proxied`: the
+    /// name goes through Cloudflare, which hides the server behind it.
     pub status: String,
     /// A or AAAA, of the first record in `records`.
     pub record_type: String,
@@ -1744,9 +1750,11 @@ pub struct DnsStatus {
     pub value: std::net::IpAddr,
     /// Every record that leads the name to the server. The first one is needed, the others are optional.
     pub records: Vec<DnsRecord>,
-    /// The records that lead somewhere else. Behind a proxy these are the proxy's own.
+    /// The records that lead somewhere else. None with `proxied`: Cloudflare's own are right. Behind another proxy these
+    /// are the proxy's own.
     pub wrong: Vec<WrongDnsRecord>,
-    /// Which records to change, in words. Null when none are wrong.
+    /// Which records to change, in words. With `proxied`, where the record at Cloudflare has to lead. Null when none are
+    /// wrong.
     pub advice: Option<String>,
 }
 

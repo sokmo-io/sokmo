@@ -8,6 +8,7 @@ use serde_json::ser::Formatter;
 
 use crate::arrival::{ARRIVAL_AGENT, Arrival, CloudflareNetworks};
 use crate::database::DatabaseKind;
+use crate::failures::Ask;
 use crate::laravel_php::ReleaseTask;
 use crate::php::PhpVersion;
 use crate::php::extensions::PhpExtensions;
@@ -907,9 +908,9 @@ pub const OWNER_AGENT: (u64, u64, u64) = (0, 17, 0);
 /// older database, a new site can get the number of one that is still on the server.
 pub const NUMBER_TAKEN: &str = "The server has another site under this number";
 
-/// The commands that change a site and know it only by its number, which comes next, and the one that only asks:
-/// see [`owner`].
-pub const BY_NUMBER: [&str; 12] = [
+/// The commands that change a site and know it only by its number, which comes next, and those that only ask:
+/// [`owner`] and [`site_database_failures`].
+pub const BY_NUMBER: [&str; 13] = [
     "unit",
     "site owner",
     "site remove",
@@ -921,6 +922,7 @@ pub const BY_NUMBER: [&str; 12] = [
     "site database-ca",
     "db create",
     "db login",
+    "db failures",
     "protection apply",
 ];
 
@@ -1058,6 +1060,23 @@ pub fn site_database_report(id: u64, queue: bool) -> RemoteCommand {
     }
 }
 
+/// Reads the failed jobs of a site in MySQL or MariaDB on its own server. For PostgreSQL the site's own user asks.
+/// The agent wants to know the owner, because an error can have data of the site's customers.
+/// Needs [`crate::failures::FAILURES_AGENT`].
+pub fn site_database_failures(id: u64, owner: &str, ask: Ask) -> Result<RemoteCommand, ValidationError> {
+    let command = RemoteCommand {
+        key: FAILURES.into(),
+        display: "Read the failed jobs".into(),
+        script: format!("{HELPER} db failures {id}"),
+        stdin: Some(serde_json::to_vec(&ask).map_err(|_| ValidationError::Registration)?),
+        timeout: std::time::Duration::from_secs(20),
+    };
+    owned(command, owner)
+}
+
+/// The key of each command that reads the failed jobs.
+pub const FAILURES: &str = "site.queue.failures";
+
 /// A request to a database-only host. All fields travel on stdin.
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
@@ -1136,6 +1155,13 @@ pub enum RemoteDatabase {
         /// Read the queue instead of table statistics.
         queue: bool,
     },
+    /// Read the failed jobs as the site's role. Needs [`crate::failures::FAILURES_AGENT`].
+    Failures {
+        /// Matching site.
+        site: DatabaseIdentity,
+        /// Which of them, and what about them.
+        ask: Ask,
+    },
     /// Makes a login for a person or a tool. Needs [`DATABASE_LOGINS_AGENT`].
     AddLogin {
         /// The site whose database it opens.
@@ -1165,11 +1191,13 @@ impl RemoteDatabase {
             Self::Prove { .. } => "database.prove",
             Self::Status { queue: false, .. } => "site.database.status",
             Self::Status { queue: true, .. } => "site.queue.status",
+            Self::Failures { .. } => FAILURES,
             Self::AddLogin { .. } => ADD_LOGIN,
             Self::RemoveLogin { .. } => REMOVE_LOGIN,
         };
-        // A page waits for this one, also when the program over there says nothing.
-        let seconds = if matches!(self, Self::Status { .. }) { 20 } else { 60 };
+        // A page waits for these, also when the program over there says nothing.
+        let waits = matches!(self, Self::Status { .. } | Self::Failures { .. });
+        let seconds = if waits { 20 } else { 60 };
         Ok(RemoteCommand {
             key: key.into(),
             display: key.into(),

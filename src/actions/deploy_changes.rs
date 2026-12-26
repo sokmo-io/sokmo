@@ -14,8 +14,8 @@ use sokmo_mcp::{EnvKey, EnvType};
 use crate::actions::deployments::DEPLOY_STEPS;
 use crate::actions::{deployments, environments, php_extensions, php_settings, what_changed};
 use crate::models::{
-    ActorType, AuditLog, CommitSource, Deployment, DeploymentChange, DeploymentStatus, DeploymentStep, FileCounts,
-    GitHubApp, KeyChange, KeyFact, PhpChangeState, PhpFact, Release, SettingFacts, Site, SitePhpChange, StepStatus,
+    ActorType, AuditLog, CommitSource, Deployment, DeploymentChange, DeploymentStep, FileCounts, GitHubApp, KeyChange,
+    KeyFact, PhpChangeState, PhpFact, Release, SettingFacts, Site, SitePhpChange, StepStatus,
 };
 use crate::services::github::GitHub;
 use crate::services::github::compare::Comparison;
@@ -33,7 +33,7 @@ pub async fn note(github: &GitHub, deployment_id: u64) -> laravel::Result<()> {
     let Some(mut deployment) = Deployment::find(deployment_id).await? else {
         return Ok(());
     };
-    if deployment.status != DeploymentStatus::Succeeded
+    if !deployment.has_worked()
         || DeploymentChange::query()
             .filter(DeploymentChange::deployment_id.eq(deployment.id))
             .exists()
@@ -70,7 +70,7 @@ pub async fn note(github: &GitHub, deployment_id: u64) -> laravel::Result<()> {
 async fn live_before(deployment: &Deployment) -> laravel::Result<Option<Timestamp>> {
     let last = Deployment::query()
         .filter(Deployment::site_id.eq(deployment.site_id) & Deployment::id.lt(deployment.id))
-        .filter(Deployment::status.eq(DeploymentStatus::Succeeded))
+        .filter(Deployment::worked())
         .order_by(Deployment::id.desc())
         .first()
         .await?;
@@ -428,7 +428,7 @@ impl GoingBack {
     pub async fn to(site: &Site, release_id: u64) -> laravel::Result<Self> {
         let good = Deployment::query()
             .filter(Deployment::site_id.eq(site.id) & Deployment::release_id.eq(release_id))
-            .filter(Deployment::status.eq(DeploymentStatus::Succeeded))
+            .filter(Deployment::worked())
             .order_by(Deployment::id.desc())
             .first()
             .await?;
@@ -456,11 +456,7 @@ impl GoingBack {
         }
         back.migrations.names.truncate(NAMES);
 
-        let live: Vec<u64> = after
-            .iter()
-            .filter(|one| one.status == DeploymentStatus::Succeeded)
-            .map(|one| one.id)
-            .collect();
+        let live: Vec<u64> = after.iter().filter(|one| one.has_worked()).map(|one| one.id).collect();
         back.deploys = live.len();
         let noted = DeploymentChange::query()
             .filter(DeploymentChange::deployment_id.is_in(live))

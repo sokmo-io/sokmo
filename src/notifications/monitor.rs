@@ -5,6 +5,7 @@ use laravel::db;
 use laravel::model::{BelongsTo, create, model, update};
 use laravel::time::{Dates, Timestamp, ToSpan};
 
+use crate::actions::domain_way::Told;
 use crate::actions::incidents::silent_since;
 use crate::actions::server_changes::{self, Near};
 use crate::actions::what_changed::{ChangeKind, WhatChanged};
@@ -46,12 +47,31 @@ pub struct SiteMonitor {
 /// or not at all, so the next check tries both again. Errors are logged, not returned: the
 /// remaining sites still get checked.
 pub async fn observe(site: &Site, status_code: i32) {
-    if let Err(error) = record(site, status_code).await {
+    observe_way(site, status_code, None).await;
+}
+
+/// The same. `way` is what keeps visitors from the server, for the message.
+pub async fn observe_way(site: &Site, status_code: i32, way: Option<&Told>) {
+    if let Err(error) = record(site, status_code, way).await {
         tracing::error!(%error, site.id = site.id, "could not record the site's incident state");
     }
 }
 
-async fn record(site: &Site, status_code: i32) -> laravel::Result<()> {
+/// Whether one more failed check tells the team that the site is down.
+pub async fn tells_next(site_id: u64) -> laravel::Result<bool> {
+    let monitor = SiteMonitor::first_where(SiteMonitor::site_id.eq(site_id)).await?;
+    let (failures, told) = monitor.map_or((0, false), |monitor| {
+        (monitor.consecutive_failures, monitor.down_since.is_some())
+    });
+    Ok(!told && failures.saturating_add(1) >= threshold())
+}
+
+fn threshold() -> i32 {
+    let threshold = NotificationSettings::current().down_after_checks.max(1);
+    i32::try_from(threshold).unwrap_or(i32::MAX)
+}
+
+async fn record(site: &Site, status_code: i32, way: Option<&Told>) -> laravel::Result<()> {
     let monitor = match SiteMonitor::first_where(SiteMonitor::site_id.eq(site.id)).await? {
         Some(monitor) => monitor,
         None => once(create!(SiteMonitor { site_id: site.id })).await?,
@@ -93,8 +113,7 @@ async fn record(site: &Site, status_code: i32) -> laravel::Result<()> {
         }
     };
 
-    let threshold = NotificationSettings::current().down_after_checks.max(1);
-    let threshold = i32::try_from(threshold).unwrap_or(i32::MAX);
+    let threshold = threshold();
     let failures = if unseen {
         1
     } else {
@@ -113,10 +132,14 @@ async fn record(site: &Site, status_code: i32) -> laravel::Result<()> {
         return Ok(());
     }
     // An error here must not cost the alert.
-    let near = server_changes::near(site, failing_since)
-        .await
-        .inspect_err(|error| tracing::warn!(%error, site.id = site.id, "could not read what changed on the server"))
-        .unwrap_or(Near::Nothing);
+    let near = match way {
+        // A change on the server does not lead visitors away from it.
+        Some(_) => Near::Nothing,
+        None => server_changes::near(site, failing_since)
+            .await
+            .inspect_err(|error| tracing::warn!(%error, site.id = site.id, "could not read what changed on the server"))
+            .unwrap_or(Near::Nothing),
+    };
     match near {
         Near::Wait => return Ok(()),
         Near::Change(change) => match Box::pin(server_changes::tell_sites(&change, site)).await {
@@ -154,8 +177,9 @@ async fn record(site: &Site, status_code: i32) -> laravel::Result<()> {
         if opened == 1 {
             outage_failed(Subject::Site(site), failing_since).await?;
             let failures = u32::try_from(failures).unwrap_or(u32::MAX);
-            let mut notice = site_down(site, failures, status_code, changed.as_ref());
-            notice.message.picture = picture;
+            let mut notice = site_down(site, failures, status_code, changed.as_ref(), way);
+            // The picture shows what happened before. The way says more, and it is the first thing to read.
+            notice.message.picture = picture.filter(|_| way.is_none());
             Box::pin(notify(notice)).await?;
         }
         Ok(())

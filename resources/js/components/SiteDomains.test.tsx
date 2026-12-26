@@ -163,6 +163,10 @@ it('says why a certificate does not come, and quotes only what it does not know'
     // An older agent does not know why.
     expect(why(null)).toEqual(why(undefined));
     expect(why(null).help).toContain('usually takes a minute');
+    // Cloudflare says it as well, and nothing comes by itself while it stands in between.
+    const behind = domainLook({ ...facts, state: 'certificate', behind: 'cloudflare' });
+    expect(behind).toMatchObject({ tone: 'warn', label: 'No certificate yet' });
+    expect(behind.help).toContain('“DNS only”');
 });
 
 it('shows when the server asks again, and until when nobody gives a certificate', () => {
@@ -186,13 +190,13 @@ it('names the setting at Cloudflare that sends visitors in circles', () => {
     const circles = domainLook({ ...facts, state: 'circles', behind: 'cloudflare' });
     expect(circles).toMatchObject({ tone: 'warn', label: 'Goes in circles' });
     expect(circles.help).toContain('likely');
-    expect(circles.help).toContain('Set it to “Full (strict)”.');
+    expect(circles.help).toContain('Set the encryption mode there to “Full (strict)”.');
     // A rule at Cloudflare looks the same from outside.
     expect(circles.help).toContain('If it is set already, look for a redirect rule there.');
     expect(notMain({ ...facts, state: 'circles', behind: 'cloudflare' })).toBeDefined();
     // Another reason, and another state, say nothing about it.
     for (const state of ['elsewhere', 'live', 'refused', 'certificate', 'unknown'] as const)
-        expect(domainLook({ ...facts, state }).help ?? '').not.toContain('SSL/TLS');
+        expect(domainLook({ ...facts, state }).help ?? '').not.toContain('encryption mode');
 });
 
 it('keeps a domain from the lead while Cloudflare hides where it goes', () => {
