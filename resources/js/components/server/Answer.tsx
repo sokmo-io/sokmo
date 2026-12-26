@@ -5,7 +5,7 @@ import { ActionBar } from '@/components/ActionBar';
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
 import { partName, providerName } from '@/components/icons/Chips';
-import { Reaction, Who } from '@/components/notifications/Outages';
+import { Reaction, WentDown, Who } from '@/components/notifications/Outages';
 import { waitingName } from '@/components/ServerUpdates';
 import { Time } from '@/components/Time';
 import { usePermissions } from '@/hooks/usePermissions';
@@ -378,6 +378,12 @@ export function Answer({
                     <span className="min-w-0">{answer.sentence}</span>
                 </h2>
                 <p className="mt-1 max-w-[80ch] pl-6 text-ui leading-relaxed text-pretty text-fg-muted empty:hidden [overflow-wrap:anywhere]">
+                    {outage?.answers_since && !outage.unchecked && (
+                        <span className="mb-1 block text-fg-2">
+                            {outage.kind === 'database' ? outage.name : 'The server'} answers again. Making sure that it
+                            stays. <WentDown outage={outage} /> <Who outage={outage} />
+                        </span>
+                    )}
                     {detail}
                     {trouble && trouble !== 'silent' && restart.server && (
                         <span className="mt-1 block">{restartLine('It also needs a')}</span>

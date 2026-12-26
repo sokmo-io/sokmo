@@ -113,9 +113,10 @@ async fn three_failed_checks_alert_once_and_an_answer_ends_it(app: Application) 
          Check that SSH is running on port 22 and that the firewall lets the panel in."
     );
 
-    poll(&app, &server, Network::Up).await?;
-    app.travel(5.minutes());
-    poll(&app, &server, Network::Up).await?;
+    for _ in 0..4 {
+        poll(&app, &server, Network::Up).await?;
+        app.travel(1.minute());
+    }
     let messages = sent(&pager).await?;
     assert_eq!(messages.len(), 2);
     assert_eq!(messages[1].event, ServerRecovered);
@@ -168,7 +169,7 @@ async fn a_server_and_its_sites_going_down_send_one_message(app: Application) ->
 
     // SSH answers first. The sites are still starting, then answer in time.
     minute(&app, &[&server], Network::Up, 502).await?;
-    for _ in 0..5 {
+    for _ in 0..7 {
         minute(&app, &[&server], Network::Up, 502).await?;
         if events(&pager).await?.len() == 2 {
             break;
@@ -196,7 +197,7 @@ async fn a_site_that_stays_down_after_its_server_returns_gets_its_own_alert(app:
     for _ in 0..6 {
         minute(&app, &[&server], Network::Refused, 502).await?;
     }
-    for _ in 0..10 {
+    for _ in 0..14 {
         minute(&app, &[&server], Network::Up, 502).await?;
     }
     assert_eq!(events(&pager).await?, [ServerDown, ServerRecovered, SiteDown]);
@@ -339,7 +340,10 @@ async fn a_server_that_is_back_was_not_down_for_the_hours_without_checks(app: Ap
         app.travel(wait.minutes());
     }
     app.travel(6.hours());
-    poll(&app, &server, Network::Up).await?;
+    for _ in 0..3 {
+        poll(&app, &server, Network::Up).await?;
+        app.travel(1.minute());
+    }
     let messages = sent(&pager).await?;
     assert_eq!(messages[1].event, ServerRecovered);
     assert_eq!(

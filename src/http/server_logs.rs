@@ -77,7 +77,7 @@ impl LogProblem {
             "SELECT kind, since, site_id FROM (
                 SELECT 'site_down' AS kind, o.started_at AS since, s.public_id AS site_id
                 FROM outages o JOIN sites s ON s.id = o.site_id
-                WHERE s.server_id = {id} AND s.removing_at IS NULL AND o.ended_at IS NULL
+                WHERE s.server_id = {id} AND s.removing_at IS NULL AND o.ended_at IS NULL AND o.answers_since IS NULL
                 UNION ALL
                 SELECT CASE d.kind WHEN 'worker' THEN 'worker_failed' ELSE 'scheduler_stopped' END,
                     COALESCE(d.stopped_at, d.updated_at), s.public_id

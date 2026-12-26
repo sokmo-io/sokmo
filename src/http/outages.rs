@@ -15,6 +15,12 @@ pub struct OutageRow {
     name: String,
     url: String,
     since: Timestamp,
+    /// It answers again since then, and Sokmo makes sure that it stays.
+    answers_since: Option<Timestamp>,
+    /// Since that answer nobody checked for a while, so nobody knows how it is now.
+    unchecked: bool,
+    /// How often it went away since it began.
+    times: i32,
     reacted_at: Option<Timestamp>,
     /// Who is on it, or `None` when nobody is or their account is gone.
     reacted_by: Option<String>,
@@ -39,10 +45,11 @@ impl OutageRow {
             .map(Self::new))
     }
 
-    /// Its own, or that of a database program there.
+    /// Its own, or that of a database program there. What still fails comes first.
     pub async fn for_server(team_id: u64, server_id: u64) -> laravel::Result<Option<Self>> {
         let outages = Outage::open_for_team(team_id).filter(Outage::server_id.eq(server_id));
         Ok(outages
+            .order_by(db::raw!("answers_since IS NOT NULL"))
             .order_by(db::raw!("database_kind IS NOT NULL"))
             .with((Outage::site, Outage::server, Outage::reacted_by))
             .first()
@@ -61,6 +68,9 @@ impl OutageRow {
             name: outage.name(),
             url: outage.path(),
             since: outage.started_at,
+            answers_since: outage.answers_since,
+            unchecked: outage.unchecked(),
+            times: outage.times,
             reacted_at: outage.reacted_at,
             reacted_by: outage.reacted_by.as_ref().map(|user| user.name.clone()),
         }

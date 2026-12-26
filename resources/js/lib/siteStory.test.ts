@@ -239,6 +239,21 @@ describe('the banner of a site', () => {
         expect(told?.step).toEqual({ kind: 'deploy-log', deployment: 'run', running: true });
     });
 
+    it('says at once that the site answers again, and nothing else while Sokmo makes sure', () => {
+        const told = story({ latest: failed, failedBuild: build, answersAgain: true });
+        expect(told).toMatchObject({
+            tone: 'ok',
+            title: 'This site answers again.',
+            facts: ['Making sure that it stays.'],
+            step: null,
+        });
+        expect(told?.news).toBeUndefined();
+        // What is wrong now goes first.
+        expect(story({ site: down, answersAgain: true })?.title).toBe('This site is down.');
+        const old = { ...site, running_sha: 'a1b2c3d' };
+        expect(story({ site: old, answersAgain: true })?.tone).toBe('warn');
+    });
+
     it('starts with the good news when a rollback worked', () => {
         const told = story({ latest: { ...failed, status: 'rolled_back', restored_healthy: true } });
         expect(told).toMatchObject({

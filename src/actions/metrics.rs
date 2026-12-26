@@ -193,10 +193,11 @@ async fn ask_what_changed(connection: &Connection, server: &Server) -> laravel::
     Ok(())
 }
 
-/// Quick retries tell a short break from a dead server. A dead one costs a few seconds per check, so
-/// it keeps the normal pace and its return shows within five minutes.
-fn poll_minutes(failures: i32) -> i64 {
+/// Quick retries tell a short break from a dead server, and one that is back from one that comes and goes. A dead one
+/// costs a few seconds per check, so it keeps the normal pace and its return shows within five minutes.
+fn poll_minutes(failures: i32, told_down: bool) -> i64 {
     match failures {
+        0 if told_down => 1,
         1 => 1,
         2 => 2,
         _ => 5,
@@ -204,11 +205,10 @@ fn poll_minutes(failures: i32) -> i64 {
 }
 
 async fn record_connection(server: &Server, remote: &dyn Remote, error: Option<String>) -> laravel::Result<()> {
-    // One failure is noise. From the second on, make sure the panel itself is online before blaming the server.
-    let offline = error.is_some()
-        && server.metrics_failures > 0
-        && server.down_alerted_at.is_none()
-        && !remote.panel_online().await;
+    // One failure is noise, unless the server just came back. From the second on, make sure the panel itself is online
+    // before blaming the server.
+    let told_down = server.down_alerted_at.is_some();
+    let offline = error.is_some() && told_down == (server.metrics_failures == 0) && !remote.panel_online().await;
     let now = laravel::now();
     // Match the scheduler's minute boundaries even when the SSH handshake took a few seconds.
     let minute = now.with().second(0).subsec_nanosecond(0).build()?;
@@ -222,6 +222,7 @@ async fn record_connection(server: &Server, remote: &dyn Remote, error: Option<S
         else {
             return Ok(());
         };
+        // After good checks that were not enough, this is still the start of the run before them.
         let since = server.metrics_failed_at.unwrap_or(now.timestamp());
         let failures = match &error {
             None => 0,
@@ -233,16 +234,31 @@ async fn record_connection(server: &Server, remote: &dyn Remote, error: Option<S
         }
         update!(server {
             metrics_failures: failures,
-            metrics_failed_at: error.is_some().then_some(since),
+            // For the pages, the run of now. The outage that the team was told about keeps its own start.
+            metrics_failed_at: if failures > 0 && server.metrics_failures == 0 {
+                Some(now.timestamp())
+            } else if error.is_some() || server.down_alerted_at.is_some() {
+                Some(since)
+            } else {
+                None
+            },
             reached_at: if error.is_none() {
                 Some(now.timestamp())
             } else {
                 server.reached_at
             },
             metrics_error: error.clone(),
-            next_metrics_at: Some(minute.plus(poll_minutes(failures).minutes()).timestamp()),
+            next_metrics_at: Some(
+                minute
+                    .plus(poll_minutes(failures, server.down_alerted_at.is_some()).minutes())
+                    .timestamp()
+            ),
         })
         .await?;
+        // This says nothing about the server.
+        if offline {
+            return Ok(());
+        }
         Box::pin(actions::server_alerts::observe(&mut server, since)).await
     })
     .await
@@ -315,6 +331,8 @@ async fn store(
 mod tests {
     #[test]
     fn retries_are_quick_then_keep_the_normal_pace() {
-        assert_eq!([0, 1, 2, 3, 4, i32::MAX].map(super::poll_minutes), [5, 1, 2, 5, 5, 5]);
+        let of = |told_down| move |failures| super::poll_minutes(failures, told_down);
+        assert_eq!([0, 1, 2, 3, 4, i32::MAX].map(of(false)), [5, 1, 2, 5, 5, 5]);
+        assert_eq!([0, 1, 2, 3, 4, i32::MAX].map(of(true)), [1, 1, 2, 5, 5, 5]);
     }
 }

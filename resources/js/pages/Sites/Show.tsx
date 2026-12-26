@@ -17,7 +17,7 @@ import {
 
 import { ConfirmButton, RestartDatabaseButton } from '@/components/Actions';
 import { StatusPill } from '@/components/Badge';
-import { Reaction, Who } from '@/components/notifications/Outages';
+import { Reaction, WentDown, Who } from '@/components/notifications/Outages';
 import { AnswerTimes, useAnswerRange } from '@/components/AnswerTimes';
 import { Bars, Heatmap } from '@/components/charts';
 import { StepTimeline } from '@/components/deploy/StepTimeline';
@@ -659,7 +659,8 @@ export default function SitesShow({
         rollbackSha: rollback_target?.sha,
         canDeploy: canDeploy && !environmentPending,
         canRestart,
-        toldDown: Boolean(outage),
+        toldDown: Boolean(outage) && !outage?.answers_since,
+        answersAgain: Boolean(outage?.answers_since) && !outage?.unchecked,
         changed: what_changed,
         reason: where_it_stops?.reason,
         databaseStopped: database_stopped,
@@ -696,7 +697,7 @@ export default function SitesShow({
                 days={uptime_days}
                 label={`Daily uptime for the last ${plural(uptime_days.length, 'day')} (UTC)`}
             />
-            {outage && incident_page && (
+            {outage && !outage.answers_since && incident_page && (
                 <div className="mt-3 flex justify-end">
                     <Button size="sm" variant="default" href={`/status-pages/${incident_page}?tell=${site.id}`}>
                         Tell visitors
@@ -938,7 +939,7 @@ export default function SitesShow({
                     meta={
                         outage && (
                             <>
-                                Went down <Time at={outage.since} />. <Who outage={outage} />
+                                <WentDown outage={outage} /> <Who outage={outage} />
                             </>
                         )
                     }

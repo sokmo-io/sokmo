@@ -148,6 +148,39 @@ it('tells a release that a person picked from the one that Deploy now offers', a
     }
 });
 
+it('says calmly that a site answers again, since when it was down and how often', () => {
+    const outage = { id: 9, kind: 'site', name: 'shop', url: '/', since: t, reacted_at: t } as const;
+    showSite({
+        site: { ...site, status: 'up' },
+        outage: { ...outage, reacted_by: 'Jo', answers_since: t, times: 3 },
+    });
+    expect(document.querySelector('[role="alert"]')).toBeNull();
+    const banner = document.querySelector('[role="status"]')?.textContent;
+    expect(banner).toContain('This site answers again.');
+    expect(banner).toContain('Making sure that it stays.');
+    expect(banner).toContain('3 times so far');
+    expect(banner).toContain('Jo is on it');
+});
+
+it('does not say that a site answers again when nobody checks it any more', () => {
+    showSite({
+        site: { ...site, status: 'unchecked' },
+        outage: {
+            id: 9,
+            kind: 'site',
+            name: 'shop',
+            url: '/',
+            since: t,
+            answers_since: t,
+            unchecked: true,
+            reacted_at: null,
+            reacted_by: null,
+        },
+    });
+    expect(document.body.textContent).not.toContain('answers again');
+    expect(document.body.textContent).not.toContain('This site is down.');
+});
+
 it('has one banner and one primary button on the page of a site that is down', async () => {
     showSite({
         outage: { id: 9, kind: 'site', name: 'shop', url: '/', since: t, reacted_at: null, reacted_by: null },

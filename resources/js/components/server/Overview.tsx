@@ -35,6 +35,8 @@ export function Overview({
         !server.switching_agent,
         60_000,
         [
+            // Whether it answers. It has to come with the outage: the sentence at the top uses both.
+            'server',
             'metrics',
             'disk',
             'stopped',

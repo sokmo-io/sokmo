@@ -7,6 +7,14 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+**One message for a site that goes up and down.** One good answer was enough to say that a site is back, so a site that
+came and went sent "down" and "back" again and again. Now "back" comes after three good checks in a row. The page of the
+site says at once that it answers again, for whoever repairs it. Another failure in this time belongs to the same outage:
+it keeps its start and who is on it. The message says how long it lasted, up to the first good answer that stayed, and
+how often the site went away. A time in which the panel was stopped does not count as good checks. Servers and databases
+follow the same rule, and a server that just came back is asked every minute until it is sure
+([#861](https://github.com/sokmo-io/sokmo/issues/861)).
+
 **After an update of the panel that was cut off, PostgreSQL gets its security updates again.** During an update the
 database packages are on hold, so that the database does not restart. When the power went in between, the hold stayed, and
 nothing showed it. Now it ends however the update ends, at the latest at the next start of the server. When another

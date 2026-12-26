@@ -9,9 +9,24 @@ import { StatusChip } from '@/components/SettingsNav';
 import { Time } from '@/components/Time';
 import { useRoomy } from '@/hooks/useWide';
 import { cn } from '@/lib/cn';
+import { formatNumber } from '@/lib/format';
 import type { Outage } from '@/types/models';
 
 const downWords = { site: 'site down', server: 'server down', database: 'database stopped' } as const;
+
+/** It answered at the last check. Without a check since, nobody knows how it is now. */
+function look(outage: Outage) {
+    if (outage.unchecked) return { tone: 'muted', chip: 'not checked', short: 'Not checked now' } as const;
+    if (outage.answers_since) return { tone: 'ok', chip: 'answers again', short: 'Answers again' } as const;
+    return { tone: outage.reacted_at ? 'warn' : 'bad', chip: downWords[outage.kind], short: null } as const;
+}
+
+const phoneTone = {
+    ok: 'bg-success-muted text-success-fg',
+    muted: 'bg-raised text-fg-muted',
+    warn: 'bg-attention-muted text-attention-fg',
+    bad: 'bg-danger-muted text-danger-fg',
+};
 
 /** "I am on it", or the way back. While somebody is on it, no second channel is told. */
 export function Reaction({
@@ -64,14 +79,26 @@ export function Who({ outage }: { outage: Outage }) {
     );
 }
 
+/** Since when, and how often when it comes and goes. */
+export function WentDown({ outage }: { outage: Outage }) {
+    const times = outage.times ?? 1;
+    return (
+        <>
+            Went down <Time at={outage.since} />
+            {times > 1 && `, ${formatNumber(times)} times so far`}.
+        </>
+    );
+}
+
 /** Everything that is down now, on the Notifications page. */
 export function DownNow({ outages, canReact }: { outages: Outage[]; canReact: boolean }) {
     const roomy = useRoomy();
+    const allAnswer = outages.every((outage) => outage.answers_since && !outage.unchecked);
     return (
         <Card as="section" aria-labelledby="down-now-title">
             <CardHeader
                 id="down-now-title"
-                title="Down now"
+                title={allAnswer ? 'Answers again' : 'Down now'}
                 icon="alert"
                 description="Press “I am on it” so Sokmo tells nobody else."
             />
@@ -94,12 +121,13 @@ export function DownNow({ outages, canReact }: { outages: Outage[]; canReact: bo
                                     >
                                         {outage.name}
                                     </Link>
-                                    <StatusChip tone={outage.reacted_at ? 'warn' : 'bad'}>
-                                        {downWords[outage.kind]}
-                                    </StatusChip>
+                                    <StatusChip tone={look(outage).tone}>{look(outage).chip}</StatusChip>
                                 </span>
                                 <span className="text-[12px] text-fg-muted">
-                                    Went down <Time at={outage.since} />. <Who outage={outage} />
+                                    {outage.unchecked
+                                        ? 'It answered at the last check. '
+                                        : outage.answers_since && 'Making sure that it stays. '}
+                                    <WentDown outage={outage} /> <Who outage={outage} />
                                 </span>
                             </span>
                             {canReact && <Reaction outage={outage} />}
@@ -115,21 +143,16 @@ export function DownNow({ outages, canReact }: { outages: Outage[]; canReact: bo
 function PhoneOutage({ outage, canReact }: { outage: Outage; canReact: boolean }) {
     return (
         <li className="relative flex min-h-14 items-center gap-3 px-4 py-2.5 active:bg-hover">
-            <span
-                className={cn(
-                    'grid size-7 shrink-0 place-items-center rounded-md',
-                    outage.reacted_at ? 'bg-attention-muted text-attention-fg' : 'bg-danger-muted text-danger-fg',
-                )}
-            >
+            <span className={cn('grid size-7 shrink-0 place-items-center rounded-md', phoneTone[look(outage).tone])}>
                 <Icon name={outage.kind} size={14} />
-                <span className="sr-only">{downWords[outage.kind]}</span>
+                {!outage.answers_since && <span className="sr-only">{downWords[outage.kind]}</span>}
             </span>
             <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                 <Link href={outage.url} className="stretch-link truncate text-[14px] leading-5 font-medium text-fg">
                     {outage.name}
                 </Link>
                 <span className="truncate text-[12px] leading-[18px] text-fg-muted">
-                    <Time at={outage.since} mode="short" /> · <Who outage={outage} />
+                    {look(outage).short ?? <Time at={outage.since} mode="short" />} · <Who outage={outage} />
                 </span>
             </span>
             {canReact && (

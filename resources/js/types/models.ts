@@ -1996,6 +1996,12 @@ export interface Outage {
     name: string;
     url: string;
     since: Timestamp;
+    /** It answers again since then, and Sokmo makes sure that it stays. */
+    answers_since?: Timestamp | null;
+    /** Since that answer nobody checked for a while, so nobody knows how it is now. */
+    unchecked?: boolean;
+    /** How often it went away since it began. */
+    times?: number;
     reacted_at: Timestamp | null;
     reacted_by: string | null;
 }

@@ -19,7 +19,9 @@ use crate::models::{
     DatabaseMonitor, Deployment, DeploymentStatus, LostService, PROVISION_STEPS, ProtectionAlert, Release, Server,
     ServerChange, Site, SiteStatus, Trigger,
 };
-use crate::notifications::{EventType, Fact, Message, Notice, Severity, notify, notify_quietly, panel_url, truncate};
+use crate::notifications::{
+    Ended, EventType, Fact, Message, Notice, Severity, notify, notify_quietly, panel_url, truncate,
+};
 use crate::services::release_signature::SecurityFix;
 use crate::support::redact::Redactor;
 
@@ -405,23 +407,25 @@ pub fn site_down(site: &Site, failures: u32, status_code: i32, changed: Option<&
 
 /// What the checks saw of an outage that is over.
 pub struct SeenOutage {
-    /// Its last run of failed checks.
+    /// From its first failed check, or the first after a time without checks, to the first good one that stayed.
     pub lasted: Option<Duration>,
+    pub answers_since: Timestamp,
     /// The last failed check, when nobody checked for a while after it.
     pub seen_until: Option<Timestamp>,
     /// The site also failed before a time without checks.
     pub before: bool,
+    /// How often it went away.
+    pub times: i32,
 }
 
-/// The message when a site that was down answers `200` again.
+/// The message when a site that was down answers `200` again and stayed well.
 pub fn site_recovered(site: &Site, outage: &SeenOutage) -> Notice {
     let path = &site.health_path;
-    let now = laravel::now().timestamp();
     let mut text = match (outage.seen_until, outage.lasted) {
         (Some(until), _) => format!(
-            "{path} failed until {} and answers 200 again since {}. Not checked in between.",
-            clock_or_day(until, now),
-            clock(now)
+            "{path} failed until {} and answers 200 again since {}, with a time without checks in between.",
+            clock_or_day(until, outage.answers_since),
+            clock(outage.answers_since)
         ),
         (None, Some(lasted)) => format!("{path} answers 200 again after {}.", minutes(lasted)),
         (None, None) => format!("{path} answers 200 again."),
@@ -429,6 +433,7 @@ pub fn site_recovered(site: &Site, outage: &SeenOutage) -> Notice {
     if outage.before && outage.seen_until.is_none() {
         text.push_str(" It was down before that too, with a time without checks in between.");
     }
+    text.push_str(&went_away(outage.times));
 
     Notice {
         team_id: site.team_id,
@@ -663,15 +668,15 @@ pub(crate) fn database_down(
     }
 }
 
-/// `lasted` is in words. Without it, nobody knows how long that was.
+/// Without `outage` nobody knows how long that was.
 pub(crate) fn database_recovered(
     server: &Server,
     monitor: &DatabaseMonitor,
-    lasted: Option<&str>,
+    outage: Option<&Ended>,
     sites: &[Site],
 ) -> Notice {
     let name = monitor.program().name();
-    let mut text = again("It takes connections again", lasted);
+    let mut text = again("It takes connections again", outage);
     let mut facts = vec![Fact::new("Server", &server.name)];
     if !sites.is_empty() {
         text.push_str(" A site that stays down gets its own alert in a few minutes.");
@@ -736,13 +741,25 @@ fn clock_or_day(at: Timestamp, now: Timestamp) -> String {
     }
 }
 
-fn again(what: &str, lasted: Option<&str>) -> String {
-    lasted.map_or_else(|| format!("{what}."), |lasted| format!("{what} after {lasted}."))
+fn again(what: &str, outage: Option<&Ended>) -> String {
+    outage.map_or_else(
+        || format!("{what}."),
+        |ended| format!("{what} after {}.{}", ended.length(), went_away(ended.outage.times)),
+    )
+}
+
+/// Nothing for an outage without a good check in between.
+fn went_away(times: i32) -> String {
+    if times > 1 {
+        format!(" It went away {times} times.")
+    } else {
+        String::new()
+    }
 }
 
 /// The message when Sokmo reaches a server again. `with_sites` says the alert spoke for its sites too.
-pub(crate) fn server_recovered(server: &Server, lasted: Option<&str>, with_sites: bool) -> Notice {
-    let mut text = again("SSH works again", lasted);
+pub(crate) fn server_recovered(server: &Server, outage: Option<&Ended>, with_sites: bool) -> Notice {
+    let mut text = again("SSH works again", outage);
     if with_sites {
         text.push_str(" A site that stays down gets its own alert in a few minutes.");
     }

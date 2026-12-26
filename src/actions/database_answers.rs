@@ -6,7 +6,8 @@
 //! hear it sooner, but then every small server keeps an SSH session in its memory for ever.
 //!
 //! A program counts as stopped after as many failed checks as a site. Pages and messages both wait for
-//! that. A check does not count while Sokmo or apt works on the server, nor just after its start.
+//! that. A check does not count while Sokmo or apt works on the server, nor just after its start. When it
+//! takes connections again, the pages say so at once, and the message waits until that stayed so.
 
 use std::collections::{HashMap, HashSet};
 
@@ -25,8 +26,8 @@ use super::log_sources::has_agent;
 use super::server_changes;
 use crate::models::{DatabaseMonitor, Server, ServerStatus, Site, SiteStatus};
 use crate::notifications::{
-    NotificationSettings, SiteMonitor, Subject, database_down, database_recovered, notify, notify_with, outage_ended,
-    outage_failed, outage_lasted,
+    Answered, NotificationSettings, SiteMonitor, Subject, database_down, database_recovered, notify, notify_with,
+    outage_answered, outage_ended, outage_failed,
 };
 use crate::services::commands::capture_data;
 use crate::services::remote::{Connection, Remote};
@@ -142,7 +143,7 @@ async fn record(server: &Server, answer: &DatabaseAnswer, excused: bool) -> lara
     let kind = answer.kind;
     if answer.answers {
         if monitor_of(server.id, kind).exists().await? {
-            back(server, kind).await?;
+            back(server, kind, false).await?;
         }
         return Ok(());
     }
@@ -164,13 +165,7 @@ async fn record(server: &Server, answer: &DatabaseAnswer, excused: bool) -> lara
             }
         };
         if monitor.down_since.is_some() {
-            let since = monitor.failing_since;
-            update!(monitor {
-                checked_at: now,
-                unit_state
-            })
-            .await?;
-            return outage_failed(Subject::Database(server, kind), since).await;
+            return still_silent(server, monitor, unit_state).await;
         }
         let goes_on = monitor.checked_at >= now.minus(GAP_MINUTES.minutes());
         let since = if goes_on { monitor.failing_since } else { now };
@@ -206,6 +201,27 @@ async fn record(server: &Server, answer: &DatabaseAnswer, excused: bool) -> lara
     .await
 }
 
+/// One more failed check of a program that the team was told about. Call it in a transaction, with `monitor` locked.
+async fn still_silent(
+    server: &Server,
+    mut monitor: DatabaseMonitor,
+    unit_state: Option<String>,
+) -> laravel::Result<()> {
+    let now = laravel::now().timestamp();
+    let before = monitor.failing_since;
+    let failures = monitor.consecutive_failures.saturating_add(1);
+    update!(monitor {
+        consecutive_failures: failures,
+        // For the pages, the run of now: it took connections until then.
+        failing_since: if failures == 1 { now } else { before },
+        checked_at: now,
+        unit_state,
+    })
+    .await?;
+    outage_failed(Subject::Database(server, monitor.program()), before).await?;
+    Ok(())
+}
+
 fn word(state: UnitState) -> &'static str {
     match state {
         UnitState::Running => "running",
@@ -215,30 +231,52 @@ fn word(state: UnitState) -> &'static str {
     }
 }
 
-/// The program takes connections again. The team hears it when it heard of the end.
-async fn back(server: &Server, kind: DatabaseKind) -> laravel::Result<()> {
+/// The program takes connections again. The team hears it when it heard of the end, and that stayed so. When a person
+/// has started it, that is `sure`.
+async fn back(server: &Server, kind: DatabaseKind, sure: bool) -> laravel::Result<()> {
     db::transaction(async |_| {
         keep(server).await?;
-        let Some(monitor) = monitor_of(server.id, kind).lock_for_update().first().await? else {
+        let Some(mut monitor) = monitor_of(server.id, kind).lock_for_update().first().await? else {
             return Ok(());
         };
-        monitor_of(server.id, kind).delete().await?;
         // After a short stumble nobody was told, so its sites keep their count.
         if monitor.down_since.is_none() {
+            monitor_of(server.id, kind).delete().await?;
             return Ok(());
         }
-        // The checks of its sites failed with it. Those that still fail get a fresh run, then their own alert.
+        let subject = Subject::Database(server, kind);
+        let ended = if sure {
+            outage_ended(subject).await?
+        } else {
+            match outage_answered(subject).await? {
+                Answered::NotYet => {
+                    update!(monitor {
+                        consecutive_failures: 0,
+                        checked_at: laravel::now(),
+                    })
+                    .await?;
+                    return Ok(());
+                }
+                Answered::Over(ended) => Some(*ended),
+                Answered::Nothing => None,
+            }
+        };
+        monitor_of(server.id, kind).delete().await?;
+        // The checks of its sites failed with it. Those that still fail get a fresh run, then their own alert. What began
+        // to fail while it took connections has another reason, and keeps its count.
+        let answers_since = ended
+            .as_ref()
+            .map_or_else(|| laravel::now().timestamp(), |ended| ended.at);
         update!(SiteMonitor::query()
             .filter(SiteMonitor::site_id.is_in(sites_in(server.id, kind).select_column(Site::id)))
-            .filter(SiteMonitor::down_since.is_null()) {
+            .filter(SiteMonitor::down_since.is_null() & SiteMonitor::failing_since.lt(answers_since)) {
             consecutive_failures: 0,
             failing_since: None::<Timestamp>,
         })
         .await?;
-        let lasted = outage_lasted(Subject::Database(server, kind)).await?;
-        let told = outage_ended(Subject::Database(server, kind)).await?;
         let sites = sites_in(server.id, kind).order_by(Site::domain).get().await?;
-        let notice = database_recovered(server, &monitor, lasted.as_deref(), &sites);
+        let notice = database_recovered(server, &monitor, ended.as_ref(), &sites);
+        let told = ended.map(|ended| ended.told).unwrap_or_default();
         Box::pin(notify_with(notice, &told)).await?;
         Ok(())
     })
@@ -280,8 +318,8 @@ pub async fn explained(sites: &[Site]) -> laravel::Result<HashSet<u64>> {
     if servers.is_empty() {
         return Ok(HashSet::new());
     }
-    let silent: HashSet<(u64, DatabaseKind)> = fresh()
-        .filter(DatabaseMonitor::server_id.is_in(servers) & DatabaseMonitor::consecutive_failures.gt(0))
+    let silent: HashSet<(u64, DatabaseKind)> = in_trouble()
+        .filter(DatabaseMonitor::server_id.is_in(servers))
         .get()
         .await?
         .iter()
@@ -299,10 +337,21 @@ fn fresh() -> db::Builder<DatabaseMonitor> {
     DatabaseMonitor::query().filter(DatabaseMonitor::checked_at.ge(oldest))
 }
 
-/// The programs of this server whose checks fail, whether they count as stopped yet or not.
+/// Those whose checks fail, and those that just began to answer after the team was told: what fails with them most
+/// likely still has the same reason.
+fn in_trouble() -> db::Builder<DatabaseMonitor> {
+    fresh().filter(DatabaseMonitor::consecutive_failures.gt(0) | DatabaseMonitor::down_since.is_not_null())
+}
+
+/// Those that count as stopped, and take no connections now.
+fn stopped() -> db::Builder<DatabaseMonitor> {
+    fresh().filter(DatabaseMonitor::down_since.is_not_null() & DatabaseMonitor::consecutive_failures.gt(0))
+}
+
+/// The programs of this server in trouble, whether they count as stopped yet or not.
 pub async fn silent_on(server_id: u64) -> laravel::Result<Vec<DatabaseMonitor>> {
-    fresh()
-        .filter(DatabaseMonitor::server_id.eq(server_id) & DatabaseMonitor::consecutive_failures.gt(0))
+    in_trouble()
+        .filter(DatabaseMonitor::server_id.eq(server_id))
         .get()
         .await
 }
@@ -313,8 +362,8 @@ pub async fn stopped_on(servers: &[u64]) -> laravel::Result<HashMap<u64, Vec<Dat
     if servers.is_empty() {
         return Ok(found);
     }
-    let rows = fresh()
-        .filter(DatabaseMonitor::server_id.is_in(servers) & DatabaseMonitor::down_since.is_not_null())
+    let rows = stopped()
+        .filter(DatabaseMonitor::server_id.is_in(servers))
         .order_by(DatabaseMonitor::id)
         .get()
         .await?;
@@ -408,9 +457,8 @@ impl SiteDatabaseStopped {
             return Ok(None);
         }
         let server_id = site.database_server_id.unwrap_or(site.server_id);
-        let monitor = fresh()
+        let monitor = stopped()
             .filter(DatabaseMonitor::server_id.eq(server_id) & DatabaseMonitor::kind.eq(site.database_program().key()))
-            .filter(DatabaseMonitor::down_since.is_not_null())
             .with(DatabaseMonitor::server)
             .first()
             .await?;
@@ -424,7 +472,7 @@ impl SiteDatabaseStopped {
     }
 }
 
-/// Starts a program that a person asked for, and notes at once that it takes connections again.
+/// Starts a program that a person asked for, and notes at once whether it takes connections again.
 pub async fn start(remote: &dyn Remote, server: &Server, kind: DatabaseKind) -> laravel::Result<DatabaseStart> {
     let connection = remote.connect(server).await?;
     let command = database_programs::start(kind);
@@ -438,8 +486,23 @@ pub async fn start(remote: &dyn Remote, server: &Server, kind: DatabaseKind) -> 
         )));
     }
     let start: DatabaseStart = serde_json::from_str(&answer.lines.concat())?;
-    if start.answers && monitor_of(server.id, kind).exists().await? {
-        back(server, kind).await?;
+    if !monitor_of(server.id, kind).exists().await? {
+        return Ok(start);
+    }
+    if start.answers {
+        back(server, kind, true).await?;
+    } else {
+        // The good checks before it say nothing any more.
+        db::transaction(async |_| {
+            keep(server).await?;
+            let told = monitor_of(server.id, kind).filter(DatabaseMonitor::down_since.is_not_null());
+            let Some(monitor) = told.lock_for_update().first().await? else {
+                return Ok(());
+            };
+            let unit_state = monitor.unit_state.clone();
+            still_silent(server, monitor, unit_state).await
+        })
+        .await?;
     }
     Ok(start)
 }

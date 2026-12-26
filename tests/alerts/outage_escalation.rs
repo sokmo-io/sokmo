@@ -111,7 +111,7 @@ async fn the_second_channel_hears_once_when_nobody_reacts(app: Application) -> l
     app.travel(1.minute());
     minutes(&app, &site, 120, 500).await?;
     assert_eq!(events(&second).await?.len(), 1);
-    minutes(&app, &site, 2, 200).await?;
+    minutes(&app, &site, 3, 200).await?;
     assert_eq!(events(&second).await?, [EventType::StillDown, EventType::SiteRecovered]);
     assert_eq!(events(&first).await?, [EventType::SiteDown, EventType::SiteRecovered]);
     assert!(sent(&elsewhere).await?.is_empty());
@@ -158,6 +158,9 @@ async fn i_am_on_it_stops_the_escalation_until_it_is_taken_back(app: Application
                 .equals("name", site.name.as_str())
                 .equals("url", format!("/sites/{}", site.public_id))
                 .equals("since", "2026-12-22T12:00:00Z")
+                .equals("answers_since", ())
+                .equals("unchecked", false)
+                .equals("times", 1)
                 .equals("reacted_at", ())
                 .equals("reacted_by", ())
         });
@@ -188,7 +191,7 @@ async fn i_am_on_it_stops_the_escalation_until_it_is_taken_back(app: Application
     assert_eq!(events(&second).await?, [EventType::StillDown]);
 
     // Over is over.
-    minutes(&app, &site, 1, 200).await?;
+    minutes(&app, &site, 3, 200).await?;
     app.post(&path).acting_as(&user).await.assert_redirect();
     assert_eq!(Outage::find_or_fail(outage.id).await?.reacted_at, None);
     Ok(())
@@ -236,7 +239,7 @@ async fn after_the_panel_was_off_a_fresh_check_comes_first(app: Application) -> 
     app.travel(6.hours());
     escalate_outages().await?;
     assert!(sent(&second).await?.is_empty());
-    minutes(&app, &site, 1, 200).await?;
+    minutes(&app, &site, 3, 200).await?;
     assert!(sent(&second).await?.is_empty());
 
     // This time it is still down when the panel returns.
@@ -312,7 +315,10 @@ async fn a_server_escalates_too_and_its_sites_do_not_add_messages(app: Applicati
 
     let server = &mut servers[0];
     update!(server { metrics_failures: 0 }).await?;
-    server_alerts::observe(server, laravel::now().timestamp()).await?;
+    for _ in 0..3 {
+        server_alerts::observe(server, laravel::now().timestamp()).await?;
+        app.travel(1.minute());
+    }
     assert_eq!(
         events(&second).await?,
         [EventType::StillDown, EventType::ServerRecovered]
@@ -329,7 +335,7 @@ async fn old_outages_are_deleted_and_open_ones_stay(app: Application) -> laravel
     let over = down_site(&app, &team).await?;
     let open = down_site(&app, &team).await?;
     minutes(&app, &over, 3, 500).await?;
-    minutes(&app, &over, 1, 200).await?;
+    minutes(&app, &over, 3, 200).await?;
     minutes(&app, &open, 3, 500).await?;
     app.travel(29.days());
     prune_outages().await?;

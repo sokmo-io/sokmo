@@ -232,6 +232,13 @@ const databaseOutage = {
     reacted_at: null,
     reacted_by: null,
 };
+/** It answers again, and Sokmo makes sure that it stays. */
+const answersAgain = {
+    answers_since: minutesAgo(1),
+    times: 12,
+    reacted_at: minutesAgo(3),
+    reacted_by: 'Alexandra Featherstone',
+};
 const notStarted = {
     kind: 'mysql',
     starting: false,
@@ -1935,6 +1942,11 @@ export function pages({
             props: { can_manage: true, stopped: [stoppedProgram(12, 5)], outage: databaseOutage },
         },
         {
+            name: 'server-database-answers-again',
+            path: `/servers/${longServer}`,
+            props: { can_manage: true, stopped: [], outage: { ...databaseOutage, ...answersAgain } },
+        },
+        {
             name: 'server-database-stopped-one',
             path: `/servers/${server}`,
             props: {
@@ -2402,6 +2414,14 @@ export function pages({
                     said: { line: refusedLine, count: 38, more: false, first: minutesAgo(6), last: minutesAgo(1) },
                 }),
             ),
+        },
+        {
+            name: 'site-answers-again',
+            path: `/sites/${longSite}`,
+            props: {
+                site: { status: 'up' },
+                outage: { ...databaseOutage, kind: 'site', name: 'shop', ...answersAgain },
+            },
         },
         {
             name: 'site-database-silent',
@@ -2874,6 +2894,17 @@ export function pages({
             },
         },
         { name: 'notifications-none', path: '/notifications', open: ['Add channel'] },
+        {
+            name: 'notifications-down-now',
+            path: '/notifications',
+            props: {
+                outages: [
+                    databaseOutage,
+                    { ...databaseOutage, id: 'site', kind: 'site', name: 'shop', ...answersAgain },
+                    { ...databaseOutage, id: 'old', kind: 'site', name: 'blog', ...answersAgain, unchecked: true },
+                ],
+            },
+        },
         {
             name: 'notifications',
             path: '/notifications',

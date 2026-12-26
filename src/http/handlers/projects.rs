@@ -155,7 +155,7 @@ async fn site_problems(project: &Project) -> laravel::Result<Vec<SiteProblem>> {
     db::query!(
         "SELECT s.public_id AS id, s.name, h.name AS server, s.status = 'down' AS down, m.down_since AS since,
             count(*) OVER () AS total
-         FROM sites s JOIN servers h ON h.id = s.server_id LEFT JOIN site_monitors m ON m.site_id = s.id
+         FROM sites s JOIN servers h ON h.id = s.server_id LEFT JOIN site_monitors m ON m.site_id = s.id AND s.status = 'down'
          WHERE s.project_id = {project_id} AND s.removing_at IS NULL
             AND (s.status = 'down' OR s.setup_status = 'failed')
             AND NOT EXISTS (SELECT 1 FROM servers silent
