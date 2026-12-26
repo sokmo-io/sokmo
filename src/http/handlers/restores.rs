@@ -4,6 +4,7 @@ use laravel::validation::invalid;
 
 use crate::actions::restores;
 use crate::models::{Backup, BackupPolicy, BackupRestore, BackupRestorePolicy, User};
+use crate::services::jobs;
 use crate::services::remote::Remote;
 
 /// Restores a backup into a new database. The site keeps its own.
@@ -53,6 +54,9 @@ pub mod runs {
         user.authorize(BackupRestorePolicy::stop, &backup_restore).await?;
         if let Err(error) = Box::pin(restores::stop(&user, &*remote, &backup_restore)).await {
             tracing::warn!(restore_id = backup_restore.id, %error, "could not stop a restore");
+            if jobs::newer(&error) {
+                invalid!(restore => error.to_string());
+            }
             invalid!(restore => "The server has not confirmed the stop. Try again in a minute.");
         }
 

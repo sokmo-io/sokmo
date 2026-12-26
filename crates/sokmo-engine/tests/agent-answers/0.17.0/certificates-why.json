@@ -1,0 +1,16 @@
+[
+{
+"name":"shop.example.com",
+"tried":1700000000,
+"next":1700000900,
+"problem":"caa",
+"said":"CAA record for example.com prevents issuance",
+"authority":null},
+{
+"name":"new.example.com",
+"not_here":true,
+"tried":null,
+"next":1700021600,
+"problem":null,
+"said":null,
+"authority":null}]

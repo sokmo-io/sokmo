@@ -854,6 +854,54 @@ async fn a_new_try_first_asks_about_the_lost_job(app: Application) -> laravel::R
     Ok(())
 }
 
+/// The server answers, and only a newer Sokmo understands it. So the try goes on, and the sites wait with it.
+#[laravel::test]
+async fn a_new_try_waits_for_an_update_of_the_panel(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let (server, before) = lost(&app, &owner, &team, "app-1").await?;
+    let mut site = Site::factory().recycle(&team).create().await?;
+    update!(site {
+        server_id: server.id,
+        port: 3999,
+        database: "local",
+        database_kind: "mariadb",
+        setup_status: SetupStatus::Failed,
+        setup_error: Some("MariaDB is not there."),
+    })
+    .await?;
+    choose(&app, &owner, &server, "mariadb", "11.8").await.assert_redirect();
+    let runner = support::backups::server("0.17.0");
+    runner.on_key("job.status", support::backups::from_the_future());
+    for hours in [0, 3, 3] {
+        app.travel(hours.hours());
+        let next = Box::pin(database_programs::advance(
+            &support::backups::remote(&runner),
+            before.id,
+        ))
+        .await?;
+        let added = ServerDatabase::find_or_fail(before.id).await?;
+        assert_eq!((next, added.state), (Next::Silent, ProgramState::Installing));
+        assert_eq!(added.job_id, before.job_id);
+        assert!(added.error.unwrap().contains("is newer than this Sokmo. Update Sokmo"));
+        let site = Site::find_or_fail(site.id).await?;
+        assert_eq!((site.setup_status, site.setup_error), (SetupStatus::Pending, None));
+    }
+
+    let runner = support::backups::server("0.17.0");
+    runner.on_key("job.status", job("succeeded", json!({})));
+    let programs = json!([there("postgresql", "18.1"), there("mariadb", "11.8.4")]);
+    runner.on_key("database.status", FakeResponse::ok().stdout(programs.to_string()));
+    Box::pin(database_programs::advance(
+        &support::backups::remote(&runner),
+        before.id,
+    ))
+    .await?;
+    let added = ServerDatabase::find_or_fail(before.id).await?;
+    assert_eq!((added.state, added.error), (ProgramState::Ready, None));
+    Ok(())
+}
+
 /// Packages without their last step bind the server to their program and version. The agent says so.
 #[laravel::test]
 async fn an_installation_that_ended_halfway_stays_the_only_choice(app: Application) -> laravel::Result<()> {
@@ -1517,6 +1565,42 @@ async fn a_new_site_never_waits_for_an_installation_that_just_ended(app: Applica
         "MySQL is on this server already. A server has MySQL or MariaDB, not both."
     );
     assert_eq!(Site::query().count().await?, 0);
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_answer_of_a_newer_agent_does_not_end_an_installation(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let mut server = server(&team, "app-1", ServerRole::AppDatabase, 4 * GIB).await?;
+    update!(server {
+        agent_version: "0.17.0"
+    })
+    .await?;
+    choose(&app, &owner, &server, "mariadb", "11.8").await.assert_redirect();
+    let id = the_program().await?.id;
+    let runner = support::backups::server("0.17.0");
+    runner.on_key("job.start", support::backups::from_the_future());
+    runner.on_key("job.status", support::backups::unknown());
+    let next = Box::pin(database_programs::advance(&support::backups::remote(&runner), id)).await?;
+    assert_eq!(next, Next::Ask);
+
+    let runner = support::backups::server("0.17.0");
+    runner.on_key("job.status", support::backups::from_the_future());
+    for hours in [0, 3, 3] {
+        app.travel(hours.hours());
+        let next = Box::pin(database_programs::advance(&support::backups::remote(&runner), id)).await?;
+        let added = the_program().await?;
+        assert_eq!((next, added.state), (Next::Silent, ProgramState::Installing));
+        let note = added.error.unwrap();
+        assert!(
+            note.contains("is newer than this Sokmo") && note.contains("Update Sokmo"),
+            "{note}"
+        );
+    }
+    app.travel(3.hours());
+    let silent = support::FakeRemote::new().refusing("Connection timed out");
+    assert_eq!(Box::pin(database_programs::advance(&silent, id)).await?, Next::Silent);
     Ok(())
 }
 

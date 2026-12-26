@@ -56,6 +56,8 @@ pub struct Answer {
     since: Timestamp,
     silence: Option<&'static str>,
     cut: bool,
+    /// A newer agent has a reason that this panel does not know.
+    unknown: bool,
     lines: Vec<Line>,
     /// The newest first.
     files: Vec<File>,
@@ -163,6 +165,7 @@ impl Answer {
             since,
             silence: None,
             cut: false,
+            unknown: false,
             lines: Vec::new(),
             files: Vec::new(),
             bars: None,
@@ -175,6 +178,7 @@ impl Answer {
         };
         let known = Known::load(site.id).await?;
         answer.cut = seen.cut;
+        answer.unknown = seen.rows.skipped() + seen.files.skipped() > 0;
         let from = seconds(since);
         // A row stands for five minutes, and only its start is known.
         let rows: Vec<&Row> = seen.rows.iter().filter(|row| row.at + BAR_SECONDS > from).collect();

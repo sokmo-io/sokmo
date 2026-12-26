@@ -8,6 +8,7 @@ use crate::models::{
     StepStatus, Team, TeamRole, User, team_access,
 };
 use crate::services::dns::Addresses;
+use crate::services::jobs::newer_note;
 use laravel::auth::{Access, policy};
 use laravel::crypt::Encrypted;
 use laravel::db::{Builder, Json};
@@ -146,6 +147,9 @@ pub struct Server {
     pub region: Option<String>,
     /// The sokmo-agent version the server last reported.
     pub agent_version: Option<String>,
+    /// The number of the protocol that this agent speaks. See [`Self::newer_agent`].
+    #[serde(skip)]
+    pub agent_protocol: Option<i32>,
     /// The list of Cloudflare's networks that it got last. See [`cloudflare`](crate::actions::cloudflare).
     #[serde(skip)]
     pub cloudflare_list: Option<String>,
@@ -413,6 +417,14 @@ impl Server {
     /// Whether Sokmo works through its agent there. Backups need it.
     pub fn on_agent(&self) -> bool {
         self.ssh_user == sokmo_engine::agent::USER
+    }
+
+    /// What a person reads while the agent speaks a newer protocol than this panel: its answers can mean something
+    /// else than the panel takes from them. Nothing but the version check goes to it then, see
+    /// [`Connection`](crate::services::remote::Connection).
+    pub fn newer_agent(&self) -> Option<String> {
+        let protocol = self.agent_protocol.filter(|_| self.on_agent())?;
+        (i64::from(protocol) > i64::from(sokmo_engine::agent::PROTOCOL)).then(|| newer_note(&self.name))
     }
 
     pub fn can_switch_agent(&self) -> bool {

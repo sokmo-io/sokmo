@@ -83,6 +83,9 @@ pub(super) fn agent_refusal(server: &Server, needed: (u64, u64, u64)) -> Option<
     if server.agent_version.is_none() {
         return Some("Sokmo is still getting to know this server. Try again in a few minutes.".into());
     }
+    if let Some(newer) = server.newer_agent() {
+        return Some(newer);
+    }
     (!has_agent(server, needed)).then(|| {
         let (major, minor, patch) = needed;
         format!(

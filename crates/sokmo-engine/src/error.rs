@@ -182,6 +182,9 @@ pub enum ScriptsError {
 /// A command could not be run, or did not finish.
 #[derive(Debug, thiserror::Error)]
 pub enum RunnerError {
+    /// The command was held back before it went to the server, and this says why.
+    #[error("{0}")]
+    Refused(String),
     /// The local process (such as `ssh`) could not be started.
     #[error("could not start {program}: {source}")]
     Spawn {

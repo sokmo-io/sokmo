@@ -618,6 +618,7 @@ fn full_rights(facts: &SecurityFacts) -> Said {
                 Through::UserId => Seen::text("Has the user ID 0, as root"),
                 Through::Group(group) => Seen::text(format!("In the group {group}")),
                 Through::File(file) => Seen::code(file),
+                Through::Unknown(_) => Seen::text("In a way that this Sokmo does not know. Update Sokmo to see it"),
             }))
         })
         .collect();

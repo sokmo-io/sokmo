@@ -1,0 +1,8 @@
+[
+{
+"name":"shop.example.com",
+"tried":1100,
+"next":1701,
+"problem":"caa",
+"said":"While processing CAA for shop.example.com: CAA record for example.com prevents issuance",
+"authority":null}]

@@ -537,6 +537,9 @@ async fn launch(remote: &dyn Remote, resolver: &Resolver, backup: &mut Backup) -
         .await
         .map_err(unexpected)?;
     if version.is_none_or(|version| version < enough) {
+        if let Some(newer) = server.newer_agent() {
+            return Err(newer);
+        }
         let (major, minor, patch) = enough;
         return Err(format!(
             "Backups need sokmo-agent {major}.{minor}.{patch} on {}, and it could not be updated. Its server page says why.",
@@ -628,6 +631,8 @@ async fn launch(remote: &dyn Remote, resolver: &Resolver, backup: &mut Backup) -
             tracing::warn!(backup_id = id, %error, "the server did not confirm the backup job");
             // The connection can break after the server took the job.
             match jobs::status(&ssh, &request.id).await {
+                // It can still be on its way there. The minute's check knows when that is over.
+                Ok(JobAnswer::Unknown) if jobs::newer(&error) => return Ok(()),
                 Ok(answer) => answer,
                 Err(_) => return Ok(()),
             }
@@ -721,10 +726,11 @@ pub async fn follow(remote: &dyn Remote, resolver: &Resolver, id: u64) -> larave
     };
     match progress {
         Progress::Running => Ok(true),
-        Progress::Trouble(note) => {
+        Progress::Trouble(ref note) | Progress::Newer(ref note) => {
             let started = backup.started_at.unwrap_or(backup.created_at);
-            if started <= laravel::now().minus(GIVE_UP_HOURS.hours()).timestamp() {
-                Box::pin(finish(resolver, id, BackupStatus::Failed, Some(&note))).await?;
+            let long = started <= laravel::now().minus(GIVE_UP_HOURS.hours()).timestamp();
+            if long && matches!(progress, Progress::Trouble(_)) {
+                Box::pin(finish(resolver, id, BackupStatus::Failed, Some(note))).await?;
                 return Ok(false);
             }
             if backup.error.as_deref() != Some(note.as_str()) {
@@ -845,6 +851,8 @@ enum Progress {
     Ended(BackupStatus, String),
     /// Nothing is known right now. The job goes on without the panel.
     Trouble(String),
+    /// The server answers, and only an updated panel knows what it says. So this is never given up.
+    Newer(String),
 }
 
 async fn check(remote: &dyn Remote, backup: &mut Backup) -> laravel::Result<Progress> {
@@ -878,7 +886,11 @@ async fn check(remote: &dyn Remote, backup: &mut Backup) -> laravel::Result<Prog
         }
         Err(error) => {
             tracing::warn!(backup_id = backup.id, %error, "could not read the backup job");
-            return Ok(unreachable);
+            return Ok(if jobs::newer(&error) {
+                Progress::Newer(jobs::newer_note(&server.name))
+            } else {
+                unreachable
+            });
         }
     };
     let progress = match (status.state, status.problem) {

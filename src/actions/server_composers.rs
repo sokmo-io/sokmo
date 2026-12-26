@@ -284,6 +284,16 @@ async fn follow(remote: &dyn Remote, row: &ServerComposer, server: &Server) -> l
             }
             return Ok(Next::Silent);
         }
+        News::Newer(note) => {
+            if row.error.as_ref() != Some(&note) || row.silent_since.is_some() {
+                update!(this_wish(row).filter(ServerComposer::job_id.eq(job)) {
+                    error: Some(note),
+                    silent_since: None::<Timestamp>,
+                })
+                .await?;
+            }
+            return Ok(Next::Silent);
+        }
         News::NeverStarted(reason) => {
             settle(row, Some(job), Some(reason)).await?;
             return Ok(Next::Over);
@@ -298,8 +308,12 @@ async fn follow(remote: &dyn Remote, row: &ServerComposer, server: &Server) -> l
         }
     };
     let Some(error) = ended(&status) else {
-        if row.silent_since.is_some() {
-            update!(this_wish(row).filter(ServerComposer::job_id.eq(job)) { silent_since: None::<Timestamp> }).await?;
+        if row.silent_since.is_some() || row.error.is_some() {
+            update!(this_wish(row).filter(ServerComposer::job_id.eq(job)) {
+                error: None::<String>,
+                silent_since: None::<Timestamp>,
+            })
+            .await?;
         }
         return Ok(Next::Ask);
     };

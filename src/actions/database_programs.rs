@@ -627,6 +627,8 @@ enum Outcome {
     },
     /// Nobody knows what the server has. The job can have said why it failed.
     Unclear(Option<String>),
+    /// The agent is newer, and only an updated panel knows its answer.
+    Newer,
 }
 
 /// Asks the server about the job, and about what it has. This only looks: [`save`] writes.
@@ -658,6 +660,10 @@ async fn ask(connection: &Connection, server: &Server, added: &ServerDatabase) -
                 ));
             }
             Ok(_) => {}
+            Err(error) if jobs::newer(&error) => {
+                warn(error);
+                return (None, Outcome::Newer);
+            }
             Err(error) => {
                 if !jobs::lost(connection, &id, &error).await {
                     warn(error);
@@ -732,6 +738,14 @@ async fn save(
             (ProgramState::Failed, left, Some(reason))
         }
         Outcome::Unclear(Some(reason)) => (ProgramState::Unclear, same(), Some(reason)),
+        // However long it takes: the server answers, so it is not given up. A new try waits with the old job.
+        Outcome::Newer => {
+            let note = jobs::newer_note(&server.name);
+            if added.error.as_ref() != Some(&note) {
+                update!(running(added) { error: Some(note) }).await?;
+            }
+            return Ok(Next::Silent);
+        }
         // A person pressed "Try again" and waits.
         Outcome::Unclear(None) if added.sent_at.is_none() => {
             let reason = format!(
@@ -744,8 +758,8 @@ async fn save(
             let give_up = laravel::now()
                 .minus(php_versions::GIVE_UP_MINUTES.minutes())
                 .timestamp();
-            // The note about the silence was the last thing that changed.
-            if added.error.is_none() || added.updated_at > give_up {
+            let silent = php_versions::silent_since(server, added.error.as_deref(), added.updated_at);
+            if silent.is_none_or(|since| since > give_up) {
                 let note = php_versions::silent_note(&server.name);
                 if added.error.as_ref() != Some(&note) {
                     update!(running(added) { error: Some(note) }).await?;
@@ -1107,7 +1121,7 @@ pub async fn refresh(connection: &Connection, server: &Server) -> laravel::Resul
     if let Some(added) = ServerDatabase::on(server.id).await?.filter(ServerDatabase::failed) {
         let (job, outcome) = Box::pin(ask(connection, server, &added)).await;
         // While a lost job runs, what is missing can still come.
-        if !matches!(outcome, Outcome::Runs | Outcome::Unclear(None)) {
+        if !matches!(outcome, Outcome::Runs | Outcome::Unclear(None) | Outcome::Newer) {
             save(&added, server, job.as_ref(), outcome).await?;
             return Ok(());
         }

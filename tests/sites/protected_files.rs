@@ -66,6 +66,7 @@ fn server_says(shop: &Shop, own_prepend: bool, no_file: bool, hours: &[(u64, u64
                 unchecked: 2,
                 at_least: false,
             }),
+            ..Default::default()
         };
         (start - ago * HOUR, hour)
     });
@@ -86,8 +87,8 @@ fn refused_files(shop: &Shop, rows: Vec<Row>, files: Vec<RefusedFile>) {
     let seen = Seen {
         read_at: now(),
         cut: false,
-        rows,
-        files,
+        rows: rows.into(),
+        files: files.into(),
     };
     let seen = serde_json::to_string(&seen).unwrap();
     answers(shop, "protection.seen", FakeResponse::ok().stdout(seen));

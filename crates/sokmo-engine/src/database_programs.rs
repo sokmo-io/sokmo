@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::RemoteCommand;
 use crate::agent::HELPER;
 use crate::database::{DatabaseKind, DatabaseProgram};
-use crate::known::Known;
+use crate::known::{self, Known};
 use crate::look::UnitState;
 use crate::php::room::{database_beside_cache, database_cache};
 
@@ -85,7 +85,7 @@ pub struct DatabaseAnswer {
     /// One that has all its connections in use still answers.
     pub answers: bool,
     /// What systemd says about one that is silent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "known::one")]
     pub state: Option<UnitState>,
     /// Since when, in Unix seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]

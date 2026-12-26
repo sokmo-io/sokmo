@@ -278,6 +278,11 @@ pub fn unknown() -> FakeResponse {
     FakeResponse::ok().stdout(r#"{"answer":"unknown"}"#)
 }
 
+/// A kind of answer that only a newer agent has.
+pub fn from_the_future() -> FakeResponse {
+    FakeResponse::ok().stdout(r#"{"answer":"queued","place":2}"#)
+}
+
 pub fn sent_request(runner: &FakeRunner) -> JobRequest {
     let history = runner.history();
     let start = history.iter().find(|command| command.key == "job.start").unwrap();

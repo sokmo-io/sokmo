@@ -151,6 +151,9 @@ pub enum Through {
     Group(String),
     /// A rule for sudo in this file.
     File(String),
+    /// Something that only a newer agent knows, as it says it.
+    #[serde(untagged)]
+    Unknown(serde_json::Value),
 }
 
 /// A program that waits for connections, or for packets on UDP.

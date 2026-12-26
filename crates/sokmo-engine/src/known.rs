@@ -1,5 +1,6 @@
-//! Lists from an agent that may be newer than the reader.
+//! Answers from an agent that may be newer than the reader.
 
+use std::collections::BTreeMap;
 use std::ops::Deref;
 
 use serde::de::DeserializeOwned;
@@ -79,16 +80,65 @@ impl<'de, T: DeserializeOwned> Deserialize<'de> for Known<T> {
     }
 }
 
+/// For `#[serde(skip_serializing_if = "known::is_empty")]`.
+pub fn is_empty<T>(list: &Known<T>) -> bool {
+    list.items.is_empty()
+}
+
 /// The same for a single value, for `#[serde(default, deserialize_with = "known::one")]`: a word from
 /// the future counts as none.
 pub fn one<'de, T: DeserializeOwned, D: Deserializer<'de>>(deserializer: D) -> Result<Option<T>, D::Error> {
     Ok(serde_json::from_value(serde_json::Value::deserialize(deserializer)?).ok())
 }
 
+/// The same for a map: an entry with a word from the future on either side is left out. The second answer is
+/// whether there was one. The reader has to say so.
+pub fn map<K: DeserializeOwned + Ord, V: DeserializeOwned>(
+    entries: BTreeMap<String, serde_json::Value>,
+) -> (BTreeMap<K, V>, bool) {
+    let all = entries.len();
+    let known = entries.into_iter().filter_map(|(key, value)| {
+        let key = serde_json::from_value(serde_json::Value::String(key)).ok()?;
+        Some((key, serde_json::from_value(value).ok()?))
+    });
+    let known: BTreeMap<K, V> = known.collect();
+    let skipped = known.len() < all;
+    (known, skipped)
+}
+
+/// Why an answer of the agent could not be read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unread {
+    /// It is whole, and in a form that this version does not know: the agent is newer.
+    Newer,
+    /// It was cut off, or the agent did not write it.
+    Garbled,
+}
+
+/// Reads an answer of the agent.
+pub fn read<T: DeserializeOwned>(output: &str) -> Result<T, Unread> {
+    use serde_json::Value;
+
+    serde_json::from_str(output.trim()).map_err(|_| match serde_json::from_str(output.trim()) {
+        Ok(Value::Object(_) | Value::Array(_)) => Unread::Newer,
+        _ => Unread::Garbled,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::php::PhpVersion;
+
+    #[test]
+    fn a_whole_answer_in_a_new_form_is_not_one_that_was_cut_off() {
+        let of = read::<Known<PhpVersion>>;
+        assert_eq!(of(" [\"8.4\"]\n").unwrap().len(), 1);
+        assert_eq!(of(r#"{"versions":["8.4"]}"#), Err(Unread::Newer));
+        for text in ["", "[\"8.4\"", "Error: Unknown operation", "8.4", "null"] {
+            assert_eq!(of(text), Err(Unread::Garbled), "{text}");
+        }
+    }
 
     #[test]
     fn an_entry_from_the_future_is_left_out_and_counted() {

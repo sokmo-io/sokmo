@@ -704,6 +704,24 @@ async fn a_test_that_passed_before_the_stop_keeps_its_result(app: Application) -
     Ok(())
 }
 
+/// Only a newer agent knows what this end means. It is one, so the test does not run again.
+#[laravel::test(app = local_storage)]
+async fn a_test_with_an_unknown_end_keeps_it_when_a_deploy_comes(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Tests::new(app)).await?;
+    let test = Box::pin(it.due()).await?;
+    Box::pin(it.sent()).await?;
+    let merged = || answer("merged", "counting_rows", RUNNING);
+    let runner = FakeRunner::new();
+    runner.on_key("job.stop", merged());
+    restore_tests::make_way_for(&remote(&runner), &it.world.site).await;
+    assert_ne!(it.latest().await?.status, RestoreStatus::Queued);
+    let ended = Box::pin(it.told(merged())).await?;
+    // It says nothing against the backup either.
+    assert_eq!((ended.id, ended.status), (test.id, RestoreStatus::NotRun));
+    assert!(ended.error.unwrap().contains("Update Sokmo"));
+    Ok(())
+}
+
 /// A person's stop is final, also when a deploy asked first or asks later, and when no answer came.
 #[laravel::test(app = local_storage)]
 async fn a_test_that_a_person_stops_does_not_run_again_after_a_deploy(app: Application) -> laravel::Result<()> {

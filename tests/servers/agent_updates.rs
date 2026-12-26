@@ -92,6 +92,92 @@ async fn a_current_helper_is_left_alone(_app: Application) -> laravel::Result<()
     Ok(())
 }
 
+/// Its number changes when an answer means something else than before, so nothing it says can be trusted.
+#[laravel::test]
+async fn an_agent_with_a_newer_protocol_waits_for_an_update_of_the_panel(_app: Application) -> laravel::Result<()> {
+    let remote = support::FakeRemote::new();
+    let runner = remote.runner();
+    let says = |protocol: u32| FakeResponse::ok().stdout(format!("sokmo-agent 2.0.0 protocol {protocol} configured"));
+    runner.on(|command| command.key == "agent.version", says(2));
+    let mut server = agent_server().await?;
+    let connection = remote.connect(&server).await?;
+
+    assert_eq!(keep_current(&connection, &mut server).await?, None);
+    let error = Server::find_or_fail(server.id)
+        .await?
+        .agent_update_error
+        .unwrap_or_default();
+    assert!(error.contains("is newer than this Sokmo"), "{error}");
+    assert!(error.contains("Update Sokmo"), "{error}");
+    // An update of the agent would not help.
+    assert_eq!(runner.keys(), ["agent.version"]);
+
+    let remote = support::FakeRemote::new();
+    remote.runner().on(|command| command.key == "agent.version", says(1));
+    let connection = remote.connect(&server).await?;
+    assert_eq!(keep_current(&connection, &mut server).await?, Some((2, 0, 0)));
+    assert_eq!(Server::find_or_fail(server.id).await?.agent_update_error, None);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn upkeep_only_asks_an_agent_with_a_newer_protocol_for_its_version(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    support::speaks(&runner, 2);
+    let server = agent_server().await?;
+    let upkeep = || ServerUpkeep { server_id: server.id };
+
+    app.job(upkeep()).await.assert_succeeded();
+    assert_eq!(runner.keys(), ["agent.version"]);
+    app.job(upkeep()).await.assert_succeeded();
+    assert_eq!(runner.keys(), ["agent.version"; 2]);
+
+    // It ends with the version check, and in the same run.
+    support::speaks(&runner, 1);
+    app.job(upkeep()).await.assert_succeeded();
+    assert!(
+        runner.keys().contains(&"updates.status".to_owned()),
+        "{:?}",
+        runner.keys()
+    );
+    assert_eq!(Server::find_or_fail(server.id).await?.agent_update_error, None);
+    Ok(())
+}
+
+/// The update brings an agent that this panel does not understand, and its settings are not applied yet.
+#[laravel::test]
+async fn an_update_to_a_newer_protocol_is_not_configured(_app: Application) -> laravel::Result<()> {
+    let remote = support::FakeRemote::new();
+    let runner = remote.runner();
+    let updated = Arc::new(AtomicBool::new(false));
+    let (seen, old) = (updated.clone(), updated.clone());
+    runner.on(
+        move |command| {
+            let update = command.key == "agent.update";
+            seen.fetch_or(update, Ordering::SeqCst);
+            update
+        },
+        FakeResponse::ok(),
+    );
+    runner.on(
+        move |command| command.key == "agent.version" && !old.load(Ordering::SeqCst),
+        FakeResponse::ok().stdout("sokmo-agent 0.2.0 protocol 1 configured"),
+    );
+    runner.on_key(
+        "agent.version",
+        FakeResponse::ok().stdout("tuning_errors=2\nsokmo-agent 2.0.0 protocol 2 unconfigured"),
+    );
+    let mut server = agent_server().await?;
+    let connection = remote.connect(&server).await?;
+
+    assert_eq!(keep_current(&connection, &mut server).await?, None);
+    assert_eq!(runner.keys(), ["agent.version", "agent.update", "agent.version"]);
+    let error = Server::find_or_fail(server.id).await?.agent_update_error;
+    assert!(error.is_some_and(|error| error.contains("Update Sokmo")));
+    Ok(())
+}
+
 #[laravel::test]
 async fn a_failed_update_is_reported_and_retried_hourly(app: Application) -> laravel::Result<()> {
     let remote = support::FakeRemote::new();

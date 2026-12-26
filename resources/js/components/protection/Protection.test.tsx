@@ -61,6 +61,7 @@ const answer: ProtectionSeen = {
     since: ago(0.2),
     silence: null,
     cut: false,
+    unknown: false,
     lines: [tries],
     bars: null,
     busiest: [],
@@ -423,6 +424,26 @@ it('says when some of the numbers may be from before it was on', async () => {
     await show({ since: ago(9), hours: [{ ...early, at: ago(2) }, ...on.hours] });
     expect(text()).not.toContain(words);
     vi.useRealTimers();
+});
+
+it('never says "nobody" when the server counted something unknown', async () => {
+    const words = 'The server counted something that Sokmo did not know.';
+    const unknown = { at: now, through: 9, unknown: true };
+    for (const canManage of [true, false]) {
+        await show({ hours: [unknown] }, { seen: { lines: [], unknown: true }, canManage });
+        expect(text()).toContain(words);
+        expect(text()).not.toMatch(/nobody (was|so far)|\b0 requests|real numbers are higher/i);
+        await show({ hours: [{ ...unknown, wordpress: 4 }] }, { seen: { lines: [], unknown: true }, canManage });
+        expect(text()).toContain('4 requests refused');
+        expect(text()).toContain(words);
+    }
+    // The page can be older than what the server says now.
+    await show({ hours: [{ at: now, through: 9 }] }, { seen: { lines: [], unknown: true } });
+    expect(text()).toContain(words);
+    expect(text()).not.toMatch(/nobody (was|so far)|refused nobody/i);
+    await show({ mode: 'watch', watch: over, hours: [unknown] }, { seen: { lines: [] } });
+    expect(text()).toContain(`Watch is over. ${words}`);
+    expect(text()).not.toMatch(/nobody (was|so far)|refused nobody/i);
 });
 
 it('says how often the numbers come', async () => {

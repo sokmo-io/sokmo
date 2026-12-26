@@ -4,6 +4,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use sokmo_engine::php::jobs;
 
+use crate::kept_answers::keep;
 use crate::tests::spec;
 
 const NOW: PhpVersion = PhpVersion::V8_4;
@@ -499,6 +500,7 @@ fn a_status_names_the_sites_whose_units_run_a_version() {
         .units
         .set("/etc/systemd/system/app-2-worker@.service\n/etc/systemd/system/other.service\n");
     let status = fixture.php().status(&records).unwrap();
+    keep("php-status", &status);
     assert_eq!(
         status.versions.iter().find(|php| php.version == NOW).unwrap(),
         &InstalledPhp {

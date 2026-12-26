@@ -7,6 +7,16 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+**A server whose agent is newer than Sokmo no longer looks broken.** The agent can be newer than the panel, and then it
+may say something that the panel does not know. Sokmo took that for a refusal or for a server that is away, and could end
+a build, an installation, a backup or a deploy that went on there. Now it says that the agent is newer and that Sokmo
+needs an update, ends nothing, and shows the rest of the answer. A job that ended in an unknown way is never a success.
+An agent with a newer protocol number is only asked for its version until Sokmo is updated, and the page of the server
+and every action on it say so. When the server counted something that Sokmo does not know, Protection says that instead
+of "Nobody was refused". The real answers of the agents 0.16.0 and 0.17.0 are kept as files, and a test reads all of
+them. [Which panel works with which agent](docs/supported-versions.md#which-panel-works-with-which-agent) is written
+down now ([#734](https://github.com/sokmo-io/sokmo/issues/734)).
+
 **A security release of the panel shows at once, and as urgent.** A release can say that it closes a security problem:
 since which version, and what could happen, in one sentence. The panel believes it only when the signature of the release
 covers it, with the same key that an update checks. A panel that has the problem then shows a red notice with the way to

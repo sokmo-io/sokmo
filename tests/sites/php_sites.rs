@@ -2275,6 +2275,136 @@ async fn a_worker_lets_go_of_a_server_that_does_not_answer(app: Application) -> 
 }
 
 #[laravel::test]
+async fn an_answer_of_a_newer_agent_does_not_end_a_change(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let site = live(&team, "0.15.0").await?;
+    let newer = support::backups::from_the_future;
+    ask(&app, &owner, &site, "8.5").await.assert_redirect();
+    let runner = support::backups::server("0.15.0");
+    runner.on_key("job.start", newer());
+    runner.on_key("job.status", support::backups::unknown());
+    let (sent, again) = step(&newest().await?, &runner).await?;
+    assert!(again && sent.state == PhpChangeState::Running);
+
+    let runner = support::backups::server("0.15.0");
+    runner.on_key("job.status", newer());
+    for hours in [0, 3, 3] {
+        app.travel(hours.hours());
+        let (change, again) = step(&sent, &runner).await?;
+        assert!(again && change.state == PhpChangeState::Running);
+        let note = change.error.unwrap();
+        assert!(
+            note.contains("is newer than this Sokmo") && note.contains("Update Sokmo"),
+            "{note}"
+        );
+    }
+    // The silence of a server counts from its own beginning.
+    app.travel(3.hours());
+    let silent = support::FakeRemote::new().refusing("Connection timed out");
+    Box::pin(php_versions::advance(&silent, sent.id)).await?;
+    let mut change = newest().await?;
+    assert_eq!(change.state, PhpChangeState::Running);
+    assert!(change.error.as_ref().unwrap().contains("cannot reach"));
+
+    // The same for the removal of the version that a failed try left.
+    update!(change {
+        state: PhpChangeState::Failed,
+        error: None::<String>,
+        leftover: Some(PhpLeftover::Removing),
+        removal_job_id: Some(laravel::str::uuid7()),
+        removal_sent_at: Some(laravel::now().timestamp()),
+    })
+    .await?;
+    for hours in [0, 3, 3] {
+        app.travel(hours.hours());
+        let (change, again) = step(&change, &runner).await?;
+        assert!(again && change.leftover == Some(PhpLeftover::Removing));
+        assert!(change.removal_error.unwrap().contains("is newer than this Sokmo"));
+    }
+    Ok(())
+}
+
+/// The server writes a job down only after its preparations, so it does not know the one that it just queued.
+#[laravel::test]
+async fn a_queued_installation_has_time_to_arrive(app: Application) -> laravel::Result<()> {
+    let (_, team) = support::owner().await?;
+    for arrives in [true, false] {
+        let site = new_site(&team).await?;
+        let runner = support::FakeRemote::new().install(&app);
+        let usual = |runner: &FakeRunner| {
+            runner.on_key("agent.version", FakeResponse::ok().stdout(AGENT));
+            runner.on_key("site.database.sign_in", FakeResponse::ok().stdout("1"));
+        };
+        runner.on_key("php.status", versions(&["8.5"], None));
+        runner.on_key("job.start", support::backups::from_the_future());
+        runner.on_key("job.status", support::backups::unknown());
+        usual(&runner);
+        let setup = Box::pin(app.job(SetUpSite { site: site.clone() }).into_future());
+        let later = async {
+            while !runner.keys().contains(&"job.status".to_owned()) {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            if arrives {
+                runner.forget_answers();
+                runner.on_key("job.status", job("install_php", "succeeded", "installing", json!({})));
+                runner.on_key("php.status", versions(&["8.4", "8.5"], None));
+                usual(&runner);
+            } else {
+                app.travel(4.minutes());
+            }
+        };
+        let (done, ()) = tokio::join!(setup, later);
+        done.assert_succeeded();
+        let site = Site::find_or_fail(site.id).await?;
+        let error = site.setup_error.unwrap_or_default();
+        if arrives {
+            assert_eq!(site.setup_status, SetupStatus::Ok, "{error}");
+        } else {
+            assert!(error.contains("The server did not accept the job"), "{error}");
+        }
+        assert_eq!(runner.keys().iter().filter(|key| *key == "job.start").count(), 1);
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_answer_of_a_newer_agent_does_not_end_the_setup_of_a_site(app: Application) -> laravel::Result<()> {
+    let (_, team) = support::owner().await?;
+    let site = new_site(&team).await?;
+    let runner = support::FakeRemote::new().install(&app);
+    let usual = |runner: &FakeRunner| {
+        runner.on_key("agent.version", FakeResponse::ok().stdout(AGENT));
+        runner.on_key("site.database.sign_in", FakeResponse::ok().stdout("1"));
+    };
+    runner.on_key("php.status", versions(&["8.5"], None));
+    runner.on_key("job.start", support::backups::from_the_future());
+    runner.on_key("job.status", support::backups::from_the_future());
+    usual(&runner);
+    let setup = Box::pin(app.job(SetUpSite { site: site.clone() }).into_future());
+    let later = async {
+        while !runner.keys().contains(&"job.status".to_owned()) {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let lines = php_versions::install_output(&Site::find_or_fail(site.id).await?).await;
+        runner.forget_answers();
+        runner.on_key("job.status", job("install_php", "succeeded", "installing", json!({})));
+        runner.on_key("php.status", versions(&["8.4", "8.5"], None));
+        usual(&runner);
+        Ok::<_, laravel::Error>(lines)
+    };
+    let (done, lines) = tokio::join!(setup, async {
+        tokio::time::timeout(std::time::Duration::from_secs(20), later).await
+    });
+    done.assert_succeeded();
+    let site = Site::find_or_fail(site.id).await?;
+    assert_eq!(site.setup_status, SetupStatus::Ok, "{:?}", site.setup_error);
+    let lines = lines.expect("the server was not asked again")?;
+    assert!(lines.last().unwrap().text.contains("is newer than this Sokmo"));
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_change_that_the_site_has_already_is_done(app: Application) -> laravel::Result<()> {
     let _queue = queue::fake();
     let (owner, team) = support::owner().await?;

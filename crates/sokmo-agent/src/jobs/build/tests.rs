@@ -344,6 +344,10 @@ fn a_good_build_leaves_a_checked_release_the_kept_packages_and_nothing_else() {
         "{:?}",
         machine.log()
     );
+    let log = machine.dir.path().join(format!("jobs/{ID}.log"));
+    crate::kept_answers::keep("build-log", &log::read(&log, 0).unwrap());
+    let answer = sokmo_engine::job::JobAnswer::Job(status.clone());
+    crate::kept_answers::keep("build-status", &answer);
     let report = status.build.unwrap();
     let release = report.release.unwrap();
     assert_eq!(release.bytes, 7);

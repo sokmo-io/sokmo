@@ -222,6 +222,9 @@ struct ServerDetail {
     agent_version: Option<String>,
     /// Why the last agent update failed.
     agent_update_error: Option<String>,
+    /// Its agent speaks a newer protocol than this panel.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    agent_too_new: bool,
     tuning_error: Option<String>,
     /// The oldest agent this panel works with, such as 0.3.0.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1001,6 +1004,7 @@ impl ServerDetail {
         programs: Vec<ServerProgram>,
     ) -> Self {
         let setup_waits = server.setup_waits();
+        let agent_too_new = server.newer_agent().is_some();
         let programs_there = if server.status == ServerStatus::Ready {
             Vec::new()
         } else {
@@ -1027,6 +1031,7 @@ impl ServerDetail {
             provision_error: server.provision_error,
             ssh_user: server.ssh_user,
             switching_agent: server.switching_agent,
+            agent_too_new,
             agent_error: server.agent_error,
             agent_version: server.agent_version,
             os_version: server.os_version,

@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use sokmo_engine::updates::{UpdatesState, WaitingKind};
 
 use super::*;
+use crate::kept_answers::keep;
 use crate::listen::Hear;
 use crate::tests::spec;
 
@@ -446,6 +447,7 @@ fn what_waits_is_counted_again_only_after_a_change() {
     fixture.server.plan.set(ONE);
     fixture.updates().look().unwrap();
     let status = fixture.status();
+    keep("updates-status", &status);
     assert_eq!(status.state(0), UpdatesState::Behind);
     let waiting = status.waiting.unwrap();
     assert_eq!(

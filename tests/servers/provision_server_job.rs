@@ -493,7 +493,8 @@ async fn incompatible_helper_keeps_the_bootstrap_identity(app: Application) -> l
     assert_eq!(failed.ssh_user, "root");
     assert_eq!(failed.provision_step, 7);
     assert_eq!(statuses(&failed).await?[7], StepStatus::Failed);
-    assert!(failed.provision_error.unwrap().contains("incompatible"));
+    let error = failed.provision_error.unwrap();
+    assert!(error.contains("is newer than this Sokmo. Update Sokmo"), "{error}");
     assert_eq!(runner.keys().last().unwrap(), "agent.version");
     Ok(())
 }

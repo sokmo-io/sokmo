@@ -84,7 +84,12 @@ async fn capture_output(runner: &dyn Runner, command: &RemoteCommand, data: bool
 pub fn never_ran(error: &laravel::Error) -> bool {
     matches!(
         error.downcast_ref::<RunnerError>(),
-        Some(RunnerError::Spawn { .. } | RunnerError::Invalid(_) | RunnerError::HostKeyMismatch { .. })
+        Some(
+            RunnerError::Refused(_)
+                | RunnerError::Spawn { .. }
+                | RunnerError::Invalid(_)
+                | RunnerError::HostKeyMismatch { .. }
+        )
     )
 }
 

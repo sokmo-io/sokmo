@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use sokmo_engine::certificate::Obstacle;
 
 use super::*;
+use crate::kept_answers::keep;
 
 #[derive(Default)]
 struct Server {
@@ -105,6 +106,7 @@ fn nginx_answers_from_the_files_of_the_names_and_nothing_else() {
     ]);
     let known = why(&server, &asked).unwrap();
     assert_eq!(known.len(), 2, "{known:?}");
+    keep("certificates-why", &known);
     assert_eq!(
         (known[0].tried, known[0].next),
         (Some(1_700_000_000), Some(1_700_000_900))
@@ -165,6 +167,7 @@ fn caddy_answers_from_the_newest_try_in_its_log() {
         ),
     ]);
     let known = why(&server, &names(&["shop.example.com", "blog.example.com"])).unwrap();
+    keep("certificates-why.caddy", &known);
     assert_eq!(
         known,
         [NoCertificate {

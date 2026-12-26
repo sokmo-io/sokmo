@@ -68,6 +68,7 @@ const answer = (named: RefusedFile[]): ProtectionSeen => ({
     since: ago(0.2),
     silence: null,
     cut: false,
+    unknown: false,
     lines: named.length > 0 ? [line] : [],
     files: named,
     bars: null,

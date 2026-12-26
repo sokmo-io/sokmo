@@ -4,13 +4,16 @@
 use serde::{Deserialize, Serialize};
 
 use crate::database::DatabaseKind;
+use crate::known;
 
 /// The answer of `site look`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SiteLook {
     /// The server's own web server, such as Nginx.
+    #[serde(default, deserialize_with = "known::one")]
     pub web_server: Option<UnitLook>,
     /// The unit that runs the app.
+    #[serde(default, deserialize_with = "known::one")]
     pub app: Option<UnitLook>,
     /// The HTTP status that the app gives on its own socket or port, without the web server. `0` when it
     /// gives none in time.
@@ -18,7 +21,7 @@ pub struct SiteLook {
     /// PostgreSQL on this server. `None` for a site that has its data here in another program.
     pub postgres: Option<PostgresLook>,
     /// That other program on this server.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "known::one")]
     pub database: Option<DatabaseLook>,
     /// What the database says to the app's own login. `None` when the app names no database that this
     /// agent knows.
@@ -106,7 +109,8 @@ pub enum LoginLook {
     NotReachable,
     /// Every connection is in use.
     TooManyConnections,
-    /// It could not be tried, or the answer was another one.
+    /// It could not be tried, or the answer was another one. Also a word from a newer agent.
+    #[serde(other)]
     Unknown,
 }
 

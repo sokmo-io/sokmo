@@ -81,6 +81,9 @@ pub(super) fn agent_refusal(server: &Server, what: &str, minimum: AgentVersion) 
             format!("{what} the Sokmo agent, and {name} still works over root. Switch it on its server page first.")
         });
     }
+    if let Some(newer) = server.newer_agent() {
+        return Some(newer);
+    }
     let has = parse_version(&format!("sokmo-agent {}", server.agent_version.as_deref()?))?;
     (has < minimum).then(|| {
         format!(
@@ -251,6 +254,8 @@ pub async fn install(connection: &Connection, server: &str, site: &Site, version
     let mut lost = 0;
     let mut seen = 0;
     let mut sent = false;
+    // Since when the server may still write it down: its answer to the start was unknown.
+    let mut arrives = None;
     let failed = |reason: String| laravel::Error::msg(format!("Could not install PHP {version}. {reason}"));
     loop {
         let answer = if sent {
@@ -267,7 +272,7 @@ pub async fn install(connection: &Connection, server: &str, site: &Site, version
                     )));
                     show(site, &lines).await;
                 }
-                (sent, lost) = (true, 0);
+                (sent, lost, arrives) = (true, 0, None);
                 let before = seen;
                 seen = hear(&mut lines, &job, seen);
                 if seen != before {
@@ -292,10 +297,26 @@ pub async fn install(connection: &Connection, server: &str, site: &Site, version
                     show(site, &lines).await;
                 }
             }
-            Ok(JobAnswer::Unknown) if sent => {
+            Ok(JobAnswer::Unknown)
+                if arrives.is_some_and(|since: Timestamp| {
+                    since > laravel::now().minus(jobs::ARRIVAL_MINUTES.minutes()).timestamp()
+                }) =>
+            {
+                lost = 0;
+            }
+            Ok(JobAnswer::Unknown) if sent && arrives.is_none() => {
                 return Err(failed("The server no longer knows the job. Try again.".into()));
             }
             Ok(JobAnswer::Unknown) => return Err(failed("The server did not accept the job. Try again.".into())),
+            Err(error) if jobs::newer(&error) => {
+                arrives = (!sent).then(|| laravel::now().timestamp());
+                (sent, lost) = (true, 0);
+                let text = jobs::newer_note(server);
+                if lines.last().is_none_or(|last| last.text != text) {
+                    lines.push(step(text));
+                    show(site, &lines).await;
+                }
+            }
             Err(error) => {
                 lost += 1;
                 if !sent || lost >= LOST_ANSWERS {
@@ -304,9 +325,12 @@ pub async fn install(connection: &Connection, server: &str, site: &Site, version
             }
         }
         if begun.elapsed() > INSTALL_WAIT {
-            return Err(failed(format!(
-                "{server} was not done after 15 minutes. Try the setup again later."
-            )));
+            let newer = jobs::newer_note(server);
+            return Err(failed(if lines.last().is_some_and(|last| last.text == newer) {
+                format!("{newer} Then try the setup again.")
+            } else {
+                format!("{server} was not done after 15 minutes. Try the setup again later.")
+            }));
         }
         tokio::time::sleep(PAUSE).await;
     }
@@ -893,8 +917,7 @@ async fn follow(remote: &dyn Remote, change: SitePhpChange, site: &Site, server:
         return Ok(Next::Over);
     };
     let sent = change.sent_at.unwrap_or(change.updated_at);
-    // The note about the silence was the last thing that changed.
-    let silent = change.error.is_some().then_some(change.updated_at);
+    let silent = silent_since(server, change.error.as_deref(), change.updated_at);
     let (connection, news) = Box::pin(ask(remote, server, job, sent, silent)).await;
     let status = match news {
         News::Job(status) => status,
@@ -912,7 +935,7 @@ async fn follow(remote: &dyn Remote, change: SitePhpChange, site: &Site, server:
             Box::pin(settle(id, End::failed(reason))).await?;
             return Ok(Next::Over);
         }
-        News::Silent(note) => {
+        News::Silent(note) | News::Newer(note) => {
             if change.error.as_ref() != Some(&note) {
                 update!(running(&change) { error: Some(note) }).await?;
             }
@@ -1003,6 +1026,9 @@ pub(super) enum News {
     NeverStarted(String),
     /// The server cannot be reached now.
     Silent(String),
+    /// The server answers in a way that only a newer panel knows. That says nothing about the job, so the panel goes
+    /// on asking, however long it takes.
+    Newer(String),
     /// It could not be reached for so long that the panel stops asking.
     Lost,
 }
@@ -1058,7 +1084,9 @@ async fn ask_with(
         Ok(_) => News::NeverStarted(format!("{name} does not know this job. It never started there.")),
         Err(error) => {
             tracing::warn!(%job, %error, "could not read a job");
-            if silent.is_some_and(|since| since <= ago(GIVE_UP_MINUTES)) {
+            if jobs::newer(&error) {
+                News::Newer(jobs::newer_note(name))
+            } else if silent.is_some_and(|since| since <= ago(GIVE_UP_MINUTES)) {
                 News::Lost
             } else {
                 News::Silent(silent_note(name))
@@ -1070,6 +1098,12 @@ async fn ask_with(
 
 pub(super) fn silent_note(server: &str) -> String {
     format!("Sokmo cannot reach {server} right now. The work goes on there, and Sokmo keeps asking.")
+}
+
+/// Since when a server is silent, by the note on the work, which was the last thing that changed then. Another note
+/// says that the server answered.
+pub(super) fn silent_since(server: &Server, note: Option<&str>, changed: Timestamp) -> Option<Timestamp> {
+    (note == Some(silent_note(&server.name).as_str())).then_some(changed)
 }
 
 fn running(change: &SitePhpChange) -> db::Builder<SitePhpChange> {

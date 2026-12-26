@@ -299,6 +299,59 @@ async fn composer_is_changed_between_builds_and_goes_back(app: Application) -> l
 }
 
 #[laravel::test]
+async fn an_answer_of_a_newer_agent_does_not_end_a_change_of_composer(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (user, team) = team().await?;
+    let site = shop(&team).await?;
+    let remote = server_that_builds();
+    let mut server = Server::find_or_fail(site.server_id).await?;
+    update!(server {
+        host_key: "ssh-ed25519 AAAA"
+    })
+    .await?;
+    create!(ServerComposer {
+        server_id: server.id,
+        version: "2.9.3",
+        before: Some("2.8.12".to_owned()),
+        chosen: false,
+    })
+    .await?;
+    app.put(format!("/servers/{}/composer", server.public_id))
+        .acting_as(&user)
+        .json(json!({ "version": "2.8.12" }))
+        .await
+        .assert_redirect();
+    let newer = crate::support::backups::from_the_future;
+    now(
+        &remote.runner,
+        [
+            ("build.start", newer()),
+            ("build.status", FakeResponse::ok().stdout(r#"{"answer":"unknown"}"#)),
+        ],
+    );
+    assert_eq!(server_composers::advance(&remote, server.id).await?, Next::Ask);
+
+    let updates = format!("/servers/{}/updates", server.public_id);
+    now(&remote.runner, [("build.status", newer())]);
+    for hours in [0, 3, 3] {
+        app.travel(hours.hours());
+        assert_eq!(server_composers::advance(&remote, server.id).await?, Next::Silent);
+        let shown = props(&app, &user, &updates).await["composer"].clone();
+        assert_eq!(shown["changing"], "before");
+        let note = shown["error"].as_str().unwrap();
+        assert!(
+            note.contains("is newer than this Sokmo") && note.contains("Update Sokmo"),
+            "{note}"
+        );
+    }
+    now(&remote.runner, []);
+    assert_eq!(server_composers::advance(&remote, server.id).await?, Next::Ask);
+    let shown = props(&app, &user, &updates).await["composer"].clone();
+    assert_eq!((&shown["changing"], &shown["error"]), (&json!("before"), &Value::Null));
+    Ok(())
+}
+
+#[laravel::test]
 async fn the_page_knows_the_newest_composer_2_and_who_decides(app: Application) -> laravel::Result<()> {
     let _queue = queue::fake();
     let (user, team) = team().await?;

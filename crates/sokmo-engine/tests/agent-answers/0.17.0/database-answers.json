@@ -1,0 +1,10 @@
+{
+"uptime":86400,
+"busy":false,
+"programs":[
+{
+"kind":"postgresql",
+"answers":true},
+{
+"kind":"mysql",
+"answers":true}]}
