@@ -324,7 +324,8 @@ export interface ServerDetail extends Omit<ServerSummary, 'sites'> {
         checks?: [string, StepStatus][];
         active: boolean;
         host_changed?: boolean;
-        confirmation?: { source?: string; address?: string; nonce?: string };
+        /** `own`: only when the server has no public address, the ones it has. Empty for who may not answer. */
+        confirmation?: { source?: string; address?: string; port?: number; own?: string[]; nonce?: string };
         failures: string[];
     } | null;
     ssh_port?: number;

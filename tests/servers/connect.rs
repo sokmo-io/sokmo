@@ -1505,6 +1505,208 @@ async fn a_mismatched_source_requires_an_owner_to_confirm_this_report(app: Appli
     Ok(())
 }
 
+/// The report of a server whose public address is translated outside it.
+fn translated(key: &str) -> Value {
+    let mut body = report();
+    body["ipv4"] = Value::Null;
+    body["ipv6"] = Value::Null;
+    body["private_ipv4"] = Value::Null;
+    body["addresses"] = json!(["10.128.0.2"]);
+    body["ports"] = json!([22]);
+    body["root_keys"] = json!([key]);
+    body["signed_in_keys"] = json!([key]);
+    body
+}
+
+async fn send(app: &Application, url: &str, source: &str, body: &Value) -> Value {
+    let answer = app
+        .post(format!("{url}/report"))
+        .header("x-forwarded-proto", "https")
+        .header("x-forwarded-for", source)
+        .json(body.clone())
+        .await;
+    answer.assert_ok();
+    answer.json()
+}
+
+#[laravel::test(app=panel)]
+async fn an_address_that_the_server_does_not_see_is_used_after_an_owner_confirmed_it(
+    app: Application,
+) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (user, _) = support::owner().await?;
+    let key = saved_key(&user).await?;
+    let (server, url) = command(&app, &user).await?;
+    let path = format!("/servers/{}", server.public_id);
+    let confirm = format!("{path}/connect/confirm");
+    let mut body = translated(&key.fingerprint);
+    body["ports"] = json!([2222, 22]);
+    let there = (
+        "198.51.100.7".to_owned(),
+        2222,
+        body["host_key"].as_str().map(str::to_owned),
+    );
+    let remote = support::FakeRemote::new();
+    let (connections, tried) = (remote.connections.clone(), remote.tried.clone());
+    remote.install(&app);
+
+    // The key goes on the server first, so that the panel can look at the address later.
+    body["asks"] = json!(true);
+    body["installed"] = json!(false);
+    assert_eq!(send(&app, &url, "198.51.100.7", &body).await["add_key"], true);
+    body["asks"] = json!(false);
+    body["installed"] = json!(true);
+    let answer = send(&app, &url, "198.51.100.7", &body).await;
+    assert_eq!((&answer["proceed"], &answer["answer"]), (&json!(false), &json!(true)));
+    let page = app.get(&path).acting_as(&user).await;
+    let props = page.assert_ok().assert_inertia();
+    props
+        .equals("server.ip_address", "0.0.0.0")
+        .equals("server.connection.confirmation.source", "198.51.100.7")
+        .equals("server.connection.confirmation.address", "198.51.100.7")
+        .equals("server.connection.confirmation.port", 2222)
+        .equals("server.connection.confirmation.own", json!(["10.128.0.2"]))
+        .equals("server.connection.failures", json!([]));
+    let nonce = props.page().props["server"]["connection"]["confirmation"]["nonce"].clone();
+    app.post(&confirm)
+        .acting_as(&user)
+        .json(json!({"nonce":"stale"}))
+        .await
+        .assert_status(422);
+    let unchanged = async || {
+        let waiting = Server::find_or_fail(server.id).await?;
+        assert_eq!(waiting.status, ServerStatus::Waiting);
+        assert!(waiting.ip_address.is_unspecified() && waiting.host_key.is_none());
+        queue.assert_nothing_pushed();
+        Ok::<(), laravel::Error>(())
+    };
+    unchanged().await?;
+    // Nobody confirmed it yet, so the panel went nowhere.
+    assert_eq!(connections.load(std::sync::atomic::Ordering::Relaxed), 0);
+    assert!(tried.lock().unwrap().is_empty());
+
+    // The way out of a private network can be another machine, or one without SSH.
+    let mut rebuilt = support::FakeRemote::new();
+    rebuilt.rebuilt = Some(server.id);
+    for (remote, reason) in [
+        (rebuilt, "Another machine answers at 198.51.100.7"),
+        (
+            support::FakeRemote::new().refusing("ssh: connect to host 198.51.100.7 port 2222: Connection timed out"),
+            "Sokmo can’t sign in at 198.51.100.7, port 2222",
+        ),
+    ] {
+        let asked = remote.asked.clone();
+        remote.install(&app);
+        let refused = app.post(&confirm).acting_as(&user).json(json!({"nonce":nonce})).await;
+        refused.assert_status(422);
+        let message = refused.json()["errors"]["address"][0].to_string();
+        assert!(message.contains(reason), "{message}");
+        assert_eq!(asked.lock().unwrap().as_slice(), std::slice::from_ref(&there));
+        unchanged().await?;
+    }
+
+    let remote = support::FakeRemote::new();
+    let asked = remote.asked.clone();
+    let runner = remote.install(&app);
+    app.post(&confirm)
+        .acting_as(&user)
+        .json(json!({"nonce":nonce}))
+        .await
+        .assert_redirect_to(&path);
+    // Only the server that sent the report has this key.
+    assert_eq!(*asked.lock().unwrap(), [there]);
+    assert_eq!(runner.keys(), ["server.sign_in"]);
+    let saved = Server::find_or_fail(server.id).await?;
+    assert_eq!(
+        (saved.ip_address.to_string().as_str(), saved.ssh_port),
+        ("198.51.100.7", 2222)
+    );
+    assert_eq!(saved.second_ip_address, None);
+    assert_eq!(saved.host_key.as_deref(), body["host_key"].as_str());
+    assert_eq!(saved.status, ServerStatus::Provisioning);
+    queue.assert_pushed_times::<ProvisionServer>(1);
+    Ok(())
+}
+
+#[laravel::test(app=panel)]
+async fn a_server_without_a_public_address_hears_what_was_found(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let (user, _) = support::owner().await?;
+    let (server, url) = command(&app, &user).await?;
+    let path = format!("/servers/{}", server.public_id);
+    let mut body = translated("");
+    body["root_keys"] = json!([]);
+    body["signed_in_keys"] = json!([]);
+    let failures = async || {
+        let page = app.get(&path).acting_as(&user).await;
+        page.assert_ok().assert_inertia().page().props["server"]["connection"]["failures"].clone()
+    };
+    // The panel and the server share a private network, so no public address was seen at all.
+    let answer = send(&app, &url, "10.128.0.9", &body).await;
+    assert_eq!(
+        (&answer["connected"], &answer["retryable"]),
+        (&json!(false), &json!(true))
+    );
+    assert_eq!(
+        failures().await,
+        json!([
+            "Sokmo found only 10.128.0.2 on this server, and no public address. Give it one, or enter its details by hand."
+        ])
+    );
+    body["addresses"] = json!([]);
+    send(&app, &url, "10.128.0.9", &body).await;
+    assert_eq!(
+        failures().await,
+        json!(["Sokmo found no public address on this server. Give it one, or enter its details by hand."])
+    );
+
+    // Another check failed: the address that was only seen is not kept, because nobody confirmed it.
+    body["free_mb"] = json!(100);
+    send(&app, &url, "198.51.100.7", &body).await;
+    assert_eq!(failures().await, json!(["Free up at least 2 GB of disk space."]));
+    assert!(Server::find_or_fail(server.id).await?.ip_address.is_unspecified());
+
+    // The details by hand take the place of the report that failed.
+    app.put(&path)
+        .acting_as(&user)
+        .form([("name", "inside"), ("ip_address", "10.128.0.2"), ("ssh_port", "22")])
+        .await
+        .assert_redirect_to(&path);
+    let saved = Server::find_or_fail(server.id).await?;
+    assert_eq!(saved.ip_address.to_string(), "10.128.0.2");
+    assert!(ConnectToken::for_server(server.id).await?.is_none());
+    queue.assert_nothing_pushed();
+    Ok(())
+}
+
+#[laravel::test(app=panel)]
+async fn another_address_by_hand_ends_the_question_about_the_one_that_was_seen(
+    app: Application,
+) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (user, _) = support::owner().await?;
+    let (server, url) = command(&app, &user).await?;
+    let path = format!("/servers/{}", server.public_id);
+    let mut body = translated("");
+    body["root_keys"] = json!([]);
+    body["signed_in_keys"] = json!([]);
+    send(&app, &url, "198.51.100.7", &body).await;
+    let token = ConnectToken::for_server(server.id).await?.unwrap();
+    assert!(token.confirmation().is_some());
+    app.put(&path)
+        .acting_as(&user)
+        .form([("name", "web"), ("ip_address", "203.0.113.20"), ("ssh_port", "2222")])
+        .await
+        .assert_redirect_to(&path);
+    let saved = Server::find_or_fail(server.id).await?;
+    assert_eq!(
+        (saved.ip_address.to_string().as_str(), saved.ssh_port),
+        ("203.0.113.20", 2222)
+    );
+    assert!(ConnectToken::for_server(server.id).await?.is_none());
+    Ok(())
+}
+
 #[laravel::test(app=panel)]
 async fn install_commands_only_reuse_drafts_in_the_requested_project(app: Application) -> laravel::Result<()> {
     use app::models::Project;

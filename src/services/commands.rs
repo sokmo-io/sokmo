@@ -117,6 +117,17 @@ pub fn connect_checks() -> &'static str {
     checks
 }
 
+/// Does nothing. An answer shows that the panel can sign in.
+pub fn sign_in() -> RemoteCommand {
+    RemoteCommand {
+        key: "server.sign_in".into(),
+        display: "sign in".into(),
+        stdin: None,
+        timeout: Duration::from_secs(15),
+        script: "true\n".into(),
+    }
+}
+
 /// Which keys signed in on the server lately, one on a line.
 pub fn signed_in_keys() -> RemoteCommand {
     RemoteCommand {
