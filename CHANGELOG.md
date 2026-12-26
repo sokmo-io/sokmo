@@ -2207,7 +2207,7 @@ is older than the version it needs and records each update in the Diary.
 
 Each published version is also a [release on GitHub](https://github.com/sokmo-io/sokmo/releases).
 
-### 0.17.0 — not published
+### 0.17.0 — 2026-12-27
 
 - A new database in PostgreSQL is always in UTF-8. When PostgreSQL itself was made in another encoding, the database gets
   the locale `C.UTF-8`; otherwise it is a copy of `template1`, as before. A restored database has the encoding and locale

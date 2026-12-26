@@ -1,6 +1,6 @@
 # Roadmap
 
-> Updated 2026-12-24. Each version is published only after it has been used on real apps. Each item is tracked as an issue on the [roadmap board](https://github.com/orgs/sokmo-io/projects/2).
+> Updated 2026-12-26. Each version is published only after it has been used on real apps. Each item is tracked as an issue on the [roadmap board](https://github.com/orgs/sokmo-io/projects/2).
 
 ## v0.1: own use (done)
 
@@ -18,7 +18,7 @@
 - Caddy or Nginx, chosen when you add a server ([#52](https://github.com/sokmo-io/sokmo/issues/52), [#373](https://github.com/sokmo-io/sokmo/issues/373))
 - A new site filled in from its repository ([#237](https://github.com/sokmo-io/sokmo/issues/237))
 - Backups to S3-compatible storage, with a restore test every week ([#5](https://github.com/sokmo-io/sokmo/issues/5))
-- Deploys without a gap: the new release starts beside the old one ([#173](https://github.com/sokmo-io/sokmo/issues/173))
+- Deploys without a gap for PHP sites: the new release answers before visitors get it
 - Work that keeps running on the server when the panel is away ([#172](https://github.com/sokmo-io/sokmo/issues/172))
 - Monitoring: CPU, memory and disk, plus `/up` alerts
 - A check of all sites after an automatic update, with what changed ([#453](https://github.com/sokmo-io/sokmo/issues/453))
@@ -30,6 +30,7 @@
 
 ## v0.3: move your app in, and sleep
 
+- Deploys without a gap for Rust and Go apps too: the new release starts beside the old one ([#173](https://github.com/sokmo-io/sokmo/issues/173))
 - MySQL and MariaDB beside PostgreSQL ([#50](https://github.com/sokmo-io/sokmo/issues/50))
 - Redis for the queue, cache and sessions of apps that use it, such as those with Horizon ([#49](https://github.com/sokmo-io/sokmo/issues/49))
 - Uploaded files in the backups, not only the database ([#265](https://github.com/sokmo-io/sokmo/issues/265))
