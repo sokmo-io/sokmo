@@ -137,7 +137,7 @@ function AcceptedItem({ server, accepted }: { server: string; accepted: Security
     const [from, to] = [new Date(accepted.at).getTime(), new Date(accepted.until).getTime()];
     const passed = Math.min(100, Math.max(0, ((now - from) / (to - from)) * 100));
     return (
-        <li className="grid items-center gap-x-6 gap-y-3 px-3.5 pt-1.5 pb-4 not-first:border-t not-first:border-line-muted not-first:pt-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:px-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,.9fr)_auto]">
+        <li className="grid items-center gap-x-6 gap-y-3 px-4 pt-1.5 pb-4 not-first:border-t not-first:border-line-muted not-first:pt-4 sm:grid-cols-[minmax(0,1fr)_auto] lg:grid-cols-[minmax(0,1fr)_minmax(0,.9fr)_auto]">
             <div className="flex min-w-0 items-start gap-3">
                 <span
                     aria-hidden="true"
@@ -171,7 +171,7 @@ function AcceptedItem({ server, accepted }: { server: string; accepted: Security
                     <Time at={accepted.until} mode="day" prefix="Asks again on " />
                 </p>
             </div>
-            <Button variant="default" onClick={() => setOpen(true)}>
+            <Button size="sm" variant="default" onClick={() => setOpen(true)}>
                 Change
             </Button>
             <AcceptDialog

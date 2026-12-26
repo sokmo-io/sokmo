@@ -1,7 +1,8 @@
 import type { ReactNode } from 'react';
 
 import { Icon, type IconSource } from '@/components/Icon';
-import { Check, User } from '@/components/icons';
+import { Check, Exclaim, Minus, User } from '@/components/icons';
+import { tile } from '@/components/Tile';
 import { Time } from '@/components/Time';
 import { useNow } from '@/hooks/useNow';
 import { cn } from '@/lib/cn';
@@ -23,26 +24,19 @@ export function Tick({ state, small = false }: { state: SecurityStanding; small?
         <span
             aria-hidden="true"
             className={cn(
-                'grid shrink-0 place-items-center rounded-full',
+                'grid shrink-0 place-items-center rounded-full text-[11px] leading-none font-semibold',
                 small ? 'size-4' : 'size-[18px]',
                 ticks[state],
             )}
         >
             {state === 'fine' ? (
-                <Check size={10} strokeWidth={2} />
+                <Check size={12} />
             ) : state === 'accepted' ? (
-                <User size={10} />
+                <User size={12} />
+            ) : state === 'look' ? (
+                <Exclaim size={12} />
             ) : (
-                <svg viewBox="0 0 10 10" width="10" height="10" focusable="false">
-                    {state === 'look' ? (
-                        <>
-                            <path d="M5 1.6v3.9" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
-                            <circle cx="5" cy="8" r="1" fill="currentColor" />
-                        </>
-                    ) : (
-                        <path d="M2.5 5h5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-                    )}
-                </svg>
+                <Minus size={12} />
             )}
         </span>
     );
@@ -69,7 +63,8 @@ export function GroupTile({ icon, tone = 'warn' }: { icon: IconSource; tone?: 'w
     return (
         <span
             className={cn(
-                'grid size-9 shrink-0 place-items-center rounded-lg border',
+                tile.md,
+                'border',
                 tone === 'warn' && 'border-attention-line bg-attention-muted text-attention-fg',
                 tone === 'quiet' && 'border-line-strong bg-raised text-fg-2',
                 tone === 'accent' && 'border-line-strong bg-raised text-accent-fg',

@@ -14,6 +14,7 @@ export function Preview({ html, images, failed }: { html: string | null; images:
         <Card as="section" aria-labelledby="preview-title" className="overflow-hidden">
             <CardHeader
                 id="preview-title"
+                icon="overview"
                 title="Preview"
                 description={failed ? 'Couldn’t update the preview' : 'With real data'}
                 actions={

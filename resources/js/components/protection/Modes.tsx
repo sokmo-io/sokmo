@@ -80,7 +80,7 @@ export function Modes({
                             {busy && one === saving ? (
                                 <Spinner size={18} />
                             ) : (
-                                <Mark size={22} className={cn(!suggest && 'max-sm:size-[17px]')} />
+                                <Mark size={20} className={cn(!suggest && 'max-sm:size-4')} />
                             )}
                         </span>
                         <span

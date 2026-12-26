@@ -9,6 +9,7 @@ import { Field, TextInput } from '@/components/Field';
 import { FormAlert } from '@/components/FormAlert';
 import { Cut, Line, Note, Side, StepOf } from '@/components/RemovalPicture';
 import { Time } from '@/components/Time';
+import { useShownBusy } from '@/hooks/useShownBusy';
 import { formatBytes, formatList } from '@/lib/format';
 import { asDraft, asWish, errorsOf, isWhole, type AnswerDraft } from '@/lib/visitors';
 import type { AgreedCopy, SiteDetail } from '@/types/models';
@@ -78,6 +79,7 @@ export function RemoveSite({
     const [seen, setSeen] = useState<Seen>({ forget: false, drop: false, copy: null, copies: [], count: 1 });
     const [asked, setAsked] = useState<'asking' | 'heard' | 'lost'>('heard');
     const asking = asked === 'asking';
+    const saysAsking = useShownBusy(asking);
     // An answer from before says nothing about now.
     const lost = { copies: null, known: null, both: false, too_many: false };
     const otherCopies = asking ? undefined : asked === 'lost' ? lost : answer;
@@ -193,7 +195,7 @@ export function RemoveSite({
                 title={<span className="[overflow-wrap:anywhere]">Delete {site.name}?</span>}
                 description={<StepOf step={at + 1} of={steps.length} />}
                 guide="delete-site"
-                className="w-[min(600px,calc(100vw-2rem))]"
+                size="lg"
             >
                 <form className="grid gap-4 text-ui" onSubmit={submit} aria-busy={form.processing}>
                     {typing ? (
@@ -263,6 +265,11 @@ export function RemoveSite({
                         <FormAlert messages={[error]} />
                     )}
                     <ActionBar>
+                        {step === 'picture' && saysAsking && drop && (
+                            <p role="status" className="mr-auto min-w-0 text-fg-muted">
+                                Looking for copies
+                            </p>
+                        )}
                         <Button
                             variant="default"
                             onClick={() => (at > 0 ? setStep(steps[at - 1]) : close())}
@@ -278,7 +285,7 @@ export function RemoveSite({
                                 (typing && !confirmed) || (step === 'instead' && !isWhole(instead)) || form.processing
                             }
                             loading={form.processing || (step === 'picture' && asking && drop)}
-                            loadingText={form.processing ? 'Removing' : 'Looking for copies'}
+                            loadingText={form.processing ? 'Removing' : undefined}
                         >
                             {!typing ? 'Continue' : error ? 'Retry deletion' : 'Delete site'}
                         </Button>

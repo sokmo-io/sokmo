@@ -154,7 +154,7 @@ export function Picker({
                 {line ? (
                     <ChevronRight size={16} aria-hidden="true" className="-mr-1 shrink-0 text-fg-subtle" />
                 ) : (
-                    <ChevronDown size={14} strokeWidth={2} aria-hidden="true" className="shrink-0 text-fg-2" />
+                    <ChevronDown size={14} aria-hidden="true" className="shrink-0 text-fg-2" />
                 )}
             </button>
             {name && <input type="hidden" name={name} value={value ?? ''} />}

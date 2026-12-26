@@ -55,7 +55,7 @@ export function LongerTime({
             open
             onClose={close}
             locked={sending}
-            className="w-[min(480px,calc(100vw-2rem))]"
+            size="md"
             title={`Keep ${formatList(names)} on for longer?`}
             description={`Now ${names.length > 1 ? 'they turn' : 'it turns'} off ${formatNear(until)}. The new time starts now, and nothing restarts.`}
         >

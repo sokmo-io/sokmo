@@ -12,7 +12,7 @@ import type { FirstRun } from '@/lib/safety';
 import type { Backup, BackupPlan, RestoreTests } from '@/types/models';
 
 import { AnswerCard } from './AnswerCard';
-import { Tile, type TileState } from './Tile';
+import { StateTile, type TileState } from '@/components/Tile';
 
 interface Step {
     key: string;
@@ -33,7 +33,7 @@ function firstSteps(copy: Backup, running: RestoreTests['running'], opens: boole
     const place = copy.storage ?? 'your bucket';
     const sent: Step = {
         key: 'send',
-        picture: <Icon name="backup" size={22} />,
+        picture: <Icon name="backup" size={20} />,
         title: saved ? 'Packed, locked and sent' : 'Pack, lock and send',
         state: saved ? 'ok' : started ? 'running' : 'todo',
         note: saved
@@ -45,7 +45,7 @@ function firstSteps(copy: Backup, running: RestoreTests['running'], opens: boole
     const steps: Step[] = [
         {
             key: 'read',
-            picture: <PartMark part={copy.program} size={26} />,
+            picture: <PartMark part={copy.program} size={24} />,
             title: read ? 'Read the database' : started ? 'Reading the database' : 'Read the database',
             state: read ? 'ok' : started ? 'running' : 'todo',
             note: madeBy(copy),
@@ -59,7 +59,7 @@ function firstSteps(copy: Backup, running: RestoreTests['running'], opens: boole
         ...steps,
         {
             key: 'open',
-            picture: <Icon name="database" size={22} />,
+            picture: <Icon name="database" size={20} />,
             title: counting ? 'Opened the copy' : opening ? 'Opening the copy' : 'Open the copy',
             state: counting ? 'ok' : opening ? 'running' : 'todo',
             note: opening && running.step === 'index' ? 'Building its indexes' : 'In a database of its own',
@@ -70,7 +70,7 @@ function firstSteps(copy: Backup, running: RestoreTests['running'], opens: boole
         },
         {
             key: 'count',
-            picture: <Icon name="audit" size={22} />,
+            picture: <Icon name="audit" size={20} />,
             title: counting ? 'Counting every table' : 'Count every table',
             state: counting ? 'running' : 'todo',
             note: 'To see that all is there',
@@ -97,9 +97,9 @@ function Steps({ steps }: { steps: Step[] }) {
                             )}
                         />
                     )}
-                    <Tile state={state} large>
+                    <StateTile state={state} large>
                         {picture}
-                    </Tile>
+                    </StateTile>
                     <div className="flex min-w-0 flex-1 flex-col gap-0.5 max-sm:self-center">
                         <span
                             className={cn(

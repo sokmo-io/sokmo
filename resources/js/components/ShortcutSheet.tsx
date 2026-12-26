@@ -74,7 +74,7 @@ export function ShortcutSheet() {
                     ? 'Single keys work anywhere outside a text field. For “G then S”, press G, let go, then S.'
                     : 'Single-key shortcuts are off in this browser.'
             }
-            className="w-[min(560px,calc(100vw-2rem))]"
+            size="lg"
         >
             <div className="grid grid-cols-1 gap-x-8 gap-y-5 sm:grid-cols-2">
                 {groups.map(({ group, rows }) => (

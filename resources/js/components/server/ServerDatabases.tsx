@@ -121,7 +121,7 @@ function DatabaseTable({
                         )}
                     >
                         <Cell head className="flex items-center gap-2.5 @max-[44rem]:min-w-0 @max-[44rem]:flex-1">
-                            <StatusMark tone={cellTone[state]} label={cellLabel[state]} size={9} />
+                            <StatusMark tone={cellTone[state]} label={cellLabel[state]} />
                             <Link
                                 href={`/sites/${db.site_id}/database`}
                                 title={db.site_name}
@@ -245,6 +245,7 @@ function OpenLogins({ open }: { open: NonNullable<ServerShowPageProps['open_logi
         <Card as="section" aria-labelledby="open-title">
             <CardHeader
                 id="open-title"
+                icon="user"
                 title="Access of removed sites"
                 description="Sokmo tries to close it until this server says that it is closed. The data stays."
             />
@@ -286,6 +287,7 @@ function KeptDatabases({
         <Card as="section" aria-labelledby="kept-title">
             <CardHeader
                 id="kept-title"
+                icon="database"
                 title="Kept without a site"
                 description="Their sites were removed or use another database now. The data is still here."
             />
@@ -329,6 +331,7 @@ export function FirstDatabases({ page }: { page: ServerShowPageProps }) {
         <Card as="section" aria-labelledby="databases-title">
             <CardHeader
                 id="databases-title"
+                icon="database"
                 title="Databases"
                 beside
                 description={rows.length > 0 && words}

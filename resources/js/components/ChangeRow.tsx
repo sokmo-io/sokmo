@@ -1,3 +1,4 @@
+import { tile } from '@/components/Tile';
 import { Link } from '@inertiajs/react';
 import type { ReactNode } from 'react';
 
@@ -33,7 +34,8 @@ export function ChangeRow({ icon, logo, title, under, when, result, near = false
                 aria-hidden="true"
                 data-change="mark"
                 className={cn(
-                    'row-span-2 grid size-8 place-items-center self-center rounded-md border sm:row-span-1',
+                    tile.md,
+                    'row-span-2 self-center border sm:row-span-1',
                     near
                         ? 'border-attention-line bg-attention-muted text-attention-fg'
                         : 'border-line bg-raised text-fg-2',

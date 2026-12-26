@@ -67,7 +67,7 @@ function Tile({
         <span
             data-at={at}
             className={cn(
-                'relative grid size-11 place-items-center rounded-xl border text-fg-2 @max-[599px]/pic:size-[38px]',
+                'relative grid size-11 place-items-center rounded-tile border text-fg-2 @max-[599px]/pic:size-9 @max-[599px]/pic:rounded-lg',
                 dashed ? 'border-dashed border-line-strong bg-panel text-fg-muted' : 'border-line-strong bg-raised',
             )}
         >

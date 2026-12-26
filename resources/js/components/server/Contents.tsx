@@ -94,10 +94,10 @@ export function AboutServer({ page, tall }: { page: ServerShowPageProps; tall: b
     const carries = contents && (sites.length > 0 || (server.role !== 'app' && contents.databases > 0));
     return (
         <Card as="section" aria-labelledby="contents-title" className={cn('flex flex-col', !tall && 'self-start')}>
-            <CardHeader id="contents-title" title="This server" />
+            <CardHeader id="contents-title" icon="server" title="This server" />
             <div
                 className={cn(
-                    'grid flex-1 grid-cols-1 gap-x-8 px-4 pt-1 pb-2 xl:flex xl:flex-col',
+                    'grid flex-1 grid-cols-1 gap-x-8 px-4 pb-2 xl:flex xl:flex-col',
                     carries && 'sm:grid-cols-2',
                 )}
             >

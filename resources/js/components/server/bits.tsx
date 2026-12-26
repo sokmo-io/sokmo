@@ -20,7 +20,7 @@ export function Summary({ icon, children }: { icon?: IconName; children: ReactNo
         <summary
             className={cn(
                 'focus-inset flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-lg px-4 py-2 text-ui font-medium text-fg-2 hover:bg-hover hover:text-fg [&::-webkit-details-marker]:hidden',
-                icon && 'gap-3 sm:px-5',
+                icon && 'gap-3',
             )}
         >
             {icon ? <Icon name={icon} size={16} className="text-fg-muted" /> : chevron}

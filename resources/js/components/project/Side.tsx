@@ -3,7 +3,7 @@ import { useEffect, useRef } from 'react';
 
 import { backedUpWords } from '@/components/Backups';
 import { StatusPill } from '@/components/Badge';
-import { Card, CardHeader } from '@/components/Card';
+import { Card, CardHeader, CardBody } from '@/components/Card';
 import { Time } from '@/components/Time';
 import { cn } from '@/lib/cn';
 import { plural } from '@/lib/format';
@@ -138,7 +138,7 @@ export function ProjectBackups({
                     </Link>
                 }
             />
-            <div className="grid gap-1 px-4 pb-4 text-ui text-fg-muted">
+            <CardBody className="grid gap-1 text-ui text-fg-muted">
                 <p className="text-fg">{backedUpWords(backups)}</p>
                 {backups.unplanned > 0 && <p>{`${plural(backups.unplanned, 'site')} without a schedule.`}</p>}
                 {backups.next_run_at && (
@@ -146,7 +146,7 @@ export function ProjectBackups({
                         <Time at={backups.next_run_at} mode="datetime" prefix="Next " />
                     </p>
                 )}
-            </div>
+            </CardBody>
         </Card>
     );
 }

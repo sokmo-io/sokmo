@@ -108,7 +108,7 @@ export function RepositoryPicker({ choose }: { choose: (repo: Repository) => voi
     return (
         <Card className="min-w-0">
             <CardHeader title="Choose a repository" icon="github" />
-            <div className="flex flex-col gap-3 border-t border-line p-4 text-xs text-fg-muted">
+            <div className="flex flex-col gap-3 border-t border-line p-4 pt-3 text-xs text-fg-muted">
                 <TextInput
                     type="search"
                     aria-label="Search repositories"
@@ -295,7 +295,7 @@ export function DnsAnswer({ answer }: { answer: Answer }) {
 /** The DNS records as they have to be typed. */
 export function RecordsToAdd({ name, records }: Pick<Answer, 'name' | 'records'>) {
     return (
-        <ul className="@container mt-2 divide-y divide-line rounded-md border border-line bg-sunken">
+        <ul className="@container mt-2 divide-y divide-line rounded-lg border border-line bg-sunken">
             {records.map(({ record_type, value, optional, found }) => (
                 <li key={value} className="relative flex items-start gap-3 p-3">
                     <div className="flex min-w-0 flex-1 flex-wrap gap-x-3 gap-y-2">

@@ -64,12 +64,12 @@ export function ChecksCard({
             <details className="group">
                 <summary
                     className={cn(
-                        'focus-inset flex cursor-pointer list-none flex-wrap items-center gap-x-3 rounded-lg px-3.5 hover:bg-hover sm:px-4 [&::-webkit-details-marker]:hidden',
-                        tiles ? 'min-h-13 sm:gap-y-3 sm:pt-3.5 sm:group-open:pb-3.5' : 'min-h-13',
+                        'focus-inset flex cursor-pointer list-none flex-wrap items-center gap-x-3 rounded-lg px-4 hover:bg-hover [&::-webkit-details-marker]:hidden',
+                        tiles ? 'min-h-11 sm:gap-y-3 sm:pt-3 sm:group-open:pb-3' : 'min-h-11',
                     )}
                 >
                     <Tick state={old || !fine ? 'not_read' : 'fine'} />
-                    <h2 className="flex-1 text-[13px] leading-[18px] font-medium text-fg">
+                    <h2 className="flex-1 text-title text-fg">
                         {all ? 'See each check' : fine ? 'See the fine ones' : 'See the others'}
                     </h2>
                     {!tiles && (
@@ -116,7 +116,7 @@ export function ChecksCard({
                     {groups.map(({ group, label, icon, checks: own }) => (
                         <section
                             key={group}
-                            className="min-w-0 border-t border-line px-3.5 pt-3 pb-1.5 sm:px-4 sm:odd:not-last:border-r sm:last:odd:col-span-2"
+                            className="min-w-0 border-t border-line px-4 pt-3 pb-1.5 sm:odd:not-last:border-r sm:last:odd:col-span-2"
                         >
                             <h3 className="flex items-center gap-2 pb-1 text-[13px] leading-[18px] font-semibold text-fg">
                                 <Icon name={icon} size={16} className="text-fg-2" />

@@ -4,7 +4,8 @@ import { ActionBar } from '@/components/ActionBar';
 import { Button } from '@/components/Button';
 import { Dialog } from '@/components/Dialog';
 import { Icon } from '@/components/Icon';
-import { StatusChip } from '@/components/SettingsNav';
+import { StatusPill } from '@/components/Badge';
+import { ArrowRight } from '@/components/icons';
 import { Skeleton } from '@/components/Skeleton';
 import { Time } from '@/components/Time';
 import { cn } from '@/lib/cn';
@@ -35,7 +36,7 @@ export function RollbackDialog({ site, target, live, busy, close, restore }: Rol
             onClose={close}
             title={<span className="[overflow-wrap:anywhere]">Roll {site.name} back?</span>}
             description={site.domain}
-            className="w-[min(600px,calc(100vw-2rem))]"
+            size="lg"
         >
             {target && (
                 <div className="grid gap-4 text-ui">
@@ -84,7 +85,7 @@ function ReleaseBox({
     return (
         <section
             className={cn(
-                'flex min-w-0 flex-col gap-1.5 rounded-md border px-3 py-3',
+                'flex min-w-0 flex-col gap-1.5 rounded-lg border p-3',
                 next ? 'border-success-line bg-success-muted' : 'border-dashed border-line-strong',
             )}
         >
@@ -93,7 +94,7 @@ function ReleaseBox({
                 {title}
                 {next && (
                     <span className="ml-auto inline-flex font-normal">
-                        <StatusChip tone="ok">next</StatusChip>
+                        <StatusPill tone="ok">Next</StatusPill>
                     </span>
                 )}
             </h3>
@@ -128,7 +129,7 @@ function Difference({ siteId }: { siteId: string }) {
     }, [siteId]);
     const facts = back && goesAndStays(back);
     return (
-        <div className="overflow-hidden rounded-md border border-line bg-raised text-[12.5px] leading-[18px] text-fg-2">
+        <div className="overflow-hidden rounded-lg border border-line bg-raised text-[12.5px] leading-[18px] text-fg-2">
             <div className="grid divide-line max-sm:divide-y sm:min-h-[104px] sm:grid-cols-2 sm:divide-x">
                 <Part title="Goes away" asking={asking}>
                     <li>{facts?.goes ?? 'The code of the release that is live'}</li>
@@ -179,16 +180,7 @@ function Part({ title, asking, children }: { title: string; asking: boolean; chi
 function Arrow() {
     return (
         <span aria-hidden="true" className="grid h-9 place-items-center text-fg-muted sm:h-auto">
-            <svg viewBox="0 0 24 24" width="20" height="20" focusable="false" className="rotate-90 sm:rotate-0">
-                <path
-                    d="M4 12h15m-6-6 6 6-6 6"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.8"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                />
-            </svg>
+            <ArrowRight size={20} className="rotate-90 sm:rotate-0" />
         </span>
     );
 }

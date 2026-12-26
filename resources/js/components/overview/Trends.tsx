@@ -1,3 +1,4 @@
+import type { IconSource } from '@/components/Icon';
 import { Link } from '@inertiajs/react';
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 
@@ -36,6 +37,7 @@ function Plot({ children }: { children: (height: number) => ReactNode }) {
 
 export function Trend({
     id,
+    icon,
     title,
     range,
     figure,
@@ -45,6 +47,7 @@ export function Trend({
     children,
 }: {
     id: string;
+    icon: IconSource;
     title: string;
     range: string;
     figure: ReactNode;
@@ -57,7 +60,7 @@ export function Trend({
 }) {
     return (
         <Card as="section" aria-labelledby={id} className={cn('flex flex-col', !foot && 'pb-3.5')}>
-            <CardHeader id={id} title={title} description={range} beside />
+            <CardHeader id={id} icon={icon} title={title} description={range} beside />
             <p
                 className={cn(
                     'flex items-baseline gap-2 px-4 pb-3 text-[12px] text-fg-muted',
@@ -109,6 +112,7 @@ export function AnswerTimeCard({ times, sites, foot }: { times?: AnswerTimes; si
         <Trend
             id="answers-title"
             foot={foot}
+            icon="clock"
             title="Answer time"
             range="last hour"
             empty={Boolean(times) && typical === null}
@@ -171,6 +175,7 @@ export function DeploysCard({ days, foot }: { days: DeployDay[]; foot?: ReactNod
             id="deploys-title"
             foot={foot}
             empty={empty}
+            icon="rocket"
             title="Deploys"
             range={`${days.length} days`}
             figure={count > 0 ? `${formatNumber(count)} today` : 'None today'}
@@ -224,6 +229,7 @@ export function LatestCard({ entries, className }: { entries: DiaryEntry[]; clas
         <Card as="section" aria-labelledby="latest-title" className={cn('flex flex-col pb-2', className)}>
             <CardHeader
                 id="latest-title"
+                icon="diary"
                 title="Latest"
                 actions={
                     <Link href="/audit" className="tap-compact text-accent-fg hover:underline">

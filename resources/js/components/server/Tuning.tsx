@@ -103,6 +103,7 @@ function AlreadyRight({ rows, wide, alone }: { rows: Array<[string, string]>; wi
         >
             <CardHeader
                 id="right-title"
+                icon="badge-up"
                 title="Already right"
                 beside
                 description={<span className="nums">{rows.length}</span>}
@@ -177,7 +178,7 @@ function Processor() {
                 title="Processor"
                 description="One short page of a test shop, not of this server"
             />
-            <div className="flex flex-col gap-3 border-t border-line p-4 text-ui">
+            <div className="flex flex-col gap-3 border-t border-line p-4 pt-3 text-ui">
                 <dl className="flex flex-col gap-3.5">
                     {rows.map(({ name, ms, parts, better }) => (
                         <div key={name} className="grid grid-cols-[34px_minmax(0,1fr)_52px] items-center gap-x-3">
@@ -228,7 +229,7 @@ function Changes({ report: { plan, back, stay } }: { report: TuningReport }) {
                 title={planned ? 'What changes' : sites.length > 0 ? 'What is in use' : 'Sites that stay as they are'}
             />
             {sites.length > 0 && (
-                <div className="grid gap-x-5 gap-y-2 border-t border-line p-4 text-ui sm:grid-cols-[190px_minmax(0,1fr)]">
+                <div className="grid gap-x-5 gap-y-2 border-t border-line p-4 pt-3 text-ui sm:grid-cols-[190px_minmax(0,1fr)]">
                     <div className="flex min-w-0 flex-col gap-0.5">
                         <h3 className="font-medium text-fg">Way to the database</h3>
                         <code className="font-mono text-[11.5px] leading-4 text-fg-subtle">DATABASE_URL</code>
@@ -399,7 +400,7 @@ function Memory({ memory, plan }: { memory: NonNullable<TuningReport['memory']>;
                 title="Memory"
                 description={plan ? 'The same now and with the plan' : undefined}
             />
-            <div className="flex grow flex-col gap-3 border-t border-line p-4 text-ui">
+            <div className="flex grow flex-col gap-3 border-t border-line p-4 pt-3 text-ui">
                 <div className="grid grid-cols-[minmax(0,1fr)_52px] items-center gap-x-3">
                     <Bar parts={parts} />
                     <span className="nums text-right whitespace-nowrap">
@@ -491,8 +492,8 @@ function Act({
     const can = manage && !problem;
     return (
         <Card as="section" aria-labelledby="act-title" className={className}>
-            <CardHeader id="act-title" title={planned ? 'Use this plan' : 'The plan is in use'} />
-            <div className="flex flex-col gap-3.5 border-t border-line p-4 text-ui text-fg-2">
+            <CardHeader id="act-title" icon="settings" title={planned ? 'Use this plan' : 'The plan is in use'} />
+            <div className="flex flex-col gap-3.5 border-t border-line p-4 pt-3 text-ui text-fg-2">
                 <ul className="flex flex-col gap-2.5 [overflow-wrap:anywhere]">
                     {planned ? (
                         <>
@@ -590,8 +591,8 @@ function Progress({ run, className }: { run: TuningRun; className?: string }) {
     const ready = run.sites.filter((site) => !['waiting', 'checking', 'undoing'].includes(site.state)).length;
     return (
         <Card as="section" aria-labelledby="act-title" className={className}>
-            <CardHeader id="act-title" title={run.direction === 'use' ? 'Using the plan' : 'Going back'} />
-            <div className="flex flex-col gap-3 border-t border-line p-4 text-ui text-fg-2">
+            <CardHeader id="act-title" icon="logs" title={run.direction === 'use' ? 'Using the plan' : 'Going back'} />
+            <div className="flex flex-col gap-3 border-t border-line p-4 pt-3 text-ui text-fg-2">
                 <p className="nums">
                     Site {formatNumber(nth)} of {formatNumber(of)}
                 </p>

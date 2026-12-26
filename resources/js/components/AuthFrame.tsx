@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 
 import { Icon, type IconSource } from '@/components/Icon';
 import { Logo } from '@/components/Logo';
+import { tile } from '@/components/Tile';
 import { cn } from '@/lib/cn';
 
 /** What Sokmo does, in four lines: the account pages' right-hand column on wide screens. */
@@ -62,7 +63,7 @@ export function AuthFrame({
                     )}
                 >
                     <a href="/" className="self-center rounded-md" aria-label="Sokmo">
-                        <Logo size={26} />
+                        <Logo size={24} />
                     </a>
                     {panel ? <div className="plane flex flex-col p-6 sm:p-7">{children}</div> : children}
                 </main>
@@ -89,9 +90,9 @@ export function AuthFrame({
                                 <li key={feature.title} className="flex gap-3.5">
                                     <span
                                         aria-hidden="true"
-                                        className="grid size-8 shrink-0 place-items-center rounded-md border border-line bg-panel text-fg-2"
+                                        className={cn(tile.md, 'border border-line bg-panel text-fg-2')}
                                     >
-                                        <Icon name={feature.icon} size={16} />
+                                        <Icon name={feature.icon} size={18} />
                                     </span>
                                     <span className="flex flex-col gap-0.5">
                                         <span className="text-[13px] font-medium text-fg">{feature.title}</span>

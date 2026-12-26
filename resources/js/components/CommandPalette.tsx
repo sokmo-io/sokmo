@@ -1203,7 +1203,7 @@ export function CommandPalette() {
                                 onClick={() => setOpen(false)}
                                 className="touch-label grid size-11 shrink-0 place-items-center rounded-md text-fg-2 lg:hidden"
                             >
-                                <X size={17} />
+                                <X size={18} />
                                 <span className="touch-only">Close</span>
                             </button>
                         </Tip>

@@ -17,7 +17,7 @@ export function DefaultMark({ className }: { className?: string }) {
                 className,
             )}
         >
-            <Globe size={10} aria-hidden="true" className="shrink-0" />
+            <Globe size={12} aria-hidden="true" className="shrink-0" />
             Default site<span className="sr-only">: visitors without a site see it</span>
         </span>
     );

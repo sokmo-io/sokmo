@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 
 import { ArrowRight, Globe, Page, Site, X } from '@/components/icons';
+import { tile } from '@/components/Tile';
 import { cn } from '@/lib/cn';
 import { questions } from '@/lib/visitors';
 import type { OwnPage, VisitorChoice, VisitorQuestion, VisitorSite } from '@/types/pages';
@@ -107,7 +108,7 @@ export function SiteIcon({ site, size = 16 }: { site?: VisitorSite; size?: numbe
             className="grid shrink-0 place-items-center rounded-sm bg-raised text-fg-muted"
             style={{ width: size, height: size }}
         >
-            <Site size={Math.round(size * 0.7)} aria-hidden="true" />
+            <Site size={size < 20 ? 12 : 14} aria-hidden="true" />
         </span>
     );
 }
@@ -203,7 +204,7 @@ function Message({
 
 function Screen({ seen, large }: { seen: Seen; large: boolean }) {
     const { question, answer, site, to = '', page, logo } = seen;
-    const round = 'mb-[9px] grid size-[34px] place-items-center rounded-full';
+    const round = cn(tile.md, 'mb-[9px]');
     const cross = (
         <span className={cn(round, 'border border-dashed border-line-strong text-fg-muted')}>
             <X size={18} aria-hidden="true" />
@@ -284,7 +285,7 @@ export function VisitorWindow({ seen, large = false, className }: { seen: Seen; 
             role="img"
             aria-label={`Visitors see ${inWords(seen)}`}
             className={cn(
-                'flex flex-col overflow-hidden rounded-xl border border-line-strong bg-inset',
+                'flex flex-col overflow-hidden rounded-lg border border-line-strong bg-inset',
                 className ?? 'h-[176px]',
             )}
         >

@@ -18,7 +18,7 @@ function extensionOption(one: NamedExtension & { sites: number }): PickOption {
         value: id,
         label: name,
         hint: same ? plural(sites, 'site') : `${called} · ${plural(sites, 'site')}`,
-        icon: <ExtensionMark one={one} size={15} />,
+        icon: <ExtensionMark one={one} size={16} />,
     };
 }
 

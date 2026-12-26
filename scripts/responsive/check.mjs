@@ -4,6 +4,10 @@
  *
  *   node scripts/responsive/check.mjs http://localhost:8020 [--page sites] [--view 320] [--json out.json] [--shots folder] [--theme light] [--fleet]
  *
+ * With --look it checks instead that all pages look the same: titles, margins, tiles, icons, marks and buttons at
+ * 1440 and 390 px. It fails when a page leaves the rule (rule.mjs). It takes three states of each kind of page, --all
+ * takes every state. --dialogs also opens what each page can open. --usual lists every value and who has it.
+ *
  * It needs agent-browser on the PATH and a throwaway panel with the demo data (see docs/responsive.md).
  * It opens menus and dialogs and never confirms one.
  */
@@ -12,8 +16,11 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 
+import { compareLooks, component } from './look.mjs';
 import { measure } from './measure.mjs';
 import { fleetPages, pages, views } from './pages.mjs';
+import { broken } from './rule.mjs';
+import { closeAll, lookAt, lookWidths, markOpeners, openWith, pagesToCheck, setView, SHARED } from './visit.mjs';
 
 const { values: options, positionals } = parseArgs({
     allowPositionals: true,
@@ -25,6 +32,10 @@ const { values: options, positionals } = parseArgs({
         browsers: { type: 'string', default: '2' },
         theme: { type: 'string' },
         fleet: { type: 'boolean', default: false },
+        look: { type: 'boolean', default: false },
+        usual: { type: 'boolean', default: false },
+        dialogs: { type: 'boolean', default: false },
+        all: { type: 'boolean', default: false },
     },
 });
 if (!positionals[0]) {
@@ -194,7 +205,12 @@ async function browser(session) {
         on: (method, listener) => listeners.set(method, listener),
         close() {
             socket.close();
-            cli('close');
+            // Everything is measured by now: a browser that does not answer takes no result away.
+            try {
+                cli('close');
+            } catch (error) {
+                console.error(`The browser ${session} did not close: ${error.message.split('\n')[0]}`);
+            }
         },
     };
 }
@@ -229,31 +245,6 @@ function rewritePart(json, page) {
     return JSON.stringify(data);
 }
 
-/** Runs in the page: marks the buttons that open something, one for each kind of thing. */
-function markOpeners(named) {
-    const seen = new Set();
-    return [...document.querySelectorAll('button')]
-        .filter((button) => {
-            if (button.disabled || !button.checkVisibility({ visibilityProperty: true })) return false;
-            const label = (button.getAttribute('aria-label') || button.innerText).replace(/\s+/g, ' ').trim();
-            const kind = button.getAttribute('aria-haspopup');
-            const search = label === 'Search' || label.startsWith('Search sites');
-            const keys = label === 'Keyboard shortcuts and help';
-            if (!kind && !search && !keys && !named.some((name) => label.startsWith(name))) return false;
-            const look = kind + button.className + label.split(' ').slice(0, 2).join(' ');
-            if (seen.has(look)) return false;
-            // Rows of one list open the same sheet: three of them are enough.
-            const list = button.closest('li') && 'li' + button.className;
-            const times = list ? (window.rowsOpened ??= {}) : null;
-            if (times && (times[list] = (times[list] ?? 0) + 1) > 3) return false;
-            seen.add(look);
-            button.dataset.opener = String(seen.size);
-            button.dataset.openerLabel = label.slice(0, 40);
-            return true;
-        })
-        .map((button) => ({ mark: button.dataset.opener, label: button.dataset.openerLabel }));
-}
-
 /** Runs in the page: fields that a person has to scroll to, or that something lies on. */
 function belowFold(labels) {
     return labels.flatMap((text) => {
@@ -268,14 +259,16 @@ function belowFold(labels) {
     });
 }
 
-const SHARED = /^(Search|Keyboard shortcuts|More$|.*account|Switch (team|project))/i;
+/** What --look read, of all pages. */
+const looks = [];
 
 async function checkPage(tab, page, view, found) {
+    const size = view;
     const add = (state, problems) =>
         problems.forEach((problem) => found.push({ page: page.name, state, view: view.name, ...problem }));
     const measured = () =>
         tab.evaluate(`(${String(measure)})(${JSON.stringify({ touch: Boolean(view.touch), width: view.width })})`);
-    const picture = async (state) => {
+    const picture = async (state, view = size) => {
         if (!options.shots) return;
         const height = state ? 0 : await tab.evaluate('document.documentElement.scrollHeight');
         const whole = height > view.height && {
@@ -328,7 +321,7 @@ async function checkPage(tab, page, view, found) {
     const ready = await tab.evaluate(`(async () => {
         for (let i = 0; i < 100 && !document.querySelector('main h1, main h2'); i++) await new Promise((r) => setTimeout(r, 50));
         await document.fonts.ready;
-        await new Promise((r) => setTimeout(r, 350));
+        await new Promise((r) => setTimeout(r, ${options.look ? 150 : 350}));
         return Boolean(document.querySelector('main h1, main h2'));
     })()`);
     if (!ready) return add('', [{ kind: 'broken', el: page.path, detail: errors[0] ?? 'the page did not draw' }]);
@@ -351,6 +344,17 @@ async function checkPage(tab, page, view, found) {
         })()`);
     // An error takes the whole page away, and an empty page has nothing out of place.
     if (errors.length) return add('', [{ kind: 'broken', el: page.path, detail: errors[0] }]);
+    if (lookViews) {
+        const { looks: facts, problems } = await lookAt(tab, page, {
+            views: lookViews,
+            dialogs: options.dialogs,
+            errors,
+            picture,
+        });
+        for (const fact of facts) looks.push(fact);
+        for (const problem of problems) found.push({ kind: 'broken', el: page.path, ...problem });
+        return;
+    }
     if (page.seen && view.height >= 800)
         add('', await tab.evaluate(`(${String(belowFold)})(${JSON.stringify(page.seen)})`));
     await picture('');
@@ -362,45 +366,43 @@ async function checkPage(tab, page, view, found) {
     for (const { mark, label } of openers) {
         // What every page has (search, account, the More sheet) is opened once, on the overview.
         if (SHARED.test(label) && page.name !== 'overview') continue;
-        const opened = await tab.evaluate(`(async () => {
-            const button = document.querySelector('[data-opener="${mark}"]');
-            if (!button) return false;
-            document.documentElement.dataset.input = 'pointer';
-            button.scrollIntoView({ block: 'center' });
-            await new Promise((r) => setTimeout(r, 60));
-            button.click();
-            await new Promise((r) => setTimeout(r, 350));
-            return Boolean(document.querySelector('dialog[open], [role=menu], [role=listbox]'));
-        })()`);
+        const opened = await openWith(tab, mark);
         if (errors.length) return add(label, [{ kind: 'broken', el: page.path, detail: errors[0] }]);
         if (!opened) continue;
         await picture(label);
         add(label, await measured());
-        await tab.evaluate(`(async () => {
-            for (let i = 0; i < 4; i++) {
-                const top = document.querySelector('dialog[open]') ?? document.querySelector('[role=menu], [role=listbox]');
-                if (!top) return;
-                if (top.matches('dialog')) top.dispatchEvent(new Event('cancel', { cancelable: true }));
-                else (top.contains(document.activeElement) ? document.activeElement : top).dispatchEvent(
-                    new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
-                );
-                await new Promise((r) => setTimeout(r, 280));
-            }
-        })()`);
+        await closeAll(tab);
     }
 }
 
 const started = Date.now();
-const all = (options.fleet ? fleetPages : pages)(await signIn()).filter(
-    (page) => !options.page || new RegExp(options.page).test(page.name),
-);
 const chosen = options.view?.split(',') ?? views.map((view) => view.name);
 const unknown = chosen.filter((name) => !views.some((view) => view.name === name));
 if (unknown.length) {
     console.error(`No size ${unknown.join(', ')}. Choose from: ${views.map((view) => view.name).join(', ')}`);
     process.exit(2);
 }
-const queue = views.filter((view) => chosen.includes(view.name)).flatMap((view) => all.map((page) => ({ view, page })));
+const orStop = (choose) => {
+    try {
+        return choose();
+    } catch (error) {
+        console.error(error.message);
+        process.exit(2);
+    }
+};
+/** With --look a page is loaded once, wide first. */
+const lookViews = options.look ? orStop(() => lookWidths(views, options.view?.split(','))) : null;
+const demo = await signIn();
+const all = orStop(() =>
+    pagesToCheck((options.fleet ? fleetPages : pages)(demo), {
+        page: options.page,
+        look: options.look,
+        every: options.all,
+    }),
+);
+const queue = (lookViews?.slice(0, 1) ?? views.filter((view) => chosen.includes(view.name))).flatMap((view) =>
+    all.map((page) => ({ view, page })),
+);
 const jobs = queue.length;
 if (options.shots) mkdirSync(options.shots, { recursive: true });
 const found = [];
@@ -438,7 +440,7 @@ async function work(number) {
     tab.on('Fetch.requestPaused', (paused) =>
         reply(paused).catch((error) => {
             // A page that polls had one on its way when the check went on to the next page.
-            if (!/Invalid InterceptionId/.test(error.message)) throw error;
+            if (!/Invalid InterceptionId|Fetch domain is not enabled/.test(error.message)) throw error;
         }),
     );
     try {
@@ -447,16 +449,7 @@ async function work(number) {
             const { view, page } = job;
             if (view !== current) {
                 current = view;
-                await tab.send('Emulation.setDeviceMetricsOverride', {
-                    width: view.width,
-                    height: view.height,
-                    deviceScaleFactor: view.ratio ?? 1,
-                    mobile: false,
-                });
-                await tab.send('Emulation.setTouchEmulationEnabled', {
-                    enabled: Boolean(view.touch),
-                    maxTouchPoints: 5,
-                });
+                await setView(tab, view);
             }
             await checkPage(tab, page, view, found);
         }
@@ -465,6 +458,32 @@ async function work(number) {
     }
 }
 await Promise.all(Array.from({ length: Math.min(4, Number(options.browsers)) }, (_, number) => work(number + 1)));
+
+if (options.look) {
+    if (options.usual) {
+        const compared = compareLooks(looks);
+        if (options.json) writeFileSync(options.json, JSON.stringify(compared, null, 1));
+        for (const { fact, view, usual, values, others } of compared) {
+            console.log(`\n${fact} at ${view}: ${usual} on ${values[0].pages} pages`);
+            for (const { component: name, value, places, pages: on, example } of others)
+                console.log(`    ${value}  ${name}  ${places} on ${on.length} pages, such as ${on[0]}  “${example}”`);
+        }
+    }
+    const glyphs = new Set(looks.flatMap(({ glyph }) => glyph ?? []));
+    const left = broken(looks, (owners) => component(owners, glyphs));
+    if (options.json && !options.usual) writeFileSync(options.json, JSON.stringify(left, null, 1));
+    for (const { fact, value, wanted, component: name, pages: on, example } of left)
+        console.log(`${fact}: ${value} in ${name}, not ${wanted}  “${example}”  (${on.length}: ${on[0]})`);
+    for (const { page, state, view, detail } of found)
+        console.log(`broken  ${page}${state && ` › ${state}`} at ${view}  ${detail}`);
+    console.log(`\n${jobs} pages in ${Math.round((Date.now() - started) / 1000)} s, ${looks.length} facts`);
+    if (left.length + found.length) {
+        console.error('These pages do not look like the others. Use the shared component, or see docs/responsive.md.');
+        process.exit(1);
+    }
+    console.log('Every page keeps the one look.');
+    process.exit(0);
+}
 
 /** The same thing on one page at five widths is one problem. */
 const problems = new Map();

@@ -2,7 +2,7 @@ import { SiGithub } from '@icons-pack/react-simple-icons';
 import type { GlyphComponent } from './glyph';
 import { glyph } from './glyph';
 
-export { glyph, type GlyphComponent, type GlyphProps } from './glyph';
+export { glyph, type GlyphComponent, type GlyphProps, type IconSize } from './glyph';
 
 const tint = { fill: 'currentColor', fillOpacity: 0.18 };
 const ink = { fill: 'currentColor', stroke: 'none' };
@@ -483,6 +483,9 @@ export const Php = glyph(
     { wide: true },
 );
 export const Plus = glyph('Plus', <path d="M8 2.5v11M2.5 8h11" />);
+/** Waits: nothing happened yet. */
+export const Ring = glyph('Ring', <circle cx="8" cy="8" r="5" />);
+export const NotEqual = glyph('NotEqual', <path d="M3 6h10M3 10h10M10.5 2.5l-5 11" />);
 export const Minus = glyph('Minus', <path d="M2.5 8h11" />);
 export const X = glyph('X', <path d="m3.5 3.5 9 9m0-9-9 9" />);
 export const Check = glyph('Check', <path d="m2 8 4 4 8-8.5" />);
@@ -683,3 +686,5 @@ export const Numbers = glyph(
         <path d="M5.25 4.75h5.5M5.5 8h.25M8 8h.25M10.5 8h.25M5.5 11h.25M8 11h.25M10.5 11h.25" />
     </>,
 );
+
+export const Exclaim = glyph('Exclaim', <path d="M8 3v6M8 12.75v.01" />);

@@ -1,6 +1,6 @@
 import { Badge } from '@/components/Badge';
 import { Button } from '@/components/Button';
-import { Card, CardHeader } from '@/components/Card';
+import { Card, CardHeader, CardBody } from '@/components/Card';
 import { Skeleton } from '@/components/Skeleton';
 import { Time } from '@/components/Time';
 import { formatNumber, plural } from '@/lib/format';
@@ -31,7 +31,7 @@ export function WhatTheAppSays({ stops, onOpenLog }: { stops: WhereItStops | und
                     )
                 }
             />
-            <div className="flex flex-col gap-2.5 px-4 pb-4">
+            <CardBody className="flex flex-col gap-2.5">
                 {stops && !said ? (
                     <p className="text-ui text-fg-2">{quiet}</p>
                 ) : (
@@ -60,7 +60,7 @@ export function WhatTheAppSays({ stops, onOpenLog }: { stops: WhereItStops | und
                 <Button size="sm" variant="default" icon="logs" onClick={onOpenLog} className="w-full">
                     Open the app’s logs
                 </Button>
-            </div>
+            </CardBody>
         </Card>
     );
 }

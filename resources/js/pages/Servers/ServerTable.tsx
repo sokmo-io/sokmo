@@ -1,3 +1,4 @@
+import { tile } from '@/components/Tile';
 import { Link, usePage } from '@inertiajs/react';
 import { useDeferredValue, useMemo } from 'react';
 
@@ -349,7 +350,7 @@ function ServerLine({ server, sites, picked, onPick, ...keys }: ServerLineProps)
                 {picked === undefined ? (
                     <span
                         title={providerName(server.provider) ?? undefined}
-                        className="grid size-8 shrink-0 place-items-center rounded-lg border border-line bg-sunken"
+                        className={cn(tile.sm, 'border border-line bg-sunken')}
                     >
                         <ProviderMark provider={server.provider} size={16} />
                     </span>

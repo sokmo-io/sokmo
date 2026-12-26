@@ -109,13 +109,24 @@ const pillDot: Record<Tone, string> = {
     ok: 'bg-success-fg',
     warn: 'bg-attention-fg',
     bad: 'bg-danger-fg',
-    info: 'bg-info-fg animate-pulse-dot',
+    info: 'bg-info-fg',
     done: 'bg-fg-muted',
     neutral: 'bg-fg-muted',
 };
 
 /** A state as E's small mono pill: a dot and a word ("Up · 200", "Rolled back"). */
-export function StatusPill({ tone, children, className }: { tone: Tone; children: ReactNode; className?: string }) {
+export function StatusPill({
+    tone,
+    pulse = tone === 'info',
+    children,
+    className,
+}: {
+    tone: Tone;
+    /** Off for blue news that is not at work, such as "v1.2 is ready". */
+    pulse?: boolean;
+    children: ReactNode;
+    className?: string;
+}) {
     return (
         <span
             className={cn(
@@ -124,7 +135,10 @@ export function StatusPill({ tone, children, className }: { tone: Tone; children
                 className,
             )}
         >
-            <i aria-hidden="true" className={cn('size-1.5 rounded-full', pillDot[tone])} />
+            <i
+                aria-hidden="true"
+                className={cn('size-1.5 rounded-full', pillDot[tone], pulse && 'animate-pulse-dot')}
+            />
             {children}
         </span>
     );

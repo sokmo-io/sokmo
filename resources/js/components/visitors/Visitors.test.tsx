@@ -376,6 +376,7 @@ it('still names the copy that the panel remembers when the server says nothing',
 });
 
 it('asks the server which copies there are, and waits for the answer before they can go', () => {
+    vi.useFakeTimers();
     let answered = () => {};
     reload.mockImplementation(({ onFinish }) => {
         answered = onFinish;
@@ -385,12 +386,21 @@ it('asks the server which copies there are, and waits for the answer before they
     press('Delete site');
     expect(reload.mock.calls[0][0].only).toEqual(['database_copies']);
     act(() => dialog().querySelector<HTMLInputElement>('input[type=checkbox]')!.click());
-    expect(dialog().textContent).toContain('Looking for copies');
+    expect(dialog().querySelector('button[type=submit]')!.getAttribute('aria-busy')).toBe('true');
+    act(() => void vi.advanceTimersByTime(400));
+    // Why it waits, for the eye too.
+    const says = [...dialog().querySelectorAll('[role=status]')].find(
+        (one) => one.textContent === 'Looking for copies',
+    )!;
+    expect(says.closest('.sr-only')).toBeNull();
     act(() => dialog().querySelector('form')!.requestSubmit());
     expect(dialog().textContent).toContain('Step 1 of 2');
 
     withOthers({ copies: [orphan, { name: 'shop_restored_20261226_101500', job: 'job-2', bytes: null }] });
     act(() => answered());
+    act(() => void vi.advanceTimersByTime(600));
+    vi.useRealTimers();
+    expect(dialog().textContent).not.toContain('Looking for copies');
     expect(dialog().textContent).toContain(orphan.name);
     expect(dialog().textContent).toContain('Also delete all 3 databases');
     press('Continue', dialog());

@@ -1,3 +1,4 @@
+import { tile } from '@/components/Tile';
 import { Link } from '@inertiajs/react';
 import { useState } from 'react';
 
@@ -41,7 +42,7 @@ function Things({ fleet }: { fleet: SecurityFleet }) {
     const names = new Map(fleet.servers.map((server) => [server.id, server.name]));
     return (
         <Card as="section" aria-labelledby="things-title">
-            <CardHeader id="things-title" title="To look at" icon="warning" />
+            <CardHeader id="things-title" title="To look at" icon="alert" />
             <ul>
                 {fleet.things.map((thing) => {
                     const shown = thing.servers.length > CHIPS ? thing.servers.slice(0, CHIPS - 1) : thing.servers;
@@ -49,7 +50,7 @@ function Things({ fleet }: { fleet: SecurityFleet }) {
                     return (
                         <li
                             key={`${thing.check}:${thing.title}`}
-                            className="mx-3.5 flex min-h-15 flex-wrap items-center gap-x-3 gap-y-2.5 border-t border-line-muted py-2.5 sm:mx-4"
+                            className="mx-4 flex min-h-15 flex-wrap items-center gap-x-3 gap-y-2.5 border-t border-line-muted py-2.5"
                         >
                             <GroupTile icon={groupLook(thing.group).icon} />
                             <div className="grid min-w-0 flex-1 basis-48 grid-cols-1 gap-1">
@@ -170,7 +171,7 @@ function Tiles({ fleet }: { fleet: SecurityFleet }) {
                     )
                 }
             />
-            <div className={cn('grid gap-2 px-3.5 pt-1 pb-3.5 sm:px-4 sm:pb-4', columns(servers.length))}>
+            <div className={cn('grid gap-2 px-4 pt-1 pb-3.5 sm:pb-4', columns(servers.length))}>
                 {servers.map((server) => (
                     <ServerTile
                         key={server.id}
@@ -184,7 +185,7 @@ function Tiles({ fleet }: { fleet: SecurityFleet }) {
                 <button
                     type="button"
                     onClick={() => setAll(true)}
-                    className="focus-inset flex min-h-13 w-full items-center gap-3 rounded-b-lg border-t border-line px-3.5 text-left text-[13px] font-medium text-fg hover:bg-hover sm:hidden"
+                    className="focus-inset flex min-h-13 w-full items-center gap-3 rounded-b-lg border-t border-line px-4 text-left text-[13px] font-medium text-fg hover:bg-hover sm:hidden"
                 >
                     <Tick state="fine" />
                     <span className="flex-1">{plural(quiet, 'server')} are fine</span>
@@ -204,8 +205,8 @@ function ServerCard({ server, agent }: { server: SecurityFleetServer; agent: str
     const rows = server.old ? null : server.rows;
     return (
         <Card as="article" className="flex flex-col">
-            <h2 className="flex items-center gap-3 px-3.5 pt-3.5 pb-3 sm:px-4">
-                <span className="grid size-9 shrink-0 place-items-center rounded-lg border border-line-strong bg-raised text-fg-2">
+            <h2 className="flex items-center gap-3 px-4 pt-3.5 pb-3">
+                <span className={cn(tile.md, 'border border-line-strong bg-raised text-fg-2')}>
                     <ProviderMark provider={server.provider} size={18} />
                 </span>
                 <span className="grid min-w-0 gap-px">
@@ -221,7 +222,7 @@ function ServerCard({ server, agent }: { server: SecurityFleetServer; agent: str
                 </span>
             </h2>
             {rows ? (
-                <ul className="px-3.5 sm:px-4">
+                <ul className="px-4">
                     {rows.map(({ group, state, title, fact }) => {
                         const { label, icon } = groupLook(group);
                         const look = state === 'look';
@@ -262,7 +263,7 @@ function ServerCard({ server, agent }: { server: SecurityFleetServer; agent: str
                     })}
                 </ul>
             ) : (
-                <p className="mx-3.5 flex min-h-[46px] items-center gap-2.5 border-t border-line-muted text-[12.5px] text-fg-muted sm:mx-4">
+                <p className="mx-4 flex min-h-[46px] items-center gap-2.5 border-t border-line-muted text-[12.5px] text-fg-muted">
                     <Tick state={instead === 'Fine' ? 'fine' : server.count > 0 ? 'look' : 'not_read'} />
                     {instead}
                 </p>

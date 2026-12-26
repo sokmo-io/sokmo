@@ -91,7 +91,7 @@ export function ChangeExtensions({
             open
             onClose={() => close(false)}
             locked={sending}
-            className="w-[min(600px,calc(100vw-2rem))]"
+            size="lg"
             title={adds ? `Add ${what} to ${site.name}?` : `Remove ${what} from ${site.name}?`}
             // Of several, the names have to do.
             description={chosen.length === 1 && [chosen[0]!.about, adds && chosen[0]!.note].filter(Boolean).join(' ')}

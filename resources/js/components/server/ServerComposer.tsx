@@ -74,9 +74,9 @@ export function ServerComposer({
                 <div className="flex min-w-0 items-center gap-3">
                     <span
                         aria-hidden="true"
-                        className="grid size-[34px] shrink-0 place-items-center rounded-lg border border-line-strong bg-raised"
+                        className="grid size-9 shrink-0 place-items-center rounded-lg border border-line-strong bg-raised"
                     >
-                        <PartMark part="composer" size={26} />
+                        <PartMark part="composer" size={24} />
                     </span>
                     <span className="min-w-0">
                         <span className="block text-[13px] leading-5 font-medium text-fg">Composer</span>

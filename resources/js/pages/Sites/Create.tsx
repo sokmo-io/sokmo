@@ -809,7 +809,7 @@ export default function SitesCreate({
                             }
                             icon="search"
                         />
-                        <div className="grid gap-4 border-t border-line px-4 pt-4 pb-4 sm:grid-cols-2">
+                        <div className="grid gap-4 border-t border-line px-4 pt-3 pb-4 sm:grid-cols-2">
                             <div className="grid min-w-0 content-start gap-1.5">
                                 <div className="flex min-h-4 items-center justify-between gap-3">
                                     <span className="text-[12.5px] font-medium text-fg">Repository</span>
@@ -1130,7 +1130,7 @@ export default function SitesCreate({
                         <Card as="section" aria-labelledby="site-details-title" className="max-xl:order-2">
                             <CardHeader id="site-details-title" title="Site details" icon="site" />
                             <div className="flex flex-col">
-                                <div className="flex flex-col gap-5 border-t border-line px-4 pt-4 pb-5">
+                                <div className="flex flex-col gap-5 border-t border-line px-4 pt-3 pb-5">
                                     <Field
                                         label="Server"
                                         error={form.errors.server_id}

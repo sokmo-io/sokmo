@@ -24,6 +24,40 @@ It opens two browsers. With `--browsers 4` it takes about five minutes. For one 
 saves a picture of each state and `--json file` the full list. A new page of the panel needs a line in
 `scripts/responsive/pages.mjs`, also in `fleetPages` when it grows with the number of sites or servers. When a page needs GitHub first, give it `answers`, what the panel would return for an address, and `press`, the buttons, closed parts and choices of a dialog to press before it is measured. `seen` names the labels that a person must see without scrolling on a screen of 800 pixels or taller; one that is lower counts as `below-fold`.
 
+## Do all pages look the same?
+
+`--look` reads every card, title, icon, tile, mark and button at 1440 and 390 px, and **fails** when one leaves the
+rule. It says where, what stands there and what belongs there.
+
+```bash
+npx vp build --minify false   # keeps the names of the components, so the list can say where to look
+node scripts/responsive/check.mjs http://localhost:8020 --look --browsers 3
+```
+
+A page that uses the shared components passes by itself:
+
+| For | Use |
+|---|---|
+| A card, its name with an icon, and what stands under it | `Card`, `CardHeader`, `CardBody` |
+| An answer in a sentence at the top of a card | `AnswerHead`, or the class `text-answer` |
+| The square around an icon: 44, 36 or 28 px | `IconTile` or `tile` of `components/Tile` |
+| Done, failed, waiting, running, missed, up | `StepIcon`, `StatusMark` |
+| A state in a small label | `StatusPill` |
+| An icon | `Icon`, or a glyph of `components/icons`. Do not draw one in the page |
+| A window | `Dialog` with `size`: `md` 440, `lg` 560, `xl` 840 px |
+
+Failed is a cross, done a check, waiting a ring, missed a dash, up a dot. Below 12 px a cross cannot be read, so failed is
+a diamond there. What is only not included gets a grey dash.
+
+The rule and the few exceptions, each with its reason, are in `scripts/responsive/rule.mjs`. Add one only when the shared
+component cannot do it.
+
+It takes three states of each kind of page, about a minute. `--all` takes every state in about three minutes, and
+`--dialogs` also opens each menu and dialog at both widths, best together with `--page`. To run parts side by side, give
+each its own `AGENT_BROWSER_SESSION`. `--usual` lists every value with the pages that
+have it, also what has no rule, such as the room under the head of a card. Numbers do not find everything, so also put a
+new page beside its neighbours.
+
 ## Look at it with 1, 10 and 400 sites
 
 The check finds boxes that break. It does not tell you that a page is empty with one site or endless with 400, so open

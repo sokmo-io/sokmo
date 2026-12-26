@@ -1,11 +1,11 @@
 import { router, useForm, usePage } from '@inertiajs/react';
 
 import { Button } from '@/components/Button';
-import { Card, CardHeader } from '@/components/Card';
+import { Card, CardHeader, CardBody } from '@/components/Card';
 import { FormAlert } from '@/components/FormAlert';
 import { NewReleaseCard, PanelUpdateCard, ReleaseGoneCard, usePanelUpdate } from '@/components/PanelUpdate';
 import { ExternalLink } from '@/components/icons';
-import { StatusChip } from '@/components/SettingsNav';
+import { StatusPill } from '@/components/Badge';
 import { Switch } from '@/components/SiteSettingsFields';
 import { Time } from '@/components/Time';
 import { Context, FormLayout } from '@/layouts/FormLayout';
@@ -64,7 +64,7 @@ export default function About({ updates, licences }: AboutPageProps) {
                 ) : (
                     <Card>
                         <CardHeader title="Panel" icon="system" description="Running version" />
-                        <p className="p-4 font-mono text-ui">Sokmo v{panel_version}</p>
+                        <p className="px-4 pb-4 font-mono text-ui">Sokmo v{panel_version}</p>
                     </Card>
                 )}
             </FormLayout>
@@ -141,19 +141,19 @@ function Updates({ updates }: { updates: PanelUpdates }) {
                         </Button>
                     }
                 />
-                <div className="flex flex-col gap-4 px-4 pt-1 pb-4">
+                <CardBody className="flex flex-col gap-4">
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
                         <span className="font-mono text-ui">Sokmo v{panel_version}</span>
                         {active ? (
-                            <StatusChip tone="info">updating</StatusChip>
+                            <StatusPill tone="info">Updating</StatusPill>
                         ) : release ? (
-                            <StatusChip tone={security && !security.gone ? 'bad' : 'info'}>
+                            <StatusPill tone={security && !security.gone ? 'bad' : 'info'}>
                                 {release.version} is ready
-                            </StatusChip>
+                            </StatusPill>
                         ) : (
                             updates.checked_at &&
                             !updates.check_error &&
-                            !security && <StatusChip tone="ok">up to date</StatusChip>
+                            !security && <StatusPill tone="ok">Up to date</StatusPill>
                         )}
                         <span className="text-[12px] text-fg-muted sm:ml-auto">
                             {updates.checked_at ? (
@@ -177,7 +177,7 @@ function Updates({ updates }: { updates: PanelUpdates }) {
                         checked={updates.check_daily}
                         onChange={checkDaily}
                     />
-                </div>
+                </CardBody>
             </Card>
         </>
     );

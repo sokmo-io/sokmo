@@ -42,10 +42,7 @@ interface CommonProps {
     className?: string;
     /** Marks the button busy and blocks double submits; a spinner shows if it takes more than a moment. */
     loading?: boolean;
-    /**
-     * The label while loading, e.g. "Deploying". Both labels share one grid
-     * cell, so the button keeps its width when the label changes.
-     */
+    /** What a screen reader says while it works, e.g. "Deploying". To the eye the button keeps its words and width. */
     loadingText?: ReactNode;
 }
 
@@ -92,7 +89,6 @@ export function Button(props: ButtonProps) {
 interface ContentProps {
     icon?: IconSource;
     size: ButtonSize;
-    /** The width is the same either way. */
     loading: boolean;
     loadingText?: ReactNode;
     children: ReactNode;
@@ -101,35 +97,22 @@ interface ContentProps {
 function Content({ icon, size, loading, loadingText, children }: ContentProps) {
     // 16 px in a button; the small 26 px button keeps 14 px.
     const iconSize = size === 'sm' ? 14 : 16;
+    const spoken = loading && loadingText !== undefined;
     return (
         <>
             {icon && (loading ? <Spinner size={iconSize} /> : <Icon name={icon} size={iconSize} />)}
-            {loadingText === undefined ? (
-                loading && !icon ? (
-                    <span className="relative">
-                        <span className="opacity-0">{children}</span>
-                        <span className="absolute inset-0 grid place-items-center">
-                            <Spinner size={iconSize} />
-                        </span>
-                    </span>
-                ) : (
-                    <span className="trim-text">{children}</span>
-                )
-            ) : (
-                <span className="grid items-center">
-                    <span className={cn('trim-text [grid-area:1/1]', loading && 'invisible')}>{children}</span>
-                    <span
-                        aria-hidden={!loading}
-                        className={cn(
-                            'inline-flex items-center justify-center gap-1.5 [grid-area:1/1]',
-                            !loading && 'invisible',
-                        )}
-                    >
-                        {!icon && <Spinner size={iconSize} />}
-                        <span className="trim-text">{loadingText}</span>
-                    </span>
+            {/* The words keep the width. While it works they stay, or the spinner stands over them. */}
+            <span className="relative">
+                <span aria-hidden={spoken || undefined} className={cn('trim-text', loading && !icon && 'opacity-0')}>
+                    {children}
                 </span>
-            )}
+                {loading && !icon && (
+                    <span className="absolute inset-0 grid place-items-center">
+                        <Spinner size={iconSize} />
+                    </span>
+                )}
+                {spoken && <span className="sr-only">{loadingText}</span>}
+            </span>
         </>
     );
 }

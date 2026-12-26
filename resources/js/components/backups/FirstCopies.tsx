@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 
 import { Button } from '@/components/Button';
-import { Card } from '@/components/Card';
+import { AnswerHead, Card } from '@/components/Card';
 import { ProviderMark } from '@/components/icons/Chips';
 import { useNow } from '@/hooks/useNow';
 import { useRoomy } from '@/hooks/useWide';
@@ -11,7 +11,7 @@ import { firstRuns, firstUnfinished, minutesLeft, type ServerRun } from '@/lib/s
 import type { BackupSite, FirstCopy } from '@/types/models';
 
 import { NightMark, type MarkState } from './NightMark';
-import { Tile } from './Tile';
+import { StateTile } from '@/components/Tile';
 
 /** More sites than this on one server are a bar: so many marks say no more, and take too much room. */
 const MOST_MARKS = 24;
@@ -81,11 +81,11 @@ function nowWords({ now, waiting, sites }: ServerRun): string {
 function ServerLine({ run }: { run: ServerRun }) {
     const { name, provider, sites, opened, now } = run;
     return (
-        <li className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-3 px-4 py-3.5 sm:grid-cols-[minmax(9rem,13rem)_minmax(0,1fr)_minmax(8rem,14rem)] sm:px-5 lg:grid-cols-[14rem_minmax(0,1fr)_13rem] xl:grid-cols-[17rem_minmax(0,1fr)_15rem]">
+        <li className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-3 px-4 py-3.5 sm:grid-cols-[minmax(9rem,13rem)_minmax(0,1fr)_minmax(8rem,14rem)] lg:grid-cols-[14rem_minmax(0,1fr)_13rem] xl:grid-cols-[17rem_minmax(0,1fr)_15rem]">
             <div className="flex min-w-0 items-center gap-3 max-[359px]:col-span-2">
-                <Tile state="plain">
+                <StateTile state="plain">
                     <ProviderMark provider={provider} size={22} />
-                </Tile>
+                </StateTile>
                 <div className="min-w-0">
                     <p className="-my-1 truncate py-1 text-[13px] leading-5 font-medium text-fg" title={name}>
                         {name}
@@ -127,47 +127,47 @@ export function FirstCopies({ sites }: { sites: BackupSite[] }) {
     const present = new Set(all.map(({ first }) => marks[first!].mark));
     return (
         <Card as="section" aria-labelledby="first-copies-title">
-            <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1 px-4 pt-4 pb-3.5 sm:px-5">
-                <div className="flex min-w-0 flex-col gap-0.5">
-                    <h2
-                        id="first-copies-title"
-                        role="status"
-                        className="nums text-[14px] leading-5 font-medium text-fg"
-                    >
-                        {all.length === 1
-                            ? 'Making the first copy'
-                            : `${formatNumber(opened)} of ${formatNumber(all.length)} copies made and opened`}
-                    </h2>
-                    <p className="text-[12.5px] leading-relaxed text-pretty text-fg-muted">
-                        {all.length === 1 ? 'The first copy is' : 'The first copies are'} on the way. You can close this
-                        page, Sokmo goes on.
-                    </p>
-                </div>
-                {left !== null && (
-                    <p className="nums text-[12.5px] leading-relaxed text-fg-muted">
-                        about {plural(left, 'minute')} left
-                    </p>
-                )}
-            </div>
+            <AnswerHead
+                id="first-copies-title"
+                role="status"
+                className="nums items-baseline gap-x-6 px-4 pt-4 pb-3.5"
+                title={
+                    all.length === 1
+                        ? 'Making the first copy'
+                        : `${formatNumber(opened)} of ${formatNumber(all.length)} copies made and opened`
+                }
+                aside={
+                    left !== null && (
+                        <p className="nums text-[12.5px] leading-relaxed text-fg-muted">
+                            about {plural(left, 'minute')} left
+                        </p>
+                    )
+                }
+            >
+                <p className="text-[12.5px] leading-relaxed text-pretty text-fg-muted">
+                    {all.length === 1 ? 'The first copy is' : 'The first copies are'} on the way. You can close this
+                    page, Sokmo goes on.
+                </p>
+            </AnswerHead>
             <ul aria-label="First copies by server" className="divide-y divide-line border-y border-line">
                 {(whole ? runs : runs.slice(0, few)).map((run) => (
                     <ServerLine key={run.id} run={run} />
                 ))}
             </ul>
             {runs.length > few && (
-                <div className="border-b border-line px-4 py-2 sm:px-5">
+                <div className="border-b border-line px-4 py-2">
                     <Button size="sm" variant="invisible" onClick={() => setWhole(!whole)}>
                         {whole ? 'Show fewer servers' : `Show ${plural(runs.length - few, 'more server')}`}
                     </Button>
                 </div>
             )}
-            <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 px-4 py-3 text-[12px] leading-4 text-fg-muted sm:px-5">
+            <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 px-4 py-3 text-[12px] leading-4 text-fg-muted">
                 <ul className="flex flex-wrap gap-x-4 gap-y-1.5">
                     {legend
                         .filter((first) => present.has(marks[first].mark))
                         .map((first) => (
                             <li key={first} className="flex items-center gap-2 whitespace-nowrap">
-                                <NightMark state={marks[first].mark} size={11} />
+                                <NightMark state={marks[first].mark} size={12} />
                                 {marks[first].words}
                             </li>
                         ))}

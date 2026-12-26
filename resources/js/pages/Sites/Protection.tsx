@@ -96,7 +96,7 @@ function Needs({
     const alert = alerts.total === 1 ? alerts.sites[0] : undefined;
     return (
         <Card as="section" aria-labelledby="protection-needs">
-            <h2 id="protection-needs" className="px-4 py-3.5 text-[14px] leading-5 font-medium text-pretty">
+            <h2 id="protection-needs" className="px-4 py-3.5 text-answer text-pretty">
                 {waiting === 1 ? '1 site needs a look.' : `${formatNumber(waiting)} sites need a look.`}
                 {rest > 0 && ` The other ${rest === 1 ? 'one needs' : `${formatNumber(rest)} need`} nothing now.`}
             </h2>
@@ -239,7 +239,7 @@ function AllSites({
                 icon={Site}
             />
             {!short && (
-                <div className="flex flex-col gap-3 border-t border-line-muted px-4 py-3.5">
+                <div className="flex flex-col gap-3 border-t border-line-muted px-4 pt-3 pb-3.5">
                     <div aria-hidden="true" className="flex h-3 gap-[3px]">
                         {modes.map(
                             ({ mode: one, color }) =>
@@ -416,7 +416,7 @@ function OnlySite({ only: { site, protection } }: { only: NonNullable<SitesProte
     return (
         <Card as="section" aria-labelledby="protection-only">
             <div className="flex items-center justify-between gap-4 px-4 pt-3.5">
-                <h2 id="protection-only" className="min-w-0 text-[14px] leading-5 font-medium text-pretty">
+                <h2 id="protection-only" className="min-w-0 text-answer text-pretty">
                     {protection
                         ? sayOnly(protection)
                         : 'This needs sokmo-agent 0.16.0 or newer. The server installs it by itself within a day.'}

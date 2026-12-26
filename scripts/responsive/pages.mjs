@@ -629,6 +629,12 @@ const databaseChoices = [
     withDatabase('new', { repo: 'acme/shop', servers: [shopServer] }),
     withDatabase('other', { repo: 'acme/shop', servers: [shopServer], press: ['PostgreSQL'] }),
     withDatabase('long', { servers: longServer(databaseHost([postgres], roomForMore)) }),
+    withDatabase('server-name', {
+        servers: longServer(databaseHost([postgres], roomForMore)).map((server) => ({
+            ...server,
+            name: 'production-west-warehouse-application-database-replica-00001',
+        })),
+    }),
     withDatabase('mariadb', { servers: longServer(databaseHost([postgres], roomForMore)), press: ['MariaDB'] }),
     withDatabase(
         'mariadb-app',

@@ -2,11 +2,11 @@ import type { ReactNode, SVGProps } from 'react';
 
 import { cn } from '@/lib/cn';
 
-export interface GlyphProps extends Omit<SVGProps<SVGSVGElement>, 'ref'> {
-    size?: number | string;
-    strokeWidth?: number | string;
-    /** Ignored: kept so lucide call sites compile unchanged. */
-    absoluteStrokeWidth?: boolean;
+/** The sizes an icon may have. With one line width for all, icons beside each other look like one set. */
+export type IconSize = 12 | 14 | 16 | 18 | 20 | 24;
+
+export interface GlyphProps extends Omit<SVGProps<SVGSVGElement>, 'ref' | 'strokeWidth'> {
+    size?: IconSize;
 }
 
 export type GlyphComponent = ((props: GlyphProps) => ReactNode) & { displayName?: string };
@@ -16,7 +16,7 @@ export function glyph(
     body: ReactNode,
     opts: { fill?: boolean; /** Drawn past its box on both sides. */ wide?: boolean } = {},
 ): GlyphComponent {
-    function Glyph({ size = 16, strokeWidth = 1.5, className, absoluteStrokeWidth: _absolute, ...rest }: GlyphProps) {
+    function Glyph({ size = 16, className, ...rest }: GlyphProps) {
         const labelled = rest['aria-label'] !== undefined;
         return (
             <svg
@@ -27,7 +27,7 @@ export function glyph(
                 overflow={opts.wide ? 'visible' : undefined}
                 fill={opts.fill ? 'currentColor' : 'none'}
                 stroke={opts.fill ? 'none' : 'currentColor'}
-                strokeWidth={strokeWidth}
+                strokeWidth={1.5}
                 strokeLinecap="round"
                 strokeLinejoin="round"
                 aria-hidden={labelled ? undefined : true}

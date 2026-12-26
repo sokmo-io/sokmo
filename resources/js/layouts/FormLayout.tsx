@@ -23,7 +23,7 @@ export function FormLayout({ children, aside, asideAt = 'xl', asideFirst = false
                 Boolean(aside) &&
                     (asideAt === '2xl'
                         ? 'gap-3.5 2xl:grid-cols-[minmax(0,1fr)_21rem] 2xl:gap-6'
-                        : 'gap-4 xl:grid-cols-[minmax(0,1.75fr)_minmax(19rem,1fr)] xl:gap-6'),
+                        : 'gap-3.5 xl:grid-cols-[minmax(0,1.75fr)_minmax(19rem,1fr)] xl:gap-6'),
                 level && 'xl:items-stretch xl:*:*:grow',
             )}
         >
@@ -70,7 +70,7 @@ export function Context({
     return (
         <Card>
             <CardHeader icon={icon} title={title} />
-            <div className="grid min-w-0 grid-cols-1 gap-3 p-4 text-[12.5px] leading-relaxed text-fg-muted [&_p]:prose-width">
+            <div className="grid min-w-0 grid-cols-1 gap-3 px-4 pb-4 text-[12.5px] leading-relaxed text-fg-muted [&_p]:prose-width">
                 {children}
             </div>
         </Card>

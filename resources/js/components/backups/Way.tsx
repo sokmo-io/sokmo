@@ -1,7 +1,8 @@
 import { Fragment, type ReactNode } from 'react';
 
-import { Icon, type IconSource } from '@/components/Icon';
+import type { IconSource } from '@/components/Icon';
 import { StepIcon, type StepState } from '@/components/Steps';
+import { IconTile, type IconTone } from '@/components/Tile';
 import { madeBy } from '@/lib/backups';
 import { cn } from '@/lib/cn';
 import { formatBytes, formatDuration } from '@/lib/format';
@@ -16,11 +17,7 @@ interface Stop {
     facts: ReactNode[];
 }
 
-const ring: Partial<Record<StepState, string>> = {
-    ok: 'border-success-line text-success-fg',
-    running: 'border-info-line text-info-fg',
-    failed: 'border-danger-line bg-danger-muted text-danger-fg',
-};
+const tones: Partial<Record<StepState, IconTone>> = { ok: 'ok', running: 'busy', failed: 'bad' };
 
 /** The places a copy passes: database, encryption, bucket. Side by side, or one below the other on phones. */
 function Stops({ stops }: { stops: Stop[] }) {
@@ -43,16 +40,15 @@ function Stops({ stops }: { stops: Stop[] }) {
                                 )}
                             />
                         )}
-                        <span
-                            className={cn(
-                                'relative grid size-9 shrink-0 place-items-center rounded-full border bg-panel',
-                                ring[stop.state] ?? 'border-dashed border-line-strong text-fg-subtle',
-                            )}
-                        >
-                            <Icon name={stop.icon} size={16} />
+                        <span className="relative size-9 shrink-0">
+                            <IconTile
+                                icon={stop.icon}
+                                tone={tones[stop.state] ?? 'plain'}
+                                className={cn(stop.state === 'pending' && 'border-dashed text-fg-subtle')}
+                            />
                             {stop.state !== 'pending' && (
-                                <span className="absolute -right-1 -bottom-1 grid size-4 place-items-center rounded-full bg-overlay">
-                                    <StepIcon state={stop.state} size={11} />
+                                <span className="absolute -right-1.5 -bottom-1.5 grid size-[18px] place-items-center rounded-full bg-overlay">
+                                    <StepIcon state={stop.state} size={12} />
                                 </span>
                             )}
                         </span>

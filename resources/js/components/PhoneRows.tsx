@@ -188,7 +188,7 @@ export function HowThisWorks({ children }: { children: ReactNode }) {
 export function SheetActions({ items, visit }: { items: MenuItem[]; visit?: { label: string; href: string } }) {
     if (items.length === 0 && !visit) return null;
     return (
-        <ul className="divide-y divide-line-muted overflow-hidden rounded-md border border-line">
+        <ul className="divide-y divide-line-muted overflow-hidden rounded-lg border border-line">
             {visit && (
                 <li>
                     <a

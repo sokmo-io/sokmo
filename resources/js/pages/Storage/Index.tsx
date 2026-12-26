@@ -1,3 +1,4 @@
+import { tile } from '@/components/Tile';
 import { router, useForm } from '@inertiajs/react';
 import { useRef, useState, type FormEvent } from 'react';
 
@@ -14,7 +15,7 @@ import { Pencil, Plus, Trash } from '@/components/icons';
 import { Menu } from '@/components/Menu';
 import { PageHeader } from '@/components/PageHeader';
 import { Fact, Facts, PhoneRow } from '@/components/Phone';
-import { StatusChip } from '@/components/SettingsNav';
+import { StatusPill } from '@/components/Badge';
 import { Time } from '@/components/Time';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { useShownBusy } from '@/hooks/useShownBusy';
@@ -187,17 +188,18 @@ function ConnectionRow({
         <span
             aria-hidden="true"
             className={cn(
-                'grid size-7 shrink-0 place-items-center rounded-md border',
+                tile.sm,
+                'border',
                 failed ? 'border-transparent bg-danger-muted text-danger-fg' : 'border-line bg-raised text-fg-2',
             )}
         >
-            <Icon name="backup" size={14} />
+            <Icon name="backup" size={16} />
         </span>
     );
     const chip = (
-        <StatusChip tone={!connection.tested_at ? 'muted' : failed ? 'bad' : 'ok'}>
-            {!connection.tested_at ? 'not tested' : failed ? 'failed' : 'works'}
-        </StatusChip>
+        <StatusPill tone={!connection.tested_at ? 'neutral' : failed ? 'bad' : 'ok'}>
+            {!connection.tested_at ? 'Not tested' : failed ? 'Failed' : 'Works'}
+        </StatusPill>
     );
     const bucket = connection.bucket + (connection.prefix ? `/${connection.prefix}` : '');
     const test = (
@@ -388,7 +390,7 @@ function ConnectionDialog({ editing, onClose }: { editing: StorageConnection | '
             open={editing !== null}
             onClose={onClose}
             locked={busy}
-            className="w-[min(560px,calc(100vw-2rem))]"
+            size="lg"
             title={connection ? `Edit ${connection.name}` : 'Connect a bucket'}
             description={
                 connection

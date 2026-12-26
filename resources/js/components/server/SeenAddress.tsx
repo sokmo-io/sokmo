@@ -21,9 +21,9 @@ export function SeenAddress({ server, reveal }: { server: ServerDetail; reveal: 
         <FormLayout level aside={<ConnectSteps server={server} reveal={reveal} />}>
             <Card as="section" aria-labelledby="address-title" className="flex flex-col">
                 <ConnectPicture server={server} line="connected" note="It answered. Confirm its address" />
-                <div className="flex min-w-0 grow flex-col gap-4 p-4 sm:p-5">
+                <div className="flex min-w-0 grow flex-col gap-4 p-4">
                     <div className="grid gap-1.5">
-                        <h2 id="address-title" className="text-[14px] leading-5 font-semibold text-fg">
+                        <h2 id="address-title" className="text-answer text-fg">
                             Is this the address of your server?
                         </h2>
                         <p className="font-mono text-[20px] leading-7 text-fg [overflow-wrap:anywhere]">{address}</p>
