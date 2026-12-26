@@ -232,6 +232,35 @@ const databaseOutage = {
     reacted_at: null,
     reacted_by: null,
 };
+/** Before its first deploy a site names what the example file asks for. */
+function firstDeploys(site) {
+    // As long as a name may be.
+    const long = 'THE_SECRET_KEY_OF_THE_PAYMENT_PROVIDER_FOR_THE_STAGING_SHOP_01_'.repeat(2).slice(0, 128);
+    const names = [
+        'STRIPE_SECRET',
+        'MAPS_KEY',
+        long,
+        'SEARCH_KEY',
+        'SMTP_RELAY_TOKEN',
+        'CRM_URL',
+        'ERP_USER',
+        'ERP_KEY',
+    ];
+    const states = {
+        1: { names: ['STRIPE_SECRET'], more: 0 },
+        3: { names: names.slice(0, 3), more: 0 },
+        30: { names, more: 22 },
+        none: { names: [], more: 0 },
+        unread: { names: null, more: 0 },
+    };
+    return Object.entries(states).map(([name, asked]) => ({
+        name: `first-deploy-${name}`,
+        path: `/sites/${site}`,
+        props: { can_manage: true, deployments: [], site: { release_id: null, release_sha: null, setup_status: 'ok' } },
+        answers: { '/environment/asked': asked },
+    }));
+}
+
 /** It answers again, and Sokmo makes sure that it stays. */
 const answersAgain = {
     answers_since: minutesAgo(1),
@@ -2699,6 +2728,7 @@ export function pages({
                     'Changing the PHP version needs sokmo-agent 0.14.0 or later, and production-frankfurt-web-server-1 has 0.12.0. Servers install a new agent by themselves within a day of its release.',
             }),
         },
+        ...firstDeploys(longSite),
         { name: 'environment', path: `/sites/${longSite}/environment`, open: ['Add key', 'Add variable'] },
         { name: 'deployments', path: '/deployments' },
         { name: 'deployment-long', path: `/deployments/${longDeploy}` },

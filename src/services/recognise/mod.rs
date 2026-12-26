@@ -254,7 +254,7 @@ const GO: &str = "go.mod";
 pub const COMPOSER: &str = "composer.json";
 pub const COMPOSER_LOCK: &str = "composer.lock";
 const PACKAGE: &str = "package.json";
-const EXAMPLE: &str = ".env.example";
+pub const EXAMPLE: &str = ".env.example";
 /// What Docker Compose reads, the first of them that is there.
 const COMPOSE: [&str; 4] = [
     "compose.yaml",
@@ -718,20 +718,79 @@ fn image_database(line: &str) -> Option<Database> {
     }
 }
 
-fn assignments(example: &str) -> impl Iterator<Item = (&str, &str)> {
-    example.lines().filter_map(|line| {
-        let (name, value) = line.split_once('=')?;
+/// The names and values of an example file. A value in quotes can go over several lines, and no line of it is a
+/// name. When nobody can tell where a value ends, the list ends before it.
+fn assignments(example: &str) -> Vec<(&str, &str)> {
+    let mut found = Vec::new();
+    let mut rest = example.trim_start_matches('\u{feff}');
+    while !rest.is_empty() {
+        let (line, after) = first_line(rest);
+        let name = match line.split_once('=') {
+            Some((name, _)) if !name.trim_start().starts_with('#') => name,
+            _ => {
+                rest = after;
+                continue;
+            }
+        };
+        let Some((value, after)) = value_at(&rest[name.len() + 1..]) else {
+            break;
+        };
+        rest = after;
         let name = name.trim();
         let name = name.strip_prefix("export ").unwrap_or(name).trim();
         let plain = |c: char| c.is_ascii_alphanumeric() || c == '_';
-        let named = !name.is_empty() && name.len() <= 64 && name.chars().all(plain);
-        let value = value.split(" #").next().unwrap_or_default().trim();
-        named.then_some((name, value.trim_matches(['"', '\''])))
-    })
+        if !name.is_empty() && name.len() <= LONGEST_NAME && name.chars().all(plain) {
+            found.push((name, value));
+        }
+    }
+    found
+}
+
+/// As long as the form for one key takes it.
+const LONGEST_NAME: usize = 128;
+const QUOTES: [char; 3] = ['"', '\'', '`'];
+
+fn first_line(text: &str) -> (&str, &str) {
+    text.split_once('\n').unwrap_or((text, ""))
+}
+
+/// The value at the start of a text, and the lines after it.
+fn value_at(text: &str) -> Option<(&str, &str)> {
+    let (line, after) = first_line(text);
+    let start = text.trim_start_matches([' ', '\t']);
+    if let Some(quote) = start.chars().next().filter(|first| QUOTES.contains(first)) {
+        let inside = &start[1..];
+        let end = closing(inside, quote)?;
+        let (behind, after) = first_line(&inside[end + 1..]);
+        // Another quote behind it: the one that closed may be a part of the value.
+        let sure = behind.trim_start().starts_with('#') || !behind.contains(QUOTES);
+        return sure.then_some((&inside[..end], after));
+    }
+    if line.contains("-----BEGIN ") {
+        let (_, end) = text.split_once("-----END ")?;
+        return Some((line, first_line(end).1));
+    }
+    Some((line.split(" #").next().unwrap_or_default().trim(), after))
+}
+
+/// Where the quote closes. Only in double quotes a backslash keeps the next letter from doing so.
+fn closing(inside: &str, quote: char) -> Option<usize> {
+    let mut escaped = false;
+    for (at, letter) in inside.char_indices() {
+        if escaped {
+            escaped = false;
+        } else if letter == quote {
+            return Some(at);
+        } else {
+            escaped = letter == '\\' && quote == '"';
+        }
+    }
+    None
 }
 
 fn value_of<'a>(example: &'a str, wanted: &str) -> Option<&'a str> {
-    assignments(example).find_map(|(name, value)| (name == wanted).then_some(value))
+    let mut found = assignments(example).into_iter();
+    found.find_map(|(name, value)| (name == wanted).then_some(value))
 }
 
 /// The beginnings of the names that Laravel's own example file has, in all three languages.
@@ -765,15 +824,25 @@ const LARAVELS_OWN: [&str; 24] = [
 /// How many names the page lists before it counts the rest.
 const NAMES: usize = 12;
 
+/// Every name in an example file that Laravel does not have and that has no value there, as in
+/// [`Environment::asked`].
+pub fn asked_in(example: &str) -> Vec<String> {
+    let found = assignments(example);
+    // The last value of a name counts, as in a pasted `.env`.
+    let last: BTreeMap<_, _> = found.iter().copied().collect();
+    let mut seen = BTreeSet::new();
+    found
+        .iter()
+        .map(|(name, _)| *name)
+        .filter(|name| seen.insert(*name))
+        .filter(|name| !LARAVELS_OWN.iter().any(|start| name.starts_with(start)) && matches!(last[name], "" | "null"))
+        .map(str::to_owned)
+        .collect()
+}
+
 fn environment(example: &str) -> Environment {
-    let mut names = BTreeSet::new();
-    let mut asked = Vec::new();
-    for (name, value) in assignments(example) {
-        let own = LARAVELS_OWN.iter().any(|start| name.starts_with(start));
-        if names.insert(name) && !own && matches!(value, "" | "null") {
-            asked.push(name.to_owned());
-        }
-    }
+    let names: BTreeSet<_> = assignments(example).into_iter().map(|(name, _)| name).collect();
+    let mut asked = asked_in(example);
     let more = asked.len().saturating_sub(NAMES);
     asked.truncate(NAMES);
     Environment {
