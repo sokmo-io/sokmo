@@ -130,6 +130,20 @@ SSH host key is the one of this server. Before that it connects to nothing. When
 command and the page say which addresses were found, and the page offers to enter the details by hand. Details entered by
 hand now also end a command whose checks failed ([#879](https://github.com/sokmo-io/sokmo/issues/879)).
 
+**The installer says how to set Cloudflare.** When the domain of the panel goes through Cloudflare with the mode
+"Flexible", the panel goes in circles and does not open. The installer now says what to do there, and in which order:
+the record on "DNS only" until the panel opens, then "Full (strict)" under SSL/TLS, Overview, Configure, and then the
+proxy. A domain that does not go through Cloudflare shows nothing about it
+([#869](https://github.com/sokmo-io/sokmo/issues/869)).
+
+**Sokmo names the likely setting at Cloudflare when visitors go in circles.** With the mode "Flexible", Cloudflare asks the
+server over HTTP, the server answers with HTTPS, and the browser stops with "too many redirects". Sokmo then said that the
+domain leads somewhere else. Now it says "Goes in circles" and what to do: set SSL/TLS at Cloudflare to "Full (strict)",
+or look for a redirect rule there. It says so only when three answers show it, from Cloudflare and from the server itself,
+so a circle that the app makes gets no wrong advice. Under the domains of a site that goes through Cloudflare stands which
+mode it needs once the server has a certificate, before anything breaks. A domain counts as one that redirects here only
+when the answer has the status of a redirect ([#869](https://github.com/sokmo-io/sokmo/issues/869)).
+
 **The owner account is one form and not two.** After the private link of the installer and "Create account", the panel
 asked for the same password again. Now this person is signed in at once, and the next page is the second factor. While
 one is required, which is the default, every other page stays closed until it is there. The session is a new one and starts

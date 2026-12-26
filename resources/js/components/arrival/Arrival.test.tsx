@@ -5,7 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
 import { SiteDomainsCard } from '@/components/SiteDomains';
-import type { InFront, SiteArrival, SiteDetail } from '@/types/models';
+import type { DomainCheck, InFront, SiteArrival, SiteDetail } from '@/types/models';
 
 vi.mock('@inertiajs/react', async (original) => ({
     ...(await original<typeof import('@inertiajs/react')>()),
@@ -42,6 +42,8 @@ let root: Root;
 let wide = true;
 /** What the check of the domains answers. By default the same as the page. */
 let seen: (InFront | null)[] | undefined;
+/** Its state for the first domain, when that is another one. */
+let state: DomainCheck['state'] | undefined;
 const reload = vi.spyOn(router, 'reload').mockImplementation(() => {});
 const put = vi.spyOn(router, 'put').mockImplementation(() => {});
 
@@ -57,6 +59,7 @@ afterEach(() => {
     vi.clearAllMocks();
     wide = true;
     seen = undefined;
+    state = undefined;
 });
 
 async function show(given: SiteArrival | undefined, canManage = true, more: Partial<SiteDetail> = {}) {
@@ -67,7 +70,15 @@ async function show(given: SiteArrival | undefined, canManage = true, more: Part
         data: JSON.stringify(
             domains.map(({ name, behind }, at) => {
                 const now = seen ? seen[at] : behind;
-                return { name, behind: now, state: now ? 'proxied' : 'live', addresses: [], records: [], wrong: [] };
+                const usual = now ? 'proxied' : 'live';
+                return {
+                    name,
+                    behind: now,
+                    state: (at === 0 && state) || usual,
+                    addresses: [],
+                    records: [],
+                    wrong: [],
+                };
             }),
         ),
     });
@@ -130,6 +141,47 @@ it('tells what a proxy in front does, and suggests what fits it', async () => {
     expect(text()).toContain('Live, behind a proxy');
     press('Set up the proxy');
     expect(chosen()).toBe('proxies');
+});
+
+it('says once which mode Cloudflare needs, and only for a domain that goes through it', async () => {
+    // Without a certificate on the server, this mode gives visitors error 525.
+    const line = 'Once the server has a certificate, set SSL/TLS at Cloudflare to “Full (strict)”.';
+    const said = () => text().split(line).length - 1;
+    for (const width of [true, false]) {
+        wide = width;
+        for (const given of [
+            arrival(['cloudflare']),
+            arrival([null, 'cloudflare', 'cloudflare']),
+            arrival(['cloudflare'], { how: 'cloudflare' }),
+        ]) {
+            await show(given);
+            expect(said()).toBe(1);
+            act(() => root.render(null));
+        }
+        for (const given of [arrival([null]), arrival(['other']), undefined]) {
+            await show(given);
+            expect(said()).toBe(0);
+            act(() => root.render(null));
+        }
+    }
+    // The domain that goes in circles says it already.
+    wide = true;
+    state = 'circles';
+    await show(arrival(['cloudflare', 'cloudflare']));
+    expect(text()).toContain('Set it to “Full (strict)”.');
+    expect(said()).toBe(0);
+    // On a phone it says so only after a tap, so the line stays.
+    act(() => root.render(null));
+    wide = false;
+    await show(arrival(['cloudflare', 'cloudflare']));
+    expect(text()).toContain('Goes in circles');
+    expect(said()).toBe(1);
+    wide = true;
+    // Whoever cannot change the site does not get tasks.
+    state = undefined;
+    act(() => root.render(null));
+    await show(arrival(['cloudflare']), false);
+    expect(said()).toBe(0);
 });
 
 it('saves the choice, stays open with the reason of a busy site, and closes when it is saved', async () => {

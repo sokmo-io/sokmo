@@ -10,8 +10,9 @@ use app::actions::{agent_updates, cloudflare};
 use app::jobs::SetUpSite;
 use app::models::{
     AccessToken, AuditLog, CloudflareList, Deployment, DeploymentStatus, DomainChangeState, Release, Server,
-    SetupStatus, Site, TokenScope,
+    SetupStatus, Site, SiteStatus, TokenScope,
 };
+use app::services::public_http;
 use app::services::remote::Remote;
 use laravel::cache;
 use laravel::db::Json;
@@ -526,6 +527,235 @@ async fn the_check_of_the_domains_knows_cloudflare(app: Application) -> laravel:
         (&json!("proxies"), &json!(true)),
         "the main domain decides"
     );
+    Ok(())
+}
+
+/// What a server says to one request: a status, and where it sends the visitor.
+fn says(status: u16, to: &str) -> client::FakeHandler {
+    let answer = client::response().status(status);
+    let answer = if to.is_empty() {
+        answer
+    } else {
+        answer.header("location", to)
+    };
+    answer.into()
+}
+
+/// With the mode "Flexible", Cloudflare asks over HTTP, and the server sends everybody to HTTPS each time.
+#[laravel::test]
+async fn a_domain_goes_in_circles_only_when_the_answers_of_the_server_show_it(app: Application) -> laravel::Result<()> {
+    const SELF: &str = "https://new.example.org/up";
+    let mut shop = shop(&app, vec![FakeHealth::Status(301)]).await?;
+    shop.with_names(&["new.example.org"], &[]).await?;
+    shop.dns.says("new.example.org", Some(vec![CLOUDFLARE]));
+
+    // Through Cloudflare, port 80 of the server, and the server over HTTPS.
+    let cases = [
+        ("Nginx", says(301, SELF), says(301, SELF), says(200, ""), "circles"),
+        ("Caddy", says(308, SELF), says(308, SELF), says(200, ""), "circles"),
+        (
+            "a broken app",
+            says(301, SELF),
+            says(301, SELF),
+            says(502, ""),
+            "circles",
+        ),
+        (
+            "the app itself",
+            says(301, SELF),
+            says(301, SELF),
+            says(301, SELF),
+            "elsewhere",
+        ),
+        (
+            "the app, in short",
+            says(301, "/up"),
+            says(301, SELF),
+            says(301, "/up"),
+            "elsewhere",
+        ),
+        // From outside this looks the same as "Flexible", so the text names a rule too.
+        (
+            "a rule at Cloudflare like the server's",
+            says(301, SELF),
+            says(301, SELF),
+            says(200, ""),
+            "circles",
+        ),
+        (
+            "no redirect, only its address",
+            says(200, SELF),
+            says(200, SELF),
+            says(200, ""),
+            "elsewhere",
+        ),
+        (
+            "a rule at Cloudflare",
+            says(302, SELF),
+            says(301, SELF),
+            says(200, ""),
+            "elsewhere",
+        ),
+        (
+            "another page",
+            says(301, "https://new.example.org/login"),
+            says(301, SELF),
+            says(200, ""),
+            "elsewhere",
+        ),
+        (
+            "no redirect here",
+            says(301, SELF),
+            says(200, ""),
+            says(200, ""),
+            "elsewhere",
+        ),
+        (
+            "no certificate",
+            says(301, SELF),
+            says(301, SELF),
+            client::failed_connection(),
+            "elsewhere",
+        ),
+    ];
+    for (case, around, plain, secure, state) in cases {
+        let _http = client::fake()
+            .prevent_stray_requests()
+            .with("http://new.example.org/up", plain)
+            .with(SELF, client::sequence().push(around).push(secure));
+        let seen = app
+            .get(shop.path("/domains?name=new.example.org"))
+            .acting_as(&shop.owner)
+            .await;
+        let seen = seen.assert_ok().json()[0].clone();
+        assert_eq!(
+            (&seen["state"], &seen["behind"], &seen["hidden"]),
+            (&json!(state), &json!("cloudflare"), &json!(false)),
+            "{case}"
+        );
+        assert_eq!(seen["advice"].is_null(), state == "circles", "{case}");
+        assert_eq!(seen["wrong"], json!([]), "Cloudflare's own records are right: {case}");
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_main_domain_and_one_that_redirects_go_in_circles_too(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let mut shop = shop(&app, vec![FakeHealth::Status(200)]).await?;
+    shop.with_names(&[], &["old.example.org"]).await?;
+    let site = &mut shop.site;
+    update!(site {
+        status: SiteStatus::Down
+    })
+    .await?;
+    let main = format!("https://{OLD}/up");
+    let _http = client::fake()
+        .prevent_stray_requests()
+        .with(&format!("http://{OLD}/up"), says(301, &main))
+        .with(&main, client::sequence().push(says(301, &main)).push(says(200, "")))
+        .with("http://old.example.org/", says(301, "https://old.example.org/"))
+        .with(
+            "https://old.example.org/",
+            client::sequence()
+                // One look asks twice around Cloudflare: does it redirect to the main domain, and does it go in circles?
+                .push(says(301, "https://old.example.org/"))
+                .push(says(301, "https://old.example.org/"))
+                .push(says(301, &format!("https://{OLD}/")))
+                .push(says(301, "https://old.example.org/"))
+                .push(says(301, "https://old.example.org/"))
+                .push(says(301, &format!("https://{OLD}/"))),
+        );
+    for name in [OLD, "old.example.org"] {
+        shop.dns.says(name, Some(vec![CLOUDFLARE]));
+        let seen = app
+            .get(shop.path(&format!("/domains?name={name}")))
+            .acting_as(&shop.owner)
+            .await;
+        assert_eq!(seen.assert_ok().json()[0]["state"], json!("circles"), "{name}");
+    }
+
+    shop.make_main(&app, "old.example.org", "serve", false)
+        .await
+        .assert_invalid_messages(&[(
+            "domain",
+            "Visitors of old.example.org go in circles. The likely cause is the SSL/TLS mode at Cloudflare: set it to \
+             \"Full (strict)\". If it is set already, look for a redirect rule there.",
+        )]);
+    queue.assert_nothing_pushed();
+    Ok(())
+}
+
+/// The second lookup of a name can say something else than the first one.
+#[laravel::test]
+async fn circles_are_looked_for_at_the_addresses_that_are_cloudflares(app: Application) -> laravel::Result<()> {
+    const SELF: &str = "https://new.example.org/up";
+    let mut shop = shop(&app, vec![FakeHealth::Status(301)]).await?;
+    shop.with_names(&["new.example.org"], &[]).await?;
+    shop.dns.says("new.example.org", Some(vec![CLOUDFLARE]));
+    app.swap(public_http::Resolver::fake(vec!["127.0.0.1".parse().unwrap()]));
+    let _http = client::fake()
+        .with("http://new.example.org/up", says(301, SELF))
+        .with(SELF, client::sequence().push(says(301, SELF)).push(says(200, "")));
+    let seen = app
+        .get(shop.path("/domains?name=new.example.org"))
+        .acting_as(&shop.owner)
+        .await;
+    assert_eq!(seen.assert_ok().json()[0]["state"], json!("circles"));
+    Ok(())
+}
+
+/// An address in an answer sends nobody anywhere without the status of a redirect.
+#[laravel::test]
+async fn only_a_real_redirect_shows_that_a_domain_leads_here(app: Application) -> laravel::Result<()> {
+    let queue = queue::fake();
+    let mut shop = shop(&app, vec![FakeHealth::Status(200)]).await?;
+    shop.with_names(&[], &["old.example.org"]).await?;
+    shop.dns.says("old.example.org", Some(vec![ELSEWHERE]));
+    let main = format!("https://{OLD}/");
+    let short = format!("//{OLD}/");
+    for (status, to, state) in [
+        (200, &short, "elsewhere"),
+        (200, &main, "elsewhere"),
+        (201, &main, "elsewhere"),
+        (300, &main, "elsewhere"),
+        (404, &main, "elsewhere"),
+        (301, &main, "proxied"),
+        (302, &main, "proxied"),
+        (303, &main, "proxied"),
+        (307, &main, "proxied"),
+        (308, &short, "proxied"),
+    ] {
+        let _http = client::fake().with("https://old.example.org/", says(status, to));
+        let seen = app
+            .get(shop.path("/domains?name=old.example.org"))
+            .acting_as(&shop.owner)
+            .await;
+        assert_eq!(seen.assert_ok().json()[0]["state"], json!(state), "{status} {to}");
+        if state == "elsewhere" {
+            shop.make_main(&app, "old.example.org", "serve", false)
+                .await
+                .assert_invalid(&["domain"]);
+        }
+    }
+    queue.assert_nothing_pushed();
+    Ok(())
+}
+
+#[laravel::test]
+async fn nobody_looks_for_circles_at_a_domain_that_is_not_behind_cloudflare(app: Application) -> laravel::Result<()> {
+    let mut shop = shop(&app, vec![FakeHealth::Status(301)]).await?;
+    shop.with_names(&["new.example.org"], &[]).await?;
+    let http = client::fake().with("*", says(301, "https://new.example.org/up"));
+    for (address, state) in [(shop.server.ip_address, "live"), (ELSEWHERE, "elsewhere")] {
+        shop.dns.says("new.example.org", Some(vec![address]));
+        let seen = app
+            .get(shop.path("/domains?name=new.example.org"))
+            .acting_as(&shop.owner)
+            .await;
+        assert_eq!(seen.assert_ok().json()[0]["state"], json!(state));
+    }
+    http.assert_nothing_sent();
     Ok(())
 }
 

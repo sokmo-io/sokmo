@@ -110,6 +110,7 @@ it('has words for every state, and calls only a working domain live', () => {
         'waiting',
         'elsewhere',
         'proxied',
+        'circles',
         'certificate',
         'refused',
         'live',
@@ -169,6 +170,20 @@ it('shows when the server asks again, and until when nobody gives a certificate'
     expect(limit).not.toContain('Next try');
     // What is over says nothing.
     expect(times({ next: at(-1), until: at(-1) })).toBe('');
+});
+
+it('names the setting at Cloudflare that sends visitors in circles', () => {
+    const facts = { name: 'a.example.com', addresses: [], records: [], wrong: [], advice: null };
+    const circles = domainLook({ ...facts, state: 'circles', behind: 'cloudflare' });
+    expect(circles).toMatchObject({ tone: 'warn', label: 'Goes in circles' });
+    expect(circles.help).toContain('likely');
+    expect(circles.help).toContain('Set it to “Full (strict)”.');
+    // A rule at Cloudflare looks the same from outside.
+    expect(circles.help).toContain('If it is set already, look for a redirect rule there.');
+    expect(notMain({ ...facts, state: 'circles', behind: 'cloudflare' })).toBeDefined();
+    // Another reason, and another state, say nothing about it.
+    for (const state of ['elsewhere', 'live', 'refused', 'certificate', 'unknown'] as const)
+        expect(domainLook({ ...facts, state }).help ?? '').not.toContain('SSL/TLS');
 });
 
 it('keeps a domain from the lead while Cloudflare hides where it goes', () => {

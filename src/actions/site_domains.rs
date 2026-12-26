@@ -341,6 +341,9 @@ pub enum Seen {
     Elsewhere,
     /// The record leads to a proxy, and the proxy leads here.
     Proxied,
+    /// Through Cloudflare the domain redirects to itself, and the server does so only over HTTP. Most likely the
+    /// mode at Cloudflare is "Flexible". A redirect rule there can look the same.
+    Circles,
     /// DNS is right, but HTTPS does not answer yet.
     Certificate,
     /// It leads here, but the app refuses the name.
@@ -387,6 +390,10 @@ impl DomainCheck {
                 let advice = self.advice.as_deref().unwrap_or_default();
                 format!("{name} does not lead to this server yet. {advice}")
             }
+            Seen::Circles => format!(
+                "Visitors of {name} go in circles. The likely cause is the SSL/TLS mode at Cloudflare: set it to \
+                 \"Full (strict)\". If it is set already, look for a redirect rule there."
+            ),
             Seen::Certificate => match &self.certificate {
                 Some(reason) if !reason.waits => format!("{name} has no certificate yet. {}", reason.sentence()),
                 _ => format!("{name} does not answer over HTTPS yet. Wait for its certificate."),
@@ -494,8 +501,23 @@ async fn check(
         },
         Some(_) => Seen::Elsewhere,
     };
+    let path = match role {
+        Some(DomainRole::Redirect) => "/",
+        _ => site.health_path.as_str(),
+    };
+    let state = match &found {
+        Some(found) if by_cloudflare && state == Seen::Elsewhere => {
+            // All of them are Cloudflare's. Another lookup could say something else by now.
+            let cloudflare: Vec<_> = found.wrong.iter().map(|record| record.address).collect();
+            match goes_in_circles(&name, path, &cloudflare, found.value, first_answer).await {
+                Some(true) => Seen::Circles,
+                _ => state,
+            }
+        }
+        _ => state,
+    };
     let mut found = found.unwrap_or_else(|| dns::DnsStatus::new(&name, Vec::new(), server));
-    if by_cloudflare && state == Seen::Elsewhere {
+    if by_cloudflare && matches!(state, Seen::Elsewhere | Seen::Circles) {
         // These records are Cloudflare's own, and right. The one to look at is inside Cloudflare.
         found.wrong.clear();
         found.advice = Some(format!(
@@ -528,17 +550,71 @@ async fn redirects_to(http: &public_http::Resolver, name: &str, main: &str) -> b
     let answer = async {
         let url = Url::parse(&format!("https://{name}/")).ok()?;
         let host = http.resolve(&url).await.ok()?;
-        let response = host
-            .pin(client::get(url.as_str()), until)
-            .timeout(HTTPS)
-            .configure_transport(|transport| transport.no_proxy().redirect(reqwest::redirect::Policy::none()))
-            .stream()
-            .await
-            .ok()?;
-        let location = response.header("location")?;
-        Some(Url::parse(location).ok()?.host_str()? == main)
+        let to = first_answer(host, url, until).await?.to?;
+        Some(to.host_str()? == main)
     };
     timeout_at(until, answer).await.ok().flatten().unwrap_or(false)
+}
+
+/// Whether visitors come back to the same address again and again, and not because of the app. Three answers show
+/// it. Through Cloudflare, the address redirects to itself. Port 80 of this server gives the same answer. And over
+/// HTTPS this server does not. `ask` gets one answer from a host.
+async fn goes_in_circles(
+    name: &str,
+    path: &str,
+    cloudflare: &[IpAddr],
+    server: IpAddr,
+    ask: impl AsyncFn(public_http::PublicHost, Url, Instant) -> Option<Answer>,
+) -> Option<bool> {
+    let until = Instant::now() + HTTPS;
+    let look = async {
+        let secure = Url::parse(&format!("https://{name}{path}")).ok()?;
+        let plain = Url::parse(&format!("http://{name}{path}")).ok()?;
+        let through_cloudflare = public_http::PublicHost::at(name, cloudflare)?;
+        let here = || public_http::PublicHost::at(name, &[server]);
+        let around = ask(through_cloudflare, secure.clone(), until).await?;
+        if around.to.as_ref() != Some(&secure) {
+            return Some(false);
+        }
+        let (over_http, over_https) = tokio::join!(ask(here()?, plain, until), ask(here()?, secure.clone(), until));
+        Some(over_http? == around && over_https?.to != Some(secure))
+    };
+    timeout_at(until, look).await.ok().flatten()
+}
+
+/// What a server says to one request.
+#[derive(Debug, PartialEq, Eq)]
+struct Answer {
+    status: u16,
+    /// Where it sends the visitor.
+    to: Option<Url>,
+}
+
+impl Answer {
+    /// With any other status a browser stays where it is, whatever `location` says.
+    fn new(status: u16, location: Option<&str>, asked: &Url) -> Self {
+        let to = location.filter(|_| matches!(status, 301 | 302 | 303 | 307 | 308));
+        Self {
+            status,
+            to: to.and_then(|to| asked.join(to).ok()),
+        }
+    }
+}
+
+/// The answer of this host itself. Nobody follows a redirect.
+async fn first_answer(host: public_http::PublicHost, url: Url, until: Instant) -> Option<Answer> {
+    let response = host
+        .pin(client::get(url.as_str()), until)
+        .timeout(HTTPS)
+        .configure_transport(|transport| transport.no_proxy().redirect(reqwest::redirect::Policy::none()))
+        .stream()
+        .await
+        .ok()?;
+    Some(Answer::new(
+        response.status().as_u16(),
+        response.header("location"),
+        &url,
+    ))
 }
 
 #[cfg(test)]
@@ -552,6 +628,31 @@ mod tests {
             redirects: vec!["old.example.com".into()],
             www_redirect: true,
         }
+    }
+
+    /// The HTTP client of the tests looks only at the URL, so here each address has its own answers.
+    #[tokio::test]
+    async fn circles_show_in_the_answers_of_cloudflare_and_of_the_server_itself() {
+        let cloudflare: IpAddr = "104.16.0.9".parse().unwrap();
+        let server: IpAddr = "203.0.113.7".parse().unwrap();
+        let asked = std::sync::Mutex::new(Vec::new());
+        let ask = async |host: public_http::PublicHost, url: Url, _: Instant| {
+            let address = host.addresses().next().unwrap();
+            asked.lock().unwrap().push((address, url.to_string()));
+            let secure = "https://shop.example.com/up";
+            // With "Flexible", Cloudflare hands on what port 80 says. Only the server's own HTTPS gives the page.
+            let page = address == server && url.scheme() == "https";
+            let (status, to) = if page { (200, None) } else { (301, Some(secure)) };
+            Some(Answer::new(status, to, &url))
+        };
+        let seen = goes_in_circles("shop.example.com", "/up", &[cloudflare], server, ask).await;
+        assert_eq!(seen, Some(true));
+        let expected = [
+            (cloudflare, "https://shop.example.com/up".to_owned()),
+            (server, "http://shop.example.com/up".to_owned()),
+            (server, "https://shop.example.com/up".to_owned()),
+        ];
+        assert_eq!(*asked.lock().unwrap(), expected);
     }
 
     #[test]

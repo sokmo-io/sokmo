@@ -403,6 +403,12 @@ record proxied.example.com A 104.21.7.7
 asks 0 'Domain of the panel' 'proxied.example.com\r' "${rest[@]}"
 shows '✓ Goes through Cloudflare (104.21.7.7)' 'there: 203.0.113.10.'
 hides 'look again'
+# The mode there, in an order that also helps when "Flexible" is set already. Nobody else reads about it.
+cloudflare_order='set the record to "DNS only", wait until the panel opens, choose "Full (strict)" under SSL/TLS, Overview, Configure, and only then turn the proxy on. With "Flexible" the panel goes in circles and does not open.'
+flat
+shows "$cloudflare_order"
+asks 0 "${domain[@]}" "${rest[@]}"
+hides 'Flexible'
 # One of its addresses may not hide another server, and its networks end somewhere.
 record proxied.example.com A 198.51.100.7
 record near.example.com A 173.245.100.7
@@ -654,6 +660,7 @@ for size in 24x80 24x60; do
     empty_server
     ends "$size" '✓ panel.example.com leads to this server' "$soon"
     hides '!'
+    hides 'Flexible'
     rm "$ASK/dns/panel.example.com"
     ends "$size" '! panel.example.com does not lead here yet.' 'this server is 203.0.113.10.' \
         'The page usually opens a minute after panel.example.com leads here.'
@@ -680,7 +687,7 @@ for size in 24x80 24x60; do
     empty_server
     rm "$ASK/dns/panel.example.com"
     record panel.example.com A 104.16.0.1
-    ends "$size" '! Sokmo could not check whether panel.example.com leads here' 'through Cloudflare' 'must lead to 203.0.113.10.' "$unsure"
+    ends "$size" '! Sokmo could not check whether panel.example.com leads here' 'through Cloudflare' 'must lead to 203.0.113.10.' "$cloudflare_order" "$unsure"
     echo 'panel.example.com: resolve call failed: Query timed out' > "$ASK/dns/panel.example.com.A"
     ends "$size" '! Sokmo could not check in the DNS whether panel.example.com leads here.' 'must lead to 203.0.113.10.' "$unsure"
     # Without the resolver of systemd, a line in /etc/hosts is no answer of the DNS.
