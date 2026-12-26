@@ -378,7 +378,7 @@ That script is `public/install.sh` of the [website](https://github.com/sokmo-io/
 
 With `--domain` nothing is asked. Without it and without a terminal, the installer stops with exit code 2.
 
-The terminal shows seven parts and their times. What the steps print goes to `/var/log/sokmo-install.log` (root only; the run before is in `sokmo-install.log.1`). The private link for the first owner is on the terminal and in `/root/sokmo-setup-link`, never in the log. Without a terminal, only the name of that file is printed. `NO_COLOR` (as `sudo NO_COLOR=1 bash`), `TERM=dumb` and a small terminal give plain lines.
+The terminal shows seven parts and their times. What the steps print goes to `/var/log/sokmo-install.log` (root only; the run before is in `sokmo-install.log.1`). The private link for the first owner is on the terminal and in `/root/sokmo-setup-link`, never in the log. It works once, for 24 hours, and the next run replaces it while there is no account yet. A link that no longer works opens a page with the two commands that help. That page is the same for a used, an old, a replaced and an invented link. Without a terminal, only the name of that file is printed. `NO_COLOR` (as `sudo NO_COLOR=1 bash`), `TERM=dumb` and a small terminal give plain lines.
 
 Options:
 

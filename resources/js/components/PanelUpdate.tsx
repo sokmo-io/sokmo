@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useLivePoll } from '@/hooks/useLivePoll';
 import { cn } from '@/lib/cn';
 import { plural } from '@/lib/format';
+import { INSTALL } from '@/lib/installer';
 import { panelJson, responseStatus } from '@/lib/panelHttp';
 import type { PanelUpdateProgress, PanelUpdates } from '@/types/pages';
 import type { PanelSecurity, SharedProps } from '@/types/shared';
@@ -20,7 +21,6 @@ import { Time } from './Time';
 
 const ABOUT = '/settings/about';
 const UPDATE = '/settings/about/update';
-const INSTALL = 'curl -fsSL https://sokmo.io/install.sh | sudo bash';
 /** More of them stand on the About page. */
 const PROBLEMS_IN_NOTICE = 3;
 

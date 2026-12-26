@@ -7,6 +7,13 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+**A private link of the installer that no longer works says so.** The link for the first account works once, for 24
+hours. Whoever came back the next day saw "Page not found" and looked for a fault in the domain. Now a page says that
+the link no longer works. It has the command that shows the newest link, and the one that makes a new link. It looks
+the same for a link that was used, is too old, was replaced or never existed, so it tells a stranger nothing about the
+panel. In a browser with passkeys a good link was refused now and then. The sign-in page now waits until the link is
+open, and a tab that shows this page already opens it too ([#910](https://github.com/sokmo-io/sokmo/issues/910)).
+
 **Three gaps in the first day with Sokmo are closed.**
 
 - After **I saved them** the page of the recovery codes shows the next step at once: **Add a server**, or what comes next

@@ -65,7 +65,11 @@ pub async fn install(
         return Ok(1);
     }
 
-    OwnerSetup::finish(None, &owner.name, &owner.email, &owner.password, &team_name).await?;
+    if !OwnerSetup::finish(None, &owner.name, &owner.email, &owner.password, &team_name).await? {
+        console.error("Sokmo already has an owner. Sign in at /login.");
+
+        return Ok(1);
+    }
 
     console.success(format!(
         "Welcome, {}. {team_name} is ready. Sign in at /login.",

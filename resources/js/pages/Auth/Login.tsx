@@ -1,6 +1,6 @@
 import { ActionBar } from '@/components/ActionBar';
 import { router, useForm } from '@inertiajs/react';
-import { useEffect, useRef, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 
 import { Button } from '@/components/Button';
 import { Checkbox } from '@/components/Checkbox';
@@ -19,12 +19,29 @@ interface LoginForm {
     remember: boolean;
 }
 
+/** Empty for a link that was cut off, `null` without one. */
+const setupToken = () =>
+    typeof location === 'undefined' ? null : new URLSearchParams(location.hash.slice(1)).get('setup');
+
 export default function Login({ errors }: LoginPageProps) {
+    // While a setup link opens, the page asks for no passkey: that answer could bring the old session back.
+    const [opening, setOpening] = useState(() => setupToken() !== null);
     useEffect(() => {
-        const token = new URLSearchParams(location.hash.slice(1)).get('setup');
-        if (!token) return;
-        history.replaceState(history.state, '', location.pathname);
-        router.post('/setup/link', { token }, { replace: true });
+        function open() {
+            const token = setupToken();
+            if (token === null) return;
+            history.replaceState(history.state, '', location.pathname);
+            setOpening(true);
+            router.post(
+                '/setup/link',
+                { token },
+                // Another link that opens meanwhile interrupts this one and goes on.
+                { replace: true, onFinish: ({ interrupted }) => setOpening(interrupted) },
+            );
+        }
+        open();
+        window.addEventListener('hashchange', open);
+        return () => window.removeEventListener('hashchange', open);
     }, []);
     const { success } = useFlash();
 
@@ -122,7 +139,7 @@ export default function Login({ errors }: LoginPageProps) {
                         </Button>
                     </ActionBar>
                 </form>
-                <PasskeyButton login remember={form.data.remember} disabled={form.processing} />
+                <PasskeyButton login remember={form.data.remember} disabled={form.processing || opening} />
             </div>
         </AuthFrame>
     );
