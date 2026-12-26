@@ -180,7 +180,9 @@ jobs:
             - uses: actions/checkout@v7
               with:
                   persist-credentials: false
-                  sparse-checkout: scripts
+                  sparse-checkout: |
+                      ops
+                      scripts
                   path: source
 
             - uses: actions/download-artifact@v8
@@ -215,11 +217,12 @@ jobs:
                   export GNUPGHOME
                   GNUPGHOME=$(mktemp -d)
                   trap 'gpgconf --kill gpg-agent || true; rm -rf "$GNUPGHOME"' EXIT
-                  fingerprint=8597670E85292A56A2DAFC9F4B466E8DF9B596A7
+                  fingerprint=2223066F7B8879D6876312624025241055F7D0F7
                   printf '%s\n' "$RELEASE_SIGNING_KEY" | gpg --batch --import
                   unset RELEASE_SIGNING_KEY
                   gpg --batch --local-user "$fingerprint!" --detach-sign --output SHA256SUMS.sig SHA256SUMS
-                  gpg --batch --export "$fingerprint" > "$GNUPGHOME/release.gpg"
+                  # The key that the installer of this release has inside.
+                  gpg --batch --dearmor < ../source/ops/sokmo-release-key.asc > "$GNUPGHOME/release.gpg"
                   gpgv --keyring "$GNUPGHOME/release.gpg" SHA256SUMS.sig SHA256SUMS
 
             # Created as a draft with all four files, then published, so `releases/latest` never

@@ -1,11 +1,16 @@
 # Changelog
 
 All notable changes to Sokmo. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
-The panel has no stable release yet: `v0.2.0-rc.1` is a candidate for tests, with everything under Unreleased up to
+The panel has no stable release yet: `v0.2.0-rc.2` is a candidate for tests, with everything under Unreleased up to
 its tag. The server agent (`sokmo-agent`, installed as root from apt.sokmo.io) is versioned on its own: every version
 has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refuses an agent version without one.
 
 ## [Unreleased]
+
+**The releases of the panel have a signing key of their own.** The `Sokmo Release Signing Key` signs what is on GitHub,
+and the installer and the panel accept no other. The key of apt.sokmo.io stays for the agent, so nothing changes on your
+servers. `v0.2.0-rc.1` was built but never published, because it could not be signed
+([#980](https://github.com/sokmo-io/sokmo/issues/980)).
 
 **Every page has the same look.** Cards, their titles and icons, margins, dialogs and the marks for a state are the same
 everywhere: a failure is a cross, or a red diamond where the mark is very small. A button keeps its width while it works,

@@ -92,7 +92,7 @@ jobs:
                   export GNUPGHOME
                   GNUPGHOME=$(mktemp -d)
                   trap 'gpgconf --kill gpg-agent || true; rm -rf "$GNUPGHOME"' EXIT
-                  fingerprint=8597670E85292A56A2DAFC9F4B466E8DF9B596A7
+                  fingerprint=2223066F7B8879D6876312624025241055F7D0F7
                   printf '%s\n' "$RELEASE_SIGNING_KEY" | gpg --batch --import
                   unset RELEASE_SIGNING_KEY
                   gpg --batch --local-user "$fingerprint!" --detach-sign --output SHA256SUMS.sig SHA256SUMS
