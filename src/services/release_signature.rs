@@ -9,7 +9,6 @@ use laravel::container::singleton;
 use laravel::process::Process;
 use laravel::time::ToSpan;
 use serde::{Deserialize, Serialize};
-use sokmo_engine::agent::APT_KEY;
 
 use crate::support::outside::one_line;
 use crate::support::version::Version;
@@ -17,12 +16,15 @@ use crate::support::version::Version;
 const MARK: &str = "# Security ";
 const MOST_LETTERS: usize = 200;
 
-/// The key that signs the panel's releases.
+/// The key that signs the panel's releases. The installer has the same one inside.
+const RELEASE_KEY: &str = include_str!("../../ops/sokmo-release-key.asc");
+
+/// [`RELEASE_KEY`] as `gpgv` takes it.
 pub struct ReleaseKey(Vec<u8>);
 
 #[singleton]
 async fn release_key() -> laravel::Result<ReleaseKey> {
-    ReleaseKey::from_armor(APT_KEY)
+    ReleaseKey::from_armor(RELEASE_KEY)
 }
 
 impl ReleaseKey {
@@ -150,9 +152,10 @@ mod tests {
 
     #[test]
     fn the_key_in_the_panel_can_be_read() {
-        let key = ReleaseKey::from_armor(APT_KEY).unwrap();
+        let key = ReleaseKey::from_armor(RELEASE_KEY).unwrap();
         // The first byte of an OpenPGP packet has its highest bit set.
         assert!(key.0[0] & 0x80 != 0);
+        assert_ne!(key.0, ReleaseKey::from_armor(sokmo_engine::agent::APT_KEY).unwrap().0);
         assert!(ReleaseKey::from_armor("no key").is_err());
     }
 }

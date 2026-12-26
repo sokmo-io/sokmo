@@ -829,16 +829,16 @@ resolve_version() {
     [[ $version =~ ^[0-9A-Za-z][0-9A-Za-z.+-]*$ ]] || fail 3 "Unexpected release tag from GitHub: $version"
 }
 
-# Binary keyring from ops/provision/sokmo-archive-keyring.asc, embedded for curl | bash.
-# Sokmo APT Signing Key, 8597670E85292A56A2DAFC9F4B466E8DF9B596A7.
+# Binary keyring from ops/sokmo-release-key.asc, embedded for curl | bash.
+# Sokmo Release Signing Key, 2223066F7B8879D6876312624025241055F7D0F7.
 release_keyring() {
     base64 -d <<'KEY'
-mDMEayebmhYJKwYBBAHaRw8BAQdAIuNrEOqyBaQv+DIqupKYZz/ktLDiPMjrCbRu
-AUs5U3W0JFNva21vIEFQVCBTaWduaW5nIEtleSA8YXB0QHNva21vLmlvPoi1BBMW
-CgBdFiEEhZdnDoUpKlai2vyfS0Zujfm1lqcFAmsnm5obFIAAAAAABAAObWFudTIs
-Mi41KzEuMTIsMCwzAhsDBQkJZgGABQsJCAcCAiICBhUKCQgLAgQWAgMBAh4HAheA
-AAoJEEtGbo35tZanTAMA/R53BkAdY9p8ie+7XvrymgNFS9CqRQh97jZLKl4SEcwN
-AQDzSknxlOadtK/RCcM6Gsc12MLxYlfEVuFmlzq24sCeDw==
+mDMEazAfDRYJKwYBBAHaRw8BAQdAvpdc1p4/bkzWtqfUPr4ubU1OSLX87mzU3W9h
+kgYhMU60GVNva21vIFJlbGVhc2UgU2lnbmluZyBLZXmItQQTFgoAXRYhBCIjBm97
+iHnWh2MSYkAlJBBV99D3BQJrMB8NGxSAAAAAAAQADm1hbnUyLDIuNSsxLjEyLDAs
+MwIbAwUJCWYBgAULCQgHAgIiAgYVCgkICwIEFgIDAQIeBwIXgAAKCRBAJSQQVffQ
+9/n4AP9PBELgIb3nU4SYLvohvEGCd314/nAXmVCYM1erNQcpJQD/R0YN19m8JxiL
+iMIWHRlZqhvnHYGuUeBlfQwvDJH+gQ0=
 KEY
 }
 
