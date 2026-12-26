@@ -9,6 +9,7 @@ import {
     BackupList,
     backupActive,
     canRestore,
+    FileButton,
     KeyButton,
     KeyCard,
     useBackupDialogs,
@@ -205,7 +206,13 @@ function LoadedPanel({
                 aside={
                     <>
                         <KeyCard {...keyProps} />
-                        {backups.app_key === 'saved' && <AppKeyCard />}
+                        {backups.app_key && backups.app_key !== 'server' && (
+                            <AppKeyCard
+                                siteId={siteId}
+                                state={backups.app_key}
+                                canDownload={backups.can_download_key}
+                            />
+                        )}
                         <Context icon="help" title="Good to know">
                             <p>
                                 Once a week, at a quiet hour, Sokmo restores the newest copy into a database of its own
@@ -224,15 +231,15 @@ function LoadedPanel({
                         folded
                         tone="warn"
                         icon="ssh-key"
-                        title="The server does not have the new app key yet."
+                        title="The server may not have the newest app keys yet."
                         actions={
                             <Button size="sm" variant="default" href={`/sites/${siteId}/environment`}>
                                 Open the environment
                             </Button>
                         }
                     >
-                        The app may still encrypt with the old key, and Sokmo has only the new one. If the server is
-                        lost now, nobody can read what the old key encrypted. This ends when the server has the new key.
+                        Until the server has them, the app may use the old ones. Keep the old ones too: what they
+                        encrypted can only be read with them.
                     </Banner>
                 )}
                 {(!begun || run) && backups.other_database && (
@@ -553,19 +560,67 @@ function AppKeyNotice({ siteId, canSave }: { siteId: string; canSave: boolean })
     );
 }
 
-function AppKeyCard() {
+/** What the card says about the key that Sokmo has, and on a phone its second line. */
+const appKeys = {
+    saved: { title: 'App key saved', line: 'Saved in Sokmo', which: 'a copy, encrypted.' },
+    kept: {
+        title: 'App key saved',
+        line: 'The one from the server',
+        which: 'the key that was on the server, not the other one that was saved here.',
+    },
+    changing: {
+        title: 'App key',
+        line: 'The server may have another one',
+        which: 'the newest keys. The server may still have the old ones, and the app may still use them.',
+    },
+    waiting: {
+        title: 'App key',
+        line: 'The app may use the old one',
+        which: 'the newest keys. Until the app restarts, it may still use the old ones.',
+    },
+};
+
+function AppKeyCard({
+    siteId,
+    state,
+    canDownload,
+}: {
+    siteId: string;
+    state: keyof typeof appKeys | 'unclear';
+    canDownload: boolean;
+}) {
     const roomy = useRoomy();
-    const words = 'A restored database needs it to read its encrypted data. Sokmo has a copy, encrypted.';
+    const unclear = state === 'unclear';
+    const { title, line, which } = unclear
+        ? { title: 'App key', line: 'Sokmo cannot tell which one', which: '' }
+        : appKeys[state];
+    const holds = canDownload && state !== 'saved' ? 'Sokmo and the file have' : 'Sokmo has';
+    const words = unclear
+        ? 'Sokmo cannot tell which key the app uses. APP_KEY points to another value in .env, or is there twice with different values. Write the key itself under Environment.'
+        : `A restored database needs it to read its encrypted data. ${holds} ${which}`;
+    const button = !canDownload ? null : unclear ? (
+        <Button size="sm" variant="default" href={`/sites/${siteId}/environment`}>
+            Open the environment
+        </Button>
+    ) : (
+        <FileButton
+            url={`/sites/${siteId}/app-key/file`}
+            words="Download app key"
+            missing="Couldn’t get the app key. Try again."
+            primary={false}
+        />
+    );
     if (!roomy) {
         return (
-            <FoldedCard icon="ssh-key" title="App key" line="Saved in Sokmo">
+            <FoldedCard icon="ssh-key" title="App key" line={line}>
                 <p className="text-[13px] leading-relaxed text-fg-muted">{words}</p>
+                {button && <div className="flex justify-end">{button}</div>}
             </FoldedCard>
         );
     }
     return (
         <Card as="section">
-            <CardHeader icon="ssh-key" title="App key saved" />
+            <CardHeader icon="ssh-key" title={title} actions={button} />
             <p className="px-4 pb-4 text-[12.5px] leading-relaxed text-fg-muted">{words}</p>
         </Card>
     );

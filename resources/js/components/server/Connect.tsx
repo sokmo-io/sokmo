@@ -228,6 +228,7 @@ export function Waiting({ server, reveal }: { server: ServerDetail; reveal: bool
                         <Banner
                             tone="warning"
                             title="Fix this first"
+                            guide="connect-trouble"
                             actions={server.found?.asks && <AnotherServer server={server} />}
                         >
                             <ul className={cn('prose-width grid gap-1', hints.length > 1 && 'list-disc pl-4')}>

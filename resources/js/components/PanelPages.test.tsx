@@ -16,6 +16,7 @@ import Authorize from '@/pages/OAuth/Authorize';
 import Notifications from '@/pages/Notifications/Index';
 import { DeployDialog, previewDeploy } from './deploy/DeployDialog';
 import { RepositoryPicker } from './SiteSource';
+import { guideHref } from '@/lib/guides';
 import { siteTabAt } from '@/lib/siteParts';
 import type { SiteShowPageProps } from '@/types/pages';
 import { pick } from './pickerTesting';
@@ -914,4 +915,14 @@ it('says in the Diary what the server wrote about Protection, and only a main do
     expect(words).toContain('let /profile/photo of shop.test take scripts.');
     expect(words).toContain('changed the main domain from old.test to shop.test.');
     expect(words).not.toContain('from watch to on');
+});
+
+it('shows how to connect an AI client only to who may do it', () => {
+    const guide = (can_manage: boolean) => {
+        const none = { grants: [], tokens: [], sites: [], tools: [], mcp_url: 'https://panel.test/mcp' };
+        act(() => root.render(<AgentsIndex {...none} can_manage={can_manage} />));
+        return document.querySelector('a[href^="https://sokmo.io/docs/"]')?.getAttribute('href');
+    };
+    expect(guide(true)).toBe(guideHref('ai-clients'));
+    expect(guide(false)).toBeUndefined();
 });

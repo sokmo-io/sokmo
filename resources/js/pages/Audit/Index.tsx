@@ -272,6 +272,7 @@ const verbs: Record<string, Verb> = {
     get_env: verb('revealed a Config value on', 'reveal a Config value on'),
     'environment.reveal': verb('revealed a Config value on', 'reveal a Config value on'),
     'site.app_key': verb('saved the app key of', 'save the app key of'),
+    'site.app_key.download': verb('downloaded the app key of', 'download the app key of'),
     'site.app_key.keep': verb('kept the app key on the server of', 'keep the app key on the server of'),
     'site.database_login': verb('looked at the database password of', 'look at the database password of'),
     'site.database_login.add': verb('made a database login on', 'make a database login on'),

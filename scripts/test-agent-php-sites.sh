@@ -551,8 +551,9 @@ left_behind() { # everything a site leaves on a server
     find /run -maxdepth 1 \( -name '*-web*' -o -name '*-hold*' \) | sort
     getent passwd | sort
     getent group | sort
-    # The next count takes the numbers of a removed site away, and it runs only while there is a site.
-    find /var/lib/sokmo -maxdepth 1 ! -name php-usage.json | sort
+    # The next count takes the numbers of a removed site away, and it runs only while there is a site. The timer
+    # of `updates check` can write its file at this moment.
+    find /var/lib/sokmo -maxdepth 1 ! -name php-usage.json ! -name '.tmp-changes.json~*' | sort
     systemctl list-units --all --plain --no-legend '*-web.*' '*-worker@*' '*-scheduler.*' | awk '{print $1}' | sort
     nft -n list table inet sokmo_guard
 }

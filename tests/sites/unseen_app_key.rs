@@ -151,6 +151,32 @@ async fn assert_no_key_in_the_diary() -> laravel::Result<()> {
     Ok(())
 }
 
+/// The migrations of that deploy can have encrypted something with a key that nobody knows.
+#[laravel::test]
+async fn a_key_that_did_not_reach_the_server_is_not_sure_before_the_first_release(
+    app: Application,
+) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (user, _, site) = failed_first_deploy(&app).await?;
+    save(&app, &user, &site, typed(ENTERED)).await.assert_redirect();
+    support::FakeRemote::new().refusing("no route to host").install(&app);
+    let site = write(&app, &site).await?;
+    assert!(site.environment_error.is_some() && !site.may_be_running());
+    app.get(format!("/sites/{}/backups", site.public_id))
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("backups.app_key", "changing");
+    let file = app
+        .post(format!("/sites/{}/app-key/file", site.public_id))
+        .signed_in_as(&user)
+        .json(json!({}))
+        .await;
+    let file = file.assert_ok().json()["content"].to_string();
+    assert!(file.contains("The server may still have the old ones"));
+    Ok(())
+}
+
 #[laravel::test]
 async fn a_deploy_that_fails_after_it_made_the_key_brings_it_to_the_panel(app: Application) -> laravel::Result<()> {
     let _queue = queue::fake();

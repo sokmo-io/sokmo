@@ -57,8 +57,8 @@ function reason(error: unknown, fallback: string): string {
 interface SavedFile {
     name: string;
     content: string;
-    /** Goes back to the panel once the file is here. */
-    receipt: string;
+    /** Goes back to the panel once the file is here, when the panel keeps a note of that. */
+    receipt?: string;
 }
 
 function saveFile(name: string, content: string) {
@@ -72,8 +72,8 @@ function saveFile(name: string, content: string) {
 }
 
 /**
- * Gets a file with keys, saves it, tells the panel that it is here, then reloads what the page says about it. The
- * panel counts a file only after that report: an answer that breaks off on its way is no file.
+ * Gets a file with keys and saves it. A file with a receipt counts for the panel only after the report that it is
+ * here, because an answer can break off on its way. Then the page reloads what it says about it.
  */
 export function FileButton({
     url,
@@ -88,7 +88,7 @@ export function FileButton({
     /** Said when the file did not come and the panel gave no reason. */
     missing: string;
     primary: boolean;
-    reload: string[];
+    reload?: string[];
     className?: string;
 }) {
     const [busy, setBusy] = useState(false);
@@ -100,8 +100,10 @@ export function FileButton({
         try {
             const file = await panelJson<SavedFile>({ method: 'post', url });
             saveFile(file.name, file.content);
-            await panelJson({ method: 'put', url, data: { receipt: file.receipt } });
-            router.reload({ only: reload });
+            if (file.receipt) {
+                await panelJson({ method: 'put', url, data: { receipt: file.receipt } });
+                router.reload({ only: reload });
+            }
         } catch (error) {
             setError(reason(error, missing));
         } finally {

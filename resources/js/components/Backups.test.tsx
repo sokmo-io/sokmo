@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { HttpResponseError } from '@inertiajs/core';
 import { http, router } from '@inertiajs/react';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -6,6 +7,7 @@ import { afterEach, beforeEach, expect, it, vi, type MockInstance } from 'vite-p
 
 import BackupsIndex from '@/pages/Backups/Index';
 import { BackupsPanel } from '@/pages/Sites/Backups';
+import { guideHref } from '@/lib/guides';
 import type { Backup, BackupNight, BackupPlan, BackupSite, RestoreTests } from '@/types/models';
 import type { BackupsIndexPageProps, SiteBackups } from '@/types/pages';
 import { choices, pick, picker } from './pickerTesting';
@@ -121,6 +123,7 @@ afterEach(() => {
 });
 
 const text = () => document.body.textContent ?? '';
+const guide = () => document.querySelector('a[href^="https://sokmo.io/docs/"]')?.getAttribute('href');
 const button = (label: string) =>
     Array.from(document.querySelectorAll('button')).find((item) => item.textContent?.trim().startsWith(label));
 const dialog = () => document.querySelector('dialog[open]');
@@ -1012,7 +1015,10 @@ it('says where the app key is, and saves it with one press', () => {
     expect(button('Save it in Sokmo')).toBeUndefined();
 
     show({ app_key: 'changing' });
-    expect(text()).toContain('The server does not have the new app key yet');
+    expect(text()).toContain('The server may not have the newest app keys yet');
+    // The file can have the old key too, so the page does not say that it is lost.
+    expect(text()).not.toMatch(/only the new one|nobody can read/);
+    expect(text()).toContain('Keep the old ones too');
     expect(text()).not.toContain('Sokmo has a copy');
 
     show({ app_key: 'saved' });
@@ -1021,6 +1027,82 @@ it('says where the app key is, and saves it with one press', () => {
 
     show({ app_key: null });
     expect(text()).not.toContain('App key');
+});
+
+it('gives the owner the app key as a file, without showing it', async () => {
+    const request = vi.spyOn(http.getClient(), 'request').mockResolvedValue({
+        status: 200,
+        headers: {},
+        data: '{"name":"shop.example.com-app-key.txt","content":"APP_KEY=THE SECRET"}',
+    });
+    const save = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:key');
+    showTab({ app_key: 'saved' });
+    await act(async () => button('Download app key')!.click());
+    expect(request.mock.calls.map(([call]) => [call.method, call.url])).toEqual([
+        ['post', '/sites/site-1/app-key/file'],
+    ]);
+    expect(await (save.mock.calls[0][0] as Blob).text()).toBe('APP_KEY=THE SECRET');
+    expect(document.documentElement.outerHTML).not.toContain('THE SECRET');
+    expect(reload).not.toHaveBeenCalled();
+});
+
+it('offers the app key only to the owner, and only when Sokmo has it', () => {
+    for (const app_key of ['saved', 'kept', 'changing', 'waiting'] as const) {
+        showTab({ app_key });
+        expect(button('Download app key'), app_key).toBeDefined();
+        showTab({ app_key, can_download_key: false });
+        expect(button('Download app key'), app_key).toBeUndefined();
+        expect(text(), app_key).toContain('App key');
+    }
+    for (const app_key of ['server', 'unclear', null] as const) {
+        showTab({ app_key });
+        expect(button('Download app key'), String(app_key)).toBeUndefined();
+    }
+});
+
+it('says which app key Sokmo has when the server had or may have another one', () => {
+    showTab({ app_key: 'saved' });
+    expect(text()).not.toMatch(/key (that )?the server|old key/);
+    showTab({ app_key: 'kept' });
+    expect(text()).toContain(
+        'Sokmo and the file have the key that was on the server, not the other one that was saved here',
+    );
+    showTab({ app_key: 'changing' });
+    expect(text()).toContain('Sokmo and the file have the newest keys. The server may still have the old ones');
+    expect(text()).not.toContain('App key saved');
+    showTab({ app_key: 'changing', can_download_key: false });
+    expect(text()).toContain('Sokmo has the newest keys. The server may still have the old ones');
+    showTab({ app_key: 'waiting' });
+    expect(text()).toContain(
+        'Sokmo and the file have the newest keys. Until the app restarts, it may still use the old ones',
+    );
+    expect(text()).not.toContain('App key saved');
+});
+
+it('leads to the environment when Sokmo cannot tell which app key counts', () => {
+    showTab({ app_key: 'unclear' });
+    expect(text()).toContain('APP_KEY points to another value in .env, or is there twice with different values');
+    expect(text()).not.toContain('App key saved');
+    const link = [...document.querySelectorAll('a')].find((one) => one.textContent === 'Open the environment');
+    expect(link!.getAttribute('href')).toBe('/sites/site-1/environment');
+    showTab({ app_key: 'unclear', can_download_key: false });
+    expect(text()).toContain('APP_KEY points to another value in .env');
+    expect(text()).not.toContain('Open the environment');
+});
+
+it('says why there is no file with the app key', async () => {
+    vi.spyOn(http.getClient(), 'request').mockRejectedValue(
+        new HttpResponseError('No', {
+            status: 422,
+            headers: {},
+            data: '{"message":"Sokmo does not have the app key."}',
+        }),
+    );
+    const save = vi.spyOn(URL, 'createObjectURL');
+    showTab({ app_key: 'saved' });
+    await act(async () => button('Download app key')!.click());
+    expect(text()).toContain('Sokmo does not have the app key.');
+    expect(save).not.toHaveBeenCalled();
 });
 
 it('says only that the key was downloaded, because nobody can see whether the file was kept', () => {
@@ -1151,4 +1233,13 @@ it('counts only what is in the copy that it shows', () => {
     expect(parts()).toContain('DatabaseThis copy was not countedIn the copy');
     showTests({ passed }, { last_good: { ...saved, tested_at: passed.at, tested_tables: 14, tested_rows: 23_400 } });
     expect(parts()).toContain('14 tables with 23,400 rows');
+});
+
+it.each(['sites', 'history'] as const)('shows how to set up backups only to who may do it: %s', (view) => {
+    const show = (can_plan: boolean) =>
+        act(() => root.render(<BackupsIndex {...props} view={view} backups={[]} can_plan={can_plan} />));
+    show(true);
+    expect(guide()).toBe(guideHref('backups'));
+    show(false);
+    expect(guide()).toBeUndefined();
 });

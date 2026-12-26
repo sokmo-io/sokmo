@@ -333,6 +333,7 @@ export default function NotificationsIndex({
                                 art="notifications"
                                 title="No notification channels"
                                 level="h3"
+                                guide={can_manage && 'alerts'}
                                 action={
                                     can_manage && !adding ? (
                                         <EmptyStateAction id="add-channel-open" onClick={openAddForm}>

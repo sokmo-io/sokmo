@@ -189,6 +189,7 @@ export function SitesView({
             <EmptyState
                 art="storage"
                 title="No site has a database yet"
+                guide={canPlan && 'backups'}
                 action={<EmptyStateAction href="/sites">Open your sites</EmptyStateAction>}
             >
                 Sokmo backs up the databases it made for your sites.

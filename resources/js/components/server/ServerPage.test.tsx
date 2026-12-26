@@ -6,6 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, expect, it, vi } from 'vite-plus/test';
 
 import Show from '@/pages/Servers/Show';
+import { guideHref } from '@/lib/guides';
 import { serverParts } from '@/lib/serverParts';
 import { listedLook } from '@/lib/serverState';
 import type { ServerDetail, ServerSummary, ServerUpdates, SiteUnit } from '@/types/models';
@@ -631,6 +632,27 @@ it('names a database program that stopped, who needs it, and starts it', () => {
     expect(said.textContent).toContain('MySQL did not start. Its log says:');
     expect(said.querySelector('pre')!.textContent).toBe('No space left on device');
     act(() => root.unmount());
+});
+
+it('leads to the guide only when something is wrong that Sokmo cannot repair alone', () => {
+    const guide = (more: Partial<ServerShowPageProps>) =>
+        page('overview', 2, more)
+            .querySelector('[aria-labelledby="answer-title"] a[target="_blank"]')
+            ?.getAttribute('href');
+    const since = new Date(Date.now() - 36e5).toISOString();
+    expect(guide({})).toBeUndefined();
+    expect(guide({ server: { ...server, unreachable_since: since } })).toBe(guideHref('server-silent'));
+    const mysql = { kind: 'mysql' as const, since, runs: false, sites: [], used_by: 0, down: 0 };
+    expect(guide({ stopped: [mysql] })).toBe(guideHref('database-stopped'));
+});
+
+it('has one guide on a server without sites: the one for its problem goes first', () => {
+    const guides = (more: Partial<ServerShowPageProps> = {}) =>
+        [...page('overview', 0, more).querySelectorAll('a[href^="https://sokmo.io/docs/"]')].map((link) =>
+            link.getAttribute('href'),
+        );
+    expect(guides()).toEqual([guideHref('create-site')]);
+    expect(guides({ disk: { used_percent: 95, almost_full: true } })).toEqual([guideHref('disk-full')]);
 });
 
 it('names the address where a database program does not listen, and leads to its restart', () => {

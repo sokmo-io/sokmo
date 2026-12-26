@@ -713,6 +713,7 @@ export default function SitesCreate({
                 <EmptyState
                     art="servers"
                     title={has_database_servers ? 'Add an app server' : 'Add a server first'}
+                    guide="connect-server"
                     action={<EmptyStateAction href="/servers/create">Add a server</EmptyStateAction>}
                 >
                     {has_database_servers && 'Database only servers can’t host sites. '}
@@ -732,6 +733,7 @@ export default function SitesCreate({
                 <EmptyState
                     art="sites"
                     title="Deploy from GitHub"
+                    guide="connect-github"
                     action={<EmptyStateAction href={'/github?' + query}>Connect GitHub</EmptyStateAction>}
                 >
                     Give Sokmo access to the repositories you want to deploy.

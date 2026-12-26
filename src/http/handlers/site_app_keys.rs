@@ -2,7 +2,9 @@ use laravel::container::Inject;
 use laravel::inertia;
 use laravel::prelude::*;
 use laravel::validation::invalid;
+use serde_json::json;
 
+use crate::actions::app_key_files;
 use crate::actions::environments::{self, NoAppKey};
 use crate::models::{AuditLog, Server, Site, SitePolicy, User};
 use crate::services::remote::Remote;
@@ -15,6 +17,18 @@ pub mod kept {
         user.authorize(SitePolicy::update, &site).await?;
         environments::agree_to_app_key(&user, &mut site).await?;
         Ok(Redirect::back())
+    }
+}
+
+/// The key as a file to save, for the owner. The route asks who they are first.
+pub mod files {
+    use super::*;
+
+    pub async fn store(Authenticated(user): Authenticated<User>, site: Site) -> laravel::Result<Response> {
+        user.authorize(SitePolicy::download_app_key, &site).await?;
+        let content = app_key_files::download(&user, &site).await?;
+        let file = json!({ "name": format!("{}-app-key.txt", site.domain), "content": content });
+        Ok(Json(file).with_header("cache-control", "no-store"))
     }
 }
 

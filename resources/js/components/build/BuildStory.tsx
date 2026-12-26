@@ -5,6 +5,7 @@ import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
 import { CircleCheck, CircleX, Package, Stop, Warning } from '@/components/icons';
 import { PartMark } from '@/components/icons/Chips';
+import { GuideLink } from '@/components/GuideLink';
 import { StepButton } from '@/components/SiteStoryBanner';
 import { visitToast } from '@/components/Toast';
 import { formatMib } from '@/lib/build';
@@ -130,6 +131,7 @@ export function BuildStory({
                         </>
                     }
                     said={story.said}
+                    help={<GuideLink to="failed-deploy" className="mt-1.5" />}
                     actions={
                         <>
                             {canDeploy && ![story.step, ...story.more].some((step) => step?.kind === 'redeploy') && (
@@ -244,6 +246,7 @@ function Block({
     title,
     text,
     said,
+    help,
     picture,
     actions,
 }: {
@@ -251,6 +254,7 @@ function Block({
     text: ReactNode;
     /** The app's own words. */
     said?: string | null;
+    help?: ReactNode;
     picture?: ReactNode;
     actions?: ReactNode;
 }) {
@@ -268,6 +272,7 @@ function Block({
                         {said}
                     </p>
                 )}
+                {help}
             </div>
             {picture}
             {actions && (

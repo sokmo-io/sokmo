@@ -179,6 +179,19 @@ One key opens every backup of the team.
 
 Anyone with this file and a backup can read your data. Each download is in the Diary.
 
+## The app key
+
+An app encrypts some fields with a key of its own, the `APP_KEY` in `shared/.env`: two-factor secrets, and everything that the app marks as encrypted. A backup has these fields as they are, so a restored database needs the same key. The first deploy makes it on the server, and Sokmo keeps a copy, encrypted.
+
+The owner of the team can save it as a file. Open the site, choose **Backups** and press **Download app key**. The file `shop.example.com-app-key.txt` has the line `APP_KEY`, `APP_PREVIOUS_KEYS` if the site has older keys there, and `APP_CIPHER` if its environment names one. Keep it with your backup key. Each download is in the Diary, without the key.
+
+- **If you change the key,** keep the old file too. A backup from before the change needs the old key.
+- **If the server may have other keys,** or the app did not restart since you saved a change of these lines, the card and the file say which ones you get.
+- **If `APP_KEY` points to another value** in `.env`, or is there twice with different values or one of them empty, there is no file. Write the key that the app uses under **Environment** first.
+- **A site with SQLite** has no such button yet. Copy the lines from `shared/.env` on the server.
+- **If somebody changed the key on the server by hand,** or you brought back an older copy of Sokmo, Sokmo sees the key of the server only the next time it writes the environment. Until then, the file can have the key from before.
+- **If you remove the site,** its key is gone from Sokmo too. Download it first if you keep the backups.
+
 ## Who can do what
 
 | | Viewer | Deployer | Admin | Owner |
@@ -191,9 +204,10 @@ Anyone with this file and a backup can read your data. Each download is in the D
 | Download and delete a backup | | | Yes | Yes |
 | Restore, switch, go back and remove a copy | | | Yes | Yes |
 | Download the key | | | | Yes |
+| Download the app key of a site | | | | Yes |
 | Copy Sokmo itself, download the recovery file | | | | Yes, of the panel's first team |
 
-A shorter time deletes older backups, so it needs the same role as deleting one. Deleting a backup, downloading the key or the recovery file, switching to a restored database and removing one ask you to confirm who you are.
+A shorter time deletes older backups, so it needs the same role as deleting one. Deleting a backup, downloading the key, an app key or the recovery file, switching to a restored database and removing one ask you to confirm who you are.
 
 ## Restore a backup
 
@@ -237,7 +251,7 @@ Good to know:
 
 ## Restore by hand
 
-For a removed site, another server, or when the panel is gone. You need the backup, your key, [age](https://age-encryption.org) (`apt install age` or `brew install age`) and PostgreSQL of the same major version as the backup, or newer. The panel shows these commands with the right names: open the backup and choose **By hand**. You do not need the panel for them: the file in the bucket is the same one.
+For a removed site, another server, or when the panel is gone. You need the backup, your key, the [app key](#the-app-key) of the site, [age](https://age-encryption.org) (`apt install age` or `brew install age`) and PostgreSQL of the same major version as the backup, or newer. The panel shows these commands with the right names: open the backup and choose **By hand**. You do not need the panel for them: the file in the bucket is the same one.
 
 ```sh
 age --decrypt -i sokmo-backup-key.txt -o restore.dump shop.example.com-20261222-020000.dump.age
@@ -272,6 +286,17 @@ On a Sokmo server, run `mysql` as `root`. The views, triggers, routines and even
 
 A backup of MariaDB ends the same way, and needs MariaDB of the same version (12.3 or 11.8) or a newer one. Use `mariadb` in place of `mysql` in these commands.
 
+### Give the app its key
+
+The new database has fields that only the app key of the site can read. So the key comes before the first start of the app:
+
+1. Open the file `shop.example.com-app-key.txt`. If you do not have it, download it from the panel. That works as long as the site is in the panel, also when its server is lost.
+2. **For a site in Sokmo,** open the site, choose **Environment** and save `APP_KEY` with the value from the file. Do the same with `APP_PREVIOUS_KEYS` and `APP_CIPHER` if the file has them. For a new site, do this before the first deploy. Do not write them only into `shared/.env` on the server: Sokmo writes that file from **Environment**, and the next change there would take the other two away again.
+3. **For an app without Sokmo,** put the lines into its `.env`, in place of the ones there.
+4. Start the app, or deploy it. If it ran already, restart it.
+
+Without this key the app starts, and most of the data is there. But it cannot read the encrypted fields: pages that need them show an error, and nobody can sign in with two-factor. If `APP_KEY` is empty, the first deploy makes a new key, and that one cannot read them either. The fields are still in the database: put the right key into `APP_KEY` and the new one into `APP_PREVIOUS_KEYS`, in the same place as above, and restart the app. Laravel 11 and later then read what either key encrypted. If you have no copy of the right key anywhere, nobody can read these fields again.
+
 `age` may warn that a future quantum computer could open the file. The file uses the classic age key, because the `age` in Ubuntu 24.04 does not know the newer kind.
 
 ## Sokmo itself
@@ -297,7 +322,7 @@ Coming back is by hand for now, with the steps in the file. You need a new serve
 
 ## Removed sites and buckets
 
-- Backups outlive their site. They stay under **Backups** until you delete them.
+- Backups outlive their site. They stay under **Backups** until you delete them. The [app key](#the-app-key) does not: download it before you remove the site.
 - While a storage connection holds backups or a schedule uses it, you cannot remove it. While it holds backups, you cannot change its endpoint or bucket either, only its keys.
 - Until storage says that a file is gone, the backup stays on **Deleting**. Sokmo asks again within the hour, and then every 6 hours.
 - If a bucket is gone for good, delete its backups with **Only remove it from this list**.

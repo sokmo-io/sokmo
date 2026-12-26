@@ -90,6 +90,7 @@ export function RestoreStartDialog({
             className={wide}
             title="Restore this backup?"
             description="It goes into a new database first. The site keeps its own until you switch."
+            guide="restore"
         >
             {shown && (
                 <>

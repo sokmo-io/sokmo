@@ -13,6 +13,7 @@ import { Button, type ButtonSize, type ButtonVariant } from './Button';
 import { Card, CardHeader } from './Card';
 import { previewDeploy } from './deploy/DeployDialog';
 import { EmptyState, EmptyStateAction } from './EmptyState';
+import { GuideLink } from './GuideLink';
 import type { ArtName } from './illustrations';
 import { StepIcon } from './Steps';
 
@@ -176,6 +177,7 @@ export function FirstRunChecklist({ run }: { run: FirstRun }) {
                         );
                     })}
                 </ol>
+                <GuideLink to="first-site" className="mx-4 mb-4" />
             </Card>
             {optional.length > 0 && (
                 <Card as="section" aria-labelledby="first-run-optional-title">
@@ -224,6 +226,7 @@ export function FirstRunEmpty({
         <EmptyState
             art={art}
             title={title}
+            guide={step?.allowed && 'first-site'}
             action={action && copy?.action && <EmptyStateAction {...action}>{copy.action}</EmptyStateAction>}
         >
             {children} {step && (step.key === own ? copy?.detail : stepFirst(step, run))}
@@ -247,6 +250,7 @@ export function SitesEmpty({ project }: { project?: Project | null }) {
         <EmptyState
             art="sites"
             title={title}
+            guide={manage && 'create-site'}
             action={
                 manage && (
                     <EmptyStateAction href={'/sites/create' + (project ? `?project=${project.id}` : '')}>

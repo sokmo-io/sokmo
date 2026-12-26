@@ -482,6 +482,7 @@ export function EnvironmentPanel({
                 <EmptyState
                     art="environment"
                     title="No keys yet"
+                    guide={canManage && 'environment'}
                     action={
                         canManage && (
                             <>

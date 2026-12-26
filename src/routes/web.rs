@@ -145,6 +145,9 @@ pub fn routes(route: &mut Router) {
             route
                 .post("/backups/recovery-file", panel_copies::files::store)
                 .middleware(Throttle::per_minute(10).bucket("backup-keys"));
+            route
+                .post("/sites/{site}/app-key/file", site_app_keys::files::store)
+                .middleware(Throttle::per_minute(10).bucket("app-key-files"));
             route.delete("/backups/{backup}", backups::destroy);
             route.post("/restores/{backup_restore}/switch", restores::switches::store);
             route.delete("/restores/{backup_restore}", restores::destroy);

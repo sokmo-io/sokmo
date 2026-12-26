@@ -2,10 +2,12 @@ import type { ReactNode } from 'react';
 
 import { useRoomy } from '@/hooks/useWide';
 import { cn } from '@/lib/cn';
+import type { GuideName } from '@/lib/guides';
 
 import { Alert, Check, Info } from '@/components/icons';
 import type { GlyphComponent } from '@/components/icons';
 
+import { GuideLink } from './GuideLink';
 import { FoldedNotice } from './Phone';
 
 interface FormAlertProps {
@@ -84,6 +86,7 @@ export function Banner({
     tone = 'info',
     title,
     children,
+    guide,
     actions,
     folded = false,
     className,
@@ -92,6 +95,7 @@ export function Banner({
     tone?: BannerTone;
     title?: ReactNode;
     children?: ReactNode;
+    guide?: GuideName;
     actions?: ReactNode;
     /** On a phone it is one row with the title, and the rest stands in its sheet. */
     folded?: boolean;
@@ -105,6 +109,7 @@ export function Banner({
         return (
             <FoldedNotice look={look} icon={Glyph} role={role} title={title} actions={actions}>
                 {children}
+                {guide && <GuideLink to={guide} className="mt-2 flex" />}
             </FoldedNotice>
         );
     }
@@ -123,6 +128,7 @@ export function Banner({
             <div className="flex min-w-0 flex-[1_1_240px] flex-col gap-0.5 pt-[3px] leading-snug [overflow-wrap:anywhere]">
                 {title && <p className="font-semibold">{title}</p>}
                 {children && <div className="text-fg">{children}</div>}
+                {guide && <GuideLink to={guide} className="mt-0.5" />}
             </div>
             {actions && (
                 <div className="ml-auto flex flex-wrap items-center justify-end gap-2 max-sm:basis-full max-sm:pl-9">

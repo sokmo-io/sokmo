@@ -68,7 +68,7 @@ export default function SettingsSecurity({ two_factor, passkeys, devices }: Sett
                 }
             >
                 {two_factor.required && (
-                    <Banner tone="warning" title="Turn on two-factor sign-in to keep using Sokmo">
+                    <Banner tone="warning" title="Turn on two-factor sign-in to keep using Sokmo" guide="two-factor">
                         {two_factor.removed
                             ? REMOVED
                             : 'Add a passkey or set up an authenticator app. Owners and admins need a second factor to manage servers and team access.'}

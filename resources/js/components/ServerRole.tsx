@@ -1,3 +1,4 @@
+import { GuideLink } from '@/components/GuideLink';
 import { Icon } from '@/components/Icon';
 import { cn } from '@/lib/cn';
 import type { ServerRole } from '@/types/models';
@@ -68,6 +69,7 @@ export function RoleChoices({
                     </label>
                 ))}
             </div>
+            <GuideLink to="server-roles" className="mt-2" />
             {error && <p className="mt-1.5 text-ui text-danger-fg">{error}</p>}
         </fieldset>
     );

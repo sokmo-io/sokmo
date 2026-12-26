@@ -2499,6 +2499,7 @@ fn phrase(action: &str) -> Option<(&'static str, &'static str)> {
         ),
         "restore.remove" => ("removed the second database of", "remove the second database of"),
         "restore.removed" => ("removed the second database of", "remove the second database of"),
+        "site.app_key.download" => ("downloaded the app key of", "download the app key of"),
         "backup_key.download" => ("downloaded the backup key of", "download the backup key of"),
         "panel_copy.plan" => ("set up the nightly copy of", "set up the nightly copy of"),
         "panel_copy.start" => ("asked for a copy of", "ask for a copy of"),

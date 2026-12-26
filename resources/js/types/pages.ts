@@ -1064,8 +1064,11 @@ export interface SiteBackups {
     can_download_key: boolean;
     /** The repository of the code, such as "acme/shop". No backup has to hold that. */
     code: string;
-    /** Where the `APP_KEY` is; null before the first deploy made one. `changing`: the server may still have the old one. */
-    app_key: 'saved' | 'changing' | 'server' | null;
+    /**
+     * Where the `APP_KEY` is; null before the first deploy made one. `kept`: Sokmo took the key of the server in place
+     * of the one saved here, and nobody decided yet. `changing`: the server may still have the old one.
+     */
+    app_key: 'saved' | 'kept' | 'changing' | 'waiting' | 'unclear' | 'server' | null;
     /** The one the site used last comes first. */
     storage: StorageOption[];
     can_start: boolean;
