@@ -145,7 +145,7 @@ it('tells what a proxy in front does, and suggests what fits it', async () => {
 
 it('says once which mode Cloudflare needs, and only for a domain that goes through it', async () => {
     // Without a certificate on the server, this mode gives visitors error 525.
-    const line = 'Once the server has a certificate, set SSL/TLS at Cloudflare to “Full (strict)”.';
+    const line = 'Once the server has a certificate, set the encryption mode at Cloudflare to “Full (strict)”.';
     const said = () => text().split(line).length - 1;
     for (const width of [true, false]) {
         wide = width;
@@ -168,7 +168,7 @@ it('says once which mode Cloudflare needs, and only for a domain that goes throu
     wide = true;
     state = 'circles';
     await show(arrival(['cloudflare', 'cloudflare']));
-    expect(text()).toContain('Set it to “Full (strict)”.');
+    expect(text()).toContain('Set the encryption mode there to “Full (strict)”.');
     expect(said()).toBe(0);
     // On a phone it says so only after a tap, so the line stays.
     act(() => root.render(null));

@@ -179,6 +179,66 @@ describe('the banner of a site', () => {
         expect(story({ site: down, latest: full as DeploymentRow })?.facts[1]).toBe('The disk is full. Free space.');
     });
 
+    const away: DeploymentRow = {
+        ...failed,
+        cause: 'domain',
+        findings: [
+            {
+                message: 'Visitors of shop.example.com see "too many redirects"',
+                action: 'The likely cause is one setting at Cloudflare.',
+            },
+        ],
+    };
+
+    it('puts what is found now before the advice of an old deploy', () => {
+        const live = { ...down, release_id: 2, release_sha: 'e19c3f4' };
+        const old = /too many redirects|encryption|setting at Cloudflare/;
+        const web = [daemon('web', 'failed')];
+        for (const latest of [away, { ...away, reached: true }]) {
+            const stopped = story({ site: live, latest, daemons: web });
+            expect(stopped?.facts[0]).toBe('The web process does not run.');
+            const app = story({ site: live, latest, reason: { part: 'app', text: 'The app answers 500.' } });
+            expect(app?.facts[0]).toBe('The app answers 500.');
+            for (const told of [stopped, app]) {
+                expect(told?.facts.join(' ')).not.toMatch(old);
+                expect(told?.facts.join(' ')).not.toContain('went live and failed');
+            }
+        }
+        // Visitors came in between, so this outage is another one.
+        const again = story({ site: live, latest: { ...away, reached: true }, rollbackSha: 'b7e21d0' });
+        expect(again?.facts).toEqual(['Its health check gets no good answer.']);
+        expect(story({ site: live, latest: away })?.facts.join(' ')).toMatch(old);
+    });
+
+    it('offers no way back from a version that works while its visitors do not come through', () => {
+        const live = { ...down, release_id: 2, release_sha: 'e19c3f4' };
+        const kept = 'e19c3f4 works, but visitors did not reach it, so Sokmo kept it live.';
+        const before = story({ site: live, latest: away, rollbackSha: 'b7e21d0' });
+        expect(before?.facts).toEqual([
+            kept,
+            'Visitors of shop.example.com see "too many redirects". The likely cause is one setting at Cloudflare.',
+        ]);
+        expect(kinds(before)).toEqual(['deploy-log']);
+
+        // The look at the site is newer than the deploy.
+        const reason = { part: 'visitors', text: 'Visitors land on another server.', repair: 'Change it.' } as const;
+        const looked = story({ site: live, latest: away, rollbackSha: 'b7e21d0', reason });
+        expect(looked?.facts).toEqual(['Visitors land on another server. Change it.', kept]);
+        expect(kinds(looked)).toEqual(['deploy-log']);
+        // Also when the last deploy failed for another reason, or worked.
+        const other = story({ site: live, latest: failed, rollbackSha: 'b7e21d0', reason });
+        expect(other?.facts).toEqual(['Visitors land on another server. Change it.']);
+        expect(kinds(other)).toEqual(['deploy-log']);
+        const long = story({ site: live, latest: { ...failed, status: 'succeeded' }, reason });
+        expect(long?.facts).toEqual(['Visitors land on another server. Change it.']);
+        expect(long?.step).toBeNull();
+    });
+
+    it('says nothing about it any more once the site is up', () => {
+        const up = { ...site, release_id: 2, release_sha: 'e19c3f4' };
+        expect(story({ site: up, latest: away })).toBeNull();
+    });
+
     it('says where it stops, and only once that the app does not run', () => {
         const refused = { part: 'database', text: 'The database refuses the login of the app.' } as const;
         const stopped = { part: 'app', text: 'The app stopped by itself.' } as const;
@@ -374,6 +434,19 @@ describe('the banner of a deploy', () => {
         expect(kinds(told)).toEqual(['rollback', 'environment', 'log-line']);
         expect(kinds(tell({ site: live, rollbackSha: 'b7e21d0', canDeploy: false }))).toEqual(['log-line']);
         expect(tell({ site: live })?.facts.at(-1)).toBe('There is no earlier healthy release to go back to.');
+    });
+
+    it('never offers to go back from a version that only its visitors do not reach', () => {
+        const away = { ...deployment, cause: 'domain' } as const;
+        const told = tell({ deployment: away, site: live, rollbackSha: 'b7e21d0' });
+        expect(told?.tone).toBe('bad');
+        expect(told?.facts).toEqual(['e19c3f4 works, but visitors did not reach it, so Sokmo kept it live.']);
+        expect(kinds(told)).toEqual(['log-line']);
+        expect(tell({ deployment: away, site: live })?.facts.join(' ')).not.toContain('to go back to');
+        const other = tell({ deployment: { ...away, reached: true }, site: live });
+        expect(other?.facts.at(-1)).toBe('Visitors reached it later, so this is another outage.');
+        const later = tell({ deployment: away, site: { ...live, status: 'up' } });
+        expect(later).toMatchObject({ tone: 'ok', news: { tone: 'warn', text: 'Visitors did not reach e19c3f4.' } });
     });
 
     it('says that the release of a failed trial is live only when it is', () => {

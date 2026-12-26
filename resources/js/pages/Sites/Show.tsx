@@ -86,7 +86,7 @@ import { LogsPanel } from '@/pages/Sites/Logs';
 import { PhpPanel } from '@/pages/Sites/Php';
 import { QueuePanel, WorkerDetail } from '@/pages/Sites/Queue';
 import { EnvironmentPanel } from '@/pages/Sites/Environment';
-import { byWhom, deploymentLook, lookFor, processStatus, siteStatus, type StatusLook } from '@/lib/status';
+import { byWhom, deploymentLook, lookFor, processStatus, siteStatus, wentLive, type StatusLook } from '@/lib/status';
 import { releaseLook } from '@/components/Release';
 import { ReleaseTrack, servingDeploy } from '@/components/ReleaseTrack';
 import { SshAccessCard } from '@/components/SshAccessCard';
@@ -685,7 +685,7 @@ export default function SitesShow({
         databaseStopped: database_stopped,
     });
     const lastCheck = pulse[pulse.length - 1];
-    const liveDeploy = deployments.find((d) => d.status === 'succeeded' && d.release_id === site.release_id);
+    const liveDeploy = deployments.find((d) => wentLive(d) && d.release_id === site.release_id);
     const stateLabel =
         siteLook.label +
         (lastCheck && site.status === 'up' ? ` · ${lastCheck.status_code}` : '') +

@@ -125,7 +125,7 @@ export function domainLook(
             return {
                 tone: 'warn',
                 label: 'Goes in circles',
-                help: 'The likely cause is the SSL/TLS mode at Cloudflare: it asks the server over HTTP, and the server sends visitors to HTTPS again. Set it to “Full (strict)”. If it is set already, look for a redirect rule there.',
+                help: 'Visitors see “too many redirects”. The likely cause is one setting at Cloudflare. Set the encryption mode there to “Full (strict)”. If it is set already, look for a redirect rule there.',
             };
         case 'certificate':
             if (check.certificate) {
@@ -137,6 +137,13 @@ export function domainLook(
                               label: check.certificate.expired ? 'Certificate expired' : 'No certificate yet',
                           }),
                     help: certificateText(check.certificate),
+                };
+            }
+            if (check.behind === 'cloudflare') {
+                return {
+                    tone: 'warn',
+                    label: 'No certificate yet',
+                    help: 'Your server gets one when nothing stands in between. Set the record at Cloudflare to “DNS only”. When Sokmo shows “Live” here, turn the proxy on again.',
                 };
             }
             return {
@@ -476,7 +483,7 @@ function CloudflareMode({ arrival, checks }: { arrival: SiteArrival; checks: Rec
     return (
         <div className="flex min-h-11 items-center gap-3 border-t border-line-muted px-4 py-2 text-[12px] leading-4 text-fg-muted">
             <p className="min-w-0 flex-1 text-pretty">
-                Once the server has a certificate, set SSL/TLS at Cloudflare to “Full (strict)”.
+                Once the server has a certificate, set the encryption mode at Cloudflare to “Full (strict)”.
             </p>
             <a
                 href={CLOUDFLARE_GUIDE}

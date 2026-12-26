@@ -1209,13 +1209,16 @@ export interface DeploymentRow {
     trigger: DeploymentTrigger;
     actor: string;
     status: DeploymentStatus;
-    cause: 'server' | 'app' | null;
+    /** `domain`: the release works and stays live, but visitors did not reach it. */
+    cause: 'server' | 'app' | 'domain' | null;
+    /** After `domain`: visitors reached the site since. */
+    reached?: boolean;
     findings: { message: string; action: string }[] | null;
     restored_healthy: boolean | null;
     /** Somebody stopped its build, so nothing went wrong. */
     build_stopped?: boolean;
     duration_ms?: number | null;
-    /** When visitors got the release. Only on a deploy that succeeded. */
+    /** When its release went live. Only on a deploy that worked. */
     live_at?: Timestamp;
     created_at: Timestamp;
 }
@@ -2109,7 +2112,8 @@ export interface WhereItStops {
     silence: 'old_agent' | 'no_answer' | null;
     web_server: string;
     parts: StopPart[];
-    reason: { part: StopKind; text: string } | null;
+    /** `repair` is what to do, when it is known. */
+    reason: { part: StopKind; text: string; repair?: string } | null;
     server: { id: string; name: string };
     room: {
         cpu_percent: number | null;

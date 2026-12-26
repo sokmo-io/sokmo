@@ -406,6 +406,163 @@ async fn a_site_incident_sends_one_alert_and_one_recovery(app: Application) -> l
     Ok(())
 }
 
+struct LeadsTo(std::net::IpAddr);
+
+#[async_trait::async_trait]
+impl app::services::dns::Resolver for LeadsTo {
+    async fn addresses(&self, _: &str) -> laravel::Result<Vec<std::net::IpAddr>> {
+        Ok(vec![self.0])
+    }
+}
+
+/// Everything of the site is fine but one setting at Cloudflare. A change of the server is no reason then.
+#[laravel::test]
+async fn the_alert_names_the_setting_at_cloudflare(app: Application) -> laravel::Result<()> {
+    app.freeze_second();
+    let (_, team) = support::owner().await?;
+    let (site, _) = support::site_with_releases(&team, 1).await?;
+    app.swap_as(Arc::new(LeadsTo("104.16.0.9".parse()?)) as Arc<dyn app::services::dns::Resolver>);
+    let channel = slack_channel(&team, "pager", vec![EventType::SiteDown]).await?;
+    create!(AuditLog {
+        team_id: team.id,
+        actor_type: ActorType::User,
+        actor_name: "Jo",
+        action: "site.database_password",
+        target: site.domain.as_str(),
+        result: "succeeded",
+    })
+    .await?;
+    let own = format!("https://{}{}", site.domain, site.health_path);
+    let to_itself = || client::response().status(301).header("location", own.as_str());
+    let http = client::fake()
+        .with("https://hooks.slack.com/services/T0/B0/*", "ok")
+        .with(&format!("http://{}{}", site.domain, site.health_path), to_itself())
+        .with(
+            &own,
+            client::sequence()
+                .push(to_itself())
+                .push(client::response().status(200)),
+        )
+        .prevent_stray_requests();
+    let checker = FakeHealthChecker::always(301);
+    for sent in [0, 0, 4, 4] {
+        health::check_all(&checker).await?;
+        // The three answers of the look, and the message. No check before or after it asks for more.
+        http.assert_sent_count(sent);
+        app.travel(1.minutes());
+    }
+    let sent = deliveries(&channel).await?;
+    assert_eq!(sent.len(), 1);
+    let message = &sent[0].message;
+    assert_eq!(message.title, format!("{} is down", site.name));
+    assert_eq!(
+        message.text,
+        format!(
+            "Visitors see \"too many redirects\". Your server and your app are fine. The likely cause is one setting at \
+             Cloudflare. Set the encryption mode there to \"Full (strict)\". If it is set already, look for a redirect \
+             rule there. GET {} failed 3 checks in a row. You'll hear when it's back.",
+            site.health_path
+        )
+    );
+    let facts: Vec<_> = message
+        .facts
+        .iter()
+        .map(|fact| (fact.label.as_str(), fact.value.as_str()))
+        .collect();
+    assert_eq!(
+        facts,
+        [
+            ("Site", site.domain.as_str()),
+            ("Check at Cloudflare", "Encryption mode: \"Full (strict)\""),
+            ("Last answer", "301, a redirect"),
+        ]
+    );
+    Ok(())
+}
+
+/// The check that opens the alert is one question, and the look at the way is another.
+#[laravel::test]
+async fn the_alert_gives_the_answer_of_its_own_check(app: Application) -> laravel::Result<()> {
+    app.freeze_second();
+    let (_, team) = support::owner().await?;
+    app.swap_as(Arc::new(LeadsTo("104.16.0.9".parse()?)) as Arc<dyn app::services::dns::Resolver>);
+    let channel = slack_channel(&team, "pager", vec![EventType::SiteDown]).await?;
+    for (answer, said) in [
+        (FakeHealth::Error("timed out".into()), "no answer at all"),
+        (FakeHealth::Status(500), "500"),
+    ] {
+        let (site, _) = support::site_with_releases(&team, 1).await?;
+        let own = format!("https://{}{}", site.domain, site.health_path);
+        let to_itself = || client::response().status(301).header("location", own.as_str());
+        let _http = client::fake()
+            .with("https://hooks.slack.com/services/T0/B0/*", "ok")
+            .with(&format!("http://{}{}", site.domain, site.health_path), to_itself())
+            .with(
+                &own,
+                client::sequence()
+                    .push(to_itself())
+                    .push(client::response().status(200)),
+            );
+        for _ in 0..3 {
+            health::check_all(&FakeHealthChecker::new([answer.clone()])).await?;
+            app.travel(1.minutes());
+        }
+        let sent = deliveries(&channel).await?;
+        let message = &sent.last().unwrap().message;
+        assert!(message.text.contains("too many redirects"), "{}", message.text);
+        assert_eq!(message.facts.last().unwrap().value, said);
+        site.delete().await?;
+    }
+    Ok(())
+}
+
+/// A deploy whose end was told only after its cause was repaired.
+#[laravel::test]
+async fn a_late_message_about_visitors_speaks_in_the_past(_app: Application) -> laravel::Result<()> {
+    let _http = slack_fake();
+    let (_, team) = support::owner().await?;
+    let channel = slack_channel(&team, "failures", vec![EventType::DeployFailed]).await?;
+    for (status, newer) in [
+        (SiteStatus::Down, false),
+        (SiteStatus::Up, false),
+        (SiteStatus::Down, true),
+    ] {
+        let (mut site, releases) = support::site_with_releases(&team, 2).await?;
+        update!(site { status }).await?;
+        let mut deployment = support::deployed(&site, &releases[1], DeploymentStatus::Failed).await?;
+        update!(deployment {
+            cause: Some("domain"),
+            findings: Some(laravel::db::Json(vec![sokmo_engine::Finding {
+                message: "Visitors see \"too many redirects\"".into(),
+                action: "Set the encryption mode there.".into(),
+            }])),
+            finished_at: laravel::now()
+        })
+        .await?;
+        if newer {
+            let mut after = support::deployed(&site, &releases[0], DeploymentStatus::Succeeded).await?;
+            update!(after {
+                started_at: laravel::now()
+            })
+            .await?;
+        }
+        actions::deploy_news::tell(deployment.id, None).await?;
+        let sent = deliveries(&channel).await?;
+        let message = &sent.last().unwrap().message;
+        let now = status == SiteStatus::Down && !newer;
+        let case = format!("{status:?} {newer}: {message:?}");
+        assert_eq!(
+            message.title,
+            format!("Visitors {} not reach {}", if now { "do" } else { "did" }, site.name)
+        );
+        assert_eq!(message.text.contains("is live and works"), now, "{case}");
+        assert_eq!(message.text.contains("Set the encryption mode"), now, "{case}");
+        assert_eq!(message.text.contains("A newer deploy has run since."), newer, "{case}");
+        assert_eq!(message.severity == Severity::Danger, now, "{case}");
+    }
+    Ok(())
+}
+
 #[laravel::test]
 async fn the_alert_names_a_change_of_the_last_half_hour(app: Application) -> laravel::Result<()> {
     app.freeze_second();

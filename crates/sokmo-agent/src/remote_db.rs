@@ -9,11 +9,15 @@ use sokmo_engine::{
         DATABASE, DatabaseKind, QUEUE, database_sql, is_identifier, is_login, ownership_sql, unused_role_sql,
         valid_owner,
     },
+    failures,
 };
 
 use crate::{
     copies,
-    database::{listen, sites},
+    database::{
+        listen,
+        sites::{self, Look},
+    },
     host::Host,
     logins, openings, postgres,
     system::postgres_config::{file, version},
@@ -168,24 +172,46 @@ pub fn execute(host: &impl Host, data: &[u8]) -> Result<()> {
         RemoteDatabase::AddLogin { site, login } => add_login(host, grants, &site, &login),
         RemoteDatabase::RemoveLogin { site, login } => remove_login(host, grants, &site, &login.name),
         RemoteDatabase::Status { site, queue } => {
-            ensure!(
-                lookup(&grants, &site)?.is_some_and(|i| grants[i].access == Access::Active),
-                "Unknown database"
-            );
-            if site.kind != DatabaseKind::Postgresql {
-                print!("{}", sites::report(host, &site, queue)?);
-                return Ok(());
-            }
-            let report = if queue { QUEUE } else { DATABASE };
-            print!("{}", as_site(host, &site.name, report)?);
+            let (look, sql) = if queue {
+                (Look::Queue, QUEUE)
+            } else {
+                (Look::Facts, DATABASE)
+            };
+            print!("{}", report(host, &grants, &site, look, sql)?);
+            Ok(())
+        }
+        RemoteDatabase::Failures { site, ask } => {
+            let sql = failures::postgresql(ask);
+            print!("{}", report(host, &grants, &site, Look::Failures(ask), &sql)?);
             Ok(())
         }
     }
 }
 
+/// Looks into the database of a site, with `sql` when it is in PostgreSQL. It takes no lock: see [`only_reads`].
+fn report(host: &impl Host, grants: &[Grant], site: &DatabaseIdentity, look: Look, sql: &str) -> Result<String> {
+    let active = |grants: &[Grant]| -> Result<()> {
+        let active = lookup(grants, site)?.is_some_and(|i| grants[i].access == Access::Active);
+        ensure!(active, "Unknown database");
+        Ok(())
+    };
+    active(grants)?;
+    let answer = if site.kind == DatabaseKind::Postgresql {
+        as_site(host, &site.name, sql)?
+    } else {
+        sites::report(host, site, look)?
+    };
+    // A site can go meanwhile, and the next one get its name. It gets it only after the grant of this one is gone.
+    active(&registry(host)?)?;
+    Ok(answer)
+}
+
 /// Whether a request only looks into a database. Then no deploy or removal has to wait for it.
 pub fn only_reads(data: &[u8]) -> bool {
-    matches!(serde_json::from_slice(data), Ok(RemoteDatabase::Status { .. }))
+    matches!(
+        serde_json::from_slice(data),
+        Ok(RemoteDatabase::Status { .. } | RemoteDatabase::Failures { .. })
+    )
 }
 
 fn registry(host: &impl Host) -> Result<Vec<Grant>> {
@@ -810,9 +836,21 @@ mod tests {
         assert!(only_reads(
             format!(r#"{{"operation":"status",{site},"queue":true}}"#).as_bytes()
         ));
+        for ask in [
+            r#"{"together":{}}"#,
+            r#"{"each":{"oldest":1,"newest":2}}"#,
+            r#"{"error":{"id":1}}"#,
+        ] {
+            assert!(
+                only_reads(format!(r#"{{"operation":"failures",{site},"ask":{ask}}}"#).as_bytes()),
+                "{ask}"
+            );
+        }
         for other in [
             format!(r#"{{"operation":"revoke",{site},"drop_database":false}}"#),
             r#"{"operation":"status"}"#.into(),
+            format!(r#"{{"operation":"failures",{site},"ask":{{"error":{{"id":"1; DROP TABLE jobs"}}}}}}"#),
+            format!(r#"{{"operation":"failures",{site},"ask":{{"flush":{{}}}}}}"#),
             "{}".into(),
         ] {
             assert!(serde_json::from_str::<serde_json::Value>(&other).is_ok());

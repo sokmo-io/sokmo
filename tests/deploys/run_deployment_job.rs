@@ -14,6 +14,7 @@ use app::models::{
 use app::services::dns::Resolver;
 use app::services::github::GitHub;
 use app::services::remote::Remote;
+use laravel::http::client;
 use laravel::model::update;
 use laravel::queue;
 use laravel::testing::prelude::*;
@@ -1307,16 +1308,19 @@ async fn the_server_hears_which_releases_never_worked(app: Application) -> larav
     let runner = support::FakeRemote::new().install(&app);
     let (site, releases, deployment, _http) = queued_deploy(&app).await?;
     let team = site.team().first_or_fail().await?;
-    let (_, others) = support::site_with_releases(&team, 3).await?;
+    let (_, others) = support::site_with_releases(&team, 4).await?;
     for (release, status) in others.iter().zip([
         DeploymentStatus::Failed,
         DeploymentStatus::RolledBack,
+        DeploymentStatus::Failed,
         DeploymentStatus::Failed,
     ]) {
         update!(Release::query().filter(Release::id.eq(release.id)) { site_id: site.id }).await?;
         support::deployed(&site, release, status).await?;
     }
-    // The last one worked before.
+    // It worked, and only its visitors did not come through.
+    update!(Deployment::query().filter(Deployment::release_id.eq(others[3].id)) { cause: Some("domain") }).await?;
+    // This one worked before.
     support::deployed(&site, &others[2], DeploymentStatus::Succeeded).await?;
     switch_from(&runner, &releases[0].sha);
     app.job(RunDeployment { deployment }).await.assert_succeeded();
@@ -1326,7 +1330,7 @@ async fn the_server_hears_which_releases_never_worked(app: Application) -> larav
         .iter()
         .map(|release| prune.script.contains(&release.sha))
         .collect();
-    assert_eq!(named, [true, true, false]);
+    assert_eq!(named, [true, true, false, false]);
     Ok(())
 }
 
@@ -1509,6 +1513,192 @@ async fn a_deploy_whose_app_answered_names_the_domain_as_the_reason(app: Applica
             meta["cause"].is_null() && meta["findings"] == findings,
             "{told}: {meta}"
         );
+    }
+    Ok(())
+}
+
+/// What a server says to one request: a status, and where it sends the visitor.
+fn says(status: u16, to: &str) -> client::FakeHandler {
+    let answer = client::response().status(status);
+    match to {
+        "" => answer.into(),
+        to => answer.header("location", to).into(),
+    }
+}
+
+/// Going back repairs neither a setting at Cloudflare nor a DNS record. Everything else rolls back as always.
+#[laravel::test]
+async fn a_release_stays_live_when_only_the_way_to_its_server_is_broken(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let here = IpAddr::from([203, 0, 113, 10]);
+    let other = IpAddr::from([198, 51, 100, 7]);
+    let cloudflare = IpAddr::from([104, 16, 0, 1]);
+    // Where DNS leads, what the check got, and what the server itself says over HTTP and over HTTPS. `true`: the same
+    // address again.
+    for (case, leads, public, plain, secure, stays) in [
+        (
+            "circles",
+            vec![cloudflare],
+            (301, true),
+            (301, true),
+            (200, false),
+            Some("too many redirects"),
+        ),
+        (
+            "the app sends them",
+            vec![cloudflare],
+            (301, true),
+            (301, true),
+            (301, true),
+            None,
+        ),
+        (
+            "circles and a broken page",
+            vec![cloudflare],
+            (301, true),
+            (301, true),
+            (502, false),
+            None,
+        ),
+        (
+            "no certificate",
+            vec![cloudflare],
+            (525, false),
+            (301, true),
+            (0, false),
+            Some("an error from Cloudflare"),
+        ),
+        (
+            "an expired one",
+            vec![cloudflare],
+            (526, false),
+            (301, true),
+            (0, false),
+            Some("an error from Cloudflare"),
+        ),
+        (
+            "Cloudflare gets no answer",
+            vec![cloudflare],
+            (522, false),
+            (301, true),
+            (200, false),
+            None,
+        ),
+        (
+            "another server",
+            vec![other],
+            (404, false),
+            (301, true),
+            (200, false),
+            Some("does not lead to this server"),
+        ),
+        (
+            "some visitors",
+            vec![here, other],
+            (404, false),
+            (301, true),
+            (200, false),
+            Some("reach another server"),
+        ),
+        (
+            "another server, and none here",
+            vec![other],
+            (404, false),
+            (301, true),
+            (502, false),
+            None,
+        ),
+        ("no record", vec![], (0, false), (301, true), (200, false), None),
+        ("right", vec![here], (404, false), (301, true), (200, false), None),
+    ] {
+        let health = match public.0 {
+            0 => FakeHealthChecker::new([FakeHealth::Error("no answer".into())]),
+            status => FakeHealthChecker::always(status),
+        };
+        let runner = support::FakeRemote::new().with_health(health).install(&app);
+        let through = leads == [cloudflare];
+        app.swap_as(Arc::new(LeadsTo(leads)) as Arc<dyn Resolver>);
+        let (site, releases, deployment, _github) = queued_deploy(&app).await?;
+        support::deployed(&site, &releases[0], DeploymentStatus::Succeeded).await?;
+        let mut server = Server::find_or_fail(site.server_id).await?;
+        update!(server {
+            ip_address: here,
+            ssh_user: "sokmo",
+            agent_private_key: app::services::ssh_keys::generate("sokmo@test")?.private_key,
+            agent_version: "0.16.0",
+        })
+        .await?;
+        let own = format!("https://{}{}", site.domain, site.health_path);
+        let answer = |(status, again): (u16, bool)| match status {
+            0 => client::failed_connection(),
+            status => says(status, if again { &own } else { "" }),
+        };
+        let mut https = client::sequence();
+        if through {
+            https = https.push(answer(public));
+        }
+        let _http = client::fake()
+            .prevent_stray_requests()
+            .with(&format!("http://{}{}", site.domain, site.health_path), answer(plain))
+            .with(&own, https.push(answer(secure)));
+        runner.on_key(
+            "agent.version",
+            FakeResponse::ok().stdout("sokmo-agent 0.16.0 protocol 1 configured"),
+        );
+        runner.on_key("site.answer", FakeResponse::ok().stdout("200"));
+        runner.on_key(
+            "site.diagnose",
+            FakeResponse::ok().stdout(include_str!("../../crates/sokmo-engine/src/diagnosis/healthy.json")),
+        );
+        switch_from(&runner, &releases[0].sha);
+        app.job(RunDeployment {
+            deployment: deployment.clone(),
+        })
+        .await
+        .assert_succeeded();
+
+        let deployment = Deployment::find_or_fail(deployment.id).await?;
+        let after = Site::find_or_fail(site.id).await?;
+        let steps = steps(&deployment).await?;
+        let back = runner.keys().contains(&"deploy.rollback".to_owned());
+        let Some(reason) = stays else {
+            assert_eq!(deployment.status, DeploymentStatus::RolledBack, "{case}");
+            assert!(back && !deployment.out_of_reach(), "{case}");
+            assert_eq!(after.current_release_id, Some(releases[0].id), "{case}");
+            continue;
+        };
+        assert_eq!(deployment.status, DeploymentStatus::Failed, "{case}");
+        assert_eq!(deployment.cause.as_deref(), Some("domain"), "{case}");
+        assert_eq!(deployment.restored_healthy, None, "{case}");
+        assert!(!back && !deployment.went_wrong(), "{case}");
+        assert_eq!(after.current_release_id, Some(releases[1].id), "{case}");
+        assert_eq!(after.status, SiteStatus::Down, "nobody sees it yet: {case}");
+        // The log of the deploy, the finding, and the Diary with what the team is told.
+        let log = &steps[7].output;
+        assert_eq!(steps[7].status, StepStatus::Skipped, "{case}");
+        assert!(log.contains("stays live") && log.contains(reason), "{case}: {log}");
+        let findings = json!(deployment.findings);
+        assert!(
+            findings[0]["message"].as_str().unwrap().contains(reason),
+            "{case}: {findings}"
+        );
+        let news = AuditLog::query()
+            .filter(AuditLog::action.eq("deploy"))
+            .order_by(AuditLog::id.desc())
+            .first_or_fail()
+            .await?;
+        assert_eq!(json!(news.meta)["cause"], "domain", "{case}");
+        // It is a release like any other that worked: the next one can go back to it, and it to the one before.
+        let mut site = after;
+        for (live, other) in [(1, 0), (0, 1)] {
+            update!(site {
+                current_release: &releases[live]
+            })
+            .await?;
+            let choices = actions::deployments::rollback_choices(&site).await?;
+            let ids: Vec<_> = choices.iter().map(|choice| choice.id).collect();
+            assert_eq!(ids, [releases[other].id], "{case}");
+        }
     }
     Ok(())
 }

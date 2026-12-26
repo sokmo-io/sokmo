@@ -7,7 +7,9 @@ use app::actions::{
 };
 use app::jobs::PushEnvironment;
 use app::models::{AuditLog, DeploymentStatus, Server, SetupStatus, Site, SiteStatus, Trigger, User};
-use laravel::model::update;
+use app::notifications::{Channel, ChannelKind, ChannelSecrets, Delivery, EventType};
+use laravel::http::client;
+use laravel::model::{create, update};
 use laravel::queue;
 use laravel::testing::prelude::*;
 use laravel::time::ToSpan;
@@ -183,6 +185,62 @@ async fn failed_health_keeps_the_file_and_release_and_retry_checks_once(app: App
     let applied = Site::find_or_fail(site.id).await?;
     assert_eq!(applied.environment_status(), Some("applied"));
     assert_eq!(applied.status, SiteStatus::Up);
+    Ok(())
+}
+
+/// The site says once that it is down. A check after a restart can be the one that says it.
+#[laravel::test]
+async fn a_restart_that_opens_the_alert_looks_at_the_way_too(app: Application) -> laravel::Result<()> {
+    struct Cloudflare;
+    #[async_trait::async_trait]
+    impl app::services::dns::Resolver for Cloudflare {
+        async fn addresses(&self, _: &str) -> laravel::Result<Vec<std::net::IpAddr>> {
+            Ok(vec!["104.16.0.9".parse()?])
+        }
+    }
+    let _queue = queue::fake();
+    support::FakeRemote::new()
+        .with_health(FakeHealthChecker::always(301))
+        .install(&app);
+    app.swap_as(std::sync::Arc::new(Cloudflare) as std::sync::Arc<dyn app::services::dns::Resolver>);
+    let (owner, site) = live().await?;
+    let secrets = ChannelSecrets::Slack {
+        url: "https://hooks.slack.com/services/T0/B0/pager".into(),
+    };
+    let channel = create!(Channel {
+        team_id: site.team_id,
+        kind: ChannelKind::Slack,
+        name: "pager",
+        target: "hooks.slack.com/…",
+        secrets,
+        events: vec![EventType::SiteDown],
+    })
+    .await?;
+    let own = format!("https://{}{}", site.domain, site.health_path);
+    let to_itself = || client::response().status(301).header("location", own.as_str());
+    let _http = client::fake()
+        .with("https://hooks.slack.com/services/T0/B0/*", "ok")
+        .with(&format!("http://{}{}", site.domain, site.health_path), to_itself())
+        .with(
+            &own,
+            client::sequence()
+                .push(to_itself())
+                .push(client::response().status(200)),
+        );
+    for _ in 0..2 {
+        app::actions::health::check_all(&FakeHealthChecker::always(301)).await?;
+    }
+    app.job(save(&app, &owner, &site, true).await?).await.assert_succeeded();
+    let sent = Delivery::query()
+        .filter(Delivery::channel_id.eq(channel.id))
+        .get()
+        .await?;
+    assert_eq!(sent.len(), 1);
+    let text = &sent[0].message.text;
+    assert!(
+        text.contains("The likely cause is one setting at Cloudflare."),
+        "{text}"
+    );
     Ok(())
 }
 

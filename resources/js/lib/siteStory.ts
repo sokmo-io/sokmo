@@ -81,10 +81,12 @@ const SERVER_TROUBLE = 'The site is up, but its server needs a look.';
 export const isFine = (site: SiteDetail) =>
     Boolean(site.release_sha) && !site.release_unknown && !siteDown(site) && !behind(site);
 
-const deployNews = ({ sha, status }: Pick<DeploymentRow, 'sha' | 'status'>): SiteStory['news'] =>
-    status === 'rolled_back'
+function deployNews({ sha, status, cause }: Pick<DeploymentRow, 'sha' | 'status' | 'cause'>): SiteStory['news'] {
+    if (cause === 'domain') return { tone: 'warn', text: `Visitors did not reach ${shortSha(sha)}.` };
+    return status === 'rolled_back'
         ? { tone: 'warn', text: `${shortSha(sha)} was rolled back.` }
         : { tone: 'bad', text: `The deploy of ${shortSha(sha)} failed.` };
+}
 
 const failedStep = (steps: DeploymentStep[]) => steps.find((step) => step.status === 'failed');
 
@@ -101,6 +103,9 @@ function outcome(
     restored?: string | null,
     live = false,
 ): string {
+    if (deployment.cause === 'domain') {
+        return `${shortSha(deployment.sha)} works, but visitors did not reach it, so Sokmo kept it live.`;
+    }
     const failed = failedAt(deployment.sha, steps);
     const before = restored ? shortSha(restored) : 'the release before it';
     if (deployment.restored_healthy === false) {
@@ -187,11 +192,9 @@ export function siteStory({
 }): SiteStory | null {
     const down = siteDown(site) || (toldDown && !site.release_unknown);
     const running = latest?.status === 'running' || latest?.status === 'queued';
-    // A build that somebody stopped broke nothing.
-    const broken =
-        !latest?.build_stopped && (latest?.status === 'failed' || latest?.status === 'rolled_back')
-            ? latest
-            : undefined;
+    // A build that somebody stopped broke nothing. A version that visitors reach by now is as good as any.
+    const over = latest?.build_stopped || (latest?.cause === 'domain' && (!down || latest.reached));
+    const broken = !over && (latest?.status === 'failed' || latest?.status === 'rolled_back') ? latest : undefined;
     const again = broken?.release_id != null && broken.release_id === site.release_id;
     const log: StoryStep | null = latest
         ? { kind: 'deploy-log', deployment: latest.id, ...(running && { running }) }
@@ -231,6 +234,17 @@ export function siteStory({
             return story('bad', [`A deploy of ${shortSha(latest.sha)} is on its way.`], log);
         }
         if (late) return story('bad', [late, checked(site, latest)], restart, log);
+        // Another version would not help.
+        const kept = broken?.cause === 'domain' && again ? outcome(broken, steps) : null;
+        if (reason?.part === 'visitors') {
+            const repair = reason.repair ? ` ${reason.repair}` : '';
+            return story(
+                'bad',
+                [`${reason.text}${repair}`, ...(kept ? [kept] : []), ...alsoBuild],
+                broken ? log : null,
+                build,
+            );
+        }
         if (broken && (broken.restored_healthy === false || broken.cause === 'server')) {
             const known = findings(broken);
             if (broken.restored_healthy === false && known.length === 0) known.push(MAYBE_SERVER);
@@ -246,8 +260,12 @@ export function siteStory({
         }
         const web = daemons.find((daemon) => daemon.kind === 'web');
         const webStopped = web && stopped(web) ? ['The web process does not run.'] : [];
+        // What is found now goes first: the deploy says only how it was then.
+        if (broken && kept && !reason && webStopped.length === 0) {
+            return story('bad', [kept, ...findings(broken), ...alsoBuild], log, build);
+        }
         // Only a deploy that is live can be why the site is down.
-        if (broken?.status === 'failed' && again) {
+        if (broken?.status === 'failed' && again && !kept) {
             const step = failedStep(steps);
             // A deploy of the live release can also fail before that.
             const switched = steps.some(({ key, status }) => key === 'switch' && status === 'ok');
@@ -409,9 +427,10 @@ export function deployStory({
     const said = `${cause?.summary ?? ''} ${cause?.detail ?? ''}`;
     const key = cause ? missingEnvKey(cause) : null;
     const again = newest && deployment.release_id != null && deployment.release_id === site.release_id;
+    const another = down && newest && deployment.reached;
     const facts = [
         outcome(deployment, steps, restored ? deployment.previous_sha : null, again),
-        ...findings(deployment),
+        ...(another ? ['Visitors reached it later, so this is another outage.'] : findings(deployment)),
     ];
     const wanted: Array<StoryStep | null | false | undefined> = [];
     const lacked = cause?.extensions ?? [];
@@ -435,7 +454,7 @@ export function deployStory({
                       : `${key} is not in this site’s environment.`,
             );
         }
-        const rollback = down && deployment.release_id === site.release_id;
+        const rollback = down && deployment.release_id === site.release_id && deployment.cause !== 'domain';
         if (rollback && !rollbackSha) facts.push(NO_WAY_BACK);
         const onServer =
             deployment.cause === 'server' ||

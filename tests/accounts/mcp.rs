@@ -1719,6 +1719,54 @@ async fn dns_status_names_the_records_of_both_addresses(app: Application) -> lar
     Ok(())
 }
 
+/// Cloudflare's own records are right. An AI client that is told to change them would take the site away.
+#[laravel::test]
+async fn dns_status_calls_no_record_of_cloudflare_wrong(app: Application) -> laravel::Result<()> {
+    struct Proxied;
+    #[async_trait::async_trait]
+    impl app::services::dns::Resolver for Proxied {
+        async fn addresses(&self, name: &str) -> laravel::Result<Vec<std::net::IpAddr>> {
+            let second = if name.starts_with("old.") {
+                "2001:db8::9"
+            } else {
+                "104.16.0.10"
+            };
+            Ok(vec!["104.16.0.9".parse()?, second.parse()?])
+        }
+    }
+    app.swap_as(std::sync::Arc::new(Proxied) as std::sync::Arc<dyn app::services::dns::Resolver>);
+    let (user, team) = support::owner().await?;
+    let mut server = Server::factory().recycle(&team).create().await?;
+    update!(server {
+        ip_address: "203.0.113.8".parse::<std::net::IpAddr>()?
+    })
+    .await?;
+    let token = AccessToken::issue(&user, "dns", TokenScope::Read).await?;
+    let question = json!({ "server_id": server.id, "domain": "shop.example.com" });
+    let body = mcp(&app, Some(&token.plain_text), call("dns_status", question))
+        .await
+        .json();
+    let answer = &body["result"]["structuredContent"];
+    assert_eq!((&answer["status"], &answer["wrong"]), (&json!("proxied"), &json!([])));
+    assert_eq!(
+        answer["advice"],
+        "It goes through Cloudflare, which hides the server behind it. Let its record there lead to 203.0.113.8."
+    );
+    // Beside it, a record that leads elsewhere is still wrong, and only that one.
+    let question = json!({ "server_id": server.id, "domain": "old.example.com" });
+    let body = mcp(&app, Some(&token.plain_text), call("dns_status", question))
+        .await
+        .json();
+    let answer = &body["result"]["structuredContent"];
+    assert_eq!(answer["status"], "elsewhere");
+    assert_eq!(
+        answer["wrong"],
+        json!([{ "record_type": "AAAA", "address": "2001:db8::9" }])
+    );
+    assert_eq!(answer["advice"], "The AAAA record points to 2001:db8::9. Remove it.");
+    Ok(())
+}
+
 #[laravel::test]
 async fn server_metrics_uses_only_stored_team_measurements(app: Application) -> laravel::Result<()> {
     let runner = support::FakeRemote::new().install(&app);

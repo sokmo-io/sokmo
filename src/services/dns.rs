@@ -228,6 +228,20 @@ impl DnsStatus {
         }
     }
 
+    /// Takes these addresses for right, such as those of a proxy in front of the server. Nothing changes without one.
+    pub fn accept(&mut self, right: impl Fn(IpAddr) -> bool) {
+        if !self.addresses.iter().any(|address| right(*address)) {
+            return;
+        }
+        let wrong = |address: &IpAddr| self.wrong.iter().any(|record| record.address == *address);
+        let accepted = self.addresses.iter().copied();
+        let accepted = accepted.filter(|address| right(*address) || !wrong(address)).collect();
+        // A second address of the server would lead past the proxy.
+        let server = Addresses::new(vec![self.value], accepted);
+        self.wrong = server.wrong(&self.addresses);
+        self.advice = self.advice.take().and_then(|_| server.advice(&self.addresses));
+    }
+
     /// Some of the records lead here, and others somewhere else.
     pub fn partly(&self) -> bool {
         !self.wrong.is_empty() && self.wrong.len() < self.addresses.len()

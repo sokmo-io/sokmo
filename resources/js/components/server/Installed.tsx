@@ -4,9 +4,7 @@ import { flushSync } from 'react-dom';
 
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
-import { Icon } from '@/components/Icon';
-import { ChevronRight } from '@/components/icons';
-import { PartMark } from '@/components/icons/Chips';
+import { ChangeRow } from '@/components/ChangeRow';
 import { ShortList } from '@/components/ShortList';
 import { StatusMark } from '@/components/StatusLed';
 import { Time } from '@/components/Time';
@@ -18,52 +16,6 @@ import type { ServerInstall, ServerInstalls, ServerDetail } from '@/types/models
 
 /** So many sites that stopped have their name there at once. */
 const FEW_SITES = 8;
-
-const row =
-    'grid w-full grid-cols-[32px_minmax(0,1fr)_14px] items-center gap-x-3 px-4 py-2.5 sm:grid-cols-[32px_minmax(0,1fr)_auto_14px]';
-
-function Line({ one, opens }: { one: ServerInstall; opens: boolean }) {
-    const result = answered(one);
-    const logo = logoOf(one);
-    const said = (text: string) => (
-        <span
-            className={cn('inline-flex min-w-0 items-center gap-1.5', result?.bad ? 'text-danger-fg' : 'text-fg-muted')}
-        >
-            <StatusMark tone={result?.bad ? 'bad' : 'ok'} size={9} />
-            <span className="min-w-0 truncate">{text}</span>
-        </span>
-    );
-    return (
-        <>
-            <span
-                aria-hidden="true"
-                className="grid size-8 place-items-center rounded-md border border-line bg-raised text-fg-2"
-            >
-                {logo ? (
-                    <PartMark part={logo} size={18} />
-                ) : (
-                    <Icon name={one.restarted ? 'restart' : 'release'} size={16} />
-                )}
-            </span>
-            <span className="min-w-0">
-                <span className="block truncate text-ui text-fg">{installedTitle(one)}</span>
-                <span className="mt-0.5 flex min-w-0 items-center gap-x-1 text-[12px] leading-4 text-fg-muted">
-                    <Time at={one.at} className="shrink-0" />
-                    {one.automatic && <span className="max-sm:hidden">· by itself</span>}
-                    {result && <span className="ml-1 flex min-w-0 sm:hidden">{said(result.short)}</span>}
-                </span>
-            </span>
-            <span className="text-[12px] max-sm:hidden">{result && said(result.text)}</span>
-            {opens && (
-                <ChevronRight
-                    size={14}
-                    aria-hidden="true"
-                    className="ui-chevron shrink-0 text-fg-subtle group-open:rotate-90"
-                />
-            )}
-        </>
-    );
-}
 
 function Fact({ label, children }: { label: string; children: ReactNode }) {
     return (
@@ -154,28 +106,34 @@ function Details({ one }: { one: ServerInstall }) {
 }
 
 function InstallRow({ one }: { one: ServerInstall }) {
+    const result = answered(one);
+    const said = (text: string) => (
+        <span
+            className={cn('inline-flex min-w-0 items-center gap-1.5', result?.bad ? 'text-danger-fg' : 'text-fg-muted')}
+        >
+            <StatusMark tone={result?.bad ? 'bad' : 'ok'} size={9} />
+            <span className="min-w-0 truncate">{text}</span>
+        </span>
+    );
     // A restart that everything survived has no more to say.
     const opens = one.programs.length > 0 || stoppedCount(one) > 0 || one.services.length > 0;
-    if (!opens) {
-        return (
-            <li className={row}>
-                <Line one={one} opens={false} />
-            </li>
-        );
-    }
     return (
         <li>
-            <details className="group">
-                <summary
-                    className={cn(
-                        row,
-                        'focus-inset cursor-pointer list-none transition-colors duration-[120ms] hover:bg-hover [&::-webkit-details-marker]:hidden',
-                    )}
-                >
-                    <Line one={one} opens />
-                </summary>
-                <Details one={one} />
-            </details>
+            <ChangeRow
+                icon={one.restarted ? 'restart' : 'release'}
+                logo={logoOf(one)}
+                title={installedTitle(one)}
+                under={
+                    <>
+                        <Time at={one.at} className="shrink-0" />
+                        {one.automatic && <span className="max-sm:hidden">· by itself</span>}
+                        {result && <span className="ml-1 flex min-w-0 sm:hidden">{said(result.short)}</span>}
+                    </>
+                }
+                result={result && said(result.text)}
+            >
+                {opens && <Details one={one} />}
+            </ChangeRow>
         </li>
     );
 }

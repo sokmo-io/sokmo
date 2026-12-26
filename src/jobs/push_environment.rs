@@ -478,7 +478,7 @@ async fn old_url_is_back(site: &mut Site) {
 async fn record(connection: &Connection, site: &Site, answer: Option<health::Answer>) {
     let units = sites::refresh_units(connection, site).await.map(drop);
     let health = match answer {
-        Some(answer) => health::record_answer(site, answer).await.map(drop),
+        Some(answer) => health::record_one(site, answer).await.map(drop),
         None => Ok(()),
     };
     if let Err(error) = units.and(health) {

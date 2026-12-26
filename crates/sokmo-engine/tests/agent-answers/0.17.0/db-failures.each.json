@@ -1,0 +1,17 @@
+{
+"ready":true,
+"rows":[
+{
+"job_id":"68ed8953-8ac5-4cd1-8df8-294d483a3d73",
+"head":"Order 9 is gone",
+"rest":"",
+"name":"SendReceipt",
+"queue":"mail",
+"connection":null,
+"times":1,
+"first":"2026-12-01T08:00:00+00:00",
+"last":"2026-12-01T09:00:00+00:00",
+"oldest":9,
+"newest":9}],
+"more":false,
+"error":null}

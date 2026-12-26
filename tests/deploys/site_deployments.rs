@@ -721,7 +721,7 @@ async fn preview_skips_failed_attempts_and_warns_on_an_explicit_retry(app: Appli
         .await
         .json();
     assert!(retry["rolled_back_at"].is_string());
-    laravel::model::create!(Deployment {
+    let mut failed = laravel::model::create!(Deployment {
         team_id: team.id,
         site_id: site.id,
         release_id: releases[1].id,
@@ -731,6 +731,15 @@ async fn preview_skips_failed_attempts_and_warns_on_an_explicit_retry(app: Appli
     })
     .await?;
     assert_eq!(app.get(&url).acting_as(&user).await.json()["sha"], releases[0].sha);
+
+    // It worked, and only the way of the visitors was broken: nothing speaks against it.
+    laravel::model::update!(failed { cause: Some("domain") }).await?;
+    let again = app.get(&url).acting_as(&user).await.json();
+    assert_eq!(again["sha"], releases[1].sha);
+    assert!(
+        again["failed_at"].is_null() && again["failed_step"].is_null(),
+        "{again}"
+    );
     Ok(())
 }
 

@@ -10,8 +10,8 @@ use crate::actions::site_domains;
 use crate::http::handlers;
 use crate::jobs::CheckLiveRelease;
 use crate::models::{
-    BuildsOn, Deployment, DeploymentStatus, DeploymentStep, NextPush, Release, Server, Site, SitePolicy, SiteStatus,
-    StepStatus, Trigger, User,
+    BuildsOn, Deployment, DeploymentStatus, DeploymentStep, NextPush, OUT_OF_REACH, Release, Server, Site, SitePolicy,
+    SiteStatus, StepStatus, Trigger, User,
 };
 use crate::services::dns;
 use crate::services::github::{GitHub, GitHubError, LatestBuild, NotConnected, RepositoryLost};
@@ -205,6 +205,7 @@ pub async fn show(
                 .await?;
             let failed = prior
                 .filter(Deployment::status.eq(DeploymentStatus::Failed) & Deployment::build_stopped.eq(false))
+                .filter(Deployment::cause.is_null() | Deployment::cause.ne(OUT_OF_REACH))
                 .first()
                 .await?;
             let failed_step = match &failed {

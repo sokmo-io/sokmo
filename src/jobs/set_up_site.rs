@@ -489,11 +489,7 @@ async fn lost_database_url(site: &Site) -> laravel::Result<bool> {
     if site.database_server_id.is_some() || site.environment_keys().iter().any(|key| key == "DATABASE_URL") {
         return Ok(false);
     }
-    let live = site
-        .deployments()
-        .filter(Deployment::status.eq(DeploymentStatus::Succeeded))
-        .exists()
-        .await?;
+    let live = site.deployments().filter(Deployment::worked()).exists().await?;
     Ok(!live)
 }
 

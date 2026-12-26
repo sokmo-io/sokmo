@@ -38,6 +38,7 @@ impl Picture {
 
     fn with(code: Option<i32>, look: Option<&SiteLook>, database: Database, program: DatabaseKind) -> Self {
         let known = Known {
+            way: None,
             web_server: WebServer::Nginx,
             health_path: "/up",
             check: code.map(|code| (code, Timestamp::UNIX_EPOCH)),
@@ -76,6 +77,25 @@ impl Picture {
 
 fn here(code: i32, look: &SiteLook) -> Picture {
     Picture::of(Some(code), Some(look), Database::Here)
+}
+
+#[test]
+fn a_redirect_or_a_fine_app_puts_the_way_in_question() {
+    for (code, app_answers, asked) in [
+        (200, true, false),
+        (301, false, true),
+        (308, false, true),
+        (525, false, true),
+        (526, false, true),
+        (500, false, false),
+        (0, false, false),
+        // The app is fine, and somebody else answered or nobody.
+        (404, true, true),
+        (0, true, true),
+        (304, false, false),
+    ] {
+        assert_eq!(way_is_in_question(code, app_answers), asked, "{code} {app_answers}");
+    }
 }
 
 #[test]

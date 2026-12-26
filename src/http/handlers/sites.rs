@@ -58,9 +58,9 @@ use crate::http::site_protection::SiteProtection;
 use crate::jobs::SetUpSite;
 use crate::models::{
     AuditLog, Daemon, DaemonKind, Deployment, DeploymentStatus, DeploymentStep, GitHubApp, HealthCheck, KeptDatabase,
-    PULSE_LENGTH, Project, Runtime, Server, ServerComposer, ServerMetric, ServerPair, ServerStatus, SetupStatus, Site,
-    SiteDatabaseLogin, SitePolicy, SiteStatus, StorageConnection, Team, TeamRole, Trigger, User, VisitorAnswer,
-    short_sha, shown_teams,
+    OUT_OF_REACH, PULSE_LENGTH, Project, Runtime, Server, ServerComposer, ServerMetric, ServerPair, ServerStatus,
+    SetupStatus, Site, SiteDatabaseLogin, SitePolicy, SiteStatus, StorageConnection, Team, TeamRole, Trigger, User,
+    VisitorAnswer, short_sha, shown_teams,
 };
 use crate::support::writes::boxed_transaction;
 
@@ -262,10 +262,12 @@ struct DeploymentRow {
     findings: Option<laravel::db::Json<Vec<sokmo_engine::Finding>>>,
     restored_healthy: Option<bool>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
+    reached: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     build_stopped: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     duration_ms: Option<i64>,
-    /// When visitors got the release. Only on a deploy that succeeded.
+    /// When its release went live. Only on a deploy that worked.
     #[serde(skip_serializing_if = "Option::is_none")]
     live_at: Option<Timestamp>,
     created_at: Timestamp,
@@ -321,7 +323,8 @@ async fn row_details(sites: &[i64]) -> laravel::Result<HashMap<i64, RowDetails>>
                 WHERE deployments.site_id = sites.id AND deployments.status IN ('queued', 'running')
             ) AS deploying,
             COALESCE((
-                SELECT status IN ('failed', 'rolled_back') AND NOT build_stopped FROM deployments
+                SELECT status IN ('failed', 'rolled_back') AND NOT build_stopped
+                    AND cause IS DISTINCT FROM {OUT_OF_REACH} FROM deployments
                 WHERE site_id = sites.id ORDER BY created_at DESC, id DESC LIMIT 1
             ), false) AS deploy_failed,
             EXISTS (
@@ -850,7 +853,7 @@ pub async fn show(
                 let switched = live_times(&recent, runtime).await?;
                 let rows = recent.iter().map(|deployment| {
                     let mut row = DeploymentRow::from(deployment);
-                    if deployment.status == DeploymentStatus::Succeeded {
+                    if deployment.has_worked() {
                         // A deploy from before the steps were kept has only its end.
                         row.live_at = switched.get(&deployment.id).copied().or(deployment.finished_at);
                     }
@@ -1333,6 +1336,7 @@ impl From<&Deployment> for DeploymentRow {
             cause: deployment.cause.clone(),
             findings: deployment.findings.clone(),
             restored_healthy: deployment.restored_healthy,
+            reached: deployment.reached_at.is_some(),
             build_stopped: deployment.build_stopped,
             live_at: None,
             created_at: deployment.created_at,

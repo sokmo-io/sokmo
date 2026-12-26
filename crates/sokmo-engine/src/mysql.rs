@@ -342,18 +342,40 @@ pub fn columns_sql(name: &str) -> Result<String, &'static str> {
     ))
 }
 
+/// The type of a column, from the answer to [`columns_sql`].
+fn type_of<'a>(columns: &'a str, table: &str, column: &str) -> Option<&'a str> {
+    columns.lines().find_map(|line| {
+        let mut words = line.split('\t');
+        (words.next() == Some(table) && words.next() == Some(column)).then(|| words.next())?
+    })
+}
+
+/// What to ask about the failed jobs, like [`queue_sql`]. [`crate::failures::read_mysql`] reads the answer.
+pub fn reasons_sql(
+    program: DatabaseKind,
+    name: &str,
+    columns: &str,
+    ask: crate::failures::Ask,
+) -> Result<Option<String>, &'static str> {
+    if !is_identifier(name) {
+        return Err("Invalid database name.");
+    }
+    let question = crate::failures::mysql(name, |column| type_of(columns, "failed_jobs", column), ask);
+    Ok(question.map(|question| {
+        format!(
+            "SET SESSION time_zone = '+00:00';\n{}\nSTART TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY;\n{question}COMMIT;\n",
+            time_limit(program)
+        )
+    }))
+}
+
 /// What to ask about the queue, from the answer to [`columns_sql`]. `None` when there are no such
 /// tables. Run it as the account that only reads.
 pub fn queue_sql(program: DatabaseKind, name: &str, columns: &str) -> Result<Option<String>, &'static str> {
     if !is_identifier(name) {
         return Err("Invalid database name.");
     }
-    let kind = |table: &str, column: &str| {
-        columns.lines().find_map(|line| {
-            let mut words = line.split('\t');
-            (words.next() == Some(table) && words.next() == Some(column)).then(|| words.next())?
-        })
-    };
+    let kind = |table: &str, column: &str| type_of(columns, table, column);
     let failed = |column: &str| kind("failed_jobs", column).is_some();
     // Another table can have the name too, such as `jobs` of a job board.
     let waits = ["queue", "reserved_at"]
@@ -715,6 +737,29 @@ mod tests {
         assert_eq!(queue_sql(MYSQL, "shop", "").unwrap(), None);
         // The table of a job board.
         assert_eq!(queue_sql(MYSQL, "shop", "jobs\tcreated_at\tint\n").unwrap(), None);
+    }
+
+    #[test]
+    fn the_failures_are_asked_with_the_columns_of_the_framework() {
+        use crate::failures::Ask;
+
+        let ask = |columns: &str, ask| reasons_sql(MARIADB, "shop", columns, ask).unwrap();
+        let php = format!("{FAILED}failed_jobs\tuuid\tvarchar\nfailed_jobs\texception\tlongtext\n");
+        let together = ask(&php, Ask::Together {}).unwrap();
+        assert!(together.contains("COALESCE(uuid, CAST(id AS CHAR))") && together.contains("LEFT(exception, 1000)"));
+        assert!(together.contains("max_statement_time") && together.contains("READ ONLY"));
+        assert!(!together.contains("WHERE id") && together.contains("LIMIT 5000"));
+        let each = ask(&php, Ask::Each { oldest: 4, newest: 9 }).unwrap();
+        assert!(each.contains("WHERE id BETWEEN 4 AND 9 ORDER BY id ASC") && each.contains("came))), id;"));
+        assert!(
+            ask(&php, Ask::Error { id: 7 })
+                .unwrap()
+                .contains("LEFT(exception, 8192)")
+        );
+        // Without an error, and with a number that is no number.
+        assert_eq!(ask(FAILED, Ask::Together {}), None);
+        assert_eq!(ask(&php.replace("bigint", "char"), Ask::Together {}), None);
+        assert!(reasons_sql(MYSQL, "a`b", &php, Ask::Together {}).is_err());
     }
 
     #[test]

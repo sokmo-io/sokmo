@@ -7,6 +7,7 @@ import { usePersistentChoice } from '@/hooks/usePersistentChoice';
 import { announce } from '@/lib/announce';
 import { formatDateTime, formatLatency, formatNumber, formatTime, plural, shortSha } from '@/lib/format';
 import { passed } from '@/lib/health';
+import { wentLive } from '@/lib/status';
 import type { DeploymentRow, HealthCheck, SiteAnswerTimes } from '@/types/models';
 
 const ranges = ['1h', '24h', '7d', '30d'] as const;
@@ -183,7 +184,7 @@ function LastHour({
                 to={at}
                 since={pulse[0]?.checked_at}
                 marks={deployments
-                    .filter((deploy) => deploy.status === 'succeeded' || deploy.status === 'rolled_back')
+                    .filter((deploy) => wentLive(deploy) || deploy.status === 'rolled_back')
                     .map((deploy) => markOf(deploy.created_at, deploy.sha, 1, deploy.status === 'rolled_back'))
                     .reverse()}
                 table={table}

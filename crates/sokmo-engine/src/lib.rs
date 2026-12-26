@@ -61,6 +61,7 @@ pub mod database_programs;
 pub mod deploy;
 pub mod diagnosis;
 pub mod error;
+pub mod failures;
 pub mod health;
 pub mod job;
 pub mod known;
@@ -85,7 +86,8 @@ pub mod web_server;
 
 pub use arrival::{Arrival, CloudflareNetworks, Network};
 pub use deploy::{
-    DeployOptions, DeployOutcome, DeployPlan, LiveRelease, RollbackOutcome, RollbackPlan, run_deploy, run_rollback,
+    DeployOptions, DeployOutcome, DeployPlan, DomainProblem, DomainTrouble, LiveRelease, RollbackOutcome, RollbackPlan,
+    run_deploy, run_rollback,
 };
 pub use diagnosis::{Cause, Diagnosis, Finding, classify};
 pub use error::{HealthError, PlanError, RunnerError, ScriptsError, ValidationError};

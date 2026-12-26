@@ -442,7 +442,7 @@ async fn a_public_address_that_fails_is_still_a_failure() {
 /// A public address that never answers, and what the panel knows about its domain when it is asked.
 struct NoDomain {
     health: FakeHealthChecker,
-    problem: Finding,
+    problem: DomainProblem,
     asked: AtomicU32,
 }
 
@@ -457,7 +457,7 @@ impl HealthChecker for NoDomain {
         self.health.check(url).await
     }
 
-    async fn domain_problem(&self) -> Option<Finding> {
+    async fn domain_problem(&self) -> Option<DomainProblem> {
         self.asked.fetch_add(1, Ordering::Relaxed);
         Some(self.problem.clone())
     }
@@ -465,9 +465,14 @@ impl HealthChecker for NoDomain {
 
 #[tokio::test(start_paused = true)]
 async fn a_domain_that_leads_away_is_the_reason_only_when_the_app_answers() {
-    let problem = Finding {
-        message: "example.com has no DNS record yet".into(),
-        action: "Add an A record for it to 203.0.113.10.".into(),
+    let problem = DomainProblem {
+        trouble: DomainTrouble::NoRecord,
+        server_answers: true,
+        nothing_found: true,
+        finding: Finding {
+            message: "example.com has no DNS record yet".into(),
+            action: "Add an A record for it to 203.0.113.10.".into(),
+        },
     };
     let crashed = HEALTHY.replace(r#""ActiveState":"active""#, r#""ActiveState":"failed""#);
     assert_ne!(crashed, HEALTHY);
@@ -498,7 +503,159 @@ async fn a_domain_that_leads_away_is_the_reason_only_when_the_app_answers() {
         assert_eq!(cause == Cause::Domain(problem.clone()), named, "{answer}: {cause:?}");
         let asked = health.asked.load(Ordering::Relaxed);
         assert_eq!(asked, u32::from(answer == "200"), "{answer}");
-        assert_eq!(said(&events).contains(&problem.message), named, "{answer}");
+        assert_eq!(said(&events).contains(&problem.finding.message), named, "{answer}");
+    }
+}
+
+/// A public address that always redirects, and why.
+struct Away(DomainProblem);
+
+#[async_trait::async_trait]
+impl HealthChecker for Away {
+    async fn check(&self, _: &str) -> Result<HealthResponse, HealthError> {
+        Ok(HealthResponse {
+            status: 301,
+            elapsed: Duration::from_millis(12),
+        })
+    }
+
+    async fn domain_problem(&self) -> Option<DomainProblem> {
+        Some(self.0.clone())
+    }
+}
+
+/// The release before it would meet the same visitors on the same way.
+#[tokio::test(start_paused = true)]
+async fn a_release_that_works_stays_live_when_only_its_visitors_cannot_come() {
+    let crashed = HEALTHY.replace(r#""ActiveState":"active""#, r#""ActiveState":"failed""#);
+    let unusable = format!("Error: {} /etc/x.php", crate::uploads::UNUSABLE);
+    use DomainTrouble::{Circles, Elsewhere, NoCertificate};
+    for (trouble, server_answers, app, diagnosis, reload, previous, stays) in [
+        (Circles, true, "200", HEALTHY, "", OLD, true),
+        (Elsewhere, true, "200", HEALTHY, "", OLD, true),
+        (NoCertificate, false, "200", HEALTHY, "", OLD, true),
+        // A web server that does not reload is no reason to go back, as after a good check.
+        (Circles, true, "200", HEALTHY, "busy", OLD, true),
+        // The first deploy.
+        (Circles, true, "200", HEALTHY, "", "", true),
+        (NoCertificate, false, "200", HEALTHY, "", "", true),
+        // Its server does not give the page with a good certificate.
+        (Circles, false, "200", HEALTHY, "", OLD, false),
+        // The app of this release does not answer, or something on the server is wrong too.
+        (Circles, true, "500", HEALTHY, "", OLD, false),
+        (NoCertificate, false, "200", &crashed, "", OLD, false),
+        // Nobody could look at the server, or its report cannot be read.
+        (Circles, true, "200", "", "", OLD, false),
+        (NoCertificate, false, "200", "{", "", OLD, false),
+        // PHP would not start with it again.
+        (Circles, true, "200", HEALTHY, &unusable, OLD, false),
+    ] {
+        let case = format!("{trouble:?} {server_answers} {app} {reload:?} {previous:?}");
+        let problem = DomainProblem {
+            trouble,
+            server_answers,
+            nothing_found: true,
+            finding: Finding {
+                message: "Visitors go somewhere".into(),
+                action: "Change this.".into(),
+            },
+        };
+        // Whoever asks from outside knows nothing of the server.
+        let health = Away(DomainProblem {
+            nothing_found: false,
+            ..problem.clone()
+        });
+        let runner = FakeRunner::new();
+        runner.on_key(
+            "deploy.switch",
+            FakeResponse::ok()
+                .stdout(format!("sokmo:previous={previous}"))
+                .stdout("sokmo:switched"),
+        );
+        runner.on_key("site.answer", FakeResponse::ok().stdout(app));
+        let report = if diagnosis.is_empty() {
+            FakeResponse::exit(1)
+        } else {
+            FakeResponse::ok().stdout(diagnosis)
+        };
+        runner.on_key("site.diagnose", report);
+        if !reload.is_empty() {
+            runner.on_key("deploy.reload", FakeResponse::exit(1).stderr(reload));
+        }
+        let options = DeployOptions {
+            after_live: Some("php artisan app:tell".into()),
+            ..asking(false)
+        };
+        let plan = DeployPlan::new(&server("sokmo"), site(Runtime::Php), release(NEW), options).unwrap();
+        let mut events = Vec::new();
+        let outcome = run_deploy(&plan, &runner, &health, &mut |e| events.push(e)).await;
+
+        let keys = runner.keys();
+        assert_eq!(
+            matches!(outcome, DeployOutcome::OutOfReach { .. }),
+            stays,
+            "{case}: {outcome:?}"
+        );
+        assert_eq!(
+            keys.contains(&"deploy.after_live".to_owned()),
+            stays,
+            "{case}: {keys:?}"
+        );
+        assert_eq!(keys.contains(&"deploy.rollback".to_owned()), !stays, "{case}: {keys:?}");
+        let DeployOutcome::OutOfReach {
+            step,
+            reason,
+            problem: told,
+        } = &outcome
+        else {
+            continue;
+        };
+        assert_eq!(
+            (*step, told, outcome.status()),
+            ("health_check", &problem, "failed"),
+            "{case}"
+        );
+        assert!(
+            reason.starts_with("Not rolled back: this version works"),
+            "{case}: {reason}"
+        );
+        assert!(reason.contains("answered 301"), "{case}: {reason}");
+        assert!(keys.contains(&"deploy.reload".to_owned()), "{case}: {keys:?}");
+        let why =
+            "This version works, but visitors do not reach it, so it stays live. Visitors go somewhere. Change this.";
+        let skipped = events.iter().any(|event| format!("{event:?}").contains(why));
+        assert!(skipped, "{case}: {events:?}");
+    }
+}
+
+/// Somebody goes back by hand, and that repairs nothing either.
+#[tokio::test(start_paused = true)]
+async fn a_rollback_does_not_blame_the_server_for_visitors_that_cannot_come() {
+    for (trouble, stays) in [(DomainTrouble::Circles, true), (DomainTrouble::NoRecord, false)] {
+        let runner = fake_server();
+        runner.on_key("site.answer", FakeResponse::ok().stdout("200"));
+        runner.on_key("site.diagnose", FakeResponse::ok().stdout(HEALTHY));
+        let health = Away(DomainProblem {
+            trouble,
+            server_answers: true,
+            nothing_found: true,
+            finding: Finding {
+                message: "Visitors go somewhere".into(),
+                action: "Change this.".into(),
+            },
+        });
+        let plan = RollbackPlan::new(&server("sokmo"), site(Runtime::Rust), NEW, asking(false)).unwrap();
+        let outcome = run_rollback(&plan, &runner, &health, &mut |_| {}).await;
+        let reason = match &outcome {
+            RollbackOutcome::OutOfReach { reason, problem, .. } if stays => {
+                assert_eq!(problem, &health.0);
+                reason
+            }
+            RollbackOutcome::Failed { reason, .. } if !stays => reason,
+            _ => panic!("{trouble:?}: {outcome:?}"),
+        };
+        assert!(reason.contains("Visitors go somewhere"), "{reason}");
+        assert!(!reason.contains("the server may be the problem"), "{reason}");
     }
 }
 

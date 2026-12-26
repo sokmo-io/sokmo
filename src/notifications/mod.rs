@@ -50,7 +50,7 @@ pub use events::{
 };
 pub use heartbeat::{PanelHeartbeat, heartbeat_url, send_heartbeat};
 pub use held::release_held;
-pub use monitor::{SiteMonitor, observe};
+pub use monitor::{SiteMonitor, observe, observe_way, tells_next};
 pub(crate) use outages::{
     Answered, Ended, Subject, answered as outage_answered, ended as outage_ended, failed as outage_failed,
 };

@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use laravel::db::Condition;
 use laravel::model::update;
 use laravel::time::ToSpan;
 use laravel::{cache, db};
@@ -278,16 +279,13 @@ pub async fn repeated(site: &Site) -> laravel::Result<Vec<u64>> {
 
 /// The folders on the server of releases that were deployed here and never worked.
 pub(crate) async fn never_worked(site: &Site) -> laravel::Result<Vec<String>> {
-    let deployed = |statuses: Vec<DeploymentStatus>| {
-        site.deployments()
-            .filter(Deployment::status.is_in(statuses))
-            .select_column(Deployment::release_id)
-    };
+    let deployed = |ended: Condition| site.deployments().filter(ended).select_column(Deployment::release_id);
+    let failed = Deployment::status.is_in([DeploymentStatus::Failed, DeploymentStatus::RolledBack]);
     let releases = site
         .releases()
         .filter(Release::kept_position.is_not_null())
-        .filter(Release::id.is_in(deployed(vec![DeploymentStatus::Failed, DeploymentStatus::RolledBack])))
-        .filter(Release::id.is_not_in(deployed(vec![DeploymentStatus::Succeeded])))
+        .filter(Release::id.is_in(deployed(failed)))
+        .filter(Release::id.is_not_in(deployed(Deployment::worked())))
         .get()
         .await?;
     Ok(releases.iter().map(Release::folder).collect())

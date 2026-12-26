@@ -31,9 +31,9 @@ use super::{
 };
 use crate::jobs::MoveRestore;
 use crate::models::{
-    ActorType, AuditLog, Backup, BackupKey, BackupRestore, BackupStatus, Deployment, DeploymentStatus, DeploymentStep,
-    LineTone, RestoreLine, RestorePurpose, RestoreStatus, RestoreStep, Server, ServerStatus, SetupStatus, Site,
-    StepStatus, StopCause, StorageConnection, User,
+    ActorType, AuditLog, Backup, BackupKey, BackupRestore, BackupStatus, Deployment, DeploymentStep, LineTone,
+    RestoreLine, RestorePurpose, RestoreStatus, RestoreStep, Server, ServerStatus, SetupStatus, Site, StepStatus,
+    StopCause, StorageConnection, User,
 };
 use crate::services::backup_files::{self, Unopened};
 use crate::services::commands;
@@ -182,13 +182,13 @@ pub async fn deploys_since(restore: &BackupRestore) -> laravel::Result<Vec<Times
     let live = live_release(site_id).await?.unwrap_or_default();
     let deploys = Deployment::query()
         .filter(Deployment::site_id.eq(site_id) & Deployment::finished_at.gt(restore.backup_at))
-        .filter(Deployment::status.eq(DeploymentStatus::Succeeded) | Deployment::release_id.eq(live))
+        .filter(Deployment::worked() | Deployment::release_id.eq(live))
         .order_by(Deployment::finished_at)
         .get()
         .await?;
     let mut times = Vec::new();
     for mut deploy in deploys {
-        if deploy.status != DeploymentStatus::Succeeded {
+        if !deploy.has_worked() {
             deploy.load(Deployment::steps).await?;
             if !migrated(&deploy) {
                 continue;
@@ -231,7 +231,7 @@ pub async fn deploy_again(restore: &BackupRestore) -> laravel::Result<bool> {
 /// Whether this deploy gave the database what the live release needs. One that failed and left another
 /// release live may have run older migrations only.
 fn caught_up(deploy: &Deployment, live: Option<u64>) -> bool {
-    deploy.status == DeploymentStatus::Succeeded || Some(deploy.release_id) == live
+    deploy.has_worked() || Some(deploy.release_id) == live
 }
 
 /// [`deploy_again`] for the site, also when the copy is gone or a newer restore stands there.
@@ -270,7 +270,7 @@ async fn migrated_since(site_id: u64, from: Timestamp) -> laravel::Result<Vec<De
         .get()
         .await?;
     deploys.retain(|deploy| {
-        let succeeded = deploy.status == DeploymentStatus::Succeeded;
+        let succeeded = deploy.has_worked();
         (succeeded && !deploy_changes::is_rollback(&deploy.steps)) || migrated(deploy)
     });
     Ok(deploys)

@@ -26,8 +26,8 @@ use crate::http::server_marks::ServerMarks;
 use crate::models::{
     ActorType, AuditLog, Backup, BackupEvery, BackupPart, BackupRestore, BackupStatus, BackupTrigger, BuildsOn,
     ConnectToken, Deployment, DeploymentStatus, Droplet, DropletState, GitHubApp, HealthCheck, METRICS_KEPT_DAYS,
-    Project, ProtectionMode, Provider, RestoreLine, RestoreStatus, Runtime, Server, ServerMetric, ServerRole,
-    ServerStatus, SetupStatus, Site, SiteStatus, TeamRole, VisitorAnswer, VisitorQuestion, short_sha,
+    OUT_OF_REACH, Project, ProtectionMode, Provider, RestoreLine, RestoreStatus, Runtime, Server, ServerMetric,
+    ServerRole, ServerStatus, SetupStatus, Site, SiteStatus, TeamRole, VisitorAnswer, VisitorQuestion, short_sha,
 };
 use crate::services::remote::Remote;
 use crate::support::counted;
@@ -900,7 +900,8 @@ impl SiteToLookAt {
         let protection = site.protection_needs.is_some();
         let found = db::query!(
             "SELECT COALESCE((
-                    SELECT status IN ('failed', 'rolled_back') AND NOT build_stopped FROM deployments
+                    SELECT status IN ('failed', 'rolled_back') AND NOT build_stopped
+                        AND cause IS DISTINCT FROM {OUT_OF_REACH} FROM deployments
                     WHERE site_id = {id} ORDER BY created_at DESC, id DESC LIMIT 1
                 ), false) AS deploy,
                 COALESCE(plan.every <> 'off' AND plan.failing_since IS NOT NULL, false) AS backup,
@@ -1217,7 +1218,7 @@ impl From<&Site> for SiteCard {
             deployed_at: site
                 .latest_deployment
                 .as_ref()
-                .filter(|deployment| deployment.status == DeploymentStatus::Succeeded)
+                .filter(|deployment| deployment.has_worked())
                 .map(|deployment| deployment.created_at),
             checked_at: site.latest_check.as_ref().map(|check| check.checked_at),
             deploy_failed: deploy_failed(site),
@@ -1258,6 +1259,9 @@ fn note(site: &Site) -> String {
                 && site.current_release_id == Some(deployment.release_id) =>
         {
             "Not rolled back: the server has a problem".into()
+        }
+        DeploymentStatus::Failed if deployment.out_of_reach() => {
+            format!("{sha} is live, but visitors did not reach it")
         }
         DeploymentStatus::RolledBack => match current {
             Some(current) => format!("{sha} failed its health check; rolled back to {current}"),
@@ -1980,6 +1984,9 @@ fn describe(entry: &AuditLog, may_manage: bool) -> String {
         ("deploy", "queued") => format!("started a deploy of {sha} to {target}{over_mcp}."),
         ("deploy", "succeeded") => format!("deployed {sha} to {target}."),
         ("deploy", "rolled_back") => format!("saw {sha} fail its health check on {target} and rolled it back."),
+        ("deploy" | "rollback", "failed") if entry.meta.as_ref().is_some_and(|meta| meta["cause"] == OUT_OF_REACH) => {
+            format!("put {sha} live on {target}, but visitors do not reach it. It stays live.")
+        }
         ("deploy", _) => format!("couldn't deploy {sha} to {target}."),
         ("rollback", "queued") => format!("asked to roll {target} back to {sha}{over_mcp}."),
         ("rollback", "succeeded") => format!("rolled {target} back to {sha}."),

@@ -8,16 +8,17 @@ use sokmo_engine::database::DatabaseKind;
 use std::sync::Arc;
 
 use sokmo_engine::{
-    Cause, DeployOptions, DeployOutcome, DeployPlan, Finding, HealthChecker, HealthError, HealthResponse, LiveRelease,
-    PlannedStep, Release as EngineRelease, RollbackOutcome, RollbackPlan, run_deploy, run_rollback,
+    Cause, DeployOptions, DeployOutcome, DeployPlan, DomainProblem, HealthChecker, HealthError, HealthResponse,
+    LiveRelease, PlannedStep, Release as EngineRelease, RollbackOutcome, RollbackPlan, run_deploy, run_rollback,
 };
 
 use crate::actions;
 use crate::actions::deployments::DEPLOY_STEPS;
+use crate::actions::domain_way::Way;
 use crate::config::sokmo::Sokmo;
 use crate::jobs::{FetchFavicon, NoteDeployChanges, ReadRelease};
 use crate::models::{
-    Deployment, DeploymentStatus, DeploymentStep, Release, Runtime, Server, Site, SiteStatus, StepStatus,
+    Deployment, DeploymentStatus, DeploymentStep, OUT_OF_REACH, Release, Runtime, Server, Site, SiteStatus, StepStatus,
 };
 use crate::services::commands::{self, Captured};
 use crate::services::dns;
@@ -261,7 +262,8 @@ impl RunDeployment {
             }
         };
 
-        if restarted && ending.status == DeploymentStatus::Succeeded && site.environment_status() == Some("saved") {
+        let works = ending.status == DeploymentStatus::Succeeded || ending.out_of_reach;
+        if restarted && works && site.environment_status() == Some("saved") {
             update!(site {
                 environment_restart: true,
                 environment_changes: Vec::<String>::new(),
@@ -271,6 +273,7 @@ impl RunDeployment {
         }
 
         let cause = match ending.cause {
+            Cause::Domain(_) if ending.out_of_reach => Some(OUT_OF_REACH.to_owned()),
             Cause::Server(_) => Some("server".to_owned()),
             Cause::App(_) => Some("app".to_owned()),
             Cause::Unknown
@@ -321,15 +324,17 @@ impl RunDeployment {
         } else if let Err(error) = actions::site_protection::read_code(&site).await {
             tracing::warn!(site_id = site.id, %error, "could not queue the reading of the live release");
         }
-        if ending.status == DeploymentStatus::Succeeded {
-            let site_id = site.id;
+        let site_id = site.id;
+        if works {
             let deployment_id = deployment.id;
             if let Err(error) = (NoteDeployChanges { deployment_id }).dispatch().await {
                 tracing::warn!(site_id, %error, "could not queue the list of what is new in the deploy");
             }
-            if let Err(error) = (FetchFavicon { site }).dispatch().await {
-                tracing::warn!(site_id, %error, "could not queue the site favicon");
-            }
+        }
+        if ending.status == DeploymentStatus::Succeeded
+            && let Err(error) = (FetchFavicon { site }).dispatch().await
+        {
+            tracing::warn!(site_id, %error, "could not queue the site favicon");
         }
 
         stored
@@ -344,6 +349,8 @@ struct Ending {
     reason: Option<String>,
     cause: Cause,
     restored_healthy: Option<bool>,
+    /// The release works and stays live, and visitors do not reach it.
+    out_of_reach: bool,
 }
 
 enum Live {
@@ -375,6 +382,7 @@ impl Ending {
             reason: None,
             cause: Cause::Unknown,
             restored_healthy: is_rollback.then_some(true),
+            out_of_reach: false,
         }
     }
 
@@ -386,6 +394,15 @@ impl Ending {
             reason: Some(reason.to_owned()),
             cause: Cause::Unknown,
             restored_healthy: None,
+            out_of_reach: false,
+        }
+    }
+
+    fn out_of_reach(step: &str, reason: &str, problem: DomainProblem) -> Self {
+        Self {
+            cause: Cause::Domain(problem),
+            out_of_reach: true,
+            ..Self::failed(true, reason, step)
         }
     }
 }
@@ -454,7 +471,9 @@ async fn deploy(
             reason: Some(reason),
             cause,
             restored_healthy: Some(restored_healthy),
+            out_of_reach: false,
         },
+        DeployOutcome::OutOfReach { step, reason, problem } => Ending::out_of_reach(step, &reason, problem),
         DeployOutcome::ServerProblem {
             step,
             reason,
@@ -521,6 +540,7 @@ async fn rollback(
 
     let ending = match outcome {
         RollbackOutcome::Succeeded { .. } => Ending::succeeded(true),
+        RollbackOutcome::OutOfReach { step, reason, problem } => Ending::out_of_reach(step, &reason, problem),
         RollbackOutcome::Failed {
             step,
             reason,
@@ -559,11 +579,9 @@ impl HealthChecker for SiteHealth<'_> {
         self.health.check(url).await
     }
 
-    async fn domain_problem(&self) -> Option<Finding> {
-        let addresses = self.server.public_addresses();
-        let found = dns::status(self.dns, &self.site.domain, &addresses).await.ok()?;
-        let away = actions::site_domains::leads_away(self.site, found).await;
-        Some(actions::site_domains::domain_finding(&away.ok()??))
+    async fn domain_problem(&self) -> Option<DomainProblem> {
+        let way = Way::look(self.site, &self.server.public_addresses(), self.dns).await;
+        Some(way.ok()??.problem())
     }
 }
 

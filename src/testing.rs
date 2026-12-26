@@ -1,5 +1,21 @@
+use std::net::IpAddr;
+use std::sync::Arc;
+
+use async_trait::async_trait;
 use laravel::Application;
 use laravel::foundation::ApplicationBuilder;
+
+use crate::services::dns::Resolver;
+
+/// The DNS of a test that brings none of its own. It gives no answer, so no name leaves the machine.
+struct NoDns;
+
+#[async_trait]
+impl Resolver for NoDns {
+    async fn addresses(&self, _domain: &str) -> laravel::Result<Vec<IpAddr>> {
+        Err(laravel::Error::msg("a test asks no real DNS"))
+    }
+}
 
 /// Create a fresh application for tests, reading `.env.testing` or `.env` with the overrides below.
 ///
@@ -15,7 +31,12 @@ pub fn configure() -> ApplicationBuilder {
 
 /// For a test about commits: its writes stay, so it brings its own database.
 pub fn configure_without_transaction() -> ApplicationBuilder {
-    crate::configure().for_testing(env!("CARGO_MANIFEST_DIR")).with_envs([
+    let app = crate::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_services(|app| {
+            app.instance_as(Arc::new(NoDns) as Arc<dyn Resolver>);
+        });
+    app.with_envs([
         ("APP_ENV", "testing"),
         ("APP_DEBUG", "true"),
         ("BCRYPT_ROUNDS", "4"),

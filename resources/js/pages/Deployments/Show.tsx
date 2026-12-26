@@ -185,6 +185,9 @@ function releasesFor(deployment: DeploymentDetail, site: SiteDetail): TouchedRel
             if (serving) {
                 return [{ sha, state: 'live', note: 'current', tone: 'warn' }];
             }
+            if (deployment.cause === 'domain') {
+                return [{ sha, state: 'shipped', note: 'since replaced', tone: 'muted' }];
+            }
             if (deployment.restored_healthy === false) {
                 return [{ sha, state: 'failed', note: 'restored but failing', tone: 'bad' }];
             }

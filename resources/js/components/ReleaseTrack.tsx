@@ -5,7 +5,7 @@ import { Tooltip } from '@/components/Tooltip';
 import { useScrub } from '@/components/charts/Scrub';
 import { cn } from '@/lib/cn';
 import { formatDuration, formatNumber, shortSha } from '@/lib/format';
-import type { Tone } from '@/lib/status';
+import { wentLive, type Tone } from '@/lib/status';
 import type { DeploymentRow } from '@/types/models';
 
 /** So many have room for their commit and a large mark on a phone, and so many on a wide card. */
@@ -43,7 +43,7 @@ const underWay = ({ status }: DeploymentRow) => status === 'queued' || status ==
 /** How the last deploys ended, in one sentence. */
 function summary(deployments: DeploymentRow[]): string {
     const ended = deployments.filter((deployment) => !underWay(deployment));
-    const live = ended.filter(({ status }) => status === 'succeeded').length;
+    const live = ended.filter(wentLive).length;
     const all = formatNumber(ended.length);
     if (live === ended.length && live === 2) return 'Both deploys went live.';
     if (live === ended.length) return `All of the last ${all} deploys went live.`;

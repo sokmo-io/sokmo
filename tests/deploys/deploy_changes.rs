@@ -360,6 +360,32 @@ async fn a_deploy_that_was_replaced_says_by_which(app: Application) -> laravel::
     Ok(())
 }
 
+/// Its status is "failed", and still its commits are live and go away with it.
+#[laravel::test]
+async fn a_version_that_only_visitors_did_not_reach_went_live_too(app: Application) -> laravel::Result<()> {
+    let shop = Shop::new(&app).await?;
+    let old = shop.deployed(None, 1, 500, "download", "").await?;
+    let mut new = shop.deployed(Some(1), 2, 100, "download", "").await?;
+    update!(new {
+        status: DeploymentStatus::Failed,
+        cause: Some("domain"),
+    })
+    .await?;
+    shop.http.respond(201, TOKEN).respond(
+        200,
+        compared("ahead", &[commit("8c1f2ab", "Ship gift cards", "Sam")], 1),
+    );
+    shop.note(&app, &new).await;
+    let said = shop.changes(&app, &new).await;
+    assert_eq!((&said["live"], &said["next"]), (&json!(true), &Value::Null), "{said}");
+    let replaced = shop.changes(&app, &old).await;
+    assert_eq!(replaced["next"]["id"], json!(new.public_id));
+    let url = format!("/sites/{}/rollback", shop.site.public_id);
+    let back: Value = app.get(&url).acting_as(&shop.owner).await.assert_ok().json();
+    assert_eq!(back["titles"], json!(["Ship gift cards"]), "{back}");
+    Ok(())
+}
+
 #[laravel::test]
 async fn the_rollback_dialog_says_what_goes_and_what_stays(app: Application) -> laravel::Result<()> {
     let shop = Shop::new(&app).await?;

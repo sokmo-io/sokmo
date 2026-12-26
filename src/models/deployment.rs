@@ -1,6 +1,6 @@
 use laravel::auth::{Access, policy};
 use laravel::crypt::Encrypted;
-use laravel::db::Builder;
+use laravel::db::{Builder, Condition};
 use laravel::model::{BelongsTo, Faker, HasMany, IntoCreate, create, factory, model};
 use laravel::prelude::*;
 use laravel::str::Uuid;
@@ -31,6 +31,8 @@ pub struct Deployment {
     pub cause: Option<String>,
     pub findings: Option<laravel::db::Json<Vec<sokmo_engine::Finding>>>,
     pub restored_healthy: Option<bool>,
+    /// The first good check after a deploy that was [`OUT_OF_REACH`]. An outage after that has another reason.
+    pub reached_at: Option<Timestamp>,
     /// A person stopped its build. Its status is `failed`, and nothing went wrong.
     #[default]
     pub build_stopped: bool,
@@ -79,10 +81,30 @@ pub enum DeploymentStatus {
     RolledBack,
 }
 
+/// The `cause` of a deploy whose release works and stays live, while visitors do not reach its server.
+pub const OUT_OF_REACH: &str = "domain";
+
 impl Deployment {
-    /// It did not go live, and somebody has to look at why.
+    /// Somebody has to look at why. A release that visitors cannot reach works, and its site is down until they can.
     pub fn went_wrong(&self) -> bool {
-        matches!(self.status, DeploymentStatus::Failed | DeploymentStatus::RolledBack) && !self.build_stopped
+        matches!(self.status, DeploymentStatus::Failed | DeploymentStatus::RolledBack)
+            && !self.build_stopped
+            && !self.out_of_reach()
+    }
+
+    /// Its release works and stays live. Only the way of the visitors was broken.
+    pub fn out_of_reach(&self) -> bool {
+        self.cause.as_deref() == Some(OUT_OF_REACH)
+    }
+
+    /// Its release worked, whether visitors reached it or not.
+    pub fn has_worked(&self) -> bool {
+        self.status == DeploymentStatus::Succeeded || self.out_of_reach()
+    }
+
+    /// The same for a query.
+    pub fn worked() -> Condition {
+        Self::status.eq(DeploymentStatus::Succeeded) | Self::cause.eq(OUT_OF_REACH)
     }
 
     /// The team's deploys, or those of the sites in one project.
