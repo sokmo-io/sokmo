@@ -39,30 +39,33 @@ impl OwnerSetup {
         .await
     }
 
-    pub async fn verify(digest: &str) -> laravel::Result<Self> {
-        let setup = Self::query()
-            .filter(Self::token_hash.eq(digest))
-            .first_or_fail()
-            .await?;
-        if setup.updated_at <= laravel::now().minus(24.hours()).timestamp() || User::query().exists().await? {
-            return Err(laravel::abort(404));
-        }
-        Ok(setup)
+    /// The setup a link stands for, or `None` when it no longer works for any reason. Both questions are asked for
+    /// every link, so the time of the answer does not tell a stranger whether there was one or whether there is an owner.
+    pub async fn open(digest: &str) -> laravel::Result<Option<Self>> {
+        let setup = Self::query().filter(Self::token_hash.eq(digest)).first().await?;
+        let has_owner = User::query().exists().await?;
+        let oldest = laravel::now().minus(24.hours()).timestamp();
+        Ok(setup.filter(|setup| !has_owner && setup.updated_at > oldest))
     }
 
+    /// Makes the first team and its owner. False when the link no longer works, or when there is an owner already.
     pub async fn finish(
         digest: Option<&str>,
         name: &str,
         email: &str,
         password: &Password,
         team_name: &str,
-    ) -> laravel::Result<()> {
+    ) -> laravel::Result<bool> {
         db::transaction(async |_| {
-            let setup = Self::query().lock_for_update().first_or_fail().await?;
-            if let Some(digest) = digest {
-                Self::verify(digest).await?;
-            } else if User::query().exists().await? {
-                return Err(laravel::abort(404));
+            let Some(setup) = Self::query().lock_for_update().first().await? else {
+                return Ok(false);
+            };
+            let open = match digest {
+                Some(digest) => Self::open(digest).await?.is_some(),
+                None => !User::query().exists().await?,
+            };
+            if !open {
+                return Ok(false);
             }
             let team = create!(Team { name: team_name }).await?;
             let user = create!(User {
@@ -77,7 +80,7 @@ impl OwnerSetup {
                 .attach((&team, joined!(Membership { role: TeamRole::Owner })))
                 .await?;
             setup.delete().await?;
-            Ok(())
+            Ok(true)
         })
         .await
     }

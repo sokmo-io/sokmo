@@ -1720,6 +1720,7 @@ export function pages({
     return [
         { name: 'login', path: '/login', guest: true },
         { name: 'owner-setup', path: '/login', guest: true, component: 'Auth/Owner' },
+        { name: 'owner-setup-over', path: '/setup', guest: true },
         {
             name: 'two-factor',
             path: '/login',

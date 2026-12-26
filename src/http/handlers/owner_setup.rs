@@ -1,3 +1,8 @@
+//! The page that the private link of the installer opens, for the first account.
+//!
+//! The link holds its token after the `#`. The sign-in page sends it here once and gets a session value instead.
+//! A link that was used, is too old, was replaced or never existed gets the same answer each time.
+
 use laravel::hash::Password;
 use laravel::head::{self, Head};
 use laravel::inertia::{self, Page};
@@ -14,24 +19,31 @@ pub mod links {
     #[laravel::input]
     #[validate(anyone)]
     pub struct SetupLink {
-        pub token: String,
+        /// Missing when the link was cut off.
+        pub token: Option<String>,
     }
 
     pub async fn store(session: Session, Valid(link): Valid<SetupLink>) -> laravel::Result<Redirect> {
-        let digest = OwnerSetup::digest(&link.token);
-        OwnerSetup::verify(&digest).await?;
-        session.regenerate()?;
-        session.put(GRANT, digest);
+        let digest = OwnerSetup::digest(link.token.as_deref().unwrap_or_default());
+        if OwnerSetup::open(&digest).await?.is_some() {
+            session.regenerate()?;
+            session.put(GRANT, digest);
+        } else {
+            session.forget(GRANT);
+        }
         Ok(redirect!(super::create))
     }
 }
 
-fn grant(session: &Session) -> laravel::Result<String> {
-    session.get(GRANT).ok_or_else(|| laravel::abort(404))
-}
-
 pub async fn create(session: Session) -> laravel::Result<Page> {
-    OwnerSetup::verify(&grant(&session)?).await?;
+    let opened = match session.get::<String>(GRANT) {
+        Some(digest) => OwnerSetup::open(&digest).await?,
+        None => None,
+    };
+    if opened.is_none() {
+        head::merge(Head::new().title("This link no longer works"));
+        return Ok(inertia::render("Auth/SetupLink", ()).with_status(404));
+    }
     head::merge(Head::new().title("Create the owner account"));
     Ok(inertia::render("Auth/Owner", ()))
 }
@@ -51,14 +63,13 @@ pub struct NewOwner {
 }
 
 pub async fn store(session: Session, Valid(input): Valid<NewOwner>) -> laravel::Result<Redirect> {
-    OwnerSetup::finish(
-        Some(&grant(&session)?),
-        &input.name,
-        &input.email,
-        &input.password,
-        &input.team,
-    )
-    .await?;
+    let Some(digest) = session.get::<String>(GRANT) else {
+        return Ok(redirect!(create));
+    };
+    let made = OwnerSetup::finish(Some(&digest), &input.name, &input.email, &input.password, &input.team).await?;
+    if !made {
+        return Ok(redirect!(create));
+    }
     session.forget(GRANT);
     inertia::flash("success", "Owner account created. Sign in to continue.")?;
     Ok(redirect!(sessions::create))
