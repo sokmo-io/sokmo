@@ -140,6 +140,7 @@ impl EventType {
             | Self::ServerRecovered
             | Self::DatabaseDown
             | Self::DatabaseRecovered
+            | Self::PanelSecurity
             | Self::StillDown => holds_down,
             _ => true,
         }

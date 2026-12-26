@@ -1,0 +1,7 @@
+# The releases of the panel that close a security problem, one problem on a line:
+#
+#   v0.1.1 since v0.1.0: One plain sentence that says what could happen.
+#
+# First the release that closes it, then the first version that has it. Every release carries the whole list
+# in its signed checksums, so a panel that skips versions learns about each of them. Add lines, never remove one.
+# The steps are in ops/README.md, "Publish a security release".

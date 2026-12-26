@@ -37,6 +37,16 @@ const soon = new Date(Date.now() + 9e6).toISOString();
 const minutesAgo = (minutes) => new Date(Date.now() - minutes * 6e4).toISOString();
 const before = new Date(Date.now() - 9e6).toISOString();
 
+/** A release of the panel that closes what the running version has open. */
+const holes = [
+    'Anyone with a link could read the log of a deploy.',
+    'A viewer of a team could restart its servers, also those that belong to a project which is hidden from this person.',
+    'A backup file could be downloaded for an hour after its site was removed.',
+    'Someone who knows an address could see that it has an account.',
+];
+
+const urgent = { problems: holes, closed_by: 'v19.10.11', gone: false, later: false, looks: true };
+
 const longText =
     'The service answered 403 AccessDenied for https://s3.eu-central-003.storage.example.com/acme-logistics';
 
@@ -2899,6 +2909,37 @@ export function pages({
         { name: 'status-page-edit', path: '/status-pages/01a29d00-0000-7000-8000-000000000194/edit' },
         { name: 'ssh-keys', path: '/settings/ssh-keys' },
         { name: 'about', path: '/settings/about' },
+        {
+            name: 'about-security',
+            path: '/settings/about',
+            props: {
+                updates: {
+                    release: { signed: true },
+                    security: { problems: holes, closed_by: 'v0.2.0', gone: false },
+                    updater_installed: true,
+                },
+            },
+        },
+        {
+            name: 'about-unsigned',
+            path: '/settings/about',
+            props: { updates: { release: { signed: false }, security: null, updater_installed: true } },
+        },
+        {
+            name: 'overview-security',
+            path: '/',
+            props: { panel_release: { version: 'v19.10.12', security: urgent } },
+        },
+        {
+            name: 'about-gone',
+            path: '/settings/about',
+            props: { updates: { release: null, security: { ...urgent, gone: true } } },
+        },
+        {
+            name: 'overview-gone',
+            path: '/',
+            props: { panel_release: { version: null, security: { ...urgent, gone: true } } },
+        },
     ];
 }
 

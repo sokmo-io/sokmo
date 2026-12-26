@@ -16,6 +16,7 @@ mod panel_updates;
 mod project_map;
 mod projects;
 mod search_index;
+mod security_releases;
 mod sign_of_life;
 mod test_files;
 mod ui_props;

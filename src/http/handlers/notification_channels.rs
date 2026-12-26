@@ -172,7 +172,7 @@ pub async fn update(
         .events
         .present()
         .cloned()
-        .unwrap_or_else(|| channel.events.0.clone());
+        .unwrap_or_else(|| channel.events.to_vec());
 
     let before = ChannelRules::of(&channel);
     let mut rules = before.clone();
@@ -237,7 +237,7 @@ pub async fn update(
 
     update!(channel {
         name,
-        events,
+        events: channel.events.with(events),
         secrets,
         target,
         next_digest_at,

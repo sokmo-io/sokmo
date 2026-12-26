@@ -1,3 +1,6 @@
+use std::cmp::Reverse;
+
+use laravel::db::Json;
 use laravel::model::{BelongsTo, model};
 use laravel::prelude::*;
 use laravel::str::Uuid;
@@ -5,12 +8,14 @@ use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::models::User;
+use crate::services::release_signature::SecurityFix;
 use crate::support::version::Version;
 
 /// The newest panel release and how the panel looks for it. The table has exactly one row.
 #[model]
 pub struct PanelRelease {
     pub id: u64,
+    /// Whether Sokmo looks by itself. The name is older than looking every three hours.
     pub check_daily: bool,
     pub version: Option<String>,
     pub notes: Option<String>,
@@ -18,6 +23,14 @@ pub struct PanelRelease {
     pub checked_at: Option<Timestamp>,
     pub check_error: Option<String>,
     pub dismissed_version: Option<String>,
+    /// What GitHub called its last answer. With it, GitHub sends the list again only when it changed.
+    pub etag: Option<String>,
+    /// The newest version whose signature was checked.
+    pub signed_version: Option<String>,
+    /// Every security fix that this version names, also those of the versions before it.
+    pub security_fixes: Json<Vec<SecurityFix>>,
+    /// The security fixes that the owners got a message about.
+    pub told_fixes: Json<Vec<SecurityFix>>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
@@ -35,6 +48,54 @@ impl PanelRelease {
         let version: Version = version.parse()?;
         Ok((version > Version::running()?).then_some(version))
     }
+
+    /// Whether a checked signature says what the version on offer closes. That of a newer version does too: it
+    /// names the fixes of all versions before it.
+    pub fn is_signed(&self) -> laravel::Result<bool> {
+        let version: Option<Version> = self.version.as_deref().map(str::parse).transpose()?;
+        Ok(version.is_some() && self.signed()? >= version)
+    }
+
+    fn signed(&self) -> laravel::Result<Option<Version>> {
+        self.signed_version.as_deref().map(str::parse).transpose()
+    }
+
+    /// The security fixes that the running version lacks, newest first.
+    pub fn missing_fixes(&self) -> laravel::Result<Vec<&SecurityFix>> {
+        let running = Version::running()?;
+        let mut missing: Vec<_> = self
+            .security_fixes
+            .0
+            .iter()
+            .filter(|fix| fix.concerns(running))
+            .collect();
+        missing.sort_by_key(|fix| Reverse(fix.version));
+        Ok(missing)
+    }
+
+    /// The security problems of the running version, and the way out of them.
+    pub fn security(&self) -> laravel::Result<Option<Security>> {
+        let missing = self.missing_fixes()?;
+        let (Some(newest), Some(signed)) = (missing.first(), self.signed()?) else {
+            return Ok(None);
+        };
+        let way_out = self.newer()?.filter(|offered| *offered >= newest.version);
+        Ok(Some(Security {
+            closed_by: way_out.map_or(signed, |offered| offered.min(signed)).to_string(),
+            gone: way_out.is_none(),
+            problems: missing.iter().map(|fix| fix.about.clone()).collect(),
+        }))
+    }
+}
+
+/// What is open in the running version, as the pages say it.
+#[derive(Clone, Debug, Serialize)]
+pub struct Security {
+    pub problems: Vec<String>,
+    /// A version with all the fixes, by a signature that was checked. The one on offer can be newer.
+    pub closed_by: String,
+    /// GitHub shows no release with all the fixes any more.
+    pub gone: bool,
 }
 
 /// One update of the panel itself, started by its owner.

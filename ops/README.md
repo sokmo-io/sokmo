@@ -514,7 +514,7 @@ The installer expects each GitHub release of Sokmo to carry:
 
 - `sokmo-linux-x86_64.tar.gz`, built on Ubuntu 24.04, holding at its top level `sokmo` (the binary), `public/` (with `public/build/` and `licences.txt`), `resources/views/` and `ops/` (this directory, with `install.sh` and `update.sh`);
 - `sokmo-linux-x86_64.cdx.json`, the [list of parts](../docs/supported-versions.md#what-is-inside-a-release). The installer does not use it;
-- `SHA256SUMS`, with a `# Sokmo <tag>` comment followed by a `sha256sum` line for the archive and one for the list;
+- `SHA256SUMS`, with a `# Sokmo <tag>` comment followed by a `sha256sum` line for the archive and one for the list, and one `# Security` comment for each security fix so far;
 - `SHA256SUMS.sig`, a detached OpenPGP signature over the complete checksum file.
 
 `.github/workflows/release.yml` builds and publishes all four files when a `v*` tag that matches `Cargo.toml`'s version is pushed. A tag with a hyphen (`v0.2.0-rc.1`) becomes a prerelease, which the installer skips unless it is named with `--version`. The workflow marks the highest panel version as "Latest" on GitHub. Agent releases are published by hand, with `gh release create --latest=false`. `.github/workflows/agent-parts.yml` then adds the agent's list of parts and its signed checksum.
@@ -523,6 +523,36 @@ An installed updater has no terminal. It starts the next release's `ops/install.
 
 The installer uses `gpgv` with the [pinned signing key](../SECURITY.md#panel-release-signatures).
 You can also verify build provenance with `gh attestation verify sokmo-linux-x86_64.tar.gz --repo sokmo-io/sokmo`.
+
+### Publish a security release
+
+A release can say that it closes a security problem. The panel then shows a red notice until the update is there, and sends one message to the channels of its owner's team. Only panels that have the problem do this.
+
+The mark is a comment in the signed `SHA256SUMS`:
+
+```text
+# Security v0.1.1 since v0.1.0: Anyone with a link could read the log of a deploy.
+```
+
+First the release that closes the problem, then the first version that has it, then one plain sentence. Every release carries all marks so far, so a panel that skips versions reads only the newest file. Words in the notes of a release, or lines that the signature does not cover, count for nothing. Keep this format in every release, or older panels cannot read it.
+
+1. Fix the problem in private, in a [draft security advisory](https://docs.github.com/en/code-security/security-advisories). Find the first version that has it: `git tag --contains <commit that brought it in> 'v*' | sort -V | head -n 1`.
+2. In the commit of the fix, raise the version in `Cargo.toml` and add a line to `scripts/security-releases.txt`. One line for each problem, and never remove an old one.
+3. Say in the sentence what could happen and to whom, not how to do it: "Anyone with a link could read the log of a deploy." 20 to 200 letters, no names, no numbers of issues.
+4. Run `bash scripts/security-releases.sh marks v0.1.1`. It prints what the release will say, and refuses a line that is not complete. The release workflow does the same before it builds anything.
+5. Merge, and push the tag `v0.1.1` right after it: from the merge on, everybody can read what the problem was.
+6. When the workflow is done, look at the end of `SHA256SUMS` in the release, and press **Check now** in a panel that has the problem. It has to show the red notice.
+7. Publish the advisory with the same sentence, the versions and the command to update. Panels learn of the release by themselves within three hours.
+
+`SHA256SUMS` may have at most 262,144 bytes, about a thousand marks, because a panel reads no more. The release workflow refuses a longer one.
+
+A wrong line is corrected with the next release: change it, raise the version and tag again. The files of a release that is out are not replaced, because a panel reads them once.
+
+A release that is taken back leaves the notice in every panel that has the problem, but without a way to update. Publish the next version soon.
+
+What the owner reads in the message:
+
+> **Update Sokmo: v0.1.1 closes a security problem.** Anyone with a link could read the log of a deploy. Your panel has this problem. Press Update now in the panel, or run the command on its server. Your apps keep running.
 
 ## App build workflows
 

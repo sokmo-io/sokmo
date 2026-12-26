@@ -115,7 +115,7 @@ pub mod password {
 pub mod about {
     use super::*;
     use crate::actions::panel_updates::{self, Progress, REPOSITORY};
-    use crate::models::PanelRelease;
+    use crate::models::{PanelRelease, Security};
     use crate::services::panel_updater::PanelUpdater;
     use laravel::container::Inject;
     use serde::Serialize;
@@ -125,6 +125,8 @@ pub mod about {
     struct Updates {
         /// Only a release newer than the one that runs.
         release: Option<NewRelease>,
+        /// What is open in the running version.
+        security: Option<Security>,
         checked_at: Option<Timestamp>,
         check_error: Option<String>,
         check_daily: bool,
@@ -139,6 +141,8 @@ pub mod about {
         notes: Option<String>,
         published_at: Option<Timestamp>,
         url: String,
+        /// Whether its signature was checked. An update checks it again.
+        signed: bool,
     }
 
     pub async fn show(
@@ -148,10 +152,13 @@ pub mod about {
         Team::current(&user).await?;
         let updates = if panel_updates::is_panel_owner(&user).await? {
             let known = PanelRelease::current().await?;
+            let signed = known.is_signed()?;
             Some(Updates {
+                security: known.security()?,
                 release: known.newer()?.map(|version| NewRelease {
                     url: format!("https://github.com/{REPOSITORY}/releases/tag/{version}"),
                     version: version.to_string(),
+                    signed,
                     notes: known.notes,
                     published_at: known.published_at,
                 }),

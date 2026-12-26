@@ -76,7 +76,7 @@ version=v0.1.0
 mkdir -p "$work"/stage/{public,resources/views,ops/provision} "$work/dist"
 touch "$work"/stage/{sokmo,ops/install.sh,ops/update.sh,ops/restore.sh}
 tar -czf "$work/dist/$asset" -C "$work/stage" .
-(cd "$work/dist" && { echo "# Sokmo $version"; sha256sum "$asset"; } > SHA256SUMS)
+(cd "$work/dist" && { echo "# Sokmo $version"; sha256sum "$asset"; echo "# Security $version since v0.0.1: $asset had a hole."; } > SHA256SUMS)
 
 # A file that is not there is what GitHub answers with 404. ANSWER and EXIT are another end. As the real one, it
 # only prints the status when it is asked to.

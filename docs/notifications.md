@@ -27,6 +27,10 @@ Channels that hear "Site down" also hear "Backup failed", "No good backup" and "
 They also hear "Protection of a site": Protection refuses far more than usual, or the days of Watch are over. Each comes once.
 See [Protection](protection.md).
 
+They also hear "Security release of Sokmo": a new version closes a security problem that your panel has. It comes once for each
+problem, says what could happen, and has the command to update. Only the channels of the team that was made at the
+installation get it. It does not wait for the end of quiet hours, unless you hold "down" messages back too.
+
 ## After an update or a restart of a server
 
 A server installs security updates by itself. When sites stop answering at that moment, they share one message, with the

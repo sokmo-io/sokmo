@@ -30,7 +30,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::support::writes::once;
 
-pub use channel::{Channel, ChannelKind, ChannelPolicy, ChannelSecrets, ChannelSettings};
+pub use channel::{Channel, ChannelEvents, ChannelKind, ChannelPolicy, ChannelSecrets, ChannelSettings};
 pub use config::NotificationSettings;
 pub(crate) use delivery::retry_unqueued;
 pub use delivery::{DeliverNotification, Delivery, DeliveryStatus, MAX_ATTEMPTS, backoff};
@@ -40,8 +40,8 @@ pub use email::{AlertEmail, Check, DayPicture, Need, OutagePicture, Picture, Row
 pub use escalation::{OutageEscalation, escalate_outages};
 pub(crate) use events::{
     FailedBackups, backups_failed, backups_missing, backups_recovered, check_refuses_much, database_down,
-    database_recovered, metric_notice, restore_tests_failed, restore_tests_passed, scheduler_status, server_down,
-    server_recovered, services_stopped, sites_stopped, watch_over,
+    database_recovered, metric_notice, panel_security, restore_tests_failed, restore_tests_passed, scheduler_status,
+    server_down, server_recovered, services_stopped, sites_stopped, watch_over,
 };
 pub use events::{
     SeenOutage, database_password_stuck, deploy_finished, deploy_start_failed, environment_failure, provision_finished,
@@ -93,6 +93,8 @@ pub enum EventType {
     RestoreTestFailed,
     /// A limit refuses far more than usual, or the days of Watch are over.
     SiteProtection,
+    /// A new version of the panel closes a security problem that this one has.
+    PanelSecurity,
     /// A message sent from the Notifications page to check a channel. Nothing subscribes to it.
     Test,
     // These three follow from a channel's own settings, so nothing subscribes to them either.
@@ -105,7 +107,7 @@ pub enum EventType {
 
 impl EventType {
     /// The events a channel may subscribe to, in the order the Notifications page lists them.
-    pub const SUBSCRIBABLE: [EventType; 26] = [
+    pub const SUBSCRIBABLE: [EventType; 27] = [
         Self::SiteDown,
         Self::SiteRecovered,
         Self::SchedulerStopped,
@@ -132,6 +134,7 @@ impl EventType {
         Self::BackupMissing,
         Self::RestoreTestFailed,
         Self::SiteProtection,
+        Self::PanelSecurity,
     ];
 
     pub fn label(self) -> &'static str {
@@ -162,6 +165,7 @@ impl EventType {
             Self::BackupMissing => "No good backup",
             Self::RestoreTestFailed => "Restore test failed",
             Self::SiteProtection => "Protection of a site",
+            Self::PanelSecurity => "Security release of Sokmo",
             Self::Test => "Test message",
             Self::StillDown => "Still down",
             Self::DailyDigest => "Daily summary",
@@ -201,6 +205,9 @@ impl EventType {
             Self::BackupMissing => "A site with a schedule has no good backup for 2 days, or has one again.",
             Self::RestoreTestFailed => "The weekly test found a backup that does not restore, or one passes again.",
             Self::SiteProtection => "Protection refuses far more than usual, or Watch is over.",
+            Self::PanelSecurity => {
+                "A new version closes a security problem that your panel has. Only the team of the panel's owner hears it."
+            }
             Self::Test => "A test message from the Notifications page.",
             Self::StillDown => "A site, a server or a database stays down and nobody is on it.",
             Self::DailyDigest => "One message a day about how things stand.",

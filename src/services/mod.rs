@@ -15,6 +15,7 @@ pub mod panel_updater;
 pub mod passkeys;
 pub mod public_http;
 pub mod recognise;
+pub mod release_signature;
 pub mod remote;
 pub(crate) mod scheduler_report;
 pub mod site_data;

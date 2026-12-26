@@ -142,9 +142,9 @@ const verbs: Record<string, Verb> = {
     'server.update': verb('changed the settings of', 'change the settings of'),
     'server.reboot_window': verb('changed the reboot window of', 'change the reboot window of'),
     'panel.update': verb('updated Sokmo to', 'update Sokmo to'),
-    'panel.checks.on': { done: () => 'turned on the daily check for new versions', tried: () => 'turn on the check' },
+    'panel.checks.on': { done: () => 'turned on the check for new versions', tried: () => 'turn on the check' },
     'panel.checks.off': {
-        done: () => 'turned off the daily check for new versions',
+        done: () => 'turned off the check for new versions',
         tried: () => 'turn off the check',
     },
     'agent.configure': verb('configured the agent on', 'configure the agent on'),

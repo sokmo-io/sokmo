@@ -3,7 +3,10 @@
 use std::fmt;
 use std::str::FromStr;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub struct Version {
     numbers: (u64, u64, u64),
     /// Last, so that a release sorts after its own prereleases.
@@ -17,6 +20,25 @@ impl Version {
 
     pub fn is_release(self) -> bool {
         self.released
+    }
+
+    /// The release that a prerelease leads to, or this one.
+    pub fn final_release(self) -> Self {
+        Self { released: true, ..self }
+    }
+}
+
+impl TryFrom<String> for Version {
+    type Error = laravel::Error;
+
+    fn try_from(text: String) -> laravel::Result<Self> {
+        text.parse()
+    }
+}
+
+impl From<Version> for String {
+    fn from(version: Version) -> Self {
+        version.to_string()
     }
 }
 

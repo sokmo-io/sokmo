@@ -145,6 +145,9 @@ jobs:
             - name: Agent version has a changelog entry
               run: bash scripts/check-agent-changelog.sh
 
+            - name: Marks for security releases
+              run: bash scripts/test-security-releases.sh
+
             - name: Verify signed installer downloads
               run: bash scripts/test-installer.sh
 

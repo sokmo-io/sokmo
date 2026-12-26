@@ -2,22 +2,30 @@
 //! root-owned updater works, and recording how it ended.
 
 use std::cmp::Reverse;
+use std::time::Duration;
 
-use laravel::cache;
-use laravel::db;
+use laravel::cache::{self, LockTimeout};
+use laravel::db::{self, Json};
 use laravel::http::client;
 use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::process::Process;
 use laravel::queue;
-use laravel::time::{Timestamp, ToSpan};
+use laravel::stream::TryStreamExt;
+use laravel::time::{Span, Timestamp, ToSpan};
 use laravel::validation::invalid;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 
+use super::site_alerts;
 use crate::jobs::StartPanelUpdate;
-use crate::models::{ActorType, AuditLog, PanelRelease, PanelUpdate, PanelUpdateStatus, Team, TeamRole, User};
+use crate::models::{
+    ActorType, AuditLog, PanelRelease, PanelUpdate, PanelUpdateStatus, Security, Team, TeamRole, User,
+};
+use crate::notifications::panel_security;
 use crate::services::panel_updater::{Answer, PanelUpdater, Report, ReportState};
+use crate::services::release_signature::{ReleaseKey, SecurityFix};
 use crate::support::version::Version;
 use crate::support::writes::won;
 
@@ -49,6 +57,11 @@ const RECOVERS_WITHIN_MINUTES: i64 = 5;
 const HOLDING: &str = "hold";
 
 const MAX_NOTES_CHARS: usize = 20_000;
+/// The signed checksums hold a few lines, and one more for each security fix so far.
+pub const MAX_SIGNED_BYTES: usize = 256 * 1024;
+const LOOKS_EVERY_HOURS: u32 = 3;
+/// Longer than ten pages and two files can take.
+const LOOK_ENDS_MINUTES: i64 = 5;
 
 /// Only an owner of the first team, the one made at install, looks after the panel itself. Anyone
 /// can make a team and own it, so owning another team says nothing.
@@ -76,19 +89,44 @@ struct GitHubRelease {
     published_at: Option<Timestamp>,
 }
 
+/// When a panel looks for a release: every three hours, at a minute that its address decides, so that not
+/// every panel asks GitHub at once.
+pub fn looks_at(panel_url: &str) -> String {
+    let hash = Sha256::digest(panel_url);
+    let minute = u32::from_be_bytes([hash[0], hash[1], hash[2], hash[3]]) % (LOOKS_EVERY_HOURS * 60);
+    format!("{} {}-23/{LOOKS_EVERY_HOURS} * * *", minute % 60, minute / 60)
+}
+
 pub async fn check_daily() -> laravel::Result<()> {
     if PanelRelease::current().await?.check_daily {
-        check().await?;
+        check(0.seconds()).await?;
     }
     Ok(())
 }
 
-/// Looks for the newest release. A failure is kept for the page, and the release found before stays.
-pub async fn check() -> laravel::Result<PanelRelease> {
-    let found = newest_release().await;
+/// Looks for the newest release, or returns `None` when another look still runs after `patience`: the older
+/// answer of two must not replace the newer one.
+pub async fn check(patience: Span) -> laravel::Result<Option<PanelRelease>> {
+    let turn = cache::lock("panel-release:look", LOOK_ENDS_MINUTES.minutes())?;
+    match turn.block(patience).get(look).await {
+        Ok(known) => Ok(Some(known)),
+        Err(error) if error.is::<LockTimeout>() => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// A failure is kept for the page, and the release found before stays.
+async fn look() -> laravel::Result<PanelRelease> {
     let mut known = PanelRelease::current().await?;
-    match found {
-        Ok(newest) => {
+    match newest_release(known.etag.as_deref()).await {
+        Ok(Answered::Unchanged) => {
+            update!(known {
+                checked_at: laravel::now(),
+                check_error: None::<String>,
+            })
+            .await?;
+        }
+        Ok(Answered::Newest(newest, etag)) => {
             update!(known {
                 version: newest.as_ref().map(|(version, _)| version.to_string()),
                 notes: newest
@@ -98,6 +136,7 @@ pub async fn check() -> laravel::Result<PanelRelease> {
                 published_at: newest.as_ref().and_then(|(_, release)| release.published_at),
                 checked_at: laravel::now(),
                 check_error: None::<String>,
+                etag,
             })
             .await?;
         }
@@ -109,24 +148,137 @@ pub async fn check() -> laravel::Result<PanelRelease> {
             .await?;
         }
     }
+    read_signed(&mut known).await?;
+    tell_owners().await?;
     Ok(known)
 }
 
-/// The server agent has its releases in the same repository, so GitHub's own "latest" is no use.
-async fn newest_release() -> laravel::Result<Option<(Version, GitHubRelease)>> {
+/// Reads the signed checksums of a new version, once. When that fails the version is still offered, what was
+/// signed before still counts, and the next look tries again. Those of an older version are not read: whoever
+/// can delete a release must not be able to silence it.
+async fn read_signed(known: &mut PanelRelease) -> laravel::Result<()> {
+    let Some(version) = known.newer()? else {
+        return Ok(());
+    };
+    if known.is_signed()? {
+        return Ok(());
+    }
+    let read = async {
+        let key = laravel::resolve::<ReleaseKey>().await?;
+        let sums = release_file(version, "SHA256SUMS").await?;
+        let signature = release_file(version, "SHA256SUMS.sig").await?;
+        key.fixes(version, &sums, &signature).await
+    };
+    match read.await {
+        Ok(fixes) => {
+            update!(known {
+                signed_version: Some(version.to_string()),
+                security_fixes: Json(fixes),
+            })
+            .await
+        }
+        Err(error) => {
+            tracing::warn!(%error, %version, "could not check the signature of the newest panel release");
+            Ok(())
+        }
+    }
+}
+
+async fn release_file(version: Version, name: &str) -> laravel::Result<Vec<u8>> {
+    let read = async {
+        let answer = client::get(format!(
+            "https://github.com/{REPOSITORY}/releases/download/{version}/{name}"
+        ))
+        .header("User-Agent", "sokmo")
+        .stream()
+        .await?;
+        if !answer.successful() {
+            return Err(laravel::Error::msg(format!(
+                "{name} answered HTTP {}",
+                answer.status().as_u16()
+            )));
+        }
+        let mut chunks = answer.chunks();
+        let mut body = Vec::new();
+        while let Some(chunk) = chunks.try_next().await? {
+            body.extend_from_slice(&chunk);
+            if body.len() > MAX_SIGNED_BYTES {
+                return Err(laravel::Error::msg(format!("{name} is too long")));
+            }
+        }
+        Ok(body)
+    };
+    // The streaming client's own timeout resets for each chunk.
+    tokio::time::timeout(Duration::from_secs(15), read)
+        .await
+        .map_err(|_| laravel::Error::msg(format!("{name} did not come in time")))?
+}
+
+/// Sends one message for all security fixes that the owners did not hear about yet.
+async fn tell_owners() -> laravel::Result<()> {
+    db::transaction(async |_| {
+        let mut known = PanelRelease::query().lock_for_update().first_or_fail().await?;
+        // Without a release that helps there is nothing to do yet.
+        let Some(security) = known.security()?.filter(|security| !security.gone) else {
+            return Ok(());
+        };
+        let missing = known.missing_fixes()?;
+        let (told, new): (Vec<_>, Vec<_>) = missing
+            .iter()
+            .partition(|fix| known.told_fixes.iter().any(|told| told.is_same(fix)));
+        let Some(team_id) = Team::query().order_by(Team::id).value(Team::id).await? else {
+            return Ok(());
+        };
+        if new.is_empty() {
+            return Ok(());
+        }
+        site_alerts::owe(panel_security(team_id, &security.closed_by, &new, told.len())).await?;
+        let told_fixes: Vec<SecurityFix> = missing.into_iter().cloned().collect();
+        update!(known {
+            told_fixes: Json(told_fixes)
+        })
+        .await
+    })
+    .await?;
+    site_alerts::tell().await;
+    Ok(())
+}
+
+/// What GitHub answered.
+enum Answered {
+    /// The same as last time.
+    Unchanged,
+    Newest(Option<(Version, GitHubRelease)>, Option<String>),
+}
+
+/// The server agent has its releases in the same repository, so GitHub's own "latest" is no use. The name of the
+/// answer is kept only when the list has one page: an unchanged first page says nothing about the others.
+async fn newest_release(etag: Option<&str>) -> laravel::Result<Answered> {
     const PER_PAGE: usize = 100;
     let mut newest: Option<(Version, GitHubRelease)> = None;
+    let mut new_etag = None;
     for page in 1..=10 {
-        let releases: Vec<GitHubRelease> = client::get(format!(
+        let mut request = client::get(format!(
             "https://api.github.com/repos/{REPOSITORY}/releases?per_page={PER_PAGE}&page={page}"
         ))
         .header("User-Agent", "sokmo")
         .header("Accept", "application/vnd.github+json")
-        .timeout(15.seconds())
-        .await?
-        .ensure_successful()?
-        .json()?;
+        .timeout(15.seconds());
+        if let Some(etag) = etag.filter(|_| page == 1) {
+            request = request.header("If-None-Match", etag);
+        }
+        let answer = request.await?;
+        if page == 1 {
+            if answer.status() == 304 {
+                return Ok(Answered::Unchanged);
+            }
+            new_etag = answer.header("etag").map(str::to_owned);
+        }
+        let releases: Vec<GitHubRelease> = answer.ensure_successful()?.json()?;
         let last_page = releases.len() < PER_PAGE;
+        if !last_page {
+            new_etag = None;
+        }
         let candidates = releases
             .into_iter()
             .filter(|release| !release.draft && !release.prerelease)
@@ -142,12 +294,17 @@ async fn newest_release() -> laravel::Result<Option<(Version, GitHubRelease)>> {
             break;
         }
     }
-    Ok(newest)
+    Ok(Answered::Newest(newest, new_etag))
 }
 
-pub async fn dismiss(version: &str) -> laravel::Result<()> {
+/// Hides the notice of a version. One about a security fix comes back for this person after a day.
+pub async fn dismiss(user: &User, version: &str) -> laravel::Result<()> {
     let mut release = PanelRelease::current().await?;
-    if release.version.as_deref() == Some(version) {
+    if let Some(security) = release.security()? {
+        if security.closed_by == version {
+            cache::put(&later(user, version), true, 1.day()).await?;
+        }
+    } else if release.version.as_deref() == Some(version) {
         update!(release {
             dismissed_version: Some(version)
         })
@@ -156,8 +313,30 @@ pub async fn dismiss(version: &str) -> laravel::Result<()> {
     Ok(())
 }
 
-/// The version to announce to this user, unless they said no to it.
-pub async fn announced(user: &User) -> laravel::Result<Option<String>> {
+fn later(user: &User, version: &str) -> String {
+    format!("panel-security:later:{}:{version}", user.id)
+}
+
+/// A newer version, or a security problem of the running one, as every page announces it.
+#[derive(Serialize)]
+pub struct Announced {
+    /// The version on offer.
+    version: Option<String>,
+    security: Option<Urgent>,
+}
+
+#[derive(Serialize)]
+struct Urgent {
+    #[serde(flatten)]
+    security: Security,
+    /// This person asked to be reminded tomorrow.
+    later: bool,
+    /// The panel looks for a release by itself.
+    looks: bool,
+}
+
+/// What to announce to this user, unless they said no to it.
+pub async fn announced(user: &User) -> laravel::Result<Option<Announced>> {
     if !is_panel_owner(user).await? {
         return Ok(None);
     }
@@ -165,7 +344,23 @@ pub async fn announced(user: &User) -> laravel::Result<Option<String>> {
         return Ok(None);
     };
     let version = release.newer()?.map(|version| version.to_string());
-    Ok(version.filter(|version| release.dismissed_version.as_ref() != Some(version)))
+    let Some(security) = release.security()? else {
+        let shown = version.is_some() && release.dismissed_version != version;
+        return Ok(shown.then_some(Announced {
+            version,
+            security: None,
+        }));
+    };
+    let later = cache::has(&later(user, &security.closed_by)).await?;
+    let urgent = Urgent {
+        security,
+        later,
+        looks: release.check_daily,
+    };
+    Ok(Some(Announced {
+        version,
+        security: Some(urgent),
+    }))
 }
 
 /// Puts the update in line. It starts when no deploy or setup runs any more.

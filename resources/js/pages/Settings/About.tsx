@@ -3,7 +3,7 @@ import { router, useForm, usePage } from '@inertiajs/react';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { FormAlert } from '@/components/FormAlert';
-import { NewReleaseCard, PanelUpdateCard, usePanelUpdate } from '@/components/PanelUpdate';
+import { NewReleaseCard, PanelUpdateCard, ReleaseGoneCard, usePanelUpdate } from '@/components/PanelUpdate';
 import { ExternalLink } from '@/components/icons';
 import { StatusChip } from '@/components/SettingsNav';
 import { Switch } from '@/components/SiteSettingsFields';
@@ -113,12 +113,13 @@ function Updates({ updates }: { updates: PanelUpdates }) {
                 },
             );
     }
-    const { release } = updates;
+    const { release, security } = updates;
     // An older failure says nothing once a newer version is out or runs.
     const failed = update?.status === 'failed' && update.to_version === release?.version;
     return (
         <>
             {update && active && <PanelUpdateCard update={update} away={away} />}
+            {security?.gone && !active && <ReleaseGoneCard security={security} looks={updates.check_daily} />}
             {release && !active && (
                 <NewReleaseCard key={release.version} updates={{ ...updates, release }} failed={failed} />
             )}
@@ -146,9 +147,13 @@ function Updates({ updates }: { updates: PanelUpdates }) {
                         {active ? (
                             <StatusChip tone="info">updating</StatusChip>
                         ) : release ? (
-                            <StatusChip tone="info">{release.version} is ready</StatusChip>
+                            <StatusChip tone={security && !security.gone ? 'bad' : 'info'}>
+                                {release.version} is ready
+                            </StatusChip>
                         ) : (
-                            updates.checked_at && !updates.check_error && <StatusChip tone="ok">up to date</StatusChip>
+                            updates.checked_at &&
+                            !updates.check_error &&
+                            !security && <StatusChip tone="ok">up to date</StatusChip>
                         )}
                         <span className="text-[12px] text-fg-muted sm:ml-auto">
                             {updates.checked_at ? (
@@ -167,8 +172,8 @@ function Updates({ updates }: { updates: PanelUpdates }) {
                     )}
                     <FormAlert messages={[updates.check_error]} />
                     <Switch
-                        label="Look for a new version every day"
-                        description="Sokmo asks GitHub for its newest release. Nothing about your servers or sites is sent, and nothing installs by itself."
+                        label="Look for a new version every three hours"
+                        description="Sokmo asks GitHub for its newest release. Nothing about your servers or sites is sent, and nothing installs by itself. When this is off, you don’t hear about security releases."
                         checked={updates.check_daily}
                         onChange={checkDaily}
                     />

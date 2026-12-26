@@ -22,6 +22,7 @@ vi.mock('@/components/PanelUpdate', () => ({ usePanelUpdate: () => ({ update: nu
 
 const updates = {
     release: null,
+    security: null,
     checked_at: null,
     check_error: null,
     check_daily: true,

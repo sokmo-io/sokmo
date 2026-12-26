@@ -1,5 +1,6 @@
 mod install;
 
+use laravel::config::Config;
 use laravel::container::Inject;
 use laravel::schedule::{self, Schedule};
 use laravel::time::ToSpan;
@@ -16,7 +17,7 @@ use crate::services::public_http::Resolver;
 use crate::services::remote::Remote;
 
 #[schedule::tasks]
-fn schedule(schedule: &mut Schedule) {
+fn schedule(schedule: &mut Schedule, config: &Config) {
     schedule.call(crate::actions::oauth::prune).name("oauth.prune").daily();
 
     schedule
@@ -54,7 +55,7 @@ fn schedule(schedule: &mut Schedule) {
     schedule
         .call(panel_updates::check_daily)
         .name("panel.look-for-release")
-        .daily()
+        .cron(panel_updates::looks_at(&config.app.url))
         .without_overlapping_for(5.minutes());
 
     schedule
