@@ -9,6 +9,7 @@ use crate::actions::server_builds;
 use crate::models::{AuditLog, NextPush, Site, SitePolicy, User};
 use crate::services::build_file::{Build, build_file};
 use crate::services::github::GitHub;
+use crate::support::writes::boxed_transaction;
 
 #[laravel::query]
 pub struct Candidate {
@@ -61,7 +62,7 @@ pub async fn update(
     site: Site,
     Valid(input): Valid<NewBranch>,
 ) -> laravel::Result<Redirect> {
-    let (site, ended) = db::transaction(async |_| {
+    let (site, ended) = boxed_transaction(async || {
         let mut site = Site::query().lock_for_update().find_or_fail(site.id).await?;
         if site.removing() {
             invalid!(branch => "This site is being removed.");

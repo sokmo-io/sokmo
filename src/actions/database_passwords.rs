@@ -31,6 +31,7 @@ use crate::models::{
 use crate::notifications::{self, notify};
 use crate::services::remote::{Connection, Remote};
 use crate::services::{commands, site_data};
+use crate::support::writes::boxed_transaction;
 
 const PASSWORD_LENGTH: usize = 32;
 
@@ -114,7 +115,7 @@ async fn refusal(site: &Site, server: &Server, host: Option<&Server>) -> laravel
 /// Saves the new password and keeps every other change away from the site until it is in use.
 pub async fn start(user: &User, site: &Site) -> laravel::Result<SitePasswordChange> {
     rate_limit::attempt(&format!("database:password:{}", site.id), Limit::per_minute(3)).await??;
-    let change = db::transaction(async |_| {
+    let change = boxed_transaction(async || {
         let mut ids = vec![site.server_id];
         ids.extend(site.database_server_id);
         // Always in the same order, so that two presses cannot wait for each other.

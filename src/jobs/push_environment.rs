@@ -227,9 +227,11 @@ async fn apply(
 
 async fn write(remote: &dyn Remote, connection: &Connection, site: &mut Site) -> Result<(), String> {
     if site.pending_database_url.is_some() {
-        environments::replace_database_url(remote, site).await.map_err(
-            |_| "Could not revoke managed database access. Check the SSH tunnel and database server, then retry.",
-        )?;
+        Box::pin(environments::replace_database_url(remote, site))
+            .await
+            .map_err(
+                |_| "Could not revoke managed database access. Check the SSH tunnel and database server, then retry.",
+            )?;
     }
     environments::push(connection, site).await.map_err(|error| {
         if error.is::<environments::EnvCutOff>() {
@@ -348,23 +350,24 @@ async fn switch_database(
         .as_ref()
         .map(|answer| answer.as_ref().map_or(0, |answer| i32::from(answer.status)));
     outcome.health = code;
-    let failed = match code {
-        Some(200) => {
-            outcome.restarted = true;
-            environments::keep_pending_url(site)
-                .await
-                .map_err(|_| "The app uses its new database, but Sokmo could not save the address. Retry.")?;
-            record(connection, site, answer).await;
-            return environments::replace_database_url(remote, site).await.map_err(|_| {
+    let failed =
+        match code {
+            Some(200) => {
+                outcome.restarted = true;
+                environments::keep_pending_url(site)
+                    .await
+                    .map_err(|_| "The app uses its new database, but Sokmo could not save the address. Retry.")?;
+                record(connection, site, answer).await;
+                return Box::pin(environments::replace_database_url(remote, site)).await.map_err(|_| {
                 "The app uses its new database, but Sokmo could not close the old login. Check the database server \
                  and retry."
                     .into()
             });
-        }
-        Some(0) => format!("{} did not respond", site.health_path),
-        Some(code) => format!("{} returned HTTP {code}", site.health_path),
-        None => "the app did not restart".to_owned(),
-    };
+            }
+            Some(0) => format!("{} did not respond", site.health_path),
+            Some(code) => format!("{} returned HTTP {code}", site.health_path),
+            None => "the app did not restart".to_owned(),
+        };
     if switched {
         outcome.restarted = answer.is_some();
         record(connection, site, answer).await;

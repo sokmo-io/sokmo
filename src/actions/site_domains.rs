@@ -25,6 +25,7 @@ use crate::models::{
 };
 use crate::services::remote::Remote;
 use crate::services::{dns, public_http};
+use crate::support::writes::boxed_transaction;
 
 const HTTPS: Duration = Duration::from_secs(5);
 const AT_ONCE: usize = 8;
@@ -155,7 +156,7 @@ pub(super) async fn busy_with(server: &Server, site: &Site) -> laravel::Result<O
 
 /// Adds a name, or gives one of the site's names another role.
 pub async fn set(user: &User, site: &Site, name: &str, role: DomainRole) -> laravel::Result<Site> {
-    db::transaction(async |_| {
+    boxed_transaction(async || {
         let (server, mut site) = lock(site).await?;
         let mut domains = Domains::of(&site);
         let before = domains.role(name);
@@ -192,7 +193,7 @@ pub async fn set(user: &User, site: &Site, name: &str, role: DomainRole) -> lara
 }
 
 pub async fn remove(user: &User, site: &Site, name: &str) -> laravel::Result<Site> {
-    db::transaction(async |_| {
+    boxed_transaction(async || {
         let (server, mut site) = lock(site).await?;
         let mut domains = Domains::of(&site);
         if name == domains.main {
@@ -244,7 +245,7 @@ pub async fn make_main(
         invalid!(domain => reason);
     }
     let mut queued = None;
-    let result = db::transaction(async |_| {
+    let result = boxed_transaction(async || {
         let (server, site) = lock(site).await?;
         let mut domains = Domains::of(&site);
         let Some(new_role) = domains.role(to) else {

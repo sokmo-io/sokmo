@@ -192,13 +192,20 @@ async fn project_names(team_id: u64) -> Result<HashMap<u64, String>> {
     Ok(projects.into_iter().map(|project| (project.id, project.name)).collect())
 }
 
-/// Nothing once the site is on its server.
+/// Nothing once the site is on its server and has its database.
 async fn site_setup(site: &Site) -> Result<Option<sokmo_mcp::SiteSetup>> {
     use crate::actions::database_programs::{Standing, standing};
     let state = match site.setup_status {
         // What was saved last is not on the server yet.
         SetupStatus::Ok | SetupStatus::Failed if site.setup_waiting_at.is_some() => "waiting",
-        SetupStatus::Ok => return Ok(None),
+        SetupStatus::Ok => {
+            return Ok(
+                actions::deployments::login_reason(site).map(|reason| sokmo_mcp::SiteSetup {
+                    state: "failed".into(),
+                    error: Some(reason.into()),
+                }),
+            );
+        }
         SetupStatus::Failed => "failed",
         SetupStatus::Running => "running",
         SetupStatus::Pending => match standing(site).await.map_err(internal)? {
@@ -206,9 +213,13 @@ async fn site_setup(site: &Site) -> Result<Option<sokmo_mcp::SiteSetup>> {
             _ => "waiting",
         },
     };
+    let error = match &site.setup_error {
+        Some(reason) => Some(Box::pin(crate::actions::databases::with_warning(site, reason)).await),
+        None => None,
+    };
     Ok(Some(sokmo_mcp::SiteSetup {
         state: state.into(),
-        error: site.setup_error.clone(),
+        error,
     }))
 }
 

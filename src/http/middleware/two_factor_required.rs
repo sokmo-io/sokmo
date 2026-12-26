@@ -27,26 +27,21 @@ pub async fn require_two_factor(
     request: Request,
     next: Next,
 ) -> laravel::Result<Response> {
-    if !config.require_two_factor || ALLOWED.iter().any(|path| request.path().starts_with(path)) {
-        return Ok(next.run(request).await);
-    }
-    let Some(user) = auth.user().await? else {
-        return Ok(next.run(request).await);
-    };
-    if user.has_two_factor() {
-        return Ok(next.run(request).await);
-    }
-    let manages = user
-        .teams()
-        .joined()
-        .find(user.current_team_id)
-        .await?
-        .is_some_and(|membership| membership.join.role.can_manage());
-    if !manages {
+    let open = !config.require_two_factor || ALLOWED.iter().any(|path| request.path().starts_with(path));
+    // Boxed, because every page runs on top of this and shares its stack.
+    if open || !Box::pin(has_to_turn_it_on(&auth)).await? {
         return Ok(next.run(request).await);
     }
 
     // The security page says why in a banner; an error toast would make a normal step look like a
     // failure.
     Ok(Redirect::to("/settings/security").into_response())
+}
+
+async fn has_to_turn_it_on(auth: &Auth<User>) -> laravel::Result<bool> {
+    let Some(user) = auth.user().await?.filter(|user| !user.has_two_factor()) else {
+        return Ok(false);
+    };
+    let membership = user.teams().joined().find(user.current_team_id).await?;
+    Ok(membership.is_some_and(|membership| membership.join.role.can_manage()))
 }

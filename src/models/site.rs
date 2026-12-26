@@ -157,6 +157,12 @@ pub struct Site {
     #[default]
     #[serde(skip)]
     pub database_login_open: bool,
+    /// A setup asked for the login of the database on another server, or a removal closes it. Saved before the
+    /// server is asked, and gone when a setup is done or the server said that the login is closed. Until then it can
+    /// be open or closed, and the next setup makes it again.
+    #[default]
+    #[serde(skip)]
+    pub database_login_unsure: bool,
     /// Whether the units, web server file, timer and database are on the server yet...
     #[default]
     pub setup_status: SetupStatus,
@@ -390,6 +396,12 @@ impl Site {
         self.status == SiteStatus::Down && self.current_release_id.is_none()
     }
 
+    /// Whether its app may be running. After a deploy that was cut off, a release can be there without the panel
+    /// knowing which.
+    pub fn may_be_running(&self) -> bool {
+        self.current_release_id.is_some() || self.running_release.is_some() || self.release_unknown()
+    }
+
     pub fn base_dir(&self) -> String {
         format!("/home/{}/{}", self.unix_user(), self.slug)
     }
@@ -423,6 +435,15 @@ impl Site {
     /// Whether a database program keeps its data, here or on another server.
     pub fn uses_program(&self) -> bool {
         matches!(self.database.as_str(), "local" | "server")
+    }
+
+    /// Whether the next setup has to make the login of its database on another server: there is none, or nobody
+    /// knows. Never when the app has another database by now.
+    pub fn login_missing(&self) -> bool {
+        self.uses_program()
+            && self.database_server_id.is_some()
+            && !self.database_login_open
+            && (self.database_login_unsure || self.database_network.is_none())
     }
 
     /// The SQLite file of a site that has one. It stands beside the releases, so no deploy replaces it.

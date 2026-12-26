@@ -158,7 +158,8 @@ impl RemoveSite {
             };
             let number_taken = removed.number_taken;
             // One on a server of its own has the mark of its site, not the number. Nobody touched it.
-            let elsewhere = site.database_server_id.is_some() && site.databases().exists().await?;
+            let known = site.databases().exists().await? || site.database_login_unsure;
+            let elsewhere = site.database_server_id.is_some() && known;
             let left = removed.database_left || (number_taken && elsewhere);
 
             let database = match site.database.as_str() {
@@ -192,7 +193,7 @@ impl RemoveSite {
             if site.uses_program() && database != "none" {
                 if database == "dropped" {
                     kept_databases::forget(keeper, &site).await?;
-                } else if site.databases().exists().await? {
+                } else if known {
                     kept_databases::remember(keeper, &site).await?;
                 }
             }
@@ -388,6 +389,17 @@ async fn remove(
     let mut here = copies;
     if let Some((host, db)) = database {
         let failed = "Could not revoke database access. Check the database server and retry.";
+        // The site stays when a later step fails, and then its next setup makes the login again. Not when the app has
+        // another database already.
+        let could_not_save = "Could not save that the database access ends. Retry.";
+        let made = site.databases().exists().await.map_err(|_| could_not_save)?;
+        if made && site.uses_program() && !site.database_login_open {
+            update!(Site::query().filter(Site::id.eq(site.id)) {
+                database_login_unsure: true
+            })
+            .await
+            .map_err(|_| could_not_save)?;
+        }
         if let Some(copies) = here.take() {
             let names = databases::delete(db, site.database_identity(), copies)
                 .await
@@ -398,7 +410,7 @@ async fn remove(
                     dropped_databases: Some(Json(gone(site, names)))
                 })
                 .await?;
-                kept_databases::dropped(site).await
+                databases::closed_for_removal(site, true).await
             };
             Box::pin(saved)
                 .await
@@ -407,6 +419,9 @@ async fn remove(
             databases::revoke(db, site.database_identity())
                 .await
                 .map_err(|_| failed)?;
+            Box::pin(databases::closed_for_removal(site, false))
+                .await
+                .map_err(|_| "The database access ended, but Sokmo could not save that. Retry.")?;
         }
     }
     let command = RemoveSite::command(site.id, here.filter(|_| site.database == "local"));

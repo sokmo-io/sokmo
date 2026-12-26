@@ -35,7 +35,7 @@ use crate::services::commands;
 use crate::services::jobs::{self, Next};
 use crate::services::remote::{Connection, Remote};
 use crate::support::counted;
-use crate::support::writes::won;
+use crate::support::writes::{boxed_transaction, won};
 
 /// How long a server may say that it does not know a job that was just sent.
 const ARRIVAL_MINUTES: i64 = 3;
@@ -551,7 +551,7 @@ pub async fn extend(user: &User, site: &Site, ask: &Ask) -> laravel::Result<Site
 }
 
 async fn ask_for(user: &User, site: &Site, want: Want<'_>) -> laravel::Result<SitePhpChange> {
-    let change = db::transaction(async |_| {
+    let change = boxed_transaction(async || {
         let server = Server::query()
             .filter(Server::id.eq(site.server_id))
             .lock_for_update()

@@ -969,6 +969,10 @@ export interface SiteShowPageProps {
         database: string;
         network: 'private' | 'public' | null;
         restart_required: boolean;
+        /** A failed setup asked for the login there, and nobody knows whether it is open. */
+        may_be_open?: boolean;
+        /** A removal closed the login and stopped after that. The next setup makes it again. */
+        needs_setup?: boolean;
         unreachable?: boolean;
     } | null;
     queue_status?: QueueStatus | Locked | null;

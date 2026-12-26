@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use laravel::cache;
-use laravel::db::{self, Json};
+use laravel::db::Json;
 use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::str::Uuid;
@@ -34,6 +34,7 @@ use crate::models::{
 };
 use crate::services::commands;
 use crate::services::remote::{Connection, Remote};
+use crate::support::writes::boxed_transaction;
 
 /// How long Watch counts before somebody decides.
 pub const WATCH_DAYS: i64 = 7;
@@ -628,7 +629,7 @@ fn changes(before: &ProtectionSettings, after: &ProtectionSettings) -> Vec<Strin
 pub async fn save(user: &User, site: &Site, remote: &dyn Remote, wish: &Wish) -> laravel::Result<(Site, Saved)> {
     let question = Box::pin(open_question(site, remote, wish)).await?;
     // Boxed: with the request around it, the future would be too large for the stack of a worker.
-    db::transaction(async |_| Box::pin(saved(user, site, wish, question)).await).await
+    boxed_transaction(async || Box::pin(saved(user, site, wish, question)).await).await
 }
 
 async fn saved(user: &User, site: &Site, wish: &Wish, question: bool) -> laravel::Result<(Site, Saved)> {
@@ -763,7 +764,7 @@ async fn open_question(site: &Site, remote: &dyn Remote, wish: &Wish) -> laravel
 /// Lets somebody or something through a check.
 pub async fn allow(user: &User, site: &Site, new: &NewAllowance) -> laravel::Result<(Site, Saved)> {
     let (check, values) = Box::pin(checked(new)).await?;
-    db::transaction(async |_| Box::pin(allowed(user, site, new.what, check, &values)).await).await
+    boxed_transaction(async || Box::pin(allowed(user, site, new.what, check, &values)).await).await
 }
 
 async fn allowed(
@@ -841,7 +842,7 @@ async fn allowed(
 
 /// Takes back what somebody allowed.
 pub async fn undo(user: &User, site: &Site, id: Uuid) -> laravel::Result<(Site, Saved)> {
-    db::transaction(async |_| Box::pin(undone(user, site, id)).await).await
+    boxed_transaction(async || Box::pin(undone(user, site, id)).await).await
 }
 
 async fn undone(user: &User, site: &Site, id: Uuid) -> laravel::Result<(Site, Saved)> {

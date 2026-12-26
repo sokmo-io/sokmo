@@ -13,6 +13,13 @@ pub(crate) async fn once<T>(write: impl IntoFuture<Output = laravel::Result<T>>)
     db::transaction(async |_| write.await).await
 }
 
+/// A transaction with its work and its result on the heap. `db::transaction` hands both through several calls, and a
+/// debug build keeps room for them in each. With a whole site in it, that is a sixth of the stack of a worker.
+pub(crate) async fn boxed_transaction<T>(work: impl AsyncFnOnce() -> laravel::Result<T>) -> laravel::Result<T> {
+    let done = db::transaction(async |_| Box::pin(work()).await.map(Box::new)).await?;
+    Ok(*done)
+}
+
 /// Whether a conditional update was won. Sent again, it changes no row, but the row then holds the
 /// ID that only this worker wrote. `mine` looks for it.
 pub(crate) async fn won<M: Model>(changed: u64, mine: Builder<M>) -> laravel::Result<bool> {

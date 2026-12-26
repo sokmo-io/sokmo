@@ -187,7 +187,7 @@ pub(super) async fn forget(
         if let Some(host) = site.database_server_id {
             open.push(open_logins::remember(host, &site).await?);
         }
-        if site.uses_program() && site.databases().exists().await? {
+        if site.uses_program() && (site.database_login_unsure || site.databases().exists().await?) {
             let keeper = site.database_server_id.unwrap_or(site.server_id);
             kept_databases::remember(keeper, &site).await?;
         }

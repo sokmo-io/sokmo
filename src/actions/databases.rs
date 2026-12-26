@@ -26,6 +26,7 @@ use crate::services::{
     remote::{Connection, Remote},
     site_data,
 };
+use crate::support::writes::boxed_transaction;
 
 /// Only a managed placement can enable forwarding. User-supplied URLs never select a destination.
 pub fn tunnel_address(site: &Site) -> Option<IpAddr> {
@@ -157,6 +158,12 @@ pub async fn host(site: &Site) -> laravel::Result<Server> {
         .await
 }
 
+/// The database program has to restart before it takes the login. This says nothing about one from before: the agent
+/// asks for the restart also when that is active at the same address.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct WaitsForRestart(String);
+
 fn restart_message(server: &Server, kind: DatabaseKind) -> String {
     match kind {
         DatabaseKind::Postgresql => format!(
@@ -252,6 +259,48 @@ fn verified_url(kind: DatabaseKind, url: &str, base_dir: &str) -> String {
             format!("{base}?{kept}ssl-mode=verify_identity&ssl-ca={file}")
         }
     }
+}
+
+/// The site's database on `server`, at each address that it can have there.
+fn own_on(server: &Server, site: &Site) -> OwnDatabase {
+    OwnDatabase {
+        addresses: std::iter::once(server.ip_address)
+            .chain(server.private_ip_address)
+            .collect(),
+        ..own_at(server.ip_address, site)
+    }
+}
+
+fn own_at(address: IpAddr, site: &Site) -> OwnDatabase {
+    OwnDatabase {
+        kind: site.database_program(),
+        name: site.database_name(),
+        addresses: vec![address],
+    }
+}
+
+/// The password that Sokmo gave this login before, from the address that the app reads. A new one would leave an
+/// address that somebody wrote in another key with the old one.
+fn password_before(server: &Server, site: &Site) -> Option<String> {
+    let own = own_on(server, site);
+    let php = site.runtime == Runtime::Php;
+    let environment = super::environments::contents(site);
+    let value = |key| super::environments::last_value(environment, key).flatten();
+    let ours = |user: &str, password: &str| {
+        let made = password.len() == 32 && password.bytes().all(|byte| byte.is_ascii_alphanumeric());
+        (made && user == own.name).then(|| password.to_owned())
+    };
+    let in_address = |key| {
+        let url = url::Url::parse(&value(key)?).ok()?;
+        ours(url.username(), url.password()?).filter(|_| own.is_in(environment, key, php) == Some(true))
+    };
+    let in_parts = || {
+        let used = own.is_in_parts(environment, php);
+        ours(&value("DB_USERNAME")?, &value("DB_PASSWORD")?).filter(|_| used)
+    };
+    php.then(|| in_address("DB_URL").or_else(in_parts))
+        .flatten()
+        .or_else(|| in_address("DATABASE_URL"))
 }
 
 /// Refresh an existing public placement without rotating its password or re-opening access.
@@ -383,6 +432,16 @@ fn no_private_way(app: &Server, server: &Server, kind: DatabaseKind, found: bool
     })
 }
 
+/// The server has one address for the login of a site, and the app may be using it.
+fn open_elsewhere(app: &Server, server: &Server) -> laravel::Error {
+    let (app, server) = (&app.name, &server.name);
+    laravel::Error::msg(format!(
+        "{server} has the login of this site open at another address. The app may be using it, so Sokmo did not close \
+         it. Check on the pages of {app} and {server} that their addresses are right and that both are in the same \
+         private network as before, then retry setup."
+    ))
+}
+
 fn address_changed(app: &Server, server: &Server) -> laravel::Error {
     laravel::Error::msg(format!(
         "Another setup changed the private address of {} or {} meanwhile. Retry setup.",
@@ -390,15 +449,20 @@ fn address_changed(app: &Server, server: &Server) -> laravel::Error {
     ))
 }
 
-/// The same error, and that `host` may still let the site in. What a retry finds there is not known, but removing
-/// the site closes it.
-pub fn may_be_open(error: &laravel::Error, host: &str) -> laravel::Error {
-    let first = error.to_string();
-    let first = first.trim_end();
+/// The reason of a failed setup for a reader without the page, which says the rest on a line of its own: the other
+/// server may still let the site in.
+pub async fn with_warning(site: &Site, reason: &str) -> String {
+    if !site.database_login_unsure {
+        return reason.to_owned();
+    }
+    let host = Box::pin(host(site)).await.map(|host| host.name);
+    let host = host.as_deref().unwrap_or("its server");
+    let first = reason.trim_end();
     let stop = if first.ends_with('.') { "" } else { "." };
-    laravel::Error::msg(format!(
-        "{first}{stop} The database on {host} may still be open to this site. If you remove the site, Sokmo closes it."
-    ))
+    format!(
+        "{first}{stop} The database on {host} may still be open to this site. Retry the setup, or remove the site to \
+         close it."
+    )
 }
 
 /// An error about the host key has only the address, and the setup has two servers.
@@ -426,15 +490,20 @@ pub async fn create(
     site: &mut Site,
 ) -> laravel::Result<()> {
     let mut server = host(site).await?;
-    let mut open = false;
+    let mut open = site.database_login_unsure;
     let made = Box::pin(create_on(&mut server, &mut open, remote, app, connection, site)).await;
-    made.map_err(|error| {
-        let error = name_host(error, &server);
-        if open { may_be_open(&error, &server.name) } else { error }
-    })
+    if made.is_err()
+        && site.database_login_unsure
+        && !open
+        && let Err(error) = Box::pin(login_closed(site)).await
+    {
+        tracing::warn!(site_id = site.id, %error, "could not save that the login of a database is closed");
+    }
+    made.map_err(|error| name_host(error, &server))
 }
 
-/// `open` says after an error whether the server may still let the site in.
+/// Makes the login, also when an earlier setup made one and did not end with it. `open` says after an error whether
+/// the server may still let the site in.
 async fn create_on(
     server: &mut Server,
     open: &mut bool,
@@ -470,7 +539,10 @@ async fn create_on(
     // Before a request that an older agent cannot read, and before the first change.
     Box::pin(ready_for(&db, server, kind)).await?;
     Box::pin(ready_for(connection, app, kind)).await?;
-    let password = laravel::str::random(32);
+    let password = password_before(server, site).unwrap_or_else(|| laravel::str::random(32));
+    let before = own_on(server, site);
+    let php = site.runtime == Runtime::Php;
+    let live = site.may_be_running();
     // Its driver takes the authority of MySQL only from the code of the app, not from an address.
     let only_private = kind != DatabaseKind::Postgresql && site.runtime == Runtime::Go;
     let private = Box::pin(private_way([connection, &db], app, server, only_private)).await?;
@@ -479,11 +551,20 @@ async fn create_on(
             .into_iter()
             .map(|(a, b)| (a, b, false))
             .chain([(app.ip_address, server.ip_address, true)]);
+    let mut elsewhere = false;
+    let mut in_use = false;
     let (source, address, public) = loop {
         let Some((source, address, public)) = candidates.next() else {
-            return Err(cannot_reach(kind));
+            return Err(if in_use {
+                open_elsewhere(app, server)
+            } else {
+                cannot_reach(kind)
+            });
         };
         if public && only_private {
+            if in_use {
+                return Err(open_elsewhere(app, server));
+            }
             return Err(no_private_way(app, server, kind, private.is_some()));
         }
         if public {
@@ -498,6 +579,13 @@ async fn create_on(
             public,
         }
         .command()?;
+        // Before the server is asked: the answer can get lost, and this worker too.
+        if !site.database_login_unsure {
+            update!(site {
+                database_login_unsure: true
+            })
+            .await?;
+        }
         let mut result = Box::pin(commands::capture_data(&*db.runner, &grant)).await;
         // Perhaps an earlier setup of this site opened its database on another address and was cut off. The
         // server keeps its name then, so no other one would work.
@@ -506,6 +594,11 @@ async fn create_on(
             .is_ok_and(|output| !output.succeeded && output.last_line().contains(super::kept_databases::STILL_GRANTED))
         {
             *open = true;
+            if live {
+                // The next address can be the one that is open.
+                in_use = true;
+                continue;
+            }
             if let Err(error) = Box::pin(revoke(&db, site.database_identity())).await {
                 if !public || private.is_none() {
                     return Err(error);
@@ -530,8 +623,9 @@ async fn create_on(
                 let pending = said.contains(&wanted);
                 let refused = super::kept_databases::refused(&said);
                 if pending {
-                    // It takes no second grant, so an earlier one is closed. The page looks for exactly this message.
-                    *open = false;
+                    // It takes no second grant for another address, so the private one of this try is closed. One
+                    // from before can be active at this address. The page looks for exactly this message.
+                    *open &= !elsewhere;
                     if kind == DatabaseKind::Postgresql {
                         update!(server {
                             postgres_restart_pending: true
@@ -544,9 +638,9 @@ async fn create_on(
                             .restart_pending(true)
                             .await?;
                     }
-                    return Err(laravel::Error::msg(restart_message(server, kind)));
+                    return Err(WaitsForRestart(restart_message(server, kind)).into());
                 }
-                let closed = Box::pin(clean_up(&db, site, left)).await;
+                let closed = Box::pin(clean_up(&db, site, left, live)).await;
                 // A name of somebody else opens nothing.
                 *open = !closed && (*open || !refused);
                 if refused {
@@ -576,52 +670,98 @@ async fn create_on(
             }
         };
         let probe = Box::pin(commands::capture(&*connection.runner, &probe(kind, address))).await;
+        let silent = probe.as_ref().map_or(true, |out| out.disconnected || out.timed_out);
+        if silent && live {
+            // Another address would close this one, and the app may be using it.
+            *open = true;
+            return Err(laravel::Error::msg(format!(
+                "{} did not say whether it reaches {}. Check that it is online, then retry setup.",
+                app.name,
+                kind.name()
+            )));
+        }
         if probe.is_ok_and(|out| out.succeeded) {
             if public && let Err(error) = Box::pin(install_ca(connection, server, site, output)).await {
-                *open = !Box::pin(clean_up(&db, site, true)).await;
+                *open = !Box::pin(clean_up(&db, site, true, live)).await;
                 return Err(error);
             }
             break (source, address, public);
         }
-        *open = !Box::pin(clean_up(&db, site, true)).await;
+        // The server has the login only here now. The app has no use for that when it certainly reads another address:
+        // one that the panel saved may not have reached it.
+        let environment = super::environments::contents(site);
+        let here = own_at(address, site);
+        let unused = site.environment_changes.0.is_empty()
+            && before.is_used(environment, php) == Some(true)
+            && here.is_used(environment, php) == Some(false)
+            && here.is_in(environment, "DATABASE_URL", php) != Some(true);
+        *open = !Box::pin(clean_up(&db, site, true, live && !unused)).await;
+        elsewhere = true;
     };
     let name = site.database_name();
     let network = if public { "public" } else { "private" };
-    let base = url(kind, &name, &password, address);
+    let now = own_at(address, site);
+    // The same address keeps the other options that somebody gave it.
+    let environment = super::environments::contents(site);
+    let base = super::environments::last_value(environment, "DATABASE_URL")
+        .flatten()
+        .filter(|old| old.contains(&format!("//{name}:{password}@")))
+        .filter(|_| now.is_in(environment, "DATABASE_URL", php) == Some(true))
+        .unwrap_or_else(|| url(kind, &name, &password, address));
     let url = if public {
         verified_url(kind, &base, &site.base_dir())
     } else {
         base
     };
-    let saved = Box::pin(db::transaction(async |_| {
+    let saved = Box::pin(boxed_transaction(async || {
         if !public && !Box::pin(super::pair_network::keep(app, server, (source, address))).await? {
             return Err(address_changed(app, server));
         }
-        create!(SiteDatabase {
-            site: &*site,
-            name: &name,
-            username: &name
-        })
-        .await?;
+        if !site.databases().exists().await? {
+            create!(SiteDatabase {
+                site: &*site,
+                name: &name,
+                username: &name
+            })
+            .await?;
+        }
+        // The login stays unsure until the setup is done, because a later step can fail and take it back.
         update!(site {
             database_network: Some(network)
         })
         .await?;
         super::kept_databases::forget(server.id, site).await?;
-        Box::pin(super::environments::set_database_url(site, &url)).await?;
+        let led = |key| before.is_in(super::environments::contents(site), key, php) == Some(true);
+        let written = php && led("DB_URL");
+        let parts = before.is_in_parts(super::environments::contents(site), php);
+        // PHP can have an address of its own there, beside the one that it reads.
+        let own_address = !(written || parts) || led("DATABASE_URL");
+        if parts {
+            Box::pin(super::environments::set_parts(site, address, &password, &url)).await?;
+        }
+        if own_address {
+            Box::pin(super::environments::set_database_url(site, &url)).await?;
+        }
+        // Somebody wrote the address by hand, and the database answers at another one now.
+        if written && now.is_in(super::environments::contents(site), "DB_URL", php) != Some(true) {
+            Box::pin(super::environments::set_address(site, "DB_URL", &url)).await?;
+        }
         Box::pin(super::site_keys::placement_changed(site)).await
     }))
     .await;
     if saved.is_err() {
-        *open = !Box::pin(clean_up(&db, site, true)).await;
+        *open = !Box::pin(clean_up(&db, site, true, live)).await;
     }
     saved
 }
 
 /// Closes the way to a database that the site cannot use from there. One that is `there` stays for the next try,
 /// which also closes what this one could not. The setup already failed for a reason, and that one counts. Returns
-/// whether the way is certainly closed.
-async fn clean_up(connection: &Connection, site: &Site, there: bool) -> bool {
+/// whether the way is certainly closed. One that an app may be using stays open.
+async fn clean_up(connection: &Connection, site: &Site, there: bool, in_use: bool) -> bool {
+    if in_use {
+        return false;
+    }
     let remembered = if there {
         db::transaction(async |_| {
             let server_id = super::kept_databases::lock_server(site).await?;
@@ -709,23 +849,73 @@ pub(super) async fn finish_revoke(site: &Site, succeeded: bool) -> laravel::Resu
         .first_or_fail()
         .await?;
     if succeeded {
-        latest.databases().delete().await?;
-        super::kept_databases::remember(server_id, site).await?;
-        // The server dropped them with the grant.
-        SiteDatabaseLogin::query()
-            .filter(SiteDatabaseLogin::site_id.eq(latest.id))
-            .delete()
-            .await?;
-        update!(latest {
-            database_network: None::<String>,
-            database_revoking_at: None::<Timestamp>,
-            database_login_open: false,
-        })
-        .await?;
+        end_placement(server_id, &mut latest).await?;
     } else {
         cancel_revoke(&mut latest).await?;
     }
     Ok(latest)
+}
+
+/// The server closed the login. The database is only kept there now.
+async fn end_placement(server_id: u64, site: &mut Site) -> laravel::Result<()> {
+    site.databases().delete().await?;
+    super::kept_databases::remember(server_id, site).await?;
+    // The server dropped them with the grant.
+    SiteDatabaseLogin::query()
+        .filter(SiteDatabaseLogin::site_id.eq(site.id))
+        .delete()
+        .await?;
+    update!(site {
+        database_network: None::<String>,
+        database_revoking_at: None::<Timestamp>,
+        database_login_open: false,
+        database_login_unsure: false,
+    })
+    .await?;
+    Ok(())
+}
+
+/// The server closed the login for a removal, and `dropped` the database too. The site can stay after that, when its
+/// own server fails, and then its next setup makes both.
+pub async fn closed_for_removal(site: &Site, dropped: bool) -> laravel::Result<()> {
+    db::transaction(async |_| {
+        let server_id = super::kept_databases::lock_server(site).await?;
+        let mut latest = lock_placement(site).await?;
+        if latest.database_login_open {
+            // The app has another database, and its next change in the environment ends this placement.
+            if dropped {
+                latest.databases().delete().await?;
+            }
+        } else if latest.database_login_unsure {
+            end_placement(server_id, &mut latest).await?;
+            Box::pin(super::site_keys::placement_changed(&mut latest)).await?;
+        }
+        if dropped {
+            super::kept_databases::forget(server_id, site).await?;
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// A setup that failed left no login open. One that an earlier setup had saved is gone too, so the next one makes it.
+async fn login_closed(site: &mut Site) -> laravel::Result<()> {
+    *site = db::transaction(async |_| {
+        let server_id = super::kept_databases::lock_server(site).await?;
+        let mut latest = lock_placement(site).await?;
+        if latest.database_network.is_some() {
+            end_placement(server_id, &mut latest).await?;
+            Box::pin(super::site_keys::placement_changed(&mut latest)).await?;
+        } else {
+            update!(latest {
+                database_login_unsure: false
+            })
+            .await?;
+        }
+        Ok(latest)
+    })
+    .await?;
+    Ok(())
 }
 
 pub(super) async fn cancel_revoke(site: &mut Site) -> laravel::Result<()> {
@@ -741,6 +931,10 @@ pub async fn undo_setup(remote: &dyn Remote, site: &mut Site) -> laravel::Result
     let (claimed, server) = db::transaction(async |_| {
         let mut latest = lock_placement(site).await?;
         let server = Box::pin(begin_revoke(&mut latest)).await?;
+        update!(latest {
+            database_login_unsure: true
+        })
+        .await?;
         Ok((latest, server))
     })
     .await?;

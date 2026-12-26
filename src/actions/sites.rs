@@ -17,7 +17,7 @@ use sokmo_engine::{RemoteCommand, Runner, www_counterpart};
 use crate::actions::build_settings;
 use crate::actions::database_programs::{self, Asked, Standing};
 use crate::actions::server_removal::LoginElsewhere;
-use crate::actions::server_visitors::Wish;
+use crate::actions::server_visitors::{Checked, Wish};
 use crate::actions::{
     database_copies, kept_databases, metrics, open_logins, php_versions, restores, server_builds, server_removal,
 };
@@ -32,6 +32,7 @@ use crate::services::remote::Connection;
 use crate::services::remote::Remote;
 use crate::support::redact::Redactor;
 use crate::support::site_name;
+use crate::support::writes::boxed_transaction;
 
 /// Restarts a person may ask for in a minute, in the panel and through an agent together.
 const RESTARTS_PER_MINUTE: u32 = 20;
@@ -164,8 +165,7 @@ pub(crate) async fn restart_alone(
 /// Restarts one of the site's systemd units and returns its state afterwards, as `systemctl
 /// is-active` prints it. The unit's daemon row keeps that state.
 async fn restart(remote: &dyn Remote, site: &Site, kind: DaemonKind, turn: &mut Turn) -> laravel::Result<String> {
-    // After a deploy that was cut off, a release can be there without the panel knowing which.
-    if site.current_release_id.is_none() && site.running_release.is_none() && !site.release_unknown() {
+    if !site.may_be_running() {
         return Err(laravel::Error::msg(
             "this site has no release, so there is nothing to restart yet. Deploy it first.",
         ));
@@ -666,7 +666,7 @@ async fn give_program(
 }
 
 async fn save(user: &User, team_id: u64, input: NewSite) -> laravel::Result<(Site, Server, Option<u64>)> {
-    db::transaction(async |_| {
+    boxed_transaction(async || {
         // Even reversed or invalid pairs must take the same locks in the same order.
         let ids = [input.server_id, input.database_server_id.unwrap_or(input.server_id)];
         let mut servers = Server::query()
@@ -1029,6 +1029,23 @@ pub struct Said<'a> {
     pub copies: Option<&'a [sokmo_engine::copies::AgreedCopy]>,
 }
 
+/// What visitors without a site get after this one is gone.
+async fn takes_its_place(site: &Site, wish: Wish) -> laravel::Result<Checked> {
+    let server = Server::find_or_fail(site.server_id).await?;
+    let dns = laravel::resolve::<dyn Resolver>().await?;
+    match wish.check(&server, &*dns).await? {
+        Ok(answer) if answer.is_site(site) => {
+            invalid!("instead.site" => "Choose another site. This one goes.");
+        }
+        Ok(answer) => Ok(answer),
+        Err((field, why)) => {
+            let mut errors = InvalidInput::new();
+            errors.add(format!("instead.{field}"), why);
+            Err(errors.into())
+        }
+    }
+}
+
 /// `instead` takes the place of a site that visitors without a site get, see [`server_visitors`].
 /// `copy` names the second database that the person saw: a restore keeps one, and it goes with the first.
 pub async fn remove(
@@ -1043,21 +1060,7 @@ pub async fn remove(
     use sokmo_engine::agent;
     use sokmo_engine::copies::{MOST_COPIES, valid_copies};
     let instead = match instead {
-        Some(wish) => {
-            let server = Server::find_or_fail(site.server_id).await?;
-            let dns = laravel::resolve::<dyn Resolver>().await?;
-            match wish.check(&server, &*dns).await? {
-                Ok(answer) if answer.is_site(site) => {
-                    invalid!("instead.site" => "Choose another site. This one goes.");
-                }
-                Ok(answer) => Some(answer),
-                Err((field, why)) => {
-                    let mut errors = InvalidInput::new();
-                    errors.add(format!("instead.{field}"), why);
-                    return Err(errors.into());
-                }
-            }
-        }
+        Some(wish) => Some(Box::pin(takes_its_place(site, wish)).await?),
         None => None,
     };
     let removal_id = laravel::str::uuid();
@@ -1170,8 +1173,7 @@ pub async fn remove(
         .await?;
         Ok((Removal::Queued, Vec::new()))
     };
-    // It holds the site and is large, so the transaction gets it in a box.
-    let result = db::transaction(async |_| Box::pin(begin()).await).await;
+    let result = boxed_transaction(begin).await;
 
     if let Err(error) = &result
         && error.is::<db::AfterCommitError>()

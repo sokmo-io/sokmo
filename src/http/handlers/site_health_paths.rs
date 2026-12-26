@@ -1,4 +1,3 @@
-use laravel::db;
 use laravel::inertia;
 use laravel::model::update;
 use laravel::prelude::*;
@@ -8,6 +7,7 @@ use serde_json::json;
 use crate::actions::sites::health_path_problem;
 use crate::models::{AuditLog, Site, SitePolicy, User};
 use crate::services::remote::Remote;
+use crate::support::writes::boxed_transaction;
 
 #[laravel::input]
 #[validate(authorize(SitePolicy::update, route))]
@@ -42,7 +42,7 @@ pub async fn update(
             Err(_) => invalid!(unanswered => format!("{path} did not answer.")),
         }
     }
-    let site = db::transaction(async |_| {
+    let site = boxed_transaction(async || {
         let mut site = Site::query().lock_for_update().find_or_fail(site.id).await?;
         if site.removing() {
             invalid!(health_path => "This site is being removed.");

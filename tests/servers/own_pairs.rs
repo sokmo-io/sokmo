@@ -695,17 +695,18 @@ async fn two_setups_at_once_agree_on_the_address_of_a_server(app: Application) -
 #[laravel::test]
 async fn a_private_way_that_may_be_open_is_told_until_the_server_says_more(_app: Application) -> laravel::Result<()> {
     let _queue = queue::fake();
-    for (said, told) in [
+    for (said, told, open) in [
         // The server takes no second grant, so the first one is gone. The page compares this message.
         (
             "Error: Restart PostgreSQL to use it",
             "Restart PostgreSQL on db-1 to bind its public address, then retry setup.",
+            false,
         ),
         // Closing it failed once more. Why the setup failed is still that the private way did not work.
         (
             "Error: Revoke the previous database grant first",
-            "The app server cannot reach PostgreSQL on port 5432. The database on db-1 may still be open to this \
-             site. If you remove the site, Sokmo closes it.",
+            "The app server cannot reach PostgreSQL on port 5432.",
+            true,
         ),
     ] {
         let world = World::new("postgresql", "18", [Some("net-1"); 2]).await?;
@@ -724,6 +725,7 @@ async fn a_private_way_that_may_be_open_is_told_until_the_server_says_more(_app:
         let error = connect_site(&world, &mut site).await.unwrap_err().to_string();
         assert_eq!(grants(&world), [false, true]);
         assert_eq!(error, told);
+        assert_eq!(Site::find_or_fail(site.id).await?.database_login_unsure, open, "{said}");
     }
     Ok(())
 }

@@ -12,9 +12,9 @@ use laravel::testing::prelude::*;
 use laravel::time::ToSpan;
 use sokmo_engine::{FakeResponse, FakeRunner, RemoteCommand};
 
-const CA: &str = "-----BEGIN CERTIFICATE-----\nU29rbW8=\n-----END CERTIFICATE-----\n";
+pub(crate) const CA: &str = "-----BEGIN CERTIFICATE-----\nU29rbW8=\n-----END CERTIFICATE-----\n";
 
-fn stdin(command: &RemoteCommand) -> String {
+pub(crate) fn stdin(command: &RemoteCommand) -> String {
     String::from_utf8(command.stdin.clone().unwrap_or_default()).unwrap_or_default()
 }
 
@@ -1577,12 +1577,14 @@ async fn undo_setup_keeps_the_grant_until_revoke_succeeds(_app: Application) -> 
         assert!(undo.await.is_err());
     }
     let mut saved = Site::find_or_fail(site.id).await?;
+    assert!(saved.database_login_unsure);
     assert!(saved.database_revoking_at.is_none());
     assert!(saved.databases().exists().await?);
     assert_eq!(saved.database_network.as_deref(), Some("private"));
     databases::undo_setup(&support::FakeRemote::new(), &mut saved).await?;
     assert!(!saved.databases().exists().await?);
     assert!(saved.database_network.is_none());
+    assert!(!saved.database_login_unsure);
     Ok(())
 }
 
@@ -1877,7 +1879,7 @@ async fn enable_agent(server_id: u64) -> laravel::Result<()> {
     Ok(())
 }
 
-fn removal_agent(runner: &sokmo_engine::FakeRunner) {
+pub(crate) fn removal_agent(runner: &sokmo_engine::FakeRunner) {
     runner.on_key(
         "agent.version",
         FakeResponse::ok().stdout("sokmo-agent 0.17.0 protocol 1 configured"),
@@ -2339,7 +2341,7 @@ async fn an_old_agent_blocks_removal_before_even_a_remote_database_is_revoked(ap
 }
 
 /// The two were tested as a pair, and share a private network.
-async fn share_a_network(web: &Server, db: &Server) -> laravel::Result<()> {
+pub(crate) async fn share_a_network(web: &Server, db: &Server) -> laravel::Result<()> {
     use app::models::{PairNetwork, PairState, ServerPair};
     laravel::model::create!(ServerPair {
         team_id: db.team_id,
@@ -2879,7 +2881,12 @@ async fn a_setup_repairs_a_missing_address_only_before_the_first_deploy(app: App
 }
 
 /// `shop.example.com` on this server, as the form of the panel makes it.
-async fn shop(app: &Application, owner: &User, server: &Server, host: Option<&Server>) -> laravel::Result<Site> {
+pub(crate) async fn shop(
+    app: &Application,
+    owner: &User,
+    server: &Server,
+    host: Option<&Server>,
+) -> laravel::Result<Site> {
     app.post("/sites")
         .acting_as(owner)
         .json(json!({
@@ -2908,7 +2915,12 @@ async fn remove(app: &Application, owner: &User, site: &Site, drop_database: boo
     Ok(())
 }
 
-async fn ask_and_remove(app: &Application, owner: &User, site: &Site, drop_database: bool) -> laravel::Result<()> {
+pub(crate) async fn ask_and_remove(
+    app: &Application,
+    owner: &User,
+    site: &Site,
+    drop_database: bool,
+) -> laravel::Result<()> {
     app.delete(format!("/sites/{}", site.public_id))
         .signed_in_as(owner)
         .json(json!({
@@ -2923,7 +2935,7 @@ async fn ask_and_remove(app: &Application, owner: &User, site: &Site, drop_datab
 }
 
 /// A server whose agent the panel trusts, with this role.
-async fn ready_server(team: &Team, role: ServerRole) -> laravel::Result<Server> {
+pub(crate) async fn ready_server(team: &Team, role: ServerRole) -> laravel::Result<Server> {
     let mut server = Server::factory().recycle(team).create().role(role).await?;
     let keys = app::services::ssh_keys::generate("sokmo@test")?;
     update!(server {
@@ -2945,67 +2957,78 @@ async fn a_new_site_never_gets_the_name_of_a_kept_database(app: Application) -> 
     let web = ready_server(&team, ServerRole::App).await?;
     let host = ready_server(&team, ServerRole::Database).await?;
     for (server, host) in [(&both, None), (&web, Some(&host))] {
-        let first = Box::pin(shop(&app, &owner, server, host)).await?;
-        assert_eq!(first.database_name(), "shop");
-        laravel::model::create!(SiteDatabase {
-            site: &first,
-            name: "shop",
-            username: "shop"
-        })
-        .await?;
-        Box::pin(remove(&app, &owner, &first, false)).await?;
-
-        let second = Box::pin(shop(&app, &owner, server, host)).await?;
-        assert_eq!(second.database_name(), "shop_2");
-        // PostgreSQL lets a Linux user in as the role of the same name.
-        assert_eq!(second.unix_user() == "shop", host.is_some());
-        laravel::model::create!(SiteDatabase {
-            site: &second,
-            name: "shop_2",
-            username: "shop_2"
-        })
-        .await?;
-
-        let keeper = host.unwrap_or(server);
-        let page = app
-            .get(format!("/servers/{}/databases", keeper.public_id))
-            .acting_as(&owner)
-            .await;
-        page.assert_inertia()
-            .has_count("kept_databases", 1)
-            .equals("kept_databases.0.name", "shop")
-            .equals("kept_databases.0.kind", "postgresql")
-            .equals("kept_databases.0.domain", "shop.example.com");
-
-        // One that is deleted with its site leaves its name free.
-        Box::pin(remove(&app, &owner, &second, true)).await?;
-        assert_eq!(
-            Box::pin(shop(&app, &owner, server, host)).await?.database_name(),
-            "shop_2"
-        );
-        remove(
-            &app,
-            &owner,
-            &Site::query().order_by(Site::id.desc()).first_or_fail().await?,
-            false,
-        )
-        .await?;
-        assert_eq!(
-            Box::pin(shop(&app, &owner, server, host)).await?.database_name(),
-            "shop_2"
-        );
-        remove(
-            &app,
-            &owner,
-            &Site::query().order_by(Site::id.desc()).first_or_fail().await?,
-            true,
-        )
-        .await?;
+        let second = Box::pin(a_second_shop(&app, &owner, server, host)).await?;
+        Box::pin(names_of_the_next(&app, &owner, server, host, &second)).await?;
     }
     Ok(())
 }
 
-async fn kept_on(server: &Server) -> laravel::Result<Vec<String>> {
+/// The first one goes and its database stays, so the next one gets another name.
+async fn a_second_shop(
+    app: &Application,
+    owner: &User,
+    server: &Server,
+    host: Option<&Server>,
+) -> laravel::Result<Site> {
+    let first = Box::pin(shop(app, owner, server, host)).await?;
+    assert_eq!(first.database_name(), "shop");
+    laravel::model::create!(SiteDatabase {
+        site: &first,
+        name: "shop",
+        username: "shop"
+    })
+    .await?;
+    Box::pin(remove(app, owner, &first, false)).await?;
+
+    let second = Box::pin(shop(app, owner, server, host)).await?;
+    assert_eq!(second.database_name(), "shop_2");
+    // PostgreSQL lets a Linux user in as the role of the same name.
+    assert_eq!(second.unix_user() == "shop", host.is_some());
+    laravel::model::create!(SiteDatabase {
+        site: &second,
+        name: "shop_2",
+        username: "shop_2"
+    })
+    .await?;
+
+    let keeper = host.unwrap_or(server);
+    let page = app
+        .get(format!("/servers/{}/databases", keeper.public_id))
+        .acting_as(owner)
+        .await;
+    page.assert_inertia()
+        .has_count("kept_databases", 1)
+        .equals("kept_databases.0.name", "shop")
+        .equals("kept_databases.0.kind", "postgresql")
+        .equals("kept_databases.0.domain", "shop.example.com");
+    Ok(second)
+}
+
+async fn names_of_the_next(
+    app: &Application,
+    owner: &User,
+    server: &Server,
+    host: Option<&Server>,
+    second: &Site,
+) -> laravel::Result<()> {
+    // One that is deleted with its site leaves its name free.
+    Box::pin(remove(app, owner, second, true)).await?;
+    assert_eq!(
+        Box::pin(shop(app, owner, server, host)).await?.database_name(),
+        "shop_2"
+    );
+    let newest = Site::query().order_by(Site::id.desc()).first_or_fail().await?;
+    Box::pin(remove(app, owner, &newest, false)).await?;
+    assert_eq!(
+        Box::pin(shop(app, owner, server, host)).await?.database_name(),
+        "shop_2"
+    );
+    let newest = Site::query().order_by(Site::id.desc()).first_or_fail().await?;
+    Box::pin(remove(app, owner, &newest, true)).await?;
+    Ok(())
+}
+
+pub(crate) async fn kept_on(server: &Server) -> laravel::Result<Vec<String>> {
     KeptDatabase::query()
         .filter(KeptDatabase::server_id.eq(server.id))
         .order_by(KeptDatabase::id)
@@ -3218,12 +3241,6 @@ async fn a_database_of_a_setup_that_failed_is_remembered(app: Application) -> la
     Ok(())
 }
 
-/// What a setup adds when it could not take the access back.
-fn may_be_open(host: &Server) -> String {
-    let name = &host.name;
-    format!(" The database on {name} may still be open to this site. If you remove the site, Sokmo closes it.")
-}
-
 #[laravel::test]
 async fn a_database_server_with_another_host_key_is_named(app: Application) -> laravel::Result<()> {
     let _queue = laravel::queue::fake();
@@ -3259,10 +3276,11 @@ async fn a_database_server_with_another_host_key_is_named(app: Application) -> l
         Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
             .await
             .assert_succeeded();
-        let error = Site::find_or_fail(site.id).await?.setup_error.unwrap_or_default();
+        let failed = Site::find_or_fail(site.id).await?;
+        let error = failed.setup_error.unwrap_or_default();
         assert!(error.starts_with(&why), "{placed}: {error}");
         // Nothing ran there, so nothing was opened.
-        assert!(!error.contains("may still be open"), "{placed}: {error}");
+        assert!(!failed.database_login_unsure, "{placed}");
     }
     Ok(())
 }
@@ -3282,9 +3300,10 @@ async fn a_refused_name_leaves_nothing_open(app: Application) -> laravel::Result
     Box::pin(app.job(SetUpSite { site: site.clone() }).into_future())
         .await
         .assert_succeeded();
-    let error = Site::find_or_fail(site.id).await?.setup_error.unwrap_or_default();
+    let failed = Site::find_or_fail(site.id).await?;
+    let error = failed.setup_error.unwrap_or_default();
     assert!(error.contains("already has a user shop"), "{error}");
-    assert!(!error.contains("may still be open"), "{error}");
+    assert!(!failed.database_login_unsure);
     Ok(())
 }
 
@@ -3327,7 +3346,7 @@ async fn a_database_that_the_server_could_not_open_is_remembered(app: Applicatio
         let error = failed.setup_error.clone().unwrap_or_default();
         assert!(error.starts_with(&format!("{} {reason}", host.name)), "{error}");
         assert!(!error.contains("ufw failed"), "{error}");
-        assert_eq!(error.ends_with(&may_be_open(&host)), cleanup != 0, "{error}");
+        assert_eq!(failed.database_login_unsure, cleanup != 0, "{error}");
         assert!(runner.keys().contains(&"database.revoke".to_owned()));
         let kept = kept_on(&host).await?;
         assert_eq!(kept.len(), usize::from(left), "{kept:?}");
@@ -3364,8 +3383,8 @@ async fn a_failed_cleanup_never_hides_why_the_setup_failed(app: Application) -> 
         let error = failed.setup_error.clone().unwrap_or_default();
         assert!(error.contains(reason), "{step}: {error}");
         assert!(!error.contains("connection lost"), "{step}: {error}");
-        let whole = format!("{}.{}", reason.trim_end_matches('.'), may_be_open(&host));
-        assert!(error.ends_with(&whole), "{step}: {error}");
+        assert!(error.ends_with(reason), "{step}: {error}");
+        assert!(failed.database_login_unsure, "{step}");
         // Here the site has its database already, and the panel still counts the grant.
         assert_eq!(failed.database_network.is_some(), open);
         failed.delete().await?;
@@ -3373,9 +3392,9 @@ async fn a_failed_cleanup_never_hides_why_the_setup_failed(app: Application) -> 
     Ok(())
 }
 
-const TAKEN: &str = "Error: A PostgreSQL role already exists for another site.";
+pub(crate) const TAKEN: &str = "Error: A PostgreSQL role already exists for another site.";
 /// A database server still knows the grant of a site that left its database there.
-const KEPT: &str = "Error: Revoke the previous database grant first";
+pub(crate) const KEPT: &str = "Error: Revoke the previous database grant first";
 
 #[laravel::test]
 async fn a_name_that_the_server_has_already_makes_way_for_the_next(app: Application) -> laravel::Result<()> {
