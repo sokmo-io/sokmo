@@ -7,6 +7,11 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+**Before its first deploy, a site says which keys only you know.** Sokmo reads the names in `.env.example` on the branch
+of the site and shows those that have no value there and are not on the site yet. A press on a name opens the editor for
+it. Some may be optional, so nothing stops the deploy. Values of the file are never shown. When Sokmo cannot read the
+file, the card says what it said before ([#868](https://github.com/sokmo-io/sokmo/issues/868)).
+
 **The first deploy asks for the build file.** An app that GitHub builds needs a file in its repository. Whoever left
 it out in the form for a new site met it again only as "Sokmo found no build". Now the card "Get … online" has the
 step **Build file on GitHub** until there is a build. It says what is there: no file, a file that a push does not

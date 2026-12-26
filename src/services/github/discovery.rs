@@ -10,8 +10,8 @@ use crate::actions::php_versions::today;
 use crate::models::{Release, Runtime, Site};
 use crate::services::build_file::{Build, build_file, program_of};
 use crate::services::recognise::{
-    self, Answer, Apps, COMPOSER, COMPOSER_LOCK, Entry, Files, Found, Kind, Php, Project, Repository, accepted,
-    recognise,
+    self, Answer, Apps, COMPOSER, COMPOSER_LOCK, EXAMPLE, Entry, Files, Found, Kind, Php, Project, Repository,
+    accepted, recognise,
 };
 
 #[derive(Serialize, Deserialize)]
@@ -515,6 +515,23 @@ impl GitHub {
             self.top(&token, &repo, &site.branch).await.server_refusal()
         };
         tokio::time::timeout(recognise::TIME * 2, read).await.ok()?
+    }
+
+    /// The names in the example file on the branch of a site that only a person knows. `None` without a file to
+    /// read. No value of it leaves this function.
+    pub async fn asked_names(&self, site: &Site) -> laravel::Result<Option<Vec<String>>> {
+        let read = async {
+            // The number of the repository decides, because another one can have its old name.
+            let (repo, token) = self.code_of(site).await.map_err(|error| {
+                tracing::warn!(site_id = site.id, %error, "could not open the repository for its example file");
+                laravel::abort(502)
+            })?;
+            let file = self.client.text_file(&token, &repo, &site.branch, &[EXAMPLE]).await;
+            Ok(file.map_err(unavailable)?.map(|example| recognise::asked_in(&example)))
+        };
+        tokio::time::timeout(recognise::TIME, read)
+            .await
+            .map_err(|_| laravel::abort(504))?
     }
 
     /// Which PHP versions the code of one commit accepts. `None` without a `composer.json` to read.

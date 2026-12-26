@@ -1242,7 +1242,7 @@ export default function SitesShow({
                 ) : beforeFirst ? (
                     <FirstDeploy
                         site={needsSetup ? { ...site, setup_status: 'failed' } : site}
-                        keys={env_keys.length}
+                        keys={env_keys.map(({ key }) => key)}
                         canManage={canManage}
                         canDeploy={canDeploy}
                         onEnvironment={() => openTab('environment')}

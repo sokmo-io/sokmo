@@ -60,7 +60,7 @@ async function show(node: ReactNode) {
 const card = (changes: Partial<SiteDetail> = {}, canDeploy = true, canManage = false) => (
     <FirstDeploy
         site={{ ...site, ...changes }}
-        keys={3}
+        keys={['APP_NAME', 'APP_URL', 'MAIL_HOST']}
         canManage={canManage}
         canDeploy={canDeploy}
         onEnvironment={vi.fn()}

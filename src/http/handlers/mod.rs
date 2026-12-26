@@ -63,6 +63,7 @@ pub mod sessions;
 pub mod settings;
 pub mod site_app_keys;
 pub mod site_arrivals;
+pub mod site_asked_names;
 pub mod site_backups;
 pub mod site_branches;
 pub mod site_builds;

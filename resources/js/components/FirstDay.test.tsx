@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 
 import type { SiteDetail } from '@/types/models';
 
@@ -46,7 +46,7 @@ const site = {
 const list = (changes: Partial<SiteDetail> = {}, rest = {}) => (
     <FirstDeploy
         site={{ ...site, ...changes }}
-        keys={3}
+        keys={['APP_ENV', 'APP_KEY', 'DATABASE_URL']}
         canManage
         canDeploy
         onEnvironment={vi.fn()}
@@ -69,6 +69,121 @@ it('offers the first deploy only after the setup, and only to people who may', a
     expect(button('Deploy now')).toBeUndefined();
     expect(button('Open environment')).toBeUndefined();
     expect(text()).toContain('shop.example.com must point to 203.0.113.7.');
+});
+
+describe('what the example file asks for', () => {
+    const answer = (asked: object | number) =>
+        mock.request.mockImplementation(({ url }: { url: string }) =>
+            !url.endsWith('/environment/asked')
+                ? new Promise(() => {})
+                : typeof asked === 'number'
+                  ? Promise.reject(Object.assign(new Error(), { response: { status: asked } }))
+                  : Promise.resolve(asked),
+        );
+    /** After the answer. */
+    const seen = async (node: ReactNode) => {
+        await show(node);
+        await act(async () => new Promise((done) => setTimeout(done, 5)));
+    };
+    const unknown = 'Sokmo can’t know which ones are missing.';
+    const links = () => [...document.querySelectorAll('a')].map((link) => link.getAttribute('href'));
+
+    it('names each one with a way to add it, and does not say that it is missing', async () => {
+        answer({ names: ['STRIPE_SECRET', 'MAPS_KEY'], more: 5 });
+        await seen(list());
+        expect(mock.request).toHaveBeenCalledWith(expect.objectContaining({ url: '/sites/shop/environment/asked' }));
+        expect(text()).toContain('3 keys set.');
+        expect(text()).toContain('Some may be optional.');
+        expect(text()).toContain('and 5 more');
+        expect(text()).not.toMatch(/missing/i);
+        expect(links()).toEqual(['/sites/shop/environment?key=STRIPE_SECRET', '/sites/shop/environment?key=MAPS_KEY']);
+        // It stops nobody.
+        expect(button('Deploy now')?.disabled).toBe(false);
+    });
+
+    it('speaks of one, and of none', async () => {
+        answer({ names: ['MAPS_KEY'], more: 0 });
+        await seen(list());
+        expect(text()).toContain('It may be optional.');
+        expect(text()).not.toMatch(/and \d+ more/);
+
+        answer({ names: [], more: 0 });
+        await seen(list({ id: 'blog' }));
+        expect(text()).toContain('Sokmo found no other empty key in .env.example.');
+        expect(text()).toContain('such as APP_ or MAIL_');
+        expect(links()).toEqual([]);
+    });
+
+    it('keeps the general sentence without a file or an answer', async () => {
+        answer({ names: null, more: 0 });
+        await seen(list());
+        expect(text()).toContain(unknown);
+        for (const [at, status] of [404, 409, 429, 502].entries()) {
+            answer(status);
+            await seen(list({ id: `site-${at}` }));
+            expect(text()).toContain(unknown);
+        }
+    });
+
+    it('reads the file again for another branch, repository or key, and drops the older answer', async () => {
+        const waiting: Array<(asked: object) => void> = [];
+        mock.request.mockImplementation(({ url }: { url: string }) =>
+            url.endsWith('/environment/asked') ? new Promise((done) => waiting.push(done)) : new Promise(() => {}),
+        );
+        const reply = (at: number, name: string) => act(async () => waiting[at]({ names: [name], more: 0 }));
+        await seen(list());
+        await seen(list({ branch: 'staging' }));
+        expect(waiting).toHaveLength(2);
+        await reply(1, 'SANDBOX_TOKEN');
+        await reply(0, 'STRIPE_SECRET');
+        expect(links()).toEqual(['/sites/shop/environment?key=SANDBOX_TOKEN']);
+
+        // The same site, as the page reads it each minute.
+        await seen(list({ branch: 'staging' }));
+        expect(waiting).toHaveLength(2);
+
+        await seen(list({ branch: 'staging', repository: 'acme/store' }));
+        expect(waiting).toHaveLength(3);
+        expect(links()).toEqual([]);
+        await seen(list({ branch: 'staging', repository: 'acme/store' }, { keys: ['APP_ENV', 'APP_KEY', 'NEW'] }));
+        expect(waiting).toHaveLength(4);
+    });
+
+    it('stops waiting for an answer that never comes', async () => {
+        vi.useFakeTimers();
+        try {
+            await show(list());
+            await act(async () => vi.advanceTimersByTimeAsync(9_000));
+            expect(text()).toContain('Reading .env.example');
+            await act(async () => vi.advanceTimersByTimeAsync(4_000));
+            expect(text()).not.toContain('Reading .env.example');
+            expect(text()).toContain(unknown);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('keeps an answer after the time to wait is over', async () => {
+        vi.useFakeTimers();
+        try {
+            answer({ names: ['MAPS_KEY'], more: 0 });
+            await show(list());
+            await act(async () => vi.advanceTimersByTimeAsync(5));
+            await act(async () => vi.advanceTimersByTimeAsync(60_000));
+            expect(links()).toEqual(['/sites/shop/environment?key=MAPS_KEY']);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('asks nothing for somebody who cannot change the environment', async () => {
+        await seen(list({}, { canManage: false }));
+        // The step about the build asks something of its own.
+        expect(mock.request).not.toHaveBeenCalledWith(
+            expect.objectContaining({ url: expect.stringContaining('environment/asked') }),
+        );
+        expect(text()).toContain(unknown);
+    });
 });
 
 it('names the setting, the file and the restart for a panel without HTTPS', async () => {

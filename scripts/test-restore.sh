@@ -320,6 +320,8 @@ for signal in TERM KILL; do
         if STOP_AT=$n STOP_WITH=$signal restore $backup; then break; fi
         [[ -e $ROOT/stopped ]] || die "failed by itself, before command $n"
         if [[ $signal == KILL ]]; then
+            # A command that the restore had started can live a moment longer, and has the lock until then.
+            flock -w 10 "$ROOT/var/lib/sokmo-installer/lock" true || die "the lock stays after KILL at command $n"
             if ((n % 2)); then boot; else restore finish; fi || die "nothing finished after KILL at command $n"
         fi
         if [[ $(readlink "$panel/current") == "releases/$new" ]]; then
