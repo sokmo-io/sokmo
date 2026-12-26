@@ -7,7 +7,8 @@ cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 sed -e "s|/etc/systemd/system|$work/units|g" -e "s|/etc/cron.d|$work/cron|g" -e "s|/etc/needrestart|$work/needrestart|g" \
-    -e "s|/usr/local/lib|$work/lib|g" -e "s|/var/lib/sokmo-update|$work/update|g" ops/install.sh > "$work/installer"
+    -e "s|/usr/local/lib|$work/lib|g" -e "s|/var/lib/sokmo-update|$work/update|g" \
+    -e "s|/usr/local/sbin|$work/sbin|g" -e "s|/home/sokmo-panel|$work/home|g" ops/install.sh > "$work/installer"
 # shellcheck source=/dev/null
 source "$work/installer"
 : "${asset:?Installer must name the release archive}"
@@ -63,6 +64,52 @@ if mv --version >/dev/null 2>&1; then
             "$work/units/sokmo-update@.service:sokmo-update@1.service" \
             "$work/units/sokmo-update-run@.service:sokmo-update-run@v0.2.0.service"
     fi
+fi
+
+# The command for a lost password gives the panel exactly the words it got, as the panel's user.
+if mv --version >/dev/null 2>&1; then
+    mkdir -p "$work"/{sbin,bin,home/panel/current}
+    install_rescue
+    rescue_command=$work/sbin/sokmo-rescue
+    [[ $(stat -c %a "$rescue_command") == 755 && $(head -n 1 "$rescue_command") == '#!/bin/bash' ]]
+    # shellcheck disable=SC2016 # for the scripts that this writes
+    printf '#!/bin/bash\necho "as $2" >"%s"; shift 3; exec "$@"\n' "$work/rescue.user" >"$work/bin/runuser"
+    # shellcheck disable=SC2016
+    printf '#!/bin/bash\nprintf "<%%s>" "$@" >"%s"\n' "$work/rescue.words" >"$work/home/panel/current/sokmo"
+    chmod 755 "$work/bin/runuser" "$work/home/panel/current/sokmo"
+    # As root, whoever runs this test.
+    # shellcheck disable=SC2016
+    sed 's/\[\[ $EUID == 0 \]\]/true/' "$rescue_command" >"$work/rescue"
+    asked() {
+        local expected=$1
+        shift
+        PATH="$work/bin:$PATH" bash "$work/rescue" "$@"
+        [[ $(<"$work/rescue.user") == 'as sokmo-panel' && $(<"$work/rescue.words") == "$expected" ]] ||
+            { echo "sokmo-rescue $* asked for $(<"$work/rescue.words")" >&2; exit 1; }
+    }
+    asked '<sokmo:rescue>'
+    asked '<sokmo:rescue><alex@example.com>' alex@example.com
+    asked '<sokmo:rescue><--second-factor><alex@example.com>' alex@example.com --second-factor
+    asked '<sokmo:rescue><--second-factor><alex@example.com>' --second-factor alex@example.com
+    # shellcheck disable=SC2016
+    asked '<sokmo:rescue><$(id); "x" *@example.com>' '$(id); "x" *@example.com'
+    : >"$work/rescue.words"
+    for words in --second-factor --force 'alex@example.com sam@example.com' 'alex@example.com --env=x'; do
+        status=0
+        # shellcheck disable=SC2086 # several words
+        PATH="$work/bin:$PATH" bash "$work/rescue" $words 2>/dev/null || status=$?
+        [[ $status == 2 && ! -s $work/rescue.words ]] || { echo "sokmo-rescue took: $words" >&2; exit 1; }
+    done
+    if ((EUID != 0)); then
+        status=0
+        said=$(bash "$rescue_command" alex@example.com 2>&1) || status=$?
+        [[ $status == 1 && $said == 'Run this command as root: sudo sokmo-rescue' ]]
+    fi
+    rm "$work/home/panel/current/sokmo"
+    status=0
+    said=$(PATH="$work/bin:$PATH" bash "$work/rescue" 2>&1) || status=$?
+    [[ $status == 1 && $said == *'Run the installer again.' ]]
+    echo "ok: the command for a lost password"
 fi
 
 export GNUPGHOME="$work/gnupg"

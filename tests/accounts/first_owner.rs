@@ -196,6 +196,7 @@ async fn every_other_page_stays_closed_until_the_second_factor_is_there(app: App
             "GET /_workflow/resume",
             "GET /connect/1",
             "GET /internal/certificates",
+            "GET /rescue",
             "GET /status/1",
             "GET /status/1/badge.svg",
             "GET /status/1/history",
@@ -207,6 +208,8 @@ async fn every_other_page_stays_closed_until_the_second_factor_is_there(app: App
             "POST /oauth/register",
             "POST /oauth/revoke",
             "POST /oauth/token",
+            "POST /rescue",
+            "POST /rescue/link",
             "POST /webhooks/github",
         ]
     );

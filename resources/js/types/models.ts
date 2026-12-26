@@ -1401,6 +1401,8 @@ export interface McpTool {
 export interface AuditMeta {
     /** The whole sentence after the name, written by the server. */
     words?: string;
+    /** A link from the panel's server also removed the passkeys and the authenticator app. */
+    second_factor?: boolean;
     /** Whether somebody looked at a database login or copied it. */
     how?: 'shown' | 'copied';
     /** Who or what a database login is for, and what it may do. */

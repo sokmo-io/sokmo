@@ -1634,7 +1634,12 @@ fn target_of(entry: &AuditLog) -> Option<(TargetKind, TargetKey)> {
         }
         "team.create" => return Some((TargetKind::Team, TargetKey::Unnamed)),
         // The actor is the member. Other members need not read an email address here.
-        "two_factor.enable" | "two_factor.disable" | "login" | "sessions.revoke" => {
+        "two_factor.enable"
+        | "two_factor.disable"
+        | "login"
+        | "sessions.revoke"
+        | "account.rescue"
+        | "account.rescue_link" => {
             return Some((TargetKind::User, TargetKey::Unnamed));
         }
         _ if action.starts_with("site.") => TargetKind::Site,
@@ -2308,6 +2313,14 @@ fn describe(entry: &AuditLog, may_manage: bool) -> String {
         ("token.revoke", _) => format!("revoked the access token {target}."),
         ("profile.update", _) => "changed their name.".to_owned(),
         ("password.update", _) => "changed their password.".to_owned(),
+        ("account.rescue_link", _) => {
+            format!("made a link to open the account of {target} again, from the panel’s server.")
+        }
+        ("account.rescue", _) if entry.meta.as_ref().is_some_and(|meta| meta["second_factor"] == true) => {
+            "set a new password with a link from the panel’s server. Their passkeys and authenticator app were removed."
+                .to_owned()
+        }
+        ("account.rescue", _) => "set a new password with a link from the panel’s server.".to_owned(),
         ("passkey.add", _) => format!("added the passkey {target}."),
         ("passkey.remove", _) => format!("removed the passkey {target}."),
         ("login", _) if entry.meta.as_ref().is_some_and(|meta| meta["method"] == "passkey") => {

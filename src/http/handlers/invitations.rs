@@ -26,7 +26,7 @@ const GRANT: &str = "team_invitation";
 const WAITING: &str = "team_invitation_account";
 
 /// Where the framework keeps the page to open after signing in.
-const INTENDED: &str = "url.intended";
+pub const INTENDED: &str = "url.intended";
 
 #[derive(Serialize)]
 struct Invitation {

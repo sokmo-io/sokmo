@@ -73,6 +73,13 @@ how often the site went away. A time in which the panel was stopped does not cou
 follow the same rule, and a server that just came back is asked every minute until it is sure
 ([#861](https://github.com/sokmo-io/sokmo/issues/861)).
 
+**A lost password or second factor no longer locks you out.** Run `sudo sokmo-rescue alex@example.com` on the panel's
+server. It prints a link that works once, for 15 minutes, and lets that person choose a new password. With
+`--second-factor` it also removes their passkeys and authenticator app. Nothing changes before the new password is saved;
+then every session of the account ends. The Diary says when a link was made and used, and the person and the other owners
+get an email. The sign-in page shows the command under **Can't sign in?**
+([how it works](docs/lost-sign-in.md), [#855](https://github.com/sokmo-io/sokmo/issues/855)).
+
 **PostgreSQL is in UTF-8 on every server.** On a server whose language is `C`, the PostgreSQL that Sokmo installed kept
 text as SQL_ASCII: nothing checked it, `length('Zoë')` was 4, and sorting was wrong. On a server with a language that is
 not installed, the setup stopped at the database. Now the language of the server does not count. On a server that has

@@ -160,6 +160,22 @@ export interface InvitationPageProps {
     invitation: OpenInvitation | null;
 }
 
+/** The account that a link from the panel's server opens again. */
+export interface OpenRescue {
+    id: number;
+    email: string;
+    /** Saving removes the passkeys and the authenticator app too. */
+    second_factor: boolean;
+    /** The email of somebody else who is signed in here. Saving signs them out. */
+    signs_out: string | null;
+}
+
+export interface RescuePageProps {
+    /** Null for any link that does not work, whatever the reason. */
+    rescue: OpenRescue | null;
+    errors?: { rescue?: string };
+}
+
 export interface LoginPageProps {
     errors?: Partial<Record<'email' | 'password', string>>;
 }
@@ -1333,6 +1349,8 @@ export interface TwoFactorState {
     recovery_codes_left: number;
     /** The panel requires it of this owner or admin and it is not on yet. */
     required?: boolean;
+    /** A new password from the panel's server removed them in this browser, and there is no new one yet. */
+    removed?: boolean;
 }
 
 export interface SavedPasskey {

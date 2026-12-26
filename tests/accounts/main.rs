@@ -4,6 +4,7 @@
 mod support;
 
 mod access_tokens;
+mod account_rescues;
 mod auth;
 mod confirmations;
 mod connected_services;

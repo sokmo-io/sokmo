@@ -139,3 +139,19 @@ it('ends with the page when there is no next step, and shows codes that come lat
     withCodes(['NEWER-CODE'], null);
     expect(text()).toContain('NEWER-CODE');
 });
+
+it('says once why the page opened after a new password from the server', () => {
+    const line = 'Your passkeys and authenticator app were removed. Set up one of them again.';
+    const off = { enabled: false, pending: false, recovery_codes_left: 0 };
+    const count = () => text().split(line).length - 1;
+    for (const required of [false, true]) {
+        act(() =>
+            root.render(
+                <SettingsSecurity two_factor={{ ...off, removed: true, required }} passkeys={[]} devices={[]} />,
+            ),
+        );
+        expect(count()).toBe(1);
+    }
+    act(() => root.render(<SettingsSecurity two_factor={off} passkeys={[]} devices={[]} />));
+    expect(count()).toBe(0);
+});

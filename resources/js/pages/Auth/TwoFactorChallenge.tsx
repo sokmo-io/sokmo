@@ -1,15 +1,16 @@
-import { Link, useForm } from '@inertiajs/react';
+import { Link, router, useForm } from '@inertiajs/react';
 import { useRef, useState } from 'react';
 
 import { AuthFrame } from '@/components/AuthFrame';
 import { Button } from '@/components/Button';
+import { CantSignIn, quietLink } from '@/components/CantSignIn';
 import { CodeInput, EMPTY_CODE } from '@/components/CodeInput';
 import { Field, TextInput } from '@/components/Field';
 import { PasskeyButton } from '@/components/PasskeyButton';
 import { EmptyArt } from '@/components/illustrations';
 import type { TwoFactorChallengePageProps } from '@/types/pages';
 
-type Mode = 'code' | 'passkey' | 'another' | 'recovery';
+type Mode = 'code' | 'passkey' | 'another' | 'recovery' | 'locked';
 
 export default function TwoFactorChallenge({
     errors,
@@ -56,6 +57,13 @@ export default function TwoFactorChallenge({
 
     const code = mode === 'code';
     const recovery = mode === 'recovery';
+    if (mode === 'locked') {
+        return (
+            <AuthFrame features={false}>
+                <CantSignIn lostSecondFactor onBack={() => router.visit('/login')} />
+            </AuthFrame>
+        );
+    }
     return (
         <AuthFrame features={false}>
             <div className="flex flex-col gap-5">
@@ -174,12 +182,14 @@ export default function TwoFactorChallenge({
                             </Button>
                         )
                     )}
-                    <Link
-                        href="/login"
-                        className="self-center rounded-sm px-2 py-2 text-xs text-fg-muted hover:text-fg hover:underline"
-                    >
-                        Back to sign in
-                    </Link>
+                    <div className="flex flex-wrap items-center justify-center gap-x-3">
+                        <Link href="/login" className={quietLink}>
+                            Back to sign in
+                        </Link>
+                        <button type="button" className={quietLink} onClick={() => changeMode('locked')}>
+                            Can’t sign in?
+                        </button>
+                    </div>
                 </div>
             </div>
         </AuthFrame>

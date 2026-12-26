@@ -86,6 +86,8 @@ held_list=/var/lib/sokmo-held-packages
 # The updater's scripts, and the progress it shows to the panel.
 updater_dir=/usr/local/lib/sokmo-update
 update_dir=/var/lib/sokmo-update
+# The one command for a lost password or second factor. There is no general `sokmo` command.
+rescue=/usr/local/sbin/sokmo-rescue
 
 # Why `fail` ended this run. A full disk can take the log too.
 failed=
@@ -1462,6 +1464,48 @@ EOF
     ok "The panel can install newer releases"
 }
 
+# Writes $rescue. It runs the release of now as the panel's user, also while the panel's web server is stopped.
+install_rescue() {
+    {
+        printf '#!/bin/bash\n# Managed by the Sokmo installer. Edits are overwritten on the next install.\n'
+        printf 'user=%q app=%q binary=%q\n' "$user" "$app_dir/current" "$binary"
+        cat <<'EOF'
+set -euo pipefail
+
+usage() {
+    cat <<'USAGE'
+Usage: sudo sokmo-rescue <email> [--second-factor]
+
+  Prints a link that opens this account again with a new password. It works once, for 15 minutes.
+  Without an email it lists the owners of the panel.
+
+  --second-factor   the passkey or authenticator app is lost too: the link removes them
+USAGE
+}
+
+email=
+options=()
+for word in "$@"; do
+    case $word in
+        -h|--help) usage; exit 0 ;;
+        --second-factor) options=(--second-factor) ;;
+        -*) printf 'sokmo-rescue has no option %q.\n\n' "$word" >&2; usage >&2; exit 2 ;;
+        *) [[ -z $email && -n $word ]] || { usage >&2; exit 2; }; email=$word ;;
+    esac
+done
+if [[ -z $email && ${#options[@]} -gt 0 ]]; then usage >&2; exit 2; fi
+[[ $EUID == 0 ]] || { echo "Run this command as root: sudo sokmo-rescue" >&2; exit 1; }
+if ! cd "$app" 2>/dev/null || [[ ! -x $binary ]]; then
+    echo "The panel is not installed completely. Run the installer again." >&2
+    exit 1
+fi
+exec runuser -u "$user" -- "./$binary" sokmo:rescue ${options[@]+"${options[@]}"} ${email:+"$email"}
+EOF
+    } >"$rescue.tmp"
+    chmod 755 "$rescue.tmp"
+    mv -fT "$rescue.tmp" "$rescue"
+}
+
 # Writes a root-owned configuration file from standard input, in one step.
 write_file() {
     { echo "# Managed by the Sokmo installer. Edits are overwritten on the next install."; cat; } >"$1.tmp"
@@ -1835,6 +1879,7 @@ main() {
     forget_previous
     # First, so that after a power cut the boot unit of this release puts the panel's site back.
     install_updater
+    install_rescue
     configure_web_server
     follow_domain
     save_settings

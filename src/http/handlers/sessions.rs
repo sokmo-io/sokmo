@@ -58,14 +58,11 @@ pub async fn store(auth: Auth<User>, login: ValidRequest<Login>) -> laravel::Res
     let known = known_browsers::id(&request, email);
     let failed = FAILED_PER_NETWORK.map(|(span, limit)| (format!("login-failed-{span}:{network}"), limit));
     let keys = match &known {
-        Some(browser) => vec![
-            (format!("login-known:{browser}|{email}"), LOGIN_PER_CLIENT),
-            (format!("login-known-hour:{browser}|{email}"), LOGIN_PER_EMAIL),
-        ],
+        Some(browser) => per_browser(browser, email).into(),
         None => vec![
-            (format!("login:{email}|{network}"), LOGIN_PER_CLIENT),
+            (per_client(email, &network), LOGIN_PER_CLIENT),
             (format!("login-network:{network}"), LOGIN_PER_NETWORK),
-            (format!("login-email:{email}"), LOGIN_PER_EMAIL),
+            (per_email(email), LOGIN_PER_EMAIL),
         ],
     };
     if known.is_none() {
@@ -97,6 +94,36 @@ pub async fn store(auth: Auth<User>, login: ValidRequest<Login>) -> laravel::Res
     }
 
     trusted_devices::sign_in(&auth, &request, &user, form.remember).await
+}
+
+/// After a new password from the panel's server, the wrong tries of before keep the person out no longer. What
+/// a network has for all accounts together stays. The password is new by now, so an error only means a wait.
+pub async fn forget_tries(request: &Request, email: &str) {
+    let mut keys = vec![per_email(email), per_client(email, &request.ip_network())];
+    if let Some(browser) = known_browsers::id(request, email) {
+        keys.extend(per_browser(&browser, email).map(|(key, _)| key));
+    }
+    for key in keys {
+        if let Err(error) = rate_limit::clear(&key).await {
+            tracing::error!(%error, "the wrong tries of before a rescue still count");
+        }
+    }
+}
+
+/// The counts of a browser that signed in to this account before.
+fn per_browser(browser: &str, email: &str) -> [(String, Limit); 2] {
+    [
+        (format!("login-known:{browser}|{email}"), LOGIN_PER_CLIENT),
+        (format!("login-known-hour:{browser}|{email}"), LOGIN_PER_EMAIL),
+    ]
+}
+
+fn per_client(email: &str, network: &str) -> String {
+    format!("login:{email}|{network}")
+}
+
+fn per_email(email: &str) -> String {
+    format!("login-email:{email}")
 }
 
 fn within(outcome: Result<Quota, TooManyAttempts>) -> laravel::Result<()> {

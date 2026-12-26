@@ -252,6 +252,15 @@ const verbs: Record<string, Verb> = {
     list_sites: verb('listed the sites', 'list the sites'),
     list_servers: verb('listed the servers', 'list the servers'),
     'team.switch': verb('switched to the team', 'switch to the team'),
+    'account.rescue_link': verb(
+        'made a link to open the account of',
+        'make a link to open the account of',
+        ' again, from the panel’s server',
+    ),
+    'account.rescue': verb(
+        'set a new password with a link from the panel’s server',
+        'set a new password with a link from the panel’s server',
+    ),
     'passkey.add': verb('added the passkey', 'add the passkey'),
     'passkey.remove': verb('removed the passkey', 'remove the passkey'),
     login: verb('signed in', 'sign in'),
@@ -305,6 +314,7 @@ const untargeted = new Set([
     'sessions.revoke',
     'profile.update',
     'password.update',
+    'account.rescue',
 ]);
 
 /** An agent can name a site this workspace doesn't have; the panel then keeps its raw id ("site:4"). */
@@ -316,6 +326,9 @@ function readableTarget(target: string | null | undefined): string {
 function sentence(entry: AuditEntry): string {
     if (entry.meta?.words) return entry.meta.words;
     if (entry.action === 'login' && entry.meta?.method === 'passkey') return 'signed in with a passkey.';
+    if (entry.action === 'account.rescue' && entry.meta?.second_factor) {
+        return 'set a new password with a link from the panel’s server. Their passkeys and authenticator app were removed.';
+    }
     if (entry.action === 'oauth.grant') {
         return `allowed ${entry.target} with ${entry.meta?.grant_scope} access via ${entry.meta?.redirect_host}.`;
     }
