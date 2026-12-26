@@ -1,0 +1,112 @@
+{
+    "mode": "system",
+    "dark": {
+        "id": "own",
+        "cards": null,
+        "instead": {
+            "id": "harbour",
+            "cards": "flat"
+        }
+    },
+    "light": {
+        "id": "paper",
+        "cards": "flat"
+    },
+    "own": {
+        "name": "Zoë's plum",
+        "base": "dark",
+        "page": "#3a2f55",
+        "card": "#3b3056",
+        "accent": "#c58af9",
+        "cards": "raised"
+    },
+    "accent": "#ab76f0",
+    "paint": {
+        "dark": {
+            "cards": "raised",
+            "set": {
+                "--s-canvas": "#190c2e",
+                "--s-sunken": "#190c2e",
+                "--s-menu": "#1b0e31",
+                "--s-panel": "#221639",
+                "--s-head": "#1d1133",
+                "--s-subtle": "#25193c",
+                "--s-raised": "#2d2145",
+                "--s-inset": "#190c2e",
+                "--s-overlay": "#221639",
+                "--s-control": "#190c2e",
+                "--s-control-hover": "#2d2145",
+                "--s-hover": "rgb(223 220 230 / 0.05)",
+                "--s-selected": "rgb(223 220 230 / 0.09)",
+                "--s-fg": "#dfdce6",
+                "--s-fg-2": "#b2afb9",
+                "--s-fg-muted": "#9997a0",
+                "--s-fg-subtle": "#908e97",
+                "--s-line": "#363243",
+                "--s-line-muted": "#302c3c",
+                "--s-line-strong": "#504b5d",
+                "--s-control-line": "#6c677a",
+                "--s-card-line": "#373344",
+                "--s-card-light": "#423d4f",
+                "--s-card-top": "#25193d",
+                "--s-card-bottom": "#1f1335",
+                "--s-cell-none": "#6c677a",
+                "--s-cell-neutral": "#726e81",
+                "--s-cell-quiet": "#39755a",
+                "--s-code-muted": "#908e97",
+                "--s-brand-mark": "#c58af9",
+                "--s-accent": "#c58af9",
+                "--s-accent-hover": "#ce98ff",
+                "--s-accent-active": "#ba7fed",
+                "--s-on-accent": "#0b0d10",
+                "--s-accent-fg": "#ca8fff",
+                "--s-accent-muted": "rgb(197 138 249 / 0.12)",
+                "--s-accent-line": "rgb(197 138 249 / 0.42)",
+                "--s-ring": "#c58af9"
+            }
+        },
+        "light": {
+            "cards": "flat",
+            "set": {
+                "--s-canvas": "#efe8d9",
+                "--s-sunken": "#f3efe6",
+                "--s-menu": "#f5eedf",
+                "--s-panel": "#fffefd",
+                "--s-head": "#f9f5ec",
+                "--s-subtle": "#fbf7ef",
+                "--s-raised": "#eeebe2",
+                "--s-inset": "#f3efe6",
+                "--s-overlay": "#ffffff",
+                "--s-control": "#fffefd",
+                "--s-control-hover": "#eeebe2",
+                "--s-hover": "rgb(25 22 15 / 0.045)",
+                "--s-selected": "rgb(25 22 15 / 0.08)",
+                "--s-fg": "#19160f",
+                "--s-fg-2": "#433f37",
+                "--s-fg-muted": "#5e5a52",
+                "--s-fg-subtle": "#6c6860",
+                "--s-line": "#e9e0cf",
+                "--s-line-muted": "#f2ead8",
+                "--s-line-strong": "#b9b1a0",
+                "--s-control-line": "#9b9383",
+                "--s-card-line": "#fffefd",
+                "--s-card-light": "#fffefd",
+                "--s-card-top": "#fffefd",
+                "--s-card-bottom": "#fffefd",
+                "--s-cell-none": "#9b9383",
+                "--s-cell-neutral": "#918979",
+                "--s-cell-quiet": "#5ea182",
+                "--s-code-muted": "#6c6860",
+                "--s-brand-mark": "#8f59d1",
+                "--s-accent": "#905bd2",
+                "--s-accent-hover": "#8650c6",
+                "--s-accent-active": "#7e48be",
+                "--s-on-accent": "#ffffff",
+                "--s-accent-fg": "#7037ad",
+                "--s-accent-muted": "rgb(143 89 209 / 0.1)",
+                "--s-accent-line": "rgb(143 89 209 / 0.42)",
+                "--s-ring": "#8f59d1"
+            }
+        }
+    }
+}

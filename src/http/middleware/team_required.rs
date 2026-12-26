@@ -36,6 +36,7 @@ fn is_personal(path: &str) -> bool {
             "/confirm",
             "/oauth/",
             "/settings/profile",
+            "/settings/appearance",
             "/settings/password",
             "/settings/two-factor",
             "/settings/security",

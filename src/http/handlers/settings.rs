@@ -114,12 +114,63 @@ pub mod password {
 
 pub mod appearance {
     use super::*;
+    use crate::support::look::{self, AccountLook, Look};
+    use laravel::validation::invalid;
+    use serde::Serialize;
 
-    /// The theme is kept in the browser, so the page needs nothing from here.
+    /// The theme comes with every page (`HandleInertiaRequests`), so this one needs nothing more.
     pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
         Team::current(&user).await?;
         head::merge(Head::new().title("Appearance"));
         Ok(inertia::render("Settings/Appearance", props! {}))
+    }
+
+    #[laravel::input]
+    #[validate(authenticated)]
+    pub struct Choice {
+        /// Whose theme it is: a tab can be older than the session, and somebody else signed in since.
+        #[validate(required)]
+        user: u64,
+        /// The record as the browser keeps it. Real ones have two to four kilobytes.
+        #[validate(required, max_length(12288))]
+        look: String,
+        /// Save only when the account still has the choice of that moment: for one that was not just pressed.
+        over: Option<i64>,
+    }
+
+    #[derive(Serialize)]
+    pub struct Kept {
+        saved: bool,
+        at: i64,
+        /// What another device saved in the meantime.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        look: Option<Look>,
+    }
+
+    /// Belongs to the person and not to a team, so it is not in the diary.
+    pub async fn update(
+        Authenticated(user): Authenticated<User>,
+        Valid(input): Valid<Choice>,
+    ) -> laravel::Result<Json<Kept>> {
+        if input.user != user.id {
+            return Err(laravel::abort(409));
+        }
+        let Ok(chosen) = serde_json::from_str::<Look>(&input.look) else {
+            invalid!(look => "This is not a theme that Sokmo knows.");
+        };
+        if let Some(at) = look::save(&user, &chosen, input.over).await? {
+            return Ok(Json(Kept {
+                saved: true,
+                at,
+                look: None,
+            }));
+        }
+        let now = AccountLook::of(&user).await?.or_abort(409)?;
+        Ok(Json(Kept {
+            saved: false,
+            at: now.at,
+            look: now.look,
+        }))
     }
 }
 

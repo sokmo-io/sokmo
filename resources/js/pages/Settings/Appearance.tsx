@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 
+import { AccountSwitch, WhichTheme } from '@/components/appearance/AccountTheme';
 import { Became, ColourField } from '@/components/appearance/ColourField';
 import { CopyTheme } from '@/components/appearance/CopyTheme';
 import { PasteTheme } from '@/components/appearance/PasteTheme';
@@ -55,6 +56,7 @@ export default function Appearance() {
     const chosen = (id: string) => (device ? state.dark.id === id || state.light.id === id : state[base].id === id);
     return (
         <SettingsLayout title="Appearance">
+            <WhichTheme />
             <Card as="section" aria-labelledby="themes">
                 <CardHeader
                     id="themes"
@@ -110,7 +112,7 @@ export default function Appearance() {
                         </button>
                     )}
                 </div>
-                <div className="px-4 pt-4 pb-4">
+                <div className="flex flex-col gap-4 px-4 pt-4 pb-4">
                     <Switch
                         label="Follow this device"
                         description={
@@ -121,6 +123,7 @@ export default function Appearance() {
                         checked={device}
                         onChange={(on) => setMode(on ? 'system' : base)}
                     />
+                    <AccountSwitch />
                 </div>
             </Card>
             <div className="grid min-w-0 gap-3.5 min-[1400px]:grid-cols-2">

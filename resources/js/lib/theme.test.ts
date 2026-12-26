@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vite-plus/test';
 
 import {
+    isThemeName,
     asTheme,
     baseOf,
     bearsStates,
@@ -511,6 +512,16 @@ describe('a theme as text', () => {
         expect(parseTheme(good.replace('base = "dark"\n', '')).theme?.base).toBe('dark');
         expect(baseOf('#f6efe6')).toBe('light');
     });
+});
+
+it('takes the same names as the server', () => {
+    // tests/accounts/look.rs reads the same list.
+    const { good, bad } = JSON.parse(readFileSync('tests/fixtures/theme-names.json', 'utf8')) as Record<
+        string,
+        string[]
+    >;
+    expect(good.filter((name) => !isThemeName(name))).toEqual([]);
+    expect(bad.filter(isThemeName)).toEqual([]);
 });
 
 it('takes nothing from the browser’s store that is not a whole theme', () => {
