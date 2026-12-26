@@ -134,7 +134,7 @@ function ServerTable({ rows, what }: { rows: Array<{ server: ProjectServer; note
 
 function TableHead({ title, sites }: { title: string; sites: number }) {
     return (
-        <div className="flex h-16 items-center gap-3 rounded-t-[7px] px-4">
+        <div className="flex h-16 items-center gap-3 rounded-t-inner px-4">
             <span
                 aria-hidden="true"
                 className="grid size-9 shrink-0 place-items-center rounded-lg border border-line-strong bg-raised text-accent-fg"

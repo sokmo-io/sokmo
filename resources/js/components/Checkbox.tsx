@@ -49,7 +49,7 @@ export function Checkbox({
                 checked={checked}
                 onChange={(event) => onCheckedChange(event.target.checked)}
                 className={cn(
-                    'peer col-start-1 row-start-1 size-4 cursor-pointer appearance-none rounded-[5px] border border-control-line bg-control',
+                    'peer col-start-1 row-start-1 size-4 cursor-pointer appearance-none rounded-[min(var(--radius-knob),5px)] border border-control-line bg-control',
                     'transition-[background-color,border-color,transform] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)]',
                     'hover:border-fg-subtle active:scale-[0.9] motion-reduce:transition-none motion-reduce:active:scale-100',
                     'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--color-ring)',

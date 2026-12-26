@@ -83,13 +83,42 @@ it.each([
     ['another property', { set: { background: '#111111', '--color-panel': '#111111' } }],
     ['a card style with markup', { cards: 'x"><script>', set: {} }],
     ['another tone', { tone: 'x" onload="x', set: {} }],
+    ['corners with markup', { corners: 'x"><script>', set: {} }],
     ['no object', 'x'],
 ])('does not paint %s from the store', (_, paint) => {
     localStorage.setItem('sokmo:look', JSON.stringify({ paint: { dark: paint } }));
     beforePaint();
     expect(root.getAttribute('style')).toBeNull();
     expect(root.dataset.tone).toBeUndefined();
+    expect(root.dataset.corners).toBeUndefined();
     expect(root.dataset.cards).toBe('raised');
+});
+
+it('has the corners before the first paint, for a ready theme and for an own one', async () => {
+    const theme = await load();
+    theme.startTheme();
+    theme.editTheme({ corners: 'round' });
+    expect(root.dataset.corners).toBe('round');
+    freshPage();
+    beforePaint();
+    expect(look()).toMatchObject({ cards: 'raised', page: '' });
+    expect(root.dataset.corners).toBe('round');
+    // An accent of one's own goes along to another ready theme, and so do the corners.
+    theme.chooseTheme('harbour');
+    expect([kept().corners, root.dataset.corners]).toEqual(['round', 'round']);
+    theme.addTheme(kopi);
+    expect(root.dataset.corners).toBeUndefined();
+    theme.editTheme({ corners: 'sharp' });
+    expect(kept()).toMatchObject({ corners: 'round', dark: { theme: { corners: 'sharp' } } });
+    freshPage();
+    beforePaint();
+    expect(root.dataset.corners).toBe('sharp');
+    theme.undoTheme();
+    expect(root.dataset.corners).toBeUndefined();
+    theme.chooseTheme('raised');
+    theme.editTheme({ corners: undefined });
+    expect(root.dataset.corners).toBeUndefined();
+    expect(kept()).not.toHaveProperty('corners');
 });
 
 it('starts with the default when the store is broken or shut', async () => {

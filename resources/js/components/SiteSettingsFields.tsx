@@ -144,7 +144,7 @@ export function SiteSettingsFields({ domain, value, onChange, errors, disabled, 
                     domain ? (
                         <>
                             Redirect{' '}
-                            <code className="rounded-[4px] border border-line bg-subtle px-1 font-mono text-[11.5px] [overflow-wrap:anywhere]">
+                            <code className="rounded-sm border border-line bg-subtle px-1 font-mono text-[11.5px] [overflow-wrap:anywhere]">
                                 {counterpart}
                             </code>
                         </>

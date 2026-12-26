@@ -1629,7 +1629,7 @@ function ReleaseLineage({
                                 // On a phone: what it is and when, then how it went. The rest is on its page.
                                 'max-sm:gap-x-2 max-sm:gap-y-1',
                                 columnsFrom['36rem'],
-                                'last:rounded-b-[7px]',
+                                'last:rounded-b-inner',
                                 state === 'live' && 'bg-subtle shadow-[inset_2px_0_0_var(--color-accent-fg)]',
                             )}
                         >

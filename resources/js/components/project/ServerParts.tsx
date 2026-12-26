@@ -124,7 +124,7 @@ export function ServerHead({
     return (
         <div
             className={cn(
-                'relative flex shrink-0 items-center gap-3 rounded-t-[7px] px-4 transition-colors duration-100',
+                'relative flex shrink-0 items-center gap-3 rounded-t-inner px-4 transition-colors duration-100',
                 low ? 'h-[68px]' : 'h-16',
                 className,
             )}
@@ -157,7 +157,7 @@ export function ServerHead({
 export const useWords = (use: Use | null, what: 'Memory' | 'Storage') =>
     use ? (what === 'Memory' ? formatMemoryUse(use) : formatDiskUse(use)).replace('/', 'of') : UNKNOWN;
 
-const sizes = { full: 'h-2 rounded-[5px]', small: 'h-[3px] rounded-[2px]' };
+const sizes = { full: 'h-2 rounded-knob', small: 'h-[3px] rounded-[2px]' };
 
 /** How full it is, with the numbers. */
 export function Level({

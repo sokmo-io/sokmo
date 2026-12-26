@@ -556,7 +556,7 @@ function SiteAccess({
                 >
                     {sites.length > 1 && (
                         <li className="mb-1 border-b border-line-muted pb-1">
-                            <label className="flex min-h-8 cursor-pointer items-center gap-2.5 rounded-[5px] px-2 transition-colors duration-[120ms] hover:bg-hover pointer-coarse:min-h-10">
+                            <label className="flex min-h-8 cursor-pointer items-center gap-2.5 rounded-knob px-2 transition-colors duration-[120ms] hover:bg-hover pointer-coarse:min-h-10">
                                 <Checkbox
                                     checked={value.length === sites.length}
                                     indeterminate={value.length > 0 && value.length < sites.length}
@@ -571,7 +571,7 @@ function SiteAccess({
                     )}
                     {sites.map((site) => (
                         <li key={site.id}>
-                            <label className="flex min-h-8 cursor-pointer items-center gap-2.5 rounded-[5px] px-2 transition-colors duration-[120ms] hover:bg-hover pointer-coarse:min-h-10">
+                            <label className="flex min-h-8 cursor-pointer items-center gap-2.5 rounded-knob px-2 transition-colors duration-[120ms] hover:bg-hover pointer-coarse:min-h-10">
                                 <Checkbox
                                     checked={value.includes(site.id)}
                                     aria-invalid={Boolean(error)}

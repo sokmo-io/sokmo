@@ -557,11 +557,11 @@ function MemoryBar({ size, on = false, className }: { size: DropletSize; on?: bo
     return (
         <span
             aria-hidden="true"
-            className={cn('block h-2 shrink-0 overflow-hidden rounded-[5px] bg-line-muted', className)}
+            className={cn('block h-2 shrink-0 overflow-hidden rounded-knob bg-line-muted', className)}
         >
             <span
                 style={{ width: `${Math.min(100, (size.memory_mb / FULL) * 100)}%` }}
-                className={cn('block h-full rounded-[5px]', on ? 'bg-accent-fg' : 'bg-fg-subtle')}
+                className={cn('block h-full rounded-knob', on ? 'bg-accent-fg' : 'bg-fg-subtle')}
             />
         </span>
     );
@@ -615,7 +615,7 @@ function SizeChoice({
                 aria-label={`Size of the ${server.toLowerCase()}`}
                 aria-invalid={error ? true : undefined}
                 aria-describedby={error ? errorId : undefined}
-                className="rounded-[10px] border border-line p-1"
+                className="rounded-xl border border-line p-1"
             >
                 <div
                     aria-hidden="true"
@@ -643,7 +643,7 @@ function SizeChoice({
                         key={size.slug}
                         className={cn(
                             sizeRow,
-                            'group/size h-14 cursor-pointer content-center gap-y-[5px] rounded-[7px] text-[12.5px] whitespace-nowrap transition-colors duration-[120ms] hover:bg-hover has-checked:bg-accent-muted has-focus-visible:outline-2 has-focus-visible:-outline-offset-2 has-focus-visible:outline-(--color-ring) @min-[24.5rem]:h-[34px] pointer-coarse:@min-[24.5rem]:h-11',
+                            'group/size h-14 cursor-pointer content-center gap-y-[5px] rounded-inner text-[12.5px] whitespace-nowrap transition-colors duration-[120ms] hover:bg-hover has-checked:bg-accent-muted has-focus-visible:outline-2 has-focus-visible:-outline-offset-2 has-focus-visible:outline-(--color-ring) @min-[24.5rem]:h-[34px] pointer-coarse:@min-[24.5rem]:h-11',
                         )}
                     >
                         <input

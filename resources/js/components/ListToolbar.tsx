@@ -107,7 +107,7 @@ export function ListToolbar({
                     aria-pressed={status === value}
                     onClick={() => onStatus?.(value)}
                     className={cn(
-                        'flex h-[26px] shrink-0 items-center gap-1.5 rounded-[5px] px-2.5 text-[12px] whitespace-nowrap transition-colors duration-100 pointer-coarse:h-[30px]',
+                        'flex h-[26px] shrink-0 items-center gap-1.5 rounded-knob px-2.5 text-[12px] whitespace-nowrap transition-colors duration-100 pointer-coarse:h-[30px]',
                         status === value
                             ? 'bg-raised font-medium text-fg shadow-[0_0_0_1px_var(--color-line-strong)]'
                             : 'text-fg-muted hover:bg-hover hover:text-fg',

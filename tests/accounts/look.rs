@@ -105,6 +105,15 @@ async fn only_known_names_and_plain_colours_are_saved(app: Application) -> larav
             "another card style",
             with(|look| look["paint"]["light"]["cards"] = json!("glass")),
         ),
+        ("other corners", with(|look| look["corners"] = json!("9999px"))),
+        (
+            "other corners in a theme",
+            with(|look| look["dark"]["theme"]["corners"] = json!("wavy")),
+        ),
+        (
+            "corners with a script",
+            with(|look| look["paint"]["dark"]["corners"] = json!("\"><script>")),
+        ),
         ("another theme", with(|look| look["light"]["id"] = json!("neon"))),
         (
             "a theme in a theme",

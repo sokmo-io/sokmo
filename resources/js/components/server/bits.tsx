@@ -32,7 +32,7 @@ export function Summary({ icon, children }: { icon?: IconName; children: ReactNo
 
 export function InlineCode({ children }: { children: ReactNode }) {
     return (
-        <code className="rounded-[4px] border border-line bg-subtle px-1 py-px font-mono text-[11.5px] text-fg [overflow-wrap:anywhere]">
+        <code className="rounded-sm border border-line bg-subtle px-1 py-px font-mono text-[11.5px] text-fg [overflow-wrap:anywhere]">
             {children}
         </code>
     );

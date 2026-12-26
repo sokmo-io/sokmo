@@ -23,7 +23,7 @@ export function Tile({ state, large, children }: { state: TileState; large?: boo
             aria-hidden="true"
             className={cn(
                 'relative grid shrink-0 place-items-center border text-fg-2 transition-colors duration-200',
-                large ? 'size-[52px] rounded-xl' : 'size-11 rounded-[11px]',
+                large ? 'size-[52px] rounded-xl' : 'size-11 rounded-tile',
                 edge[state],
             )}
         >

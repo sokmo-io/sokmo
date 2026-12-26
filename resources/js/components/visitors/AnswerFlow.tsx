@@ -137,7 +137,7 @@ function Tile({
         <label
             data-answer={answer}
             className={cn(
-                'relative grid min-h-[62px] min-w-0 grid-cols-[68px_minmax(0,1fr)_auto] items-center gap-x-2 min-[380px]:grid-cols-[80px_minmax(0,1fr)_auto] min-[380px]:gap-x-3 overflow-hidden rounded-[10px] border pr-2 min-[380px]:pr-3',
+                'relative grid min-h-[62px] min-w-0 grid-cols-[68px_minmax(0,1fr)_auto] items-center gap-x-2 min-[380px]:grid-cols-[80px_minmax(0,1fr)_auto] min-[380px]:gap-x-3 overflow-hidden rounded-xl border pr-2 min-[380px]:pr-3',
                 '@min-[640px]:grid-cols-[88px_minmax(0,1fr)_auto] @min-[640px]:gap-x-3.5',
                 '@min-[940px]:block @min-[940px]:rounded-xl @min-[940px]:pr-0',
                 'transition-[border-color,background-color] duration-[120ms] has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-(--color-ring)',

@@ -5,7 +5,7 @@ import { Became, ColourField } from '@/components/appearance/ColourField';
 import { ExportTheme } from '@/components/appearance/ExportTheme';
 import { ImportTheme } from '@/components/appearance/ImportTheme';
 import { RenameTheme } from '@/components/appearance/RenameTheme';
-import { CardPicture, ThemePicture } from '@/components/appearance/ThemePicture';
+import { CardPicture, CornerPicture, ThemePicture } from '@/components/appearance/ThemePicture';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { ChoiceBadge } from '@/components/ChoiceBadge';
@@ -46,6 +46,11 @@ import { freeName, MOST_THEMES, nameProblem } from '@/lib/themeFile';
 import { notify } from '@/lib/toasts';
 
 const styleNames: Record<CardStyle, string> = { flat: 'Flat', outlined: 'Outlined', raised: 'Raised' };
+const cornerNames = [
+    ['Sharp', 'sharp'],
+    ['Normal', undefined],
+    ['Rounder', 'round'],
+] as const;
 
 export default function Appearance({ themes }: { themes: OwnTheme[] }) {
     const { state, base, theme, canUndo } = useLook();
@@ -116,7 +121,7 @@ export default function Appearance({ themes }: { themes: OwnTheme[] }) {
                         <Tile
                             key={id}
                             on={picked.some((one) => one.id === id)}
-                            theme={{ ...ready, accent: state.accent ?? ready.accent }}
+                            theme={{ ...ready, accent: state.accent ?? ready.accent, corners: state.corners }}
                             badge={id === 'raised'}
                             onClick={() => chooseTheme(id)}
                         />
@@ -125,7 +130,7 @@ export default function Appearance({ themes }: { themes: OwnTheme[] }) {
                         type="button"
                         disabled={full}
                         onClick={() => start(() => ownTheme(freeName('My theme', names)))}
-                        className="ui-press focus-inset flex min-h-32 flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-line-strong p-2 text-[13px] font-medium text-fg-2 enabled:hover:bg-hover enabled:hover:text-fg disabled:text-fg-muted"
+                        className="ui-press flex min-h-32 flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-line-strong p-2 text-[13px] font-medium text-fg-2 focus-visible:outline-fg enabled:hover:bg-hover enabled:hover:text-fg disabled:text-fg-muted"
                     >
                         <Plus size={20} aria-hidden="true" className="text-fg-muted" />
                         Make your own
@@ -227,13 +232,15 @@ export default function Appearance({ themes }: { themes: OwnTheme[] }) {
                 ) : (
                     <Accent theme={theme} />
                 )}
-                <Card as="section" aria-labelledby="cards">
+                <Card as="section" aria-labelledby="cards" className="@container">
                     <CardHeader id="cards" title="Cards" />
                     <div role="group" aria-labelledby="cards" className="grid grid-cols-3 gap-2.5 px-4 pt-1 pb-4">
                         {cardStyles.map((cards) => (
                             <Choice key={cards} on={theme.cards === cards} onClick={() => editTheme({ cards })}>
                                 <CardPicture theme={{ ...theme, cards }} own={own} />
-                                <Name on={theme.cards === cards}>{styleNames[cards]}</Name>
+                                <Name on={theme.cards === cards} third>
+                                    {styleNames[cards]}
+                                </Name>
                             </Choice>
                         ))}
                     </div>
@@ -242,6 +249,19 @@ export default function Appearance({ themes }: { themes: OwnTheme[] }) {
                             <Sample />
                         </div>
                     )}
+                </Card>
+                <Card as="section" aria-labelledby="corners" className="@container min-[1400px]:col-span-2">
+                    <CardHeader id="corners" title="Corners" />
+                    <div role="group" aria-labelledby="corners" className="grid grid-cols-3 gap-2.5 px-4 pt-1 pb-4">
+                        {cornerNames.map(([label, corners]) => (
+                            <Choice key={label} on={theme.corners === corners} onClick={() => editTheme({ corners })}>
+                                <CornerPicture theme={{ ...theme, corners }} own={own} />
+                                <Name on={theme.corners === corners} third>
+                                    {label}
+                                </Name>
+                            </Choice>
+                        ))}
+                    </div>
                 </Card>
             </div>
             <ImportTheme open={importing} onClose={() => setImporting(false)} names={names} onAdd={addTheme} />
@@ -255,7 +275,8 @@ export default function Appearance({ themes }: { themes: OwnTheme[] }) {
     );
 }
 
-/** The chosen one is softly tinted with a thin bright edge, as everywhere. */
+/** The chosen one is softly tinted with a thin bright edge, as everywhere. Focus is a frame apart from it, in the
+    colour of the words, so that it never looks like a second one that is chosen. */
 function Choice({ on, onClick, children }: { on: boolean; onClick: () => void; children: ReactNode }) {
     return (
         <button
@@ -263,7 +284,7 @@ function Choice({ on, onClick, children }: { on: boolean; onClick: () => void; c
             aria-pressed={on}
             onClick={onClick}
             className={cn(
-                'focus-inset relative min-w-0 rounded-lg border p-1.5 text-left transition-[border-color,background-color] duration-[120ms]',
+                'relative min-w-0 rounded-lg border p-1.5 focus-visible:outline-fg text-left transition-[border-color,background-color] duration-[120ms]',
                 on ? 'border-accent-fg bg-accent-muted' : 'border-line bg-subtle hover:border-line-strong',
             )}
         >
@@ -272,13 +293,25 @@ function Choice({ on, onClick, children }: { on: boolean; onClick: () => void; c
     );
 }
 
-function Name({ on, menu = false, children }: { on: boolean; menu?: boolean; children: ReactNode }) {
+/** `third`: one of three in a row. Where that is narrow, the mark goes under the name, for all three alike. */
+function Name({
+    on,
+    menu = false,
+    third = false,
+    children,
+}: {
+    on: boolean;
+    menu?: boolean;
+    third?: boolean;
+    children: ReactNode;
+}) {
     return (
         <span
             className={cn(
                 'flex items-center gap-1.5 px-1 pt-1.5',
                 // Room for the button of the menu, which stands beside it and not in it.
                 menu ? 'min-h-[34px] pr-[34px] pointer-coarse:min-h-10 pointer-coarse:pr-10' : 'min-h-7',
+                third && 'whitespace-nowrap @max-[340px]:flex-col @max-[340px]:px-0 @max-[340px]:pb-1',
             )}
         >
             <span

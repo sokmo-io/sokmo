@@ -1047,7 +1047,7 @@ export const LogViewer = memo(function LogViewer({
             ref={root}
             className={cn(
                 'relative flex min-w-0 flex-col overflow-hidden max-lg:[--touch-gutter:44px] pointer-coarse:[--touch-gutter:44px]',
-                flush ? 'rounded-b-[7px]' : 'card-face',
+                flush ? 'rounded-b-inner' : 'card-face',
                 className,
             )}
         >

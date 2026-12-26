@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
 import { followAccount, leaveAccount, meetAccount, watchAccountTheme } from '@/hooks/useAccountTheme';
 import { chooseOwn, lookState, onThemePressed } from '@/hooks/useTheme';
-import { readyTheme, type OwnTheme } from '@/lib/theme';
+import { readyTheme, readyThemes, type OwnTheme } from '@/lib/theme';
 import { themeText } from '@/lib/themeFile';
 import Appearance from '@/pages/Settings/Appearance';
 
@@ -369,6 +369,23 @@ it('has room for twenty', async () => {
     await choose(plum());
     expect(text()).toContain('You have 20 themes. Remove one first.');
     expect(button('Add theme').disabled).toBe(true);
+});
+
+it('has three kinds of corners, and an own theme keeps its own in the text', () => {
+    const kept = () => JSON.parse(localStorage.getItem('sokmo:look')!);
+    const chosen = () => document.querySelector('[aria-labelledby="corners"] [aria-pressed="true"]')?.textContent;
+    expect(chosen()).toBe('Normal');
+    press('Rounder');
+    expect([chosen(), kept().corners, document.documentElement.dataset.corners]).toEqual(['Rounder', 'round', 'round']);
+    // A ready theme gets them too, so its picture has them.
+    const pictures = document.querySelectorAll<HTMLElement>('[aria-labelledby="themes"] [data-corners]');
+    expect(Array.from(pictures, (one) => one.dataset.corners)).toEqual(readyThemes.map(() => 'round'));
+    press('Make your own');
+    press('Sharp');
+    expect(themeText(kept().dark.theme)).toContain('corners = "sharp"');
+    press('Normal');
+    expect(chosen()).toBe('Normal');
+    expect(themeText(kept().dark.theme)).not.toContain('corners');
 });
 
 it('says light or dark to whoever cannot see the picture', () => {

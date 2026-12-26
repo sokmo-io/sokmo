@@ -125,7 +125,7 @@ export function CellGrid({
                         style={entering && cols > 0 ? { ['--row' as string]: Math.floor(index / cols) } : undefined}
                         className={cn(
                             // A finger opens a site from its row.
-                            'ui-cell min-h-0! min-w-0! rounded-[3px] pointer-coarse:pointer-events-none',
+                            'ui-cell min-h-0! min-w-0! pointer-coarse:pointer-events-none',
                             changed.has(String(cell.id)) && 'ui-changed',
                         )}
                         onPointerEnter={(e) => e.pointerType !== 'touch' && showCell(cell, e.currentTarget)}

@@ -39,7 +39,7 @@ export function Heatmap({ days, label, className }: { days: DayUptime[]; label: 
             <div
                 {...controls}
                 // A phone has fewer rows, so the days do not stand in weeks there.
-                className="grid grid-flow-col grid-rows-7 gap-[3px] max-sm:grid-rows-5"
+                className="ui-cells-days grid grid-flow-col grid-rows-7 gap-[3px] max-sm:grid-rows-5"
                 style={{ gridAutoColumns: 'minmax(0, 1fr)' }}
             >
                 {slots.map((day, i) =>
@@ -49,7 +49,7 @@ export function Heatmap({ days, label, className }: { days: DayUptime[]; label: 
                             onPointerEnter={() => setHover(i - offset)}
                             data-state={stateOf(day.percent)}
                             className={cn(
-                                'ui-cell aspect-square w-full rounded-[2px]',
+                                'ui-cell aspect-square w-full',
                                 hover === i - offset && 'outline-2 outline-fg',
                             )}
                         />

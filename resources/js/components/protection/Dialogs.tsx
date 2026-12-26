@@ -152,7 +152,7 @@ export function AllowDialog({
                     {every.length > 1 && (
                         <fieldset disabled={save.busy} className="min-w-0">
                             <legend className="sr-only">Addresses to allow</legend>
-                            <div className="flex max-h-56 flex-col overflow-y-auto overscroll-contain rounded-[10px] border border-line">
+                            <div className="flex max-h-56 flex-col overflow-y-auto overscroll-contain rounded-xl border border-line">
                                 {every.map((address) => (
                                     <label
                                         key={address}
@@ -224,7 +224,7 @@ export function AllowDialog({
 
 function Outcome({ name, says, site, passes }: { name: string; says: string; site: SiteDetail; passes: boolean }) {
     return (
-        <div className={cn('rounded-[10px] border p-3', passes ? 'border-success-line' : 'border-line')}>
+        <div className={cn('rounded-xl border p-3', passes ? 'border-success-line' : 'border-line')}>
             <h3 className="mb-2.5 text-[12px] leading-4 font-medium text-fg-muted">{name}</h3>
             <SmallWay site={site} passes={passes} />
             <p className="mt-2.5 text-[12.5px] leading-[18px] text-pretty">{says}</p>
@@ -292,7 +292,7 @@ function RaiseForm({
     const at = (number: number) => `${(number / scale) * 100}%`;
     return (
         <div className="flex flex-col gap-4">
-            <div className="rounded-[10px] border border-line px-4 py-3.5">
+            <div className="rounded-xl border border-line px-4 py-3.5">
                 <div className="flex items-center justify-between gap-3">
                     <div className="min-w-0">
                         <p className="text-[13px] leading-5 font-medium">Limit</p>
@@ -327,7 +327,7 @@ function RaiseForm({
                                         </span>
                                         <span aria-hidden="true" className="relative h-2">
                                             <i
-                                                className="absolute inset-y-0 left-0 rounded-[4px] bg-cell-neutral"
+                                                className="absolute inset-y-0 left-0 rounded-sm bg-cell-neutral"
                                                 style={{ width: at(most) }}
                                             />
                                         </span>

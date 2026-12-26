@@ -160,7 +160,7 @@ export function Branch({ link, first, last }: { link: ProjectLink; first: boolea
             <i
                 className={cn(
                     'absolute top-[33px] left-[13px] right-0 border-t-2 border-l-2',
-                    first && 'rounded-tl-[10px]',
+                    first && 'rounded-tl-xl',
                     last ? '-bottom-[25px]' : '-bottom-[13px]',
                     look.line,
                 )}

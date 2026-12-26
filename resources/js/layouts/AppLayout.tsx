@@ -411,7 +411,7 @@ function TopBar({ slotRef, title }: { slotRef: (element: HTMLElement | null) => 
                 <Search size={16} aria-hidden="true" className="text-fg-2" />
                 <span className="trim-text truncate py-1">Search sites, servers, deploys…</span>
                 {shortcut && (
-                    <kbd className="ml-auto rounded-[4px] border border-line-strong/60 bg-subtle px-[5px] py-0.5 font-mono text-[10.5px] text-fg-muted">
+                    <kbd className="ml-auto rounded-sm border border-line-strong/60 bg-subtle px-[5px] py-0.5 font-mono text-[10.5px] text-fg-muted">
                         {shortcut}
                     </kbd>
                 )}

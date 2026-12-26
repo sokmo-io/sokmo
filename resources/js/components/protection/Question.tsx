@@ -54,7 +54,7 @@ export function Question({
                                         </span>
                                         <i
                                             aria-hidden="true"
-                                            className="w-5 max-w-full rounded-t-[4px] bg-cell-warn"
+                                            className="w-5 max-w-full rounded-t-sm bg-cell-warn"
                                             style={{ height: Math.max(3, Math.round((count / most) * 34)) }}
                                         />
                                     </>

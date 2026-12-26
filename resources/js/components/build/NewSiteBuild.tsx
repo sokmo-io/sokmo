@@ -112,7 +112,7 @@ const stations = [
 
 function AfterEachPush() {
     return (
-        <div className="rounded-[10px] border border-line bg-inset px-3.5 pt-3 pb-3.5 motion-safe:animate-fade-in">
+        <div className="rounded-xl border border-line bg-inset px-3.5 pt-3 pb-3.5 motion-safe:animate-fade-in">
             <p className="text-[12.5px] leading-[18px] text-fg-muted">After each push</p>
             <ol className="mt-3 grid grid-cols-3">
                 {stations.map(({ name, mark: Mark }) => (
@@ -122,7 +122,7 @@ function AfterEachPush() {
                     >
                         <span
                             aria-hidden="true"
-                            className="grid size-[34px] place-items-center rounded-[10px] border border-line-strong bg-raised text-fg-2"
+                            className="grid size-[34px] place-items-center rounded-xl border border-line-strong bg-raised text-fg-2"
                         >
                             <Mark size={16} />
                         </span>

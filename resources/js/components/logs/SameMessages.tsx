@@ -71,7 +71,7 @@ const Row = memo(
                             differs ? (
                                 <mark
                                     key={i}
-                                    className="rounded-[4px] bg-info-muted box-decoration-clone px-[3px] text-info-fg"
+                                    className="rounded-sm bg-info-muted box-decoration-clone px-[3px] text-info-fg"
                                 >
                                     {text}
                                 </mark>
@@ -166,7 +166,7 @@ export function SameMessages({
                 <button
                     type="button"
                     onClick={() => setMost(left > 0 ? most + MORE : SHOWN)}
-                    className="focus-inset flex h-9 w-full items-center justify-center gap-1.5 rounded-b-[7px] border-t border-line-muted text-[12px] font-medium text-fg-muted transition-colors duration-[120ms] hover:bg-hover hover:text-fg"
+                    className="focus-inset flex h-9 w-full items-center justify-center gap-1.5 rounded-b-inner border-t border-line-muted text-[12px] font-medium text-fg-muted transition-colors duration-[120ms] hover:bg-hover hover:text-fg"
                 >
                     <span className="trim-text">{left > 0 ? `${formatNumber(left)} more` : 'Show fewer'}</span>
                     <ChevronDown size={13} aria-hidden="true" className={cn(left === 0 && 'rotate-180')} />

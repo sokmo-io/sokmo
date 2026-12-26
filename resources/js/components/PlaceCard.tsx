@@ -59,7 +59,7 @@ export function PlaceCard({ name, look, mark, switcher, foot }: PlaceCardProps) 
                     className={cn(
                         box,
                         'focus-inset transition-colors duration-[120ms] hover:bg-hover aria-expanded:bg-hover',
-                        foot ? 'rounded-t-[7px]' : 'rounded-[7px]',
+                        foot ? 'rounded-t-inner' : 'rounded-inner',
                     )}
                 >
                     {about}
@@ -80,7 +80,7 @@ export function OnServer({ id, name, provider }: { id: string; name: string; pro
             prefetch
             aria-label={`On ${name}. Open the server`}
             title={name}
-            className="focus-inset group relative grid h-9 grid-cols-[36px_minmax(0,1fr)_auto] items-center gap-x-3 rounded-b-[7px] border-t border-line-muted px-2.5 text-[12px] text-fg-2 transition-colors duration-[120ms] before:absolute before:-top-2.5 before:left-[28px] before:h-5 before:w-px before:bg-line-strong hover:bg-hover hover:text-fg"
+            className="focus-inset group relative grid h-9 grid-cols-[36px_minmax(0,1fr)_auto] items-center gap-x-3 rounded-b-inner border-t border-line-muted px-2.5 text-[12px] text-fg-2 transition-colors duration-[120ms] before:absolute before:-top-2.5 before:left-[28px] before:h-5 before:w-px before:bg-line-strong hover:bg-hover hover:text-fg"
         >
             <span className="relative z-1 grid size-5 place-items-center justify-self-center rounded-full bg-panel transition-colors duration-[120ms] group-hover:bg-hover">
                 <ProviderMark provider={provider} size={14} />

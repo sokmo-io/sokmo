@@ -182,7 +182,7 @@ function TeamMark({ name }: { name: string }) {
     return (
         <span
             aria-hidden="true"
-            className="grid size-[18px] shrink-0 place-items-center rounded-[4px] bg-raised font-mono text-[10px] font-medium text-fg"
+            className="grid size-[18px] shrink-0 place-items-center rounded-sm bg-raised font-mono text-[10px] font-medium text-fg"
         >
             {initials(name)}
         </span>

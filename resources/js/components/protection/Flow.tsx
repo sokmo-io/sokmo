@@ -19,7 +19,7 @@ export function ProtectedMark({ site, size }: { site: DrawnSite; size: number })
 }
 
 const box =
-    'flex h-[140px] min-w-0 flex-col items-center justify-center gap-[7px] rounded-[11px] border px-1 text-center @min-[540px]:h-[132px] @min-[540px]:rounded-xl @min-[540px]:px-1.5';
+    'flex h-[140px] min-w-0 flex-col items-center justify-center gap-[7px] rounded-tile border px-1 text-center @min-[540px]:h-[132px] @min-[540px]:rounded-xl @min-[540px]:px-1.5';
 const plain = 'border-line-strong bg-raised text-fg-2';
 const name =
     'max-w-full truncate text-[12px] leading-[18px] font-medium @min-[540px]:text-[13px] @max-[319px]:text-[11px]';
@@ -76,7 +76,7 @@ function Way({
                 </span>
             )}
             {stops && (
-                <span className="absolute top-[30px] right-0 grid size-[18px] -translate-y-1/2 place-items-center rounded-[5px] bg-fg-subtle text-panel @min-[540px]:top-[calc(50%+8px)]">
+                <span className="absolute top-[30px] right-0 grid size-[18px] -translate-y-1/2 place-items-center rounded-knob bg-fg-subtle text-panel @min-[540px]:top-[calc(50%+8px)]">
                     <X size={12} strokeWidth={2} />
                 </span>
             )}
