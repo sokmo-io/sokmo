@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
+use std::sync::LazyLock;
 
 use laravel::db;
 use laravel::model::update;
@@ -10,6 +11,7 @@ use laravel::prelude::*;
 use laravel::rate_limit::{self, Limit};
 use laravel::time::ToSpan;
 use laravel::validation::invalid;
+use regex::Regex;
 use serde::Serialize;
 use serde_json::json;
 use sokmo_engine::{ENV_NOT_KNOWN, ENV_NOT_REPLACED, RemoteCommand, env_replace_command, env_write_command};
@@ -146,6 +148,36 @@ pub(crate) fn diary_keys<S: AsRef<str>>(keys: &[S]) -> String {
     }
 }
 
+/// What services give out for the browser, although its name sounds like a secret. Always whole parts of a name. The page
+/// has the same lists in `envSecrets.ts`.
+static MADE_FOR_BROWSER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        "^VITE_(.+_)?((PUBLIC|PUBLISHABLE|MAPS?|MAPBOX|MAPTILER)(_.+)?|ANON_KEY|SITE_?KEY|CLIENT_ID|AUTH_DOMAIN\
+         |(PUSHER|REVERB)_APP_KEY|STRIPE_KEY|FIREBASE_API_KEY|SENTRY_DSN\
+         |(ALGOLIA|MEILISEARCH|TYPESENSE)_SEARCH_(API_)?KEY|POSTHOG_KEY)$",
+    )
+    .expect("the pattern is valid")
+});
+/// Takes a name off the ones above, such as `VITE_MAPS_SERVER_KEY`.
+static NOT_FOR_BROWSER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        "SECRET|PASSW|_PASS(_|$)|PRIVATE|CREDENTIAL|AUTH_TOKEN\
+         |_(NON|NOT|PERSONAL|ADMIN|SERVER|SERVICE|MANAGEMENT)(_|$)",
+    )
+    .expect("the pattern is valid")
+});
+
+/// Whether a service made it for the browser. A value that begins like `sk_live_` is what the service calls secret.
+fn made_for_browser(name: &str, value: &str) -> bool {
+    let secret = ["sk", "rk"].iter().any(|word| {
+        value
+            .trim()
+            .strip_prefix(word)
+            .is_some_and(|rest| rest.starts_with(['.', '_', '-']))
+    });
+    !secret && MADE_FOR_BROWSER.is_match(name) && !NOT_FOR_BROWSER.is_match(name)
+}
+
 pub fn default_type(key: &str, value: &str) -> EnvType {
     let name = key.to_ascii_uppercase();
     let sensitive = [
@@ -167,10 +199,9 @@ pub fn default_type(key: &str, value: &str) -> EnvType {
                 .next()
                 .is_some_and(|authority| authority.contains('@'))
         });
-    if sensitive.iter().any(|word| name.contains(word))
-        || matches!(name.as_str(), "DATABASE_URL" | "REDIS_URL")
-        || credentials
-    {
+    let sounds_secret =
+        sensitive.iter().any(|word| name.contains(word)) || matches!(name.as_str(), "DATABASE_URL" | "REDIS_URL");
+    if credentials || (sounds_secret && !made_for_browser(&name, value)) {
         EnvType::Secret
     } else {
         EnvType::Config
@@ -379,14 +410,20 @@ async fn save_checked(
                 .await?;
             }
             let mut kinds = BTreeMap::new();
+            // Which of the removed ones were Secret. Nothing else says it afterwards.
+            let mut secrets = Vec::new();
             let old = contents(&latest).to_owned();
             for input in changes {
                 let known = contents(&latest)
                     .lines()
                     .any(|line| environment_key(line) == Some(input.key.as_str()));
+                let secret = !latest.environment_config_keys.contains(&input.key);
                 let changed = input.store(&mut latest).await?;
                 if changed {
                     kinds.insert(input.key.as_str(), input.kind_of_change(known));
+                    if input.remove && secret {
+                        secrets.push(input.key.as_str());
+                    }
                 }
                 if changed && !keys.contains(&input.key) {
                     keys.push(input.key.clone());
@@ -422,7 +459,8 @@ async fn save_checked(
                 &latest.domain,
                 if queue { "queued" } else { "succeeded" },
                 Some(json!({
-                    "key":names, "kinds": kinds, "removed":removed, "restart":queue && restart, "restarted":false,
+                    "site_id": latest.id, "key":names, "kinds": kinds, "removed":removed, "removed_secrets": secrets,
+                    "restart":queue && restart, "restarted":false,
                 })),
             )
             .await?;
@@ -456,7 +494,9 @@ async fn save_checked(
                 "env.update",
                 &latest.domain,
                 "queued",
-                Some(json!({"keys":keys, "key": diary_keys(&keys), "restart":restart, "restarted":false})),
+                Some(json!({
+                    "site_id": latest.id, "keys":keys, "key": diary_keys(&keys), "restart":restart, "restarted":false,
+                })),
             )
             .await?;
         }
@@ -1231,6 +1271,30 @@ mod tests {
         }
         assert_eq!(default_type("APP_URL", "https://example.test/@team"), EnvType::Config);
         assert_eq!(default_type("APP_ENV", "production"), EnvType::Config);
+    }
+
+    /// The page has the same list, and its test reads the same file.
+    #[test]
+    fn a_key_that_a_service_made_for_the_browser_is_no_secret() {
+        let names: BTreeMap<String, Vec<String>> =
+            serde_json::from_str(include_str!("../../tests/fixtures/browser-names.json")).unwrap();
+        for (list, kind) in [("public", EnvType::Config), ("private", EnvType::Secret)] {
+            for name in &names[list] {
+                assert_eq!(default_type(&format!("VITE_{name}"), "abc"), kind, "{name}");
+                if kind == EnvType::Config && name.contains("KEY") {
+                    assert_eq!(
+                        default_type(name, "abc"),
+                        EnvType::Secret,
+                        "{name} is not for the browser"
+                    );
+                }
+            }
+        }
+        // What the services themselves call secret.
+        for value in ["sk_live_1", "rk_live_1", "sk.1"] {
+            assert_eq!(default_type("VITE_STRIPE_KEY", value), EnvType::Secret);
+            assert_eq!(default_type("VITE_MAPBOX_TOKEN", value), EnvType::Secret);
+        }
     }
 
     #[test]

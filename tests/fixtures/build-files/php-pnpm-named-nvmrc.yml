@@ -59,6 +59,7 @@ jobs:
                   node-version-file: .nvmrc
                   cache: pnpm
 
+            # A value for the browser, such as VITE_API_URL, stands here under `env:`. Everybody can read it.
             - name: Build frontend
               run: |
                   pnpm install --frozen-lockfile

@@ -13,6 +13,7 @@ const mock = vi.hoisted(() => ({
     post: vi.fn(),
     reload: vi.fn(),
     visit: vi.fn(),
+    on: vi.fn(() => () => {}),
     request: vi.fn(() => new Promise(() => {})),
 }));
 vi.mock('@inertiajs/react', () => ({
@@ -179,6 +180,30 @@ it.each([
     } finally {
         vi.useRealTimers();
     }
+});
+
+it('asks for the values that wait for a build again when another release is live', () => {
+    const waits = {
+        tab: 'environment',
+        env_keys: [{ key: 'VITE_API_URL', type: 'config' }],
+        env_next_build: [{ key: 'VITE_API_URL', type: 'config' }],
+    } as Partial<SiteShowPageProps>;
+    show(waits);
+    expect(document.body.textContent).toContain('changed after the live build');
+    mock.reload.mockClear();
+    show({ ...waits, site: { ...site, status: 'down' } });
+    expect(mock.reload).not.toHaveBeenCalled();
+    show({ ...waits, site: { ...site, release_id: 2 } });
+    expect(mock.reload).toHaveBeenCalledExactlyOnceWith({ only: ['env_next_build'] });
+    mock.reload.mockClear();
+    // Somebody else can save another key while a change of the environment waits.
+    show({ ...waits, site: { ...site, release_id: 2, environment_status: 'pending' } });
+    expect(mock.reload).not.toHaveBeenCalled();
+    show({ ...waits, site: { ...site, release_id: 2, environment_status: 'applied' } });
+    expect(mock.reload).toHaveBeenCalledExactlyOnceWith({ only: ['env_next_build'] });
+    mock.reload.mockClear();
+    show({ tab: 'settings', site: { ...site, release_id: 3 } });
+    expect(mock.reload).not.toHaveBeenCalled();
 });
 
 it('has everything about a domain in its sheet', () => {

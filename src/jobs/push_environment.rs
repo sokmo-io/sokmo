@@ -145,7 +145,8 @@ impl Outcome {
             target: &site.domain,
             result: if self.error.is_some() { "failed" } else { "succeeded" },
             meta: json!({
-                "keys": keys, "key": environments::diary_keys(keys), "restart": site.environment_restart,
+                "site_id": site.id, "keys": keys, "key": environments::diary_keys(keys),
+                "restart": site.environment_restart,
                 "restart_attempted": self.restart_attempted, "restarted": self.restarted,
                 "health": self.health, "reason": self.error,
             }),

@@ -308,6 +308,7 @@ export default function SitesShow({
     build,
     env_keys = [],
     env_plain,
+    env_next_build,
     storage_connections = [],
     backups,
     outage,
@@ -412,6 +413,17 @@ export default function SitesShow({
         // A short setup can run between two polls, so the state in the middle may never show.
         if (was !== setupStatus && !setupBusy) readTabAgain();
     }, [setupStatus, setupBusy, readTabAgain]);
+
+    // Another live release has other values for the browser in it, and somebody else can have saved a key while a
+    // change of the environment went to the server. The poll says so, and only then the page asks for them.
+    const buildWas = useRef({ release: site.release_id, pending: environmentPending });
+    useEffect(() => {
+        const was = buildWas.current;
+        buildWas.current = { release: site.release_id, pending: environmentPending };
+        const arrived = was.pending && !environmentPending;
+        if ((was.release !== site.release_id || arrived) && tab === 'environment')
+            router.reload({ only: ['env_next_build'] });
+    }, [site.release_id, environmentPending, tab]);
 
     function runSetup(restartHost?: string) {
         router.post(
@@ -1115,6 +1127,7 @@ export default function SitesShow({
                         site={site}
                         keys={env_keys}
                         plain={env_plain}
+                        nextBuild={env_next_build}
                         storage={storage_connections}
                         can_manage={can_manage}
                     />

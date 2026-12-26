@@ -261,6 +261,32 @@ function firstDeploys(site) {
     }));
 }
 
+/** Keys whose values are in the JavaScript, after a change of them. */
+function browserValues(site) {
+    const long = 'VITE_THE_ADDRESS_OF_THE_PAYMENT_PROVIDER_FOR_THE_STAGING_SHOP_01';
+    const names = ['VITE_API_URL', 'VITE_MAPS_KEY', 'VITE_STRIPE_SECRET', long];
+    const many = [...names, ...Array.from({ length: 26 }, (_, at) => `VITE_VALUE_${at + 1}`)];
+    const typed = (key) => ({ key, type: /SECRET/.test(key) ? 'secret' : 'config' });
+    const state = (name, changed, more = {}, kept = changed) => ({
+        name: `browser-values-${name}`,
+        path: `/sites/${site}/environment`,
+        props: {
+            can_manage: true,
+            env_keys: ['APP_NAME', ...kept].map(typed),
+            env_next_build: changed.map(typed),
+            site: { runtime: 'php', builds_on: 'github', environment_status: 'applied', ...more },
+        },
+    });
+    return [
+        state('php', names.slice(0, 1)),
+        state('rust', names, { runtime: 'rust' }),
+        state('server', [long], { builds_on: 'server' }),
+        state('30', many),
+        // One is still there, one was taken out, and so was a secret.
+        state('removed', ['VITE_API_URL', 'VITE_OLD_ADDRESS', 'VITE_STRIPE_SECRET'], {}, ['VITE_API_URL']),
+    ];
+}
+
 /** It answers again, and Sokmo makes sure that it stays. */
 const answersAgain = {
     answers_since: minutesAgo(1),
@@ -2729,6 +2755,7 @@ export function pages({
             }),
         },
         ...firstDeploys(longSite),
+        ...browserValues(longSite),
         { name: 'environment', path: `/sites/${longSite}/environment`, open: ['Add key', 'Add variable'] },
         { name: 'deployments', path: '/deployments' },
         { name: 'deployment-long', path: `/deployments/${longDeploy}` },
