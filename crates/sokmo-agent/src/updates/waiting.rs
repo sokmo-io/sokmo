@@ -15,6 +15,8 @@ pub const PHP_MARK: &str = "debsuryorg";
 const POSTGRESQL_LABEL: &str = "PostgreSQL for Debian/Ubuntu repository";
 const MYSQL_LABEL: &str = "MySQL";
 const MARIADB_LABEL: &str = "MariaDB";
+const NGINX_LABEL: &str = "nginx";
+const SOKMO_LABEL: &str = "Sokmo";
 /// In the version of every package from the MariaDB source. Ubuntu's own do not have it.
 pub const MARIADB_MARK: &str = "+maria~";
 
@@ -48,7 +50,7 @@ pub fn count(host: &impl Host) -> Result<Vec<WaitingUpdate>> {
         .filter(|&at| packages[at].kind == WaitingKind::Other)
         .collect();
     if hidden.is_empty() && plan.kept_back.is_empty() {
-        return Ok(group(packages));
+        return by_hand(host, group(packages));
     }
     let mut args = vec!["policy", "--"];
     args.extend(hidden.iter().map(|&at| packages[at].name.as_str()));
@@ -62,7 +64,63 @@ pub fn count(host: &impl Host) -> Result<Vec<WaitingUpdate>> {
     for name in &plan.kept_back {
         packages.push(candidate(&output, name, ours)?);
     }
-    Ok(group(packages))
+    by_hand(host, group(packages))
+}
+
+/// Marks the fixes that nothing installs at night, by the settings that apt has in force.
+fn by_hand(host: &impl Host, mut updates: Vec<WaitingUpdate>) -> Result<Vec<WaitingUpdate>> {
+    if updates.iter().any(|update| update.kind.is_fix()) {
+        let rules = if crate::security::automatic_updates(host)? {
+            host.exec("/usr/bin/apt-config", &["dump", "Unattended-Upgrade"])?
+        } else {
+            String::new()
+        };
+        for update in &mut updates {
+            update.by_hand = update.kind.is_fix() && !installs(&rules, update.kind);
+        }
+    }
+    Ok(updates)
+}
+
+/// Whether unattended-upgrades takes packages of this kind. Its lists name an origin, `origin=nginx,…` or
+/// `Ubuntu:noble-security`, or the address of a source.
+fn installs(rules: &str, kind: WaitingKind) -> bool {
+    // The start of the names of its packages, as in the rule that keeps an old database.
+    let (package, origin, site) = match kind {
+        WaitingKind::Php => ("php", "deb.sury.org", super::PHP_HOST),
+        WaitingKind::Postgresql => ("postgresql", "apt.postgresql.org", super::POSTGRESQL_HOST),
+        WaitingKind::Mysql => ("mysql", MYSQL_LABEL, super::MYSQL_HOST),
+        WaitingKind::Mariadb => ("mariadb", MARIADB_LABEL, super::MARIADB_HOST),
+        WaitingKind::Nginx => ("nginx", NGINX_LABEL, super::NGINX_HOST),
+        WaitingKind::Caddy => ("caddy", "", super::CADDY_HOST),
+        WaitingKind::UbuntuSecurity | WaitingKind::Kernel => ("linux", "Ubuntu", "security.ubuntu.com"),
+        WaitingKind::Sokmo | WaitingKind::Other | WaitingKind::Unknown => return false,
+    };
+    // Ubuntu's own list has a word in place of its name.
+    let rules = rules.replace("${distro_id}", "Ubuntu");
+    let is_ubuntu = matches!(kind, WaitingKind::UbuntuSecurity | WaitingKind::Kernel);
+    let mut takes = false;
+    for line in rules.lines() {
+        let Some((list, value)) = line
+            .strip_prefix("Unattended-Upgrade::")
+            .and_then(|rest| rest.strip_suffix("\";")?.split_once(":: \""))
+        else {
+            continue;
+        };
+        let fits = match list {
+            "Package-Blacklist" if value.trim_start_matches('^') == package => return false,
+            "Allowed-Origins" => value.split(':').next() == Some(origin),
+            "Origins-Pattern" => value.split(',').any(|part| match part.trim().split_once('=') {
+                Some(("origin" | "o", found)) => found == origin,
+                Some(("site", address)) => address == site,
+                _ => false,
+            }),
+            _ => false,
+        };
+        // The other archives of Ubuntu have the same origin.
+        takes |= fits && (!is_ubuntu || value.contains("-security"));
+    }
+    takes
 }
 
 /// Only the database that Sokmo installed, `ours`, gets its updates by itself. For another one the maker is
@@ -168,6 +226,13 @@ fn planned(text: &str) -> Option<Package> {
             kind = WaitingKind::Mysql;
         } else if label == MARIADB_LABEL {
             kind = WaitingKind::Mariadb;
+        } else if label == NGINX_LABEL {
+            kind = WaitingKind::Nginx;
+        } else if label == SOKMO_LABEL {
+            kind = WaitingKind::Sokmo;
+        // Its source has the label `source=none`.
+        } else if name == "caddy" && !label.starts_with("Ubuntu") {
+            kind = WaitingKind::Caddy;
         } else if label.is_empty() && version.contains(PHP_MARK) {
             kind = WaitingKind::Php;
         }
@@ -248,6 +313,8 @@ fn source_kind(url: &str, suite: &str) -> WaitingKind {
         super::POSTGRESQL_HOST => WaitingKind::Postgresql,
         super::MYSQL_HOST => WaitingKind::Mysql,
         super::MARIADB_HOST => WaitingKind::Mariadb,
+        super::NGINX_HOST => WaitingKind::Nginx,
+        super::CADDY_HOST if url.contains(super::CADDY_FOLDER) => WaitingKind::Caddy,
         _ if archive.ends_with("-security") => WaitingKind::UbuntuSecurity,
         _ => WaitingKind::Other,
     }
@@ -310,6 +377,11 @@ fn group(packages: Vec<Package>) -> Vec<WaitingUpdate> {
     let mut groups: Vec<WaitingUpdate> = Vec::new();
     for package in &packages {
         let program = program(package);
+        // Its module has a version of its own.
+        let is_web_server = matches!(
+            (package.kind, package.name.as_str()),
+            (WaitingKind::Nginx, "nginx") | (WaitingKind::Caddy, "caddy")
+        );
         // An extension has a version of its own.
         let release = program
             .filter(|program| {
@@ -318,7 +390,8 @@ fn group(packages: Vec<Package>) -> Vec<WaitingUpdate> {
                     .strip_prefix(program)
                     .is_some_and(|rest| rest.starts_with('.'))
             })
-            .map(|_| package.release.clone());
+            .map(|_| package.release.clone())
+            .or_else(|| is_web_server.then(|| package.release.clone()));
         match groups
             .iter_mut()
             .find(|group| group.kind == package.kind && group.program.as_deref() == program)
@@ -332,6 +405,7 @@ fn group(packages: Vec<Package>) -> Vec<WaitingUpdate> {
                 program: program.map(String::from),
                 release,
                 packages: 1,
+                by_hand: false,
             }),
         }
     }

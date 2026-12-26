@@ -496,7 +496,7 @@ async fn updates(server: &Server) -> laravel::Result<UpdateNeeds> {
         status.and_then(|status| status.waiting).is_some_and(|waiting| {
             waiting
                 .iter()
-                .any(|update| !matches!(update.kind, WaitingKind::Other | WaitingKind::Unknown))
+                .any(|update| update.kind.is_fix() && update.kind != WaitingKind::Unknown)
         })
     });
     let last = ServerChange::query()

@@ -28,6 +28,7 @@ use crate::php::{self, Php, dpkg_is_busy};
 use crate::registry::{self, Record};
 use crate::system::timer;
 
+pub mod keys;
 mod waiting;
 
 const STATE: &str = "/var/lib/sokmo/updates.json";
@@ -159,10 +160,12 @@ pub fn configure(host: &impl Host) -> Result<()> {
         (HOOK_PATH, Some(HOOK)),
     ];
     timer(host, "sokmo-updates.timer", files, None)?;
-    if host.config(STATE)?.is_none() {
+    let (renewed, result) = keys::renew(host, now()?);
+    // With a new key, a source that could not be read is there again.
+    if host.config(STATE)?.is_none() || renewed {
         host.exec(SYSTEMCTL, &["--no-block", "start", "sokmo-updates.service"])?;
     }
-    Ok(())
+    result
 }
 
 /// Whether a database program still runs files that an update replaced, so a restart has a purpose.
@@ -203,6 +206,8 @@ struct Target {
     name: String,
     /// The start of the names of its lists, one for each suite.
     lists: Vec<String>,
+    /// One for each suite too: a file can have the sources of several makers.
+    kinds: Vec<SourceKind>,
 }
 
 struct Updates<'a, H> {
@@ -256,7 +261,12 @@ impl<'a, H: Host> Updates<'a, H> {
         let before = self.state()?.map(|state| state.sources).unwrap_or_default();
         // Held to the end, so apt's own daily work waits for this look, as this one waits for it.
         let daily = self.daily()?;
+        // Someone can have removed one since the last start of the agent.
+        if let (_, Err(error)) = keys::renew(self.host, now()?) {
+            eprintln!("{error:#}");
+        }
         let mut sources = Vec::new();
+        let mut there = Vec::new();
         for file in self.source_files()? {
             let target = match self.target(&file) {
                 Ok(Some(target)) => target,
@@ -266,8 +276,11 @@ impl<'a, H: Host> Updates<'a, H> {
                     kind: SourceKind::Other,
                     name: file.rsplit('/').next().unwrap_or(&file).into(),
                     lists: Vec::new(),
+                    kinds: Vec::new(),
                 },
             };
+            there.extend(&target.kinds);
+            let last = before.iter().find(|read| read.file == file).map(|read| &read.source);
             let problem = if daily.is_none() {
                 Some(SourceProblem::Busy)
             } else if target.lists.is_empty() {
@@ -275,26 +288,31 @@ impl<'a, H: Host> Updates<'a, H> {
             } else {
                 self.read(&file, &target)?
             };
+            let problem = match problem {
+                // This says nothing new about a source that failed before.
+                Some(SourceProblem::Busy) => last.and_then(|last| last.problem).or(problem),
+                _ => problem,
+            };
             let read_at = if problem.is_none() {
                 Some(now()?)
             } else {
-                before
-                    .iter()
-                    .find(|read| read.file == file)
-                    .and_then(|read| read.source.read_at)
+                last.and_then(|last| last.read_at)
             };
+            let source = fs::read_to_string(&file).unwrap_or_default();
             sources.push(Read {
-                file,
                 source: UpdateSource {
                     kind: target.kind,
                     name: target.name,
                     read_at,
                     problem,
+                    key_ends: keys::end(self.host, &source),
+                    agent_renews_key: keys::is_renewed(&file, &source),
                 },
+                file,
             });
         }
         for (kind, name) in self.expected()? {
-            if !sources.iter().any(|read| read.source.kind == kind) {
+            if !there.contains(&kind) {
                 sources.push(Read {
                     file: String::new(),
                     source: UpdateSource {
@@ -302,6 +320,8 @@ impl<'a, H: Host> Updates<'a, H> {
                         name: name.into(),
                         read_at: None,
                         problem: Some(SourceProblem::Missing),
+                        key_ends: None,
+                        agent_renews_key: false,
                     },
                 });
             }
@@ -485,6 +505,8 @@ impl<'a, H: Host> Updates<'a, H> {
                 "postgresql*",
                 "mysql-community-server",
                 "mariadb-server",
+                "nginx",
+                "caddy",
             ],
             &[],
             // 1: one of them was never installed.
@@ -495,7 +517,21 @@ impl<'a, H: Host> Updates<'a, H> {
                 .lines()
                 .any(|line| line.starts_with("installed ") && line.contains(mark))
         };
+        // Ubuntu has both too, with a revision in the version.
+        let version = |package: &str| {
+            installed.lines().find_map(|line| {
+                line.strip_prefix("installed ")?
+                    .strip_suffix(package)?
+                    .strip_suffix(' ')
+            })
+        };
         let mut expected = vec![(SourceKind::Ubuntu, "security.ubuntu.com")];
+        if version("nginx").is_some_and(|version| version.contains('~') && !version.contains("ubuntu")) {
+            expected.push((SourceKind::Nginx, NGINX_HOST));
+        }
+        if version("caddy").is_some_and(|version| !version.contains('-')) {
+            expected.push((SourceKind::Caddy, CADDY_HOST));
+        }
         if has(waiting::PHP_MARK) {
             expected.push((SourceKind::Php, PHP_HOST));
         }
@@ -839,6 +875,10 @@ const PHP_HOST: &str = "packages.sury.org";
 const POSTGRESQL_HOST: &str = "apt.postgresql.org";
 const MYSQL_HOST: &str = "repo.mysql.com";
 const MARIADB_HOST: &str = "deb.mariadb.org";
+const NGINX_HOST: &str = "nginx.org";
+/// Many others have packages there too, each in a folder of its own.
+const CADDY_HOST: &str = "dl.cloudsmith.io";
+const CADDY_FOLDER: &str = "/public/caddy/";
 
 pub fn now() -> Result<u64> {
     Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())
@@ -971,7 +1011,8 @@ fn main_pids(output: &str) -> BTreeMap<&str, u32> {
 /// apt also names every index it could want, such as `Packages` for each architecture. Only the
 /// signed file is there for certain, once for each suite.
 fn target(output: &str) -> Result<Option<Target>> {
-    let mut hosts = Vec::new();
+    let mut names = Vec::new();
+    let mut kinds = Vec::new();
     let mut lists = Vec::new();
     for line in output.lines().filter(|line| line.starts_with('\'')) {
         let (uri, rest) = line[1..].split_once("' ").context("Unexpected output of apt")?;
@@ -991,35 +1032,40 @@ fn target(output: &str) -> Result<Option<Target>> {
         };
         let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
         let host = host.split(':').next().unwrap_or(host);
-        hosts.push((host.to_owned(), is_ubuntu_security(folder)));
+        names.push(host.to_owned());
+        kinds.push(source_kind(host, folder));
         lists.push(
             name.trim_end_matches("InRelease")
                 .trim_end_matches("Release")
                 .to_owned(),
         );
     }
-    let Some((first, _)) = hosts.first() else {
+    if names.is_empty() {
         return Ok(None);
-    };
+    }
     ensure!(lists.iter().all(|start| !start.is_empty()), "Unexpected output of apt");
-    let (kind, name) = if let Some((host, _)) = hosts.iter().find(|(_, security)| *security) {
-        (SourceKind::Ubuntu, host)
-    } else {
-        let kind = match first.as_str() {
-            PHP_HOST => SourceKind::Php,
-            POSTGRESQL_HOST => SourceKind::Postgresql,
-            MYSQL_HOST => SourceKind::Mysql,
-            MARIADB_HOST => SourceKind::Mariadb,
-            "apt.sokmo.io" => SourceKind::Sokmo,
-            _ => SourceKind::Other,
-        };
-        (kind, first)
-    };
+    // Beside other sources, the one with the security updates of Ubuntu gives the file its name.
+    let at = kinds.iter().position(|kind| *kind == SourceKind::Ubuntu).unwrap_or(0);
     Ok(Some(Target {
-        kind,
-        name: name.clone(),
+        kind: kinds[at],
+        name: names.swap_remove(at),
         lists,
+        kinds,
     }))
+}
+
+fn source_kind(host: &str, folder: &str) -> SourceKind {
+    match host {
+        _ if is_ubuntu_security(folder) => SourceKind::Ubuntu,
+        PHP_HOST => SourceKind::Php,
+        POSTGRESQL_HOST => SourceKind::Postgresql,
+        MYSQL_HOST => SourceKind::Mysql,
+        MARIADB_HOST => SourceKind::Mariadb,
+        NGINX_HOST => SourceKind::Nginx,
+        CADDY_HOST if folder.starts_with(&CADDY_FOLDER[1..]) => SourceKind::Caddy,
+        "apt.sokmo.io" => SourceKind::Sokmo,
+        _ => SourceKind::Other,
+    }
 }
 
 /// Whether the folder of a list is `…/dists/<codename>-security/…`, on any mirror.
@@ -1044,7 +1090,10 @@ fn problem(succeeded: bool, errors: &str) -> Option<SourceProblem> {
         return None;
     }
     Some(
-        if errors.contains("Release file") && has(&["is expired", "not valid yet"]) {
+        // `Repository '…' changed its 'Origin' value from '…' to '…'`
+        if errors.contains(" changed its '") {
+            SourceProblem::Renamed
+        } else if errors.contains("Release file") && has(&["is expired", "not valid yet"]) {
             SourceProblem::Expired
         } else if has(&[
             "GPG error",

@@ -8,7 +8,7 @@ import { copyText } from '@/components/Ident';
 import { formatNumber, plural } from '@/lib/format';
 import type { SiteUnit } from '@/types/models';
 
-export type FixKind = 'restart' | 'updates' | 'services' | 'disk';
+export type FixKind = 'restart' | 'updates' | 'rename' | 'agent' | 'services' | 'disk';
 
 const NAMED = 5;
 
@@ -30,6 +30,16 @@ const fixes: Record<FixKind, { remote: string; title: (server: string) => string
         remote: 'sudo apt-get update && sudo apt-get upgrade -y',
         title: (server) => `Install the updates on ${server}`,
         effect: 'It installs every waiting package, also those the server leaves to you. Services that use an updated library may restart for a second, and a new kernel needs a restart of the server after.',
+    },
+    rename: {
+        remote: 'sudo apt-get update --allow-releaseinfo-change',
+        title: (server) => `Accept the new name on ${server}`,
+        effect: 'Run it only if the maker of the source announced the change. It accepts the new name of every source of the server, and reads them all again.',
+    },
+    agent: {
+        remote: 'sudo apt-get update && sudo apt-get install --only-upgrade -y sokmo-agent',
+        title: (server) => `Update sokmo-agent on ${server}`,
+        effect: 'A newer sokmo-agent brings the current keys of the package sources that Sokmo set up. The server also installs it by itself, within about a day.',
     },
     services: {
         remote: 'sudo needrestart -r a',

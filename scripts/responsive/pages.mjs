@@ -1568,6 +1568,63 @@ const databasePages = [
     },
 ];
 
+/** The "Updates" row with nothing to do, one program and eight, with every kind of state. */
+function updateRows(path) {
+    const now = new Date().toISOString();
+    const wait = (kind, installer, more) => ({ kind, packages: 1, fix: true, installer, ...more });
+    const source = (kind, name, more) => ({
+        kind,
+        name,
+        read_at: now,
+        problem: null,
+        current: true,
+        agent_renews_key: true,
+        ...more,
+    });
+    const caddy = wait('caddy', 'person', { release: '2.11.9' });
+    const states = {
+        none: { state: 'up_to_date' },
+        single: { state: 'behind', waiting: [caddy] },
+        eight: {
+            state: 'unknown',
+            reason: 'source',
+            waiting: [
+                wait('php', 'server', { program: '8.4', release: '8.4.29', packages: 14 }),
+                wait('nginx', 'person', { release: '1.30.9', packages: 2 }),
+                caddy,
+                wait('ubuntu_security', 'server', { packages: 12 }),
+                wait('kernel', 'server', { packages: 3 }),
+                { kind: 'other', packages: 23, fix: false, installer: 'person' },
+            ],
+            sources: [
+                source('postgresql', 'apt.postgresql.org', { read_at: before, problem: 'renamed', current: false }),
+                source('nginx', 'nginx.org', {
+                    read_at: before,
+                    problem: 'unreachable',
+                    current: false,
+                    key_ends_at: soon,
+                }),
+                source('other', 'packages.warehouse-synchronisation.europe.acme-logistics.example.com', {
+                    read_at: before,
+                    problem: 'signature',
+                    current: false,
+                    key_ends_at: before,
+                    agent_renews_key: false,
+                }),
+            ],
+        },
+    };
+    const reading = { at: now, reboot_required: false, uptime_seconds: 7_776_000 };
+    return Object.entries(states).map(([name, updates]) => ({
+        name: `server-updates-rows-${name}`,
+        path,
+        props: {
+            reading,
+            updates: { reason: null, looked_at: now, sources: [], waiting: [], old_files: [], skipped: 0, ...updates },
+        },
+    }));
+}
+
 export function pages({
     longSite,
     shop,
@@ -2017,6 +2074,7 @@ export function pages({
                 },
             },
         })),
+        ...updateRows(`/servers/${longServer}/updates`),
         { name: 'server-updates-one', path: `/servers/${longServer}/updates`, props: { installs: oneInstall } },
         {
             name: 'server-updates-older-agent',

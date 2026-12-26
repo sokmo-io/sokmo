@@ -207,6 +207,88 @@ async fn what_waits_and_what_is_old_is_named(app: Application) -> laravel::Resul
 }
 
 #[laravel::test]
+async fn a_web_server_that_waits_for_a_person_is_named(app: Application) -> laravel::Result<()> {
+    let (owner, team) = support::owner().await?;
+    let server = server(&team, Some("0.17.0")).await?;
+    let nginx = json!({"kind": "nginx", "release": "1.30.9", "packages": 2});
+    let caddy = json!({"kind": "caddy", "release": "2.11.9", "packages": 1, "by_hand": true});
+    let agent = json!({"kind": "sokmo", "packages": 1});
+    for (waiting, state, note) in [
+        (json!([agent]), "up_to_date", Value::Null),
+        (json!([nginx, agent]), "behind", json!("waiting")),
+        (json!([nginx, caddy]), "behind", json!("by_hand")),
+    ] {
+        store(&server, with(json!({"waiting": waiting})), 0).await?;
+        assert_eq!(says(&app, &owner, &server).await, (json!(state), Value::Null, note));
+    }
+    // The pages do not decide it again.
+    let other = json!({"kind": "other", "packages": 4});
+    let later = json!({"kind": "from_a_newer_agent", "packages": 1});
+    store(
+        &server,
+        with(json!({"waiting": [nginx, caddy, agent, other, later]})),
+        0,
+    )
+    .await?;
+    let page = app
+        .get(format!("/servers/{}", server.public_id))
+        .acting_as(&owner)
+        .await;
+    for (at, fix, installer) in [
+        (0, true, json!("server")),
+        (1, true, json!("person")),
+        (2, false, json!("server")),
+        (3, false, json!("person")),
+        (4, true, Value::Null),
+    ] {
+        assert_eq!(prop(&page, &format!("updates.waiting.{at}.fix")), fix, "{at}");
+        assert_eq!(
+            prop(&page, &format!("updates.waiting.{at}.installer")),
+            installer,
+            "{at}"
+        );
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_source_that_fails_now_or_loses_its_key_soon_is_shown(app: Application) -> laravel::Result<()> {
+    let (owner, team) = support::owner().await?;
+    let server = server(&team, Some("0.17.0")).await?;
+    // It was read 2 hours before, so only the problem says that it cannot be read now.
+    let mut report = fine();
+    report["sources"][1]["problem"] = json!("unreachable");
+    store(&server, report, 0).await?;
+    assert_eq!(
+        says(&app, &owner, &server).await,
+        (json!("unknown"), json!("source"), json!("unknown"))
+    );
+
+    let ends = |days: i64| {
+        let mut report = fine();
+        report["sources"][1]["key_ends"] = json!(report["now"].as_i64().unwrap() + days * 24 * HOUR);
+        report["sources"][1]["agent_renews_key"] = json!(true);
+        report
+    };
+    for (days, shown) in [(70, 0), (40, 1)] {
+        store(&server, ends(days), 0).await?;
+        assert_eq!(says(&app, &owner, &server).await.0, "up_to_date", "{days}");
+        let page = app
+            .get(format!("/servers/{}", server.public_id))
+            .acting_as(&owner)
+            .await;
+        let sources = prop(&page, "updates.sources");
+        assert_eq!(sources.as_array().unwrap().len(), shown, "{sources}");
+        if shown == 1 {
+            assert_eq!(sources[0]["name"], "packages.sury.org");
+            assert!(sources[0]["key_ends_at"].is_string(), "{sources}");
+            assert_eq!(sources[0]["agent_renews_key"], true);
+        }
+    }
+    Ok(())
+}
+
+#[laravel::test]
 async fn an_answer_from_the_future_is_kept_and_counted(app: Application) -> laravel::Result<()> {
     let remote = support::FakeRemote::new();
     let runner = remote.runner();

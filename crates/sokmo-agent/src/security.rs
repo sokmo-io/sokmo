@@ -645,7 +645,8 @@ fn seconds(text: &str) -> Option<u32> {
     number.parse::<u32>().ok()?.checked_mul(unit)
 }
 
-fn automatic_updates(host: &impl Host) -> Result<bool> {
+/// Whether apt's nightly work installs anything, by its settings in force.
+pub fn automatic_updates(host: &impl Host) -> Result<bool> {
     let dump = exec(host, "3", "/usr/bin/apt-config", &["dump", "APT::Periodic"], &[0])?;
     let setting = |key: &str| {
         dump.lines().find_map(|line| {

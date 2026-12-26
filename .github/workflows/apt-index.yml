@@ -39,3 +39,15 @@ jobs:
               env:
                   GH_TOKEN: ${{ github.token }}
               run: bash scripts/check-agent-release.sh
+
+    keys:
+        name: Keys of the package sources
+        runs-on: ubuntu-24.04
+        timeout-minutes: 5
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  persist-credentials: false
+
+            - name: Compare with the makers
+              run: bash scripts/check-source-keys.sh

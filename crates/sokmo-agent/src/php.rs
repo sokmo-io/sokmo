@@ -25,9 +25,9 @@ use crate::system::{install_files, role};
 /// From https://packages.sury.org/php/apt.gpg. It expires on 4 February 2028.
 const KEY: &str = include_str!("php/deb.sury.org.asc");
 const FINGERPRINT: &str = "15058500A0235D97F5D10063B188E2B695BD4743";
-const KEY_PATH: &str = "/usr/share/keyrings/sokmo-php.asc";
+pub const KEY_PATH: &str = "/usr/share/keyrings/sokmo-php.asc";
 
-const SOURCE_PATH: &str = "/etc/apt/sources.list.d/sokmo-php.sources";
+pub const SOURCE_PATH: &str = "/etc/apt/sources.list.d/sokmo-php.sources";
 
 /// The source has many more packages, such as web servers. libpcre2 is newer there than in Ubuntu,
 /// and PHP needs that. Above 500, so Ubuntu's own PHP never takes turns with this one.
@@ -733,21 +733,7 @@ fn write_source(host: &impl Host, check: impl FnOnce(bool) -> Result<()>) -> Res
 
 /// Whether a built-in key is one key, the expected one.
 pub fn check_key(host: &impl Host, key: &str, fingerprint: &str) -> Result<()> {
-    let home = tempfile::tempdir()?;
-    let home = home.path().to_str().context("Invalid temporary directory")?;
-    let listing = host.run(
-        "/usr/bin/gpg",
-        &[
-            "--batch",
-            "--homedir",
-            home,
-            "--no-keyring",
-            "--show-keys",
-            "--with-colons",
-        ],
-        key.as_bytes(),
-        &[0],
-    )?;
+    let listing = crate::updates::keys::listing(host, None, key.as_bytes())?;
     let fields = |kind: &'static str| {
         listing
             .lines()

@@ -14,6 +14,8 @@ const ONE: &str = "1 upgraded, 0 newly installed, 0 to remove and 0 not upgraded
 Inst php8.4-cli [8.4.28-1+debsuryorg24.04.1+1] (8.4.29-1+debsuryorg24.04.1+1 noble [amd64])\n";
 const DOWN: &str = "E: Failed to fetch https://packages.sury.org/php/dists/noble/InRelease  Could not connect\n";
 
+const LOCKED: &str = "E: Could not get lock /var/lib/apt/lists/lock. It is held by process 7 (apt-get)";
+
 struct Server {
     files: RefCell<HashMap<String, String>>,
     /// What `--print-uris` says about a file with sources.
@@ -30,6 +32,8 @@ struct Server {
     meanwhile: RefCell<Option<Box<dyn FnOnce()>>>,
     reject: Cell<&'static str>,
     calls: RefCell<Vec<String>>,
+    /// The files that are no text.
+    data: RefCell<Vec<String>>,
 }
 
 impl Server {
@@ -44,11 +48,15 @@ impl Server {
 
 impl Host for Server {
     fn exists(&self, path: &str) -> Result<bool> {
-        Ok(self.files.borrow().contains_key(path))
+        Ok(path == "/usr/bin/unattended-upgrade" || self.files.borrow().contains_key(path))
     }
 
     fn config(&self, path: &str) -> Result<Option<String>> {
         Ok(self.files.borrow().get(path).cloned())
+    }
+
+    fn config_lossy(&self, path: &str) -> Result<Option<String>> {
+        self.config(path)
     }
 
     fn install(&self, path: &str, content: Option<&str>) -> Result<()> {
@@ -56,6 +64,11 @@ impl Host for Server {
             Some(text) => self.files.borrow_mut().insert(path.into(), text.into()),
             None => self.files.borrow_mut().remove(path),
         };
+        Ok(())
+    }
+
+    fn install_data(&self, path: &str, _: &[u8]) -> Result<()> {
+        self.data.borrow_mut().push(path.into());
         Ok(())
     }
 
@@ -79,6 +92,14 @@ impl Host for Server {
                 .unwrap_or_default(),
             php::APT_GET => self.plan.get().into(),
             "/usr/bin/dpkg-query" => self.installed.get().into(),
+            "/usr/bin/gpg" => "pub:-:3072:1:B188E2B695BD4743:1552904095:1833274803::-:::scESC::::::23::0:
+fpr:::::::::15058500A0235D97F5D10063B188E2B695BD4743:\n"
+                .into(),
+            "/usr/bin/apt-config" => "Unattended-Upgrade::Origins-Pattern:: \"origin=deb.sury.org\";\n".into(),
+            "/usr/bin/timeout" if args.contains(&"APT::Periodic") => {
+                "APT::Periodic::Unattended-Upgrade \"1\";\n".into()
+            }
+            "/usr/bin/timeout" => "enabled\n".into(),
             SYSTEMCTL if args.contains(&"--timestamp=unix") => self.states.borrow().clone(),
             SYSTEMCTL if args[0] == "show" => self.mains.get().into(),
             SYSTEMCTL if args[0] == "is-enabled" => "enabled\n".into(),
@@ -160,6 +181,7 @@ impl Fixture {
                 meanwhile: RefCell::default(),
                 reject: Cell::new(""),
                 calls: RefCell::default(),
+                data: RefCell::default(),
             },
             dir,
         };
@@ -351,12 +373,15 @@ fn a_source_that_cannot_be_read_keeps_the_time_of_its_last_good_look() {
             "E: Release file for https://packages.sury.org/php/dists/noble/InRelease is expired (invalid since 3d).",
             SourceProblem::Expired,
         ),
-        (false, "E: Something new", SourceProblem::Unreadable),
         (
             false,
-            "E: Could not get lock /var/lib/apt/lists/lock. It is held by process 7 (apt-get)",
-            SourceProblem::Busy,
+            "E: Repository 'https://packages.sury.org/php noble InRelease' changed its 'Origin' value from \
+             'deb.sury.org' to 'packages.sury.org'",
+            SourceProblem::Renamed,
         ),
+        (false, "E: Something new", SourceProblem::Unreadable),
+        // apt at work says nothing new about a source that failed before.
+        (false, LOCKED, SourceProblem::Unreadable),
     ] {
         fixture
             .server
@@ -368,6 +393,7 @@ fn a_source_that_cannot_be_read_keeps_the_time_of_its_last_good_look() {
         assert_eq!(source.problem, Some(expected), "{errors}");
         assert_eq!(source.read_at, before);
         assert_eq!(fixture.found(SourceKind::Ubuntu).problem, None);
+        assert_eq!(fixture.status().state(0), UpdatesState::Unknown, "{errors}");
     }
     // A harmless warning is not a failed look.
     let warning = (
@@ -377,6 +403,15 @@ fn a_source_that_cannot_be_read_keeps_the_time_of_its_last_good_look() {
     fixture.server.broken.borrow_mut().insert("sokmo-php.sources", warning);
     fixture.updates().look().unwrap();
     assert_eq!(fixture.found(SourceKind::Php).problem, None);
+    // After a good look, a busy one changes nothing.
+    fixture
+        .server
+        .broken
+        .borrow_mut()
+        .insert("sokmo-php.sources", (false, LOCKED));
+    fixture.updates().look().unwrap();
+    assert_eq!(fixture.found(SourceKind::Php).problem, Some(SourceProblem::Busy));
+    assert_eq!(fixture.status().state(0), UpdatesState::UpToDate);
 }
 
 #[test]
@@ -550,6 +585,142 @@ fn an_installed_mysql_or_mariadb_needs_its_source() -> Result<()> {
     // Every panel knows this word, and tells the two by the name of the unit.
     assert_eq!(service_kind("mariadb.service"), OldFilesKind::Mysql);
     Ok(())
+}
+
+#[test]
+fn an_installed_web_server_needs_its_source() -> Result<()> {
+    let fixture = Fixture::new();
+    let expected = |installed| {
+        fixture.server.installed.set(installed);
+        fixture.updates().expected()
+    };
+    let nginx = (SourceKind::Nginx, "nginx.org");
+    let caddy = (SourceKind::Caddy, "dl.cloudsmith.io");
+    assert!(expected("installed 1.30.9-1~noble nginx\n")?.contains(&nginx));
+    assert!(expected("installed 2.11.9 caddy\n")?.contains(&caddy));
+    // The ones of Ubuntu come from Ubuntu.
+    for installed in [
+        "installed 1.24.0-2ubuntu7.23 nginx\n",
+        "installed 2.6.2-6 caddy\n",
+        "installed 2.6.2-6ubuntu0.24.04.3 caddy\n",
+        "config-files 1.30.9-1~noble nginx\n",
+        "installed 1.30.9+0.9.4-1~noble nginx-module-njs\n",
+    ] {
+        assert_eq!(expected(installed)?.len(), 1, "{installed}");
+    }
+    Ok(())
+}
+
+/// Somebody can keep all sources in one file.
+#[test]
+fn a_source_that_shares_a_file_is_not_missing() -> Result<()> {
+    let fixture = Fixture::new();
+    fixture.source(
+        "ubuntu.sources",
+        &[
+            "http://security.ubuntu.com/ubuntu/dists/noble-security/InRelease",
+            "https://nginx.org/packages/ubuntu/dists/noble/InRelease",
+        ],
+    );
+    fixture
+        .server
+        .installed
+        .set("installed 1.30.9-1~noble nginx\ninstalled 2.11.9 caddy\n");
+    fixture.updates().look()?;
+    let missing: Vec<SourceKind> = fixture
+        .status()
+        .sources
+        .iter()
+        .filter(|source| source.problem == Some(SourceProblem::Missing))
+        .map(|source| source.kind)
+        .collect();
+    assert_eq!(missing, [SourceKind::Caddy]);
+    Ok(())
+}
+
+#[test]
+fn the_sources_of_web_servers_have_their_kind() {
+    let kind = |address| {
+        let found = target(&uri(address)).unwrap().unwrap();
+        (found.kind, found.name)
+    };
+    assert_eq!(
+        kind("https://nginx.org/packages/ubuntu/dists/noble/InRelease"),
+        (SourceKind::Nginx, "nginx.org".into())
+    );
+    assert_eq!(
+        kind("https://dl.cloudsmith.io/public/caddy/stable/deb/debian/dists/any-version/InRelease"),
+        (SourceKind::Caddy, "dl.cloudsmith.io".into())
+    );
+    assert_eq!(
+        kind("https://dl.cloudsmith.io/public/example/stable/deb/debian/dists/any-version/InRelease").0,
+        SourceKind::Other
+    );
+}
+
+/// Every word about updates that came with 0.17.0, in one answer that the panel's own test reads.
+#[test]
+fn an_answer_names_the_web_servers_and_who_installs_them() {
+    let fixture = Fixture::new();
+    fixture.source(
+        "nginx.list",
+        &["https://nginx.org/packages/ubuntu/dists/noble/InRelease"],
+    );
+    fixture.source(
+        "caddy-stable.list",
+        &["https://dl.cloudsmith.io/public/caddy/stable/deb/debian/dists/any-version/InRelease"],
+    );
+    fixture.server.broken.borrow_mut().insert(
+        "nginx.list",
+        (
+            false,
+            "E: Repository 'https://nginx.org/packages/ubuntu noble InRelease' changed its 'Origin' value from 'a' to 'b'",
+        ),
+    );
+    let php = fixture.dir.path().join("etc/sources.list.d/sokmo-php.sources");
+    fs::write(php, "Types: deb\nSigned-By: /usr/share/keyrings/sokmo-php.asc\n").unwrap();
+    fixture.server.plan.set(
+        "3 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.
+Inst nginx [1.30.8-1~noble] (1.30.9-1~noble nginx:stable [amd64])
+Inst caddy [2.11.8] (2.11.9 source=none:any-version [amd64])
+Inst sokmo-agent [0.15.0] (0.16.0 Sokmo:stable [amd64])\n",
+    );
+    fixture.updates().look().unwrap();
+    assert_eq!(fixture.found(SourceKind::Nginx).problem, Some(SourceProblem::Renamed));
+    assert_eq!(fixture.found(SourceKind::Php).key_ends, Some(1_833_274_803));
+    let status = fixture.status();
+    let waiting: Vec<_> = status.waiting.iter().flat_map(|all| all.iter()).collect();
+    assert_eq!(
+        waiting.iter().map(|one| (one.kind, one.by_hand)).collect::<Vec<_>>(),
+        [
+            (WaitingKind::Nginx, true),
+            (WaitingKind::Caddy, true),
+            (WaitingKind::Sokmo, false)
+        ]
+    );
+    keep("updates-status.web-servers", &status);
+}
+
+#[test]
+fn a_look_puts_a_missing_key_back_and_says_when_a_key_ends() {
+    let fixture = Fixture::new();
+    let source = "# Managed by Sokmo. The stable branch.\ndeb \
+                  [signed-by=/usr/share/keyrings/nginx-archive-keyring.gpg] https://nginx.org/packages/ubuntu noble nginx\n";
+    let file = fixture.dir.path().join("etc/sources.list.d/sokmo-php.sources");
+    fs::write(file, "Types: deb\nSigned-By: /usr/share/keyrings/sokmo-php.asc\n").unwrap();
+    fixture
+        .server
+        .install("/etc/apt/sources.list.d/nginx.list", Some(source))
+        .unwrap();
+    fixture.updates().look().unwrap();
+    assert_eq!(
+        fixture.server.data.take(),
+        ["/usr/share/keyrings/nginx-archive-keyring.gpg"]
+    );
+    let php = fixture.found(SourceKind::Php);
+    assert_eq!((php.key_ends, php.agent_renews_key), (Some(1_833_274_803), true));
+    assert!(!fixture.found(SourceKind::Ubuntu).agent_renews_key);
+    assert_eq!(fixture.found(SourceKind::Ubuntu).key_ends, None);
 }
 
 #[test]
@@ -1085,6 +1256,24 @@ fn every_server_gets_the_timer_and_the_hook_once() {
     fixture.server.install(STATE, Some("{}")).unwrap();
     configure(&fixture.server).unwrap();
     assert!(fixture.changes().is_empty());
+    // With a new key, nobody waits for the next look.
+    let source = "# Managed by Sokmo.\ndeb [signed-by=/usr/share/keyrings/nginx-archive-keyring.gpg] x y z\n";
+    fixture
+        .server
+        .install("/etc/apt/sources.list.d/nginx.list", Some(source))
+        .unwrap();
+    // Also when another key fails: at the next try, this one is no change any more.
+    let postgresql = "/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc";
+    let source = format!("# Managed by Sokmo.\nSigned-By: {postgresql}\n");
+    for (path, text) in [
+        ("/etc/apt/sources.list.d/pgdg.sources", &*source),
+        (postgresql, "a key"),
+    ] {
+        fixture.server.install(path, Some(text)).unwrap();
+    }
+    fixture.server.reject.set(postgresql);
+    assert!(configure(&fixture.server).is_err());
+    assert_eq!(fixture.changes(), ["--no-block start sokmo-updates.service"]);
 }
 
 #[test]

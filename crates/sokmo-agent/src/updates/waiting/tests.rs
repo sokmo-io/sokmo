@@ -21,6 +21,41 @@ const TAIL: &str = "Inst libc6 [2.39-0ubuntu8.5] (2.39-0ubuntu8.6 Ubuntu:24.04/n
 const MYSQL: &str =
     "Inst mysql-community-server [9.7.3-1ubuntu24.04] (9.7.4.1-1ubuntu24.04 MySQL:repo.mysql.com [amd64])";
 
+// From 2026-12-26. The words of Nginx's source are from its Release file.
+const CADDY: &str = "Inst caddy [2.11.8] (2.11.9 source=none:any-version [amd64])";
+const NGINX: &str = "Inst nginx [1.30.8-1~noble] (1.30.9-1~noble nginx:stable [amd64])";
+const NJS: &str = "Inst nginx-module-njs [1.30.8+0.9.4-1~noble] (1.30.9+0.9.4-1~noble nginx:stable [amd64])";
+const AGENT: &str = "Inst sokmo-agent [0.15.0] (0.16.0 Sokmo:stable [amd64])";
+
+// `apt-config dump Unattended-Upgrade` of a server with PostgreSQL, 2026-12-26.
+const RULES: &str = r#"Unattended-Upgrade "";
+Unattended-Upgrade::Allowed-Origins "";
+Unattended-Upgrade::Allowed-Origins:: "${distro_id}:${distro_codename}";
+Unattended-Upgrade::Allowed-Origins:: "${distro_id}:${distro_codename}-security";
+Unattended-Upgrade::Allowed-Origins:: "${distro_id}ESM:${distro_codename}-infra-security";
+Unattended-Upgrade::Origins-Pattern "";
+Unattended-Upgrade::Origins-Pattern:: "origin=Sokmo,codename=stable";
+Unattended-Upgrade::Origins-Pattern:: "origin=apt.postgresql.org,codename=${distro_codename}-pgdg";
+Unattended-Upgrade::Origins-Pattern:: "origin=deb.sury.org,codename=${distro_codename}";
+Unattended-Upgrade::Origins-Pattern:: "origin=MySQL,codename=${distro_codename}";
+Unattended-Upgrade::Origins-Pattern:: "origin=MariaDB,codename=${distro_codename}";
+"#;
+
+fn waiting(lines: &[&str], rules: &'static str, nightly: &'static str) -> Vec<WaitingUpdate> {
+    let summary = format!(
+        "{} upgraded, 0 newly installed, 0 to remove and 0 not upgraded.",
+        lines.len()
+    );
+    count(&Apt {
+        plan: output(lines, &summary),
+        policy: String::new(),
+        state: "",
+        rules,
+        nightly,
+    })
+    .unwrap()
+}
+
 fn output(lines: &[&str], summary: &str) -> String {
     let mut text =
         String::from("Reading package lists...\nBuilding dependency tree...\nReading state information...\n");
@@ -47,6 +82,7 @@ fn waits(kind: WaitingKind, program: Option<&str>, release: Option<&str>, packag
         program: program.map(String::from),
         release: release.map(String::from),
         packages,
+        by_hand: false,
     }
 }
 
@@ -54,20 +90,30 @@ struct Apt {
     plan: String,
     policy: String,
     state: &'static str,
+    rules: &'static str,
+    /// `APT::Periodic::Unattended-Upgrade`.
+    nightly: &'static str,
 }
 
 impl Host for Apt {
-    fn exists(&self, _: &str) -> Result<bool> {
-        Ok(false)
+    fn exists(&self, path: &str) -> Result<bool> {
+        // The file of our setup can be there with every line switched off.
+        Ok(path == "/etc/apt/apt.conf.d/52sokmo-nginx" || path == "/usr/bin/unattended-upgrade")
     }
 
     fn config(&self, path: &str) -> Result<Option<String>> {
         Ok((path == "/var/lib/sokmo/database.json" && !self.state.is_empty()).then(|| self.state.into()))
     }
 
-    fn run(&self, program: &str, _: &[&str], _: &[u8], _: &[i32]) -> Result<String> {
+    fn run(&self, program: &str, args: &[&str], _: &[u8], _: &[i32]) -> Result<String> {
         Ok(if program == APT_GET {
             self.plan.clone()
+        } else if args.contains(&"APT::Periodic") {
+            format!("APT::Periodic::Unattended-Upgrade \"{}\";\n", self.nightly)
+        } else if args.contains(&"Unattended-Upgrade") {
+            self.rules.into()
+        } else if args.contains(&"is-enabled") {
+            "enabled\n".into()
         } else {
             self.policy.clone()
         })
@@ -84,7 +130,14 @@ fn only_a_database_of_sokmo_gets_its_updates_by_itself() {
             "1 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.",
         );
         let policy = String::new();
-        let waiting = count(&Apt { plan, policy, state }).unwrap();
+        let waiting = count(&Apt {
+            plan,
+            policy,
+            state,
+            rules: RULES,
+            nightly: "1",
+        })
+        .unwrap();
         waiting.into_iter().map(|update| update.kind).collect::<Vec<_>>()
     };
     let of_mariadb = r#"{"kind":"mariadb","version":"12.3"}"#;
@@ -95,6 +148,83 @@ fn only_a_database_of_sokmo_gets_its_updates_by_itself() {
         [WaitingKind::Mysql]
     );
     assert_eq!(kinds(MYSQL, of_mariadb), [WaitingKind::Other]);
+}
+
+/// The web server faces the internet, so its updates are no "other packages".
+#[test]
+fn a_web_server_counts_and_says_who_installs_it() {
+    let nginx = |by_hand| WaitingUpdate {
+        by_hand,
+        ..waits(WaitingKind::Nginx, None, Some("1.30.9"), 2)
+    };
+    let caddy = |by_hand| WaitingUpdate {
+        by_hand,
+        ..waits(WaitingKind::Caddy, None, Some("2.11.9"), 1)
+    };
+    let with = |rule: &str| format!("{RULES}{rule}\n").leak() as &str;
+    assert_eq!(waiting(&[NJS, NGINX], RULES, "1"), [nginx(true)]);
+    let ours =
+        with(r#"Unattended-Upgrade::Origins-Pattern:: "origin=nginx,codename=${distro_codename},suite=stable";"#);
+    assert_eq!(waiting(&[NJS, NGINX], ours, "1"), [nginx(false)]);
+    assert_eq!(waiting(&[NGINX, NJS], ours, "1"), [nginx(false)]);
+    assert_eq!(waiting(&[CADDY], ours, "1"), [caddy(true)]);
+    // Somebody can add a rule for it. Its source has no origin, so the rule names the address.
+    let own = with(r#"Unattended-Upgrade::Origins-Pattern:: "site=dl.cloudsmith.io";"#);
+    assert_eq!(waiting(&[CADDY], own, "1"), [caddy(false)]);
+    // The server installs its own agent.
+    assert_eq!(
+        waiting(&[AGENT, ORDINARY_24], RULES, "1"),
+        [
+            waits(WaitingKind::Sokmo, None, None, 1),
+            waits(WaitingKind::Other, None, None, 1)
+        ]
+    );
+    let ubuntu = "Inst caddy [2.6.2-6] (2.6.2-6ubuntu0.24.04.3 Ubuntu:24.04/noble-security [amd64])";
+    assert_eq!(kinds(&[ubuntu]), [WaitingKind::UbuntuSecurity]);
+}
+
+/// The file with a rule can be there and say nothing, and a later one can switch everything off.
+#[test]
+fn only_a_rule_in_force_installs_anything() {
+    let by_hand = |rules, nightly| -> Vec<bool> {
+        waiting(&[POSTGRESQL, TAIL, KERNEL], rules, nightly)
+            .iter()
+            .map(|update| update.by_hand)
+            .collect()
+    };
+    assert_eq!(by_hand(RULES, "1"), [false; 3]);
+    assert_eq!(by_hand(RULES, "0"), [true; 3]);
+    assert_eq!(by_hand("Unattended-Upgrade \"\";\n", "1"), [true; 3]);
+    let kept = format!("{RULES}Unattended-Upgrade::Package-Blacklist:: \"^postgresql\";\n").leak();
+    assert_eq!(by_hand(kept, "1"), [true, false, false]);
+}
+
+#[test]
+fn a_kept_back_web_server_gets_its_origin_from_the_policy() {
+    // Real output on Ubuntu 24.04.
+    let policy = "nginx:
+  Installed: 1.28.0-1~noble
+  Candidate: 1.30.9-1~noble
+  Version table:
+     1.30.9-1~noble 500
+        500 https://nginx.org/packages/ubuntu noble/nginx amd64 Packages
+     1.30.8-1~noble 500
+        500 https://nginx.org/packages/ubuntu noble/nginx amd64 Packages
+caddy:
+  Installed: 2.11.8
+  Candidate: 2.11.9
+  Version table:
+     2.11.9 500
+        500 https://dl.cloudsmith.io/public/caddy/stable/deb/debian any-version/main amd64 Packages
+ *** 2.11.8 100
+        100 /var/lib/dpkg/status
+";
+    let nginx = candidate(policy, "nginx", None).unwrap();
+    assert_eq!((nginx.kind, nginx.release.as_str()), (WaitingKind::Nginx, "1.30.9"));
+    assert_eq!(candidate(policy, "caddy", None).unwrap().kind, WaitingKind::Caddy);
+    // The same host has the packages of many others.
+    let other = policy.replace("public/caddy", "public/example");
+    assert_eq!(candidate(&other, "caddy", None).unwrap().kind, WaitingKind::Other);
 }
 
 /// Ubuntu fixes its own MariaDB, and the source of the maker has a newer version.
@@ -123,7 +253,14 @@ fn a_security_fix_for_the_database_of_a_person_is_never_hidden() {
     for plan in [planned, kept_back] {
         let kinds = |state| {
             let (plan, policy) = (plan.clone(), policy.to_owned());
-            let waiting = count(&Apt { plan, policy, state }).unwrap();
+            let waiting = count(&Apt {
+                plan,
+                policy,
+                state,
+                rules: RULES,
+                nightly: "1",
+            })
+            .unwrap();
             waiting.into_iter().map(|update| update.kind).collect::<Vec<_>>()
         };
         assert_eq!(kinds(""), [WaitingKind::UbuntuSecurity], "{plan}");
