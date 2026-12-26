@@ -8,6 +8,7 @@ pub mod backup_seals;
 pub mod backups;
 pub mod build_settings;
 pub mod builds;
+pub mod certificates;
 pub mod cloudflare;
 pub mod connect;
 pub mod database_answers;

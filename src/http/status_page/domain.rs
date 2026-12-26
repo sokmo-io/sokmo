@@ -7,6 +7,7 @@ use laravel::prelude::*;
 use laravel::time::Timestamp;
 use serde::Serialize;
 
+use crate::actions::certificates::{CertificateReason, OwnServer};
 use crate::actions::status_domains::{self, Target};
 use crate::models::{DomainState, StatusPage};
 use crate::services::dns::Resolver;
@@ -23,20 +24,38 @@ pub struct DomainView {
     unanswered: bool,
     /// Visitors use it now.
     live: bool,
+    /// Why there is no certificate yet, as far as the panel's own server knows it.
+    certificate: Option<CertificateReason>,
 }
 
 impl DomainView {
-    pub fn new(page: &StatusPage) -> Option<Self> {
-        Some(Self {
-            name: page.domain.clone()?,
+    pub async fn new(page: &StatusPage) -> laravel::Result<Option<Self>> {
+        let Some(name) = page.domain.clone() else {
+            return Ok(None);
+        };
+        let waits = page.published && page.domain_state == DomainState::Ready && page.domain_live_at.is_none();
+        Ok(Some(Self {
+            certificate: if waits {
+                no_certificate(&name, &page.domain_addresses.0).await?
+            } else {
+                None
+            },
+            name,
             state: page.domain_state,
             addresses: page.domain_addresses.0.clone(),
             checked_at: page.domain_checked_at,
             https_since: page.domain_https_since,
             unanswered: page.domain_unanswered_at.is_some(),
             live: page.own_address().is_some(),
-        })
+        }))
     }
+}
+
+async fn no_certificate(name: &str, found: &[IpAddr]) -> laravel::Result<Option<CertificateReason>> {
+    let Some(known) = laravel::resolve::<OwnServer>().await?.why(name).await else {
+        return Ok(None);
+    };
+    Ok(CertificateReason::new(known, &target().await?.known(), found))
 }
 
 /// What a DNS record has to name to reach this panel.

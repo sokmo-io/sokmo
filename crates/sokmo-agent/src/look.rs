@@ -235,12 +235,26 @@ fn login(host: &impl Host, site: &SiteTarget) -> Result<Option<LoginLook>> {
     Ok(Some(said.map_or(LoginLook::Unknown, |said| address.read(&said))))
 }
 
+/// A line of the journal as JSON.
 #[derive(Deserialize)]
-struct Entry {
+pub struct Entry {
     #[serde(rename = "__REALTIME_TIMESTAMP")]
     micros: String,
     #[serde(rename = "MESSAGE")]
     message: serde_json::Value,
+}
+
+impl Entry {
+    /// When it was written, in Unix seconds, and its text.
+    pub fn read(line: &str) -> Option<(i64, String)> {
+        let entry: Self = serde_json::from_str(line).ok()?;
+        let message = match entry.message {
+            serde_json::Value::String(text) => text,
+            // journalctl gives a line with colours as bytes.
+            bytes => String::from_utf8_lossy(&serde_json::from_value::<Vec<u8>>(bytes).ok()?).into_owned(),
+        };
+        Some((entry.micros.parse::<i64>().ok()? / 1_000_000, message))
+    }
 }
 
 /// The error, and whether there was more to search than [`ERRORS`] lines.
@@ -277,13 +291,8 @@ fn newest_error(host: &impl Host, site: &SiteTarget, uid: u32, since: i64) -> Re
         .lines()
         .inspect(|_| read += 1)
         .filter_map(|line| {
-            let entry: Entry = serde_json::from_str(line).ok()?;
-            let message = match entry.message {
-                serde_json::Value::String(text) => text,
-                // journalctl gives a line with colours as bytes.
-                bytes => String::from_utf8_lossy(&serde_json::from_value::<Vec<u8>>(bytes).ok()?).into_owned(),
-            };
-            Some((entry.micros.parse::<i64>().ok()? / 1_000_000, error_in(&message)?))
+            let (at, message) = Entry::read(line)?;
+            Some((at, error_in(&message)?))
         })
         .collect();
     // With a pattern, journalctl gives the newest first.

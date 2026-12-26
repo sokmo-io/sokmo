@@ -1,8 +1,9 @@
 import { renderToStaticMarkup as render } from 'react-dom/server';
 import { expect, it, vi } from 'vite-plus/test';
 
-import type { DnsFacts, DomainCheck, SiteDetail, SiteDomains } from '@/types/models';
+import type { CertificateReason, DnsFacts, DomainCheck, SiteDetail, SiteDomains } from '@/types/models';
 
+import { CertificateTimes } from './CertificateReason';
 import { domainLook, MakeMain, notMain, SiteDomainsCard } from './SiteDomains';
 import { BuildOfBranch, SiteRunsCard } from './SiteRuns';
 
@@ -138,6 +139,36 @@ it('has words for every state, and calls only a working domain live', () => {
     // With one right record beside it, no proxy is in the way.
     const mixed = domainLook({ ...dns, state: 'elsewhere', addresses: ['203.0.113.8', '198.51.100.7'] });
     expect(mixed).toMatchObject({ label: 'Also leads somewhere else', help: dns.advice });
+});
+
+it('says why a certificate does not come, and quotes only what it does not know', () => {
+    const facts = { name: 'a.example.com', addresses: [], records: [], wrong: [], advice: null };
+    const why = (certificate: DomainCheck['certificate']) =>
+        domainLook({ ...facts, state: 'certificate', certificate });
+    const reason = { waits: false, text: 'Open the port.', said: null, until: null, tried: null, next: null };
+
+    expect(why(reason)).toEqual({ tone: 'warn', label: 'No certificate yet', help: 'Open the port.' });
+    expect(why({ ...reason, waits: true })).toMatchObject({ tone: 'info', label: 'Certificate on its way' });
+    expect(why({ ...reason, text: 'It says:', said: 'no <b>' }).help).toBe('It says: “no <b>”');
+    // An older agent does not know why.
+    expect(why(null)).toEqual(why(undefined));
+    expect(why(null).help).toContain('usually takes a minute');
+});
+
+it('shows when the server asks again, and until when nobody gives a certificate', () => {
+    const at = (minutes: number) => new Date(Date.now() + minutes * 60_000).toISOString();
+    const reason = { waits: false, text: '', said: null, until: null, tried: null, next: null };
+    const times = (more: Partial<CertificateReason>) =>
+        render(<CertificateTimes reason={{ ...reason, ...more }} />).replace(/<[^>]*>/g, ' ');
+
+    expect(times({})).toBe('');
+    expect(times({ tried: at(-5), next: at(10) })).toMatch(/Last try\s+5.min.*Next try\s+in 10.min/);
+    expect(times({ next: at(300), waits: true })).toMatch(/Asks at the latest\s+in 5.h/);
+    const limit = times({ tried: at(-5), next: at(10), until: at(3 * 24 * 60) });
+    expect(limit).toContain('Possible again');
+    expect(limit).not.toContain('Next try');
+    // What is over says nothing.
+    expect(times({ next: at(-1), until: at(-1) })).toBe('');
 });
 
 it('keeps a domain from the lead while Cloudflare hides where it goes', () => {

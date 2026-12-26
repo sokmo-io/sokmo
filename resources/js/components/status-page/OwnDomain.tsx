@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 
 import { CopyButton } from '@/components/Actions';
+import { CertificateTimes, certificateText } from '@/components/CertificateReason';
 import { Skeleton } from '@/components/Skeleton';
 import { StatusMark } from '@/components/StatusLed';
 import { Time } from '@/components/Time';
@@ -8,7 +9,7 @@ import { useNow } from '@/hooks/useNow';
 import { formatList } from '@/lib/format';
 import type { Tone } from '@/lib/status';
 import { recordsFor, type DnsRecord } from '@/lib/statusDomain';
-import type { DnsTarget, StatusPageDomain } from '@/types/models';
+import type { CertificateReason, DnsTarget, StatusPageDomain } from '@/types/models';
 
 /** How long the first certificate can take before something is probably wrong. */
 const HTTPS_TAKES = 10 * 60_000;
@@ -115,7 +116,7 @@ export function DomainStatus({
     children?: ReactNode;
 }) {
     const now = useNow(30_000);
-    const { tone, title, text } = describe(domain, published, now, record?.wrong);
+    const { tone, title, text, reason } = describe(domain, published, now, record?.wrong);
     return (
         <div className="flex flex-col gap-2">
             <div role="status" className="flex items-start gap-2">
@@ -123,6 +124,7 @@ export function DomainStatus({
                 <div className="flex min-w-0 flex-col gap-0.5 text-[12.5px] leading-relaxed [overflow-wrap:anywhere]">
                     <p className="font-medium text-fg">{title}</p>
                     <p className="prose-width text-fg-muted">{text}</p>
+                    {reason && <CertificateTimes reason={reason} className="text-[12px] text-fg-muted" />}
                 </div>
             </div>
             <div className="flex flex-wrap items-center gap-x-3 gap-y-2 pl-[18px] text-[11.5px] text-fg-muted">
@@ -134,11 +136,11 @@ export function DomainStatus({
 }
 
 function describe(
-    { name, state, addresses, checked_at, https_since, unanswered, live }: StatusPageDomain,
+    { name, state, addresses, checked_at, https_since, unanswered, live, certificate }: StatusPageDomain,
     published: boolean,
     now: number,
     wrong: string[] = [],
-): { tone: Tone; title: string; text: string } {
+): { tone: Tone; title: string; text: string; reason?: CertificateReason } {
     switch (state) {
         case 'waiting':
             return checked_at
@@ -185,6 +187,15 @@ function describe(
                     tone: 'warn',
                     title: 'No answer from the DNS',
                     text: `The DNS of ${name} does not answer, so visitors see the page at the panel’s address. The panel tries again by itself.`,
+                };
+            }
+            if (certificate) {
+                return {
+                    ...(certificate.waits
+                        ? { tone: 'info', title: 'The record is right' }
+                        : { tone: 'warn', title: 'No certificate yet' }),
+                    text: certificateText(certificate),
+                    reason: certificate,
                 };
             }
             return https_since && now - Date.parse(https_since) > HTTPS_TAKES

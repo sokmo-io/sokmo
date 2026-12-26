@@ -1,3 +1,4 @@
+mod certificates;
 mod change;
 mod changes;
 mod cloudflare;
@@ -219,6 +220,7 @@ fn main() -> Result<()> {
             let facts = security::look(&System, since.parse()?, certificates)?;
             return say(&facts);
         }
+        ["certificates", rest @ ..] => return certificates::execute(&System, rest, &data),
         // Jobs have their own lock: a deploy or a removal must not wait for one.
         ["job", rest @ ..] => return jobs::execute(rest, &data),
         ["build", rest @ ..] => return jobs::execute_build(rest, &data),

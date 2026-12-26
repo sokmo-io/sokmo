@@ -188,6 +188,13 @@ Agent 0.13.0 says which updates wait and what still runs replaced files ([decisi
 - **Panel.** `ServerUpkeep` asks `updates status` every 5 minutes and keeps the answer in `server_updates` as it came. The pages say "up to date" only if every source was read in the last 48 hours; without an answer, that time goes on. Entries a panel does not know are skipped and counted, and the server is then "unknown".
 - **Older agents.** They are not asked. The page then shows Ubuntu's own count from the health script and says that PHP and PostgreSQL are not in it.
 
+## Why a certificate is missing
+
+- **Server.** With Nginx, `sokmo-certificates` writes `/var/lib/sokmo-certificates/why/<name>` for each name without a certificate, and removes it when the certificate is there. A file that cannot be written stops no certificate. A reason belongs to one try: when its time is not the time of the counter file in `tried`, it is left out. Caddy keeps nothing but its log. Agent 0.17.0 answers `certificates why` from the file, or from the last 12 hours of Caddy's journal. `gave_up` in the answer says that Caddy has stopped asking.
+- **Reasons.** `crates/sokmo-engine/src/certificate.rs` sorts the texts of Let's Encrypt into the usual reasons, so a new text needs no new agent. The type that the authority names decides first, and words in quotes decide nothing, because they can be the answer of whoever is behind the name. An address is called another server only when the panel knows its own. The words of the sentences are in `src/actions/certificates.rs`.
+- **Data from outside.** Whoever answers under a name can put words into these texts. The agent and the panel both cut them to one line of 600 bytes, without control characters and without the target of a link.
+- **Panel.** `GET /sites/{site}/domains` asks the server only when DNS is right and HTTPS does not answer, and keeps the answer for 55 seconds for all open pages. A question ends after 12 seconds, before its lock does, so a slow answer never replaces a newer one. The panel's own server has no agent, so for the domain of a status page the panel reads the file itself, when root owns it and nobody else can write it.
+
 ## Security of a server
 
 Agent 0.15.0 answers `security look <since> [certificates]` with facts and no judgement: what sshd accepts, keys as fingerprints, who has full rights, what listens, the firewall, fail2ban, the setting for updates, and owner and mode of each site's folder and `.env`. The code is in `crates/sokmo-agent/src/security.rs`; what never leaves the server is in [The security checks](security-checks.md#what-the-server-is-asked).

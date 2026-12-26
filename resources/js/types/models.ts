@@ -1142,12 +1142,27 @@ export interface DnsFacts {
     advice: string | null;
 }
 
+/** Why a domain has no certificate yet, as far as its server knows it. */
+export interface CertificateReason {
+    /** Nothing went wrong so far: the server waits before it asks. */
+    waits: boolean;
+    text: string;
+    /** The words of the certificate authority, when Sokmo does not know the reason. */
+    said: string | null;
+    /** The authority makes none before. */
+    until: Timestamp | null;
+    tried: Timestamp | null;
+    /** The server asks again at the latest then. */
+    next: Timestamp | null;
+}
+
 /** What a visitor of one domain meets now, and the DNS records it needs. */
 export interface DomainCheck extends DnsFacts {
     state: 'waiting' | 'elsewhere' | 'proxied' | 'certificate' | 'refused' | 'live' | 'unknown';
     behind?: InFront | null;
     /** It answers through Cloudflare, and nothing says that this server gave the answer. */
     hidden?: boolean;
+    certificate?: CertificateReason | null;
 }
 
 export interface DeploymentRow {
@@ -1853,6 +1868,7 @@ export interface StatusPageDomain {
     unanswered: boolean;
     /** Visitors use it now. */
     live: boolean;
+    certificate?: CertificateReason | null;
 }
 
 /** What a DNS record names to reach this panel. */

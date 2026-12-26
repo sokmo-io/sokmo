@@ -7,6 +7,14 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+**A domain says why its certificate does not come.** Under **Settings → Domains**, in the place of "Certificate on its
+way", you now read what stopped it and what to do: a `CAA` record that does not allow Let's Encrypt, too many
+certificates for the domain and until when, a name that still leads to another server, a closed port 80 or 443, a proxy or
+redirect that gives a wrong answer, or Let's Encrypt itself is away. Below it stand the last try and the next one. A
+reason that Sokmo does not know is shown in the words of Let's Encrypt. The own domain of a status page says the same when
+the panel's server uses Nginx. Sites need sokmo-agent 0.17.0 on their server
+([#680](https://github.com/sokmo-io/sokmo/issues/680)).
+
 **Going back to a backup of the panel is one command, and it leaves your other sites alone.** The guide had a block to
 paste, which started the panel also when the backup was only half restored.
 
@@ -1881,6 +1889,10 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 
 ### 0.17.0 — not published
 
+- `certificates why` tells for up to 50 names why they have no certificate yet: the authority's word for the problem, its
+  text, the last try and the next one, or that Caddy has stopped asking. With Nginx it reads the small
+  files that `sokmo-certificates` writes, and with Caddy the last 12 hours of Caddy's own journal. It changes nothing and
+  takes no lock. The text is cut to 600 bytes, and links and control characters are taken out.
 - `sokmo-agent --owner <public ID> <command>` runs a command that changes a site by its number only when that number belongs
   to the site with this public ID. Otherwise it changes nothing and says that the server has another site under this number.
   It holds for `unit`, `site remove`, `site keys`, `site release`, `site try`, `site command`, `site pg-ca`,

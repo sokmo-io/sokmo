@@ -71,6 +71,14 @@ pub trait Host {
         })
     }
 
+    /// No more than `most` bytes of such a file.
+    fn config_start(&self, path: &str, most: u64) -> Result<Option<String>> {
+        Ok(match is_ours(path)? {
+            true => Some(start_of(path, most)?),
+            false => None,
+        })
+    }
+
     /// Whose a file is, and since when it is there. Never through a link.
     fn owner(&self, path: &str) -> Result<Option<Owner>> {
         Ok(metadata(path)?.map(|m| Owner {
@@ -472,6 +480,12 @@ pub fn read(path: &str) -> Result<Option<String>> {
     })
 }
 
+fn start_of(path: &str, most: u64) -> Result<String> {
+    let mut data = Vec::new();
+    File::open(path)?.take(most).read_to_end(&mut data)?;
+    Ok(String::from_utf8_lossy(&data).into_owned())
+}
+
 /// Whether a file is there. One that somebody else could change is an error.
 fn is_ours(path: &str) -> Result<bool> {
     let Some(m) = metadata(path)? else { return Ok(false) };
@@ -794,6 +808,17 @@ mod tests {
     use tempfile::NamedTempFile;
 
     use super::*;
+
+    #[test]
+    fn only_the_start_of_a_large_file_is_read() {
+        let mut file = NamedTempFile::new().unwrap();
+        file.write_all(b"here=no\xff\n").unwrap();
+        file.as_file().set_len(64 * 1024 * 1024).unwrap();
+        let path = file.path().to_str().unwrap();
+        // Not the texts: a failure would print all of them.
+        assert_eq!(start_of(path, 7).unwrap().len(), 7);
+        assert!(start_of(path, 8).unwrap() == "here=no\u{fffd}");
+    }
 
     #[test]
     fn a_name_that_is_no_utf_8_counts_too() {
