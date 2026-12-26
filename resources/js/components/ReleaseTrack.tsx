@@ -157,7 +157,7 @@ export function ReleaseTrack({
                 </div>
                 {wentBack && (
                     <div
-                        className="absolute bottom-[22px] h-2.5 rounded-b-[8px] border-x-[1.5px] border-b-[1.5px] border-dashed border-attention-fg/60"
+                        className="absolute bottom-[22px] h-2.5 rounded-b-lg border-x-[1.5px] border-b-[1.5px] border-dashed border-attention-fg/60"
                         style={{ left: `${place(at)}%`, right: `${100 - place(last)}%` }}
                     >
                         <svg

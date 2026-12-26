@@ -14,7 +14,8 @@
             "page": "#3a2f55",
             "card": "#3b3056",
             "accent": "#c58af9",
-            "cards": "raised"
+            "cards": "raised",
+            "corners": "sharp"
         }
     },
     "light": {
@@ -22,6 +23,7 @@
         "cards": "flat"
     },
     "accent": "#ab76f0",
+    "corners": "round",
     "paint": {
         "dark": {
             "cards": "raised",
@@ -64,7 +66,8 @@
                 "--s-accent-muted": "rgb(197 138 249 / 0.12)",
                 "--s-accent-line": "rgb(197 138 249 / 0.42)",
                 "--s-ring": "#c58af9"
-            }
+            },
+            "corners": "sharp"
         },
         "light": {
             "cards": "flat",
@@ -107,7 +110,8 @@
                 "--s-accent-muted": "rgb(143 89 209 / 0.1)",
                 "--s-accent-line": "rgb(143 89 209 / 0.42)",
                 "--s-ring": "#8f59d1"
-            }
+            },
+            "corners": "round"
         }
     }
 }

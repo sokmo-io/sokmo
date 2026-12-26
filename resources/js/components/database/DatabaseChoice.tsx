@@ -377,7 +377,7 @@ function Wired({
             >
                 <span
                     data-app
-                    className="-ml-7 inline-flex h-10 max-w-[calc(100%+1.75rem)] min-w-0 items-center justify-center gap-[9px] rounded-[10px] border border-line-strong bg-raised px-3 text-[14px] font-semibold text-fg @xs:px-4 @min-[44rem]:ml-0 @min-[44rem]:h-[42px] @min-[44rem]:max-w-full"
+                    className="-ml-7 inline-flex h-10 max-w-[calc(100%+1.75rem)] min-w-0 items-center justify-center gap-[9px] rounded-xl border border-line-strong bg-raised px-3 text-[14px] font-semibold text-fg @xs:px-4 @min-[44rem]:ml-0 @min-[44rem]:h-[42px] @min-[44rem]:max-w-full"
                 >
                     {app}
                 </span>
@@ -455,7 +455,7 @@ function Elsewhere({
     const id = useId();
     const chosen = open ? null : says;
     return (
-        <div className="mt-2 ml-7 rounded-[10px] border border-line @min-[44rem]:mt-2.5 @min-[44rem]:ml-0">
+        <div className="mt-2 ml-7 rounded-xl border border-line @min-[44rem]:mt-2.5 @min-[44rem]:ml-0">
             <button
                 type="button"
                 aria-expanded={open}
@@ -463,7 +463,7 @@ function Elsewhere({
                 aria-labelledby={`${id}-name`}
                 aria-describedby={chosen ? `${id}-chosen` : undefined}
                 onClick={() => setOpen(!open)}
-                className="flex min-h-12 w-full cursor-pointer items-center gap-2.5 rounded-[10px] px-3 py-1.5 text-left text-[13px] leading-[17px] font-medium text-fg-2 transition-colors duration-100 hover:bg-hover @min-[44rem]:px-3.5 @3xl:min-h-[42px]"
+                className="flex min-h-12 w-full cursor-pointer items-center gap-2.5 rounded-xl px-3 py-1.5 text-left text-[13px] leading-[17px] font-medium text-fg-2 transition-colors duration-100 hover:bg-hover @min-[44rem]:px-3.5 @3xl:min-h-[42px]"
             >
                 <Icon name="link" size={16} className="shrink-0 text-fg-muted" />
                 <span className="min-w-0 flex-1">
@@ -607,7 +607,7 @@ function Note({ tone, children }: { tone?: 'warning'; children: ReactNode }) {
     return (
         <p
             className={cn(
-                'mx-4 mb-4 flex items-start gap-2.5 rounded-[10px] border px-3.5 py-2.5 text-[12.5px] leading-5 text-fg',
+                'mx-4 mb-4 flex items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-[12.5px] leading-5 text-fg',
                 warning ? 'border-attention-line bg-attention-muted' : 'border-line bg-subtle text-fg-2',
             )}
         >

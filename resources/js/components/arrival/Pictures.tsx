@@ -193,7 +193,7 @@ function Panel({ good, className, children }: { good: boolean; className?: strin
     return (
         <div
             className={cn(
-                'min-w-0 rounded-[10px] border p-2.5 sm:px-3.5 sm:py-3',
+                'min-w-0 rounded-xl border p-2.5 sm:px-3.5 sm:py-3',
                 good ? 'border-success-line' : 'border-line',
                 className,
             )}

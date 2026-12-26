@@ -124,7 +124,7 @@ function Way({
     return (
         <div
             className={cn(
-                'min-w-0 rounded-[10px] border px-2.5 pt-3 max-[359px]:px-2 pb-3.5 sm:px-3.5',
+                'min-w-0 rounded-xl border px-2.5 pt-3 max-[359px]:px-2 pb-3.5 sm:px-3.5',
                 after ? 'border-line-strong bg-raised' : 'border-line bg-inset',
             )}
         >

@@ -163,7 +163,7 @@ function Chip({
         <span
             title={name}
             className={cn(
-                'flex h-7 min-w-0 flex-1 items-center gap-[7px] rounded-[7px] border border-line bg-subtle px-2 text-[12.5px] leading-[18px] text-fg @max-[599px]/pic:size-[26px] @max-[599px]/pic:flex-none @max-[599px]/pic:justify-center @max-[599px]/pic:p-0',
+                'flex h-7 min-w-0 flex-1 items-center gap-[7px] rounded-inner border border-line bg-subtle px-2 text-[12.5px] leading-[18px] text-fg @max-[599px]/pic:size-[26px] @max-[599px]/pic:flex-none @max-[599px]/pic:justify-center @max-[599px]/pic:p-0',
                 tight && '@max-[859px]/pic:justify-center',
             )}
         >
@@ -187,7 +187,7 @@ function Chip({
 
 const More = ({ count }: { count: number }) =>
     count > 0 && (
-        <span className="num flex h-7 shrink-0 items-center rounded-[7px] border border-line bg-subtle px-2 text-[12px] text-fg-muted @max-[599px]/pic:h-[26px] @max-[599px]/pic:px-1.5">
+        <span className="num flex h-7 shrink-0 items-center rounded-inner border border-line bg-subtle px-2 text-[12px] text-fg-muted @max-[599px]/pic:h-[26px] @max-[599px]/pic:px-1.5">
             +{count}
         </span>
     );

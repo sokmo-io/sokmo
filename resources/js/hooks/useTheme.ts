@@ -1,6 +1,7 @@
 import { useCallback, useSyncExternalStore } from 'react';
 
 import {
+    asCorners,
     asOwnTheme,
     asTheme,
     baseOf,
@@ -17,6 +18,7 @@ import {
     withoutKey,
     type Base,
     type CardStyle,
+    type Corners,
     type OwnTheme,
     type Paint,
     type ReadyId,
@@ -54,6 +56,8 @@ export interface Picks {
     own?: Theme;
     /** Another accent than Sokmo's, for the ready themes. */
     accent: string | null;
+    /** For the ready themes too. Not there: normal. */
+    corners?: Corners;
 }
 
 export interface State extends Picks {
@@ -125,13 +129,14 @@ function asState(record: string | null): State {
     } catch {
         // Not ours, or cut off: the default theme.
     }
-    const own = asTheme(kept.own);
+    const [own, corners] = [asTheme(kept.own), asCorners(kept.corners)];
     return {
         mode: asMode(kept.mode),
         dark: asPick(kept.dark, 'dark', own),
         light: asPick(kept.light, 'light', own),
         ...(own && { own }),
         accent: isHex(kept.accent) && kept.accent !== BRAND ? kept.accent : null,
+        ...(corners && { corners }),
     };
 }
 
@@ -170,7 +175,13 @@ export function pickedTheme(picks: Picks, base: Base): Theme {
     const pick = picks[base];
     if (pick.id === 'own') return withoutKey(pick.theme);
     const { id: _, ...ready } = readyTheme(pick.id);
-    return { ...ready, accent: picks.accent ?? ready.accent, cards: pick.cards ?? ready.cards };
+    const { corners } = picks;
+    return {
+        ...ready,
+        accent: picks.accent ?? ready.accent,
+        cards: pick.cards ?? ready.cards,
+        ...(corners && { corners }),
+    };
 }
 
 function apply(): void {
@@ -180,6 +191,8 @@ function apply(): void {
     const root = document.documentElement;
     root.setAttribute('data-theme', base);
     root.setAttribute('data-cards', theme.cards);
+    if (theme.corners) root.setAttribute('data-corners', theme.corners);
+    else root.removeAttribute('data-corners');
     const { set = {}, tone = null } = paintOf(theme, isOwn(picks, base)) ?? {};
     if (tone) root.setAttribute('data-tone', tone);
     else root.removeAttribute('data-tone');
@@ -281,9 +294,20 @@ export function showLook(look: unknown): void {
     tell();
 }
 
+/** What a look may leave out. Another look that leaves it out does not keep what was here. */
+type Optional = { [K in keyof State]-?: undefined extends State[K] ? K : never }[keyof State];
+const LEFT_OUT: Record<Optional, undefined> = {
+    own: undefined,
+    corners: undefined,
+};
+
 /** The same as a press, so Undo goes back from it, with `back` for the list. The own theme from before is the list's. */
 export const chooseLook = (look: unknown, back: ThemeChange[] = []) =>
-    change({ ...asState(asText(look)), own: undefined }, undefined, back.length > 0 ? { now: [], back } : undefined);
+    change(
+        { ...LEFT_OUT, ...asState(asText(look)), own: undefined },
+        undefined,
+        back.length > 0 ? { now: [], back } : undefined,
+    );
 
 /**
  * Once for each load of the page. A record that is there is only read. It is written when it comes from before
@@ -486,6 +510,7 @@ export function editTheme(next: Partial<Omit<Theme, 'base'>>, what?: string): vo
     change(
         {
             ...(accent && { accent: accent === BRAND ? null : accent }),
+            ...('corners' in next && { corners: next.corners }),
             ...(cards && { [base]: { ...pick, cards: cards === readyTheme(pick.id).cards ? null : cards } }),
         },
         what,

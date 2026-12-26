@@ -130,7 +130,7 @@ const Wire = ({ className }: { className?: string }) => (
 function BuildsHere({ alone = false }: { alone?: boolean }) {
     return (
         <>
-            <span className="flex h-10 items-center gap-2 rounded-[10px] border border-info-line bg-info-muted px-3 text-[12.5px] text-fg">
+            <span className="flex h-10 items-center gap-2 rounded-xl border border-info-line bg-info-muted px-3 text-[12.5px] text-fg">
                 <Rocket size={16} aria-hidden="true" className="shrink-0 text-info-fg" />
                 <span className="flex-1 truncate font-medium">Builds here</span>
             </span>
@@ -148,7 +148,7 @@ function BuildsHere({ alone = false }: { alone?: boolean }) {
 /** A server, with what Sokmo puts on it. */
 function Frame({ server, children }: { server?: string; children: ReactNode }) {
     return (
-        <div className="min-w-0 rounded-[10px] border border-dashed border-line-strong bg-inset px-3 pt-2.5 pb-3.5">
+        <div className="min-w-0 rounded-xl border border-dashed border-line-strong bg-inset px-3 pt-2.5 pb-3.5">
             <p className="mb-2.5 flex items-center gap-[7px] text-[12px] leading-5">
                 <Server size={14} aria-hidden="true" className="shrink-0 text-fg-muted" />
                 <span
@@ -167,7 +167,7 @@ function Tile({ mark, on = false, children }: { mark: ReactNode; on?: boolean; c
     return (
         <span
             className={cn(
-                'grid min-w-0 justify-items-center gap-[7px] rounded-[10px] border px-1.5 pt-3 pb-2.5 text-[12.5px] leading-4 font-medium text-fg',
+                'grid min-w-0 justify-items-center gap-[7px] rounded-xl border px-1.5 pt-3 pb-2.5 text-[12.5px] leading-4 font-medium text-fg',
                 on
                     ? 'border-accent-fg bg-[linear-gradient(var(--color-accent-muted),var(--color-accent-muted)),var(--color-panel)]'
                     : 'border-line-strong bg-raised',

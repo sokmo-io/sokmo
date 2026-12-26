@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 
 import { describe, expect, it } from 'vite-plus/test';
 
@@ -449,6 +449,69 @@ describe('what is painted', () => {
     });
 });
 
+describe('the corners of a theme', () => {
+    const raised = readyTheme('raised');
+    const css = readFileSync('resources/css/app.css', 'utf8');
+    const block = (start: string) =>
+        Object.fromEntries(
+            Array.from(
+                css
+                    .slice(css.indexOf(start), css.indexOf('}', css.indexOf(start)))
+                    .matchAll(/(--radius[a-z-]*): (\d+)px;/g),
+                ([, name, px]) => [name, Number(px)],
+            ),
+        );
+
+    it('are painted when they are not normal, also where nothing else is', () => {
+        expect(paintOf(raised)).toBeNull();
+        expect(paintOf({ ...raised, corners: 'round' })).toEqual({ cards: 'raised', corners: 'round', set: {} });
+        expect(paintOf({ ...readyTheme('dark'), corners: 'sharp' })).toMatchObject({ tone: 'dark', corners: 'sharp' });
+        expect(paintOf(readyTheme('harbour'))).not.toHaveProperty('corners');
+    });
+
+    it('have every step in each kind, and Normal is what the stylesheet has without one', () => {
+        const [plain, normal, sharp, round] = [
+            '@theme {',
+            "[data-corners='normal']",
+            "[data-corners='sharp']",
+            "[data-corners='round']",
+        ].map(block);
+        expect(Object.keys(plain)).toHaveLength(9);
+        expect(normal).toEqual(plain);
+        expect([Object.keys(sharp), Object.keys(round)]).toEqual([Object.keys(plain), Object.keys(plain)]);
+        for (const [name, px] of Object.entries(plain)) {
+            expect(sharp[name], name).toBeLessThan(px);
+            expect(round[name], name).toBeGreaterThan(px);
+        }
+        // What fills a card ends where the line around the card begins.
+        for (const one of [plain, sharp, round]) expect(one['--radius-inner']).toBe(one['--radius-lg'] - 1);
+    });
+
+    it('reach every box: none has a number of its own', () => {
+        const fixed = (readdirSync('resources/js', { recursive: true, encoding: 'utf8' }) as string[])
+            .filter((file) => file.endsWith('.tsx') && !file.endsWith('.test.tsx'))
+            .flatMap((file) =>
+                Array.from(
+                    readFileSync(`resources/js/${file}`, 'utf8').matchAll(
+                        /\brounded(?:-[a-z]+)?-\[(\d+(?:\.\d+)?)px\]/g,
+                    ),
+                )
+                    // Marks, such as one bar of a chart, are too small to have a corner that anybody chooses.
+                    .filter(([, px]) => Number(px) > 3)
+                    .map(([name]) => `${file}: ${name}`),
+            );
+        expect(fixed).toEqual([]);
+        // A class beside .ui-cell would win over the corners that the stylesheet gives it.
+        for (const chart of ['CellGrid', 'Heatmap']) {
+            const cell = /'[^']*\bui-cell [^']*'/.exec(
+                readFileSync(`resources/js/components/charts/${chart}.tsx`, 'utf8'),
+            );
+            expect(cell?.[0], chart).toBeDefined();
+            expect(cell?.[0], chart).not.toContain('rounded');
+        }
+    });
+});
+
 describe('a theme as text', () => {
     const good = printTheme({ ...readyTheme('harbour'), name: 'Kopi & Teh (malam)' });
 
@@ -456,6 +519,9 @@ describe('a theme as text', () => {
         for (const { id: _, ...theme } of readyThemes)
             expect(parseTheme(printTheme(theme))).toEqual({ theme, problems: [], skipped: [] });
         expect(parseTheme(good.replaceAll('\n', '\r\n')).theme?.name).toBe('Kopi & Teh (malam)');
+        const { id: _, ...paper } = readyTheme('paper');
+        for (const corners of ['sharp', 'round'] as const)
+            expect(parseTheme(printTheme({ ...paper, corners })).theme).toEqual({ ...paper, corners });
     });
 
     it.each([
@@ -497,6 +563,11 @@ describe('a theme as text', () => {
         ['a colour that is missing', good.replace(/^accent.*$/m, ''), /The colour “accent” is missing/],
         ['a value without quotes', good.replace('"#132136"', '#132136'), /not a name with a value in quotes/],
         ['another card style', good.replace('"outlined"', '"glass"'), /“glass” is not a card style/],
+        [
+            'another kind of corner',
+            good.replace('base', 'corners = "9999px"\nbase'),
+            /“9999px” is not a kind of corner/,
+        ],
         ['another base', good.replace('"dark"', '"sepia"'), /“sepia” is not a base/],
         ['markup in the name', good.replace('Kopi & Teh (malam)', '<img src=x>'), /The name can have/],
         ['a name of 41 letters', good.replace('Kopi & Teh (malam)', 'a'.repeat(41)), /The name can have/],
@@ -506,6 +577,13 @@ describe('a theme as text', () => {
         const { theme, problems } = parseTheme(text);
         expect(theme).toBeNull();
         expect(problems[0].message).toMatch(message);
+    });
+
+    it('has normal corners when it says so or says nothing, and then does not write it', () => {
+        expect(good).not.toContain('corners');
+        const { theme } = parseTheme(good.replace('base', 'corners = "normal"\nbase'));
+        expect(theme).toEqual(parseTheme(good).theme);
+        expect(theme).not.toHaveProperty('corners');
     });
 
     it('works out dark or light from the page when the text does not say', () => {
@@ -527,6 +605,9 @@ it('takes the same names as the server', () => {
 it('takes nothing from the browser’s store that is not a whole theme', () => {
     const { id: _, ...theme } = readyTheme('paper');
     expect(asTheme({ ...theme, extra: 1 })).toEqual(theme);
+    // A kind of corner from a later version is no reason to lose the theme.
+    expect(asTheme({ ...theme, corners: 'wavy' })).toEqual(theme);
+    expect(asTheme({ ...theme, corners: 'round' })).toEqual({ ...theme, corners: 'round' });
     for (const broken of [
         null,
         'x',

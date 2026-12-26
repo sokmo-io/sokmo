@@ -99,12 +99,12 @@ export function SiteIcon({ site, size = 16 }: { site?: VisitorSite; size?: numbe
             alt=""
             width={size}
             height={size}
-            className="shrink-0 rounded-[4px] object-contain"
+            className="shrink-0 rounded-sm object-contain"
             style={{ width: size, height: size }}
         />
     ) : (
         <span
-            className="grid shrink-0 place-items-center rounded-[4px] bg-raised text-fg-muted"
+            className="grid shrink-0 place-items-center rounded-sm bg-raised text-fg-muted"
             style={{ width: size, height: size }}
         >
             <Site size={Math.round(size * 0.7)} aria-hidden="true" />
@@ -148,7 +148,7 @@ function SomeSite({ name, icon, sent }: { name: string; icon: ReactNode; sent?: 
             </div>
             <div className="grid grid-cols-4 gap-2 opacity-70">
                 {['bg-[#5b8def]', 'bg-[#e9b949]', 'bg-[#4fb58c]', 'bg-[#b07be0]'].map((colour) => (
-                    <i key={colour} className={cn('h-[26px] rounded-[5px]', colour)} />
+                    <i key={colour} className={cn('h-[26px] rounded-knob', colour)} />
                 ))}
             </div>
         </div>
@@ -284,7 +284,7 @@ export function VisitorWindow({ seen, large = false, className }: { seen: Seen; 
             role="img"
             aria-label={`Visitors see ${inWords(seen)}`}
             className={cn(
-                'flex flex-col overflow-hidden rounded-[10px] border border-line-strong bg-inset',
+                'flex flex-col overflow-hidden rounded-xl border border-line-strong bg-inset',
                 className ?? 'h-[176px]',
             )}
         >

@@ -142,7 +142,7 @@ interface Part {
 
 function Bar({ parts }: { parts: Part[] }) {
     return (
-        <span aria-hidden="true" className="flex h-[18px] min-w-0 gap-0.5 overflow-hidden rounded-[5px]">
+        <span aria-hidden="true" className="flex h-[18px] min-w-0 gap-0.5 overflow-hidden rounded-knob">
             {parts.map(({ key, size, look }) => (
                 <i key={key} className={cn('block min-w-0', look)} style={{ flex: `${size} 1 0px` }} />
             ))}

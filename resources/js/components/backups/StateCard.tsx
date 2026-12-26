@@ -223,7 +223,7 @@ export function StateCard({
                 <div className="flex min-w-0 flex-[1_1_20rem] gap-3.5">
                     <span
                         aria-hidden="true"
-                        className={cn('grid size-11 shrink-0 place-items-center rounded-[11px] border', tile)}
+                        className={cn('grid size-11 shrink-0 place-items-center rounded-tile border', tile)}
                     >
                         <Icon name={icon} size={20} />
                     </span>

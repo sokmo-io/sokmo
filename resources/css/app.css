@@ -22,7 +22,7 @@
  * Type: Geist and Geist Mono (OFL), self-hosted from @fontsource.
  *
  * Every colour is a CSS variable that switches with the theme:
- * `data-theme="light|dark"` and `data-cards="flat|outlined|raised"` on <html>, set before paint by the
+ * `data-theme="light|dark"`, `data-cards="flat|outlined|raised"` and `data-corners="sharp|round"` on <html>, set before paint by the
  * script in resources/views/app.html (the saved choice, else dark). This file holds the Dark and the Light
  * theme. Every other theme is worked out from its page, card and accent in lib/theme.ts, which sets the
  * same variables. A new surface, line or quiet colour belongs in both.
@@ -128,10 +128,22 @@
     --color-code-option: var(--s-code-option);
     --color-code-root: var(--s-code-root);
 
+    /*
+     * Corners. A theme can make them sharper or rounder (`data-corners` below), so a box takes one of these and no
+     * number of its own. Only marks of 3px and less, bars and round things keep theirs. `rounded` alone is `--radius`.
+     */
+    --radius: 4px;
     --radius-sm: 4px;
+    /* A part inside a field, such as one choice of a switch with words. */
+    --radius-knob: 5px;
     --radius-md: 6px;
+    /* Something that fills a card: its corner less the line around it. */
+    --radius-inner: 7px;
     --radius-lg: 8px;
     --radius-xl: 10px;
+    --radius-tile: 11px;
+    /* A dialog on a phone. */
+    --radius-sheet: 16px;
 
     --shadow-xs: 0 1px 0 0 var(--s-shadow-color);
     --shadow-sm: 0 1px 1px 0 var(--s-shadow-color), 0 1px 3px 0 var(--s-shadow-color);
@@ -597,6 +609,41 @@
     --s-shadow-strong: rgb(18 21 26 / 0.14);
     --s-backdrop: rgb(18 21 26 / 0.3);
     --s-topbar: color-mix(in srgb, var(--s-canvas) 86%, transparent);
+}
+
+/* The corners of a theme, as inherited variables too. Normal is here for a small picture inside another theme. */
+[data-corners='normal'] {
+    --radius: 4px;
+    --radius-sm: 4px;
+    --radius-knob: 5px;
+    --radius-md: 6px;
+    --radius-inner: 7px;
+    --radius-lg: 8px;
+    --radius-xl: 10px;
+    --radius-tile: 11px;
+    --radius-sheet: 16px;
+}
+[data-corners='sharp'] {
+    --radius: 2px;
+    --radius-sm: 2px;
+    --radius-knob: 2px;
+    --radius-md: 2px;
+    --radius-inner: 1px;
+    --radius-lg: 2px;
+    --radius-xl: 2px;
+    --radius-tile: 2px;
+    --radius-sheet: 2px;
+}
+[data-corners='round'] {
+    --radius: 6px;
+    --radius-sm: 6px;
+    --radius-knob: 8px;
+    --radius-md: 10px;
+    --radius-inner: 13px;
+    --radius-lg: 14px;
+    --radius-xl: 18px;
+    --radius-tile: 18px;
+    --radius-sheet: 20px;
 }
 
 /*
@@ -1258,7 +1305,7 @@
         z-index: 60;
         pointer-events: none;
         padding: 7px 9px;
-        border-radius: 6px;
+        border-radius: var(--radius-md);
         background: var(--color-overlay);
         border: 1px solid var(--color-line-strong);
         box-shadow: 0 8px 24px var(--s-shadow-strong);
@@ -1518,7 +1565,7 @@
         cursor: grabbing;
     }
     .php-handle:focus-visible::-webkit-slider-thumb {
-        border-radius: 6px;
+        border-radius: var(--radius-md);
         box-shadow: 0 0 0 2px var(--color-ring);
     }
     .php-handle::-moz-range-thumb {
@@ -1579,7 +1626,7 @@
     }
     .layers > [data-at='wall'] {
         grid-area: 3 / 1 / 6 / 7;
-        border-radius: 10px 10px 0 0;
+        border-radius: var(--radius-xl) var(--radius-xl) 0 0;
     }
     .layers > [data-at='wall-title'] {
         grid-area: 5 / 1 / 6 / 7;
@@ -1693,7 +1740,7 @@
         }
         .layers > [data-at='wall'] {
             grid-area: 1 / 4 / 6 / 7;
-            border-radius: 10px 0 0 10px;
+            border-radius: var(--radius-xl) 0 0 var(--radius-xl);
         }
         .layers > [data-at='wall-title'] {
             grid-area: 1 / 4 / 2 / 7;
@@ -1808,7 +1855,7 @@
     .track-box {
         container: track / inline-size;
         overflow: hidden;
-        border-radius: 0 0 8px 8px;
+        border-radius: 0 0 var(--radius-lg) var(--radius-lg);
     }
     .track {
         position: relative;
@@ -2086,7 +2133,8 @@
         aspect-ratio: 1;
         border: 0;
         padding: 0;
-        border-radius: 4px;
+        /* The only place with the corners of a cell: 3px, or 2px for the small days, when they are normal. */
+        border-radius: calc(var(--radius-sm) * 0.75);
         background: var(--color-cell-quiet);
         transition:
             transform 120ms var(--ease-out),
@@ -2161,6 +2209,9 @@
         width: 50%;
         height: 25%;
         border-radius: 99px 99px 0 0;
+    }
+    .ui-cells-days .ui-cell {
+        border-radius: calc(var(--radius-sm) * 0.5);
     }
     /* A row that fills its card: every mark keeps its height and its shape. */
     .ui-cells-fill .ui-cell {
@@ -2520,7 +2571,7 @@ html[data-input='keyboard'] .ui-dialog[data-next-step] > div {
         max-height: calc(100dvh - env(safe-area-inset-top) - 1rem);
         margin: 0;
         overscroll-behavior: contain;
-        border-radius: 1rem 1rem 0 0;
+        border-radius: var(--radius-sheet) var(--radius-sheet) 0 0;
         border-width: 1px 0 0;
         padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
         padding-bottom: env(safe-area-inset-bottom);

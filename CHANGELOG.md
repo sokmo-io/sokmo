@@ -139,13 +139,13 @@ panel: Raised, Dark, Harbour, Light and Paper ([#228](https://github.com/sokmo-i
   this device, Dimmed or Black before keeps it; the two tones are now a theme of your own. Dark was the default, so
   Sokmo cannot tell who chose it: pick it again under Appearance. It looks as before, only its fields, quiet texts and
   "no data" marks are easier to see.
-- You pick an accent and a style for the cards, or make your own theme from three colours. Sokmo works out the rest, so
-  that every text can be read, and says when a colour had to move. The main button stays neutral in the five themes, and
-  has your accent in a theme of your own or after you change the accent.
+- You pick an accent, a style for the cards and the corners (sharp, normal or rounder), or make your own theme from
+  three colours. Sokmo works out the rest, so that every text can be read, and says when a colour had to move. The main
+  button stays neutral in the five themes, and has your accent in a theme of your own or after you change the accent.
 - **You can have up to 20 themes of your own, and share them.** Export gives a small file or its text, on a phone
   through the share sheet when the browser has one. Import takes a file, a dropped file or pasted text, and shows the
-  theme before it is added. A file holds only a name and colours; everything else in it is left out and named. An
-  imported theme never takes the place of one that you have. You can rename, copy and remove your themes, and Undo
+  theme before it is added. A file holds only a name, colours and the style; everything else in it is left out and
+  named. An imported theme never takes the place of one that you have. You can rename, copy and remove your themes, and Undo
   brings a removed one back. The one that you made before is the first in the list.
 - **Your theme follows your account.** A new browser has it from the first page after you sign in, and a change on one
   device comes to the others with their next page. "Follow this device" is part of it: each device then goes by its own

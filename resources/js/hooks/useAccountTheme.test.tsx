@@ -498,6 +498,35 @@ it('keeps its own theme while it is off, and asks when it is turned on again', a
     expect(request).not.toHaveBeenCalled();
 });
 
+it.each([
+    ['round', undefined],
+    [undefined, 'round'],
+    ['round', 'sharp'],
+] as const)('has the corners of the theme that is chosen (here %s, in the account %s)', async (here, there) => {
+    const look = { ...(looks.harbour as object), corners: there };
+    for (const which of ['account', 'browser'] as const) {
+        localStorage.clear();
+        request.mockClear();
+        const theme = await open({ user: 1, at: 90, look });
+        await theme.followAccount(false);
+        theme.editTheme({ corners: here });
+        newest({ user: 1, at: 95, look });
+        await theme.followAccount(true);
+        expect(people().people[1]).toEqual({ at: 95, ask: true });
+
+        theme.pickForAll(which);
+        const chosen = which === 'account' ? there : here;
+        expect([kept().corners, root.dataset.corners]).toEqual([chosen, chosen]);
+        // What goes to the account says the same, for the other devices.
+        for (const sent of sends()) expect(JSON.parse(sent.look).corners).toBe(chosen);
+        if (which === 'browser') expect(sends()).toHaveLength(1);
+        else {
+            theme.undoTheme();
+            expect(kept().corners).toBe(here);
+        }
+    }
+});
+
 it('asks the server for the newest theme before it is on again', async () => {
     const theme = await open({ user: 1, at: 90, look: looks.paper });
     await theme.followAccount(false);

@@ -356,7 +356,7 @@ function Part({ mark, name, note, open = false }: { mark: ReactNode; name: strin
     return (
         <div
             className={cn(
-                'flex min-w-0 flex-col items-center justify-center rounded-[10px] border px-2 pt-3.5 pb-3 text-center',
+                'flex min-w-0 flex-col items-center justify-center rounded-xl border px-2 pt-3.5 pb-3 text-center',
                 open ? 'border-dashed border-danger-line' : 'border-line-strong bg-raised',
             )}
         >

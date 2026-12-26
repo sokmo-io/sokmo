@@ -246,7 +246,7 @@ function AllSites({
                                 counts[one] > 0 && (
                                     <i
                                         key={one}
-                                        className={cn('min-w-1.5 rounded-[4px]', color)}
+                                        className={cn('min-w-1.5 rounded-sm', color)}
                                         style={{ flex: `${counts[one]} 1 0` }}
                                     />
                                 ),

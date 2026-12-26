@@ -3215,6 +3215,7 @@ export function fleetPages({ server, project, site }) {
         { name: 'connections', path: '/connections' },
         { name: 'storage', path: '/storage' },
         { name: 'agents', path: '/agents' },
+        { name: 'appearance', path: '/settings/appearance', open: ['Import', 'Export'] },
     ];
 }
 

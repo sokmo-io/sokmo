@@ -20,6 +20,9 @@ pub struct Look {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     own: Option<Theme>,
     accent: Option<Hex>,
+    /// For the ready themes. An own one has its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    corners: Option<Corners>,
     /// The colours that the browser worked out from the choice. The first page on a new device needs them.
     paint: Paints,
 }
@@ -55,6 +58,14 @@ enum Cards {
     Flat,
     Outlined,
     Raised,
+}
+
+/// Normal is not written, so a record from before there were corners is still whole.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Corners {
+    Sharp,
+    Round,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -107,6 +118,8 @@ struct Theme {
     card: Hex,
     accent: Hex,
     cards: Cards,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    corners: Option<Corners>,
 }
 
 /// One of the list, with the key that it has there.
@@ -120,6 +133,8 @@ pub struct OwnTheme {
     card: Hex,
     accent: Hex,
     cards: Cards,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    corners: Option<Corners>,
 }
 
 /// What a browser did with one theme of the list. No theme: it is removed.
@@ -144,6 +159,8 @@ struct Paints {
 #[serde(deny_unknown_fields)]
 struct Paint {
     cards: Cards,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    corners: Option<Corners>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tone: Option<Tone>,
     set: BTreeMap<Token, Colour>,

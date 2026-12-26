@@ -507,7 +507,7 @@ function ServerRow({
                     <span
                         key={dates[night]}
                         className={cn(
-                            'grid place-items-center rounded-[5px] transition-colors duration-[120ms]',
+                            'grid place-items-center rounded-knob transition-colors duration-[120ms]',
                             night === at && 'bg-hover',
                         )}
                     >

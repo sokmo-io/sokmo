@@ -44,6 +44,7 @@
                     tone = look === null ? saved !== null && 'dark' : paint && paint.tone === 'dark' && 'dark';
                 if (dark && tone) root.setAttribute('data-tone', tone);
                 root.setAttribute('data-cards', /^(flat|outlined|raised)$/.test(cards) ? cards : dark && tone ? 'outlined' : 'raised');
+                if (paint && /^(sharp|round)$/.test(paint.corners)) root.setAttribute('data-corners', paint.corners);
                 for (var name in set)
                     if (/^--s-[a-z0-9-]+$/.test(name) && /^(#[0-9a-f]{6}|rgb\([0-9. /]+\))$/.test(set[name]))
                         root.style.setProperty(name, set[name]);

@@ -352,7 +352,7 @@ function SignIn({
 function WhoGetsIt() {
     const tile = 'grid size-[34px] shrink-0 place-items-center rounded-lg border';
     return (
-        <div className="rounded-[10px] border border-line bg-inset px-3.5 py-3.5">
+        <div className="rounded-xl border border-line bg-inset px-3.5 py-3.5">
             <div aria-hidden="true" className="mx-auto mb-3 flex max-w-[320px] items-center">
                 <span className={cn(tile, 'border-line-strong bg-raised text-fg-2')}>
                     <Key size={16} />

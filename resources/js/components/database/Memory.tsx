@@ -71,7 +71,7 @@ export function MemoryTower({
                 >
                     <span
                         aria-hidden="true"
-                        className={cn('relative overflow-hidden rounded-[5px]', lookOf(layer.key, chosen).all)}
+                        className={cn('relative overflow-hidden rounded-knob', lookOf(layer.key, chosen).all)}
                     >
                         {lookOf(layer.key, chosen).now && share(layer) > 0 && (
                             <i
@@ -131,10 +131,7 @@ export function MemoryStrip({
                 {layers.map((layer) => (
                     <span
                         key={layer.key}
-                        className={cn(
-                            'relative min-w-1.5 overflow-hidden rounded-[4px]',
-                            lookOf(layer.key, chosen).all,
-                        )}
+                        className={cn('relative min-w-1.5 overflow-hidden rounded-sm', lookOf(layer.key, chosen).all)}
                         style={{ flex: `${layer.mb} 1 0px` }}
                     >
                         {lookOf(layer.key, chosen).now && share(layer) > 0 && (

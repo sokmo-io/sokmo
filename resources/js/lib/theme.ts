@@ -17,6 +17,8 @@ export interface Theme {
     card: string;
     accent: string;
     cards: CardStyle;
+    /** Not there: normal. */
+    corners?: Corners;
 }
 
 type Colours = Omit<Theme, 'name'>;
@@ -69,6 +71,10 @@ export const readyAccents: { name: string; colour: string }[] = [
 ];
 
 export const cardStyles: CardStyle[] = ['flat', 'outlined', 'raised'];
+/** What is not there is normal, so a theme from before there were corners is still whole. */
+export type Corners = 'sharp' | 'round';
+export const asCorners = (value: unknown): Corners | undefined =>
+    value === 'sharp' || value === 'round' ? value : undefined;
 
 // ------------------------------------------------------------ colour maths
 
@@ -480,6 +486,7 @@ const chosenOf: Record<Base, number> = { dark: 0.09, light: 0.08 };
 /** What <html> gets: the style of its cards, and the variables that are not as in app.css. */
 export interface Paint {
     cards: CardStyle;
+    corners?: Corners;
     /** Today's Dark has its own colours in app.css, a little softer than they are worked out here. */
     tone?: 'dark';
     set: Record<string, string>;
@@ -490,6 +497,12 @@ const ACCENT = /^--s-(?:brand-mark|on-accent|accent.*|ring|fg-muted)$/;
 
 /** Null for the two defaults: app.css has them, and Dark too. With another accent only that is set. */
 export function paintOf(theme: Theme, own = false): Paint | null {
+    const paint = coloursOf(theme, own);
+    const { cards, corners } = theme;
+    return corners ? { ...(paint ?? { cards, set: {} }), corners } : paint;
+}
+
+function coloursOf(theme: Theme, own: boolean): Paint | null {
     const { set, neutral } = derive(theme, own);
     const id = [...Object.values(defaults), 'dark' as const].find((one) => sameSurfaces(readyTheme(one), theme));
     if (!id) return { cards: theme.cards, set };
@@ -552,10 +565,11 @@ export const isThemeName = (value: unknown): value is string => typeof value ===
 /** Dark or light, from the page alone. */
 export const baseOf = (page: string): Base => (toOklch(page)[0] < 0.6 ? 'dark' : 'light');
 
-export function printTheme({ name, base, page, card, accent, cards }: Theme): string {
+export function printTheme({ name, base, page, card, accent, cards, corners }: Theme): string {
     return [
         `name = "${name}"`,
         `base = "${base}"`,
+        ...(corners ? [`corners = "${corners}"`] : []),
         '',
         '[colors]',
         `background = "${page}"`,
@@ -575,7 +589,7 @@ export interface Problem {
 
 const LONGEST = 4000;
 const places: Record<string, readonly string[]> = {
-    '': ['name', 'base'],
+    '': ['name', 'base', 'corners'],
     colors: ['background', 'card', 'accent'],
     cards: ['style'],
 };
@@ -628,6 +642,11 @@ export function parseTheme(text: string): { theme: Theme | null; problems: Probl
             problems.push({ line, message: 'The name can have 40 letters, numbers and spaces.' });
         if (key === 'base' && value !== 'dark' && value !== 'light')
             problems.push({ line, message: `“${shown(value)}” is not a base. Write dark or light.` });
+        if (key === 'corners' && value !== 'normal' && !asCorners(value))
+            problems.push({
+                line,
+                message: `“${shown(value)}” is not a kind of corner. Write sharp, normal or round.`,
+            });
         if (key === 'style' && !cardStyles.includes(value as CardStyle))
             problems.push({ line, message: `“${shown(value)}” is not a card style. Write flat, outlined or raised.` });
     }
@@ -635,6 +654,7 @@ export function parseTheme(text: string): { theme: Theme | null; problems: Probl
         if (!found.has(key)) problems.push({ line: null, message: `The colour “${key}” is missing.` });
     if (problems.length > 0) return { theme: null, problems, skipped };
     const page = found.get('background')!.toLowerCase();
+    const corners = asCorners(found.get('corners'));
     return {
         theme: {
             name: found.get('name') ?? 'My theme',
@@ -643,6 +663,7 @@ export function parseTheme(text: string): { theme: Theme | null; problems: Probl
             card: found.get('card')!.toLowerCase(),
             accent: found.get('accent')!.toLowerCase(),
             cards: (found.get('style') as CardStyle | undefined) ?? 'outlined',
+            ...(corners && { corners }),
         },
         problems,
         skipped,
@@ -652,10 +673,11 @@ export function parseTheme(text: string): { theme: Theme | null; problems: Probl
 /** What was kept in the browser, or null when it is no theme (an older version, another program). */
 export function asTheme(value: unknown): Theme | null {
     if (typeof value !== 'object' || value === null) return null;
-    const { name, base, page, card, accent, cards } = value as Record<string, unknown>;
+    const { name, base, page, card, accent, cards, corners } = value as Record<string, unknown>;
     if (!isThemeName(name) || !isHex(page) || !isHex(card) || !isHex(accent)) return null;
     if ((base !== 'dark' && base !== 'light') || !cardStyles.includes(cards as CardStyle)) return null;
-    return { name, base, page, card, accent, cards: cards as CardStyle };
+    const kind = asCorners(corners);
+    return { name, base, page, card, accent, cards: cards as CardStyle, ...(kind && { corners: kind }) };
 }
 
 /** One of the list of somebody's own themes. */
@@ -687,6 +709,6 @@ export const withOldKey = (theme: Theme): OwnTheme => ({
     ...theme,
 });
 
-export function withoutKey({ name, base, page, card, accent, cards }: OwnTheme): Theme {
-    return { name, base, page, card, accent, cards };
+export function withoutKey({ name, base, page, card, accent, cards, corners }: OwnTheme): Theme {
+    return { name, base, page, card, accent, cards, ...(corners && { corners }) };
 }

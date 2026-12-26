@@ -582,7 +582,7 @@ export function StepsCard({
                             key={step.position}
                             title={`${stepName(step)}, ${formatDuration(step.duration_ms)}`}
                             className={cn(
-                                'min-w-[5px] rounded-[4px]',
+                                'min-w-[5px] rounded-sm',
                                 step.status === 'failed'
                                     ? 'bg-cell-bad'
                                     : long.includes(step)
