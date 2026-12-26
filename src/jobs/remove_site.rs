@@ -1,16 +1,20 @@
 use laravel::container::Inject;
-use laravel::db;
+use laravel::db::{self, Json};
 use laravel::model::{create, update};
 use laravel::queue::{Queueable, job};
 use laravel::str::Uuid;
 use serde_json::json;
-use sokmo_engine::RemoteCommand;
-use sokmo_engine::agent;
+use sokmo_engine::copies::{
+    AgreedCopy, ClearJob, Cleared, DatabaseCopies, DropDatabase, MOST_COPIES, NO_SUCH_DATABASE, RemovedDatabases,
+    refused_names,
+};
+use sokmo_engine::database::DatabaseKind;
+use sokmo_engine::{RemoteCommand, agent};
 
 use crate::actions::server_visitors::Checked;
 use crate::actions::{
-    agent_updates, backups, databases, kept_databases, open_logins, restores, server_builds, server_visitors,
-    site_alerts,
+    agent_updates, backups, database_copies, databases, kept_databases, open_logins, restore_leftovers, restores,
+    server_builds, server_visitors, site_alerts,
 };
 use crate::models::{ActorType, AuditLog, Server, Site, VisitorAnswer};
 use crate::notifications;
@@ -63,42 +67,77 @@ impl RemoveSite {
 
     async fn failed(self, _error: &laravel::Error) -> laravel::Result<()> {
         let reason = "The removal job stopped before it finished. Check the site and retry.";
-        Box::pin(self.finish(Err(reason.to_owned()), true)).await
+        Box::pin(self.finish(Err(reason.into()), true)).await
+    }
+}
+
+/// Why the removal stopped, in words that a person reads.
+struct Stopped(String);
+
+impl From<&str> for Stopped {
+    fn from(reason: &str) -> Self {
+        Self(reason.to_owned())
     }
 }
 
 impl RemoveSite {
-    async fn carry_out(&self, remote: &dyn Remote, resolver: &Resolver, site: &Site) -> Result<Removed, String> {
-        // Before anything else: the number can belong to another site.
+    async fn carry_out(&self, remote: &dyn Remote, resolver: &Resolver, site: &Site) -> Result<Removed, Stopped> {
+        // Before anything else: the number can belong to another site, and each server has to compare the copies.
         let Some((app, connection)) = Box::pin(reach(remote, site)).await? else {
-            return Ok(Removed::NumberTaken);
+            return Ok(Removed {
+                number_taken: true,
+                ..Removed::default()
+            });
         };
+        let database = Box::pin(reach_database(remote, site)).await?;
+        let (host, ssh) = database.as_ref().map_or((&app, &connection), |(host, ssh)| (host, ssh));
+        let drops = site.drop_database && site.uses_program();
+        if drops {
+            let found = Box::pin(look(ssh, host, site)).await?;
+            agreed(host, site, &found, "Nothing of the site was changed")?;
+        }
         if let Err(error) = Box::pin(backups::stop_for_removal(remote, resolver, site)).await {
             tracing::warn!(site_id = site.id, %error, "could not stop the backup before the removal");
         }
         Box::pin(end_restores(remote, site)).await?;
-        Box::pin(remove(remote, &app, &connection, site, self.instead.as_ref()))
-            .await
-            .map_err(str::to_owned)
+        let copies = if drops {
+            // What a restore did meanwhile counts too.
+            let found = Box::pin(look(ssh, host, site)).await?;
+            let copies = agreed(host, site, &found, NOTHING_DELETED)?;
+            Box::pin(clear_unfinished(ssh, site, found.unfinished)).await?;
+            Some(copies)
+        } else {
+            None
+        };
+        Box::pin(remove(
+            &app,
+            &connection,
+            database.as_ref(),
+            site,
+            copies,
+            self.instead.as_ref(),
+        ))
+        .await
     }
 
-    pub(crate) fn command(site_id: u64, drop_database: bool) -> RemoteCommand {
-        let flag = if drop_database { " --drop-database" } else { "" };
+    /// `copies`: the database on this server goes too, with these. `None` keeps it.
+    pub(crate) fn command(site_id: u64, copies: Option<Vec<AgreedCopy>>) -> RemoteCommand {
+        let flag = if copies.is_some() { " --drop-database" } else { "" };
         RemoteCommand {
             key: "site.remove".into(),
             display: "Remove site".into(),
             script: format!("{} site remove {site_id}{flag}", agent::HELPER),
-            stdin: None,
+            stdin: copies.and_then(|copies| serde_json::to_vec(&DropDatabase { copies }).ok()),
             timeout: std::time::Duration::from_secs(180),
         }
     }
 
     pub(crate) async fn dispatch_failed(&self, reason: &'static str) -> laravel::Result<()> {
         // The queue may have accepted the job even if the acknowledgement was lost.
-        self.finish(Err(reason.to_owned()), false).await
+        self.finish(Err(reason.into()), false).await
     }
 
-    async fn finish(&self, result: Result<Removed, String>, claimed: bool) -> laravel::Result<()> {
+    async fn finish(&self, result: Result<Removed, Stopped>, claimed: bool) -> laravel::Result<()> {
         db::transaction(async |_| {
             let Some(site) = Site::find(self.site_id).await? else {
                 return Ok(());
@@ -115,12 +154,12 @@ impl RemoveSite {
             };
             let removed = match result {
                 Ok(removed) => removed,
-                Err(reason) => return Self::record_failure(&mut site, &reason).await,
+                Err(Stopped(reason)) => return Self::record_failure(&mut site, &reason).await,
             };
-            let number_taken = removed == Removed::NumberTaken;
+            let number_taken = removed.number_taken;
             // One on a server of its own has the mark of its site, not the number. Nobody touched it.
             let elsewhere = site.database_server_id.is_some() && site.databases().exists().await?;
-            let left = removed == Removed::DatabaseLeft || (number_taken && elsewhere);
+            let left = removed.database_left || (number_taken && elsewhere);
 
             let database = match site.database.as_str() {
                 "none" => "none",
@@ -132,10 +171,12 @@ impl RemoveSite {
                 _ => "kept",
             };
             let mut meta = json!({"database":database, "drop_database":site.drop_database});
-            if database == "dropped"
-                && let Some(restore) = restores::with_copy(&site).await?
-            {
-                meta["names"] = json!([restore.database_name, restore.copies_named()]);
+            if database == "dropped" {
+                // Only what a server said: a person can have moved a copy out of the way.
+                let names = gone(&site, removed.databases);
+                if names.iter().any(|name| *name != site.database_name()) {
+                    meta["names"] = json!(names);
+                }
             }
             if number_taken {
                 meta["number_taken"] = true.into();
@@ -145,7 +186,7 @@ impl RemoveSite {
                     .delete()
                     .await?;
             }
-            if removed == Removed::DatabaseLeft {
+            if removed.database_left {
                 open_logins::remember(keeper, &site).await?;
             }
             if site.uses_program() && database != "none" {
@@ -165,6 +206,7 @@ impl RemoveSite {
                 meta,
             })
             .await?;
+            restores::note_open(&site).await?;
             site.delete().await
         })
         .await?;
@@ -197,7 +239,7 @@ impl RemoveSite {
 
 /// Then it is known which databases the site has. One that is deleted takes only the copy along that a person
 /// saw, so a restore that runs now has to end first, and a person has to look again.
-async fn end_restores(remote: &dyn Remote, site: &Site) -> Result<(), &'static str> {
+async fn end_restores(remote: &dyn Remote, site: &Site) -> Result<(), Stopped> {
     let waits_for = async || {
         restores::before_removal(site, site.drop_database)
             .await
@@ -206,7 +248,7 @@ async fn end_restores(remote: &dyn Remote, site: &Site) -> Result<(), &'static s
     if site.drop_database
         && let Some(restore) = waits_for().await?
     {
-        return Err(restores::removal_waits(&restore));
+        return Err(restores::removal_waits(&restore).into());
     }
     restores::stop_for_removal(remote, site)
         .await
@@ -214,24 +256,40 @@ async fn end_restores(remote: &dyn Remote, site: &Site) -> Result<(), &'static s
     match waits_for().await? {
         None => Ok(()),
         Some(restore) if restores::can_stop(&restore) => Err(
-            "The database server did not say how the restore of a backup ended. The site stays until that is known. Retry in a few minutes.",
+            "The database server did not say how the restore of a backup ended. The site stays until that is known. Retry in a few minutes."
+                .into(),
         ),
-        Some(restore) => Err(restores::removal_waits(&restore)),
+        Some(restore) => Err(restores::removal_waits(&restore).into()),
     }
 }
 
 /// How a removal ended.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Removed {
-    All,
+#[derive(Default)]
+struct Removed {
     /// The database and its access were left on a server that does not answer.
-    DatabaseLeft,
+    database_left: bool,
+    /// What the server of the site deleted. A database server says it earlier: [`Site::dropped_databases`].
+    databases: Vec<String>,
     /// The number of the site belongs to another one on its server, so nothing was there to remove.
-    NumberTaken,
+    number_taken: bool,
+}
+
+/// The databases that are gone with this site, after `more` went too.
+fn gone(site: &Site, more: Vec<String>) -> Vec<String> {
+    let mut names = site
+        .dropped_databases
+        .as_ref()
+        .map_or_else(Vec::new, |names| names.0.clone());
+    for name in more {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
 }
 
 /// The server and a connection for this site only, or `None` when its number belongs to another site there.
-async fn reach(remote: &dyn Remote, site: &Site) -> Result<Option<(Server, Connection)>, String> {
+async fn reach(remote: &dyn Remote, site: &Site) -> Result<Option<(Server, Connection)>, Stopped> {
     let mut app = Server::query()
         .filter(Server::id.eq(site.server_id) & Server::team_id.eq(site.team_id))
         .first_or_fail()
@@ -244,20 +302,7 @@ async fn reach(remote: &dyn Remote, site: &Site) -> Result<Option<(Server, Conne
         .connect(&app)
         .await
         .map_err(|_| "Could not connect to the app server. Check SSH and retry.")?;
-    let version = Box::pin(agent_updates::keep_current_now(
-        &connection,
-        &mut app,
-        agent::REMOVE_SITE_AGENT,
-    ))
-    .await;
-    let version = match version {
-        Ok(Some(version)) if version >= agent::REMOVE_SITE_AGENT && app.agent_update_error.is_none() => version,
-        _ => {
-            return Err(app.newer_agent().unwrap_or_else(|| {
-                "Removal requires a configured sokmo-agent 0.17.0 or later. Check the server page and retry.".into()
-            }));
-        }
-    };
+    let version = can_remove(&connection, &mut app).await?;
     let connection = connection.of_site(Some(version), site);
     let failed = "Could not ask the server which site this is, so nothing was removed. Check the server and retry.";
     let said = commands::capture(&*connection.runner, &agent::owner(site.id))
@@ -272,13 +317,67 @@ async fn reach(remote: &dyn Remote, site: &Site) -> Result<Option<(Server, Conne
     }
 }
 
+/// The same for a database server of its own. `None`: there is none, or it does not answer and the database stays
+/// there.
+async fn reach_database(remote: &dyn Remote, site: &Site) -> Result<Option<(Server, Connection)>, Stopped> {
+    if site.database_server_id.is_none() {
+        return Ok(None);
+    }
+    let mut host = databases::host(site)
+        .await
+        .map_err(|_| "Could not load the database server. Check the server and retry.")?;
+    if host.unreachable_since().is_some() && !site.drop_database {
+        return Ok(None);
+    }
+    if host.switching_agent || host.ssh_user != agent::USER {
+        return Err(Stopped(format!(
+            "Switch the database server {} to the Sokmo agent before removing this site.",
+            host.name
+        )));
+    }
+    let connection = remote
+        .connect(&host)
+        .await
+        .map_err(|_| "Could not connect to the database server. Check SSH and retry.")?;
+    can_remove(&connection, &mut host).await?;
+    Ok(Some((host, connection)))
+}
+
+/// Goes by what the server says now, and never by what the panel remembers: an agent from before does not compare
+/// the copies.
+async fn can_remove(connection: &Connection, server: &mut Server) -> Result<(u64, u64, u64), Stopped> {
+    let version = Box::pin(agent_updates::keep_current_now(
+        connection,
+        server,
+        agent::REMOVE_SITE_AGENT,
+    ))
+    .await
+    .inspect_err(|error| tracing::warn!(server_id = server.id, %error, "could not read the version of the agent"));
+    if let Some(newer) = server.newer_agent() {
+        return Err(Stopped(newer));
+    }
+    let words = match version {
+        Ok(Some(version)) if version >= agent::REMOVE_SITE_AGENT && server.agent_update_error.is_none() => {
+            return Ok(version);
+        }
+        Ok(Some(_)) => "Removal requires a configured sokmo-agent 0.17.0 or later",
+        _ => "The server did not say which sokmo-agent it has, and removal requires 0.17.0 or later",
+    };
+    Err(Stopped(format!(
+        "{words}. Nothing of the site was changed. Check the server page of {} and retry.",
+        server.name
+    )))
+}
+
+/// `database` is the server of its own that has the database. `copies`: the database goes too, with these.
 async fn remove(
-    remote: &dyn Remote,
     app: &Server,
     connection: &Connection,
+    database: Option<&(Server, Connection)>,
     site: &Site,
+    copies: Option<Vec<AgreedCopy>>,
     instead: Option<&Checked>,
-) -> Result<Removed, &'static str> {
+) -> Result<Removed, Stopped> {
     Box::pin(server_builds::clear_for_removal(connection, site))
         .await
         .map_err(|_| "Could not stop the build of this site. Check the server and retry.")?;
@@ -286,35 +385,131 @@ async fn remove(
     Box::pin(server_visitors::replace(connection, app, site, instead))
         .await
         .map_err(|_| "Could not change what visitors without a site see. Check the server and retry.")?;
-    let mut left = false;
-    if site.database_server_id.is_some() {
-        let host = databases::host(site)
-            .await
-            .map_err(|_| "Could not load the database server. Check the server and retry.")?;
-        left = host.unreachable_since().is_some() && !site.drop_database;
-        if !left {
-            let db = remote
-                .connect(&host)
+    let mut here = copies;
+    if let Some((host, db)) = database {
+        let failed = "Could not revoke database access. Check the database server and retry.";
+        if let Some(copies) = here.take() {
+            let names = databases::delete(db, site.database_identity(), copies)
                 .await
-                .map_err(|_| "Could not connect to the database server. Check SSH and retry.")?;
-            databases::revoke(&db, site.database_identity(), site.drop_database)
+                .map_err(|error| refusal(&error, host).unwrap_or_else(|| failed.into()))?;
+            // A later try finds nothing there, and the Diary still names them.
+            let saved = async {
+                update!(Site::query().filter(Site::id.eq(site.id)) {
+                    dropped_databases: Some(Json(gone(site, names)))
+                })
+                .await?;
+                kept_databases::dropped(site).await
+            };
+            Box::pin(saved)
                 .await
-                .map_err(|_| "Could not revoke database access. Check the database server and retry.")?;
-            if site.drop_database {
-                kept_databases::dropped(site)
-                    .await
-                    .map_err(|_| "The database is deleted, but Sokmo could not save that. Retry.")?;
+                .map_err(|_| "The database is deleted, but Sokmo could not save that. Retry.")?;
+        } else {
+            databases::revoke(db, site.database_identity())
+                .await
+                .map_err(|_| failed)?;
+        }
+    }
+    let command = RemoveSite::command(site.id, here.filter(|_| site.database == "local"));
+    let answer = commands::require(connection, &command).await.map_err(|error| {
+        refusal(&error, app)
+            .unwrap_or_else(|| "Could not remove the site on its server. Check the agent and retry.".into())
+    })?;
+    Ok(Removed {
+        database_left: site.database_server_id.is_some() && database.is_none(),
+        databases: RemovedDatabases::parse(&answer.lines).unwrap_or_default().databases,
+        number_taken: false,
+    })
+}
+
+/// Asks which databases there are beside the one of the site. It changes nothing.
+async fn look(ssh: &Connection, host: &Server, site: &Site) -> Result<DatabaseCopies, Stopped> {
+    if site.database_program() != DatabaseKind::Postgresql {
+        return Ok(DatabaseCopies::default());
+    }
+    match database_copies::ask(ssh, site, None).await {
+        Ok(found) => Ok(found),
+        // An earlier try deleted it already.
+        Err(error) if error.to_string().contains(NO_SUCH_DATABASE) => Ok(DatabaseCopies::default()),
+        Err(error) => {
+            tracing::warn!(site_id = site.id, %error, "could not ask for copies before a removal");
+            Err(Stopped(format!(
+                "{} did not say which copies of the database it has, so nothing was deleted. Check it and retry.",
+                host.name
+            )))
+        }
+    }
+}
+
+/// What is true of a removal that has begun: visitors can see something else by then, and a backup has stopped.
+const NOTHING_DELETED: &str = "No database was deleted";
+
+/// The copies that a person agreed to delete with the database, once that is every one that the server found. Each
+/// of them is a name and the job that made it: with another job it is a copy that nobody saw.
+fn agreed(host: &Server, site: &Site, found: &DatabaseCopies, kept: &str) -> Result<Vec<AgreedCopy>, Stopped> {
+    let there = || found.copies.iter().flatten();
+    if there().count() > MOST_COPIES {
+        return Err(database_copies::TOO_MANY.into());
+    }
+    let copies = site
+        .drop_copies
+        .as_ref()
+        .map_or_else(Vec::new, |copies| copies.0.clone());
+    let unseen: Vec<&str> = there()
+        .filter(|copy| !copy.is_among(&copies))
+        .map(|copy| copy.name.as_str())
+        .collect();
+    if !unseen.is_empty() {
+        return Err(not_agreed(host, true, &unseen, kept));
+    }
+    if !found.others.is_empty() {
+        let others: Vec<&str> = found.others.iter().map(String::as_str).collect();
+        return Err(not_agreed(host, false, &others, kept));
+    }
+    Ok(copies)
+}
+
+/// What a restore left there without an end goes first: nobody can agree to that, and the login of the site owns it.
+async fn clear_unfinished(ssh: &Connection, site: &Site, jobs: Vec<String>) -> Result<(), Stopped> {
+    for id in jobs {
+        let request = ClearJob {
+            id,
+            database: site.database_identity(),
+        };
+        match restore_leftovers::send(ssh, &request).await {
+            Ok(Cleared::Gone) => {}
+            Ok(Cleared::Working) => {
+                return Err("PostgreSQL still works on a restore of this site. Retry in a few minutes.".into());
+            }
+            _ => {
+                return Err("Could not remove what a restore of this site left. Check its server and retry.".into());
             }
         }
     }
-    let command = RemoveSite::command(site.id, site.drop_database && site.database == "local");
-    let failed = "Could not remove the site on its server. Check the agent and retry.";
-    let removed = commands::capture(&*connection.runner, &command)
-        .await
-        .map_err(|_| failed)?;
-    match (removed.succeeded, left) {
-        (false, _) => Err(failed),
-        (true, true) => Ok(Removed::DatabaseLeft),
-        (true, false) => Ok(Removed::All),
+    Ok(())
+}
+
+/// The agent compared once more, and refused because of databases that nobody agreed to delete.
+fn refusal(error: &laravel::Error, server: &Server) -> Option<Stopped> {
+    let error = error.to_string();
+    let (copies, names) = refused_names(&error)?;
+    let names: Vec<&str> = names.split(", ").collect();
+    Some(not_agreed(server, copies, &names, NOTHING_DELETED))
+}
+
+/// `kept` says what is still as it was.
+fn not_agreed(server: &Server, copies: bool, names: &[&str], kept: &str) -> Stopped {
+    const NAMED: usize = 5;
+    let on = &server.name;
+    let mut list = names[..names.len().min(NAMED)].join(", ");
+    if names.len() > NAMED {
+        list = format!("{list} and {} more", names.len() - NAMED);
     }
+    Stopped(if copies {
+        format!("{on} has copies of the database that nobody agreed to delete: {list}. {kept}. Retry to look at them.")
+    } else {
+        format!(
+            "The database user of this site also owns {list} on {on}, and nothing proves that Sokmo made that. \
+             {kept}. Move it to another user, or keep the databases."
+        )
+    })
 }

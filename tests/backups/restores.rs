@@ -22,10 +22,12 @@ use sokmo_engine::job::{JobRequest, JobWork};
 use sokmo_engine::restore::{Download, is_copy_name};
 use sokmo_engine::{FakeResponse, FakeRunner};
 
-const AGENT: &str = "0.17.0";
+const AGENT: &str = "0.15.0";
+/// The first one that says which job made a copy, and compares the copies before a removal.
+const COMPARES: &str = "0.17.0";
 
 /// What the server says about the job of a restore.
-fn answer(state: &str, step: &str, more: &str) -> FakeResponse {
+pub fn answer(state: &str, step: &str, more: &str) -> FakeResponse {
     let finished = if state == "running" { "null" } else { "9" };
     FakeResponse::ok().stdout(format!(
         r#"{{"answer":"job","id":"JOB","kind":"restore_database","state":"{state}","step":"{step}","started_at":1,"updated_at":9,"finished_at":{finished},"bytes":4096,"postgres":18{more}}}"#
@@ -34,8 +36,8 @@ fn answer(state: &str, step: &str, more: &str) -> FakeResponse {
 
 const RESTORED: &str = r#","problem":null,"restored":{"tables":12,"rows":3400,"bytes":9000000}"#;
 
-struct Restores {
-    world: World,
+pub struct Restores {
+    pub world: World,
     /// The number of the job that the server was sent last.
     job: Mutex<String>,
     backup: Backup,
@@ -43,7 +45,7 @@ struct Restores {
 }
 
 impl Restores {
-    async fn new(app: Application) -> laravel::Result<Self> {
+    pub async fn new(app: Application) -> laravel::Result<Self> {
         let world = Box::pin(World::ready(app)).await?;
         let (backup, file) = Box::pin(world.finished()).await?;
         Ok(Self {
@@ -65,19 +67,19 @@ impl Restores {
         Box::pin(request.into_future()).await
     }
 
-    async fn requested(&self) -> laravel::Result<BackupRestore> {
+    pub async fn requested(&self) -> laravel::Result<BackupRestore> {
         self.ask(&self.world.owner).await.assert_redirect();
         self.latest().await
     }
 
-    async fn latest(&self) -> laravel::Result<BackupRestore> {
+    pub async fn latest(&self) -> laravel::Result<BackupRestore> {
         BackupRestore::query()
             .order_by(BackupRestore::id.desc())
             .first_or_fail()
             .await
     }
 
-    async fn advance(&self, runner: &FakeRunner) -> laravel::Result<(BackupRestore, bool)> {
+    pub async fn advance(&self, runner: &FakeRunner) -> laravel::Result<(BackupRestore, bool)> {
         let restore = self.latest().await?;
         remote(runner).install(&self.world.app);
         let more = Box::pin(restores::advance(&remote(runner), &Resolver::default(), restore.id)).await?;
@@ -88,8 +90,13 @@ impl Restores {
     }
 
     /// Sends the current step to a server that takes it.
-    async fn sent(&self) -> laravel::Result<JobRequest> {
-        let runner = server(AGENT);
+    pub async fn sent(&self) -> laravel::Result<JobRequest> {
+        Box::pin(self.sent_to(AGENT)).await
+    }
+
+    async fn sent_to(&self, agent: &str) -> laravel::Result<JobRequest> {
+        let runner = server(agent);
+        runner.on_key("db.copies", FakeResponse::ok().stdout(r#"{"live":true,"copies":[]}"#));
         runner.on_key("job.start", answer("running", "preparing", r#","problem":null"#));
         let (restore, more) = Box::pin(self.advance(&runner)).await?;
         assert!(more && restore.job_id.is_some(), "{:?}", restore.error);
@@ -103,7 +110,7 @@ impl Restores {
         Box::pin(self.advance(&runner)).await
     }
 
-    async fn ready(&self) -> laravel::Result<BackupRestore> {
+    pub async fn ready(&self) -> laravel::Result<BackupRestore> {
         Box::pin(self.requested()).await?;
         Box::pin(self.sent()).await?;
         let (restore, _) = self.told(answer("succeeded", "counting_rows", RESTORED)).await?;
@@ -119,7 +126,7 @@ impl Restores {
         Ok(restore)
     }
 
-    async fn switch(&self, restore: &BackupRestore, name: &str) -> laravel::testing::TestResponse {
+    pub async fn switch(&self, restore: &BackupRestore, name: &str) -> laravel::testing::TestResponse {
         let request = self
             .world
             .app
@@ -130,13 +137,13 @@ impl Restores {
         Box::pin(request.into_future()).await
     }
 
-    async fn delete(&self, restore: &BackupRestore, what: &str) -> laravel::testing::TestResponse {
+    pub async fn delete(&self, restore: &BackupRestore, what: &str) -> laravel::testing::TestResponse {
         self.delete_with(&format!("/restores/{}{what}", restore.public_id), json!({}))
             .await
     }
 
     /// Removes the copy with this name, as a page asks for it.
-    async fn remove(&self, restore: &BackupRestore, database: &str) -> laravel::testing::TestResponse {
+    pub async fn remove(&self, restore: &BackupRestore, database: &str) -> laravel::testing::TestResponse {
         self.delete_with(
             &format!("/restores/{}", restore.public_id),
             json!({ "database": database }),
@@ -144,7 +151,7 @@ impl Restores {
         .await
     }
 
-    async fn delete_with(&self, path: &str, body: serde_json::Value) -> laravel::testing::TestResponse {
+    pub async fn delete_with(&self, path: &str, body: serde_json::Value) -> laravel::testing::TestResponse {
         // Only so many a minute.
         self.world.app.travel(1.minute());
         let request = self
@@ -164,13 +171,18 @@ impl Restores {
     }
 
     /// Runs the removal of the site that is on its way. Returns the site when it is still there.
-    async fn removal_job(&self, runner: &FakeRunner) -> laravel::Result<Option<Site>> {
+    pub async fn removal_job(&self, runner: &FakeRunner) -> laravel::Result<Option<Site>> {
+        // For a test that says nothing else about it.
+        runner.on_key("db.copies", FakeResponse::ok().stdout(r#"{"live":true,"copies":[]}"#));
         remote(runner).install(&self.world.app);
         let site = Site::find_or_fail(self.world.site.id).await?;
+        // As a worker reads it from the queue.
+        let pushed = self.world.queue.pushed::<RemoveSite>().pop();
+        let instead = pushed.and_then(|job| serde_json::to_value(&job.instead).ok());
         let job = RemoveSite {
             site_id: site.id,
             removal_id: site.removal_id.expect("a removal is on its way"),
-            instead: None,
+            instead: serde_json::from_value(instead.unwrap_or_default())?,
         };
         Box::pin(self.world.app.job(job).into_future()).await.assert_succeeded();
         Site::query().find(site.id).await
@@ -372,7 +384,11 @@ async fn a_site_takes_no_second_database_along_that_nobody_saw(app: Application)
     delete(Some(&kept)).await.assert_redirect();
     let site = Site::find_or_fail(it.world.site.id).await?;
     assert!(site.removing());
-    remote(&server(AGENT)).install(&it.world.app);
+    let runner = server(COMPARES);
+    runner.on_key("db.copies", FakeResponse::ok().stdout(r#"{"live":true,"copies":[]}"#));
+    let gone = json!({ "databases": [live.database_name, kept] });
+    runner.on_key("site.remove", FakeResponse::ok().stdout(gone.to_string()));
+    remote(&runner).install(&it.world.app);
     let job = RemoveSite {
         site_id: site.id,
         removal_id: site.removal_id.unwrap(),
@@ -1031,8 +1047,12 @@ async fn an_answer_of_a_newer_agent_does_not_end_a_restore(app: Application) -> 
 }
 
 /// The server has a record of the job, and nobody can read it. systemd knows whether the job still works.
-fn unreadable(unit: &str) -> FakeRunner {
-    let runner = server(AGENT);
+pub fn unreadable(unit: &str) -> FakeRunner {
+    unreadable_on(AGENT, unit)
+}
+
+fn unreadable_on(agent: &str, unit: &str) -> FakeRunner {
+    let runner = server(agent);
     let damaged = "Error: Damaged job status\n\nCaused by:\n    EOF while parsing a value at line 1 column 0";
     runner.on_key("job.status", FakeResponse::exit(1).stderr(damaged));
     runner.on_key("job.unit", FakeResponse::ok().stdout(unit));
@@ -1040,17 +1060,21 @@ fn unreadable(unit: &str) -> FakeRunner {
 }
 
 /// A server that removed its record, as it does after seven days.
-fn forgetful() -> FakeRunner {
+pub fn forgetful() -> FakeRunner {
     let runner = server(AGENT);
     runner.on_key("job.status", unknown());
     runner
 }
 
 impl Restores {
-    /// Asks a server on which PostgreSQL has the site's database and these ones.
+    /// Asks a server on which PostgreSQL has the site's database and these ones, which the last job named.
     async fn told_names(&self, runner: &FakeRunner, names: &[&str]) -> laravel::Result<(BackupRestore, bool)> {
-        let own = FakeResponse::ok().stdout(self.world.site.database_name());
-        let answer = names.iter().fold(own, |answer, name| answer.stdout(*name));
+        let site = &self.world.site;
+        let own = FakeResponse::ok().stdout(format!("{}|", site.database_name()));
+        let job = self.latest().await?.job_id.unwrap();
+        let answer = names.iter().fold(own, |answer, name| {
+            answer.stdout(format!("{name}|sokmo:{}:{job}", site.public_id))
+        });
         runner.on_key("site.database.names", answer);
         Box::pin(self.advance(runner)).await
     }
@@ -1138,9 +1162,16 @@ async fn a_switch_that_nobody_can_explain_keeps_both_names(app: Application) -> 
         .assert_status(422)
         .assert_invalid(&["drop_database"]);
     delete(&both).await.assert_redirect();
-    assert!(Box::pin(it.removal_job(&server(AGENT))).await?.is_none());
+    let runner = server(COMPARES);
+    let gone = json!([ready.database_name, kept]);
+    runner.on_key(
+        "site.remove",
+        FakeResponse::ok().stdout(json!({ "databases": gone }).to_string()),
+    );
+    assert!(Box::pin(it.removal_job(&runner)).await?.is_none());
+    // The server knows which of the two it was.
     let entry = AuditLog::query().order_by(AuditLog::id.desc()).first_or_fail().await?;
-    assert_eq!(entry.meta.unwrap()["names"], json!([ready.database_name, both]));
+    assert_eq!(entry.meta.unwrap()["names"], gone);
     Ok(())
 }
 
@@ -1157,7 +1188,7 @@ async fn a_site_that_goes_leaves_both_names_of_an_unexplained_switch(app: Applic
     it.world.app.travel(2.hours());
     Box::pin(it.advance(&forgetful())).await?;
     Box::pin(it.remove_site(false)).await.assert_redirect();
-    assert!(Box::pin(it.removal_job(&server(AGENT))).await?.is_none());
+    assert!(Box::pin(it.removal_job(&server(COMPARES))).await?.is_none());
     let mut names = kept_databases::names_on(site.server_id).await?;
     names.sort();
     assert_eq!(names, [site.database_name(), kept, ready.restored_name]);
@@ -1173,7 +1204,8 @@ async fn a_site_that_goes_keeps_a_copy_that_nobody_can_explain(app: Application)
     Box::pin(it.requested()).await?;
     Box::pin(it.sent()).await?;
     let lost = || {
-        let runner = unreadable("failed");
+        let runner = unreadable_on(COMPARES, "failed");
+        runner.on_key("db.copies", FakeResponse::exit(1));
         let damaged = "Error: Damaged job status\n\nCaused by:\n    EOF while parsing a value at line 1 column 0";
         runner.on_key("job.stop", FakeResponse::exit(1).stderr(damaged));
         runner
@@ -1246,7 +1278,7 @@ async fn a_stopped_restore_that_nobody_can_explain_is_cleaned_up(app: Applicatio
     Box::pin(it.delete(&unsure, "/run")).await.assert_redirect();
     let removing = it.latest().await?;
     assert_eq!((removing.status, removing.job_id), (RestoreStatus::Removing, None));
-    match Box::pin(it.sent()).await?.work {
+    match Box::pin(it.sent_to(COMPARES)).await?.work {
         JobWork::RemoveCopy { copy, .. } => assert_eq!(copy, unsure.restored_name),
         _ => panic!("not the removal of the copy"),
     }
@@ -1261,7 +1293,7 @@ async fn a_stopped_restore_that_nobody_can_explain_is_cleaned_up(app: Applicatio
     let without_a_name = Box::pin(it.remove_site(true)).await;
     without_a_name.assert_status(422).assert_invalid(&["drop_database"]);
     Box::pin(it.remove(&left, &left.restored_name)).await.assert_redirect();
-    Box::pin(it.sent()).await?;
+    Box::pin(it.sent_to(COMPARES)).await?;
     let done = answer("succeeded", "removing_database", r#","problem":null"#);
     assert_eq!(Box::pin(it.told(done)).await?.0.status, RestoreStatus::Removed);
     Ok(())
@@ -1583,7 +1615,7 @@ async fn a_database_is_not_deleted_while_a_restore_of_it_runs(app: Application) 
         drop_database: true,
     })
     .await?;
-    let runner = server(AGENT);
+    let runner = server(COMPARES);
     runner.on_key("job.stop", answer("succeeded", "counting_rows", RESTORED));
     let site = Box::pin(it.removal_job(&runner))
         .await?
@@ -1599,7 +1631,7 @@ async fn a_database_is_not_deleted_while_a_restore_of_it_runs(app: Application) 
     // Once the restore is stopped, nothing stands in the way.
     runner_that_stops(&it, &restore).await?;
     Box::pin(it.remove_site(true)).await.assert_redirect();
-    assert!(Box::pin(it.removal_job(&server(AGENT))).await?.is_none());
+    assert!(Box::pin(it.removal_job(&server(COMPARES))).await?.is_none());
     Ok(())
 }
 
@@ -1624,7 +1656,7 @@ async fn a_site_stays_until_it_is_known_how_its_restore_ended(app: Application) 
 
     // The restore is done there, and the question how it ended gets no answer.
     Box::pin(it.remove_site(false)).await.assert_redirect();
-    let runner = server(AGENT);
+    let runner = server(COMPARES);
     runner.on_key("job.stop", FakeResponse::exit(255));
     let site = Box::pin(it.removal_job(&runner))
         .await?
@@ -1649,7 +1681,7 @@ async fn a_site_stays_until_it_is_known_how_its_restore_ended(app: Application) 
     let (live, _) = Box::pin(it.told(done)).await?;
 
     Box::pin(it.remove_site(false)).await.assert_redirect();
-    assert!(Box::pin(it.removal_job(&server(AGENT))).await?.is_none());
+    assert!(Box::pin(it.removal_job(&server(COMPARES))).await?.is_none());
     let mut kept = kept_databases::names_on(server_id).await?;
     kept.sort();
     assert_eq!(kept, [name, live.kept_name.unwrap()]);

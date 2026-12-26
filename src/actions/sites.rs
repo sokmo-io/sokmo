@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
+use laravel::db::Json;
 use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::rate_limit::{self, Limit};
@@ -17,7 +18,9 @@ use crate::actions::build_settings;
 use crate::actions::database_programs::{self, Asked, Standing};
 use crate::actions::server_removal::LoginElsewhere;
 use crate::actions::server_visitors::Wish;
-use crate::actions::{kept_databases, metrics, open_logins, php_versions, restores, server_builds, server_removal};
+use crate::actions::{
+    database_copies, kept_databases, metrics, open_logins, php_versions, restores, server_builds, server_removal,
+};
 use crate::jobs::{RemoveSite, SetUpSite};
 use crate::models::{
     AuditLog, BuildsOn, Daemon, DaemonKind, DaemonStatus, PHP_PROGRAM, ProgramState, Project, Runtime, Server,
@@ -1015,13 +1018,15 @@ pub enum Removal {
     Forgotten,
 }
 
-/// What the dialog said about servers that do not answer, or do.
+/// What the dialog said about the servers.
 #[derive(Clone, Copy, Default)]
 pub struct Said<'a> {
     /// The site's server does not answer, so only the panel's record goes.
     pub forget: bool,
     /// The logins on database servers that go too. A page from before an update names none.
     pub logins: Option<&'a [LoginElsewhere]>,
+    /// Every copy of the database that it showed, each with the job that made it.
+    pub copies: Option<&'a [sokmo_engine::copies::AgreedCopy]>,
 }
 
 /// `instead` takes the place of a site that visitors without a site get, see [`server_visitors`].
@@ -1033,9 +1038,10 @@ pub async fn remove(
     drop_database: bool,
     copy: Option<&str>,
     instead: Option<Wish>,
-    Said { forget, logins }: Said<'_>,
+    Said { forget, logins, copies }: Said<'_>,
 ) -> laravel::Result<Removal> {
     use sokmo_engine::agent;
+    use sokmo_engine::copies::{MOST_COPIES, valid_copies};
     let instead = match instead {
         Some(wish) => {
             let server = Server::find_or_fail(site.server_id).await?;
@@ -1119,6 +1125,13 @@ pub async fn remove(
         {
             invalid!(drop_database => format!("This site also has the database {name}. Look again at what goes with it."));
         }
+        let copies = copies.filter(|_| drop_database);
+        if copies.is_some_and(|copies| copies.len() > MOST_COPIES) {
+            invalid!(drop_database => database_copies::TOO_MANY);
+        }
+        if copies.is_some_and(|copies| !valid_copies(copies, &site.database_name())) {
+            invalid!(drop_database => "One of these names is not a copy of this database. Look again at what goes with it.");
+        }
         if gone {
             let open = Box::pin(server_removal::forget(user, &servers, vec![site], logins)).await?;
             return Ok((Removal::Forgotten, open));
@@ -1135,6 +1148,7 @@ pub async fn remove(
             removal_id,
             removal_claimed: false,
             drop_database,
+            drop_copies: copies.map(|copies| Json(copies.to_vec())),
             removal_error: None::<String>,
         })
         .await?;

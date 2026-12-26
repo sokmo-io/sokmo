@@ -1,4 +1,4 @@
-import { useForm } from '@inertiajs/react';
+import { router, useForm } from '@inertiajs/react';
 import { useState, type FormEvent } from 'react';
 
 import { ActionBar } from '@/components/ActionBar';
@@ -11,7 +11,7 @@ import { Cut, Line, Note, Side, StepOf } from '@/components/RemovalPicture';
 import { Time } from '@/components/Time';
 import { formatBytes, formatList } from '@/lib/format';
 import { asDraft, asWish, errorsOf, isWhole, type AnswerDraft } from '@/lib/visitors';
-import type { SiteDetail } from '@/types/models';
+import type { AgreedCopy, SiteDetail } from '@/types/models';
 import type { LoginElsewhere, SiteShowPageProps, VisitorSite } from '@/types/pages';
 
 import { AnswerFlow } from './visitors/AnswerFlow';
@@ -26,10 +26,22 @@ interface RemoveSiteProps {
     databaseHost: SiteShowPageProps['database_host'];
     /** A second database, which a restore left. It goes or stays with the first. */
     databaseCopy?: SiteShowPageProps['database_copy'];
+    /** The copies that only the server knows. The dialog asks for them when it opens. */
+    otherCopies?: SiteShowPageProps['database_copies'];
     access: SiteShowPageProps['ssh_access'];
 }
 
 type Step = 'picture' | 'instead' | 'type';
+
+interface Seen {
+    forget: boolean;
+    drop: boolean;
+    copy: string | null;
+    /** Every copy that it named, also the one of `copy`. */
+    copies: AgreedCopy[];
+    /** How many databases that is, with the one of the site. */
+    count: number;
+}
 
 /** Sokmo closes the site's login on its database server, at once or when that one answers again. */
 function closesLogin(
@@ -37,6 +49,11 @@ function closesLogin(
     host: RemoveSiteProps['databaseHost'],
 ): host is NonNullable<RemoveSiteProps['databaseHost']> {
     return Boolean(database === 'server' && host);
+}
+
+/** The copy that the panel remembers, unless the server says that this one is not there. */
+function remembered({ databaseCopy, otherCopies }: Pick<RemoveSiteProps, 'databaseCopy' | 'otherCopies'>) {
+    return databaseCopy && (!otherCopies?.copies || otherCopies.known) ? databaseCopy : null;
 }
 
 const managed = (database: RemoveSiteProps['database']) => database === 'local' || database === 'server';
@@ -50,18 +67,20 @@ export function RemoveSite({
     database,
     databaseHost,
     databaseCopy,
+    otherCopies: answer,
     access,
     insteadSites,
 }: RemoveSiteProps & { insteadSites?: VisitorSite[] | null }) {
     const [open, setOpen] = useState(false);
     const [step, setStep] = useState<Step>('picture');
     const typing = step === 'type';
-    /** What the picture showed: that Sokmo only forgets the site, that its database goes, and a second one. */
-    const [seen, setSeen] = useState<{ forget: boolean; drop: boolean; copy: string | null }>({
-        forget: false,
-        drop: false,
-        copy: null,
-    });
+    /** What the picture showed: that Sokmo only forgets the site, that its database goes, and which others. */
+    const [seen, setSeen] = useState<Seen>({ forget: false, drop: false, copy: null, copies: [], count: 1 });
+    const [asked, setAsked] = useState<'asking' | 'heard' | 'lost'>('heard');
+    const asking = asked === 'asking';
+    // An answer from before says nothing about now.
+    const lost = { copies: null, known: null, both: false, too_many: false };
+    const otherCopies = asking ? undefined : asked === 'lost' ? lost : answer;
     const forget = step === 'picture' ? Boolean(site.server_unreachable) : seen.forget;
     /** The login on another server that the picture named. */
     const [logins, setLogins] = useState<LoginElsewhere[]>([]);
@@ -72,12 +91,29 @@ export function RemoveSite({
     const form = useForm({ confirmation: '', drop_database: false });
     // Nobody can delete it on a server that does not answer, also when it was chosen before.
     const optional = managed(database) && !forget && !databaseHost?.unreachable;
-    const drop = step === 'picture' ? optional && form.data.drop_database : seen.drop;
+    const offered = optional && !otherCopies?.too_many;
+    const drop = step === 'picture' ? offered && form.data.drop_database : seen.drop;
     const confirmed = form.data.confirmation === site.name;
     const errors: Record<string, string> = form.errors;
-    const asked = errorsOf(errors, 'instead');
-    const error = errors.confirmation ?? errors.drop_database ?? errors.forget ?? errors.logins ?? asked.answer;
+    const insteadErrors = errorsOf(errors, 'instead');
+    const error = errors.confirmation ?? errors.drop_database ?? errors.forget ?? errors.logins ?? insteadErrors.answer;
 
+    function start() {
+        setOpen(true);
+        if (!optional) return;
+        setAsked('asking');
+        // The dialog itself says that nobody heard an answer.
+        const lost = () => {
+            setAsked('lost');
+            return false;
+        };
+        router.reload({
+            only: ['database_copies'],
+            onNetworkError: lost,
+            onHttpException: lost,
+            onFinish: () => setAsked((now) => (now === 'asking' ? 'heard' : now)),
+        });
+    }
     function close() {
         setOpen(false);
         setStep('picture');
@@ -90,7 +126,16 @@ export function RemoveSite({
         if (form.processing) return;
         if (!typing) {
             if (step === 'picture') {
-                setSeen({ forget, drop, copy: databaseCopy?.name ?? null });
+                if (asking && drop) return;
+                const known = remembered({ databaseCopy, otherCopies });
+                const others = (otherCopies?.copies ?? []).map(({ name, job }) => ({ name, job }));
+                setSeen({
+                    forget,
+                    drop,
+                    copy: databaseCopy?.name ?? null,
+                    copies: [...(known?.made ?? []), ...others],
+                    count: 1 + (known ? 1 : 0) + others.length,
+                });
                 setLogins(
                     closesLogin(database, databaseHost)
                         ? [{ site: site.id, domain: site.domain, server: databaseHost.name }]
@@ -109,6 +154,7 @@ export function RemoveSite({
             logins,
             drop_database: drop,
             ...(drop && seen.copy && { database_copy: seen.copy }),
+            ...(drop && { database_copies: seen.copies }),
             ...(answers.length > 0 && { instead: asWish(instead) }),
         }));
         form.delete('/sites/' + site.id, {
@@ -116,8 +162,10 @@ export function RemoveSite({
             onError: (errors) => {
                 if (Object.keys(errors).some((key) => key.startsWith('instead.'))) setStep('instead');
                 // What goes with the site is no longer what the picture showed.
-                else if (errors.drop_database) setStep('picture');
-                else if (errors.forget || errors.logins) {
+                else if (errors.drop_database) {
+                    setStep('picture');
+                    start();
+                } else if (errors.forget || errors.logins) {
                     form.reset();
                     setStep('picture');
                 }
@@ -135,7 +183,7 @@ export function RemoveSite({
 
     return (
         <>
-            <Button variant="danger" onClick={() => setOpen(true)}>
+            <Button variant="danger" onClick={start}>
                 {site.removal_error ? 'Retry deletion' : 'Delete site'}
             </Button>
             <Dialog
@@ -151,7 +199,7 @@ export function RemoveSite({
                         <div key="type" className="grid gap-3 motion-safe:animate-fade-in">
                             <p className="text-pretty text-fg-muted">
                                 {drop
-                                    ? `The site, its files and its ${seen.copy ? 'two databases' : 'database'} are gone after this. `
+                                    ? `The site, its files and its ${databases(seen.count)} are gone after this. `
                                     : 'The site is gone after this. '}
                                 This cannot be undone.
                             </p>
@@ -185,7 +233,7 @@ export function RemoveSite({
                                 address={visitorAddress({ ip_address: site.server_ip ?? null }, answers[0])}
                                 draft={instead}
                                 sites={insteadSites ?? []}
-                                errors={asked}
+                                errors={insteadErrors}
                                 onChange={(draft) => {
                                     setInstead(draft);
                                     form.clearErrors();
@@ -199,8 +247,9 @@ export function RemoveSite({
                             database={database}
                             databaseHost={databaseHost}
                             databaseCopy={databaseCopy}
+                            otherCopies={otherCopies}
                             access={access}
-                            optional={optional}
+                            optional={offered}
                             dropped={drop}
                             onDrop={(drop) => form.setData('drop_database', drop)}
                         />
@@ -227,8 +276,8 @@ export function RemoveSite({
                             disabled={
                                 (typing && !confirmed) || (step === 'instead' && !isWhole(instead)) || form.processing
                             }
-                            loading={form.processing}
-                            loadingText="Removing"
+                            loading={form.processing || (step === 'picture' && asking && drop)}
+                            loadingText={form.processing ? 'Removing' : 'Looking for copies'}
                         >
                             {!typing ? 'Continue' : error ? 'Retry deletion' : 'Delete site'}
                         </Button>
@@ -245,11 +294,16 @@ function WhatGoes({
     database,
     databaseHost,
     databaseCopy,
+    otherCopies,
     access,
     optional,
     dropped,
     onDrop,
-}: RemoveSiteProps & { optional: boolean; dropped: boolean; onDrop: (drop: boolean) => void }) {
+}: RemoveSiteProps & {
+    optional: boolean;
+    dropped: boolean;
+    onDrop: (drop: boolean) => void;
+}) {
     const gone = Boolean(site.server_unreachable);
     const server = site.server_name ?? 'Its server';
     const hasDatabase = managed(database);
@@ -260,22 +314,46 @@ function WhatGoes({
     const databaseAt = databaseHost?.name ?? server;
     /** The site itself may still run then. */
     const cutOff = gone && closesLogin(database, databaseHost);
-    const copy = hasDatabase && databaseCopy && (
+    // Otherwise the list has what is there with its name.
+    const known = remembered({ databaseCopy, otherCopies });
+    const bytes = otherCopies?.known?.bytes ?? known?.bytes ?? null;
+    const copy = hasDatabase && known && (
         <Line icon="database">
-            {databaseCopy.unsure ? (
+            {known.unsure ? (
                 'A second database. Sokmo does not know which of these names it has'
-            ) : databaseCopy.switched_at ? (
+            ) : known.switched_at ? (
                 <>
-                    Its old database, kept since <Time at={databaseCopy.switched_at} mode="near" />
+                    Its old database, kept since <Time at={known.switched_at} mode="near" />
                 </>
             ) : (
                 <>
-                    The database restored from the backup of <Time at={databaseCopy.backup_at} mode="near" />
+                    The database restored from the backup of <Time at={known.backup_at} mode="near" />
                 </>
             )}
-            {databaseCopy.bytes !== null && `, ${formatBytes(databaseCopy.bytes)}`}
-            <Path>{databaseCopy.name}</Path>
+            {bytes !== null && `, ${formatBytes(bytes)}`}
+            <Path>{known.name}</Path>
         </Line>
+    );
+    const others = (hasDatabase && !gone && otherCopies?.copies) || [];
+    const count = 1 + (copy ? 1 : 0) + others.length;
+    /** What the panel remembers has this name too. */
+    const alike = (name: string) => Boolean(databaseCopy?.name.split(' or ').includes(name));
+    const another = (name: string) => databaseCopy?.made.some((copy) => copy.name === name);
+    const copies = (
+        <>
+            {copy}
+            {others.map(({ name, bytes }) => (
+                <Line key={name} icon="database">
+                    {otherCopies?.both && alike(name)
+                        ? 'A copy from a restore whose switch did not finish clearly'
+                        : another(name)
+                          ? 'Another copy, which has this name now'
+                          : 'A copy that an earlier restore left'}
+                    {bytes !== null && `, ${formatBytes(bytes)}`}
+                    <Path>{name}</Path>
+                </Line>
+            ))}
+        </>
     );
     return (
         <div className="grid gap-3 motion-safe:animate-fade-in">
@@ -308,7 +386,7 @@ function WhatGoes({
                         )}
                         <Line icon="history">Its deploys, checks and history</Line>
                         {dropped && <Line icon="database">Its database and database user</Line>}
-                        {dropped && copy}
+                        {dropped && copies}
                     </Side>
                 )}
                 <Cut />
@@ -322,7 +400,7 @@ function WhatGoes({
                                 : (!gone || databaseHost) && ', with its login switched off'}
                         </Line>
                     )}
-                    {!dropped && copy}
+                    {!dropped && copies}
                     {hasDatabase && <Line icon="backup">Backups you already have</Line>}
                     <Line icon="domain">DNS records of {named(addresses)}</Line>
                     {!gone && shared.length > 0 && access && (
@@ -338,13 +416,25 @@ function WhatGoes({
                     tone="danger"
                     checked={dropped}
                     onCheckedChange={onDrop}
-                    label={copy ? 'Also delete both databases' : 'Also delete the database'}
+                    label={`Also delete ${count > 2 ? `all ${count} databases` : count === 2 ? 'both databases' : 'the database'}`}
                     description={
                         dropped
                             ? `Every table and row on ${databaseAt} goes with the site.`
-                            : `${copy ? 'They stay' : 'It stays'} on ${databaseAt} unless you choose this.`
+                            : `${count > 1 ? 'They stay' : 'It stays'} on ${databaseAt} unless you choose this.`
                     }
                 />
+            )}
+            {!gone && otherCopies?.too_many && (
+                <Note icon="database">
+                    Its database stays: it has more than 1,000 copies on {databaseAt}, and Sokmo deletes at most that
+                    many at once. Delete some of them there first.
+                </Note>
+            )}
+            {optional && dropped && otherCopies?.copies === null && (
+                <Note icon="database">
+                    {databaseAt} did not say whether earlier restores left other copies. When there is one, it deletes
+                    nothing and Sokmo names it.
+                </Note>
             )}
             {!gone && (
                 <Note icon="backup">
@@ -356,6 +446,10 @@ function WhatGoes({
             )}
         </div>
     );
+}
+
+function databases(count: number): string {
+    return count === 1 ? 'database' : `${count === 2 ? 'two' : count} databases`;
 }
 
 const NAMED = 2;

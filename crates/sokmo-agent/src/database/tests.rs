@@ -1719,7 +1719,7 @@ fn remote(server: &Server, body: &serde_json::Value) -> Result<()> {
 }
 
 fn revoke(name: &str, drop_database: bool) -> serde_json::Value {
-    serde_json::json!({ "operation": "revoke", "site": site(name), "drop_database": drop_database })
+    serde_json::json!({ "operation": "revoke", "site": site(name), "drop_database": drop_database, "copies": [] })
 }
 
 const NEAR: &str = "10.8.1.4";

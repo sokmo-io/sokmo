@@ -142,7 +142,7 @@ clean() {
     for id in 3 2 1; do
         if [[ -e /var/lib/sokmo/sites/$id.json || -e /var/lib/sokmo/sites/$id.creating ]] &&
             [[ $(cat "/var/lib/sokmo/sites/$id".* 2>/dev/null) == *"$(name "$id")"* ]]; then
-            "$agent" site remove "$id" --drop-database >/dev/null 2>&1 || echo "Could not remove site $id." >&2
+            "$agent" site remove "$id" --drop-database <<<'{"copies":[]}' >/dev/null 2>&1 || echo "Could not remove site $id." >&2
         fi
     done
 }
@@ -234,7 +234,7 @@ all() {
     check "the app on the socket does not notice" answers 1 socket
 
     echo "== After a site is removed"
-    check "news goes" "$agent" site remove 3 --drop-database
+    check "news goes" "$agent" site remove 3 --drop-database <<<'{"copies":[]}'
     check "its account is not let in as news any more" matches "$(try socketshop "$news")" 'Peer authentication failed'
     check "shop, with the same account, still works" answers 1 socket
     check "PostgreSQL restarts once more" systemctl restart "$unit"

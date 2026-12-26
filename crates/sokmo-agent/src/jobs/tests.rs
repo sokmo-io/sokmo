@@ -1204,3 +1204,31 @@ fn postgresql_15_cannot_compress_with_zstd() {
     assert!(command.get_args().any(|arg| arg == "--format=custom"));
     assert!(!command.get_args().any(|arg| arg.to_string_lossy().contains("compress")));
 }
+
+#[test]
+fn a_job_is_cleared_only_when_it_is_over_and_for_the_owner_of_the_site() {
+    let fixture = Fixture::new();
+    let job = id(Duration::ZERO, 1);
+    let clear = |kind| {
+        let mut database = database();
+        database.kind = kind;
+        let request = ClearJob {
+            id: job.clone(),
+            database,
+        };
+        fixture.jobs().clear(&serde_json::to_vec(&request).unwrap())
+    };
+    let sent = |what: &str| fixture.server.calls.borrow().iter().any(|call| call.contains(what));
+    for kind in [DatabaseKind::Postgresql, DatabaseKind::Mysql] {
+        fixture.server.state.set("activating");
+        assert_eq!(clear(kind).unwrap().state, Cleared::Working);
+        fixture.server.owned.set(false);
+        assert_eq!(clear(kind).unwrap_err().to_string(), NO_SUCH_DATABASE);
+        fixture.server.owned.set(true);
+    }
+    // In MySQL nothing says for whom a job worked, so nothing of it is touched.
+    fixture.server.state.set("inactive");
+    assert_eq!(clear(DatabaseKind::Mysql).unwrap().state, Cleared::Unproven);
+    assert!(!sent("DROP") && !sent("KILL") && !sent("pg_terminate_backend"));
+    assert!(fixture.jobs().clear(b"{\"id\":\"x\"}").is_err());
+}

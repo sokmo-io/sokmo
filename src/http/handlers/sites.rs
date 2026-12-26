@@ -51,7 +51,7 @@ use crate::http::handlers::site_php::SitePhp;
 use crate::http::handlers::site_ssh_keys::SshAccess;
 use crate::http::outages::OutageRow;
 use crate::http::php_sites::{PhpChoices, PhpFilter, PhpQuery};
-use crate::http::resources::{DatabaseCopy, METRICS_FRESH_SECONDS, ProjectRef, PulseCheck, SiteDetail};
+use crate::http::resources::{DatabaseCopy, METRICS_FRESH_SECONDS, OtherCopies, ProjectRef, PulseCheck, SiteDetail};
 use crate::http::server_programs::{DatabaseHost, SetupDatabase};
 use crate::http::site_protection::SiteProtection;
 use crate::jobs::SetUpSite;
@@ -968,6 +968,13 @@ pub async fn show(
                 let restore = restores::with_copy(&page.site).await?;
                 Ok::<_, laravel::Error>(restore.as_ref().map(DatabaseCopy::from))
             })),
+            // The dialog asks for this when it opens, because only the server knows it.
+            database_copies => inertia::optional(page.callback(async move |page| {
+                if !page.can_manage().await? {
+                    return Ok(None);
+                }
+                OtherCopies::load(&page.site).await
+            })),
             database_logins => inertia::lazy(page.callback(async move |page| {
                 if !matches!(tab, SiteTab::Database) {
                     return Ok(DatabaseLogins::later(&page.site));
@@ -989,7 +996,7 @@ pub async fn show(
                 let Some(role) = page.role().await? else {
                     return Ok(None);
                 };
-                SiteBackups::load(&page.site, role).await.map(Some)
+                SiteBackups::load(page.with_server().await?, role).await.map(Some)
             })),
             domains => inertia::lazy(page.callback(async |page| SiteDomains::load(page.with_server().await?).await)),
             arrival => inertia::lazy(page.callback(async |page| {
@@ -1310,6 +1317,13 @@ impl From<&Deployment> for DeploymentRow {
     }
 }
 
+/// One copy in the dialog that deletes a site.
+#[laravel::input]
+pub struct SeenCopy {
+    name: String,
+    job: String,
+}
+
 #[laravel::input]
 #[validate(authorize(SitePolicy::update, route))]
 pub struct DeleteSite {
@@ -1319,6 +1333,8 @@ pub struct DeleteSite {
     pub drop_database: bool,
     /// The database of a restore that the person saw beside the site's own. It goes with it.
     pub database_copy: Option<String>,
+    /// Every copy that this dialog showed, each with the job that made it.
+    pub database_copies: Option<Vec<SeenCopy>>,
     /// What visitors without a site get instead, when this site is what they see now.
     pub instead: Option<Wish>,
     /// Whether the dialog said that the files stay, because the server does not answer. A page from
@@ -1337,6 +1353,10 @@ pub async fn destroy(
     let Some(forget) = input.forget else {
         invalid!(confirmation => server_removal::OLD_PAGE);
     };
+    let copies: Option<Vec<_>> = input.database_copies.map(|copies| {
+        let agreed = |SeenCopy { name, job }| sokmo_engine::copies::AgreedCopy { name, job };
+        copies.into_iter().map(agreed).collect()
+    });
     let removal = Box::pin(sites::remove(
         &user,
         &site,
@@ -1347,6 +1367,7 @@ pub async fn destroy(
         sites::Said {
             forget,
             logins: input.logins.as_deref(),
+            copies: copies.as_deref(),
         },
     ))
     .await?;

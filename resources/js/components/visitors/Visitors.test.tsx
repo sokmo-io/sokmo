@@ -11,12 +11,18 @@ import { VisitorsCard } from './VisitorsCard';
 
 type Sent = { onSuccess: () => void; onError: (errors: Record<string, string>) => void; onFinish: () => void };
 
+type Asked = { only: string[]; onNetworkError: () => boolean; onFinish: () => void };
+
 const put = vi.fn();
 const remove = vi.fn();
+const reload = vi.fn();
 vi.mock('@inertiajs/react', async () => {
     const { useState } = await import('react');
     return {
-        router: { put: (...args: unknown[]) => put(...args) },
+        router: {
+            put: (...args: unknown[]) => put(...args),
+            reload: (options: Asked) => reload(options),
+        },
         http: { getClient: () => ({}) },
         usePage: () => ({ props: {} }),
         useForm: (start: Record<string, unknown>) => {
@@ -58,6 +64,8 @@ beforeEach(() => {
     }));
     put.mockClear();
     remove.mockClear();
+    reload.mockReset();
+    reload.mockImplementation(({ onFinish }) => onFinish());
     root = createRoot(document.body.appendChild(document.createElement('div')));
 });
 afterEach(() => {
@@ -243,6 +251,7 @@ it('does not ask that for any other site', () => {
 
 it('shows the second database that goes along, and names the one that was seen', () => {
     const copy: DatabaseCopy = {
+        made: [],
         name: 'shop_restored_1',
         unsure: false,
         backup_at: '2026-12-20T02:00:00Z',
@@ -268,6 +277,7 @@ it('shows the second database that goes along, and names the one that was seen',
         forget: false,
         logins: [],
         database_copy: 'shop_restored_1',
+        database_copies: [],
     });
 
     // The panel refuses, and the picture of now comes back.
@@ -287,7 +297,7 @@ it('names both databases that can be left when nobody knows which one the site u
     const name = 'shop_restored_1 or shop_before_1';
     removal(
         { default_for: [] },
-        { name, unsure: true, backup_at: '2026-12-20T02:00:00Z', switched_at: null, bytes: null },
+        { name, unsure: true, backup_at: '2026-12-20T02:00:00Z', switched_at: null, bytes: null, made: [] },
     );
     expect(dialog().textContent).toContain('A second database. Sokmo does not know which of these names it has');
     expect(dialog().textContent).toContain(name);
@@ -297,6 +307,171 @@ it('names both databases that can be left when nobody knows which one the site u
     type(dialog().querySelector('input') as HTMLInputElement, 'shop');
     press('Delete site', dialog());
     expect(remove.mock.calls[0][1]).toMatchObject({ drop_database: true, database_copy: name });
+});
+
+const withOthers = (
+    others?: Partial<NonNullable<SiteShowPageProps['database_copies']>>,
+    databaseCopy?: SiteShowPageProps['database_copy'],
+) =>
+    show(
+        <RemoveSite
+            site={site as SiteDetail}
+            database="local"
+            databaseHost={undefined}
+            databaseCopy={databaseCopy}
+            otherCopies={others && { copies: null, known: null, both: false, too_many: false, ...others }}
+            access={undefined as never}
+        />,
+    );
+const orphan = { name: 'shop_before_20261226_101500', job: 'job-1', bytes: 2048 };
+const restored: DatabaseCopy = {
+    name: 'shop_restored_1',
+    unsure: false,
+    backup_at: '2026-12-20T02:00:00Z',
+    switched_at: null,
+    bytes: 2048,
+    made: [{ name: 'shop_restored_1', job: 'job-a' }],
+};
+
+/** Opens the dialog, hears the answer of the server, and goes to the end with the databases. */
+const deleteAll = () => {
+    press('Delete site');
+    act(() => {
+        reload.mock.calls[0]?.[0].onFinish();
+    });
+    const picture = dialog().textContent;
+    act(() => dialog().querySelector<HTMLInputElement>('input[type=checkbox]')!.click());
+    press('Continue', dialog());
+    type(dialog().querySelector('input') as HTMLInputElement, 'shop');
+    press('Delete site', dialog());
+    return { picture, sent: remove.mock.calls[0][1] };
+};
+
+it('shows the size of now, and sends the job of the copy that the panel remembers', () => {
+    withOthers({ copies: [orphan], known: { bytes: 10_000_000_000 } }, restored);
+    const { picture, sent } = deleteAll();
+    expect(picture).toContain('The database restored from the backup of');
+    expect(picture).toMatch(/10\sGB/);
+    expect(picture).not.toMatch(/2\sKB/);
+    expect(picture).toContain('Also delete all 3 databases');
+    expect(sent.database_copies).toEqual([...restored.made, { name: orphan.name, job: 'job-1' }]);
+});
+
+it('does not describe another copy as the one that had its name', () => {
+    withOthers({ copies: [{ name: restored.name, job: 'job-b', bytes: 4096 }] }, restored);
+    const { picture, sent } = deleteAll();
+    expect(picture).not.toContain('The database restored from the backup of');
+    expect(picture).toContain('Another copy, which has this name now');
+    expect(sent).toMatchObject({
+        database_copy: restored.name,
+        database_copies: [{ name: restored.name, job: 'job-b' }],
+    });
+});
+
+it('still names the copy that the panel remembers when the server says nothing', () => {
+    withOthers({ copies: null }, restored);
+    const { picture, sent } = deleteAll();
+    expect(picture).toContain('The database restored from the backup of');
+    expect(sent.database_copies).toEqual(restored.made);
+});
+
+it('asks the server which copies there are, and waits for the answer before they can go', () => {
+    let answered = () => {};
+    reload.mockImplementation(({ onFinish }) => {
+        answered = onFinish;
+    });
+    withOthers(undefined);
+    expect(reload).not.toHaveBeenCalled();
+    press('Delete site');
+    expect(reload.mock.calls[0][0].only).toEqual(['database_copies']);
+    act(() => dialog().querySelector<HTMLInputElement>('input[type=checkbox]')!.click());
+    expect(dialog().textContent).toContain('Looking for copies');
+    act(() => dialog().querySelector('form')!.requestSubmit());
+    expect(dialog().textContent).toContain('Step 1 of 2');
+
+    withOthers({ copies: [orphan, { name: 'shop_restored_20261226_101500', job: 'job-2', bytes: null }] });
+    act(() => answered());
+    expect(dialog().textContent).toContain(orphan.name);
+    expect(dialog().textContent).toContain('Also delete all 3 databases');
+    press('Continue', dialog());
+    expect(dialog().textContent).toContain('its 3 databases are gone');
+    type(dialog().querySelector('input') as HTMLInputElement, 'shop');
+    press('Delete site', dialog());
+    const [, data, sent] = remove.mock.calls[0];
+    expect(data.database_copies).toEqual([
+        { name: orphan.name, job: 'job-1' },
+        { name: 'shop_restored_20261226_101500', job: 'job-2' },
+    ]);
+
+    // What goes with it changed, so the server is asked again.
+    act(() => {
+        sent.fail({ drop_database: 'Look again at what goes with it.' });
+    });
+    expect(dialog().textContent).toContain('Step 1 of 2');
+    expect(reload).toHaveBeenCalledTimes(2);
+});
+
+it('names both databases of an unclear switch on their own when both are there', () => {
+    const name = 'shop_restored_1 or shop_before_1';
+    const names = name.split(' or ');
+    const made = names.map((name, at) => ({ name, job: `job-${at}` }));
+    withOthers(
+        { copies: made.map((copy) => ({ ...copy, bytes: 2048 })), both: true },
+        { name, unsure: true, backup_at: '2026-12-20T02:00:00Z', switched_at: null, bytes: null, made },
+    );
+    press('Delete site');
+    act(() => {
+        reload.mock.calls[0]?.[0].onFinish();
+    });
+    expect(dialog().textContent).not.toContain(name);
+    for (const one of names) expect(dialog().textContent).toContain(one);
+    expect(dialog().textContent).toContain('a restore whose switch did not finish clearly');
+    expect(dialog().textContent).toContain('Also delete all 3 databases');
+    act(() => dialog().querySelector<HTMLInputElement>('input[type=checkbox]')!.click());
+    press('Continue', dialog());
+    expect(dialog().textContent).toContain('its 3 databases are gone');
+    type(dialog().querySelector('input') as HTMLInputElement, 'shop');
+    press('Delete site', dialog());
+    expect(remove.mock.calls[0][1]).toMatchObject({ database_copy: name, database_copies: made });
+});
+
+it('does not offer to delete more copies than one removal takes', () => {
+    withOthers({ too_many: true });
+    press('Delete site');
+    act(() => {
+        reload.mock.calls[0]?.[0].onFinish();
+    });
+    expect(dialog().querySelector('input[type=checkbox]')).toBeNull();
+    expect(dialog().textContent).toContain('more than 1,000 copies on web-1');
+    press('Continue', dialog());
+    type(dialog().querySelector('input') as HTMLInputElement, 'shop');
+    press('Delete site', dialog());
+    expect(remove.mock.calls[0][1]).toMatchObject({ drop_database: false });
+});
+
+it('says that nobody heard an answer when the connection is lost, and forgets the one from before', () => {
+    withOthers({ copies: [orphan] });
+    reload.mockImplementation(({ onNetworkError, onFinish }) => {
+        expect(onNetworkError()).toBe(false);
+        onFinish();
+    });
+    press('Delete site');
+    expect(dialog().textContent).not.toContain(orphan.name);
+    act(() => dialog().querySelector<HTMLInputElement>('input[type=checkbox]')!.click());
+    expect(dialog().textContent).toContain('did not say whether earlier restores left other copies');
+});
+
+it('says when the server did not name its copies, and names none by itself', () => {
+    withOthers({ copies: null });
+    press('Delete site');
+    expect(dialog().textContent).not.toContain('did not say');
+    act(() => dialog().querySelector<HTMLInputElement>('input[type=checkbox]')!.click());
+    expect(dialog().textContent).toContain('web-1 did not say whether earlier restores left other copies');
+    press('Continue', dialog());
+    type(dialog().querySelector('input') as HTMLInputElement, 'shop');
+    press('Delete site', dialog());
+    // The server stops the removal when it has one.
+    expect(remove.mock.calls[0][1].database_copies).toEqual([]);
 });
 
 it('sends what the picture said about the files, and begins again when that changed', () => {
@@ -326,6 +501,7 @@ it('sends what the picture said about the files, and begins again when that chan
 
 it('does not take the choice about the database along to a server that stopped answering', () => {
     const copy: DatabaseCopy = {
+        made: [],
         name: 'shop_restored_1',
         unsure: false,
         backup_at: '2026-12-20T02:00:00Z',
@@ -380,6 +556,7 @@ it('sends the login that the picture named, and begins again when another one cl
 
 it('lets go of the database when its server stops answering', () => {
     const copy: DatabaseCopy = {
+        made: [],
         name: 'shop_restored_1',
         unsure: false,
         backup_at: '2026-12-20T02:00:00Z',

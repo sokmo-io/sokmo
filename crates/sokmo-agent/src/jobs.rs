@@ -21,6 +21,7 @@ use mysql::Mysql;
 use restore::{Programs, Restore};
 use script::Script;
 use sokmo_engine::agent::DatabaseIdentity;
+use sokmo_engine::copies::{ClearJob, Cleared, JobCleared, NO_SUCH_DATABASE};
 use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::job::{
     JOB_ID_VALID, JobAnswer, JobKind, JobOutput, JobProblem, JobRequest, JobState, JobStatus, JobStep, JobWork,
@@ -42,6 +43,8 @@ mod mysql;
 mod restore;
 mod script;
 mod upload;
+
+pub use restore::temporary;
 
 const DIR: &str = "/var/lib/sokmo/jobs";
 const PIPES: &str = "/run/sokmo-jobs";
@@ -84,6 +87,16 @@ pub fn is_job_unit(unit: &str) -> bool {
         rest.strip_suffix(".service")
     });
     unit == build::sandbox::UNIT || id.is_some_and(|id| job_id_time(id).is_some())
+}
+
+/// Whether the unit of this job is still there.
+pub fn works(host: &impl Host, id: &str) -> Result<bool> {
+    unit_works(host, &Lane::Jobs.unit(id))
+}
+
+fn unit_works(host: &impl Host, unit: &str) -> Result<bool> {
+    let state = host.exec(SYSTEMCTL, &["show", "--property=ActiveState", "--value", unit])?;
+    Ok(!matches!(state.trim(), "inactive" | "failed"))
 }
 
 /// `finish` is called by units an older version started, so its arguments must not change.
@@ -133,6 +146,7 @@ fn execute_in(jobs: &Jobs<'_, System>, args: &[&str], data: &[u8]) -> Result<()>
             private_dir(jobs.pipes.to_str().context("Bad path")?)?;
             jobs.start(data)?
         }
+        ["clear"] if jobs.lane == Lane::Jobs => return crate::say(&jobs.clear(data)?),
         [verb @ ("status" | "stop" | "run"), id] if data.is_empty() => {
             job_id_time(id).context("Invalid job ID")?;
             match *verb {
@@ -238,6 +252,27 @@ impl<H: Host> Jobs<'_, H> {
             self.stop_unit(id)?;
         }
         Ok(self.settled(id)?.map_or(JobAnswer::Unknown, JobAnswer::Job))
+    }
+
+    /// Removes the temporary database and login of a job that is over, for a record that nobody can read. It
+    /// never touches a finished copy: [`restore::clean`] would.
+    fn clear(&self, data: &[u8]) -> Result<JobCleared> {
+        let request: ClearJob = serde_json::from_slice(data).map_err(|_| anyhow!("Invalid request"))?;
+        ensure!(request.valid(), "Invalid request");
+        // No job begins meanwhile.
+        let _lock = host::lock(&self.lock)?;
+        self.known(&request.database)?;
+        let state = if self.alive(&request.id)? {
+            Cleared::Working
+        } else if request.database.kind == DatabaseKind::Postgresql {
+            restore::clear(self.host, &request.id, &request.database)?
+        } else if mysql::left(self.host, &request.id)? {
+            // Neither its account nor its copy says for which site the job worked. The next job removes both.
+            Cleared::Unproven
+        } else {
+            Cleared::Gone
+        };
+        Ok(JobCleared { state })
     }
 
     /// The unit's work. An error or a signal leaves the result to [`Jobs::finish`].
@@ -498,7 +533,7 @@ impl<H: Host> Jobs<'_, H> {
                     restore.run(status, download, keep_as.as_deref(), &mut |status| self.write(status))
                 }
                 JobWork::SwitchDatabase { copy, keep_as, .. } => restore.switch(copy, keep_as),
-                JobWork::RemoveCopy { copy, .. } => restore.remove(copy),
+                JobWork::RemoveCopy { copy, job, .. } => restore.remove(copy, job.as_deref()),
                 _ => Ok(None),
             }
         });
@@ -667,9 +702,13 @@ impl<H: Host> Jobs<'_, H> {
             }
             JobWork::SetComposer { .. } => return build::prepare(self.host, self.root()),
         };
-        // The same mark that guards a site's database everywhere else.
+        self.known(database)
+    }
+
+    /// The same mark that guards a site's database everywhere else.
+    fn known(&self, database: &DatabaseIdentity) -> Result<()> {
         if database.kind != DatabaseKind::Postgresql {
-            return database::sites::known(self.host, database).context("This server has no such site database");
+            return database::sites::known(self.host, database).context(NO_SUCH_DATABASE);
         }
         let DatabaseIdentity { name, owner, .. } = database;
         let sql = format!(
@@ -677,10 +716,7 @@ impl<H: Host> Jobs<'_, H> {
              WHERE d.datname = '{name}' AND r.rolname = '{name}' \
              AND shobj_description(r.oid, 'pg_authid') = 'sokmo:{owner}';"
         );
-        ensure!(
-            query(self.host, "postgres", &sql)?.trim() == "1",
-            "This server has no such site database"
-        );
+        ensure!(query(self.host, "postgres", &sql)?.trim() == "1", NO_SUCH_DATABASE);
         Ok(())
     }
 
@@ -724,11 +760,7 @@ impl<H: Host> Jobs<'_, H> {
     }
 
     fn alive(&self, id: &str) -> Result<bool> {
-        let state = self.host.exec(
-            SYSTEMCTL,
-            &["show", "--property=ActiveState", "--value", &self.lane.unit(id)],
-        )?;
-        Ok(!matches!(state.trim(), "inactive" | "failed"))
+        unit_works(self.host, &self.lane.unit(id))
     }
 
     fn stop_unit(&self, id: &str) -> Result<()> {

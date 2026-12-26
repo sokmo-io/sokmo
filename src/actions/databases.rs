@@ -8,6 +8,7 @@ use laravel::validation::invalid;
 use sokmo_engine::{
     RemoteCommand, RunnerError,
     agent::{self, RemoteDatabase},
+    copies::{AgreedCopy, RemovedDatabases},
     database::DatabaseKind,
     look::LoginLook,
     mysql::agent_for,
@@ -505,7 +506,7 @@ async fn create_on(
             .is_ok_and(|output| !output.succeeded && output.last_line().contains(super::kept_databases::STILL_GRANTED))
         {
             *open = true;
-            if let Err(error) = Box::pin(revoke(&db, site.database_identity(), false)).await {
+            if let Err(error) = Box::pin(revoke(&db, site.database_identity())).await {
                 if !public || private.is_none() {
                     return Err(error);
                 }
@@ -630,7 +631,7 @@ async fn clean_up(connection: &Connection, site: &Site, there: bool) -> bool {
     } else {
         Ok(())
     };
-    let revoked = revoke(connection, site.database_identity(), false).await;
+    let revoked = revoke(connection, site.database_identity()).await;
     let closed = revoked.is_ok();
     for error in [remembered, revoked].into_iter().filter_map(Result::err) {
         tracing::warn!(site_id = site.id, %error, "could not clean up after a failed database setup");
@@ -651,14 +652,31 @@ pub(super) fn probe(kind: DatabaseKind, address: IpAddr) -> RemoteCommand {
     }
 }
 
-pub async fn revoke(
+/// Closes the access of a site, and keeps its database.
+pub async fn revoke(connection: &Connection, site: agent::DatabaseIdentity) -> laravel::Result<()> {
+    let command = RemoteDatabase::Revoke {
+        site,
+        drop_database: false,
+        copies: None,
+    };
+    commands::require(connection, &command.command()?).await?;
+    Ok(())
+}
+
+/// Deletes the database of a site with these copies. The server refuses while there is another one. Returns the
+/// names that it deleted, for PostgreSQL.
+pub async fn delete(
     connection: &Connection,
     site: agent::DatabaseIdentity,
-    drop_database: bool,
-) -> laravel::Result<()> {
-    let command = RemoteDatabase::Revoke { site, drop_database }.command()?;
-    commands::require(connection, &command).await?;
-    Ok(())
+    copies: Vec<AgreedCopy>,
+) -> laravel::Result<Vec<String>> {
+    let command = RemoteDatabase::Revoke {
+        site,
+        drop_database: true,
+        copies: Some(copies),
+    };
+    let answer = commands::require(connection, &command.command()?).await?;
+    Ok(RemovedDatabases::parse(&answer.lines).unwrap_or_default().databases)
 }
 
 pub(super) async fn lock_placement(site: &Site) -> laravel::Result<Site> {
@@ -728,7 +746,7 @@ pub async fn undo_setup(remote: &dyn Remote, site: &mut Site) -> laravel::Result
     .await?;
     let result = async {
         let connection = remote.connect(&server).await?;
-        revoke(&connection, claimed.database_identity(), false).await
+        revoke(&connection, claimed.database_identity()).await
     }
     .await;
     *site = db::transaction(async |_| Box::pin(finish_revoke(&claimed, result.is_ok())).await).await?;

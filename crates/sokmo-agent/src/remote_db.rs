@@ -2,6 +2,7 @@ use std::{fs, io::Read, net::IpAddr};
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
+use sokmo_engine::copies::{AgreedCopy, COPIES_NOT_SAID, RemovedDatabases};
 use sokmo_engine::{
     agent::{DATABASE_LEFT, DatabaseIdentity, NewDatabaseLogin, RemoteDatabase, private_pair},
     database::{
@@ -11,6 +12,7 @@ use sokmo_engine::{
 };
 
 use crate::{
+    copies,
     database::{listen, sites},
     host::Host,
     logins, openings, postgres,
@@ -136,7 +138,18 @@ pub fn execute(host: &impl Host, data: &[u8]) -> Result<()> {
             };
             grant(host, grants, request, &password)
         }
-        RemoteDatabase::Revoke { site, drop_database } => revoke(host, grants, &site, drop_database),
+        RemoteDatabase::Revoke {
+            site,
+            drop_database,
+            copies,
+        } => {
+            ensure!(!drop_database || copies.is_some(), COPIES_NOT_SAID);
+            let databases = revoke(host, grants, &site, copies.as_deref().filter(|_| drop_database))?;
+            if !databases.is_empty() {
+                crate::say(&RemovedDatabases { databases })?;
+            }
+            Ok(())
+        }
         RemoteDatabase::Open {
             kind,
             source,
@@ -345,10 +358,22 @@ fn grant(host: &impl Host, mut grants: Vec<Grant>, grant: Grant, password: &str)
     Ok(())
 }
 
-fn revoke(host: &impl Host, mut grants: Vec<Grant>, site: &DatabaseIdentity, drop_database: bool) -> Result<()> {
+/// `drop`: the database goes, and these copies that a person agreed to delete with it. `None` keeps it. Returns the
+/// names of what it deleted, for PostgreSQL.
+fn revoke(
+    host: &impl Host,
+    mut grants: Vec<Grant>,
+    site: &DatabaseIdentity,
+    drop: Option<&[AgreedCopy]>,
+) -> Result<Vec<String>> {
     let Some(index) = lookup(&grants, site)? else {
-        return Ok(());
+        return Ok(Vec::new());
     };
+    let mut databases = Vec::new();
+    // Before anything is closed.
+    if let Some(copies) = drop {
+        copies::confirmed(host, site, copies)?;
+    }
     let name = &site.name;
     let owner = &site.owner;
     if matches!(grants[index].access, Access::Active | Access::Revoking) {
@@ -366,21 +391,22 @@ fn revoke(host: &impl Host, mut grants: Vec<Grant>, site: &DatabaseIdentity, dro
         if grant.access != Access::Revoked && grant.public && !used {
             remove_listener(host, grant.address)?;
         }
-        crate::revoke_database(host, name, owner, drop_database)?;
+        databases = crate::revoke_database(host, name, owner, drop)?;
     } else {
         let used = others.any(|other| other.address == grant.address);
-        sites::revoke(host, site, drop_database)?;
+        sites::revoke(host, site, drop.is_some())?;
         // After the database: once nobody has one here, the program can restart by itself.
         if !used {
             listen::close(host, site.kind, grant.address, grant.public)?;
         }
     }
-    if !drop_database {
+    if drop.is_none() {
         grant.access = Access::Revoked;
         grant.logins.clear();
         grants.push(grant);
     }
-    host.save(STATE, &serde_json::to_vec(&grants)?)
+    host.save(STATE, &serde_json::to_vec(&grants)?)?;
+    Ok(databases)
 }
 
 fn add_login(
@@ -481,7 +507,7 @@ pub(crate) fn query(host: &impl Host, db: &str, sql: &str) -> Result<String> {
 }
 
 /// [`query`] that ends after so many seconds, also when PostgreSQL takes the connection and says nothing.
-fn query_for(host: &impl Host, seconds: &str, db: &str, sql: &str) -> Result<String> {
+pub(crate) fn query_for(host: &impl Host, seconds: &str, db: &str, sql: &str) -> Result<String> {
     let db = safely(db);
     let args = [&["--kill-after=2", seconds], &PSQL[..], &[&db]].concat();
     host.run("/usr/bin/timeout", &args, sql.as_bytes(), &[0])

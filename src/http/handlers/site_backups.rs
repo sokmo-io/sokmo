@@ -9,11 +9,11 @@ use super::backups::KeyState;
 use super::restore_tests::RestoreTests;
 use crate::actions::backup_coverage::{Coverage, Of, OldServer, SiteCoverage};
 use crate::actions::backup_retention::WaitsFor;
-use crate::actions::{backup_plans, backup_retention, backups, environments, restores};
+use crate::actions::{backup_plans, backup_retention, backups, environments, restore_leftovers, restores};
 use crate::http::resources::{BackupRow, METRICS_FRESH_SECONDS, RestoreState};
 use crate::models::{
-    Backup, BackupEvery, BackupPlan, BackupRestore, BackupStatus, Server, Site, SitePolicy, StorageConnection,
-    StorageOption, TeamRole, User,
+    Backup, BackupEvery, BackupPlan, BackupRestore, BackupStatus, LeftoverReason, RestoreLeftover, Server, Site,
+    SitePolicy, StorageConnection, StorageOption, TeamRole, User,
 };
 
 const SHOWN: u64 = 100;
@@ -64,6 +64,25 @@ impl Disk {
     }
 }
 
+/// A database with a temporary name that a restore or a test may have left.
+#[derive(Serialize)]
+pub struct Leftover {
+    name: String,
+    /// `None`: the database of the site has moved to another server since then.
+    server: Option<String>,
+    reason: Option<LeftoverReason>,
+}
+
+impl Leftover {
+    fn on(server: &Server, left: &RestoreLeftover) -> Self {
+        Self {
+            name: left.name(),
+            server: (server.id == left.server_id).then(|| server.name.clone()),
+            reason: left.reason,
+        }
+    }
+}
+
 /// The Backups tab of a site.
 #[derive(Serialize)]
 pub struct SiteBackups {
@@ -77,6 +96,8 @@ pub struct SiteBackups {
     disk: Option<Disk>,
     /// The restored database beside the site's, or why there is none.
     restore: Option<RestoreState>,
+    /// What a restore or a test left on the server, and that the server did not remove yet.
+    leftovers: Vec<Leftover>,
     /// The site went back to its own database, which has not had the migrations of the live release.
     deploy_again: bool,
     /// Says so when the app uses another database than the one in the backups.
@@ -101,6 +122,7 @@ pub struct SiteBackups {
 
 impl SiteBackups {
     /// `None` for a site without a database.
+    /// The site comes with its server.
     pub async fn load(site: &Site, role: TeamRole) -> laravel::Result<Option<Self>> {
         if !site.uses_program() {
             return Ok(None);
@@ -133,7 +155,10 @@ impl SiteBackups {
             .map(|connection| connection.public_id);
         storage.sort_by_key(|option| Some(option.id) != used);
         let nights = backup_nights::of_site(site, plan.as_ref()).await?;
-        let server = Server::find_or_fail(backups::database_server(site)).await?;
+        let server = match backups::database_server(site) {
+            id if id == site.server_id => Server::clone(&site.server),
+            id => Server::find_or_fail(id).await?,
+        };
         let tests = RestoreTests::load(site, &server, good.as_ref(), plan.as_ref()).await?;
         let other_database = SiteCoverage::load(Of::Site(site.id))
             .await?
@@ -195,6 +220,11 @@ impl SiteBackups {
             nights,
             tests,
             restore,
+            leftovers: restore_leftovers::of_site(site)
+                .await?
+                .iter()
+                .map(|left| Leftover::on(&server, left))
+                .collect(),
             deploy_again: restores::site_misses_deploy(&asked_for).await?,
             total: Backup::query().filter(Backup::site_id.eq(site.id)).count().await?,
             rows,

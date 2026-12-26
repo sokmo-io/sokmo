@@ -40,7 +40,7 @@ made=$work/socket-switch
 is_ours() { # <site>
     [[ -e $made/$1 ]] && grep -qs "\"$(name "$1")\.internal\"" "/var/lib/sokmo/sites/$1.json" "/var/lib/sokmo/sites/$1.creating"
 }
-remove() { "$agent" site remove "$1" --drop-database </dev/null >/dev/null 2>&1; }
+remove() { "$agent" site remove "$1" --drop-database <<<'{"copies":[]}' >/dev/null 2>&1; }
 clean() {
     local id left=''
     if [[ ! -d $made ]]; then

@@ -11,13 +11,16 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
+use serde::Deserialize;
 use sokmo_engine::agent::DatabaseIdentity;
+use sokmo_engine::copies::{Cleared, temporary_name, unfinished_mark};
 use sokmo_engine::job::{JobProblem, JobStatus, JobStep};
 use sokmo_engine::laravel_php::MAX_MISSING;
 use sokmo_engine::restore::{Download, Restored, Space};
 
 use super::PROGRESS;
 use super::download::{Got, Object, Plain, open};
+use crate::copies::{FINISHED, Unfinished, working_sql};
 use crate::host::Host;
 use crate::logins;
 use crate::remote_db::{query, random, safely, signed_in};
@@ -283,12 +286,17 @@ impl<H: Host> Restore<'_, H> {
         let password = random()?;
         let (name, site) = (temporary(self.id), &self.database.name);
         let sql = format!(
-            r#"{}CREATE ROLE "{name}" LOGIN PASSWORD '{password}' CONNECTION LIMIT 5 BYPASSRLS IN ROLE "{site}";
+            r#"{}BEGIN;
+CREATE ROLE "{name}" LOGIN PASSWORD '{password}' CONNECTION LIMIT 5 BYPASSRLS IN ROLE "{site}";
 ALTER ROLE "{name}" SET lc_messages = 'C';
+COMMENT ON ROLE "{name}" IS '{mark}';
+COMMIT;
 CREATE DATABASE "{name}" TEMPLATE template0;
+COMMENT ON DATABASE "{name}" IS '{mark}';
 REVOKE ALL ON DATABASE "{name}" FROM PUBLIC;
 "#,
             named(self.id),
+            mark = unfinished_mark(&self.database.owner, self.id),
         );
         query(self.host, "postgres", &sql)?;
         // The superuser adds these, so the site gets the database only after them. They go where `CREATE EXTENSION`
@@ -390,13 +398,16 @@ REVOKE ALL ON DATABASE "{name}" FROM PUBLIC;
         format!("sokmo:{}:{}", self.database.owner, self.id)
     }
 
-    /// Whether this is a copy that Sokmo made for this site.
-    fn has(&self, copy: &str) -> Result<bool> {
+    /// Whether this is a copy that Sokmo made for this site, in this job when there is one.
+    fn has(&self, copy: &str, job: Option<&str>) -> Result<bool> {
         let DatabaseIdentity { name, owner, .. } = self.database;
+        let mark = match job {
+            Some(job) => format!("shobj_description(d.oid, 'pg_database') = 'sokmo:{owner}:{job}'"),
+            None => format!("starts_with(shobj_description(d.oid, 'pg_database'), 'sokmo:{owner}:')"),
+        };
         let sql = format!(
             "SELECT count(*) FROM pg_database d JOIN pg_roles r ON r.oid = d.datdba \
-             WHERE d.datname = '{copy}' AND r.rolname = '{name}' \
-             AND starts_with(shobj_description(d.oid, 'pg_database'), 'sokmo:{owner}:');"
+             WHERE d.datname = '{copy}' AND r.rolname = '{name}' AND {mark};"
         );
         Ok(query(self.host, "postgres", &sql)?.trim() == "1")
     }
@@ -405,7 +416,7 @@ REVOKE ALL ON DATABASE "{name}" FROM PUBLIC;
     /// knows which.
     pub fn switch(&self, copy: &str, keep_as: &str) -> Result<Option<JobProblem>> {
         // Up to the first try nothing has happened, so an error is an answer too.
-        match self.has(copy) {
+        match self.has(copy, None) {
             Ok(true) => {}
             Ok(false) => return Ok(Some(JobProblem::CopyMissing)),
             Err(_) => return Ok(Some(JobProblem::SwitchFailed)),
@@ -474,8 +485,8 @@ $sokmo$;
         Ok(child)
     }
 
-    pub fn remove(&self, copy: &str) -> Result<Option<JobProblem>> {
-        if self.has(copy)? {
+    pub fn remove(&self, copy: &str, job: Option<&str>) -> Result<Option<JobProblem>> {
+        if self.has(copy, job)? {
             let sql = format!("DROP DATABASE \"{copy}\" WITH (FORCE);");
             if query(self.host, "postgres", &sql).is_err() {
                 return Ok(Some(JobProblem::RemoveFailed));
@@ -625,7 +636,7 @@ SET LOCAL search_path = pg_catalog;"
 
 /// The database and the login of a restore that is not complete.
 pub fn temporary(id: &str) -> String {
-    format!("sokmo_restore_{}", id.replace('-', ""))
+    temporary_name(id)
 }
 
 /// Says whose work it is, for [`end_work`].
@@ -670,6 +681,88 @@ pub fn clean(host: &impl Host, id: &str) -> Result<()> {
     );
     query(host, "postgres", &sql).context("PostgreSQL could not remove an unfinished restore")?;
     Ok(())
+}
+
+/// What there is with the temporary name of a job.
+#[derive(Deserialize)]
+struct Left {
+    /// `None`: no unfinished database. Otherwise whether it is of the site.
+    database: Option<bool>,
+    /// The same for the login.
+    login: Option<bool>,
+    /// PostgreSQL does something for the job, or somebody is in the database.
+    working: bool,
+}
+
+/// How PostgreSQL finds what a job left, for [`clear`]. Each look and each removal asks the same.
+struct Leftover {
+    /// The database, as `d` with its owner `r`. One with the mark of a finished copy is none of these.
+    database: String,
+    /// Whether the job of this site made them.
+    proof: Unfinished,
+    working: String,
+}
+
+impl Leftover {
+    fn new(id: &str, site: &DatabaseIdentity) -> Self {
+        let name = temporary(id);
+        let database = format!(
+            "FROM pg_database d JOIN pg_roles r ON r.oid = d.datdba WHERE d.datname = '{name}' AND NOT {FINISHED}"
+        );
+        let working = format!(
+            "({} OR EXISTS (SELECT FROM pg_stat_activity b WHERE b.backend_type = 'client backend' \
+             AND b.datid = (SELECT d.oid {database})))",
+            working_sql(&name)
+        );
+        Self {
+            proof: Unfinished::of(site),
+            database,
+            working,
+        }
+    }
+}
+
+/// Removes the temporary database and login of a job of this site whose unit is gone. It ends nothing that still
+/// works, and everything without the mark of that job stays, whatever its name is.
+pub fn clear(host: &impl Host, id: &str, site: &DatabaseIdentity) -> Result<Cleared> {
+    let name = temporary(id);
+    let Leftover {
+        database,
+        proof: Unfinished {
+            database: of_site,
+            login: of_login,
+        },
+        working,
+    } = Leftover::new(id, site);
+    let look = || -> Result<Option<Cleared>> {
+        let sql = format!(
+            "SELECT json_build_object('database', (SELECT {of_site} {database}), \
+             'login', (SELECT {of_login} FROM pg_roles login WHERE login.rolname = '{name}'), 'working', {working});\n"
+        );
+        let said = query(host, "postgres", &sql)?;
+        let left: Left = serde_json::from_str(said.trim()).context("Unexpected answer of PostgreSQL")?;
+        Ok(match (left.database, left.login) {
+            (Some(false), _) | (_, Some(false)) => Some(Cleared::Unproven),
+            _ if left.working => Some(Cleared::Working),
+            (None, None) => Some(Cleared::Gone),
+            _ => None,
+        })
+    };
+    if let Some(state) = look()? {
+        return Ok(state);
+    }
+    // Each line looks once more. Without FORCE the database stays when somebody comes in after that.
+    let sql = format!(
+        "SELECT format('DROP DATABASE %I', d.datname) {database} AND {of_site} AND NOT {working} \\gexec\n\
+         SELECT format('DROP ROLE %I', login.rolname) FROM pg_roles login WHERE login.rolname = '{name}' AND {of_login} \
+         AND NOT EXISTS (SELECT {database}) AND NOT {working} \\gexec\n"
+    );
+    let removed = query(host, "postgres", &sql).context("PostgreSQL could not remove an unfinished restore");
+    match look()? {
+        Some(state) => Ok(state),
+        // Something began and ended meanwhile.
+        None => removed.map(|_| Cleared::Working),
+    }
 }
 
 /// Whether this switch happened, once nothing works on it any more. An error means that nobody knows.

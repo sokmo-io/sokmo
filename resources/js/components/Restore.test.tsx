@@ -259,6 +259,19 @@ it('asks for that deploy once, also when the copy is gone or a newer restore sta
     expect(times()).toBe(0);
 });
 
+it('says what a restore that was cut off left on the server', () => {
+    const left = (reason: 'old_agent' | 'unproven') => ({ name: `sokmo_restore_${reason}`, server: 'db-1', reason });
+    show(null, { leftovers: [] });
+    expect(text()).not.toContain('temporary database');
+    show(null, { leftovers: [left('old_agent')] });
+    expect(text()).toContain('may have left a temporary database');
+    expect(text()).toContain('sokmo_restore_old_agent');
+    expect(text()).toContain('Update sokmo-agent on db-1 to 0.17.0 or later');
+    show(null, { leftovers: [left('old_agent'), left('unproven')] });
+    expect(text()).toContain('may have left 2 temporary databases');
+    expect(text()).toContain('Nothing on db-1 proves that they came from this site');
+});
+
 it('removes only the database that the dialog showed when it opened', () => {
     const remove = vi.spyOn(router, 'delete').mockImplementation(() => {});
     show(ready);

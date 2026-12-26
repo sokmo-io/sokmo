@@ -193,6 +193,7 @@ pub(super) async fn forget(
         }
         let meta = json!({"panel_only": true});
         AuditLog::for_team(user, site.team_id, "site.delete", &site.domain, "succeeded", Some(meta)).await?;
+        restores::note_open(&site).await?;
         site.delete().await?;
     }
     Ok(open)

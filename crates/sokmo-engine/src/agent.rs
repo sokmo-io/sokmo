@@ -885,7 +885,8 @@ pub fn restart_environment(site: &SiteTarget) -> RemoteCommand {
     command
 }
 
-/// Full site cleanup and optional removal of the local database, of no other site: see [`owned`].
+/// Full site cleanup and optional removal of the local database, of no other site, see [`owned`], and with only the
+/// copies that a person agreed to, see [`crate::copies::DropDatabase`].
 pub const REMOVE_SITE_AGENT: (u64, u64, u64) = OWNER_AGENT;
 
 /// Compare the owner of a site before a command changes it: see [`owned`].
@@ -963,6 +964,13 @@ pub struct DatabaseIdentity {
     /// The program that has it. Agents before [`crate::mysql::MYSQL_SITES_AGENT`] refuse this field.
     #[serde(default, skip_serializing_if = "DatabaseKind::is_default")]
     pub kind: DatabaseKind,
+}
+
+impl DatabaseIdentity {
+    /// Whether both can stand in a statement as they are.
+    pub fn valid(&self) -> bool {
+        crate::database::is_identifier(&self.name) && crate::database::valid_owner(&self.owner)
+    }
 }
 
 /// Agents from 0.15.0 on make and remove logins for people and tools.
@@ -1069,6 +1077,11 @@ pub enum RemoteDatabase {
         site: DatabaseIdentity,
         /// Explicitly confirmed by an administrator.
         drop_database: bool,
+        /// The copies that the administrator saw, empty when there is none. `drop_database` needs it, and the
+        /// agent changes nothing while there is another one. See [`crate::copies::COPIES_AGENT`]. The answer is
+        /// [`crate::copies::RemovedDatabases`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        copies: Option<Vec<crate::copies::AgreedCopy>>,
     },
     /// Lets one address reach the port of a program, without a login or a database. Ends by itself after
     /// 10 minutes.

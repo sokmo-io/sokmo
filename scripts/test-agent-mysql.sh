@@ -638,8 +638,8 @@ sites_here() {
     check "lets nobody in" fails "${to[@]}" shopx1 "$second" 'SELECT 1'
     check "the data is there" is "$(sql "SHOW TABLES FROM shopx1")" secret
     sql "DROP DATABASE shopx1; DROP USER 'shopx1'@'127.0.0.1', 'shopx1'@'localhost'"
-    check "one with the data" "$agent" site remove 1 --drop-database
-    check "and a site that has none" "$agent" site remove 3 --drop-database
+    check "one with the data" "$agent" site remove 1 --drop-database <<<'{"copies":[]}'
+    check "and a site that has none" "$agent" site remove 3 --drop-database <<<'{"copies":[]}'
     check "nothing is left" nothing_left
 }
 
@@ -649,7 +649,7 @@ grant() { # <name> <password> <from> <address> <public>
         "$1" "$(owner "$1")" "$program" "$2" "$3" "$4" "$5" | remote
 }
 revoke() { # <name> <drop>
-    printf '{"operation":"revoke","site":{"name":"%s","owner":"%s","kind":"%s"},"drop_database":%s}' "$1" "$(owner "$1")" "$program" "$2" | remote
+    printf '{"operation":"revoke","site":{"name":"%s","owner":"%s","kind":"%s"},"drop_database":%s,"copies":[]}' "$1" "$(owner "$1")" "$program" "$2" | remote
 }
 from() { ip netns exec "$elsewhere" "$@"; }
 bound() { ss -Hltn 'sport = :3306 or sport = :33060' | awk '{print $4}' | sort | tr '\n' ' '; }

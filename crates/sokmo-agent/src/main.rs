@@ -2,6 +2,7 @@ mod certificates;
 mod change;
 mod changes;
 mod cloudflare;
+mod copies;
 mod database;
 mod fastcgi;
 mod follow;
@@ -33,6 +34,7 @@ use anyhow::{Context, Result, bail, ensure};
 use sokmo_engine::{
     Arrival, SiteFile, SiteFiles, SiteTarget, WebServer,
     agent::{BY_NUMBER, DatabaseIdentity, NUMBER_TAKEN, PROTOCOL, SiteDatabaseRequest, SiteKeys, SiteSpec},
+    copies::{AgreedCopy, COPIES_NOT_SAID, DropDatabase, REMOVAL_LIMIT, RemovedDatabases},
     database::{DatabaseKind, account_sql, database_sql, ownership_sql, unused_role_sql},
     diagnosis::DatabasePlace,
     laravel_php,
@@ -87,6 +89,7 @@ fn main() -> Result<()> {
     let limit = match args {
         ["job" | "build", "start"] => sokmo_engine::job::START_LIMIT,
         ["visitors", "apply"] => sokmo_engine::visitors::REQUEST_LIMIT,
+        ["site", "remove", ..] | ["db", "remote"] => REMOVAL_LIMIT,
         _ => LIMIT,
     };
     let data = match args {
@@ -184,6 +187,11 @@ fn main() -> Result<()> {
                 "Not a database server"
             );
             return remote_db::execute(&System, &data);
+        }
+        // The mark in the database program says whose it is, on every kind of server.
+        ["db", "copies"] => {
+            System.check_directory("/var/lib/sokmo")?;
+            return say(&copies::execute(&System, &data)?);
         }
         ["db", "sizes"] => {
             ensure!(data.is_empty(), "Unexpected input");
@@ -309,8 +317,12 @@ fn main() -> Result<()> {
         return Ok(());
     }
     if args.starts_with(&["site", "remove"]) {
-        ensure!(data.is_empty(), "Unexpected input");
-        return unregister(&System, &records, id, args.len() == 4);
+        let drop = goes_too(args.len() == 4, &data)?;
+        let databases = remove_site(&System, &records, id, drop.as_deref())?;
+        if !databases.is_empty() {
+            say(&RemovedDatabases { databases })?;
+        }
+        return Ok(());
     }
     if matches!(args, ["site", "release" | "try" | "command", ..] | ["unit", ..])
         && !matches!(args, ["unit", _, "is-active", _])
@@ -1266,7 +1278,26 @@ fn reload_web_server(host: &impl Host, web_server: WebServer) -> Result<()> {
     Ok(())
 }
 
+/// The copies that go with the database of a site, or `None` when it stays. Only a list says that there is none.
+fn goes_too(drop_database: bool, data: &[u8]) -> Result<Option<Vec<AgreedCopy>>> {
+    if !drop_database {
+        ensure!(data.is_empty(), "Unexpected input");
+        return Ok(None);
+    }
+    ensure!(!data.is_empty(), COPIES_NOT_SAID);
+    let agreed: DropDatabase = serde_json::from_slice(data).map_err(|_| anyhow::anyhow!("Invalid request"))?;
+    Ok(Some(agreed.copies))
+}
+
+/// A removal in a test, where the database has no copy.
+#[cfg(test)]
 fn unregister(host: &impl Host, records: &[Record], id: u64, drop_database: bool) -> Result<()> {
+    remove_site(host, records, id, drop_database.then_some(&[])).map(drop)
+}
+
+/// `drop`: the database goes too, with these copies that a person agreed to. `None` keeps it. Returns the names of
+/// what it deleted in PostgreSQL.
+fn remove_site(host: &impl Host, records: &[Record], id: u64, drop: Option<&[AgreedCopy]>) -> Result<Vec<String>> {
     let marker = registry::removing(id);
     let pending = host.config(&marker)?;
     let recovered;
@@ -1281,22 +1312,26 @@ fn unregister(host: &impl Host, records: &[Record], id: u64, drop_database: bool
             protection::refresh(host, records)?;
             host.install(&marker, None)?;
         }
-        return Ok(());
+        return Ok(Vec::new());
     };
     let _hold = change::hold(host, record)?;
     let site = validate(&record.site, records, registry::panel_port()?)?;
     let database = record.site.database_identity();
     let in_postgresql = database.kind == DatabaseKind::Postgresql;
     let local = !in_postgresql || system::role(host)?.needs("postgresql");
-    let close_database = |drop_database| {
+    let close_database = |drop: Option<&[AgreedCopy]>| {
         if !in_postgresql {
-            database::sites::revoke(host, &database, drop_database)
+            database::sites::revoke(host, &database, drop.is_some()).map(|()| Vec::new())
         } else if local {
-            revoke_database(host, &site.database, &record.site.owner, drop_database)
+            revoke_database(host, &site.database, &record.site.owner, drop)
         } else {
-            Ok(())
+            Ok(Vec::new())
         }
     };
+    // Before anything of the site stops.
+    if let Some(copies) = drop.filter(|_| local) {
+        copies::confirmed(host, &database, copies)?;
+    }
     let mut shared = false;
     for other in records.iter().filter(|r| r.site.id != id && r.user == record.user) {
         ensure!(
@@ -1323,11 +1358,11 @@ fn unregister(host: &impl Host, records: &[Record], id: u64, drop_database: bool
         let legacy = check_files(host, &site, &files, registry::Access::Update(record, next))?;
         // A site can be for the other program and have stopped before it got a database.
         let nothing_yet = !local && database::other(host)?.is_some();
-        ensure!(!drop_database || local || nothing_yet, "No local PostgreSQL");
+        ensure!(drop.is_none() || local || nothing_yet, "No local PostgreSQL");
         if pending.is_none() {
             host.save(&marker, if legacy.is_some() { b"cron" } else { b"timer" })?;
         }
-        close_database(false)?;
+        close_database(None)?;
         remove_services(host, records, record, &site, &files, legacy)?;
         if shared {
             host.exec(
@@ -1385,8 +1420,9 @@ fn unregister(host: &impl Host, records: &[Record], id: u64, drop_database: bool
         host.install(&registry::arrival_path(id), None)?;
     }
     // Last, because it cannot come back: when something before it fails, the next try can keep it.
-    if drop_database {
-        close_database(true)?;
+    let mut databases = Vec::new();
+    if drop.is_some() {
+        databases = close_database(drop)?;
     }
     host.install(&registry::creating(id), None)?;
     if site.php.is_some() {
@@ -1401,7 +1437,7 @@ fn unregister(host: &impl Host, records: &[Record], id: u64, drop_database: bool
     if site.php.is_some() {
         share_memory(host, None);
     }
-    Ok(())
+    Ok(databases)
 }
 
 /// The command itself is done, whatever happens to the other sites.
@@ -1540,7 +1576,9 @@ fn remove_services(
     Ok(())
 }
 
-fn revoke_database(host: &impl Host, name: &str, owner: &str, drop_database: bool) -> Result<()> {
+/// Closes a site's database in PostgreSQL. `drop`: it goes, with only these copies, and stays while there is
+/// another one. `None` keeps it. Returns the names of what it deleted.
+fn revoke_database(host: &impl Host, name: &str, owner: &str, drop: Option<&[AgreedCopy]>) -> Result<Vec<String>> {
     let guard = ownership_sql(name, owner, false).map_err(anyhow::Error::msg)?;
     let sql = format!(
         r#"{guard}
@@ -1556,17 +1594,12 @@ SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename='{name}';
         kind: DatabaseKind::Postgresql,
     };
     logins::remove(host, &site, None)?;
-    if drop_database {
-        // The role cannot go while it owns a copy from a restore.
-        let sql = format!(
-            "SELECT format('DROP DATABASE %I WITH (FORCE)', d.datname) FROM pg_database d \
-             JOIN pg_roles r ON r.oid = d.datdba WHERE r.rolname = '{name}' \
-             AND starts_with(shobj_description(d.oid, 'pg_database'), 'sokmo:{owner}:') \\gexec\n\
-             DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE);\nDROP ROLE IF EXISTS \"{name}\";\n"
-        );
-        postgres(host, &sql)?;
-    }
-    Ok(())
+    let Some(copies) = drop else {
+        return Ok(Vec::new());
+    };
+    // A restore can have ended since the first look.
+    copies::confirmed(host, &site, copies)?;
+    copies::delete(host, &site, copies)
 }
 
 fn close_account(host: &impl Host, record: &Record) -> Result<()> {
