@@ -498,6 +498,89 @@ fn step_five_does_not_take_over_a_postgresql_of_somebody_else() {
     assert_eq!(bash(dir.path(), &program), (Some(0), "on".into()));
 }
 
+/// The language of a server can be `C`, which gives SQL_ASCII, or one that is not installed, which gives no cluster.
+#[test]
+fn step_five_makes_a_cluster_in_utf8_and_leaves_one_that_is_there() {
+    let script = include_str!("../../ops/provision/05-postgresql.sh");
+    assert!(
+        script.find("create_main_cluster = false").unwrap()
+            < script.find("install \"postgresql-$pg_version\"").unwrap()
+    );
+    let part = |name: &str| {
+        let part = script.split(&format!("# BEGIN {name}\n")).nth(1).unwrap();
+        part.split(&format!("# END {name}\n")).next().unwrap().to_owned()
+    };
+    let run = |clusters: &str, encoding: &str| {
+        let program = format!(
+            r#"set -Eeuo pipefail
+export LANG=C LC_ALL=xx_XX.UTF-8
+info() {{ :; }}
+warn() {{ echo "warn: $1"; }}
+fail() {{ echo "fail: $2"; exit "$1"; }}
+pg_lsclusters() {{ printf '{clusters}'; }}
+pg_createcluster() {{ echo "made with $LC_ALL: $*"; }}
+runuser() {{ echo {encoding}; }}
+pg_version=18
+{}
+{}"#,
+            part("CLUSTER"),
+            part("ENCODING")
+        );
+        bash(std::path::Path::new("."), &program)
+    };
+    let made = "made with C.UTF-8: --locale C.UTF-8 --encoding UTF8 18 main";
+    assert_eq!(run("", "UTF8"), (Some(0), made.into()));
+    let (code, said) = run("", "SQL_ASCII");
+    assert_eq!(code, Some(3));
+    assert!(
+        said.contains("fail: The new PostgreSQL 18/main is in 'SQL_ASCII'"),
+        "{said}"
+    );
+    let there = "18 main 5432 online postgres\\n";
+    assert_eq!(run(there, "UTF8"), (Some(0), String::new()));
+    // An update of the panel runs this step again, and must not end here.
+    let (code, said) = run(there, "SQL_ASCII");
+    assert_eq!(code, Some(0));
+    assert!(
+        said.starts_with("warn: PostgreSQL 18/main was made in SQL_ASCII"),
+        "{said}"
+    );
+    assert!(said.contains("From sokmo-agent 0.17.0 on"), "{said}");
+}
+
+/// The power can go between unpacking PostgreSQL and configuring it. The package makes its cluster when it is
+/// configured, so the file that says no has to be there before anything repairs the packages.
+#[test]
+fn no_repair_of_packages_makes_a_cluster_in_the_language_of_the_server() {
+    let five = include_str!("../../ops/provision/05-postgresql.sh");
+    let file = five.find("create_main_cluster = false").unwrap();
+    assert!(file < five.find("\n    recover_dpkg\n").unwrap());
+
+    let two = include_str!("../../ops/provision/02-packages.sh");
+    let (before, after) = two.split_once("\nrecover_dpkg\n").unwrap();
+    assert!(!after.contains("create_main_cluster"));
+    let part = before.split("# BEGIN PENDING POSTGRESQL\n").nth(1).unwrap();
+    let part = part
+        .split("# END PENDING POSTGRESQL")
+        .next()
+        .unwrap()
+        .replace("/etc/", "./");
+    let program = format!("set -Eeuo pipefail\n{part}\necho on");
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("postgresql-common/createcluster.d/50-sokmo.conf");
+    // Nothing for a server without a PostgreSQL of Sokmo.
+    assert_eq!(bash(dir.path(), &program), (Some(0), "on".into()));
+    assert!(!file.exists());
+    // The source is there before the package.
+    let sources = dir.path().join("apt/sources.list.d");
+    std::fs::create_dir_all(&sources).unwrap();
+    std::fs::write(sources.join("pgdg.sources"), "# Managed by Sokmo.\nTypes: deb\n").unwrap();
+    assert_eq!(bash(dir.path(), &program), (Some(0), "on".into()));
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(text, "# Managed by Sokmo.\ncreate_main_cluster = false\n");
+    assert!(five.contains(r"'# Managed by Sokmo.\ncreate_main_cluster = false\n'"));
+}
+
 #[laravel::test(app=panel)]
 async fn the_sign_in_still_counts_when_the_first_step_meets_a_program(app: Application) -> laravel::Result<()> {
     let queue = queue::fake();

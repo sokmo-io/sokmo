@@ -1083,10 +1083,14 @@ export interface BackupsIndexPageProps {
 export interface SiteDatabase {
     name: string;
     role: string;
+    /** Whether its server makes the next one in UTF-8. Only beside `encoding`. */
+    new_in_utf8?: boolean;
     facts: {
         version: number;
         /** Such as `9.7`, when the first number does not say enough. */
         release?: string;
+        /** Such as `SQL_ASCII`, only when it is not UTF-8. */
+        encoding?: string;
         bytes: number;
         connections: number;
         tables: number;

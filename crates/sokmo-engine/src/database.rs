@@ -162,6 +162,17 @@ pub fn database_name(site_id: u64) -> String {
     format!("site_{site_id}")
 }
 
+/// The first agent that makes every new database of a site in UTF-8. See [`IN_UTF8`].
+pub const UTF8_AGENT: (u64, u64, u64) = (0, 17, 0);
+
+/// The end of a `CREATE DATABASE` for `\gexec`, so that the new one is in UTF-8 on every server. A cluster that was made
+/// with `LANG=C` is in SQL_ASCII, and its new databases would be too. Only a copy of `template0` may have another
+/// encoding, and a locale fits only some of them: `C.UTF-8` is part of Ubuntu. A cluster in UTF-8 copies `template1`
+/// as always, with its locale and all that a person added there. `ops/install.sh` has the same.
+pub const IN_UTF8: &str = "CASE WHEN EXISTS (SELECT FROM pg_database \
+    WHERE datname = 'template1' AND pg_encoding_to_char(encoding) = 'UTF8') THEN '' \
+    ELSE ' TEMPLATE template0 ENCODING ''UTF8'' LOCALE_PROVIDER libc LOCALE ''C.UTF-8''' END";
+
 /// Creates the role and database `name` (the role owns the database) and sets the role's password,
 /// as the `postgres` superuser. The role carries `owner` in its comment, so a second run for the same
 /// site carries on where the first stopped, while a role or database of that name that Sokmo did not
@@ -182,7 +193,7 @@ SET log_min_error_statement = 'panic';
 SET pg_stat_statements.track = 'none';
 SET password_encryption = 'scram-sha-256';
 {guard}
-SELECT format('CREATE DATABASE %I OWNER %I', '{name}', '{name}') WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = '{name}')\gexec
+SELECT format('CREATE DATABASE %I OWNER %I', '{name}', '{name}') || {IN_UTF8} WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = '{name}')\gexec
 REVOKE ALL ON DATABASE "{name}" FROM PUBLIC;
 GRANT ALL ON DATABASE "{name}" TO "{name}";
 ALTER ROLE "{name}" WITH LOGIN PASSWORD '{password}';
@@ -479,6 +490,7 @@ WITH tables AS MATERIALIZED (
 SELECT json_build_object(
     'version', current_setting('server_version_num')::int / 10000,
     'bytes', pg_database_size(current_database()),
+    'encoding', current_setting('server_encoding'),
     'connections', (SELECT count(*) FROM pg_stat_activity
         WHERE datname = current_database() AND state = 'active' AND pid <> pg_backend_pid()),
     'tables', (SELECT count(*) FROM tables),

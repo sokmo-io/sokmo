@@ -6,6 +6,57 @@ use laravel::testing::prelude::*;
 use sokmo_engine::FakeResponse;
 
 #[laravel::test]
+async fn the_page_gets_the_encoding_only_when_it_is_not_utf8(app: Application) -> laravel::Result<()> {
+    let runner = support::FakeRemote::new().install(&app);
+    let (user, team) = support::owner().await?;
+    // An agent before 0.17.0 on a database server does not say it, and makes the next one like the cluster.
+    for (says, shown, agent) in [
+        (json!("SQL_ASCII"), true, Some("0.17.0")),
+        (json!("SQL_ASCII"), true, Some("0.16.0")),
+        (json!("SQL_ASCII"), true, None),
+        (json!("UTF8"), false, Some("0.17.0")),
+        (json!(null), false, Some("0.16.0")),
+    ] {
+        let (mut site, _) = support::site_with_releases(&team, 1).await?;
+        // A Secret with the same text does not hide it.
+        update!(site {
+            environment: "DB_CHARSET=SQL_ASCII\n"
+        })
+        .await?;
+        let mut server = site.server().first_or_fail().await?;
+        update!(server {
+            ssh_user: sokmo_engine::agent::USER,
+            agent_private_key: app::services::ssh_keys::generate("sokmo@test")?.private_key,
+            agent_version: agent,
+        })
+        .await?;
+        let name = site.database_name();
+        create!(SiteDatabase {
+            site: &site,
+            name: &name,
+            username: &name
+        })
+        .await?;
+        let url = format!("/sites/{}", site.public_id);
+        let report = json!({"version": 18, "bytes": 1, "connections": 1, "tables": 0, "largest": [], "encoding": says});
+        runner
+            .forget_answers()
+            .on_key("site.database.status", FakeResponse::ok().stdout(report.to_string()));
+        let page = app.get(&url).acting_as(&user).await;
+        let page = page.assert_inertia().reload_only(&["database"]).await;
+        if shown {
+            page.equals("database.facts.encoding", says)
+                .equals("database.new_in_utf8", agent == Some("0.17.0"));
+        } else {
+            page.equals("database.facts.version", 18)
+                .missing("database.facts.encoding")
+                .missing("database.new_in_utf8");
+        }
+    }
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_viewer_loads_cached_site_facts_and_redacted_queue_details_on_demand(
     app: Application,
 ) -> laravel::Result<()> {

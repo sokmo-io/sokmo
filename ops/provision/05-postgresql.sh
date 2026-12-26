@@ -125,6 +125,12 @@ fi
 
 installed=$(dpkg-query -W -f='${Status}' "postgresql-$pg_version" 2>/dev/null || true)
 if [[ $installed != 'install ok installed' ]]; then
+    # The package makes its cluster in the language of the server. With LANG=C its databases are not in UTF-8, and with
+    # a language that is not installed there is no cluster at all. So this script makes it, further down.
+    # Before the repair: that configures a PostgreSQL which an earlier run only unpacked. Step 2 has the same.
+    install -d -m 755 /etc/postgresql-common/createcluster.d
+    printf '# Managed by Sokmo.\ncreate_main_cluster = false\n' >/etc/postgresql-common/createcluster.d/50-sokmo.conf
+    chmod 644 /etc/postgresql-common/createcluster.d/50-sokmo.conf
     recover_dpkg
     apt_get -y install curl ca-certificates gpg
 
@@ -170,11 +176,15 @@ Unattended-Upgrade::Origins-Pattern {
 EOF
 chmod 644 /etc/apt/apt.conf.d/53-sokmo-postgresql-upgrades
 
-# The package creates the $pg_version/main cluster. Create it only if someone dropped it.
+# BEGIN CLUSTER
+made_now=
 if ! pg_lsclusters --no-header | awk -v v="$pg_version" '$1 == v && $2 == "main" { found = 1 } END { exit !found }'; then
     info "Creating cluster $pg_version/main"
-    pg_createcluster "$pg_version" main
+    # pg_createcluster itself stops when the language of the server is not installed. Every Ubuntu has C.UTF-8.
+    LC_ALL=C.UTF-8 pg_createcluster --locale C.UTF-8 --encoding UTF8 "$pg_version" main
+    made_now=1
 fi
+# END CLUSTER
 
 # The package leaves a cluster down after a crash. The agent writes the same file on servers from before.
 rule=/etc/systemd/system/postgresql@.service.d/50-sokmo-restart.conf
@@ -227,6 +237,14 @@ fi
 server_version=$(runuser -u postgres -- psql -p 5432 -XAtc 'SHOW server_version' 2>/dev/null || true)
 [[ $server_version == "$pg_version".* ]] ||
     fail 3 "PostgreSQL on port 5432 is not answering as version $pg_version (got '${server_version:-no answer}')."
+# BEGIN ENCODING
+encoding=$(runuser -u postgres -- psql -p 5432 -XAtc \
+    "SELECT pg_encoding_to_char(encoding) FROM pg_database WHERE datname = 'template0'")
+if [[ $encoding != UTF8 ]]; then
+    [[ -z $made_now ]] || fail 3 "The new PostgreSQL $pg_version/main is in '$encoding', not in UTF-8."
+    warn "PostgreSQL $pg_version/main was made in $encoding, not in UTF-8. The databases that are there stay as they are. From sokmo-agent 0.17.0 on, new ones for sites are in UTF-8."
+fi
+# END ENCODING
 listen=$(runuser -u postgres -- psql -p 5432 -XAtc 'SHOW listen_addresses')
 role=${SOKMO_SERVER_ROLE:-app_database}
 desired=localhost

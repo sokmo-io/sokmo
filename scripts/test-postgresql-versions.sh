@@ -28,7 +28,7 @@ while read -r version name _; do
 done < <(pg_lsclusters --no-header)
 
 # Built once, before the first server is there.
-cargo test --locked -p sokmo-engine --test database_logins --no-run
+cargo test --locked -p sokmo-engine --test database_logins --test database_encoding --no-run
 cargo test --locked -p sokmo-agent --no-run
 cargo test --locked --test backups --no-run
 
@@ -48,6 +48,9 @@ for version in "${versions[@]}"; do
     start "$version"
     DATABASE_URL="postgres://$me:password@127.0.0.1:5432/postgres" \
         cargo test --locked -p sokmo-engine --test database_logins || failed+=("$version logins")
+    # On clusters of their own, in several encodings.
+    SOKMO_TEST_PG_BIN=/usr/lib/postgresql/$version/bin \
+        cargo test --locked -p sokmo-engine --test database_encoding -- --ignored || failed+=("$version encoding")
     SOKMO_TEST_PG_BIN=/usr/lib/postgresql/$version/bin \
         cargo test --locked -p sokmo-agent jobs::restore:: -- --ignored --nocapture || failed+=("$version restore")
     # On clusters of their own, with another certificate in their settings, as Ubuntu has one.

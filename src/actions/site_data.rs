@@ -1,10 +1,11 @@
 use laravel::rate_limit::{self, Limit};
 use laravel::{cache, prelude::*};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use sokmo_engine::database::LOCKED;
+use sokmo_engine::database::{LOCKED, UTF8_AGENT};
 use sokmo_engine::{OutputStream, RunningCommand, SiteTarget};
 use sokmo_mcp::{AppCommand, CommandResult, QueueState, QueueStatus};
 
+use crate::actions::log_sources::has_agent;
 use crate::models::{DaemonStatus, Runtime, ServerStatus, SetupStatus, Site, SiteStatus};
 use crate::services::remote::Remote;
 use crate::services::site_data::{JobId, QueueAction, Report};
@@ -36,6 +37,9 @@ pub struct TableLocked;
 pub struct Database {
     name: String,
     role: String,
+    /// Whether its server makes the next one in UTF-8. Only beside `encoding`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    new_in_utf8: Option<bool>,
     facts: Facts,
 }
 
@@ -45,6 +49,9 @@ struct Facts {
     /// Such as `9.7`, for a program whose first number does not say enough.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     release: Option<String>,
+    /// Only of a database in PostgreSQL that is not in UTF-8.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    encoding: Option<String>,
     bytes: u64,
     connections: u64,
     tables: u64,
@@ -98,6 +105,14 @@ pub async fn database(site: &Site, refresh: bool) -> laravel::Result<Database> {
     let target = database_target(site).await?;
     let mut facts: Facts = query(site, &target, Report::Database).await?;
     let redactor = Redactor::for_site(site);
+    facts.encoding = facts.encoding.filter(|name| name != "UTF8");
+    if let Some(name) = facts.encoding.as_mut().filter(|name| *name != "SQL_ASCII") {
+        clean(name, &redactor, 64);
+    }
+    let new_in_utf8 = match facts.encoding {
+        Some(_) => Some(makes_utf8(site).await?),
+        None => None,
+    };
     facts.largest.truncate(5);
     for table in &mut facts.largest {
         clean(&mut table.name, &redactor, 256);
@@ -105,11 +120,20 @@ pub async fn database(site: &Site, refresh: bool) -> laravel::Result<Database> {
     let data = Database {
         name: target.database.clone(),
         role: target.database,
+        new_in_utf8,
         facts,
     };
     cache::put(&key, &data, 60.seconds()).await?;
     super::database_sizes::keep_one(site.id, Some(data.bytes())).await?;
     Ok(data)
+}
+
+/// Without the agent, the panel makes the database itself.
+async fn makes_utf8(site: &Site) -> laravel::Result<bool> {
+    if site.database_server_id.is_none() {
+        return Ok(!site.server.on_agent() || has_agent(&site.server, UTF8_AGENT));
+    }
+    Ok(has_agent(&super::databases::host(site).await?, UTF8_AGENT))
 }
 
 pub async fn workers(site: &Site) -> laravel::Result<Vec<DaemonStatus>> {

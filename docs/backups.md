@@ -241,16 +241,18 @@ For a removed site, another server, or when the panel is gone. You need the back
 
 ```sh
 age --decrypt -i sokmo-backup-key.txt -o restore.dump shop.example.com-20261222-020000.dump.age
-createdb -T template0 shop_restored &&
+createdb -T template0 -E UTF8 shop_restored &&
   pg_restore --no-owner --no-privileges --exit-on-error -d shop_restored restore.dump
 ```
 
 This makes a new database and leaves the old one alone. Run the second command as one, with its `&&`: if there is a database with this name already, it stops there and changes nothing. Write another name in both places and run it again.
 
+The new database is in UTF-8, as those of Sokmo are. If the site's page says that its database is in another encoding, such as `SQL_ASCII`, write `-E SQL_ASCII --locale=C` with that name instead of `-E UTF8`.
+
 On a Sokmo server, run `createdb` and `pg_restore` as `postgres`, which must be able to read the file:
 
 ```sh
-sudo -u postgres createdb -T template0 shop_restored &&
+sudo -u postgres createdb -T template0 -E UTF8 shop_restored &&
   sudo -u postgres pg_restore --no-owner --no-privileges --exit-on-error -d shop_restored < restore.dump
 ```
 

@@ -99,6 +99,17 @@ export function DatabasePanel({
                     Refresh
                 </Button>
             </div>
+            {facts?.encoding && (
+                <Banner tone="warning" folded title="This database is not in UTF-8">
+                    {facts.encoding === 'SQL_ASCII'
+                        ? 'It is in SQL_ASCII: PostgreSQL does not check the text that your app saves, and lengths, sorting and capital letters can be wrong outside English.'
+                        : `It is in ${facts.encoding}: a letter that this encoding does not have cannot be saved.`}{' '}
+                    Sokmo leaves it as it is, because a change could damage your data.{' '}
+                    {database?.new_in_utf8
+                        ? 'A new database on this server is in UTF-8.'
+                        : 'New databases on this server are in UTF-8 when it has sokmo-agent 0.17.0 or newer.'}
+                </Banner>
+            )}
             <div className={cn('grid grid-cols-1 gap-3.5', (loading || facts) && 'xl:grid-cols-[minmax(0,1fr)_336px]')}>
                 <div className="contents xl:flex xl:min-w-0 xl:flex-col xl:gap-3.5">
                     <AppConnection

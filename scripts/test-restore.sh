@@ -103,7 +103,8 @@ die() {
     tail -n 25 "$work/log" >&2
     exit 1
 }
-initdb -D "$work/cluster" -U postgres -A trust -E UTF8 --locale=C >/dev/null
+# As the package of Ubuntu makes one with LANG=C. The panel's database is in UTF-8 on it, and stays so.
+initdb -D "$work/cluster" -U postgres -A trust --locale=C >/dev/null
 pg_ctl -D "$work/cluster" -w -l "$work/postgresql.log" -o "-c listen_addresses='' -k $work -p $PGPORT -c fsync=off" start >/dev/null
 
 mkdir -p "$work/ops" "$ROOT"/{etc/systemd/system,etc/cron.d,run/systemd/system,var/lib/sokmo-installer,var/lib/sokmo-update,var/backups/sokmo,running,enabled} \
@@ -155,8 +156,14 @@ build $new
 ln -s "releases/$new" "$panel/current"
 
 sql() { psql -XqAtd "$1" -v ON_ERROR_STOP=1 -c "$2"; }
-sql postgres 'CREATE ROLE sokmo LOGIN'
-sql postgres 'CREATE DATABASE sokmo OWNER sokmo'
+# The installer's own function makes the panel's database.
+bash -c 'set -Eeuo pipefail; source "$SELF" stubs; db=sokmo; source <(sed -n "/^psql_admin() {/p; /^create_database() {/,/^}/p" ops/install.sh); create_database 0123456789abcdef'
+like() { sql postgres "SELECT pg_encoding_to_char(encoding), datcollate, datlocprovider, coalesce(to_jsonb(d)->>'datlocale', to_jsonb(d)->>'daticulocale') FROM pg_database d WHERE datname = 'sokmo'"; }
+[[ $(like) == 'UTF8|C.UTF-8|c|' ]] || die "the installer made another database: $(like)"
+# A restore has to follow this one, whatever the cluster has: here a person moved the panel to a locale of ICU.
+sql postgres 'DROP DATABASE sokmo'
+sql postgres "CREATE DATABASE sokmo OWNER sokmo TEMPLATE template0 ENCODING 'UTF8' LOCALE_PROVIDER icu ICU_LOCALE 'sv-SE'"
+was=$(like)
 sql sokmo "CREATE TABLE migrations (migration text); INSERT INTO migrations VALUES ('one'), ('two'), ('three');
     CREATE TABLE sites (id bigserial PRIMARY KEY, name text); INSERT INTO sites (name) VALUES ('shop');
     CREATE TABLE waiting (kind text); INSERT INTO waiting VALUES ('backups'), ('deploys');
@@ -360,6 +367,7 @@ sql postgres 'CREATE DATABASE sokmo_restoring'
 psql -XqAtd sokmo -c 'SELECT pg_sleep(60)' >/dev/null 2>&1 &
 restore $backup || die "a good backup"
 runs $old "a good backup"
+[[ $(like) == "$was" ]] || die "the restored database has another encoding or locale: $(like), not $was"
 [[ $(sql sokmo "SELECT string_agg(name, ' ') FROM sites") == shop ]] || die "not the sites of the backup"
 kept=$(databases)
 [[ $kept =~ ^sokmo\ (sokmo_before_[0-9]{8}t[0-9]{6}z)\ sokmo_before_restore\ sokmo_restoring$ ]] || die "the databases: $kept"

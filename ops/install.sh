@@ -949,12 +949,13 @@ psql_admin() { runuser -u postgres -- psql -X -q -v ON_ERROR_STOP=1 "$@"; }
 create_database() {
     local password=$1
     # The password travels on standard input, not psql's command line, where `ps` would show it.
-    # It is hex, so it needs no quoting inside \set.
+    # It is hex, so it needs no quoting inside \set. The database is in UTF-8 on every server, as those of
+    # sites are (IN_UTF8 in sokmo-engine).
     psql_admin -v role="$db" <<SQL >/dev/null
 \set pw '$password'
 SELECT format('CREATE ROLE %I LOGIN', :'role') WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'role') \gexec
 SELECT format('ALTER ROLE %I WITH LOGIN PASSWORD %L', :'role', :'pw') \gexec
-SELECT format('CREATE DATABASE %I OWNER %I', :'role', :'role') WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = :'role') \gexec
+SELECT format('CREATE DATABASE %I OWNER %I', :'role', :'role') || CASE WHEN EXISTS (SELECT FROM pg_database WHERE datname = 'template1' AND pg_encoding_to_char(encoding) = 'UTF8') THEN '' ELSE ' TEMPLATE template0 ENCODING ''UTF8'' LOCALE_PROVIDER libc LOCALE ''C.UTF-8''' END WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = :'role') \gexec
 SQL
 }
 

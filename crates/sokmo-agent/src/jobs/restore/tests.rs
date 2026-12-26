@@ -225,6 +225,16 @@ struct Local {
     unit: Cell<&'static str>,
 }
 
+impl Local {
+    /// What the programs of PostgreSQL need to reach one that a test started for itself.
+    fn reach(&self) -> Vec<String> {
+        if self.port == 5432 {
+            return Vec::new();
+        }
+        vec!["--host=127.0.0.1".into(), format!("--port={}", self.port)]
+    }
+}
+
 impl Host for Local {
     fn run(&self, program: &str, args: &[&str], input: &[u8], allowed: &[i32]) -> Result<String> {
         match program {
@@ -233,7 +243,12 @@ impl Host for Local {
             crate::SYSTEMCTL => Ok(format!("{}\n", self.unit.get())),
             "/usr/sbin/runuser" => {
                 let program = args[3].replace("/usr/bin", &self.bin);
-                crate::host::System.run(&program, &args[4..], input, allowed)
+                let reach = self.reach();
+                // The last one counts, and the agent names the port too.
+                let (last, rest) = args[4..].split_last().context("no database")?;
+                let args: Vec<_> = rest.iter().copied().take(rest.len() - 1).collect();
+                let args = [args, reach.iter().map(String::as_str).collect(), vec!["-d", last]].concat();
+                crate::host::System.run(&program, &args, input, allowed)
             }
             _ => anyhow::bail!("unexpected {program}"),
         }
@@ -325,14 +340,18 @@ struct Fixture {
 const NAMES: [&str; 2] = ["20261223_040506", "20261223_040507"];
 
 impl Fixture {
-    /// A site's role and database, with the kinds of things a Laravel app has.
     fn new(name: &str) -> Self {
+        Self::on(5432, name, "")
+    }
+
+    /// A site's role and database, with the kinds of things a Laravel app has.
+    fn on(port: u16, name: &str, like: &str) -> Self {
         // The working folder has the name of the ID, and the tests run at the same time.
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let bin = std::env::var("SOKMO_TEST_PG_BIN").expect("SOKMO_TEST_PG_BIN");
         let host = Local {
             bin,
-            port: 5432,
+            port,
             free: Cell::new(None),
             unit: Cell::new("inactive"),
         };
@@ -358,7 +377,7 @@ impl Fixture {
             "postgres",
             &format!(
                 "CREATE ROLE \"{name}\" LOGIN; COMMENT ON ROLE \"{name}\" IS 'sokmo:{owner}';
-                 CREATE DATABASE \"{name}\" OWNER \"{name}\";
+                 CREATE DATABASE \"{name}\" OWNER \"{name}\"{like};
                  ALTER DATABASE \"{name}\" SET timezone = 'Asia/Kuala_Lumpur';
                  ALTER DATABASE \"{name}\" SET search_path = public, \"Odd, name\";
                  ALTER ROLE \"{name}\" IN DATABASE \"{name}\" SET statement_timeout = '45s';"
@@ -387,7 +406,9 @@ impl Fixture {
 
     /// As anybody would ask it, with the settings of the database.
     fn sql(&self, database: &str, sql: &str) -> String {
-        let args = ["-XAtqw", "-v", "ON_ERROR_STOP=1", "-d", database];
+        let reach = self.host.reach();
+        let mut args = vec!["-XAtqw", "-v", "ON_ERROR_STOP=1", "-d", database];
+        args.extend(reach.iter().map(String::as_str));
         let psql = format!("{}/psql", self.host.bin);
         let said = crate::host::System.run(&psql, &args, sql.as_bytes(), &[0]);
         said.unwrap().trim().to_owned()
@@ -435,6 +456,7 @@ impl Fixture {
         if self.version > 15 {
             command.arg("--compress=zstd");
         }
+        command.args(self.host.reach());
         let output = command.args(["--dbname", &self.database.name]).output().unwrap();
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         output.stdout
@@ -513,6 +535,114 @@ pub fn status(id: &str) -> JobStatus {
         output: JobOutput::default(),
         build: None,
         composer: None,
+    }
+}
+
+/// A PostgreSQL whose own databases are not in UTF-8, as the package of Ubuntu makes one with `LANG=C`.
+struct OldCluster {
+    dir: tempfile::TempDir,
+    port: u16,
+}
+
+impl OldCluster {
+    fn new() -> Self {
+        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let dir = tempfile::tempdir().unwrap();
+        let cluster = Self { dir, port };
+        let data = cluster.data();
+        cluster.program("initdb", &["-A", "trust", "-N", "--locale=C", "-D", &data]);
+        let options = format!("-p {port} -c listen_addresses=127.0.0.1 -c unix_socket_directories='' -c fsync=off");
+        cluster.program("pg_ctl", &["start", "-w", "-D", &data, "-o", &options]);
+        cluster
+    }
+
+    fn data(&self) -> String {
+        format!("{}/data", self.dir.path().display())
+    }
+
+    fn program(&self, name: &str, args: &[&str]) {
+        assert!(Self::works(name, args), "{name}");
+    }
+
+    fn works(name: &str, args: &[&str]) -> bool {
+        let bin = std::env::var("SOKMO_TEST_PG_BIN").unwrap_or_default();
+        let mut command = Command::new(format!("{bin}/{name}"));
+        let done = command.args(args).stdout(Stdio::null()).stderr(Stdio::null()).status();
+        done.is_ok_and(|status| status.success())
+    }
+}
+
+impl Drop for OldCluster {
+    fn drop(&mut self) {
+        // It may never have started, and a panic here would end every other test.
+        Self::works("pg_ctl", &["stop", "-w", "-m", "immediate", "-D", &self.data()]);
+    }
+}
+
+/// PostgreSQL has three programs that can sort text, and the cluster can use another one than the site's database.
+#[test]
+#[ignore = "needs the programs of PostgreSQL"]
+fn a_restored_database_sorts_like_the_one_it_replaces() {
+    let cluster = OldCluster::new();
+    let version = Fixture::on(cluster.port, "plain", "").version;
+    let swedish = " TEMPLATE template0 ENCODING 'UTF8' LOCALE_PROVIDER icu ICU_LOCALE 'sv-SE'";
+    let rules = format!("{swedish} ICU_RULES '&a < g'");
+    let builtin = " TEMPLATE template0 ENCODING 'UTF8' LOCALE_PROVIDER builtin BUILTIN_LOCALE 'C.UTF-8'";
+    for (since, name, like) in [(15, "icu", swedish), (16, "rules", &rules), (17, "builtin", builtin)] {
+        if since > version {
+            continue;
+        }
+        let fixture = Fixture::on(cluster.port, name, like);
+        let live = fixture.database.name.clone();
+        let (object, key) = seal(&fixture.dump());
+        let copy = copy_name(&live, Copy::Restored, NAMES[0]);
+        assert_eq!(fixture.pour(&object, &key, Some(&copy)).0, None, "{name}");
+        let of = |database: &str| {
+            let sql = format!(
+                "SELECT jsonb_object_agg(key, value) FROM pg_database d, jsonb_each(to_jsonb(d))
+                 WHERE datname = '{database}' AND (key ~ 'locale|locprovider|rules'
+                 OR key IN ('encoding', 'datcollate', 'datctype'));"
+            );
+            fixture.sql("postgres", &sql)
+        };
+        assert_eq!(of(&copy), of(&live), "{name}");
+    }
+}
+
+#[test]
+#[ignore = "needs the programs of PostgreSQL"]
+fn a_test_cluster_that_did_not_start_does_not_end_the_other_tests() {
+    let (dir, port) = (tempfile::tempdir().unwrap(), 1);
+    drop(OldCluster { dir, port });
+}
+
+/// The copy takes the place of the site's database, so it is like that one and not like the cluster. Text that is not
+/// UTF-8 can only be in a database that never checked it, and such a backup still has to come back.
+#[test]
+#[ignore = "needs the programs of PostgreSQL"]
+fn a_restored_database_has_the_encoding_of_the_one_it_replaces() {
+    let cluster = OldCluster::new();
+    let utf8 = " TEMPLATE template0 ENCODING 'UTF8' LOCALE_PROVIDER libc LOCALE 'C.UTF-8'";
+    for (name, like, text, encoding) in [
+        ("whole", utf8, "'Zo\u{eb}'", "UTF8|C.UTF-8"),
+        // One byte that is a letter in Latin-1 and nothing in UTF-8.
+        (
+            "bytes",
+            "",
+            "convert_from('Zo\\353'::bytea, 'SQL_ASCII')",
+            "SQL_ASCII|C",
+        ),
+    ] {
+        let fixture = Fixture::on(cluster.port, name, like);
+        let live = fixture.database.name.clone();
+        fixture.sql(&live, &format!("INSERT INTO users (email) VALUES ({text});"));
+        let (object, key) = seal(&fixture.dump());
+        let copy = copy_name(&live, Copy::Restored, NAMES[0]);
+        assert_eq!(fixture.pour(&object, &key, Some(&copy)).0, None, "{name}");
+        let of = format!("SELECT pg_encoding_to_char(encoding), datcollate FROM pg_database WHERE datname = '{copy}';");
+        assert_eq!(fixture.sql("postgres", &of), encoding);
+        let same = "SELECT length(email) FROM users WHERE email LIKE 'Zo%';";
+        assert_eq!(fixture.sql(&copy, same), "3");
     }
 }
 
@@ -1105,7 +1235,7 @@ fn a_new_database_belongs_to_the_site_only_after_its_extensions() {
     let mark = unfinished_by("owner-1", restore.id);
     assert!(at(&format!("IS '{mark}';\nCOMMIT;")) < at("CREATE DATABASE"));
     assert!(sql.contains(&format!(
-        "template0;\nCOMMENT ON DATABASE \"{}\" IS '{mark}';",
+        "\\gexec\nCOMMENT ON DATABASE \"{}\" IS '{mark}';",
         temporary(restore.id)
     )));
     assert!(at("FROM PUBLIC;") < at("CREATE EXTENSION \"pgstattuple\""));
