@@ -34,6 +34,10 @@ if [[ ${1:-} == stubs ]]; then
                     elif ((sites == 1)) && grep -qs '^stage=switching' "$ROOT/var/lib/sokmo-installer/restoring"; then
                         echo "$unit is open to people, and what they do can still be undone" >>"$ROOT/mixed"
                     fi
+                    # Nothing starts with work of then.
+                    if ((sites == 1)) && [[ ! -f $app_dir/current/from-before && $(psql -XAtd sokmo -c 'SELECT count(*) FROM waiting') != 0 ]]; then
+                        echo "$unit finds work that ended long ago" >>"$ROOT/mixed"
+                    fi
                     echo "$release" >"$ROOT/running/$unit"
                     ;;
                 *) ;;
@@ -122,6 +126,19 @@ build() {
     mkdir -p "$panel/releases/$1"
     cat >"$panel/releases/$1/sokmo" <<'BIN'
 #!/bin/sh
+case "$*" in
+    list)
+        [ ! -f "${0%/*}/cannot-list" ] || exit 1
+        [ ! -f "${0%/*}/lists-nothing" ] || exit 0
+        printf '  migrate:status        Show which migrations ran\n'
+        [ -f "${0%/*}/from-before" ] || printf '  sokmo:after-restore   End what was unfinished\n'
+        exit ;;
+    help*) [ ! -f "${0%/*}/cannot-list" ]; exit ;;
+    sokmo:after-restore)
+        [ ! -f "${0%/*}/cannot-end" ] || exit 1
+        psql -XqAtd sokmo -c "DELETE FROM waiting RETURNING kind || ': 1'"
+        exit ;;
+esac
 [ "$1" = migrate:status ] || exit 1
 for name in one two three; do
     found=$(psql -XAtd sokmo -c "SELECT count(*) FROM migrations WHERE migration = '$name'") || exit 1
@@ -142,6 +159,7 @@ sql postgres 'CREATE ROLE sokmo LOGIN'
 sql postgres 'CREATE DATABASE sokmo OWNER sokmo'
 sql sokmo "CREATE TABLE migrations (migration text); INSERT INTO migrations VALUES ('one'), ('two'), ('three');
     CREATE TABLE sites (id bigserial PRIMARY KEY, name text); INSERT INTO sites (name) VALUES ('shop');
+    CREATE TABLE waiting (kind text); INSERT INTO waiting VALUES ('backups'), ('deploys');
     ALTER TABLE migrations OWNER TO sokmo; ALTER TABLE sites OWNER TO sokmo"
 backup=sokmo-20261222T081500Z-v0.1.0.dump
 pg_dump --format=custom sokmo >"$backups/$backup"
@@ -247,6 +265,19 @@ refuses 'The panel did not start with the backup' "a version that does not start
     die "the order: $(cat "$ROOT/systemctl")"
 echo "ok: when the version does not work with the backup, the panel is back as it was"
 
+rm "$panel/releases/$old/broken"
+touch "$panel/releases/$old/cannot-end"
+refuses 'could not end the work that was unfinished in the backup' "work that does not end" $backup
+rm "$panel/releases/$old/cannot-end"
+# A version that does not say which commands it has is not one from before that command.
+for how in cannot-list lists-nothing; do
+    touch "$panel/releases/$old/$how"
+    refuses 'did not say which commands it has' "a version that $how" $backup
+    rm "$panel/releases/$old/$how"
+done
+touch "$panel/releases/$old/broken"
+echo "ok: the panel does not go on with work that ended long ago, and goes back when it cannot end that"
+
 # PostgreSQL ends just then, so nobody can say which database the panel has.
 touch "$ROOT/then-down"
 if restore $backup; then die "a broken version was accepted"; fi
@@ -335,8 +366,18 @@ kept=$(databases)
 kept=${BASH_REMATCH[1]}
 [[ $(sql "$kept" 'SELECT count(*) FROM sites') == 3 ]] || die "the database from before is not whole"
 grep -Fq "dropdb $kept" "$work/log" || die "it does not say what to remove"
+grep -Fq 'does not go on (backups: 1, deploys: 1).' "$work/log" || die "it does not say what was unfinished"
 # The servers still have the sites 2 and 3.
 [[ $(sql sokmo "INSERT INTO sites (name) VALUES ('new') RETURNING id") == 4 ]] || die "a new site got the number of another one"
 [[ $(sql sokmo "SELECT tableowner FROM pg_tables WHERE tablename = 'sites'") == sokmo ]] || die "the panel does not own its tables"
 [[ $(sql postgres "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = 'sokmo'") == sokmo ]] || die "the panel does not own its database"
 echo "ok: goes back to a backup, keeps the database from before, and gives no number twice"
+
+# A version from before the command says that it goes on.
+sql postgres 'DROP DATABASE sokmo_before_restore'
+back_to_new
+touch "$panel/releases/$old/from-before"
+restore $backup || die "a version from before the command"
+runs $old "a version from before the command"
+grep -Fq 'Sokmo v0.1.0 goes on with work that was unfinished in the backup' "$work/log" || die "it does not say that work goes on"
+echo "ok: says when an old version goes on with its work"

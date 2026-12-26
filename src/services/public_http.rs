@@ -21,6 +21,7 @@ pub enum ResolveError {
 #[derive(Default)]
 pub struct Resolver {
     answers: Option<Vec<IpAddr>>,
+    silent: bool,
 }
 
 #[singleton]
@@ -30,7 +31,18 @@ async fn resolver() -> laravel::Result<Resolver> {
 
 impl Resolver {
     pub fn fake(answers: Vec<IpAddr>) -> Self {
-        Self { answers: Some(answers) }
+        Self {
+            answers: Some(answers),
+            silent: false,
+        }
+    }
+
+    /// For tests: a look-up that never ends.
+    pub fn silent() -> Self {
+        Self {
+            answers: None,
+            silent: true,
+        }
     }
 
     pub async fn resolve(&self, url: &Url) -> Result<PublicHost, ResolveError> {
@@ -52,6 +64,9 @@ impl Resolver {
     }
 
     async fn lookup(&self, name: &str, port: u16) -> Result<Vec<SocketAddr>, ResolveError> {
+        if self.silent {
+            return std::future::pending().await;
+        }
         if let Some(answers) = &self.answers {
             return Ok(answers.iter().map(|&ip| SocketAddr::new(ip, port)).collect());
         }

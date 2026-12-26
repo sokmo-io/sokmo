@@ -54,6 +54,13 @@ function reason(error: unknown, fallback: string): string {
     return fallback;
 }
 
+interface SavedFile {
+    name: string;
+    content: string;
+    /** Goes back to the panel once the file is here. */
+    receipt: string;
+}
+
 function saveFile(name: string, content: string) {
     const url = URL.createObjectURL(new Blob([content], { type: 'text/plain' }));
     const link = document.createElement('a');
@@ -64,8 +71,26 @@ function saveFile(name: string, content: string) {
     window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
-/** Saves the team's key as a file, then reloads what the page says about it. */
-export function KeyButton({ first, reload }: { first: boolean; reload: string[] }) {
+/**
+ * Gets a file with keys, saves it, tells the panel that it is here, then reloads what the page says about it. The
+ * panel counts a file only after that report: an answer that breaks off on its way is no file.
+ */
+export function FileButton({
+    url,
+    words,
+    missing,
+    primary,
+    reload,
+    className,
+}: {
+    url: string;
+    words: string;
+    /** Said when the file did not come and the panel gave no reason. */
+    missing: string;
+    primary: boolean;
+    reload: string[];
+    className?: string;
+}) {
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
 
@@ -73,29 +98,44 @@ export function KeyButton({ first, reload }: { first: boolean; reload: string[] 
         setBusy(true);
         setError(null);
         try {
-            const file = await panelJson<{ name: string; content: string }>({ method: 'post', url: '/backups/key' });
+            const file = await panelJson<SavedFile>({ method: 'post', url });
             saveFile(file.name, file.content);
+            await panelJson({ method: 'put', url, data: { receipt: file.receipt } });
             router.reload({ only: reload });
         } catch (error) {
-            setError(reason(error, 'Couldn’t get the key. Try again.'));
+            setError(reason(error, missing));
         } finally {
             setBusy(false);
         }
     }
 
     return (
-        <div className="flex flex-col items-end gap-2">
+        <div className={cn('flex flex-col items-end gap-2', className)}>
             <Button
                 size="sm"
-                variant={first ? 'primary' : 'default'}
+                variant={primary ? 'primary' : 'default'}
                 loading={busy}
                 loadingText="Preparing"
                 onClick={download}
+                className={className}
             >
-                {first ? 'Download the key' : 'Download again'}
+                {words}
             </Button>
             <FormAlert messages={[error]} />
         </div>
+    );
+}
+
+/** Saves the team's key as a file. */
+export function KeyButton({ first, reload }: { first: boolean; reload: string[] }) {
+    return (
+        <FileButton
+            url="/backups/key"
+            words={first ? 'Download the key' : 'Download again'}
+            missing="Couldn’t get the key. Try again."
+            primary={first}
+            reload={reload}
+        />
     );
 }
 
@@ -104,11 +144,13 @@ export interface KeyProps {
     canDownload: boolean;
     /** The props that change once the key is downloaded. */
     reload: string[];
+    /** The recovery file of Sokmo has this key too, and another card on the page offers it. */
+    inFile?: boolean;
 }
 
 /** The step before the first backup. Shows nothing once the owner has the key. */
-export function KeyNotice({ backupKey, canDownload, reload }: KeyProps) {
-    if (backupKey?.downloaded_at) return null;
+export function KeyNotice({ backupKey, canDownload, reload, inFile }: KeyProps) {
+    if (backupKey?.downloaded_at || inFile) return null;
     return (
         <Banner
             folded

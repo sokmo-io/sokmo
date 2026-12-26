@@ -50,6 +50,12 @@ pub enum Mode {
     CompletesInSilence,
     /// Deletes an object, but the answer gets lost.
     DeletesInSilence,
+    /// Works, but changes the last byte of an object that it puts together.
+    ChangesObjects,
+    /// Works, but keeps only the start of each part.
+    ShortensParts,
+    /// Works, but answers so many parts with 500 first.
+    FailsParts(usize),
     /// Does nothing for these methods, and does not answer them.
     Ignores(&'static [&'static str]),
 }
@@ -61,6 +67,7 @@ pub struct Contents {
     /// Unfinished uploads by ID: their path, and their parts.
     pub uploads: BTreeMap<String, (String, BTreeMap<usize, Vec<u8>>)>,
     opened: usize,
+    failed: usize,
 }
 
 pub struct FakeS3 {
@@ -180,6 +187,10 @@ fn answer(mut stream: TcpStream, behaves: &Mutex<Mode>, contents: &Mutex<Content
         Mode::RefusesUploads(status, code) if method == "GET" && target.contains("uploads=") => {
             (status, None, error(code))
         }
+        Mode::FailsParts(times) if method == "PUT" && contents.lock().unwrap().failed < times => {
+            contents.lock().unwrap().failed += 1;
+            (500, None, error("InternalError"))
+        }
         Mode::Ignores(methods) if methods.contains(&method.as_str()) => return,
         Mode::Redirects(target) => (307, Some(target), error("TemporaryRedirect")),
         Mode::Hangs => {
@@ -201,7 +212,16 @@ fn answer(mut stream: TcpStream, behaves: &Mutex<Mode>, contents: &Mutex<Content
                 (200, None, error("InternalError"))
             } else {
                 let most = if mode == Mode::ShortLists { 1 } else { 1000 };
+                let mut body = body;
+                if mode == Mode::ShortensParts && target.contains("partNumber=") {
+                    body.pop();
+                }
                 let done = act(&method, &target, body, &mut contents.lock().unwrap(), most);
+                if mode == Mode::ChangesObjects && completes {
+                    let mut contents = contents.lock().unwrap();
+                    let last = contents.objects.values_mut().filter_map(|object| object.last_mut());
+                    last.for_each(|byte| *byte ^= 1);
+                }
                 let deletes = method == "DELETE" && mode == Mode::DeletesInSilence;
                 if deletes || (completes && mode == Mode::CompletesInSilence) {
                     return;
@@ -214,8 +234,13 @@ fn answer(mut stream: TcpStream, behaves: &Mutex<Mode>, contents: &Mutex<Content
         }
     };
     let location = location.map_or(String::new(), |url| format!("location: {url}\r\n"));
+    let tag = if method == "PUT" {
+        "etag: \"0123456789abcdef\"\r\n"
+    } else {
+        ""
+    };
     let head = format!(
-        "HTTP/1.1 {status} Answer\r\nconnection: close\r\n{location}content-length: {}\r\n\r\n",
+        "HTTP/1.1 {status} Answer\r\nconnection: close\r\n{location}{tag}content-length: {}\r\n\r\n",
         body.len()
     );
     let _ = stream.write_all(head.as_bytes()).and_then(|()| {

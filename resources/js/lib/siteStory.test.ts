@@ -319,6 +319,15 @@ describe('the banner of a site', () => {
         expect(kinds(alsoDown)).toEqual(['restart-all', 'deploy-log']);
     });
 
+    it('does not say that the app restarted when the panel only looked, after a restore', () => {
+        const behind = { ...site, running_sha: 'a1b2c3d' };
+        const at = (minutes: number) => new Date(Date.parse(failed.created_at) + minutes * 60_000).toISOString();
+        const facts = (more: object) => story({ site: { ...behind, ...more }, latest: failed })?.facts.join(' ');
+        expect(facts({ restored_at: at(1) })).toContain('it did not restart the app');
+        expect(facts({ restored_at: at(-1) })).toContain('restarted the app once');
+        expect(facts({})).toContain('restarted the app once');
+    });
+
     it('does not call a site down when only the release is unknown', () => {
         const told = story({ site: { ...down, release_unknown: true, release_sha: null }, toldDown: true });
         expect(told).toMatchObject({ tone: 'warn', title: 'The live release is unknown.' });

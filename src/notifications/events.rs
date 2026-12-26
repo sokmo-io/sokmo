@@ -895,6 +895,73 @@ pub(crate) fn backups_recovered(team_id: u64, sites: &[FailedBackups], failed: b
     about_backups(team_id, event, also, sites, title, text, Severity::Success)
 }
 
+pub(crate) fn panel_copy_failed(team_id: u64, reason: Option<&str>) -> Notice {
+    let reason = reason.unwrap_or("The Backups page says why.");
+    about_panel_copy(
+        team_id,
+        EventType::BackupFailed,
+        None,
+        "Copy of Sokmo failed",
+        format!("It failed twice. {reason} Sokmo tries again the next night."),
+        Severity::Danger,
+    )
+}
+
+pub(crate) fn panel_copy_missing(team_id: u64, last_good_at: Option<Timestamp>) -> Notice {
+    let text = match last_good_at {
+        Some(at) => format!("The last good one is from {}.", at.strftime("%Y-%m-%d %H:%M UTC")),
+        None => "There has been none since the nightly copy was turned on.".to_owned(),
+    };
+    about_panel_copy(
+        team_id,
+        EventType::BackupMissing,
+        None,
+        "No good copy of Sokmo",
+        text,
+        Severity::Danger,
+    )
+}
+
+/// The end of either problem. `failed` says that the team heard "Copy of Sokmo failed".
+pub(crate) fn panel_copy_works(team_id: u64, failed: bool) -> Notice {
+    let (event, also) = if failed {
+        (EventType::BackupFailed, Some(EventType::BackupMissing))
+    } else {
+        (EventType::BackupMissing, None)
+    };
+    about_panel_copy(
+        team_id,
+        event,
+        also,
+        "Copies of Sokmo work again",
+        "There is a new good copy.".to_owned(),
+        Severity::Success,
+    )
+}
+
+fn about_panel_copy(
+    team_id: u64,
+    event: EventType,
+    also: Option<EventType>,
+    title: &str,
+    text: String,
+    severity: Severity,
+) -> Notice {
+    Notice {
+        team_id,
+        event,
+        also,
+        message: Message {
+            title: title.to_owned(),
+            text,
+            severity,
+            url: Some(panel_url("/backups")),
+            facts: vec![Fact::new("Copy of", "Sokmo itself")],
+            picture: None,
+        },
+    }
+}
+
 pub(crate) fn restore_tests_failed(team_id: u64, sites: &[FailedBackups]) -> Notice {
     let (title, text) = match sites {
         [site] => {

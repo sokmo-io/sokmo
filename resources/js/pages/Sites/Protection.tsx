@@ -18,6 +18,7 @@ import {
     countsFrom,
     MAYBE_COUNTED,
     maybeCounted,
+    HELD,
     OFF_WAITS,
     sayFarMore,
     sumSince,
@@ -50,7 +51,7 @@ const needed: Record<Need, string> = {
 };
 
 /** Protection of all sites: what needs somebody first, then every site with its mode. */
-export default function SitesProtection({ counts, needs, sites, only }: SitesProtectionPageProps) {
+export default function SitesProtection({ counts, needs, held = 0, sites, only }: SitesProtectionPageProps) {
     const total = counts.on + counts.watch + counts.off + counts.off_waits;
     const waiting = needs.alerts.total + needs.to_look_at.total + needs.ready.total;
     if (only)
@@ -68,13 +69,15 @@ export default function SitesProtection({ counts, needs, sites, only }: SitesPro
                 description={
                     total === 0
                         ? 'Each site gets its own protection. You have no site yet.'
-                        : waiting === 0 &&
-                          (counts.on === total
-                              ? 'It is on for every site. Nothing needs you.'
-                              : 'Nothing needs you now.')
+                        : held > 0
+                          ? `Sokmo went back to an older copy of itself. The settings of ${plural(held, 'site')} wait until you send them on ${held === 1 ? 'its' : 'their'} Protection tab.`
+                          : waiting === 0 &&
+                            (counts.on === total
+                                ? 'It is on for every site. Nothing needs you.'
+                                : 'Nothing needs you now.')
                 }
             />
-            {waiting > 0 && <Needs needs={needs} waiting={waiting} total={total} />}
+            {waiting > 0 && <Needs needs={needs} waiting={waiting} rest={held > 0 ? 0 : total - waiting} />}
             {total > 0 && <AllSites counts={counts} total={total} sites={sites} />}
         </>
     );
@@ -83,13 +86,13 @@ export default function SitesProtection({ counts, needs, sites, only }: SitesPro
 function Needs({
     needs: { alerts, to_look_at, ready },
     waiting,
-    total,
+    rest,
 }: {
     needs: SitesProtectionPageProps['needs'];
     waiting: number;
-    total: number;
+    /** So many need nothing. */
+    rest: number;
 }) {
-    const rest = total - waiting;
     const alert = alerts.total === 1 ? alerts.sites[0] : undefined;
     return (
         <Card as="section" aria-labelledby="protection-needs">
@@ -375,7 +378,8 @@ function SiteLine({
     );
 }
 
-function sayOnly({ mode, watch, alert, limits, needs_agent, off_waits }: SiteProtection): string {
+function sayOnly({ mode, watch, alert, limits, needs_agent, off_waits, held }: SiteProtection): string {
+    if (held && !needs_agent) return HELD;
     if (off_waits) return OFF_WAITS;
     if (mode === 'off') return 'Protection is off.';
     if (needs_agent) return needs_agent;

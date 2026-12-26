@@ -20,6 +20,21 @@ refuses an agent version without one.
   Sokmo makes that key on the server, and another one could not read what the app encrypted with it
   ([#906](https://github.com/sokmo-io/sokmo/issues/906)).
 
+**Sokmo copies itself every night, and gives you a recovery file.** When the panel's server is lost, these two bring Sokmo
+back on a new one ([#35](https://github.com/sokmo-io/sokmo/issues/35)). For the owner of the panel, on **Backups**:
+
+- **Copy Sokmo every night** sends the panel's own database to your storage. It is encrypted before it leaves the server,
+  with a key that no team has, and never lies on the disk. A copy counts only after Sokmo read it back and found it whole.
+- **Download the file** gives you the recovery file, after you confirm who you are. It has the keys and the steps on one
+  page, and not the access key of your storage. Until you download it, the page says that you are almost safe. When the keys
+  or the place of the copies change, it says that you need a new file, and why.
+- Copies stay for 14 days, and always the last three good ones. When a night fails twice, the alerts for backups say so.
+- After any restore, work that was unfinished in the copy does not go on. Before, a panel with an older database could
+  delete a good backup of a site or put an old database password back. Look at the server before you start it again.
+  The protection of a site also waits until you send it.
+- The way back is by hand for now, with the steps in the file. The first start of Sokmo on a new server from a copy, without
+  these steps, comes later.
+
 **One message for a site that goes up and down.** One good answer was enough to say that a site is back, so a site that
 came and went sent "down" and "back" again and again. Now "back" comes after three good checks in a row. The page of the
 site says at once that it answers again, for whoever repairs it. Another failure in this time belongs to the same outage:

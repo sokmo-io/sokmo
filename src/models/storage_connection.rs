@@ -146,7 +146,8 @@ pub fn bucket_address(endpoint: &str, bucket: &str) -> String {
     }
 }
 
-/// The storage that holds backups of the team, or that a schedule or the choice for new sites sends them to.
+/// The storage that holds backups of the team or copies of the panel, or that a schedule or the choice for new
+/// sites sends them to.
 pub struct BackupStorage {
     connections: HashSet<u64>,
     keys: HashSet<String>,
@@ -164,6 +165,8 @@ impl BackupStorage {
                     AND status NOT IN ('failed', 'stopped') ORDER BY storage_connection_id LIMIT 1) = storage.id
                 OR EXISTS (SELECT 1 FROM backup_plans WHERE storage_connection_id = storage.id AND every <> 'off')
                 OR EXISTS (SELECT 1 FROM backup_defaults WHERE storage_connection_id = storage.id)
+                OR EXISTS (SELECT 1 FROM panel_copy_plans WHERE storage_connection_id = storage.id)
+                OR EXISTS (SELECT 1 FROM panel_copies WHERE storage_connection_id = storage.id AND status <> 'failed')
              )"
         )
         .select_as()

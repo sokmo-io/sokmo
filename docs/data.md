@@ -14,6 +14,7 @@ years as on the first day, so every kind of data has a limit, or a reason not to
 | The commands that a deploy began with, encrypted | As long as the deploy, also after somebody removed them from the site: its log hides their lines |
 | Backups | For the days you choose (7, 14, 30 or 90), and always the last 3 good ones. Copies you made yourself stay until you delete them |
 | Failed and stopped backups | 1 year. They have no file |
+| Copies of Sokmo itself, in your storage | 14 days, and always the last 3 good ones. A line of a failed one stays for 1 year, without a file |
 | Restores, with their output | No limit. A person starts each one, so there are few |
 | Weekly restore tests | 90 days, and always the last one of each site that passed, and the last one that did not restore until one passes. They have no output |
 | Readings of a server: load, CPU, memory, disk | 7 days, one every 5 minutes |

@@ -442,7 +442,7 @@ It takes the domain, the email and the web server of the first install. Without 
 
 Every upgrade, from the panel or over SSH, saves the database before the migrations run. The files are in `/var/backups/sokmo` (root only), such as `sokmo-20261222T081500Z-v0.1.0.dump`: the time in UTC, and the version that ran. The last three stay, and so does the first one since the last upgrade that worked, because later copies can hold half of a failed migration. Its name is in `/var/lib/sokmo-installer/first-backup` until an upgrade works. The upgrade stops before the migrations if the disk has less free space than the size of the database plus 200 MB.
 
-These copies are on the same disk and exist only for updates. They do not replace a backup of the server.
+These copies are on the same disk and exist only for updates. They do not replace a backup of the server. For a lost server there is the nightly copy in your own storage, see [Sokmo itself](../docs/backups.md#sokmo-itself). The maintenance worker makes it with the `pg_dump` of the PostgreSQL that runs, in its own limits: a database of 1 GB took 46 seconds and 16 MB of memory for `pg_dump`, on a slice with 700 MB and one CPU. `restore.sh` takes such a copy too, once `age` opened it.
 
 To go back to one, with the version in its name:
 
@@ -470,7 +470,9 @@ The servers do not go back. After a restore:
 
 - Sites and servers that were added after the backup still run, and the panel does not know them. Their numbers are not given to new sites, because the script takes the counters along.
 - The panel has the settings from the time of the backup. Compare the Environment tab of a site with its server before you save it.
-- Work that waited in the panel at the time of the backup, such as a deploy, runs again.
+- Work that ran or waited at the time of the backup, such as a deploy or a password change, does not go on. Before a worker starts, `./sokmo sokmo:after-restore` ends it as "not known", without touching a server or a bucket. The last lines of the script say how much there was. Look at the server before you start such work again. Why: [After a restore, nothing unfinished goes on](../docs/decisions/0039-a-copy-of-the-panel.md#after-a-restore-nothing-unfinished-goes-on). A version from before this command does go on with it, and the script says so. When a version does not even say which commands it has, the restore is undone.
+- The protection of a site is not sent to its server until somebody presses **Send these settings** on the Protection tab, because the server can have newer ones.
+- People, passwords and access tokens are those of the time of the backup. Look at them, and remove again what you had removed since then.
 - When a server has another site under a number, Sokmo leaves that one alone: a setup stops with the reason, and a removal takes the site out of the panel only. A removal needs sokmo-agent 0.17.0, which compares them.
 
 `scripts/test-restore.sh` tries all of this with a PostgreSQL of its own.
@@ -482,7 +484,7 @@ Use `QUEUE_CONNECTION=database` and `CACHE_STORE=database`. Run all three worker
 | Unit | Command | Work |
 | --- | --- | --- |
 | `sokmo-worker.service` | `./sokmo queue:work --queue=high --concurrency=2 --sleep=1` | GitHub builds, deploys, rollbacks, environment updates, site setup and removal |
-| `sokmo-maintenance.service` | `./sokmo queue:work --queue=maintenance --concurrency=4 --sleep=1` | Server setup, agent switches, agent updates and SSH key upkeep, up to four servers at a time |
+| `sokmo-maintenance.service` | `./sokmo queue:work --queue=maintenance --concurrency=4 --sleep=1` | Server setup, agent switches, agent updates and SSH key upkeep, up to four servers at a time, and the nightly copy of the panel |
 | `sokmo-background.service` | `./sokmo queue:work --queue=default,background --concurrency=8 --sleep=1` | Notifications and older jobs on `default`, then metrics, uptime, favicons and live release checks on `background` |
 
 Two site jobs share one process and one database pool. Different sites can deploy together. The panel locks the server and site while it checks for conflicts and queues a deploy. The queued or running record protects the site during SSH. A server must be ready and cannot switch agents during a deploy.

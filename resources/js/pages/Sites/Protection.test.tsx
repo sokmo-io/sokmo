@@ -169,3 +169,13 @@ it('does not call a site off before its server took it', () => {
     expect(many.links).toContain('/sites/protection?mode=off_waits');
     expect(page({ on: 380, off: 6 }).links).not.toContain('/sites/protection?mode=off_waits');
 });
+
+it('says after a restore that settings wait, and never that nothing needs you', () => {
+    const { text } = page({ on: 380 }, { held: 380 });
+    expect(text).toContain('The settings of 380 sites wait until you send them on their Protection tab.');
+    expect(text).not.toContain('Nothing needs you');
+    expect(page({ on: 2 }, { held: 1 }).text).toContain('The settings of 1 site wait');
+    const ready = { alerts: { total: 0, sites: [] }, to_look_at: some(0), ready: some(3) };
+    expect(page({ on: 380 }, { needs: ready }).text).toContain('The other 377 need nothing now.');
+    expect(page({ on: 380 }, { needs: ready, held: 380 }).text).not.toContain('need nothing now');
+});

@@ -1,3 +1,4 @@
+mod after_restore;
 mod install;
 
 use laravel::config::Config;
@@ -7,10 +8,10 @@ use laravel::time::ToSpan;
 
 use crate::actions::{
     backup_plans, backup_retention, backup_seals, backups, builds, cloudflare, connect, database_programs, droplets,
-    favicons, health, metrics, missed_builds, panel_updates, php_versions, recovery, restore_leftovers, restore_tests,
-    restores, retention, server_builds, server_changes, server_composers, server_pairs, status_domains,
+    favicons, health, metrics, missed_builds, panel_copies, panel_updates, php_versions, recovery, restore_leftovers,
+    restore_tests, restores, retention, server_builds, server_changes, server_composers, server_pairs, status_domains,
 };
-use crate::jobs::{AskDatabases, CheckSites};
+use crate::jobs::{AskDatabases, CheckSites, TidyPanelCopies};
 use crate::notifications;
 use crate::services::panel_updater::PanelUpdater;
 use crate::services::public_http::Resolver;
@@ -98,6 +99,24 @@ fn schedule(schedule: &mut Schedule, config: &Config) {
         .call(move_backups_along)
         .name("backups.move-along")
         .every_minute()
+        .without_overlapping_for(5.minutes());
+
+    schedule
+        .call(panel_copies::move_along)
+        .name("panel.move-copies-along")
+        .every_minute()
+        .without_overlapping_for(5.minutes());
+
+    schedule
+        .call(panel_copies::tell)
+        .name("panel.tell-copies")
+        .every_minute()
+        .without_overlapping_for(5.minutes());
+
+    schedule
+        .call(tidy_panel_copies)
+        .name("panel.tidy-copies")
+        .hourly()
         .without_overlapping_for(5.minutes());
 
     schedule
@@ -251,6 +270,12 @@ pub async fn recover_lost_runs() -> laravel::Result<()> {
 /// Starts waiting backups and asks about running ones. See [`backups`].
 pub async fn move_backups_along(resolver: Inject<Resolver>) -> laravel::Result<()> {
     Box::pin(backups::move_along(&resolver)).await
+}
+
+/// Old copies of the panel itself, every hour. See [`panel_copies`].
+pub async fn tidy_panel_copies() -> laravel::Result<()> {
+    TidyPanelCopies.dispatch().await?;
+    Ok(())
 }
 
 /// Puts the weekly tests that are due in line, sends the waiting steps of restores and asks about

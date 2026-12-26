@@ -2,6 +2,7 @@ import { router, usePage } from '@inertiajs/react';
 
 import { notCovered } from '@/components/BackupPlan';
 import { BackupList, KeyCard, KeyNotice, backupActive, useBackupDialogs } from '@/components/Backups';
+import { fileInstead, PanelCopy, panelIsSafe } from '@/components/backups/PanelCopy';
 import { SitesView } from '@/components/backups/BackupSites';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
@@ -38,6 +39,7 @@ export default function BackupsIndex({
     can_plan,
     can_stop,
     can_manage,
+    panel_copy = null,
 }: BackupsIndexPageProps) {
     const { url } = usePage();
     const roomy = useRoomy();
@@ -57,7 +59,9 @@ export default function BackupsIndex({
             ? { storage, blocked: backup_key?.downloaded_at ? undefined : 'The backup key must be saved first' }
             : undefined,
     });
-    const keyProps = { backupKey: backup_key, canDownload: can_download_key, reload };
+    const keyProps = { backupKey: backup_key, canDownload: can_download_key, reload, inFile: fileInstead(panel_copy) };
+    const self = panel_copy && <PanelCopy copy={panel_copy} storage={storage} />;
+    const safe = panel_copy !== null && panelIsSafe(panel_copy);
 
     return (
         <>
@@ -80,7 +84,7 @@ export default function BackupsIndex({
                 asideAt="2xl"
                 aside={
                     <>
-                        <KeyCard {...keyProps} />
+                        {!fileInstead(panel_copy) && <KeyCard {...keyProps} />}
                         <Context icon="help" title="Good to know" fold="What is backed up, and how it is tested">
                             {!roomy && <p>{about}</p>}
                             <p>
@@ -92,6 +96,7 @@ export default function BackupsIndex({
                     </>
                 }
             >
+                {!safe && self}
                 {history && <KeyNotice {...keyProps} />}
                 {!history ? (
                     <SitesView
@@ -151,6 +156,7 @@ export default function BackupsIndex({
                         )}
                     </nav>
                 )}
+                {safe && self}
             </FormLayout>
             {dialogs}
         </>

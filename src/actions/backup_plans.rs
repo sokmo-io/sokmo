@@ -26,7 +26,7 @@ const COUNTS_MINUTES: i64 = 60;
 
 /// Sites of one team that fail within an hour share a message: twenty on one server would
 /// otherwise send twenty.
-const TOLD_EVERY_MINUTES: i64 = 60;
+pub(super) const TOLD_EVERY_MINUTES: i64 = 60;
 
 /// What a person chose, for one or many sites.
 pub struct Choice {

@@ -802,6 +802,10 @@ pub struct SiteDetail {
     /// The app still runs this release, although `release_sha` is in place.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub running_sha: Option<String>,
+    /// When Sokmo last went back to an older copy of itself. Only beside `running_sha`: a deploy from before
+    /// that is not restarted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub restored_at: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub release_sha: Option<String>,
     /// What compiled the live release, such as `Go 1.27.1`.
@@ -983,6 +987,7 @@ impl From<&Site> for SiteDetail {
                 .running_release
                 .as_ref()
                 .map(|folder| folder.chars().take(7).collect()),
+            restored_at: site.restored_at.filter(|_| site.running_release.is_some()),
             release_sha: release_sha(site),
             built_with: site
                 .current_release
@@ -2036,6 +2041,7 @@ fn describe(entry: &AuditLog, may_manage: bool) -> String {
                 _ => format!("moved {what} to {project}."),
             }
         }
+        ("panel.restored", _) => format!("went back to {target}."),
         ("panel.update", "succeeded") => format!("updated Sokmo to {target}."),
         ("panel.update", "cancelled") => format!("cancelled the update of Sokmo to {target}."),
         ("panel.update", _) => format!("tried to update Sokmo to {target}."),
@@ -2468,6 +2474,10 @@ fn phrase(action: &str) -> Option<(&'static str, &'static str)> {
         "restore.remove" => ("removed the second database of", "remove the second database of"),
         "restore.removed" => ("removed the second database of", "remove the second database of"),
         "backup_key.download" => ("downloaded the backup key of", "download the backup key of"),
+        "panel_copy.plan" => ("set up the nightly copy of", "set up the nightly copy of"),
+        "panel_copy.start" => ("asked for a copy of", "ask for a copy of"),
+        "panel_copy.finish" => ("copied", "copy"),
+        "recovery_file.download" => ("downloaded the recovery file of", "download the recovery file of"),
         "site_status" => ("checked", "check"),
         "incident.close" => ("resolved an incident on", "resolve an incident on"),
         "incident.delete" => ("deleted an incident on", "delete an incident on"),

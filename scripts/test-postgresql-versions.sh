@@ -30,6 +30,7 @@ done < <(pg_lsclusters --no-header)
 # Built once, before the first server is there.
 cargo test --locked -p sokmo-engine --test database_logins --no-run
 cargo test --locked -p sokmo-agent --no-run
+cargo test --locked --test backups --no-run
 
 me=$(id -un)
 failed=()
@@ -52,6 +53,12 @@ for version in "${versions[@]}"; do
     # On clusters of their own, with another certificate in their settings, as Ubuntu has one.
     SOKMO_TEST_PG_BIN=/usr/lib/postgresql/$version/bin \
         cargo test --locked -p sokmo-agent remote_db:: -- --ignored || failed+=("$version certificate")
+    # The panel's own database, from a copy and the recovery file to one where every secret opens. The panel
+    # itself needs version 16.
+    if [ "$version" -ge 16 ]; then
+        DATABASE_URL="postgres://$me:password@127.0.0.1:5432/postgres" SOKMO_TEST_PG_BIN=/usr/lib/postgresql/$version/bin \
+            cargo test --locked --test backups panel_way_back:: -- --ignored || failed+=("$version way back")
+    fi
     sudo pg_dropcluster --stop "$version" main
 done
 

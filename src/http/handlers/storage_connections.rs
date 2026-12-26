@@ -11,10 +11,11 @@ use laravel::validation::invalid;
 use serde::Serialize;
 use serde_json::json;
 
+use crate::actions::panel_copies;
 use crate::actions::storage::{self, Destination, SiteStorage};
 use crate::models::{
-    AuditLog, Backup, BackupDefault, BackupEvery, BackupPlan, BackupStorage, StorageConnection,
-    StorageConnectionPolicy, User,
+    AuditLog, Backup, BackupDefault, BackupEvery, BackupPlan, BackupStorage, PANEL_COPY_KEEP_DAYS, PanelCopy,
+    StorageConnection, StorageConnectionPolicy, User,
 };
 use crate::services::public_http::Resolver;
 use crate::support::counted;
@@ -213,6 +214,14 @@ pub async fn update(
             .lock_for_update()
             .first_or_fail()
             .await?;
+        // The test took a while. What was compared above has to be what is still there.
+        let place = |one: &StorageConnection| {
+            let (endpoint, region) = (one.endpoint.clone(), one.region.clone());
+            (endpoint, region, one.bucket.clone(), one.prefix.clone())
+        };
+        if place(&connection) != place(&before) || *connection.keys != *before.keys {
+            invalid!(test => "Somebody else changed this connection a moment ago. Look at it again before you save.");
+        }
         if moved {
             stays_while_it_holds_backups(&connection).await?;
         }
@@ -242,6 +251,9 @@ pub async fn update(
         })),
     )
     .await?;
+    if moved || connection.prefix != before.prefix {
+        Box::pin(panel_copies::place_changed(&connection)).await?;
+    }
 
     if tried {
         flash_works(&user, &connection, "Saved").await?;
@@ -269,9 +281,17 @@ async fn held(connection: &StorageConnection) -> laravel::Result<Option<String>>
     })
 }
 
+const PARTS_LEFT: &str = "A copy of Sokmo broke off, and parts of it can still be in this bucket. Sokmo removes them within a few hours. If it cannot, you can go on after three days.";
+
 async fn stays_while_it_holds_backups(connection: &StorageConnection) -> laravel::Result<()> {
     if let Some(held) = held(connection).await? {
         invalid!(bucket => format!("{held} in this bucket. Add another connection for the new place."));
+    }
+    if PanelCopy::count_in(connection.id).await? > 0 {
+        invalid!(bucket => "Sokmo's copies of itself are in this bucket. Add another connection for the new place.");
+    }
+    if PanelCopy::left_in(connection.id).await? {
+        invalid!(bucket => PARTS_LEFT);
     }
     Ok(())
 }
@@ -294,6 +314,15 @@ pub async fn destroy(
         if let Some(held) = held(&connection).await? {
             invalid!(storage => format!("{held} in {name}. Delete them first."));
         }
+        if PanelCopy::count_in(connection.id).await? > 0 {
+            invalid!(storage => format!(
+                "Sokmo's copies of itself are in {name}. Choose another storage for them on the Backups page. The \
+                 old ones go once there are three newer ones, after {PANEL_COPY_KEEP_DAYS} days."
+            ));
+        }
+        if PanelCopy::left_in(connection.id).await? {
+            invalid!(storage => PARTS_LEFT);
+        }
         let planned = BackupPlan::query()
             .filter(BackupPlan::storage_connection_id.eq(connection.id) & BackupPlan::every.ne(BackupEvery::Off))
             .count()
@@ -313,6 +342,11 @@ pub async fn destroy(
         }
         // What is left are backups that failed. They stay in the list without a place.
         update!(Backup::query().filter(Backup::storage_connection_id.eq(connection.id)) {
+            storage_connection_id: None::<u64>,
+            upload_open: false,
+        })
+        .await?;
+        update!(PanelCopy::query().filter(PanelCopy::storage_connection_id.eq(connection.id)) {
             storage_connection_id: None::<u64>,
             upload_open: false,
         })

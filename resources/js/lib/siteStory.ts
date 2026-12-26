@@ -54,6 +54,10 @@ export interface SiteStory {
     more: StoryStep[];
 }
 
+/** What the check of the live release did, when the app did not follow the switch. */
+const checked = ({ restored_at: restored }: SiteDetail, latest?: Pick<DeploymentRow, 'created_at'>) =>
+    restored && latest && Date.parse(latest.created_at) <= Date.parse(restored) ? LOOKED : RESTARTED;
+
 const siteDown = (site: SiteDetail) => site.status === 'down' && !site.release_unknown;
 
 /** The switch happened, but not the restart after it. */
@@ -121,6 +125,7 @@ const findings = (deployment: Pick<DeploymentRow, 'findings'>) =>
     (deployment.findings ?? []).map(({ message, action }) => `${message}. ${action}`);
 
 const RESTARTED = 'The deploy stopped before the restart. Sokmo restarted the app once, and that did not help.';
+const LOOKED = 'Sokmo went back to an older copy of itself, so it did not restart the app. Look at the server first.';
 const NO_WAY_BACK = 'There is no earlier healthy release to go back to.';
 const MAYBE_SERVER = 'The server may be the problem.';
 
@@ -225,7 +230,7 @@ export function siteStory({
         if (running && latest) {
             return story('bad', [`A deploy of ${shortSha(latest.sha)} is on its way.`], log);
         }
-        if (late) return story('bad', [late, RESTARTED], restart, log);
+        if (late) return story('bad', [late, checked(site, latest)], restart, log);
         if (broken && (broken.restored_healthy === false || broken.cause === 'server')) {
             const known = findings(broken);
             if (broken.restored_healthy === false && known.length === 0) known.push(MAYBE_SERVER);
@@ -298,7 +303,7 @@ export function siteStory({
         return { ...story('ok', ['Making sure that it stays.']), title: 'This site answers again.' };
     }
     if (running) return null;
-    if (late) return story('warn', [RESTARTED], restart, log);
+    if (late) return story('warn', [checked(site, latest)], restart, log);
     const fine = isFine(site);
     const buildIsNewer = failedBuild && (!broken || Date.parse(failedBuild.failed_at) >= Date.parse(broken.created_at));
     if (failedBuild && buildIsNewer) {

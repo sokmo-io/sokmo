@@ -229,7 +229,7 @@ go_back() {
 }
 
 restore() {
-    local file=${1##*/} wanted new_version status stamp
+    local file=${1##*/} wanted new_version status stamp commands unfinished=''
     [[ $1 == "$file" || $1 == "$backup_dir/$file" ]] || fail 2 "Give the name of a backup in $backup_dir."
     [[ $file =~ ^$db-[0-9]{8}T[0-9]{6}Z-(v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?)\.dump$ ]] ||
         fail 2 "$file does not have the name of a backup with a version."
@@ -267,6 +267,19 @@ restore() {
         fail 3 "Sokmo $new_version could not read the restored database."
     ! grep -Eq '[[:space:]]pending(, out of order)?[[:space:]]*$' <<<"$status" ||
         fail 3 "The backup has not all that Sokmo $new_version needs."
+    # In the backup, work still waits or runs that ended long ago. No worker may find it. A version from
+    # before this command goes on with it, but only its own whole list says that it is one.
+    commands=$(cd "$app_dir/releases/$wanted" && as_sokmo "./$binary" list) || commands=
+    grep -Eq '^[[:space:]]*migrate:status([[:space:]]|$)' <<<"$commands" ||
+        fail 3 "Sokmo $new_version did not say which commands it has."
+    if grep -Eq '^[[:space:]]*sokmo:after-restore([[:space:]]|$)' <<<"$commands"; then
+        unfinished=$(cd "$app_dir/releases/$wanted" && as_sokmo "./$binary" sokmo:after-restore) ||
+            fail 3 "Sokmo $new_version could not end the work that was unfinished in the backup."
+        [[ -z $unfinished ]] ||
+            unfinished="Work that was unfinished in the backup does not go on (${unfinished//$'\n'/, }). Look at the server before you start it again."
+    else
+        unfinished="Sokmo $new_version goes on with work that was unfinished in the backup, such as a deploy or a backup. Look at the Diary for what it does."
+    fi
     start_check "$wanted" || fail 3 "The panel did not start with the backup: $problem. See: journalctl -u sokmo-restore -n 100"
     # From here on the restore holds. A run that is cut off now is finished, not undone.
     [[ -z $version ]] || version=$new_version
@@ -274,7 +287,7 @@ restore() {
     settle
     ok "The panel runs $new_version with the backup $file"
     info "Sites and servers that were added after the backup still run, and the panel does not know them. Settings that changed since then are the old ones in the panel. Check them before you save or deploy."
-    info "Work that waited in the panel at the time of the backup, such as a deploy, runs again now."
+    [[ -z $unfinished ]] || info "$unfinished"
     info "The database from before is kept as $kept. When all is well, remove it: sudo -u postgres dropdb $kept"
 }
 

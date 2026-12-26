@@ -170,6 +170,7 @@ export const NORMAL = 'normal';
 export const WOULD_BE_REFUSED = 'would be refused';
 
 export const WAITS = 'Waits for its server';
+export const HELD = 'The server can have newer settings than these.';
 export const OFF_WAITS = 'Off has not reached the server yet, so Protection can still work there.';
 
 const needsALook: Record<AlertCheck, string> = {
@@ -180,7 +181,8 @@ const needsALook: Record<AlertCheck, string> = {
 
 /** The state of Protection in a few words, for the head of its page on a phone. */
 export function protectionLook(protection: SiteProtection, now: number): Pick<StatusLook, 'tone' | 'label'> {
-    const { mode, watch, alert, limits, needs_agent, off_waits } = protection;
+    const { mode, watch, alert, limits, needs_agent, off_waits, held } = protection;
+    if (held && !needs_agent) return { tone: 'warn', label: 'Needs a look' };
     if (mode === 'off' && !off_waits) return { tone: 'neutral', label: 'Off' };
     if (needs_agent || off_waits) return { tone: 'warn', label: WAITS };
     if (watch?.over) return { tone: 'neutral', label: 'Watch is over' };

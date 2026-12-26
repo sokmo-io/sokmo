@@ -191,8 +191,9 @@ Anyone with this file and a backup can read your data. Each download is in the D
 | Download and delete a backup | | | Yes | Yes |
 | Restore, switch, go back and remove a copy | | | Yes | Yes |
 | Download the key | | | | Yes |
+| Copy Sokmo itself, download the recovery file | | | | Yes, of the panel's first team |
 
-A shorter time deletes older backups, so it needs the same role as deleting one. Deleting a backup, downloading the key, switching to a restored database and removing one ask you to confirm who you are.
+A shorter time deletes older backups, so it needs the same role as deleting one. Deleting a backup, downloading the key or the recovery file, switching to a restored database and removing one ask you to confirm who you are.
 
 ## Restore a backup
 
@@ -270,6 +271,27 @@ On a Sokmo server, run `mysql` as `root`. The views, triggers, routines and even
 A backup of MariaDB ends the same way, and needs MariaDB of the same version (12.3 or 11.8) or a newer one. Use `mariadb` in place of `mysql` in these commands.
 
 `age` may warn that a future quantum computer could open the file. The file uses the classic age key, because the `age` in Ubuntu 24.04 does not know the newer kind.
+
+## Sokmo itself
+
+When the panel's server is lost, your sites go on, but nobody can manage them from the panel. Two things bring Sokmo back on a new server: a copy of its database in your storage, and a **recovery file** that you keep. Neither works alone. Only the owner of the panel, who is the owner of its first team, sees this card on **Backups** and can use it.
+
+1. Press **Copy Sokmo every night**. The first copy starts at once.
+2. Press **Download the file** and confirm who you are. Until then the page says **Almost safe**.
+3. Look that the file is there, and keep it away from the bucket, such as in a password manager. Sokmo knows that it was downloaded, and not whether you still have it. Whoever has both has every secret of every team.
+
+**The copy** is the whole database of the panel, without waiting jobs, sessions and the cache. It is encrypted before it leaves the server, and nothing of it is written to the disk there. After the upload Sokmo reads the file back from storage and compares it. Only a file that is the same counts. The name has the time in UTC and the version, such as `sokmo/panel/sokmo-20260102T031000Z-v0.2.0.dump.1a2b3c4d.age`. The eight characters before `.age` are different for each copy.
+
+**The recovery file** has the key of these copies, the app key of the panel with its earlier keys and its cipher, the backup key of the first team, the name of the storage and the bucket, and the steps on one page. It does not have the access key of the storage, so sign in at your storage service to get to the bucket. The key of a team does not open these copies.
+
+- Copies stay for 14 days, and always the last 3 good ones. While they fail, or while the newest is older than 2 days, none is deleted.
+- When a night fails, Sokmo tries once more after 10 minutes. After that you get the alerts **Backup failed** and **No good backup**, like for a site. The card says why, and has **Copy now**.
+- With more than one storage connection you choose one, and **Change storage** sends new copies to another. The first copy there starts at once. Copies in the old one stay until they are too old.
+- When the keys of the panel or the place of the copies change, the card says **Your recovery file is too old** and why. Press **Download the new file**.
+- While a storage connection holds copies of Sokmo, you cannot remove it or change its bucket. No site can use it for its files. After a copy that broke off, this is so until Sokmo removed its parts, for three days at most.
+- Backups of sites that were made after the copy are not known to a panel that comes back from it. They stay in your bucket.
+
+Coming back is by hand for now, with the steps in the file. You need a new server with the version of Sokmo that is in the name of the copy. Work that ran or waited when the copy was made does not go on: Sokmo marks it as ended without a known result, and you look at the server before you start it again. The protection of a site stays as its server has it, until you press **Send these settings** on its **Protection** tab or change something there.
 
 ## Removed sites and buckets
 

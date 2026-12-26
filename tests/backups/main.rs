@@ -3,6 +3,7 @@
 #[path = "../support/mod.rs"]
 mod support;
 
+mod after_restore;
 mod backup_nights;
 mod backup_plans;
 mod backup_retention;
@@ -10,6 +11,8 @@ mod backup_seals;
 mod backups;
 mod copies;
 mod first_copies;
+mod panel_copies;
+mod panel_way_back;
 mod restore_tests;
 mod restores;
 mod storage_connections;

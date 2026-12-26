@@ -128,6 +128,8 @@ it('says the state in a few words', () => {
     expect(label({ mode: 'off' })).toBe('Off');
     expect(label({ mode: 'off', needs_agent: 'This needs a newer one.' })).toBe('Off');
     expect(label({ mode: 'off', off_waits: true })).toBe('Waits for its server');
+    expect(label({ mode: 'off', held: true })).toBe('Needs a look');
+    expect(label({ held: true })).toBe('Needs a look');
     expect(label({ mode: 'watch', watch })).toBe('Watch, day 3 of 7');
     expect(label({ mode: 'watch', watch: { ...watch, over: true } })).toBe('Watch is over');
     expect(label({ alert })).toBe('Sign-in needs a look');

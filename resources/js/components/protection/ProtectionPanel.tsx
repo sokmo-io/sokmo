@@ -18,6 +18,7 @@ import {
     countsFrom,
     MAYBE_COUNTED,
     maybeCounted,
+    HELD,
     OFF_WAITS,
     onlyWatches,
     scannerChecks,
@@ -187,25 +188,29 @@ function Loaded({ site, protection, canManage }: { site: SiteDetail; protection:
         </div>
     );
 
+    const held = protection.held && <Held save={save} canManage={canManage} />;
+
     if (mode === 'off')
         return (
             <>
-                <Card as="section" aria-labelledby="protection-title">
-                    {protection.off_waits ? (
-                        <div className="pb-3.5">
-                            <Title>{OFF_WAITS}</Title>
-                        </div>
-                    ) : (
-                        <>
-                            <Title>
-                                {site.runtime === 'php'
-                                    ? 'Refuses scanners, visitors who send far too many requests, and scripts in uploaded files.'
-                                    : 'Refuses scanners and visitors who send far too many requests.'}
-                            </Title>
-                            {picture}
-                        </>
-                    )}
-                </Card>
+                {held || (
+                    <Card as="section" aria-labelledby="protection-title">
+                        {protection.off_waits ? (
+                            <div className="pb-3.5">
+                                <Title>{OFF_WAITS}</Title>
+                            </div>
+                        ) : (
+                            <>
+                                <Title>
+                                    {site.runtime === 'php'
+                                        ? 'Refuses scanners, visitors who send far too many requests, and scripts in uploaded files.'
+                                        : 'Refuses scanners and visitors who send far too many requests.'}
+                                </Title>
+                                {picture}
+                            </>
+                        )}
+                    </Card>
+                )}
                 {modes}
                 <p className="px-0.5 text-[12.5px] leading-[18px] text-pretty text-fg-muted">
                     Protection does not repair a weakness in your app. Keep your packages up to date.
@@ -304,6 +309,7 @@ function Loaded({ site, protection, canManage }: { site: SiteDetail; protection:
 
     return (
         <>
+            {held}
             {alert && !over && (
                 <FarMore
                     alert={alert}
@@ -407,6 +413,41 @@ function Loaded({ site, protection, canManage }: { site: SiteDetail; protection:
     );
 }
 
+/** After a restore of the panel. Any other change sends all settings too. */
+function Held({ save, canManage }: { save: ProtectionSave; canManage: boolean }) {
+    return (
+        <Card as="section" aria-labelledby="protection-held">
+            <div className="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:gap-5">
+                <div className="flex min-w-0 flex-1 flex-col gap-1">
+                    <h2
+                        id="protection-held"
+                        className="text-[14px] leading-5 font-medium tracking-[-0.005em] text-pretty"
+                    >
+                        {HELD}
+                    </h2>
+                    <p className="max-w-[560px] text-[12.5px] leading-[18px] text-pretty text-fg-2">
+                        Sokmo went back to an older copy of itself. Until you send these settings or change one, the
+                        server keeps what it has.
+                    </p>
+                </div>
+                {canManage && (
+                    <Button
+                        variant="primary"
+                        className="max-sm:h-11 max-sm:w-full"
+                        loading={save.pending?.place === 'held'}
+                        loadingText="Sending"
+                        disabled={save.busy}
+                        onClick={() => save.put('held', {})}
+                    >
+                        Send these settings
+                    </Button>
+                )}
+            </div>
+            <FormAlert className="px-4 pb-3.5" messages={save.refusedAt('held')} />
+        </Card>
+    );
+}
+
 const NOT_COUNTED = 'Nothing is counted yet. The numbers come every 5 minutes.';
 
 /** One sentence that says how it is. It only says what the server has already. */
@@ -425,7 +466,8 @@ function titleOf(
     if (watching) return 'It is on. One question is still open.';
     if (checkFails(protection)) return 'It is on. Uploaded files are not checked now.';
     if (files.unchecked > 0) return 'It is on. Some files were not checked.';
-    return stopped + uploads > 0 || unknown ? 'A normal day. Nothing needs you.' : 'A quiet day. Nothing needs you.';
+    const day = stopped + uploads > 0 || unknown ? 'A normal day.' : 'A quiet day.';
+    return protection.held ? day : `${day} Nothing needs you.`;
 }
 
 function Title({ children, beside }: { children: ReactNode; beside?: ReactNode }) {

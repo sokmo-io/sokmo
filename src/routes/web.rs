@@ -21,7 +21,7 @@ use crate::http::handlers::{
     incident_notes, incidents, status_page_domain_checks, status_page_publications, status_pages,
 };
 use crate::http::handlers::{notification_channel_tests, notification_channels, notification_settings};
-use crate::http::handlers::{outage_reactions, panel_heartbeats, restore_tests, restores};
+use crate::http::handlers::{outage_reactions, panel_copies, panel_heartbeats, restore_tests, restores};
 use crate::http::handlers::{
     site_arrivals, site_branches, site_domains, site_health_paths, site_main_domain, site_php, site_php_leftovers,
     site_protections,
@@ -131,6 +131,9 @@ pub fn routes(route: &mut Router) {
             route.post("/agents/tokens", access_tokens::store);
             route
                 .post("/backups/key", backup_keys::store)
+                .middleware(Throttle::per_minute(10).bucket("backup-keys"));
+            route
+                .post("/backups/recovery-file", panel_copies::files::store)
                 .middleware(Throttle::per_minute(10).bucket("backup-keys"));
             route.delete("/backups/{backup}", backups::destroy);
             route.post("/restores/{backup_restore}/switch", restores::switches::store);
@@ -391,6 +394,18 @@ pub fn routes(route: &mut Router) {
 
         route.get("/backups", backups::index);
         route.put("/backup-plans", backup_plans::update);
+        route
+            .middleware(Throttle::per_minute(10).bucket("panel-copies"))
+            .group(|route| {
+                route.put("/backups/panel", panel_copies::update);
+                route.post("/backups/panel", panel_copies::store);
+            });
+        route
+            .middleware(Throttle::per_minute(10).bucket("backup-files"))
+            .group(|route| {
+                route.put("/backups/key", backup_keys::update);
+                route.put("/backups/recovery-file", panel_copies::files::update);
+            });
         route
             .post("/backups/{backup}/download", backup_downloads::store)
             .middleware(Throttle::per_minute(20).bucket("backup-downloads"));

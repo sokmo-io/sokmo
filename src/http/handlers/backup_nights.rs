@@ -10,7 +10,9 @@ use laravel::time::{Dates, Timestamp, ToSpan};
 use serde::Serialize;
 
 use crate::actions::backup_coverage::{NightReason, SiteCoverage};
-use crate::models::{BackupDefault, BackupEvery, BackupPlan, BackupStatus, Server, Site};
+use crate::models::{
+    BackupDefault, BackupEvery, BackupPlan, BackupStatus, PANEL_COPY_KEEP_DAYS, PanelCopyPlan, Server, Site,
+};
 
 const NIGHTS: usize = 14;
 /// So long after its minute, a run without a row is not simply on its way.
@@ -260,6 +262,28 @@ pub async fn of_site(site: &Site, plan: Option<&BackupPlan>) -> laravel::Result<
         .map(|(_, at)| at)
         .collect();
     nights(&zone, schedule, &runs, &deleted)
+}
+
+/// The nights of the panel's own copy. One that went to another storage counts for its night too.
+pub async fn of_panel(plan: &PanelCopyPlan) -> laravel::Result<Vec<Night>> {
+    let since = since();
+    let id = plan.public_id;
+    let runs: Vec<Run> = db::query!(
+        "SELECT {id}::uuid AS site, public_id AS id, CASE status WHEN 'expired' THEN 'succeeded' ELSE status END AS status,
+            false AS tested, bytes, CASE WHEN status = 'failed' THEN error END AS error, created_at, started_at, finished_at
+         FROM panel_copies WHERE created_at > {since} ORDER BY created_at DESC, id DESC"
+    )
+    .select_as()
+    .await?;
+    let schedule = Schedule {
+        site: id,
+        every: BackupEvery::Daily,
+        zone: &plan.time_zone,
+        keep_days: PANEL_COPY_KEEP_DAYS,
+        turned_on_at: Some(plan.created_at),
+        next_run_at: Some(plan.next_run_at),
+    };
+    nights(&zone(&plan.time_zone), Some(schedule), &runs, &[])
 }
 
 /// Whose runs to read.

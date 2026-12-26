@@ -17,13 +17,14 @@ pub async fn index(Authenticated(user): Authenticated<User>, Query(filter): Quer
     let TeamProtection {
         counts,
         needs,
+        held,
         sites,
         only,
     } = TeamProtection::load(team.id, may_manage, &filter).await?;
     head::merge(Head::new().title("Protection"));
     Ok(inertia::render(
         "Sites/Protection",
-        props! { counts, needs, sites, only },
+        props! { counts, needs, held, sites, only },
     ))
 }
 

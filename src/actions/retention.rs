@@ -7,7 +7,7 @@ use crate::actions::incidents::INCIDENT_DAYS;
 use crate::actions::protection_sums;
 use crate::actions::server_changes::KEPT_YEARS as SERVER_CHANGES_KEPT_YEARS;
 use crate::models::{
-    Backup, BackupStatus, GitHubDelivery, RememberedDevice, ServerChange, SiteIncident, SiteProtectionDay,
+    Backup, BackupStatus, GitHubDelivery, PanelCopy, RememberedDevice, ServerChange, SiteIncident, SiteProtectionDay,
 };
 
 /// A year of the Diary answers who changed what, and when.
@@ -47,6 +47,7 @@ pub async fn delete_old_history() -> laravel::Result<()> {
     log("releases", delete_releases(year_old_releases).await);
     let year_old_backups = now.minus(FAILED_BACKUPS_KEPT_YEARS.years()).timestamp();
     log("backups", delete_failed_backups(year_old_backups).await);
+    log("panel_copies", delete_failed_panel_copies(year_old_backups).await);
     let old_tests = now.minus(RESTORE_TESTS_KEPT_DAYS.days()).timestamp();
     log("backup_restores", delete_restore_tests(old_tests).await);
     log("github_deliveries", delete_github_deliveries(old_deliveries).await);
@@ -195,6 +196,14 @@ async fn delete_failed_backups(before: Timestamp) -> laravel::Result<u64> {
             return Ok(total);
         }
     }
+}
+
+async fn delete_failed_panel_copies(before: Timestamp) -> laravel::Result<u64> {
+    PanelCopy::query()
+        .filter(PanelCopy::status.eq(BackupStatus::Failed))
+        .filter(PanelCopy::upload_open.eq(false) & PanelCopy::created_at.lt(before))
+        .delete()
+        .await
 }
 
 /// The last one of a site that passed stays, whatever its age. So does the last one that did not restore,

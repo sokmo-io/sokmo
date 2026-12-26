@@ -78,6 +78,7 @@ export interface ProtectionChange {
 
 /** Where on the page something is saved, so that a refusal stands beside it. */
 export type ProtectionPlace =
+    | 'held'
     | 'modes'
     | 'watch'
     | 'question'

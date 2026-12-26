@@ -40,8 +40,9 @@ pub use email::{AlertEmail, Check, DayPicture, Need, OutagePicture, Picture, Row
 pub use escalation::{OutageEscalation, escalate_outages};
 pub(crate) use events::{
     FailedBackups, backups_failed, backups_missing, backups_recovered, check_refuses_much, database_down,
-    database_recovered, metric_notice, panel_security, restore_tests_failed, restore_tests_passed, scheduler_status,
-    server_down, server_recovered, services_stopped, sites_stopped, watch_over,
+    database_recovered, metric_notice, panel_copy_failed, panel_copy_missing, panel_copy_works, panel_security,
+    restore_tests_failed, restore_tests_passed, scheduler_status, server_down, server_recovered, services_stopped,
+    sites_stopped, watch_over,
 };
 pub use events::{
     SeenOutage, database_password_stuck, deploy_finished, deploy_start_failed, environment_failure, provision_finished,

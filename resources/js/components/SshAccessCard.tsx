@@ -116,6 +116,11 @@ export function SshAccessCard({
                         {access.error ? `. Last attempt: ${access.error}` : '.'}
                     </Banner>
                 )}
+                {!access.pending && access.error && (
+                    <Banner tone="warning" title="The server may have another list of keys">
+                        {access.error} When you add or remove a key here, Sokmo sends the whole list again.
+                    </Banner>
+                )}
                 {!access.agent ? (
                     <Banner tone="info">
                         Developer keys need the server to run through the Sokmo agent. Use{' '}

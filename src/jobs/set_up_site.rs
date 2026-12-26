@@ -143,6 +143,7 @@ async fn claim(server_id: u64, site_id: u64) -> laravel::Result<Claim> {
         update!(site {
             setup_waiting_at: None::<laravel::time::Timestamp>,
             setup_status: SetupStatus::Running,
+            setup_held: false,
             setup_started_at: laravel::now(),
             setup_error: None::<String>,
         })

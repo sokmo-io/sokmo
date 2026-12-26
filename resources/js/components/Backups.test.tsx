@@ -135,15 +135,19 @@ const inDialog = (label: string) =>
     );
 
 it('asks for the key first, and saves it as a file without showing it', async () => {
-    const request = vi
-        .spyOn(http.getClient(), 'request')
-        .mockResolvedValue({ status: 200, headers: {}, data: '{"name":"key.txt","content":"THE SECRET"}' });
+    const request = vi.spyOn(http.getClient(), 'request').mockResolvedValue({
+        status: 200,
+        headers: {},
+        data: '{"name":"key.txt","content":"THE SECRET","receipt":"mark"}',
+    });
     const save = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:key');
     act(() => root.render(<BackupsIndex {...props} backups={[]} backup_key={null} />));
     expect(text()).toContain('Save your backup key first');
     await act(async () => button('Download the key')!.click());
     expect(request.mock.calls[0][0]).toMatchObject({ method: 'post', url: '/backups/key' });
     expect(await (save.mock.calls[0][0] as Blob).text()).toBe('THE SECRET');
+    expect(request.mock.calls[1][0]).toMatchObject({ method: 'put', url: '/backups/key', data: { receipt: 'mark' } });
+    expect(save.mock.invocationCallOrder[0]).toBeLessThan(request.mock.invocationCallOrder[1]);
     expect(document.documentElement.outerHTML).not.toContain('THE SECRET');
     expect(reload).toHaveBeenCalledWith({ only: ['backup_key'] });
 
