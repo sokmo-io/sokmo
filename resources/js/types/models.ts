@@ -1180,6 +1180,8 @@ export interface DnsFacts {
 export interface CertificateReason {
     /** Nothing went wrong so far: the server waits before it asks. */
     waits: boolean;
+    /** There is one, but its last day is over. */
+    expired: boolean;
     text: string;
     /** The words of the certificate authority, when Sokmo does not know the reason. */
     said: string | null;

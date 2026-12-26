@@ -2,6 +2,7 @@ import { useCallback, useSyncExternalStore } from 'react';
 
 import {
     asCorners,
+    asMenu,
     asOwnTheme,
     asTheme,
     baseOf,
@@ -19,6 +20,7 @@ import {
     type Base,
     type CardStyle,
     type Corners,
+    type MenuColour,
     type OwnTheme,
     type Paint,
     type ReadyId,
@@ -58,6 +60,8 @@ export interface Picks {
     accent: string | null;
     /** For the ready themes too. Not there: normal. */
     corners?: Corners;
+    /** The same for the side menu. Not there: quiet. */
+    menu?: MenuColour;
 }
 
 export interface State extends Picks {
@@ -129,7 +133,7 @@ function asState(record: string | null): State {
     } catch {
         // Not ours, or cut off: the default theme.
     }
-    const [own, corners] = [asTheme(kept.own), asCorners(kept.corners)];
+    const [own, corners, menu] = [asTheme(kept.own), asCorners(kept.corners), asMenu(kept.menu)];
     return {
         mode: asMode(kept.mode),
         dark: asPick(kept.dark, 'dark', own),
@@ -137,6 +141,7 @@ function asState(record: string | null): State {
         ...(own && { own }),
         accent: isHex(kept.accent) && kept.accent !== BRAND ? kept.accent : null,
         ...(corners && { corners }),
+        ...(menu && { menu }),
     };
 }
 
@@ -175,12 +180,13 @@ export function pickedTheme(picks: Picks, base: Base): Theme {
     const pick = picks[base];
     if (pick.id === 'own') return withoutKey(pick.theme);
     const { id: _, ...ready } = readyTheme(pick.id);
-    const { corners } = picks;
+    const { corners, menu } = picks;
     return {
         ...ready,
         accent: picks.accent ?? ready.accent,
         cards: pick.cards ?? ready.cards,
         ...(corners && { corners }),
+        ...(menu && { menu }),
     };
 }
 
@@ -299,6 +305,7 @@ type Optional = { [K in keyof State]-?: undefined extends State[K] ? K : never }
 const LEFT_OUT: Record<Optional, undefined> = {
     own: undefined,
     corners: undefined,
+    menu: undefined,
 };
 
 /** The same as a press, so Undo goes back from it, with `back` for the list. The own theme from before is the list's. */
@@ -511,6 +518,7 @@ export function editTheme(next: Partial<Omit<Theme, 'base'>>, what?: string): vo
         {
             ...(accent && { accent: accent === BRAND ? null : accent }),
             ...('corners' in next && { corners: next.corners }),
+            ...('menu' in next && { menu: next.menu }),
             ...(cards && { [base]: { ...pick, cards: cards === readyTheme(pick.id).cards ? null : cards } }),
         },
         what,

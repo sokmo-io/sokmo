@@ -131,6 +131,79 @@ fn the_files_of_nginx_stay_the_same() {
     golden("nginx-files.txt", &files_of(WebServer::Nginx));
 }
 
+/// A proxy in front can send the certificate authority to HTTPS too. Then the renewal is asked on port 443, and
+/// neither the app, a limit nor a redirect may answer in place of Nginx.
+#[test]
+fn every_server_of_nginx_answers_a_certificate_authority_itself() {
+    const CHALLENGE: &str = "    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
+";
+    let on = |site: SiteTarget| SiteTarget {
+        arrival: Arrival::Cloudflare,
+        protection: Protection {
+            mode: Mode::On,
+            pages: Check::PAGES.into(),
+            sign_in: Some(SignInLimit {
+                path: "/login".into(),
+                per_minute: 5,
+                only_watches: false,
+                allowed: Vec::new(),
+            }),
+            site: Some(SiteLimit {
+                per_minute: 300,
+                allowed: Vec::new(),
+                paths: Vec::new(),
+            }),
+            ..Protection::default()
+        },
+        ..site
+    };
+    let mut secure = 0;
+    for site in sites().into_iter().chain(sites().into_iter().map(on)) {
+        let pool = site.php.map(|_| PhpPool {
+            processes: 8,
+            ready: true,
+        });
+        let file = templates(WebServer::Nginx)
+            .render(&site, WORKER_STOP_SECS, pool)
+            .unwrap()
+            .site
+            .contents;
+        for server in file.split("\nserver {\n").skip(1) {
+            assert_eq!(server.matches(CHALLENGE).count(), 1, "{}\n{server}", site.domain);
+            // What it does not know is an empty 404. Without this place, a redirecting name would send it on.
+            assert_eq!(
+                server.matches("    location = /.sokmo-error {\n").count(),
+                1,
+                "{server}"
+            );
+            secure += usize::from(server.contains("    listen 443 ssl;\n"));
+        }
+
+        // Visitors without a site who get this one. Nginx loads no file with the same place twice.
+        let visitors = Visitors {
+            address: Some(Answer::Site { id: site.id }),
+            domain: Some(Answer::Site { id: site.id }),
+        };
+        let answer = |_| {
+            Some(SiteAnswer {
+                site: &site,
+                file: &file,
+            })
+        };
+        for (path, text) in visitors::files(WebServer::Nginx, &visitors, answer, None).unwrap() {
+            for server in text.iter().flat_map(|text| text.split("\nserver {\n").skip(1)) {
+                assert_eq!(server.matches("acme-challenge").count(), 1, "{path}\n{server}");
+            }
+        }
+    }
+    // The site itself, a `www` twin and other names that redirect.
+    assert_eq!(secure, 2 * 3 * (7 + 3 + 2));
+}
+
 fn files_of(web_server: WebServer) -> String {
     let mut out = String::new();
     for site in sites() {
@@ -755,4 +828,58 @@ fn a_redirect_to_another_name_is_never_kept() {
         }
         assert_eq!(seen, 15, "{web_server:?}");
     }
+}
+
+/// A stop of PHP right after a reload. `scripts/test-agent-php-sites.sh` does the same with systemd.
+#[cfg(unix)]
+#[test]
+fn a_stop_asks_php_again_until_it_is_gone() {
+    let unit = templates(WebServer::Nginx).php_web;
+    let mut lines = unit.lines().filter_map(|line| line.strip_prefix("ExecStop="));
+    let (Some(line), None) = (lines.next(), lines.next()) else {
+        panic!("the unit has one ExecStop");
+    };
+    let ask = line
+        .strip_prefix("-/usr/bin/timeout 12 /usr/bin/dash -c '")
+        .and_then(|line| line.strip_suffix('\''))
+        .unwrap();
+    // systemd makes one dollar of two.
+    let ask = ask.replace("$$", "$").replace("/proc/$MAINPID/status", "\"$STATUS\"");
+    let status = std::env::temp_dir().join(format!("sokmo-ask-{}", std::process::id()));
+    // Each sleep is one step in the life of PHP, and `steps` has what it listens to then.
+    let asked = |steps: &[&str]| {
+        let program = format!(
+            r#"set -u
+sleep() {{ if test $# = 1 && test "$1" = 0.1; then next; else echo "sleep $*"; exit 1; fi; }}
+kill() {{ echo "$step $*"; }}
+next() {{
+    step=$((step + 1))
+    if test $step -gt $COUNT; then rm -f "$STATUS"; else echo "$STEPS" | sed -n "${{step}}s/^/SigCgt:\t00000000000/p" >"$STATUS"; fi
+}}
+step=0; next
+{ask}"#
+        );
+        let output = std::process::Command::new("sh")
+            .args(["-c", &program])
+            .env("STATUS", &status)
+            .env("STEPS", steps.join("\n"))
+            .env("COUNT", steps.len().to_string())
+            .env("MAINPID", "77")
+            .output()
+            .unwrap();
+        assert!(output.stderr.is_empty(), "{}", String::from_utf8_lossy(&output.stderr));
+        String::from_utf8(output.stdout).unwrap().replace('\n', ", ")
+    };
+    // It is lost at the first step, then PHP starts again, and it is heard at the last one.
+    assert_eq!(
+        asked(&["10a04", "00000", "10a04", "10a04"]),
+        "1 -QUIT 77, 3 -QUIT 77, 4 -QUIT 77, "
+    );
+    // SIGQUIT is the third signal.
+    for digit in 0..16_u8 {
+        let caught = if digit & 0b100 == 0 { "" } else { "1 -QUIT 77, " };
+        assert_eq!(asked(&[&format!("1fff{digit:x}")]), caught, "{digit:x}");
+    }
+    // It is gone before anybody asks.
+    assert_eq!(asked(&[]), "");
 }

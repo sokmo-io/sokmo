@@ -9,11 +9,13 @@ use laravel::container::singleton;
 use laravel::time::{Timestamp, ToSpan};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+use sokmo_engine::CloudflareNetworks;
 use sokmo_engine::certificate::{self, CERTIFICATES_AGENT, NGINX_STATE, NoCertificate, Obstacle, STATE_LIMIT};
 use sokmo_engine::target::validate_domain;
 use tokio::fs;
 
 use super::log_sources::has_agent;
+use super::site_arrival::Behind;
 use super::site_domains::{DomainCheck, Domains, Seen};
 use crate::models::{Server, Site};
 use crate::services::commands::capture_data;
@@ -36,6 +38,8 @@ const STOPPED: &str = "The server has stopped asking. To make it ask again, run 
 pub struct CertificateReason {
     /// Nothing went wrong so far: the server still waits before it asks.
     pub waits: bool,
+    /// There is one, but its last day is over.
+    pub expired: bool,
     /// What happened, and one thing to do.
     pub text: String,
     /// The words of the authority, when Sokmo does not know the reason.
@@ -45,24 +49,46 @@ pub struct CertificateReason {
     pub tried: Option<Timestamp>,
     /// The server asks again by itself, at the latest then.
     pub next: Option<Timestamp>,
+    /// Cloudflare refuses the server because of its certificate, so everything else can be right.
+    #[serde(skip)]
+    refused_by_cloudflare: bool,
 }
 
 impl CertificateReason {
     /// `None` when there is nothing to say. `found` is where the DNS leads the name now.
-    pub fn new(known: NoCertificate, ours: &Addresses, found: &[IpAddr]) -> Option<Self> {
-        let known = known.cleaned();
+    pub fn new(
+        known: NoCertificate,
+        ours: &Addresses,
+        found: &[IpAddr],
+        cloudflare: &CloudflareNetworks,
+    ) -> Option<Self> {
+        let mut known = known.cleaned();
+        let through_cloudflare = found.iter().any(|address| cloudflare.contains(*address));
+        if !through_cloudflare {
+            // The server saw it before the record changed.
+            known.cloudflare = None;
+        }
+        let refuses = |status| matches!(status, Some(525 | 526));
+        let refused = refuses(known.cloudflare);
         let name = &known.name;
         let lets_encrypt = known.authority.is_none();
         let who = known.authority.as_deref().unwrap_or("Let's Encrypt");
         let mut until = None;
         let mut said = None;
-        let nothing_to_do = match known.gave_up {
+        let nothing_to_do = match known.gave_up || refused {
             true => "",
             false => " There is nothing to do: the server asks again by itself.",
         };
         let mut possible_again = |text: Option<String>| until = text.and_then(|text| text.parse().ok());
 
-        let obstacle = known.obstacle(|address| !ours.is_elsewhere(&address));
+        let turn_off = format!(
+            "Cloudflare stands in front of {name}, and the question for its certificate does not reach this server. Set \
+             the record at Cloudflare to \"DNS only\". When the certificate is there, turn the proxy on again."
+        );
+        let obstacle = known.obstacle(
+            |address| !ours.is_elsewhere(&address),
+            |address| through_cloudflare && cloudflare.contains(address),
+        );
         let text = match &obstacle {
             Obstacle::NotHere => format!(
                 "The server does not reach itself at {name} yet, so it waits before it asks for a certificate. It looks \
@@ -93,6 +119,7 @@ impl CertificateReason {
                 possible_again(until.clone());
                 format!("The server asked {who} for too many certificates in a short time.{nothing_to_do}")
             }
+            Obstacle::Cloudflare { .. } => turn_off.clone(),
             Obstacle::Elsewhere { address } => {
                 let now = match found.contains(address) {
                     true => format!("Remove this address from the DNS of {name}."),
@@ -139,15 +166,28 @@ impl CertificateReason {
                 }
             }
         };
+        let text = match &obstacle {
+            Obstacle::Cloudflare { .. } => text,
+            // What the authority said before stops the next order too, so both have to go.
+            _ if refused => format!("{text} {turn_off}"),
+            _ => text,
+        };
         let text = match (known.gave_up, &said) {
             (false, _) => text,
             (true, None) => format!("{text} {STOPPED}"),
             // The words of the authority come after it.
             (true, Some(_)) => format!("{STOPPED} {text}"),
         };
+        let text = match known.expired {
+            true => format!("The certificate of {name} has expired. {text}"),
+            false => text,
+        };
         let time = |seconds: Option<i64>| Timestamp::from_second(seconds?).ok();
         Some(Self {
-            waits: obstacle == Obstacle::NotHere,
+            waits: obstacle == Obstacle::NotHere && !known.expired,
+            expired: known.expired,
+            // Without such a status nobody knows what Cloudflare has against the server.
+            refused_by_cloudflare: refused || matches!(obstacle, Obstacle::Cloudflare { status } if refuses(status)),
             text,
             said,
             until,
@@ -166,14 +206,19 @@ impl CertificateReason {
 }
 
 /// Adds the reason to each name that waits for its certificate. Asks the server for nothing else, and without an
-/// answer the names stay as they are.
+/// answer the names stay as they are. Behind Cloudflare a missing certificate looks like a record that leads
+/// somewhere else, and only the server can tell the two apart.
 pub async fn explain(
     site: &Site,
     seen: &mut [DomainCheck],
     addresses: &Addresses,
+    cloudflare: &CloudflareNetworks,
     remote: &dyn Remote,
 ) -> laravel::Result<()> {
-    if !seen.iter().any(|check| check.state == Seen::Certificate) {
+    let through_cloudflare =
+        |check: &DomainCheck| check.state == Seen::Elsewhere && check.behind == Some(Behind::Cloudflare);
+    let asks = |check: &DomainCheck| check.state == Seen::Certificate || through_cloudflare(check);
+    if !seen.iter().any(asks) {
         return Ok(());
     }
     let server = Server::find_or_fail(site.server_id).await?;
@@ -181,9 +226,17 @@ pub async fn explain(
         return Ok(());
     }
     let known = ask(site, &server, remote).await?;
-    for check in seen.iter_mut().filter(|check| check.state == Seen::Certificate) {
+    for check in seen.iter_mut().filter(|check| asks(check)) {
         let about = known.iter().find(|known| known.name == check.name).cloned();
-        check.certificate = about.and_then(|about| CertificateReason::new(about, addresses, &check.addresses));
+        let reason = about.and_then(|about| CertificateReason::new(about, addresses, &check.addresses, cloudflare));
+        if through_cloudflare(check) {
+            if !reason.as_ref().is_some_and(|reason| reason.refused_by_cloudflare) {
+                continue;
+            }
+            check.state = Seen::Certificate;
+            check.advice = None;
+        }
+        check.certificate = reason;
     }
     Ok(())
 }
@@ -304,7 +357,146 @@ mod tests {
             vec!["203.0.113.7".parse().unwrap()],
             vec!["2001:db8::7".parse().unwrap()],
         );
-        CertificateReason::new(known, &ours, &["203.0.113.7".parse().unwrap()]).unwrap()
+        let found = ["203.0.113.7".parse().unwrap()];
+        CertificateReason::new(known, &ours, &found, &CloudflareNetworks::default()).unwrap()
+    }
+
+    const TURN_OFF: &str = "Cloudflare stands in front of shop.example.com, and the question for its certificate does not \
+                            reach this server. Set the record at Cloudflare to \"DNS only\". When the certificate is \
+                            there, turn the proxy on again.";
+
+    /// Before, this address was called another server, with the advice to remove it from the DNS.
+    #[test]
+    fn an_authority_that_reached_cloudflare_reached_no_other_server() {
+        let known = NoCertificate {
+            name: "shop.example.com".into(),
+            tried: Some(1),
+            problem: Some("unauthorized".into()),
+            said: Some("104.16.0.9: Invalid response from https://shop.example.com/x: 526".into()),
+            ..NoCertificate::default()
+        };
+        let ours = Addresses::new(vec!["203.0.113.7".parse().unwrap()], Vec::new());
+        let of = |found: &str| {
+            let found = [found.parse().unwrap()];
+            CertificateReason::new(known.clone(), &ours, &found, &CloudflareNetworks::default()).unwrap()
+        };
+        let through = of("104.16.0.9");
+        assert_eq!((through.text.as_str(), through.waits), (TURN_OFF, false));
+        assert!(through.refused_by_cloudflare);
+        // The record is on "DNS only" since then.
+        let since = of("203.0.113.7").text;
+        assert!(since.contains("does not name it now"), "{since}");
+    }
+
+    fn behind(known: NoCertificate, found: &str) -> CertificateReason {
+        let known = NoCertificate {
+            name: "shop.example.com".into(),
+            ..known
+        };
+        let ours = Addresses::new(vec!["203.0.113.7".parse().unwrap()], Vec::new());
+        CertificateReason::new(known, &ours, &[found.parse().unwrap()], &CloudflareNetworks::default()).unwrap()
+    }
+
+    #[test]
+    fn an_older_reason_does_not_hide_that_cloudflare_refuses_the_server() {
+        let known = |cloudflare, problem: &str, said: &str| NoCertificate {
+            not_here: true,
+            expired: true,
+            cloudflare: Some(cloudflare),
+            tried: Some(1),
+            problem: Some(problem.into()),
+            said: Some(said.into()),
+            ..NoCertificate::default()
+        };
+        let begin = "The certificate of shop.example.com has expired. ";
+        let caa = "The CAA record of example.com does not allow Let's Encrypt to make certificates. Add one for \
+                   letsencrypt.org there, or remove it.";
+        let sentence = "CAA record for example.com prevents issuance";
+        for status in [525, 526] {
+            let both = behind(known(status, "caa", sentence), "104.16.0.9");
+            assert_eq!(both.text, format!("{begin}{caa} {TURN_OFF}"));
+            assert!(both.refused_by_cloudflare, "{status}");
+        }
+        let other = behind(known(522, "caa", sentence), "104.16.0.9");
+        assert_eq!(other.text, format!("{begin}{caa}"));
+        assert!(!other.refused_by_cloudflare);
+
+        let limit = behind(
+            known(
+                526,
+                "rateLimited",
+                "too many new orders, retry after 2026-12-28 14:05:00 UTC",
+            ),
+            "104.16.0.9",
+        );
+        assert!(limit.text.ends_with(TURN_OFF) && limit.until.is_some(), "{limit:?}");
+        assert!(!limit.text.contains("nothing to do"), "{}", limit.text);
+    }
+
+    /// Whoever stands at that address can be slow for many reasons.
+    #[test]
+    fn a_timeout_at_cloudflare_does_not_speak_about_the_certificate() {
+        for said in [
+            "104.16.0.9: Fetching http://shop.example.com/x: Timeout during connect (likely firewall problem)",
+            "104.16.0.9: Invalid response from http://shop.example.com/x: 522",
+        ] {
+            let known = NoCertificate {
+                tried: Some(1),
+                problem: Some("connection".into()),
+                said: Some(said.into()),
+                ..NoCertificate::default()
+            };
+            assert!(!behind(known, "104.16.0.9").refused_by_cloudflare, "{said}");
+        }
+    }
+
+    /// The server looked a minute ago, and the DNS was asked just now.
+    #[test]
+    fn nobody_turns_off_a_proxy_that_is_off() {
+        let known = NoCertificate {
+            not_here: true,
+            expired: true,
+            cloudflare: Some(526),
+            ..NoCertificate::default()
+        };
+        let since = behind(known, "203.0.113.7");
+        assert!(
+            since
+                .text
+                .starts_with("The certificate of shop.example.com has expired. The server does not reach itself"),
+            "{}",
+            since.text
+        );
+        assert!(!since.text.contains("Cloudflare") && !since.refused_by_cloudflare);
+        assert!(since.expired);
+    }
+
+    #[test]
+    fn an_expired_certificate_is_said_first() {
+        let known = NoCertificate {
+            name: "shop.example.com".into(),
+            not_here: true,
+            expired: true,
+            ..NoCertificate::default()
+        };
+        let of =
+            |known| CertificateReason::new(known, &Addresses::default(), &[], &CloudflareNetworks::default()).unwrap();
+        let elsewhere = of(known.clone());
+        let begin = "The certificate of shop.example.com has expired. ";
+        assert!(
+            elsewhere.text.starts_with(&format!("{begin}The server does not reach")),
+            "{}",
+            elsewhere.text
+        );
+        assert!(elsewhere.expired && !elsewhere.waits, "visitors see an error now");
+        let through = behind(
+            NoCertificate {
+                cloudflare: Some(526),
+                ..known
+            },
+            "104.16.0.9",
+        );
+        assert_eq!(through.text, format!("{begin}{TURN_OFF}"));
     }
 
     #[test]
@@ -351,7 +543,7 @@ mod tests {
             said: Some("203.0.113.7: Fetching http://…: Connection refused".into()),
             ..NoCertificate::default()
         };
-        let reason = CertificateReason::new(known, &Addresses::default(), &[]).unwrap();
+        let reason = CertificateReason::new(known, &Addresses::default(), &[], &CloudflareNetworks::default()).unwrap();
         assert!(
             reason.text.contains("no answer from 203.0.113.7 on port 80"),
             "{}",
@@ -376,7 +568,7 @@ mod tests {
                 said: Some(said.into()),
                 ..NoCertificate::default()
             };
-            let words = CertificateReason::new(known, &Addresses::default(), &[])
+            let words = CertificateReason::new(known, &Addresses::default(), &[], &CloudflareNetworks::default())
                 .unwrap()
                 .sentence();
             assert!(words.contains("The server has stopped asking."), "{words}");
@@ -391,7 +583,7 @@ mod tests {
     #[test]
     fn a_failed_try_without_a_reason_still_says_when_the_next_one_comes() {
         let known = NoCertificate::from_state("shop.example.com", "here=yes\nnext=1700000900\n").unwrap();
-        let reason = CertificateReason::new(known, &Addresses::default(), &[]).unwrap();
+        let reason = CertificateReason::new(known, &Addresses::default(), &[], &CloudflareNetworks::default()).unwrap();
         assert_eq!(
             reason.text,
             "The last try gave no certificate, and its reason is not known. The server asks again by itself."
@@ -451,7 +643,7 @@ mod tests {
             authority: Some("Let's Encrypt, really".into()),
             ..NoCertificate::default()
         };
-        let other = CertificateReason::new(other, &Addresses::default(), &[]).unwrap();
+        let other = CertificateReason::new(other, &Addresses::default(), &[], &CloudflareNetworks::default()).unwrap();
         assert!(
             other.text.starts_with("The certificate authority makes no"),
             "{}",
@@ -462,6 +654,9 @@ mod tests {
             tried: Some(1),
             ..NoCertificate::default()
         };
-        assert_eq!(CertificateReason::new(silent, &Addresses::default(), &[]), None);
+        assert_eq!(
+            CertificateReason::new(silent, &Addresses::default(), &[], &CloudflareNetworks::default()),
+            None
+        );
     }
 }

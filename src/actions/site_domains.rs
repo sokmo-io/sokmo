@@ -344,7 +344,7 @@ pub enum Seen {
     /// Through Cloudflare the domain redirects to itself, and the server does so only over HTTP. Most likely the
     /// mode at Cloudflare is "Flexible". A redirect rule there can look the same.
     Circles,
-    /// DNS is right, but HTTPS does not answer yet.
+    /// DNS is right, but HTTPS does not answer yet, or no longer: the server has no certificate that counts.
     Certificate,
     /// It leads here, but the app refuses the name.
     Refused,
@@ -395,6 +395,7 @@ impl DomainCheck {
                  \"Full (strict)\". If it is set already, look for a redirect rule there."
             ),
             Seen::Certificate => match &self.certificate {
+                Some(reason) if reason.expired => reason.sentence(),
                 Some(reason) if !reason.waits => format!("{name} has no certificate yet. {}", reason.sentence()),
                 _ => format!("{name} does not answer over HTTPS yet. Wait for its certificate."),
             },
@@ -463,7 +464,7 @@ pub async fn check_all(
     })
     .await?;
     Box::pin(site_arrival::remember(site, &mut seen)).await?;
-    Box::pin(certificates::explain(site, &mut seen, server, remote)).await?;
+    Box::pin(certificates::explain(site, &mut seen, server, &cloudflare, remote)).await?;
     Ok(seen)
 }
 

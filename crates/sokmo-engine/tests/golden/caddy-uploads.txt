@@ -34,6 +34,9 @@ ExecReload=+/usr/bin/dash -c '/usr/bin/timeout -k 5 30 /usr/sbin/sokmo-agent php
 # The same when the pool names it and the site cannot read it. The PHP that runs goes on.
 ExecReload=/usr/bin/dash -c 'test -r /etc/systemd/system/shop-example-org-web.php || ! grep -qF /etc/systemd/system/shop-example-org-web.php /etc/systemd/system/shop-example-org-web.conf'
 ExecReload=/bin/kill -USR2 $MAINPID
+# PHP loses a SIGQUIT that comes at the end of a reload, and systemd sends it once and then waits 30 s. So this asks
+# until PHP is gone, and only while PHP listens to the signal (SigCgt): before that, SIGQUIT breaks off its start.
+ExecStop=-/usr/bin/timeout 12 /usr/bin/dash -c 'while test -e /proc/$MAINPID/status; do if grep -q "^SigCgt.*[4-7c-f]$$" /proc/$MAINPID/status; then kill -QUIT $MAINPID; fi; sleep 0.1; done'
 # What was found is in memory, and goes with the folder of the service.
 ExecStopPost=-+/usr/bin/timeout -k 5 15 /usr/sbin/sokmo-agent php keep 61
 Restart=always
@@ -266,6 +269,9 @@ ExecReload=+/usr/bin/dash -c '/usr/bin/timeout -k 5 30 /usr/sbin/sokmo-agent php
 # The same when the pool names it and the site cannot read it. The PHP that runs goes on.
 ExecReload=/usr/bin/dash -c 'test -r /etc/systemd/system/shop-example-org-web.php || ! grep -qF /etc/systemd/system/shop-example-org-web.php /etc/systemd/system/shop-example-org-web.conf'
 ExecReload=/bin/kill -USR2 $MAINPID
+# PHP loses a SIGQUIT that comes at the end of a reload, and systemd sends it once and then waits 30 s. So this asks
+# until PHP is gone, and only while PHP listens to the signal (SigCgt): before that, SIGQUIT breaks off its start.
+ExecStop=-/usr/bin/timeout 12 /usr/bin/dash -c 'while test -e /proc/$MAINPID/status; do if grep -q "^SigCgt.*[4-7c-f]$$" /proc/$MAINPID/status; then kill -QUIT $MAINPID; fi; sleep 0.1; done'
 # What was found is in memory, and goes with the folder of the service.
 ExecStopPost=-+/usr/bin/timeout -k 5 15 /usr/sbin/sokmo-agent php keep 61
 Restart=always

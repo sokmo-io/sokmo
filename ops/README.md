@@ -245,12 +245,12 @@ Caddy logs to stderr by default, so into the journal that step 2 caps. A site bl
 
 ### Certificates with Nginx (step 7)
 
-`/usr/local/sbin/sokmo-certificates` reads the names in `/etc/nginx/sites/*.conf` and asks Let's Encrypt for one certificate per name, with certbot. It starts when that folder changes, and every minute. `certbot.timer` renews. Nginx reads a certificate at the handshake, so no reload is needed, and a name without one has no HTTPS while everything else goes on.
+`/usr/local/sbin/sokmo-certificates` reads the names in `/etc/nginx/sites/*.conf` and asks Let's Encrypt for one certificate per name, with certbot. It starts when that folder changes, and every minute. `certbot.timer` renews. A certificate that expired all the same is ordered again like a missing one. Nginx reads a certificate at the handshake, so no reload is needed, and a name without one has no HTTPS while everything else goes on.
 
 - **What it did:** `journalctl -u sokmo-certificates`.
-- **Why a name has no certificate** stands in `/var/lib/sokmo-certificates/why/<name>`: whether the name leads here, the last try, what Let's Encrypt said and the time of the next try. Everybody on the server can read it, and it has no secret. The file goes away when the certificate is there. No certificate waits for this file: when it cannot be written, `journalctl -u sokmo-certificates` says so and the orders go on. sokmo-agent 0.17.0 reads it for the **Domains** card of a site.
+- **Why a name has no certificate** stands in `/var/lib/sokmo-certificates/why/<name>`: whether the name leads here or Cloudflare answers in place of the server, whether the certificate has expired, the last try, what Let's Encrypt said and the time of the next try. Everybody on the server can read it, and it has no secret. The file goes away when the certificate is there. No certificate waits for this file: when it cannot be written, `journalctl -u sokmo-certificates` says so and the orders go on. sokmo-agent 0.17.0 reads it for the **Domains** card of a site.
 - **A name that does not lead to this server** is noticed over HTTP first, without asking Let's Encrypt. It is asked again every minute, and Let's Encrypt only every 6 hours.
-- **A failed order** waits 15 minutes, then 30, and so on up to 6 hours, so that the limits of Let's Encrypt are never reached. To try at once, remove `/var/lib/sokmo-certificates/tried/<name>`. This helps only when the server reaches itself under the name. Otherwise it waits six hours from then.
+- **A failed order** waits 15 minutes, then 30, and so on up to 6 hours, so that the limits of Let's Encrypt are never reached. A name that leads here again is ordered at the next look, whatever failed before. To try at once, remove `/var/lib/sokmo-certificates/tried/<name>`. This helps only when the server reaches itself under the name. Otherwise it waits six hours from then.
 - **A name that no site has any more** loses its certificate after an hour.
 - **On the panel's server** it also asks the panel, every minute, for the own domains of status pages, and gets a certificate for each.
 

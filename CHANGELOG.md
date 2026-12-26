@@ -7,6 +7,11 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+**A restart right after a deploy no longer hangs.** A deploy tells PHP to load the new release. When a restart came in
+the last few milliseconds of that, PHP lost the signal to stop. The restart then took 30 seconds, and the requests that
+PHP had in hand at its end were cut off. Now PHP is asked again until it stops. Your PHP sites get this with sokmo-agent
+0.17.0, and PHP does not restart for it ([#917](https://github.com/sokmo-io/sokmo/issues/917)).
+
 **A value for the browser says that it needs a new build.** A key that begins with `VITE_` is written into the JavaScript
 at the build, so a restart changes nothing for visitors. The Environment page now marks such keys. After a change it says
 where the value has to stand for the next build: in the build file on GitHub, or, for a site that its server builds, where
@@ -162,6 +167,15 @@ empty. The link still works once: when two people send the form at the same time
 is signed in
 ([#870](https://github.com/sokmo-io/sokmo/issues/870)).
 
+**Behind Cloudflare, a certificate renews on Nginx with "Always Use HTTPS" too.** That switch also sends the certificate
+authority to HTTPS. Nginx answered it only over HTTP, so the certificate did not renew, and when it expired visitors got
+error 526. Now every server of Nginx that has a certificate answers there itself: sites, redirecting domains, the panel
+and status pages. The app never sees these questions, and no limit or rule of a site counts for them. Sites that exist
+get it with sokmo-agent 0.17.0, without a restart of an app, and the panel with its next update. An expired or missing
+certificate still cannot come through Cloudflare with the switch on. Sokmo now says so under **Domains** and names the
+way out: set the record to "DNS only" until the certificate is there. On a server that Sokmo sets up from now on, an expired
+certificate is ordered again within a minute after that ([#940](https://github.com/sokmo-io/sokmo/issues/940)).
+
 **After an update of the panel that was cut off, PostgreSQL gets its security updates again.** During an update the
 database packages are on hold, so that the database does not restart. When the power went in between, the hold stayed, and
 nothing showed it. Now it ends however the update ends, at the latest at the next start of the server. When another
@@ -187,9 +201,11 @@ panel: Raised, Dark, Harbour, Light and Paper ([#228](https://github.com/sokmo-i
   this device, Dimmed or Black before keeps it; the two tones are now a theme of your own. Dark was the default, so
   Sokmo cannot tell who chose it: pick it again under Appearance. It looks as before, only its fields, quiet texts and
   "no data" marks are easier to see.
-- You pick an accent, a style for the cards and the corners (sharp, normal or rounder), or make your own theme from
-  three colours. Sokmo works out the rest, so that every text can be read, and says when a colour had to move. The main
-  button stays neutral in the five themes, and has your accent in a theme of your own or after you change the accent.
+- You pick an accent, a style for the cards, the corners (sharp, normal or rounder) and the colour of the side menu, or
+  make your own theme from three colours. The menu stays quiet, gets a deep shade of your accent, or has any colour of
+  your own, also a dark one beside a light page; on a phone the bar at the bottom has it. Sokmo works out the rest, so
+  that every text can be read, and says when a colour had to move. The main button stays neutral in the five themes,
+  and has your accent in a theme of your own or after you change the accent.
 - **You can have up to 20 themes of your own, and share them.** Export gives a small file or its text, on a phone
   through the share sheet when the browser has one. Import takes a file, a dropped file or pasted text, and shows the
   theme before it is added. A file holds only a name, colours and the style; everything else in it is left out and
@@ -2197,6 +2213,11 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 - Caddy waits for up to 30 seconds for an app on a port, and it was 10. That is longer than the 20 seconds in which the old
   release may finish its requests. It tries again every 500 ms, and it was 250. Existing sites get the new file with this
   version. Caddy reloads, and no app restarts.
+- Nginx answers the certificate authority on port 443 too, for each site and each name that redirects to it. Existing
+  sites get the new file with this version. Nginx reloads, and no app restarts. A file that somebody changed stays as it is
+  ([#940](https://github.com/sokmo-io/sokmo/issues/940)).
+- `certificates why` says when Cloudflare answered in place of the server, with its status, and when a certificate has
+  expired. It needs the `sokmo-certificates` of a server that was set up with this version.
 - `build start` builds a release of a Laravel PHP site from the code of one commit, on the site's own server. It runs the
   steps of the workflow file with the same commands: the code, the packages, the scripts of the app, the checks and
   `release.tar.gz`. `build status`, `build stop` and `build log <id> <from>` tell how it goes. One build runs at a time, and
@@ -2261,6 +2282,11 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
   maker's MariaDB cannot start with it. The agent takes it out of the kernel before the installation. When its file is still
   there, the agent changes nothing and names it.
 - For MySQL and PostgreSQL every file stays byte by byte.
+- A stop or a restart of a PHP site no longer waits 30 seconds when it comes at the end of a reload. PHP can lose the
+  signal to stop there, so the unit (`ExecStop`) sends it again until PHP is gone, for up to 12 seconds. A request still
+  has 10 seconds to finish. Existing sites get the new unit with this version, and neither PHP nor an app restarts. A PHP
+  that is stuck and does not react at all now needs about 42 seconds to stop, and it was 30
+  ([#917](https://github.com/sokmo-io/sokmo/issues/917)).
 
 ### 0.16.0 — 2026-12-25
 

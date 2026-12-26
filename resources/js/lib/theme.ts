@@ -19,6 +19,8 @@ export interface Theme {
     cards: CardStyle;
     /** Not there: normal. */
     corners?: Corners;
+    /** The colour of the side menu. Not there: quiet, close to the page. */
+    menu?: MenuColour;
 }
 
 type Colours = Omit<Theme, 'name'>;
@@ -75,6 +77,11 @@ export const cardStyles: CardStyle[] = ['flat', 'outlined', 'raised'];
 export type Corners = 'sharp' | 'round';
 export const asCorners = (value: unknown): Corners | undefined =>
     value === 'sharp' || value === 'round' ? value : undefined;
+
+/** A deep shade of the accent, or a colour of one's own. */
+export type MenuColour = 'accent' | `#${string}`;
+export const asMenu = (value: unknown): MenuColour | undefined =>
+    value === 'accent' || isHex(value) ? (value as MenuColour) : undefined;
 
 // ------------------------------------------------------------ colour maths
 
@@ -253,6 +260,15 @@ export interface Look {
     mark: number;
 }
 
+const calm = (base: Base, hex: string) => {
+    const [L, C, H] = toOklch(hex);
+    return C > MOST_CHROMA[base] ? toHex([L, MOST_CHROMA[base], H]) : hex.toLowerCase();
+};
+
+/** Too much colour is made calmer. Everything else only gets darker or lighter, also when it is by very little. */
+const wayOf = (was: string, to: string, why: Move['why']): Move['now'] =>
+    why === 'calm' ? 'calmer' : toOklch(to)[0] < toOklch(was)[0] ? 'darker' : 'lighter';
+
 /** The nearest page and card on which everything can be read and a card stands out. */
 export function settle(theme: Pick<Theme, 'base' | 'page' | 'card' | 'cards'>): {
     page: string;
@@ -260,15 +276,11 @@ export function settle(theme: Pick<Theme, 'base' | 'page' | 'card' | 'cards'>): 
     moved: Move[];
 } {
     const { base, cards } = theme;
-    const calm = (hex: string) => {
-        const [L, C, H] = toOklch(hex);
-        return C > MOST_CHROMA[base] ? toHex([L, MOST_CHROMA[base], H]) : hex.toLowerCase();
-    };
     // A raised card is a little lighter at its top.
     const bears = (hex: string) =>
         bearsStates(base, hex) && (cards !== 'raised' || bearsStates(base, topOf(base, hex)));
     const floor = base === 'dark' ? '#000000' : '#ffffff';
-    const calmed = { page: calm(theme.page), card: calm(theme.card) };
+    const calmed = { page: calm(base, theme.page), card: calm(base, theme.card) };
     let page = nearest(calmed.page, bears) ?? floor;
     let card = nearest(calmed.card, bears) ?? floor;
     const read = { page, card };
@@ -286,10 +298,8 @@ export function settle(theme: Pick<Theme, 'base' | 'page' | 'card' | 'cards'>): 
     const moved = (['page', 'card'] as const).flatMap((part): Move[] => {
         const [was, to] = [theme[part].toLowerCase(), part === 'page' ? page : card];
         if (to === was) return [];
-        const by = toOklch(to)[0] - toOklch(was)[0];
-        const now = Math.abs(by) < 0.01 ? 'calmer' : by < 0 ? 'darker' : 'lighter';
         const why = read[part] !== calmed[part] ? 'read' : to !== read[part] ? 'apart' : 'calm';
-        return [{ part, from: was, to, now, why }];
+        return [{ part, from: was, to, now: wayOf(was, to, why), why }];
     });
     return { page, card, moved };
 }
@@ -479,6 +489,42 @@ export function movedAccent(theme: Theme, own = false): { parts: string[]; colou
     return Array.from(by, ([colour, parts]) => ({ colour, parts }));
 }
 
+/** How light and how strong the menu is in a shade of the accent. The same by day: a deep menu beside a light page. */
+const DEEP = [0.29, 0.062] as const;
+
+/**
+ * The colours of the side menu, or null when it is quiet. The menu is a small theme of its own whose page is its
+ * colour. So its words, marks and states keep the same contrast there as everywhere, and it can be dark beside a
+ * light page.
+ */
+export function menuLook(
+    theme: Theme,
+): { base: Base; set: Record<string, string>; colour: string; moved: Omit<Move, 'part'> | null } | null {
+    if (!theme.menu) return null;
+    const [, C, H] = toOklch(theme.accent);
+    const wanted = theme.menu === 'accent' ? toHex([DEEP[0], Math.min(DEEP[1], C), H]) : theme.menu;
+    const base = baseOf(wanted);
+    // Only words that could not be read, or too much colour, move it: a menu has no cards that have to stand out.
+    const calmed = calm(base, wanted);
+    const colour = nearest(calmed, (hex) => bearsStates(base, hex)) ?? (base === 'dark' ? '#000000' : '#ffffff');
+    // The rest of the small theme gives way: a page below it, or a card above it where there is no room below.
+    const small = { base, accent: theme.accent, cards: 'outlined' as const };
+    const below = { ...small, page: lighter(colour, -0.035), card: colour };
+    const above = { ...small, page: colour, card: lighter(colour, base === 'dark' ? 0.045 : 0.03) };
+    const { set } = derive(settle(below).card === colour ? below : above);
+    const why = colour === calmed ? 'calm' : 'read';
+    const moved =
+        theme.menu === 'accent' || colour === wanted.toLowerCase()
+            ? null
+            : ({
+                  from: wanted,
+                  to: colour,
+                  now: wayOf(wanted, colour, why),
+                  why,
+              } as const);
+    return { base, colour, set: { ...set, '--s-menu': colour }, moved };
+}
+
 const tintOf: Record<Base, number> = { dark: 0.12, light: 0.1 };
 /** The grey of a chosen row, such as a search result. */
 const chosenOf: Record<Base, number> = { dark: 0.09, light: 0.08 };
@@ -565,11 +611,12 @@ export const isThemeName = (value: unknown): value is string => typeof value ===
 /** Dark or light, from the page alone. */
 export const baseOf = (page: string): Base => (toOklch(page)[0] < 0.6 ? 'dark' : 'light');
 
-export function printTheme({ name, base, page, card, accent, cards, corners }: Theme): string {
+export function printTheme({ name, base, page, card, accent, cards, corners, menu }: Theme): string {
     return [
         `name = "${name}"`,
         `base = "${base}"`,
         ...(corners ? [`corners = "${corners}"`] : []),
+        ...(menu ? [`menu = "${menu}"`] : []),
         '',
         '[colors]',
         `background = "${page}"`,
@@ -589,7 +636,7 @@ export interface Problem {
 
 const LONGEST = 4000;
 const places: Record<string, readonly string[]> = {
-    '': ['name', 'base', 'corners'],
+    '': ['name', 'base', 'corners', 'menu'],
     colors: ['background', 'card', 'accent'],
     cards: ['style'],
 };
@@ -647,6 +694,11 @@ export function parseTheme(text: string): { theme: Theme | null; problems: Probl
                 line,
                 message: `“${shown(value)}” is not a kind of corner. Write sharp, normal or round.`,
             });
+        if (key === 'menu' && value !== 'quiet' && !asMenu(value))
+            problems.push({
+                line,
+                message: `“${shown(value)}” is not a colour for the menu. Write quiet, accent or a colour like #1a2b3c.`,
+            });
         if (key === 'style' && !cardStyles.includes(value as CardStyle))
             problems.push({ line, message: `“${shown(value)}” is not a card style. Write flat, outlined or raised.` });
     }
@@ -654,7 +706,7 @@ export function parseTheme(text: string): { theme: Theme | null; problems: Probl
         if (!found.has(key)) problems.push({ line: null, message: `The colour “${key}” is missing.` });
     if (problems.length > 0) return { theme: null, problems, skipped };
     const page = found.get('background')!.toLowerCase();
-    const corners = asCorners(found.get('corners'));
+    const [corners, menu] = [asCorners(found.get('corners')), asMenu(found.get('menu')?.toLowerCase())];
     return {
         theme: {
             name: found.get('name') ?? 'My theme',
@@ -664,6 +716,7 @@ export function parseTheme(text: string): { theme: Theme | null; problems: Probl
             accent: found.get('accent')!.toLowerCase(),
             cards: (found.get('style') as CardStyle | undefined) ?? 'outlined',
             ...(corners && { corners }),
+            ...(menu && { menu }),
         },
         problems,
         skipped,
@@ -673,11 +726,20 @@ export function parseTheme(text: string): { theme: Theme | null; problems: Probl
 /** What was kept in the browser, or null when it is no theme (an older version, another program). */
 export function asTheme(value: unknown): Theme | null {
     if (typeof value !== 'object' || value === null) return null;
-    const { name, base, page, card, accent, cards, corners } = value as Record<string, unknown>;
+    const { name, base, page, card, accent, cards, corners, menu } = value as Record<string, unknown>;
     if (!isThemeName(name) || !isHex(page) || !isHex(card) || !isHex(accent)) return null;
     if ((base !== 'dark' && base !== 'light') || !cardStyles.includes(cards as CardStyle)) return null;
-    const kind = asCorners(corners);
-    return { name, base, page, card, accent, cards: cards as CardStyle, ...(kind && { corners: kind }) };
+    const [kind, colour] = [asCorners(corners), asMenu(menu)];
+    return {
+        name,
+        base,
+        page,
+        card,
+        accent,
+        cards: cards as CardStyle,
+        ...(kind && { corners: kind }),
+        ...(colour && { menu: colour }),
+    };
 }
 
 /** One of the list of somebody's own themes. */
@@ -709,6 +771,6 @@ export const withOldKey = (theme: Theme): OwnTheme => ({
     ...theme,
 });
 
-export function withoutKey({ name, base, page, card, accent, cards, corners }: OwnTheme): Theme {
-    return { name, base, page, card, accent, cards, ...(corners && { corners }) };
+export function withoutKey({ name, base, page, card, accent, cards, corners, menu }: OwnTheme): Theme {
+    return { name, base, page, card, accent, cards, ...(corners && { corners }), ...(menu && { menu }) };
 }

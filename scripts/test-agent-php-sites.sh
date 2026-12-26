@@ -5,7 +5,7 @@
 # nothing. It breaks each protection once, to show that its check notices. Run it only on a server
 # you can throw away. Needs root, Ubuntu 24.04 or 26.04 with the web server from ops/provision/07-*.sh,
 # the login sokmo, the group sokmo-sites, no sites, the sokmo-agent to test at /usr/sbin/sokmo-agent
-# after `sokmo-agent configure`, and "app" in /var/lib/sokmo/role.json.
+# after `sokmo-agent configure`, "app" in /var/lib/sokmo/role.json, and strace.
 #
 # The deploys are the panel's own, from the engine, run on the server without SSH. Build that program
 # with the agent and copy it to /usr/local/bin/sokmo-deploy-site:
@@ -379,7 +379,7 @@ under_load() { # <what> <command…>
     check "$what" "$@"
     sleep 1
     load_stop
-    same "no request was lost" "$lost" 0
+    nothing_lost
 }
 refused() { # <change> <step> <message>: the live release goes on, and nobody notices
     local release live answer
@@ -472,13 +472,64 @@ load_stop() { # sets $lost: how many requests did not end well
     fi
     lost=$(grep -vcx 200 "$work/answers" || true)
     grep -vx 200 "$work/answers" | sort | uniq -c | sed 's/^/       /' || true
-    [[ $(wc -l <"$work/answers") -gt 50 ]] || lost="too few requests"
     # Each of the 9 visitors can meet each reload once. A web server that is gone for longer is no reload.
     ((again <= 9 * reloads)) || lost="$lost, and too many asked again"
     same "blog answered all the time" "$(sort -u "$work/neighbour")" 200
 }
+more_than() { (($(wc -l <"$2") > $1)); } # <lines> <file>
+everybody_answered() { # waits until each visitor has sent a request from now on, and had its answer
+    local n had=()
+    for n in {1..8}; do had[n]=$(wc -l <"$work/load.$n"); done
+    for n in {1..8}; do
+        # The first answer can belong to a request from before.
+        wait_for 60 more_than $((had[n] + 1)) "$work/load.$n" || return 1
+    done
+}
+restarts_and_reloads() {
+    local _
+    for _ in 1 2 3; do
+        unit 1 restart all && everybody_answered || return 1
+        systemctl reload acme-web.service && everybody_answered || return 1
+    done
+    apply 1 8.5 && everybody_answered
+}
+nothing_lost() {
+    local n
+    # A slow server answers less often, and has lost nothing.
+    for n in {1..8}; do more_than 2 "$work/load.$n" || echo "$n"; done >"$work/quiet"
+    same "each visitor asked at least 3 times" "$(<"$work/quiet")" ""
+    same "no request was lost" "$lost" 0
+}
 
 reload_web_server() { systemctl reload "$web_user"; }
+
+# Restarts acme in the moment in which PHP loses SIGQUIT: at the end of a reload, right before it starts itself
+# again. That takes a few milliseconds, so strace holds PHP there for 0.3 s. Prints how long the restart took,
+# such as "0 s", or what went wrong.
+restart_while_php_is_deaf() {
+    local tracer pid
+    pid=$(main_pid acme-web.service)
+    timeout -k 5 90 strace -p "$pid" -o "$work/strace" -e trace=rt_sigprocmask \
+        -e inject=rt_sigprocmask:delay_exit=300000:when=1 >/dev/null 2>"$work/attached" &
+    tracer=$!
+    restart_of_deaf_php "$pid"
+    # strace ends with PHP, but after a step that failed PHP goes on.
+    kill "$tracer" 2>/dev/null || true
+    wait "$tracer" || true
+}
+restart_of_deaf_php() { # <PID of the PHP that strace holds>
+    local since said
+    wait_for 5 grep -q attached "$work/attached" || { echo "strace: $(tail -1 "$work/attached")"; return; }
+    said=$(systemctl reload acme-web.service 2>&1) || { echo "The reload failed: $said"; return; }
+    since=$SECONDS
+    # Its processes are gone, and it waits for strace.
+    until [[ $(cut -d ' ' -f 3 "/proc/$1/stat") == t && -z $(<"/proc/$1/task/$1/children") ]]; do
+        if ((SECONDS - since > 15)); then echo "PHP did not get there"; return; fi
+    done
+    since=$(date +%s%N)
+    said=$(systemctl restart acme-web.service 2>&1) || { echo "The restart failed: $said"; return; }
+    echo $((($(date +%s%N) - since) / 1000000000)) s
+}
 without() { # <file> <text>: takes the lines with it away; `put_back` undoes it
     cp -p "$1" "$work/saved"
     saved=$1
@@ -524,6 +575,7 @@ all() {
         echo "This server has sites. Use one you can throw away." >&2
         exit 1
     fi
+    command -v strace >/dev/null || { echo "Install strace first." >&2; exit 1; }
     [[ -x $deployer ]] || { echo "Copy the deploy_site example to $deployer first." >&2; exit 1; }
     exec 3>&1
     trap clean EXIT
@@ -665,7 +717,7 @@ all() {
     check "the deploy ends well" wait "$pid"
     sleep 1
     load_stop
-    same "no request was lost" "$lost" 0
+    nothing_lost
     same "the new release serves" "$(get 1 /who)" "bbbbbbb php8.5 https 127.0.0.1"
     same "a migration runs as the site, alone, and makes no link" \
         "$(<"$(base 1)/shared/storage/logs/migration")" "acme refused alone"
@@ -718,16 +770,9 @@ all() {
     pid=$(main_pid acme-web.service)
     load_start
     sleep 1
-    for _ in 1 2 3; do
-        unit 1 restart all
-        sleep 1
-        systemctl reload acme-web.service
-        sleep 1
-    done
-    apply 1 8.5 >/dev/null
-    sleep 1
+    check "everybody is answered after each of them" restarts_and_reloads
     load_stop
-    same "no request was lost" "$lost" 0
+    nothing_lost
     check "it is a new process" fails test "$(main_pid acme-web.service)" = "$pid"
     get 1 /slow -d a=1 >"$work/slow" &
     pid=$!
@@ -736,6 +781,10 @@ all() {
     wait "$pid" || true
     same "a request in hand is finished first" "$(<"$work/slow")" "slow done"
     check "one that breaks off in the middle does not run again" runs_once
+    answer=$(restart_while_php_is_deaf)
+    echo "       $answer"
+    check "a restart at the end of a reload does not wait for PHP in vain" test "${answer% s}" -lt 5
+    check "and the site answers" up 1
 
     echo "== Stop and start"
     unit 1 stop all
@@ -838,6 +887,17 @@ all() {
     systemctl restart acme-web.service
     check "no link again" no_link_from_php "$secret"
 
+    without "$units/acme-web.service" 'ExecStop='
+    systemctl daemon-reload
+    answer=$(restart_while_php_is_deaf)
+    echo "       $answer"
+    check "a restart that PHP does not hear waits for 30 s" test "${answer% s}" -ge 25
+    put_back
+    systemctl daemon-reload
+    answer=$(restart_while_php_is_deaf)
+    echo "       $answer"
+    check "it is short again" test "${answer% s}" -lt 5
+
     as 1 setfacl -b "$(base 1)/shared/.env"
     chmod 644 "$(base 1)/shared/.env"
     check "a file without the folder's ACL" fails reads_only_public
@@ -857,7 +917,6 @@ all() {
     systemctl kill --signal=KILL --kill-whom=all acme-web.service
     sleep 7
     load_stop
-    # `$lost` wants many requests, and a small server answers few while PHP is gone.
     check "lost requests" test "$(grep -vcx 200 "$work/answers")" -gt 0
     check "acme answers" wait_for 30 up 1
 

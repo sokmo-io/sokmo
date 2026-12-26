@@ -3,6 +3,7 @@ import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
+import { editTheme } from '@/hooks/useTheme';
 import { teamClient } from '@/lib/shownTeam';
 import AppLayout from './AppLayout';
 
@@ -33,6 +34,7 @@ beforeEach(() => {
 });
 afterEach(() => {
     act(() => root.unmount());
+    act(() => editTheme({ menu: undefined }));
     document.body.replaceChildren();
     localStorage.clear();
     vi.unstubAllGlobals();
@@ -66,6 +68,50 @@ it('sends the team of the page on the screen until the next page is there', asyn
 
     open('Servers/Index', '/servers', next.props);
     expect(await save()).toBe('client');
+});
+
+it('gives the menu its own colours, and what opens from it over the page those of the page', () => {
+    const account = () => document.querySelector('[popover][aria-label="Account"]')!;
+    const switcher = () => act(() => main().querySelector<HTMLButtonElement>('[aria-haspopup="dialog"]')!.click());
+    const dialog = () => document.querySelector('dialog[open]')!;
+    open('Servers/Index', '/servers');
+    expect([main().hasAttribute('data-theme'), main().getAttribute('style')]).toEqual([false, null]);
+    expect(main().className).not.toContain('own-colours');
+    expect(account().closest('[data-theme]')).toBe(document.documentElement);
+
+    act(() => editTheme({ menu: '#f3e9d2' }));
+    expect(main().getAttribute('data-theme')).toBe('light');
+    expect(main().className).toContain('own-colours');
+    expect((main() as HTMLElement).style.getPropertyValue('--s-menu')).toBe('#f3e9d2');
+    expect(document.documentElement.dataset.theme).toBe('dark');
+    expect(account().closest('[data-theme]')).toBe(document.documentElement);
+
+    // Beside the menu of a server the teams are in a dialog, and that is over the page too.
+    open('Servers/Show', '/servers/one', { server, sites: [], tab: 'overview' });
+    expect(place()!.closest('[data-theme]')).toBe(document.documentElement);
+    switcher();
+    expect(dialog().closest('[data-theme]')).toBe(document.documentElement);
+});
+
+it('keeps an open form and its words when the menu gets a colour in another tab, and when it loses it', () => {
+    open('Servers/Index', '/servers');
+    const press = (name: string) =>
+        act(() =>
+            [...document.querySelectorAll<HTMLButtonElement>('button')]
+                .find((one) => one.textContent === name)!
+                .click(),
+        );
+    act(() => main().querySelector<HTMLButtonElement>('[aria-expanded="false"][data-roving]')!.click());
+    press('New workspace');
+    const field = () => document.querySelector<HTMLInputElement>('dialog[open] input')!;
+    const before = field();
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(before, 'Acme production');
+    act(() => void before.dispatchEvent(new Event('input', { bubbles: true })));
+    for (const menu of ['accent', undefined] as const) {
+        act(() => editTheme({ menu }));
+        expect(field()).toBe(before);
+        expect(field().value).toBe('Acme production');
+    }
 });
 
 it('folds the main menu beside the menu of a server and keeps the choice for other pages', () => {

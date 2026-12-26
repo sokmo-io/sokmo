@@ -7,6 +7,7 @@ import { initials } from '@/lib/format';
 import type { AuthUser } from '@/types/shared';
 
 import { ChevronUp, LogOut, Monitor, Moon, Palette, Settings, Shield, Sun, User } from './icons';
+import { OnThePage } from './MenuColours';
 
 type IconComponent = ComponentType<{ size?: number; className?: string }>;
 
@@ -44,62 +45,64 @@ export function AccountMenu({ user, rail, tip }: { user: AuthUser; rail: boolean
                     </>
                 )}
             </button>
-            <div
-                popover="auto"
-                ref={menu}
-                id={id}
-                role="group"
-                aria-label="Account"
-                className="ui-popover origin-bottom-left fixed inset-auto bottom-14 left-2 m-0 max-h-[calc(100dvh-4rem)] w-[min(16rem,calc(100vw-1rem))] overflow-y-auto rounded-lg border border-line-strong bg-overlay p-1 text-ui text-fg shadow-popover"
-            >
-                <div className="flex items-center gap-2.5 px-2 pt-2 pb-2.5">
-                    <Avatar name={user.name} large />
-                    <div className="min-w-0">
-                        <p className="truncate font-medium">{user.name}</p>
-                        <p className="truncate text-xs text-fg-muted">{user.email}</p>
+            <OnThePage>
+                <div
+                    popover="auto"
+                    ref={menu}
+                    id={id}
+                    role="group"
+                    aria-label="Account"
+                    className="ui-popover origin-bottom-left fixed inset-auto bottom-14 left-2 m-0 max-h-[calc(100dvh-4rem)] w-[min(16rem,calc(100vw-1rem))] overflow-y-auto rounded-lg border border-line-strong bg-overlay p-1 text-ui text-fg shadow-popover"
+                >
+                    <div className="flex items-center gap-2.5 px-2 pt-2 pb-2.5">
+                        <Avatar name={user.name} large />
+                        <div className="min-w-0">
+                            <p className="truncate font-medium">{user.name}</p>
+                            <p className="truncate text-xs text-fg-muted">{user.email}</p>
+                        </div>
+                    </div>
+                    <Divider />
+                    <nav aria-label="Account" className="py-1">
+                        <MenuLink href="/settings/profile" Icon={User} onClick={close}>
+                            Profile
+                        </MenuLink>
+                        <MenuLink href="/settings/appearance" Icon={Palette} onClick={close}>
+                            Appearance
+                        </MenuLink>
+                        <MenuLink href="/settings/security" Icon={Shield} onClick={close}>
+                            Security
+                        </MenuLink>
+                        <MenuLink href="/settings" Icon={Settings} onClick={close}>
+                            Settings
+                        </MenuLink>
+                    </nav>
+                    <Divider />
+                    <div className="px-2 py-2">
+                        <ThemePicker />
+                    </div>
+                    <Divider />
+                    <div className="flex items-center gap-1 py-1">
+                        <SignOut />
+                        <Link
+                            href="/settings/about"
+                            onClick={close}
+                            className="tap-compact inline-flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1 font-mono text-[11px] text-fg-muted hover:text-fg"
+                            aria-label={`About Sokmo v${panel_version}${panel_release ? (panel_release.security ? ', it has a security problem' : `, ${panel_release.version} is ready`) : ''}`}
+                        >
+                            {panel_release && (
+                                <i
+                                    aria-hidden="true"
+                                    className={cn(
+                                        'size-1.5 rounded-full',
+                                        panel_release.security ? 'bg-danger-fg' : 'bg-accent-fg',
+                                    )}
+                                />
+                            )}
+                            v{panel_version}
+                        </Link>
                     </div>
                 </div>
-                <Divider />
-                <nav aria-label="Account" className="py-1">
-                    <MenuLink href="/settings/profile" Icon={User} onClick={close}>
-                        Profile
-                    </MenuLink>
-                    <MenuLink href="/settings/appearance" Icon={Palette} onClick={close}>
-                        Appearance
-                    </MenuLink>
-                    <MenuLink href="/settings/security" Icon={Shield} onClick={close}>
-                        Security
-                    </MenuLink>
-                    <MenuLink href="/settings" Icon={Settings} onClick={close}>
-                        Settings
-                    </MenuLink>
-                </nav>
-                <Divider />
-                <div className="px-2 py-2">
-                    <ThemePicker />
-                </div>
-                <Divider />
-                <div className="flex items-center gap-1 py-1">
-                    <SignOut />
-                    <Link
-                        href="/settings/about"
-                        onClick={close}
-                        className="tap-compact inline-flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1 font-mono text-[11px] text-fg-muted hover:text-fg"
-                        aria-label={`About Sokmo v${panel_version}${panel_release ? (panel_release.security ? ', it has a security problem' : `, ${panel_release.version} is ready`) : ''}`}
-                    >
-                        {panel_release && (
-                            <i
-                                aria-hidden="true"
-                                className={cn(
-                                    'size-1.5 rounded-full',
-                                    panel_release.security ? 'bg-danger-fg' : 'bg-accent-fg',
-                                )}
-                            />
-                        )}
-                        v{panel_version}
-                    </Link>
-                </div>
-            </div>
+            </OnThePage>
         </div>
     );
 }

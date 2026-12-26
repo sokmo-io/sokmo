@@ -20,9 +20,11 @@ pub struct Look {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     own: Option<Theme>,
     accent: Option<Hex>,
-    /// For the ready themes. An own one has its own.
+    /// The corners and the menu are for the ready themes. An own one has its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     corners: Option<Corners>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    menu: Option<Menu>,
     /// The colours that the browser worked out from the choice. The first page on a new device needs them.
     paint: Paints,
 }
@@ -120,6 +122,8 @@ struct Theme {
     cards: Cards,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     corners: Option<Corners>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    menu: Option<Menu>,
 }
 
 /// One of the list, with the key that it has there.
@@ -135,6 +139,8 @@ pub struct OwnTheme {
     cards: Cards,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     corners: Option<Corners>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    menu: Option<Menu>,
 }
 
 /// What a browser did with one theme of the list. No theme: it is removed.
@@ -190,6 +196,7 @@ macro_rules! checked {
 }
 
 checked!(Hex, is_hex, "not a colour");
+checked!(Menu, is_menu, "not a colour for the menu");
 checked!(Colour, is_colour, "not a colour");
 checked!(Name, is_name, "not a name");
 checked!(Token, is_token, "not a part of a theme");
@@ -206,6 +213,11 @@ fn is_key(text: &str) -> bool {
 fn is_hex(text: &str) -> bool {
     text.strip_prefix('#')
         .is_some_and(|digits| digits.len() == 6 && digits.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
+
+/// A shade of the accent, or a colour of one's own. Quiet is not written, as with the corners.
+fn is_menu(text: &str) -> bool {
+    text == "accent" || is_hex(text)
 }
 
 /// `#1a2b3c`, or `rgb(26 43 60 / 0.12)` for a colour that lets something through.
