@@ -48,24 +48,25 @@ impl OwnerSetup {
         Ok(setup.filter(|setup| !has_owner && setup.updated_at > oldest))
     }
 
-    /// Makes the first team and its owner. False when the link no longer works, or when there is an owner already.
+    /// Makes the first team and its owner, and uses the link up. All of it is saved together, and only the caller
+    /// that made the account gets the user. `None` when the link no longer works, or when there is an owner already.
     pub async fn finish(
         digest: Option<&str>,
         name: &str,
         email: &str,
         password: &Password,
         team_name: &str,
-    ) -> laravel::Result<bool> {
+    ) -> laravel::Result<Option<User>> {
         db::transaction(async |_| {
             let Some(setup) = Self::query().lock_for_update().first().await? else {
-                return Ok(false);
+                return Ok(None);
             };
             let open = match digest {
                 Some(digest) => Self::open(digest).await?.is_some(),
                 None => !User::query().exists().await?,
             };
             if !open {
-                return Ok(false);
+                return Ok(None);
             }
             let team = create!(Team { name: team_name }).await?;
             let user = create!(User {
@@ -80,7 +81,7 @@ impl OwnerSetup {
                 .attach((&team, joined!(Membership { role: TeamRole::Owner })))
                 .await?;
             setup.delete().await?;
-            Ok(true)
+            Ok(Some(user))
         })
         .await
     }

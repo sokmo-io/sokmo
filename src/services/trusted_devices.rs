@@ -98,13 +98,34 @@ pub(crate) fn credentials_hash(user: &User) -> String {
     hash(&format!("{}:{password}", user.session_version))
 }
 
-/// Finishes a sign-in after every factor has passed.
-pub async fn sign_in(auth: &Auth<User>, request: &Request, user: &User, remember: bool) -> laravel::Result<Response> {
-    let session = request.session()?;
+/// Signs in under a new session id. The person has just proved who they are.
+async fn begin(auth: &Auth<User>, session: &Session, user: &User) -> laravel::Result<()> {
     auth.login(user).await?;
     session.put(VERSION, user.session_version);
     session.forget(DEVICE);
     confirmation::record(session);
+    Ok(())
+}
+
+/// Signs in the person who made this account in the same request, and goes to `next`. The session starts
+/// empty: nothing that this browser did before, such as a page it asked for, decides where they go.
+pub async fn sign_in_first_time(
+    auth: &Auth<User>,
+    request: &Request,
+    user: &User,
+    next: Redirect,
+) -> laravel::Result<Response> {
+    let session = request.session()?;
+    session.invalidate()?;
+    begin(auth, session, user).await?;
+    let known = known_browsers::remember(request, &user.email)?;
+    Ok(without_cookie(next.into_response().with_cookie(known)))
+}
+
+/// Finishes a sign-in after every factor has passed.
+pub async fn sign_in(auth: &Auth<User>, request: &Request, user: &User, remember: bool) -> laravel::Result<Response> {
+    let session = request.session()?;
+    begin(auth, session, user).await?;
 
     let response = Redirect::intended(overview::show, ())
         .into_response()

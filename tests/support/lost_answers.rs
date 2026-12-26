@@ -8,9 +8,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use laravel::Application;
-use laravel::config::database::Source;
 use laravel::testing::prelude::*;
-use url::Url;
+
+use super::own_database;
 
 /// Stands between the app and PostgreSQL.
 #[derive(Clone)]
@@ -141,27 +141,19 @@ pub fn app_without_a_queue() -> Application {
 }
 
 fn losing_answers(more: &[(&str, &str)]) -> Application {
-    let usual = app::testing::configure().create();
-    let database = &usual.config().database;
-    let Source::Url(url) = &database.connections[&database.default].source else {
-        panic!("the test database has no URL");
-    };
-    let mut url = Url::parse(url).unwrap();
+    let mut url = own_database::address("lost");
     let server = format!(
         "{}:{}",
         url.host_str().unwrap_or("127.0.0.1"),
         url.port().unwrap_or(5432)
     );
     let (proxy, port) = Proxy::start(server);
-    let name = format!("{}_lost", url.path());
-    url.set_path(&name);
     url.set_host(Some("127.0.0.1")).unwrap();
     url.set_port(Some(port)).unwrap();
     url.set_query(Some("sslmode=disable"));
 
-    let app = app::testing::configure_without_transaction()
+    let app = own_database::app_at(&url)
         .with_envs([
-            ("DATABASE_URL", url.as_str()),
             ("SOKMO_STORAGE_ALLOW_PRIVATE_ENDPOINTS", "true"),
             // Where a panel has its locks.
             ("CACHE_STORE", "database"),
@@ -177,7 +169,7 @@ pub async fn ready(app: &Application) -> Inject<Proxy> {
     static BUILT: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
     BUILT
         .get_or_init(async || {
-            app.command("migrate:fresh --force").await.assert_successful();
+            own_database::build(app, "lost").await;
         })
         .await;
     app.resolve::<Proxy>().await

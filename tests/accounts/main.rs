@@ -8,6 +8,7 @@ mod auth;
 mod confirmations;
 mod connected_services;
 mod diary;
+mod first_owner;
 mod look;
 mod mcp;
 mod mcp_new_sites;

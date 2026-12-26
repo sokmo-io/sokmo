@@ -33,11 +33,12 @@ export default function Owner() {
                 </div>
                 {(
                     [
-                        ['name', 'Your name'],
-                        ['email', 'Email'],
-                        ['team', 'Team name'],
+                        ['name', 'Your name', 'name'],
+                        // What a password manager saves the password for.
+                        ['email', 'Email', 'username'],
+                        ['team', 'Team name', 'organization'],
                     ] as const
-                ).map(([key, label]) => (
+                ).map(([key, label, autoComplete]) => (
                     <Field key={key} label={label} error={form.errors[key]}>
                         {({ id, describedBy, invalid }) => (
                             <TextInput
@@ -46,7 +47,7 @@ export default function Owner() {
                                 aria-describedby={describedBy}
                                 aria-invalid={invalid}
                                 type={key === 'email' ? 'email' : 'text'}
-                                autoComplete={key === 'team' ? 'organization' : key}
+                                autoComplete={autoComplete}
                                 value={form.data[key]}
                                 onChange={(e) => form.setData(key, e.target.value)}
                                 required
