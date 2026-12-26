@@ -3072,7 +3072,25 @@ export function pages({
             },
         },
         { name: 'profile', path: '/settings/profile' },
-        { name: 'appearance', path: '/settings/appearance', open: ['Paste'] },
+        { name: 'appearance', path: '/settings/appearance', open: ['Import', 'Export'] },
+        {
+            name: 'appearance-full',
+            path: '/settings/appearance',
+            open: ['More for', 'Import'],
+            // Twenty with the longest name, in words and in one piece.
+            props: {
+                themes: Array.from({ length: 20 }, (_, index) => ({
+                    key: `t${index}`,
+                    name:
+                        index % 2 ? `Late evenings at the harbour of Klang ${index}` : `${'W'.repeat(38)}${index + 10}`,
+                    base: index % 3 ? 'dark' : 'light',
+                    page: index % 3 ? '#17110c' : '#f6e9ec',
+                    card: index % 3 ? '#241b14' : '#fffafb',
+                    accent: '#c58af9',
+                    cards: 'raised',
+                })),
+            },
+        },
         { name: 'security', path: '/settings/security' },
         {
             name: 'security-on',

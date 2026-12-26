@@ -4,8 +4,16 @@ import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
 import type { Sent } from './useAccountTheme';
 
-const { request, on, reload } = vi.hoisted(() => ({ request: vi.fn(), on: vi.fn(), reload: vi.fn() }));
-vi.mock('@inertiajs/react', () => ({ http: { getClient: () => ({ request }) }, router: { on, reload } }));
+const { request, on, reload, replaceProp } = vi.hoisted(() => ({
+    request: vi.fn(),
+    on: vi.fn(),
+    reload: vi.fn(),
+    replaceProp: vi.fn(),
+}));
+vi.mock('@inertiajs/react', () => ({
+    http: { getClient: () => ({ request }) },
+    router: { on, reload, replaceProp },
+}));
 
 const html = readFileSync('resources/views/app.html', 'utf8');
 const script = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)]
@@ -684,4 +692,442 @@ it('sends what the server knows', async () => {
             .matchAll(/"([^"]+)"/g),
     ].map((found) => `--s-${found[1]}`);
     for (const theme of readyThemes) expect(Object.keys(derive(theme).set).sort()).toEqual(known);
+});
+
+// ------------------------------------------------------------ the list of own themes
+
+const kopi = {
+    name: 'Kopi',
+    base: 'dark',
+    page: '#0a0d14',
+    card: '#1a2130',
+    accent: '#2bccb4',
+    cards: 'raised',
+} as const;
+const plum = { ...kopi, name: 'Plum', page: '#15101f' } as const;
+/** What a request says about the list. */
+const listed = (call: number) => {
+    const { themes } = request.mock.calls[call][0].data as { themes?: string };
+    return themes === undefined ? null : (JSON.parse(themes) as { key: string; theme: unknown; add?: true }[]);
+};
+/** What waits for the server. */
+const waiting = () => (people().people[1].themes ?? {}) as Record<string, object>;
+const saved = { user: 1, at: 90, look: null };
+
+it('sends a new theme with the choice, and keeps it until the server has it', async () => {
+    const theme = await open({ ...saved, look: looks.harbour });
+    // No connection.
+    theme.addTheme(kopi);
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+    const [{ key }] = listed(0)!;
+    expect(listed(0)).toEqual([{ key, theme: kopi, add: true }]);
+    expect(waiting()).toEqual({ [key]: { theme: kopi, add: true } });
+    // The next page of a new load sends the same.
+    answers({ saved: true, at: 91, themes: [{ key, ...kopi }] });
+    await open({ ...saved, look: looks.harbour });
+    expect(listed(1)).toEqual(listed(0));
+    await settled();
+    expect(people().people[1]).toEqual({ at: 91 });
+});
+
+it('loses neither theme when two tabs add one at the same moment', async () => {
+    const one = await open({ ...saved, look: looks.harbour });
+    const two = await open({ ...saved, look: looks.harbour });
+    const ends: ((themes: object[]) => void)[] = [];
+    request.mockImplementation(
+        () =>
+            new Promise((done) =>
+                ends.push((themes) =>
+                    done({ status: 200, data: JSON.stringify({ saved: true, at: 90 + ends.length, themes }) }),
+                ),
+            ),
+    );
+    one.addTheme(kopi);
+    two.addTheme(plum);
+    const [first] = listed(0)!;
+    const second = listed(1)!.find(({ key }) => key !== first.key)!;
+    expect([first.theme, second.theme]).toEqual([kopi, plum]);
+    // The answer to the first knows nothing of the second, which goes on waiting.
+    ends[0]([{ key: first.key, ...kopi }]);
+    await vi.waitFor(() => expect(Object.keys(waiting())).toEqual([second.key]));
+    ends[1]([
+        { key: first.key, ...kopi },
+        { key: second.key, ...plum },
+    ]);
+    await vi.waitFor(() => expect(waiting()).toEqual({}));
+});
+
+it('goes on waiting with a theme that was edited after it was sent', async () => {
+    const theme = await open({ ...saved, look: looks.harbour });
+    let end!: (data: object) => void;
+    request.mockImplementationOnce(
+        () => new Promise((done) => (end = (data) => done({ status: 200, data: JSON.stringify(data) }))),
+    );
+    theme.addTheme(kopi);
+    const [{ key }] = listed(0)!;
+    theme.editTheme({ card: '#1a2131' });
+    end({ saved: true, at: 91, themes: [{ key, ...kopi }] });
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+    expect(listed(1)).toEqual([{ key, theme: { ...kopi, card: '#1a2131' } }]);
+    expect(Object.keys(waiting())).toEqual([key]);
+});
+
+/** So many themes of the account, with keys that no browser made here. */
+const many = (count: number) => Array.from({ length: count }, (_, index) => ({ key: `t${index}`, ...plum }));
+const parts = () => request.mock.calls.map((_, call) => listed(call) ?? []);
+const idle = () => new Promise((done) => setTimeout(done));
+
+it('keeps a theme that found no room, with the choice, until there is room for it', async () => {
+    const theme = await open({ ...saved, look: looks.harbour });
+    // As a_theme_without_a_place_in_the_list_is_no_choice_of_the_account in tests/accounts/look.rs has it.
+    request.mockImplementationOnce(({ data }) => {
+        const [{ key }] = JSON.parse(data.themes);
+        const answer = { saved: false, themes: many(20), full: [key] };
+        return Promise.resolve({ status: 200, data: JSON.stringify(answer) });
+    });
+    theme.addTheme(kopi);
+    await vi.waitFor(() => expect(Object.values(waiting())[0]).toHaveProperty('full'));
+    const [[key, kept]] = Object.entries(waiting());
+    expect(kept).toEqual({ theme: kopi, add: true, full: true, here: true });
+    expect(people().people[1]).toMatchObject({ at: 90, pending: true });
+    visit({ ...user, look: { ...saved, look: looks.harbour } });
+    await idle();
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(root.style.getPropertyValue('--s-canvas')).toBe(kopi.page);
+    // One is removed. The removal goes first, then the theme has its place, and then the choice is asked for.
+    answers({ saved: true, themes: [...many(20).slice(1), { key, ...kopi }] }, { saved: true, at: 91 });
+    theme.removeTheme({ key: 't0', ...plum });
+    await settled();
+    expect(listed(1)).toEqual([
+        { key: 't0', theme: null },
+        { key, theme: kopi, add: true },
+    ]);
+    expect(sends().map(({ look, over }) => [look !== undefined, over])).toEqual([
+        [true, null],
+        [false, null],
+        [true, 90],
+    ]);
+    expect(people().people[1]).toEqual({ at: 91 });
+});
+
+it('holds back a change of a theme that is there when the choice was refused, until somebody answers', async () => {
+    const mine = { key: 'a', ...kopi };
+    const chosen = async () => {
+        const theme = await import('./useTheme');
+        theme.chooseOwn(mine);
+        return kept();
+    };
+    localStorage.clear();
+    vi.resetModules();
+    const look = await chosen();
+    localStorage.clear();
+    const red = { ...look, dark: { ...look.dark, theme: { ...mine, accent: '#ab76f0' } } };
+    const list = [
+        { key: 'a', ...kopi, accent: '#ab76f0' },
+        { key: 'b', ...plum },
+    ];
+    const refused = { saved: false, at: 91, look: red, themes: [...list, { key: 'x', ...plum }], held: ['b', 'a'] };
+
+    for (const which of ['browser', 'account', 'off'] as const) {
+        localStorage.clear();
+        request.mockClear();
+        // Offline: an edit of the theme that shows, a removal and a new one. Nothing arrives.
+        const before = await open({ ...saved, look });
+        before.editTheme({ accent: '#7c7ff2' });
+        before.removeTheme({ key: 'b', ...plum });
+        before.addTheme(plum);
+        before.chooseOwn({ ...mine, accent: '#7c7ff2' });
+        await vi.waitFor(() => expect(people().people[1].themes).toBeDefined());
+        await idle();
+        request.mockClear();
+        answers(refused);
+        const theme = await open({ ...saved, look });
+        await vi.waitFor(() => expect(people().people[1].ask).toBe(true));
+        expect(sends()[0].over).toBe(90);
+        expect(waiting()).toEqual({
+            a: { theme: { ...kopi, accent: '#7c7ff2' }, held: true },
+            b: { theme: null, held: true },
+        });
+        // Not with the next page either, and not with another change of the list.
+        visit(user);
+        await idle();
+        expect(request).toHaveBeenCalledTimes(1);
+        answers({ saved: true, themes: list });
+        theme.renameTheme({ key: 'c', ...plum }, 'Teh');
+        await vi.waitFor(() => expect(Object.keys(waiting())).toEqual(['a', 'b']));
+        expect(listed(1)!.map((one) => one.key)).toEqual(['c']);
+
+        answers({ saved: true, at: 92, themes: list });
+        if (which === 'browser') {
+            theme.pickForAll('browser');
+            await settled();
+            expect(sends()[2].over).toBeNull();
+            expect(listed(2)!.map((one) => one.key)).toEqual(['a', 'b']);
+            await vi.waitFor(() => expect(people().people[1]).toEqual({ at: 92 }));
+        } else if (which === 'account') {
+            theme.pickForAll('account');
+            await settled();
+            expect(listed(2)).toBeNull();
+            expect(kept().dark.theme.accent).toBe('#ab76f0');
+            // Undo says it again, with what belongs to it.
+            answers({ saved: true, at: 93, themes: list });
+            theme.undoTheme();
+            await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(4));
+            expect(listed(3)!.map((one) => one.key)).toEqual(['a', 'b']);
+            expect(kept().dark.theme.accent).toBe('#7c7ff2');
+        } else {
+            await theme.followAccount(false);
+            await idle();
+            expect(request).toHaveBeenCalledTimes(2);
+            expect(people().people[1]).toEqual({ at: 91, off: true });
+        }
+    }
+});
+
+it('goes on with what was held back when both have the same theme after all', async () => {
+    localStorage.setItem('sokmo:look', JSON.stringify(looks.paper));
+    const themes = { b: { theme: null, held: true } };
+    localStorage.setItem('sokmo:account', JSON.stringify({ owner: 1, people: { 1: { at: 90, ask: true, themes } } }));
+    answers({ saved: true, themes: [] });
+    await open({ user: 1, at: 95, look: looks.paper });
+    await vi.waitFor(() => expect(people().people[1]).toEqual({ at: 95 }));
+    expect(listed(0)).toEqual([{ key: 'b', theme: null }]);
+});
+
+it('tries a theme without a place again when an answer shows that there is room', async () => {
+    vi.resetModules();
+    const { chooseOwn } = await import('./useTheme');
+    chooseOwn({ key: 'kopi', ...kopi });
+    const themes = {
+        kopi: { theme: kopi, add: true, full: true, here: true },
+        t1: { theme: { ...plum, name: 'Teh' } },
+    };
+    localStorage.setItem(
+        'sokmo:account',
+        JSON.stringify({ owner: 1, people: { 1: { at: 90, pending: true, themes } } }),
+    );
+    const list = many(19);
+    answers({ saved: true, themes: list }, { saved: true, at: 91, themes: [...list, { key: 'kopi', ...kopi }] });
+    await open({ ...saved, look: looks.harbour });
+    await vi.waitFor(() => expect(people().people[1]).toEqual({ at: 91 }));
+    expect(parts().map((part) => part.map(({ key }) => key))).toEqual([['t1'], ['kopi']]);
+    expect(sends().map(({ look }) => look !== undefined)).toEqual([false, true]);
+});
+
+it('does not take a choice that waits along with a change of the list', async () => {
+    const theme = await open({ ...saved, look: looks.harbour });
+    theme.chooseTheme('paper');
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+    await idle();
+    // Meanwhile another device chose Dark. Back online, a theme that does not show gets a name.
+    answers({ saved: true, themes: [] }, { saved: false, at: 95, look: looks.dark });
+    theme.renameTheme({ key: 'a', ...plum }, 'Teh');
+    await vi.waitFor(() => expect(people().people[1]).toEqual({ at: 95, ask: true }));
+    expect(sends()[1]).toEqual({ user: 1, over: null, themes: expect.any(String) });
+    expect(sends()[2]).toEqual({ user: 1, over: 90, look: expect.any(String) });
+    expect(idOf(sends()[2].look)).toBe('paper');
+});
+
+it('keeps the own theme from before where it was until the browser has it in the list', async () => {
+    const old = { ...(looks.harbour as object), own: kopi };
+    const key = 'old-0a0d141a21302bccb4r';
+    const store = window.localStorage;
+    const start = () => {
+        localStorage.setItem('sokmo:look', JSON.stringify(old));
+        localStorage.setItem('sokmo:account', JSON.stringify({ owner: 1, people: { 1: { at: 90, off: true } } }));
+    };
+    start();
+    // Full for the larger record of the account. The server does not answer either.
+    vi.stubGlobal('localStorage', {
+        getItem: (name: string) => store.getItem(name),
+        removeItem: (name: string) => store.removeItem(name),
+        setItem: (name: string, value: string) => {
+            if (name === 'sokmo:account') throw new DOMException('full', 'QuotaExceededError');
+            store.setItem(name, value);
+        },
+    });
+    await open({ ...saved, look: looks.harbour });
+    await idle();
+    expect(listed(0)).toEqual([{ key, theme: kopi, add: true }]);
+    expect(JSON.parse(store.getItem('sokmo:look')!).own).toEqual(kopi);
+    // The server has it: that is as good as the browser.
+    answers({ saved: true, themes: [{ key, ...kopi }] });
+    await open({ ...saved, look: looks.harbour });
+    await vi.waitFor(() => expect(JSON.parse(store.getItem('sokmo:look')!)).not.toHaveProperty('own'));
+    vi.unstubAllGlobals();
+
+    // With room it moves at once, and a second time adds nothing.
+    start();
+    request.mockClear();
+    await open({ ...saved, look: looks.harbour });
+    expect(kept()).not.toHaveProperty('own');
+    expect(waiting()).toEqual({ [key]: { theme: kopi, add: true } });
+    localStorage.setItem('sokmo:look', JSON.stringify(old));
+    await open({ ...saved, look: looks.harbour });
+    expect(Object.keys(waiting())).toEqual([key]);
+});
+
+it('says nothing about a theme that came and went before anything was sent', async () => {
+    const theme = await open({ ...saved, look: looks.harbour });
+    let end!: (data: object) => void;
+    request.mockImplementationOnce(
+        () => new Promise((done) => (end = (data) => done({ status: 200, data: JSON.stringify(data) }))),
+    );
+    theme.chooseTheme('dark');
+    theme.addTheme(kopi);
+    const [[key, one]] = Object.entries(waiting());
+    expect(one).toEqual({ theme: kopi, add: true, here: true });
+    // An edit leaves it a new one.
+    theme.editTheme({ card: '#1a2131' });
+    expect(waiting()[key]).toEqual({ theme: { ...kopi, card: '#1a2131' }, add: true, here: true });
+    theme.removeTheme({ key, ...kopi, card: '#1a2131' });
+    expect(waiting()).toEqual({});
+    // Dark shows again, and that is what was sent.
+    end({ saved: true, at: 91 });
+    await vi.waitFor(() => expect(people().people[1]).toEqual({ at: 91 }));
+    expect(parts()).toEqual([[]]);
+});
+
+it('sends a long list in parts that the server takes, the themes of the choice first', async () => {
+    const themes: Record<string, object> = {};
+    for (let index = 0; index < 400; index++) themes[`${index}`.padStart(32, 'a')] = { theme: null };
+    themes.kopi = { theme: kopi, add: true };
+    vi.resetModules();
+    const { chooseOwn } = await import('./useTheme');
+    chooseOwn({ key: 'kopi', ...kopi });
+    localStorage.setItem(
+        'sokmo:account',
+        JSON.stringify({ owner: 1, people: { 1: { at: 90, pending: true, themes } } }),
+    );
+    request.mockImplementation(({ data }) =>
+        Promise.resolve({
+            status: 200,
+            data: JSON.stringify({ saved: true, themes: [], ...(data.look && { at: 91 }) }),
+        }),
+    );
+    await open({ ...saved, look: looks.harbour });
+    await vi.waitFor(() => expect(people().people[1]).toEqual({ at: 91 }));
+    expect(parts().length).toBeGreaterThan(1);
+    expect(parts()[0][0].key).toBe('kopi');
+    expect(parts().flat()).toHaveLength(401);
+    for (const [{ data }] of request.mock.calls) expect(data.themes.length).toBeLessThanOrEqual(12_288);
+    // The choice goes once.
+    expect(sends().filter(({ look }) => look !== undefined)).toHaveLength(1);
+});
+
+it('asks once more and not for ever when an answer settles nothing', async () => {
+    const theme = await open({ ...saved, look: looks.harbour });
+    request.mockResolvedValue({ status: 200, data: JSON.stringify({ saved: false }) });
+    theme.chooseTheme('paper');
+    await idle();
+    await idle();
+    expect(request.mock.calls.length).toBeLessThanOrEqual(2);
+    expect(people().people[1]).toEqual({ at: 90, pending: true });
+});
+
+it('sends only the list when the theme that shows did not change, or stays in this browser', async () => {
+    const theme = await open({ ...saved, look: looks.harbour });
+    answers({ saved: true, themes: [] });
+    theme.renameTheme({ key: 'a', ...plum }, 'Teh');
+    expect(request.mock.calls[0][0].data).toEqual({ user: 1, over: null, themes: expect.any(String) });
+    expect(listed(0)).toEqual([{ key: 'a', theme: { ...plum, name: 'Teh' } }]);
+    await vi.waitFor(() => expect(waiting()).toEqual({}));
+    await theme.followAccount(false);
+    answers({ saved: true, themes: [] });
+    theme.addTheme(kopi);
+    expect(sends()[1].look).toBeUndefined();
+    expect(listed(1)).toHaveLength(1);
+    await vi.waitFor(() => expect(people().people[1]).toEqual({ at: 90, off: true }));
+    expect(kept().dark.theme.name).toBe('Kopi');
+});
+
+it('puts the own theme from before into the list, once, and saves the choice without it', async () => {
+    // As the version before the list wrote it, in the browser and in the account.
+    const old = { mode: 'dark', dark: { id: 'own', cards: null }, light: { id: 'paper', cards: null }, own: kopi };
+    const key = 'old-0a0d141a21302bccb4r';
+    answers({ saved: true, at: 91, themes: [{ key, ...kopi }] });
+    const theme = await open({ ...saved, look: old });
+    expect(root.style.getPropertyValue('--s-canvas')).toBe('#0a0d14');
+    expect(listed(0)).toEqual([{ key, theme: kopi, add: true }]);
+    expect(JSON.parse(sends()[0].look)).toMatchObject({ dark: { id: 'own', theme: { key, name: 'Kopi' } } });
+    expect(JSON.parse(sends()[0].look)).not.toHaveProperty('own');
+    expect(sends()[0].over).toBe(90);
+    await settled();
+    expect(people().people[1]).toEqual({ at: 91 });
+    visit(user);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(theme.sameLook(old, kept())).toBe(true);
+});
+
+it('keeps the own theme of either side when the browser and the account have another one', async () => {
+    const old = (own: object) => ({ mode: 'dark', dark: { id: 'own', cards: null }, own });
+    localStorage.setItem('sokmo:look', JSON.stringify(old(kopi)));
+    answers({ saved: true, themes: [] }, { saved: true, at: 91, themes: [] });
+    const theme = await open({ ...saved, look: old(plum) });
+    // It asks which one shows. The one of the browser is in the list already.
+    expect(people().people[1]).toMatchObject({ at: 90, ask: true });
+    expect(listed(0)!.map((one) => one.theme)).toEqual([kopi]);
+    await vi.waitFor(() => expect(waiting()).toEqual({}));
+    theme.pickForAll('browser');
+    expect(listed(1)!.map((one) => one.theme)).toEqual([plum]);
+    expect(kept().dark.theme.name).toBe('Kopi');
+});
+
+it('has nothing from before in the choice when the one of the account is taken', async () => {
+    const old = { mode: 'dark', dark: { id: 'own', cards: null }, own: plum };
+    localStorage.setItem('sokmo:look', JSON.stringify(looks.paper));
+    const theme = await open({ ...saved, look: old });
+    theme.pickForAll('account');
+    expect(kept().dark.theme.name).toBe('Plum');
+    expect(kept()).not.toHaveProperty('own');
+    expect(listed(0)!.map((one) => one.theme)).toEqual([plum]);
+});
+
+it('finds an own theme from before that only the account has, also when it does not show', async () => {
+    localStorage.setItem('sokmo:look', JSON.stringify(looks.harbour));
+    await open({ ...saved, look: { ...(looks.harbour as object), own: plum } });
+    expect(listed(0)!.map((one) => one.theme)).toEqual([plum]);
+    expect(idOf(sends()[0].look)).toBe('harbour');
+});
+
+it('does not bring back a theme from before that was removed here', async () => {
+    const key = 'old-0a0d141a21302bccb4r';
+    localStorage.setItem('sokmo:look', JSON.stringify({ ...(looks.harbour as object), own: kopi }));
+    localStorage.setItem(
+        'sokmo:account',
+        JSON.stringify({ owner: 1, people: { 1: { at: 90, themes: { [key]: { theme: null } } } } }),
+    );
+    await open({ ...saved, look: looks.harbour });
+    expect(listed(0)).toEqual([{ key, theme: null }]);
+});
+
+it('leaves a list that waits to the person who made it', async () => {
+    const theme = await open({ ...saved, look: looks.harbour });
+    theme.addTheme(kopi);
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+    visit({ ...guest, look: null }, 'post');
+    expect(root.style.getPropertyValue('--s-canvas')).toBe('');
+    visit({ auth: { user: { id: 2 } }, look: { user: 2, at: 0, look: null } });
+    expect(request).toHaveBeenCalledTimes(1);
+    visit({ ...user, look: { ...saved, look: looks.harbour } });
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+    expect(sends()[1].user).toBe(1);
+    expect(listed(1)!.map((one) => one.theme)).toEqual([kopi]);
+});
+
+it('leaves a list that waits also when the choice itself was saved', async () => {
+    const theme = await open({ ...saved, look: looks.harbour });
+    theme.removeTheme({ key: 'a', ...plum });
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+    visit({ ...guest, look: null }, 'post');
+    expect(waiting()).toEqual({ a: { theme: null } });
+});
+
+it('ends a list that waits when the account starts over', async () => {
+    const theme = await open({ user: 1, at: startedOver.at - 1, look: looks.harbour });
+    theme.addTheme(kopi);
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+    await open({ ...startedOver, user: 1 });
+    expect(people().people[1]).toEqual({ at: startedOver.at });
+    expect(request).toHaveBeenCalledTimes(1);
 });

@@ -2,22 +2,27 @@ import { useEffect, useState, type ReactNode } from 'react';
 
 import { AccountSwitch, WhichTheme } from '@/components/appearance/AccountTheme';
 import { Became, ColourField } from '@/components/appearance/ColourField';
-import { CopyTheme } from '@/components/appearance/CopyTheme';
-import { PasteTheme } from '@/components/appearance/PasteTheme';
+import { ExportTheme } from '@/components/appearance/ExportTheme';
+import { ImportTheme } from '@/components/appearance/ImportTheme';
+import { RenameTheme } from '@/components/appearance/RenameTheme';
 import { CardPicture, ThemePicture } from '@/components/appearance/ThemePicture';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { ChoiceBadge } from '@/components/ChoiceBadge';
 import { Field, TextInput } from '@/components/Field';
 import { Icon } from '@/components/Icon';
-import { Check, Clipboard, Moon, Plus, Sun } from '@/components/icons';
+import { Check, Copy, Download, Moon, Pencil, Plus, Sun, Trash, Upload } from '@/components/icons';
+import { Menu } from '@/components/Menu';
 import { Switch } from '@/components/SiteSettingsFields';
+import { useOwnThemes } from '@/hooks/useAccountTheme';
 import {
+    addTheme,
+    chooseOwn,
     chooseTheme,
     editTheme,
     ownTheme,
     pickedTheme,
-    takeTheme,
+    removeTheme,
     undoTheme,
     useLook,
     useTheme,
@@ -28,21 +33,26 @@ import { formatList, formatNumber } from '@/lib/format';
 import {
     cardStyles,
     derive,
-    isThemeName,
     movedAccent,
     readyAccents,
     readyThemes,
+    withoutKey,
     type CardStyle,
     type Move,
+    type OwnTheme,
     type Theme,
 } from '@/lib/theme';
+import { freeName, MOST_THEMES, nameProblem } from '@/lib/themeFile';
+import { notify } from '@/lib/toasts';
 
 const styleNames: Record<CardStyle, string> = { flat: 'Flat', outlined: 'Outlined', raised: 'Raised' };
 
-export default function Appearance() {
+export default function Appearance({ themes }: { themes: OwnTheme[] }) {
     const { state, base, theme, canUndo } = useLook();
     const [mode, setMode] = useTheme();
-    const [pasting, setPasting] = useState(false);
+    const [importing, setImporting] = useState(false);
+    const [exporting, setExporting] = useState<{ theme: Theme; own: boolean } | null>(null);
+    const [renaming, setRenaming] = useState<OwnTheme | null>(null);
     // The button is gone once it is pressed, so its place in the page goes on to the card it opened.
     const [started, setStarted] = useState(0);
     useEffect(() => {
@@ -51,9 +61,17 @@ export default function Appearance() {
         title.tabIndex = -1;
         title.focus();
     }, [started]);
-    const own = state[base].id === 'own';
+    const pick = state[base];
+    const own = pick.id === 'own';
     const device = mode === 'system';
-    const chosen = (id: string) => (device ? state.dark.id === id || state.light.id === id : state[base].id === id);
+    const mine = useOwnThemes(themes, state);
+    const names = mine.map((one) => one.name);
+    const full = mine.length >= MOST_THEMES;
+    const picked = device ? [state.dark, state.light] : [pick];
+    const start = (add: () => void) => {
+        add();
+        setStarted(started + 1);
+    };
     return (
         <SettingsLayout title="Appearance">
             <WhichTheme />
@@ -75,10 +93,17 @@ export default function Appearance() {
                             >
                                 Undo
                             </Button>
-                            <Button size="sm" variant="default" icon={Clipboard} onClick={() => setPasting(true)}>
-                                Paste
+                            <Button size="sm" variant="default" icon={Download} onClick={() => setImporting(true)}>
+                                Import
                             </Button>
-                            <CopyTheme theme={theme} />
+                            <Button
+                                size="sm"
+                                variant="default"
+                                icon={Upload}
+                                onClick={() => setExporting({ theme, own })}
+                            >
+                                Export
+                            </Button>
                         </div>
                     }
                 />
@@ -90,28 +115,94 @@ export default function Appearance() {
                     {readyThemes.map(({ id, ...ready }) => (
                         <Tile
                             key={id}
-                            on={chosen(id)}
+                            on={picked.some((one) => one.id === id)}
                             theme={{ ...ready, accent: state.accent ?? ready.accent }}
                             badge={id === 'raised'}
                             onClick={() => chooseTheme(id)}
                         />
                     ))}
-                    {state.own ? (
-                        <Tile on={chosen('own')} theme={state.own} own onClick={() => chooseTheme('own')} />
-                    ) : (
-                        <button
-                            type="button"
-                            onClick={() => {
-                                ownTheme();
-                                setStarted(started + 1);
-                            }}
-                            className="ui-press focus-inset flex min-h-32 flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-line-strong p-2 text-[13px] font-medium text-fg-2 hover:bg-hover hover:text-fg"
-                        >
-                            <Plus size={20} aria-hidden="true" className="text-fg-muted" />
-                            Make your own
-                        </button>
-                    )}
+                    <button
+                        type="button"
+                        disabled={full}
+                        onClick={() => start(() => ownTheme(freeName('My theme', names)))}
+                        className="ui-press focus-inset flex min-h-32 flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-line-strong p-2 text-[13px] font-medium text-fg-2 enabled:hover:bg-hover enabled:hover:text-fg disabled:text-fg-muted"
+                    >
+                        <Plus size={20} aria-hidden="true" className="text-fg-muted" />
+                        Make your own
+                    </button>
                 </div>
+                {mine.length > 0 && (
+                    <>
+                        <div className="flex items-baseline justify-between gap-3 px-4 pt-5 pb-2">
+                            <h3 id="mine" className="text-[13px] font-medium">
+                                Your themes
+                            </h3>
+                            {mine.length > 1 && (
+                                <span className="nums text-[12px] text-fg-muted">
+                                    {mine.length} of {MOST_THEMES}
+                                </span>
+                            )}
+                        </div>
+                        {mine.length > MOST_THEMES && (
+                            <p role="status" className="px-4 pb-2.5 text-[12.5px] text-attention-fg">
+                                Your account keeps {MOST_THEMES}. Remove {formatNumber(mine.length - MOST_THEMES)}, or
+                                the newest stays only in this browser.
+                            </p>
+                        )}
+                        <div
+                            role="group"
+                            aria-labelledby="mine"
+                            className="grid grid-cols-2 gap-2.5 px-4 min-[1200px]:grid-cols-3"
+                        >
+                            {mine.map((one) => (
+                                <div key={one.key} className="relative grid min-w-0">
+                                    <Tile
+                                        on={picked.some((now) => now.id === 'own' && now.theme.key === one.key)}
+                                        theme={one}
+                                        own
+                                        onClick={() => chooseOwn(one)}
+                                    />
+                                    <Menu
+                                        label={`More for ${one.name}`}
+                                        className="absolute! right-1.5 bottom-[7px]"
+                                        items={[
+                                            { label: 'Rename', icon: Pencil, onSelect: () => setRenaming(one) },
+                                            {
+                                                label: 'Make a copy',
+                                                icon: Copy,
+                                                disabled: full,
+                                                detail: full ? `You have ${MOST_THEMES} themes.` : undefined,
+                                                onSelect: () =>
+                                                    start(() =>
+                                                        addTheme({
+                                                            ...withoutKey(one),
+                                                            name: freeName(one.name, names),
+                                                        }),
+                                                    ),
+                                            },
+                                            {
+                                                label: 'Export',
+                                                icon: Upload,
+                                                onSelect: () => setExporting({ theme: one, own: true }),
+                                            },
+                                            {
+                                                label: 'Remove',
+                                                icon: Trash,
+                                                danger: true,
+                                                onSelect: () => {
+                                                    const back = removeTheme(one);
+                                                    notify('success', `Removed ${one.name}.`, {
+                                                        action: { label: 'Undo', onSelect: back },
+                                                    });
+                                                },
+                                            },
+                                        ]}
+                                    />
+                                </div>
+                            ))}
+                        </div>
+                    </>
+                )}
                 <div className="flex flex-col gap-4 px-4 pt-4 pb-4">
                     <Switch
                         label="Follow this device"
@@ -127,7 +218,15 @@ export default function Appearance() {
                 </div>
             </Card>
             <div className="grid min-w-0 gap-3.5 min-[1400px]:grid-cols-2">
-                {own ? <OwnTheme theme={theme} /> : <Accent theme={theme} />}
+                {own ? (
+                    <OwnTheme
+                        key={pick.theme.key}
+                        theme={theme}
+                        others={mine.filter((one) => one.key !== pick.theme.key).map((one) => one.name)}
+                    />
+                ) : (
+                    <Accent theme={theme} />
+                )}
                 <Card as="section" aria-labelledby="cards">
                     <CardHeader id="cards" title="Cards" />
                     <div role="group" aria-labelledby="cards" className="grid grid-cols-3 gap-2.5 px-4 pt-1 pb-4">
@@ -145,7 +244,13 @@ export default function Appearance() {
                     )}
                 </Card>
             </div>
-            <PasteTheme open={pasting} onClose={() => setPasting(false)} onUse={takeTheme} />
+            <ImportTheme open={importing} onClose={() => setImporting(false)} names={names} onAdd={addTheme} />
+            <RenameTheme theme={renaming} names={names} onClose={() => setRenaming(null)} />
+            <ExportTheme
+                theme={exporting?.theme ?? null}
+                own={exporting?.own ?? false}
+                onClose={() => setExporting(null)}
+            />
         </SettingsLayout>
     );
 }
@@ -167,9 +272,15 @@ function Choice({ on, onClick, children }: { on: boolean; onClick: () => void; c
     );
 }
 
-function Name({ on, children }: { on: boolean; children: ReactNode }) {
+function Name({ on, menu = false, children }: { on: boolean; menu?: boolean; children: ReactNode }) {
     return (
-        <span className="flex min-h-7 items-center gap-1.5 px-1 pt-1.5">
+        <span
+            className={cn(
+                'flex items-center gap-1.5 px-1 pt-1.5',
+                // Room for the button of the menu, which stands beside it and not in it.
+                menu ? 'min-h-[34px] pr-[34px] pointer-coarse:min-h-10 pointer-coarse:pr-10' : 'min-h-7',
+            )}
+        >
             <span
                 className={cn(
                     'flex min-w-0 flex-1 items-center gap-1.5 text-[13px] font-medium',
@@ -208,9 +319,12 @@ function Tile({
     return (
         <Choice on={on} onClick={onClick}>
             <ThemePicture theme={theme} own={own} />
-            <Name on={on}>
-                <When size={14} aria-hidden="true" className="shrink-0 text-fg-muted" />
-                <span className="-my-1 truncate py-1">{theme.name}</span>
+            <Name on={on} menu={own}>
+                {/* An own theme has a button there too, so on a phone its name needs the room. */}
+                <When size={14} aria-hidden="true" className={cn('shrink-0 text-fg-muted', own && 'max-sm:hidden')} />
+                <span title={theme.name} className="-my-1 truncate py-1">
+                    {theme.name}
+                </span>
                 <span className="sr-only">, {theme.base}</span>
             </Name>
             {badge && (
@@ -324,7 +438,7 @@ const because: Record<Move['why'], string> = {
     apart: 'so that cards stand out',
 };
 
-function OwnTheme({ theme }: { theme: Theme }) {
+function OwnTheme({ theme, others }: { theme: Theme; others: string[] }) {
     const { moved, text } = derive(theme, true);
     const [name, setName] = useState(theme.name);
     const [shown, setShown] = useState(theme.name);
@@ -345,7 +459,7 @@ function OwnTheme({ theme }: { theme: Theme }) {
                 beside
             />
             <div className="flex flex-col gap-4 px-4 pt-1.5 pb-4">
-                <Field label="Name" error={isThemeName(name) ? undefined : 'Use 1 to 40 letters, numbers and spaces.'}>
+                <Field label="Name" error={name === theme.name ? undefined : nameProblem(name, others)}>
                     {({ id, describedBy, invalid }) => (
                         <TextInput
                             id={id}
@@ -356,7 +470,7 @@ function OwnTheme({ theme }: { theme: Theme }) {
                             autoComplete="off"
                             onChange={(event) => {
                                 setName(event.target.value);
-                                if (isThemeName(event.target.value)) {
+                                if (!nameProblem(event.target.value, others)) {
                                     setShown(event.target.value);
                                     editTheme({ name: event.target.value }, 'name');
                                 }

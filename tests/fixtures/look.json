@@ -6,19 +6,20 @@
         "instead": {
             "id": "harbour",
             "cards": "flat"
+        },
+        "theme": {
+            "key": "3f2a9c51d07e4b6688a1c0de55aa9001",
+            "name": "Zoë's plum",
+            "base": "dark",
+            "page": "#3a2f55",
+            "card": "#3b3056",
+            "accent": "#c58af9",
+            "cards": "raised"
         }
     },
     "light": {
         "id": "paper",
         "cards": "flat"
-    },
-    "own": {
-        "name": "Zoë's plum",
-        "base": "dark",
-        "page": "#3a2f55",
-        "card": "#3b3056",
-        "accent": "#c58af9",
-        "cards": "raised"
     },
     "accent": "#ab76f0",
     "paint": {
