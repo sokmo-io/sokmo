@@ -5,9 +5,11 @@ use laravel::prelude::*;
 use laravel::queue::{Queueable, job};
 use sokmo_engine::agent::{MIGRATE_LIVE_AGENT, SITE_ANSWER_AGENT};
 use sokmo_engine::database::DatabaseKind;
+use std::sync::Arc;
+
 use sokmo_engine::{
-    Cause, DeployOptions, DeployOutcome, DeployPlan, LiveRelease, PlannedStep, Release as EngineRelease,
-    RollbackOutcome, RollbackPlan, run_deploy, run_rollback,
+    Cause, DeployOptions, DeployOutcome, DeployPlan, Finding, HealthChecker, HealthError, HealthResponse, LiveRelease,
+    PlannedStep, Release as EngineRelease, RollbackOutcome, RollbackPlan, run_deploy, run_rollback,
 };
 
 use crate::actions;
@@ -136,6 +138,12 @@ impl RunDeployment {
         let mut options = Box::pin(options(&config, &server, &site, own, &*dns)).await;
         options.never_worked = actions::releases::never_worked(&site).await?;
         options.built_here = actions::server_builds::packed(deployment.id).await?;
+        let health = SiteHealth {
+            health: remote.health(),
+            dns: &*dns,
+            server: &server,
+            site: &site,
+        };
         let result = match ready {
             Err(error) => Err(error),
             Ok(connection) if is_rollback => {
@@ -144,7 +152,7 @@ impl RunDeployment {
                     connection, &server, &site, &release,
                 ))
                 .await;
-                Box::pin(rollback(connection, &*remote, options, &site, &release, &mut sink)).await
+                Box::pin(rollback(connection, &health, options, &site, &release, &mut sink)).await
             }
             Ok(connection) => match Box::pin(actions::backups::give_way(&*remote, &resolver, &site)).await? {
                 Some(server) => Err(format!(
@@ -158,7 +166,7 @@ impl RunDeployment {
                     .await;
                     Box::pin(deploy(
                         connection,
-                        &*remote,
+                        &health,
                         &github,
                         options,
                         &site,
@@ -269,9 +277,11 @@ impl RunDeployment {
             {
                 Some("app".to_owned())
             }
-            Cause::Unknown => None,
+            // Not the app and not the server. The finding says it.
+            Cause::Domain(_) | Cause::Unknown => None,
         };
-        let findings = cause.as_ref().map(|_| ending.cause.findings().to_vec());
+        let known = cause.is_some() || matches!(ending.cause, Cause::Domain(_));
+        let findings = known.then(|| ending.cause.findings().to_vec());
         update!(deployment {
             previous_release_id,
             status: ending.status,
@@ -383,7 +393,7 @@ type Run = Result<(Ending, laravel::Result<()>), String>;
 
 async fn deploy(
     connection: &Connection,
-    remote: &dyn Remote,
+    health: &dyn HealthChecker,
     github: &GitHub,
     options: DeployOptions,
     site: &Site,
@@ -421,11 +431,10 @@ async fn deploy(
         DeployPlan::new(&connection.target, target, engine_release, options).map_err(|error| error.to_string())?;
     sink.plan(plan.steps()).await?;
 
-    let health = remote.health();
     let (observer, events) = step_log::channel();
     let engine = async {
         let mut observer = observer;
-        run_deploy(&plan, &*connection.runner, &*health, &mut observer).await
+        run_deploy(&plan, &*connection.runner, health, &mut observer).await
     };
     let (outcome, stored) = tokio::join!(engine, step_log::record(events, sink));
 
@@ -482,7 +491,7 @@ async fn look_for(connection: &Connection, site: &Site, release: &Release) -> Re
 
 async fn rollback(
     connection: &Connection,
-    remote: &dyn Remote,
+    health: &dyn HealthChecker,
     options: DeployOptions,
     site: &Site,
     release: &Release,
@@ -502,11 +511,10 @@ async fn rollback(
         RollbackPlan::new(&connection.target, target, &release.folder(), options).map_err(|error| error.to_string())?;
     sink.plan(plan.steps()).await?;
 
-    let health = remote.health();
     let (observer, events) = step_log::channel();
     let engine = async {
         let mut observer = observer;
-        run_rollback(&plan, &*connection.runner, &*health, &mut observer).await
+        run_rollback(&plan, &*connection.runner, health, &mut observer).await
     };
     let (outcome, stored) = tokio::join!(engine, step_log::record(events, sink));
 
@@ -533,6 +541,29 @@ async fn rollback(
     };
 
     Ok((ending, stored))
+}
+
+/// The health check of a deploy. It looks at the domain only after a check failed, because its record can have changed
+/// since the deploy began.
+struct SiteHealth<'a> {
+    health: Arc<dyn HealthChecker>,
+    dns: &'a dyn dns::Resolver,
+    server: &'a Server,
+    site: &'a Site,
+}
+
+#[async_trait::async_trait]
+impl HealthChecker for SiteHealth<'_> {
+    async fn check(&self, url: &str) -> Result<HealthResponse, HealthError> {
+        self.health.check(url).await
+    }
+
+    async fn domain_problem(&self) -> Option<Finding> {
+        let addresses = self.server.public_addresses();
+        let found = dns::status(self.dns, &self.site.domain, &addresses).await.ok()?;
+        let away = actions::site_domains::leads_away(self.site, found).await;
+        Some(actions::site_domains::domain_finding(&away.ok()??))
+    }
 }
 
 /// Lets the engine ask the app itself, so that another server cannot answer for it. An older agent cannot.

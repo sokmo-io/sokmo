@@ -7,6 +7,14 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+**A deploy says when the domain does not lead to the server yet.** The check at the end of a deploy opens the public
+address, so the first deploy failed for everybody who had not set the DNS record yet, and the site was "down" with an
+app that worked. The window before the deploy now says it, with the record to add and **Check again**. You can deploy
+all the same. When such a deploy fails, Sokmo looks at the domain once more, and the reason is the domain and not the
+app. When only some records lead to another server, it names the ones to remove. Nothing warns behind Cloudflare or
+your own proxies, for an address at sslip.io, for a site that is up, or when the DNS does not answer
+([#907](https://github.com/sokmo-io/sokmo/issues/907)).
+
 **A private link of the installer that no longer works says so.** The link for the first account works once, for 24
 hours. Whoever came back the next day saw "Page not found" and looked for a fault in the domain. Now a page says that
 the link no longer works. It has the command that shows the newest link, and the one that makes a new link. It looks

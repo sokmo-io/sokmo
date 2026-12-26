@@ -11,6 +11,8 @@ import { stepName } from '@/lib/status';
 import type { BuildsOn } from '@/types/models';
 import { panelConnected, panelUnavailable } from '@/lib/panelConnection';
 
+import { DomainAway } from './DomainAway';
+
 interface Plan {
     name: string;
     site: string;
@@ -42,12 +44,16 @@ export function previewDeploy(id: string, sha?: string, releaseId?: number) {
 
 export function DeployDialog() {
     const [target, setTarget] = useState<{ id: string; sha?: string; releaseId?: number } | null>(null);
+    // The domain is looked up again each time the dialog opens, and its answer stays while it closes.
+    const [asked, setAsked] = useState({ site: '', times: 0 });
     const [plan, setPlan] = useState<Plan | null>(null);
     const [error, setError] = useState('');
     const [busy, setBusy] = useState(false);
     useEffect(() => {
         function open(event: Event) {
-            setTarget((event as CustomEvent).detail);
+            const { detail } = event as CustomEvent<NonNullable<typeof target>>;
+            setTarget(detail);
+            setAsked(({ times }) => ({ site: detail.id, times: times + 1 }));
             setPlan(null);
             setError('');
         }
@@ -190,6 +196,7 @@ export function DeployDialog() {
                     </div>
                 )
             )}
+            {asked.site && <DomainAway key={asked.times} site={asked.site} shown={plan !== null} />}
             <FormAlert messages={[error]} />
             <ActionBar cancel={close} busy={busy} focusCancel>
                 <Button icon="rocket" disabled={!plan} loading={busy} onClick={confirm}>

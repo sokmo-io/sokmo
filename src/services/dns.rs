@@ -227,6 +227,11 @@ impl DnsStatus {
             addresses,
         }
     }
+
+    /// Some of the records lead here, and others somewhere else.
+    pub fn partly(&self) -> bool {
+        !self.wrong.is_empty() && self.wrong.len() < self.addresses.len()
+    }
 }
 
 /// Compares the A and AAAA records of `domain` with the addresses of the server.

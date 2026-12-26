@@ -1304,7 +1304,7 @@ pub struct Deployment {
     pub actor: String,
     /// The state.
     pub status: DeploymentStatus,
-    /// The likely cause, server or app, when known.
+    /// The likely cause, server or app, when known. A domain that leads elsewhere is only in the findings.
     pub cause: Option<String>,
     /// A person stopped its build. Then `failed` is no fault.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
