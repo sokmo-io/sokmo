@@ -28,6 +28,8 @@ import { checkDomain, domainFrom } from '@/lib/validate';
 import type { DomainCheck, DomainRole, SiteArrival, SiteDetail, SiteDomains } from '@/types/models';
 
 const EVERY = 15_000;
+const CLOUDFLARE_GUIDE =
+    'https://github.com/sokmo-io/sokmo/blob/main/docs/domains.md#a-site-behind-cloudflare-or-another-proxy';
 /** How long a failed change stays on the page. */
 const FAILED_FOR = 24 * 60 * 60_000;
 
@@ -119,6 +121,12 @@ export function domainLook(
                 help: `${check.advice ?? ''}${all ? ' Behind a proxy, turn the proxy off until the domain is live.' : ''}`,
             };
         }
+        case 'circles':
+            return {
+                tone: 'warn',
+                label: 'Goes in circles',
+                help: 'The likely cause is the SSL/TLS mode at Cloudflare: it asks the server over HTTP, and the server sends visitors to HTTPS again. Set it to “Full (strict)”. If it is set already, look for a redirect rule there.',
+            };
         case 'certificate':
             if (check.certificate) {
                 return {
@@ -411,6 +419,7 @@ export function SiteDomainsCard({
                     })}
                 </ul>
                 <DefaultSiteRow site={site} />
+                {arrival && canManage && <CloudflareMode arrival={arrival} checks={rows ? {} : checks} />}
                 {arrival && canManage && <ArrivalRow site={site} arrival={arrival} />}
                 {domains && (
                     <>
@@ -454,6 +463,27 @@ export function SiteDomainsCard({
             </Card>
             {arrival && <ArrivalCard site={site} arrival={arrival} canManage={canManage} />}
         </>
+    );
+}
+
+/** One line for all domains that go through Cloudflare. In `checks`, one that goes in circles says it already. */
+function CloudflareMode({ arrival, checks }: { arrival: SiteArrival; checks: Record<string, DomainCheck> }) {
+    const said = arrival.domains.some(({ name }) => checks[name]?.state === 'circles');
+    if (said || !arrival.domains.some(({ behind }) => behind === 'cloudflare')) return null;
+    return (
+        <div className="flex min-h-11 items-center gap-3 border-t border-line-muted px-4 py-2 text-[12px] leading-4 text-fg-muted">
+            <p className="min-w-0 flex-1 text-pretty">
+                Once the server has a certificate, set SSL/TLS at Cloudflare to “Full (strict)”.
+            </p>
+            <a
+                href={CLOUDFLARE_GUIDE}
+                target="_blank"
+                rel="noreferrer"
+                className="tap-compact shrink-0 rounded-sm text-[12.5px] text-accent-fg underline-offset-4 hover:underline pointer-coarse:-my-2.5 pointer-coarse:py-2.5"
+            >
+                Why<span className="sr-only"> Cloudflare needs this mode</span>
+            </a>
+        </div>
     );
 }
 

@@ -116,6 +116,19 @@ pub fn time_to_connect(until: Instant) -> Duration {
 pub struct PublicHost(Option<(String, Vec<SocketAddr>)>);
 
 impl PublicHost {
+    /// This name at these addresses, whatever the DNS says about it now. None when one of them is not public.
+    pub fn at(name: &str, addresses: &[IpAddr]) -> Option<Self> {
+        let public = !addresses.is_empty() && addresses.iter().all(|address| is_public_ip(*address));
+        // With port 0 the client takes the one of the URL: 80 for http, 443 for https.
+        let addresses = addresses.iter().map(|address| SocketAddr::new(*address, 0));
+        public.then(|| Self(Some((name.to_owned(), first_few(addresses)))))
+    }
+
+    /// The addresses that a request tries, in this order. None for a URL that has an address and no name.
+    pub fn addresses(&self) -> impl Iterator<Item = IpAddr> + '_ {
+        self.0.iter().flat_map(|(_, found)| found.iter().map(SocketAddr::ip))
+    }
+
     /// The request goes only to an address that was checked, without a second lookup. When one takes no connection,
     /// the client tries the next. `until` is when the whole request has to be done. A lookup that belongs to the same
     /// limit has used some of the time already.
@@ -321,6 +334,21 @@ mod tests {
         }
         assert!(!gives_credentials("10.0.0.4".parse().unwrap()));
         assert!(!gives_credentials("169.254.7.7".parse().unwrap()));
+    }
+
+    #[test]
+    fn a_name_is_asked_only_at_a_public_address() {
+        let address =
+            |host: Option<PublicHost>| host.and_then(|host| host.0).map(|(name, found)| (name, found[0].ip()));
+        let public: IpAddr = "203.0.113.7".parse().unwrap();
+        let expected = Some(("shop.example.com".to_owned(), public));
+        assert_eq!(address(PublicHost::at("shop.example.com", &[public])), expected);
+        for ip in ["127.0.0.1", "10.0.0.4", "169.254.169.254", "::1"] {
+            let private = ip.parse().unwrap();
+            assert!(PublicHost::at("shop.example.com", &[private]).is_none(), "{ip}");
+            assert!(PublicHost::at("shop.example.com", &[public, private]).is_none(), "{ip}");
+        }
+        assert!(PublicHost::at("shop.example.com", &[]).is_none());
     }
 
     fn checked(name: &str, addresses: &[SocketAddr]) -> PublicHost {

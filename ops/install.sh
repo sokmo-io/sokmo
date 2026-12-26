@@ -437,6 +437,9 @@ is_cloudflare() {
 # The addresses among the lines $2 of the same family as $1.
 like() { if [[ $1 == *:* ]]; then grep : <<<"$2"; else grep -F . <<<"$2"; fi || true; }
 
+# "Full (strict)" needs a certificate on this server, and with "Flexible" the panel does not open. So the order counts.
+cloudflare_order='At Cloudflare, do this in order: set the record to "DNS only", wait until the panel opens, choose "Full (strict)" under SSL/TLS, Overview, Configure, and only then turn the proxy on. With "Flexible" the panel goes in circles and does not open.'
+
 # Says where $domain leads, and keeps it in `leads` for the end. Returns 1 when that is not this server, as far as this
 # server can know, and 2 when the DNS did not answer.
 # `other` is an address that this server does not have. `unsure` is one that it cannot judge, because it knows no public
@@ -493,6 +496,7 @@ check_dns() {
         leads=cloudflare
         passed "Goes through Cloudflare $dim($proxy)$reset"
         note ' ' "Make sure that it leads to this server there${server_address:+: $server_address}."
+        note ' ' "$cloudflare_order"
     fi
 }
 
@@ -747,7 +751,8 @@ show_address() {
         here) passed "$domain leads to this server" ;;
         both) beware "$domain leads to this server, and also to $other, which this server does not have. Compare it with the addresses at your provider. If it is another server, correct that record." ;;
         partly) beware "$domain leads to this server, and also to $unsure. Sokmo could not check that one, because this server does not know a public $family address of its own. Compare it with the one at your provider." ;;
-        cloudflare) beware "Sokmo could not check whether $domain leads here, because it goes through Cloudflare. Its record there must lead to $address." ;;
+        cloudflare) beware "Sokmo could not check whether $domain leads here, because it goes through Cloudflare. Its record there must lead to $address."
+            note ' ' "$cloudflare_order" ;;
         private) beware "Sokmo could not check whether $domain leads here. It leads to $unsure, and this server does not know a public $family address of its own. Compare it with the one at your provider." ;;
         unknown) beware "Sokmo could not check in the DNS whether $domain leads here. Its record must lead to $address." ;;
         *) beware "$domain does not lead here yet. Correct its DNS first${server_address:+: this server is $server_address}. If that takes longer than a day, run the same line again for a new link." ;;

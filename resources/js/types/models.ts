@@ -1190,7 +1190,7 @@ export interface CertificateReason {
 
 /** What a visitor of one domain meets now, and the DNS records it needs. */
 export interface DomainCheck extends DnsFacts {
-    state: 'waiting' | 'elsewhere' | 'proxied' | 'certificate' | 'refused' | 'live' | 'unknown';
+    state: 'waiting' | 'elsewhere' | 'proxied' | 'circles' | 'certificate' | 'refused' | 'live' | 'unknown';
     behind?: InFront | null;
     /** It answers through Cloudflare, and nothing says that this server gave the answer. */
     hidden?: boolean;

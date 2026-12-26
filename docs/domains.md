@@ -38,6 +38,14 @@ trusts `127.0.0.1` as its proxy, as it does without Cloudflare.
 Add only addresses that are yours. Whoever is in the list may say who a visitor is. With a private network, such as
 `10.0.0.0/16`, that is every machine in it.
 
+**At Cloudflare, set SSL/TLS to "Full (strict)".** You find it under **SSL/TLS** → **Overview** → **Configure**, as the
+**Encryption mode**. Cloudflare then asks your server over HTTPS and checks its certificate. With **Flexible**, it asks
+over HTTP. Your server sends everybody from HTTP to HTTPS, so visitors go in circles and see "too many redirects". Sokmo
+says "Goes in circles" under **Domains** when the answers of Cloudflare and of your server show it.
+
+**Before the server has a certificate for the domain**, "Full (strict)" gives error 525. Set the record at Cloudflare to
+**DNS only** first. When Sokmo shows the domain as **Live**, turn the proxy on, with the mode "Full (strict)".
+
 **To make a domain behind Cloudflare the main one**, set its record at Cloudflare to **DNS only** first. Cloudflare hides
 which server a domain leads to, and an old server can answer as well as the new one. When the record leads straight to your
 server, **Make main** works. Turn the proxy on again when the change is done. The same goes for a domain that redirects:
@@ -45,8 +53,13 @@ Cloudflare can do that by itself. **Undo** needs the step too when the old main 
 
 ## Visitors see "too many redirects"
 
-Open the site's **Settings**. Under **Domains**, open the menu of the old domain and choose **Show the same site**. The
-circle ends for everybody, without a visit to their browser settings.
+**At a domain behind Cloudflare**, look under **Domains** in the site's **Settings**. When it says "Goes in circles", set
+SSL/TLS at Cloudflare to "Full (strict)", as [above](#a-site-behind-cloudflare-or-another-proxy). When it is set already,
+look at Cloudflare under **Rules** for a redirect that leads an address to itself: from outside, both look the same.
+The switch **Always Use HTTPS** there is neither the cause nor the repair.
+
+**After a change of the main domain**, open the site's **Settings**. Under **Domains**, open the menu of the old domain and
+choose **Show the same site**. The circle ends for everybody, without a visit to their browser settings.
 
 An app in Rust or Go also needs the address without `www` in `APP_URL`, or it refuses that name. You change it under
 **Environment**.
