@@ -10,13 +10,16 @@ use laravel::model::{create, row};
 use laravel::prelude::*;
 use serde::Deserialize;
 use serde_json::json;
+use tokio::time::{Instant, timeout_at};
 use url::{Host, Url};
 
 use crate::models::OAuthClient;
 use crate::notifications::{is_local_name, is_public_ip};
 use crate::services::dns::Resolver;
+use crate::services::public_http::{first_few, time_to_connect};
 
 const DOCUMENT_LIMIT: usize = 64 * 1024;
+const DOCUMENT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The longest address of an app that registers now. Real ones have about a hundred characters.
 const ADDRESS_LIMIT: usize = 2048;
@@ -187,7 +190,8 @@ impl OAuthClient {
 
 #[async_trait]
 pub trait MetadataFetcher: Send + Sync {
-    async fn fetch(&self, url: Url, address: SocketAddr) -> Option<(Vec<u8>, String)>;
+    /// The caller gives up at `until`.
+    async fn fetch(&self, url: Url, addresses: &[SocketAddr], until: Instant) -> Option<(Vec<u8>, String)>;
 }
 
 struct HttpsFetcher;
@@ -199,12 +203,13 @@ async fn fetcher() -> laravel::Result<HttpsFetcher> {
 
 #[async_trait]
 impl MetadataFetcher for HttpsFetcher {
-    async fn fetch(&self, url: Url, address: SocketAddr) -> Option<(Vec<u8>, String)> {
+    async fn fetch(&self, url: Url, addresses: &[SocketAddr], until: Instant) -> Option<(Vec<u8>, String)> {
         let client = reqwest::Client::builder()
             .https_only(true)
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
-            .resolve(url.host_str()?, address)
+            .connect_timeout(time_to_connect(until))
+            .resolve_to_addrs(url.host_str()?, addresses)
             .build()
             .ok()?;
         let mut response = client.get(url).header("accept", "application/json").send().await.ok()?;
@@ -253,7 +258,12 @@ fn max_age(cache: &str) -> i64 {
         .clamp(300, 86400)
 }
 
-async fn document(id: &str, dns: &dyn Resolver, fetcher: &dyn MetadataFetcher) -> Option<(Metadata, i64)> {
+async fn document(
+    id: &str,
+    dns: &dyn Resolver,
+    fetcher: &dyn MetadataFetcher,
+    until: Instant,
+) -> Option<(Metadata, i64)> {
     let (_, suffix) = authority(id)?;
     let path = suffix.split('?').next()?;
     if !path.starts_with('/')
@@ -276,8 +286,12 @@ async fn document(id: &str, dns: &dyn Resolver, fetcher: &dyn MetadataFetcher) -
     if !addresses.iter().copied().all(is_public_ip) {
         return None;
     }
-    let address = SocketAddr::new(*addresses.first()?, url.port_or_known_default()?);
-    let (body, cache) = fetcher.fetch(url, address).await?;
+    let port = url.port_or_known_default()?;
+    let addresses = first_few(addresses.into_iter().map(|address| SocketAddr::new(address, port)));
+    if addresses.is_empty() {
+        return None;
+    }
+    let (body, cache) = fetcher.fetch(url, &addresses, until).await?;
     if body.len() > DOCUMENT_LIMIT {
         return None;
     }
@@ -301,8 +315,8 @@ pub async fn resolve(
     {
         return Ok(Some(client));
     }
-    let Ok(Some((metadata, ttl))) = tokio::time::timeout(Duration::from_secs(5), document(id, dns, fetcher)).await
-    else {
+    let until = Instant::now() + DOCUMENT_TIMEOUT;
+    let Ok(Some((metadata, ttl))) = timeout_at(until, document(id, dns, fetcher, until)).await else {
         return Ok(None);
     };
     let Ok(name) = metadata.validate(true) else {
@@ -372,12 +386,14 @@ mod tests {
     }
     #[tokio::test]
     async fn metadata_never_contacts_a_private_address_or_accepts_a_substituted_identity() {
+        const LOOKUP: Duration = Duration::from_millis(80);
         struct TestNetwork;
 
         #[async_trait]
         impl Resolver for TestNetwork {
             async fn addresses(&self, name: &str) -> laravel::Result<Vec<std::net::IpAddr>> {
-                let mut ips = vec![std::net::IpAddr::from([1, 1, 1, 1])];
+                tokio::time::sleep(LOOKUP).await;
+                let mut ips = vec![std::net::IpAddr::from([1, 1, 1, 1]), [1, 0, 0, 1].into()];
                 if name == "mixed.example" {
                     ips.push(std::net::IpAddr::from([192, 168, 0, 1]));
                 }
@@ -387,9 +403,14 @@ mod tests {
 
         #[async_trait]
         impl MetadataFetcher for TestNetwork {
-            async fn fetch(&self, url: Url, address: SocketAddr) -> Option<(Vec<u8>, String)> {
+            async fn fetch(&self, url: Url, addresses: &[SocketAddr], until: Instant) -> Option<(Vec<u8>, String)> {
                 assert_eq!(url.host_str(), Some("public.example"));
-                assert_eq!(address, SocketAddr::from(([1, 1, 1, 1], 443)));
+                // The lookup took some of the time.
+                assert!(until.duration_since(Instant::now()) <= DOCUMENT_TIMEOUT - LOOKUP);
+                assert_eq!(
+                    addresses,
+                    [[1, 1, 1, 1], [1, 0, 0, 1]].map(|ip| SocketAddr::from((ip, 443)))
+                );
                 let body = json!({
                     "client_id": "https://public.example/client",
                     "client_name": "App",
@@ -399,16 +420,17 @@ mod tests {
             }
         }
 
+        let until = Instant::now() + DOCUMENT_TIMEOUT;
         for url in [
             "https://mixed.example/client",
             "https://127.0.0.1/client",
             "https://[::ffff:127.0.0.1]/client",
             "https://public.example/another",
         ] {
-            assert!(document(url, &TestNetwork, &TestNetwork).await.is_none());
+            assert!(document(url, &TestNetwork, &TestNetwork, until).await.is_none());
         }
         assert!(
-            document("https://public.example/client", &TestNetwork, &TestNetwork)
+            document("https://public.example/client", &TestNetwork, &TestNetwork, until)
                 .await
                 .is_some()
         );

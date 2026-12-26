@@ -13,6 +13,7 @@ use serde::Serialize;
 use serde_json::json;
 use sokmo_engine::target::MAX_ALIASES;
 use sokmo_engine::{CloudflareNetworks, HealthChecker, agent, www_counterpart};
+use tokio::time::{Instant, timeout_at};
 use url::Url;
 
 use crate::actions::certificates::{self, CertificateReason};
@@ -481,11 +482,12 @@ async fn check(
 }
 
 async fn redirects_to(http: &public_http::Resolver, name: &str, main: &str) -> bool {
+    let until = Instant::now() + HTTPS;
     let answer = async {
         let url = Url::parse(&format!("https://{name}/")).ok()?;
         let host = http.resolve(&url).await.ok()?;
         let response = host
-            .pin(client::get(url.as_str()))
+            .pin(client::get(url.as_str()), until)
             .timeout(HTTPS)
             .configure_transport(|transport| transport.no_proxy().redirect(reqwest::redirect::Policy::none()))
             .stream()
@@ -494,11 +496,7 @@ async fn redirects_to(http: &public_http::Resolver, name: &str, main: &str) -> b
         let location = response.header("location")?;
         Some(Url::parse(location).ok()?.host_str()? == main)
     };
-    tokio::time::timeout(HTTPS, answer)
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or(false)
+    timeout_at(until, answer).await.ok().flatten().unwrap_or(false)
 }
 
 #[cfg(test)]
