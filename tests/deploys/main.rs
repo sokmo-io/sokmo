@@ -11,6 +11,7 @@ mod deploy_once;
 mod deployments_index;
 mod expire_drafts;
 mod failed_builds;
+mod first_builds;
 mod github;
 mod missed_builds;
 mod recovery;

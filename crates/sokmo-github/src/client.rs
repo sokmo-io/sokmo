@@ -496,6 +496,36 @@ impl<C: HttpClient> GitHubClient<C> {
         Ok(found)
     }
 
+    /// The newest run of one workflow on what GitHub calls `branch`, however it goes, that a push or a person started
+    /// (`GET /repos/{owner}/{repo}/actions/workflows/{file}/runs`). `None` too when Actions does not know the workflow
+    /// yet. It reads one page, because this only tells a person how the build goes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Api`], [`Error::Decode`] or [`Error::Transport`].
+    pub async fn newest_run(
+        &self,
+        token: &Secret,
+        repo: &RepoName,
+        file: &str,
+        branch: &str,
+    ) -> Result<Option<crate::webhook::WorkflowRun>, Error> {
+        let path = ["repos", repo.owner(), repo.name(), "actions", "workflows", file, "runs"];
+        let url = self.url(&path, &[("branch", branch), ("per_page", "20")])?;
+        let response = self
+            .http
+            .send(self.request(Method::Get, url, Some(token.clone())))
+            .await?;
+        if response.status == 404 {
+            return Ok(None);
+        }
+        let page: RunPage = decode(&expect_status(response, 200)?)?;
+        let own = page.workflow_runs.into_iter().filter(|details| {
+            details.run.is_trusted(details.repository.id) && details.run.head_branch.as_deref() == Some(branch)
+        });
+        Ok(own.map(|details| details.run).max_by_key(|run| run.id))
+    }
+
     /// Whether `branch` has the commit `sha`: as its newest one, which takes one question, or further back,
     /// which takes a second one. `false` too when there is no such branch.
     ///

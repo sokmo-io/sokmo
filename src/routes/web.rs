@@ -23,8 +23,8 @@ use crate::http::handlers::{
 use crate::http::handlers::{notification_channel_tests, notification_channels, notification_settings};
 use crate::http::handlers::{outage_reactions, panel_copies, panel_heartbeats, restore_tests, restores};
 use crate::http::handlers::{
-    site_arrivals, site_branches, site_domains, site_health_paths, site_main_domain, site_php, site_php_leftovers,
-    site_protections,
+    site_arrivals, site_branches, site_domains, site_first_builds, site_health_paths, site_main_domain, site_php,
+    site_php_leftovers, site_protections,
 };
 use crate::http::middleware::require_confirmation;
 
@@ -352,6 +352,9 @@ pub fn routes(route: &mut Router) {
             .get("/sites/{site}/branch", site_branches::show)
             .middleware(Throttle::per_minute(60).bucket("repository-branches"));
         route.put("/sites/{site}/branch", site_branches::update);
+        route
+            .get("/sites/{site}/first-build", site_first_builds::show)
+            .middleware(Throttle::per_minute(30).bucket("first-builds"));
         route
             .get("/sites/{site}/deploy", site_deployments::show)
             .middleware(Throttle::per_minute(60).bucket("deploy-previews"));

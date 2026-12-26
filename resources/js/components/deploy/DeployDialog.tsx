@@ -4,6 +4,7 @@ import { router } from '@inertiajs/react';
 import { useEffect, useState } from 'react';
 import { Button } from '@/components/Button';
 import { Dialog } from '@/components/Dialog';
+import { MissingBuild } from '@/components/FirstBuild';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { Skeleton } from '@/components/Skeleton';
 import { Time } from '@/components/Time';
@@ -48,6 +49,8 @@ export function DeployDialog() {
     const [asked, setAsked] = useState({ site: '', times: 0 });
     const [plan, setPlan] = useState<Plan | null>(null);
     const [error, setError] = useState('');
+    /** GitHub has no build of the branch, so the dialog shows what is missing there. */
+    const [noBuild, setNoBuild] = useState<{ canManage: boolean } | null>(null);
     const [busy, setBusy] = useState(false);
     useEffect(() => {
         function open(event: Event) {
@@ -56,6 +59,7 @@ export function DeployDialog() {
             setAsked(({ times }) => ({ site: detail.id, times: times + 1 }));
             setPlan(null);
             setError('');
+            setNoBuild(null);
         }
         window.addEventListener(eventName, open);
         return () => window.removeEventListener(eventName, open);
@@ -68,15 +72,17 @@ export function DeployDialog() {
                 const query = new URLSearchParams();
                 if (sha) query.set('sha', sha);
                 if (releaseId) query.set('release_id', String(releaseId));
-                const data = await panelJson<Plan | { error: string }>({
+                const data = await panelJson<Plan | { error: string; no_build?: boolean; can_manage?: boolean }>({
                     method: 'get',
                     url: `/sites/${id}/deploy${query.size ? `?${query}` : ''}`,
                     signal: controller.signal,
                 });
                 if (controller.signal.aborted) return;
                 panelConnected();
-                if ('error' in data) setError(data.error);
-                else if (/^[0-9a-f]{40}$/.test(data.sha)) setPlan(data);
+                if ('error' in data) {
+                    setError(data.error);
+                    setNoBuild(data.no_build ? { canManage: Boolean(data.can_manage) } : null);
+                } else if (/^[0-9a-f]{40}$/.test(data.sha)) setPlan(data);
                 else setError('This build has no full commit SHA.');
             } catch (error) {
                 if (controller.signal.aborted) return;
@@ -198,6 +204,9 @@ export function DeployDialog() {
             )}
             {asked.site && <DomainAway key={asked.times} site={asked.site} shown={plan !== null} />}
             <FormAlert messages={[error]} />
+            {target && noBuild && (
+                <MissingBuild site={target.id} {...noBuild} review={() => previewDeploy(target.id)} />
+            )}
             <ActionBar cancel={close} busy={busy} focusCancel>
                 <Button icon="rocket" disabled={!plan} loading={busy} onClick={confirm}>
                     {plan?.redeploy ? 'Redeploy' : 'Deploy now'}

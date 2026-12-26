@@ -1,9 +1,10 @@
 use laravel::{cache, prelude::*};
 use serde::{Deserialize, Serialize};
 use sokmo_engine::php::PhpVersion;
+use sokmo_github::webhook::{Conclusion, WorkflowRun};
 use sokmo_github::{AccessibleRepository, AppAuth, GitObject, MOST_TEXT, RepoName, Secret, TokenRequest, TreeEntry};
 
-use super::{GitHub, GitHubApp};
+use super::{GitHub, GitHubApp, NotConnected, RunBuild, github_error, too_slow};
 use crate::actions::failed_builds::FailedRun;
 use crate::actions::php_versions::today;
 use crate::models::{Release, Runtime, Site};
@@ -29,6 +30,9 @@ pub struct Detection {
     pub workflow_file: Option<String>,
     /// Whether a push to the branch starts it. `None` when Sokmo cannot tell.
     pub builds_branch: Option<bool>,
+    /// Without such a workflow: another one has the file name that Sokmo gives to its own.
+    #[serde(skip)]
+    pub name_taken: bool,
     /// The `PHP_VERSION` it builds with, such as `8.5`.
     pub workflow_php: Option<String>,
     /// The binary's name again, with the file that says it.
@@ -42,6 +46,17 @@ pub struct Detection {
     pub build_files: Vec<BuildFile>,
     /// Whether the server of the site can build it.
     pub server_build: ServerBuild,
+}
+
+/// What GitHub has for a site without a build.
+pub struct FirstBuild {
+    /// Its name now.
+    pub repository: String,
+    pub found: Detection,
+    /// The newest run of the workflow on the branch.
+    pub run: Option<WorkflowRun>,
+    /// What that run made, when it ended well.
+    pub build: RunBuild,
 }
 
 #[derive(Default, Serialize)]
@@ -106,16 +121,38 @@ impl Detection {
     /// Why a server cannot build the app. `None` also when a file that decides it could not be read: then the build
     /// says it.
     pub fn server_refusal(&self) -> Option<&'static str> {
-        let unread = &self.project.as_ref()?.unread;
-        let decides = |file: &String| file == COMPOSER || file == "package.json";
-        self.server_build.reason.filter(|_| !unread.iter().any(decides))
+        self.server_build.reason.filter(|_| !self.undecided())
     }
 
-    fn with(mut self, workflow: Option<Option<Workflow>>) -> Self {
-        self.workflow = workflow.as_ref().map(Option::is_some);
+    /// GitHub did not say what the app is, so nobody knows how to build it.
+    pub fn undecided(&self) -> bool {
+        let decides = |file: &String| file == COMPOSER || file == "package.json";
+        self.project
+            .as_ref()
+            .is_none_or(|project| project.unread.iter().any(decides))
+    }
+
+    /// The build workflow for a site whose branch has none.
+    pub fn file_to_add(&self, site: &Site, branch: &str) -> Option<String> {
+        if self.workflow != Some(false) {
+            return None;
+        }
+        build_file(&Build {
+            runtime: site.runtime,
+            branch,
+            program: &site.binary_name,
+            php: site.php_version.as_deref().and_then(|version| version.parse().ok()),
+            go_command: self.go_command.as_deref(),
+            project: self.project.as_ref().filter(|project| project.kind.value.is_some()),
+        })
+    }
+
+    fn with(mut self, looked: Option<Looked>) -> Self {
+        self.workflow = looked.as_ref().map(|looked| looked.workflow.is_some());
+        self.name_taken = looked.as_ref().is_some_and(|looked| looked.name_taken);
         // The build workflow names the file it uploads, so its BINARY_NAME wins over a guess
         // from go.mod or Cargo.toml: a mismatch would fail the first deploy.
-        if let Some(workflow) = workflow.flatten() {
+        if let Some(workflow) = looked.and_then(|looked| looked.workflow) {
             if let Some(binary) = workflow.binary {
                 let file = format!(".github/workflows/{}", workflow.file);
                 self.program = Answer::found(binary, file);
@@ -210,6 +247,13 @@ fn entry(entry: TreeEntry) -> Entry {
 
 /// Workflows that are read. A repository can have a hundred.
 const WORKFLOWS: usize = 10;
+/// The name of the workflow that Sokmo writes.
+pub const BUILD_FILE: &str = "sokmo.yml";
+
+struct Looked {
+    workflow: Option<Workflow>,
+    name_taken: bool,
+}
 
 struct Workflow {
     file: String,
@@ -230,15 +274,16 @@ pub(super) fn app_auth(app: &GitHubApp) -> laravel::Result<AppAuth> {
     AppAuth::from_pem(app.jwt_issuer(), &Secret::new(app.private_key.as_str())).map_err(unavailable)
 }
 
+fn reads(permission: &str) -> TokenRequest {
+    TokenRequest {
+        permissions: [(permission.to_owned(), "read".to_owned())].into(),
+        ..TokenRequest::default()
+    }
+}
+
 impl GitHub {
-    async fn access(&self, app: &GitHubApp, repo: Option<&RepoName>) -> laravel::Result<Secret> {
+    async fn access(&self, app: &GitHubApp, request: TokenRequest) -> laravel::Result<Secret> {
         let auth = app_auth(app)?;
-        let permission = if repo.is_some() { "contents" } else { "metadata" };
-        let request = TokenRequest {
-            repositories: repo.map(|r| vec![r.name().to_owned()]).unwrap_or_default(),
-            permissions: [(permission.into(), "read".into())].into(),
-            ..TokenRequest::default()
-        };
         let token = self
             .client
             .installation_token(&auth, app.installation_id.or_abort(409)?, &request)
@@ -253,7 +298,7 @@ impl GitHub {
         if !refresh && let Some(catalog) = cache::get(&key).await? {
             return Ok(catalog);
         }
-        let token = self.access(app, None).await?;
+        let token = self.access(app, reads("metadata")).await?;
         let repositories = self.client.repositories(&token).await.map_err(unavailable)?;
         let organization = match repositories.first() {
             Some(repo) => repo.organization().map(str::to_owned),
@@ -304,7 +349,7 @@ impl GitHub {
         {
             return Err(laravel::abort(404));
         }
-        let token = self.access(&app, Some(&repo)).await?;
+        let token = self.access(&app, reads("contents").of_name(&repo)).await?;
         Ok((repo, token))
     }
 
@@ -381,12 +426,71 @@ impl GitHub {
     /// branch has none, for the file to add.
     pub async fn build_workflow(&self, team: u64, name: &str, branch: &str) -> laravel::Result<Detection> {
         let (repo, token) = self.source(team, name).await?;
-        let workflow = self.workflow_in_time(&token, &repo, branch).await;
+        Ok(self.workflow_of(&token, &repo, branch).await)
+    }
+
+    async fn workflow_of(&self, token: &Secret, repo: &RepoName, branch: &str) -> Detection {
+        let looked = self.workflow_in_time(token, repo, branch).await;
         let mut found = Detection::default();
-        if matches!(workflow, Some(None)) {
-            found = self.top(&token, &repo, branch).await;
+        if looked.as_ref().is_some_and(|looked| looked.workflow.is_none()) {
+            found = self.top(token, repo, branch).await;
         }
-        Ok(found.with(workflow))
+        found.with(looked)
+    }
+
+    /// How far a site is on the way to its first build.
+    pub async fn first_build(&self, site: &Site) -> laravel::Result<FirstBuild> {
+        let app = GitHubApp::first_where(GitHubApp::team_id.eq(site.team_id)).await?;
+        let Some((app, installation_id)) = app.and_then(|app| app.installation_id.map(|id| (app, id))) else {
+            return Err(NotConnected.into());
+        };
+        let ask = async {
+            let (token, repository) = self.open(&app, installation_id, site, TokenRequest::builds()).await?;
+            let found = self.workflow_of(&token, &repository.name, &site.branch).await;
+            let run = match &found.workflow_file {
+                Some(file) => self
+                    .client
+                    .newest_run(&token, &repository.name, file, &site.branch)
+                    .await
+                    .map_err(github_error)?,
+                None => None,
+            };
+            let build = match run.as_ref().filter(|run| run.conclusion == Some(Conclusion::Success)) {
+                Some(run) => {
+                    let sha = run.head_sha.to_lowercase();
+                    let run = (run.id, run.run_attempt.unwrap_or(1));
+                    self.build_on_branch(&token, &repository.name, &site.branch, run, &sha)
+                        .await?
+                }
+                None => RunBuild::None,
+            };
+            Ok(FirstBuild {
+                repository: repository.name.to_string(),
+                found,
+                run,
+                build,
+            })
+        };
+        tokio::time::timeout(recognise::TIME * 3, ask)
+            .await
+            .unwrap_or_else(|_| Err(too_slow()))
+    }
+
+    /// The newest run of the branch's build workflow, when it ended well.
+    pub(super) async fn newest_build_run(
+        &self,
+        token: &Secret,
+        repo: &RepoName,
+        branch: &str,
+    ) -> laravel::Result<Option<WorkflowRun>> {
+        let looked = self.workflow_in_time(token, repo, branch).await;
+        let Some(workflow) = looked.and_then(|looked| looked.workflow) else {
+            return Ok(None);
+        };
+        let run = self.client.newest_run(token, repo, &workflow.file, branch).await;
+        Ok(run
+            .map_err(github_error)?
+            .filter(|run| run.conclusion == Some(Conclusion::Success)))
     }
 
     /// The app at the top of a branch.
@@ -424,8 +528,8 @@ impl GitHub {
         Ok(composer.and_then(|composer| accepted(&composer, lock.as_deref(), today())))
     }
 
-    /// `None` when GitHub did not answer, `Some(None)` when the branch has no such workflow.
-    async fn workflow_in_time(&self, token: &Secret, repo: &RepoName, branch: &str) -> Option<Option<Workflow>> {
+    /// `None` when GitHub did not answer.
+    async fn workflow_in_time(&self, token: &Secret, repo: &RepoName, branch: &str) -> Option<Looked> {
         let workflow = self.workflow(token, repo, branch);
         tokio::time::timeout(recognise::TIME, workflow).await.ok()?.ok()
     }
@@ -449,12 +553,13 @@ impl GitHub {
     }
 
     /// The workflow that uploads a Sokmo release, if there is one.
-    async fn workflow(&self, token: &Secret, repo: &RepoName, branch: &str) -> laravel::Result<Option<Workflow>> {
+    async fn workflow(&self, token: &Secret, repo: &RepoName, branch: &str) -> laravel::Result<Looked> {
         let mut entries = self
             .client
             .directory(token, repo, branch, &[".github", "workflows"])
             .await
             .map_err(unavailable)?;
+        let name_taken = entries.iter().any(|entry| entry.name == BUILD_FILE);
         entries.retain(|e| e.kind == "file" && (e.name.ends_with(".yml") || e.name.ends_with(".yaml")));
         entries.retain(|e| e.size.is_none_or(|size| size <= MOST_TEXT as u64));
         let likely = |name: &str| {
@@ -462,7 +567,7 @@ impl GitHub {
                 .iter()
                 .any(|word| name.contains(word))
         };
-        entries.sort_by_key(|e| (e.name != "sokmo.yml", !likely(&e.name)));
+        entries.sort_by_key(|e| (e.name != BUILD_FILE, !likely(&e.name)));
         let many = entries.len() > WORKFLOWS;
         for entry in entries.into_iter().take(WORKFLOWS) {
             let yaml = self
@@ -471,18 +576,25 @@ impl GitHub {
                 .await
                 .map_err(unavailable)?;
             if let Some(yaml) = yaml.as_deref().filter(|yaml| uploads_release(yaml)) {
-                return Ok(Some(Workflow {
+                let workflow = Workflow {
                     binary: workflow_binary(yaml),
                     php: workflow_php(yaml),
                     builds_branch: builds_branch(yaml, branch),
                     file: entry.name,
-                }));
+                };
+                return Ok(Looked {
+                    workflow: Some(workflow),
+                    name_taken,
+                });
             }
         }
         if many {
             return Err(laravel::Error::msg("This repository has too many workflows to read."));
         }
-        Ok(None)
+        Ok(Looked {
+            workflow: None,
+            name_taken,
+        })
     }
 }
 

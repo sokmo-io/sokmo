@@ -6,7 +6,7 @@
 mod code;
 pub mod compare;
 mod discovery;
-pub use discovery::{Catalog, Detection, ONLY_THE_TOP};
+pub use discovery::{BUILD_FILE, Catalog, Detection, FirstBuild, ONLY_THE_TOP};
 mod repositories;
 pub use repositories::{Repository, RepositoryLost};
 
@@ -250,54 +250,79 @@ impl GitHub {
             )));
         };
         let (token, repository) = self.open(&app, installation_id, site, TokenRequest::builds()).await?;
-        let runs = self
+        let found = self
             .client
             .successful_runs(&token, &repository.name, &site.branch, None, 1)
             .await
-            .map_err(github_error)?
-            .runs;
+            .map_err(github_error)?;
 
-        let ids: Vec<_> = runs.iter().map(|details| details.run.id).collect();
+        let ids: Vec<_> = found.runs.iter().map(|details| details.run.id).collect();
         let known = site.releases().filter(Release::github_run_id.is_in(ids)).get().await?;
         // Only a run that somebody started again can have another build than the one that is known.
-        let new = runs.into_iter().map(|details| details.run).filter(|run| {
+        let mut new = found.runs.into_iter().map(|details| details.run).filter(|run| {
             run.run_attempt.is_some_and(|attempt| attempt > 1)
                 || !known.iter().any(|release| release.github_run_id == Some(run.id))
         });
-        for run in new.take(RUNS_FOR_A_PERSON) {
-            let sha = run.head_sha.to_lowercase();
-            let attempt = run.run_attempt.unwrap_or(1);
-            let RunBuild::Ready(artifact) =
-                build_of(&self.client, &token, &repository.name, run.id, attempt, &sha).await?
-            else {
-                continue;
-            };
-            let deployed = known.iter().any(|release| {
-                release.github_run_id == Some(run.id) && release.github_artifact_id.is_none_or(|id| id == artifact.id)
-            });
-            if deployed
-                || !self
-                    .client
-                    .has_commit(&token, &repository.name, &site.branch, &sha)
-                    .await
-                    .map_err(github_error)?
-            {
-                continue;
+        let mut looked = Vec::new();
+        for run in new.by_ref().take(RUNS_FOR_A_PERSON) {
+            looked.push(run.id);
+            let build = self.new_build(&token, &repository.name, installation_id, site, run, &known);
+            if let Some(build) = build.await? {
+                return Ok(Some(build));
             }
-            let time = |at: &Option<String>| at.as_deref().and_then(|at| at.parse().ok());
-            return Ok(Some(LatestBuild {
-                started_at: time(&run.run_started_at),
-                finished_at: time(&run.updated_at).or_else(|| time(&artifact.created_at)),
-                message: run.head_commit.map(|commit| commit.message).unwrap_or_default(),
-                sha,
-                run_id: run.id,
-                run_attempt: attempt,
-                installation_id,
-                artifact: *artifact,
-            }));
         }
+        // The runs of many other workflows can stand before the build. The step for the first deploy finds it there, so
+        // Deploy now has to find it too.
+        if !found.more && new.next().is_none() {
+            return Ok(None);
+        }
+        let run = self.newest_build_run(&token, &repository.name, &site.branch).await?;
+        let Some(run) = run.filter(|run| !looked.contains(&run.id)) else {
+            return Ok(None);
+        };
+        let known = site.releases().filter(Release::github_run_id.eq(run.id)).get().await?;
+        self.new_build(&token, &repository.name, installation_id, site, run, &known)
+            .await
+    }
 
-        Ok(None)
+    /// The build of a run that ended well. `None` when the site has it already or its commit is not on the branch.
+    async fn new_build(
+        &self,
+        token: &Secret,
+        repo: &RepoName,
+        installation_id: u64,
+        site: &Site,
+        run: WorkflowRun,
+        known: &[Release],
+    ) -> laravel::Result<Option<LatestBuild>> {
+        let sha = run.head_sha.to_lowercase();
+        let attempt = run.run_attempt.unwrap_or(1);
+        let RunBuild::Ready(artifact) = build_of(&self.client, token, repo, run.id, attempt, &sha).await? else {
+            return Ok(None);
+        };
+        let deployed = known.iter().any(|release| {
+            release.github_run_id == Some(run.id) && release.github_artifact_id.is_none_or(|id| id == artifact.id)
+        });
+        if deployed
+            || !self
+                .client
+                .has_commit(token, repo, &site.branch, &sha)
+                .await
+                .map_err(github_error)?
+        {
+            return Ok(None);
+        }
+        let time = |at: &Option<String>| at.as_deref().and_then(|at| at.parse().ok());
+        Ok(Some(LatestBuild {
+            started_at: time(&run.run_started_at),
+            finished_at: time(&run.updated_at).or_else(|| time(&artifact.created_at)),
+            message: run.head_commit.map(|commit| commit.message).unwrap_or_default(),
+            sha,
+            run_id: run.id,
+            run_attempt: attempt,
+            installation_id,
+            artifact: *artifact,
+        }))
     }
 
     /// Whether the site's branch has the commit now. Fails with [`NotConnected`] when there is nobody to ask.
@@ -405,10 +430,7 @@ impl GitHub {
         let asked = self.ask_for_build(app, installation_id, site, run, sha);
         tokio::time::timeout(self.answers_within, asked)
             .await
-            .unwrap_or_else(|_| {
-                let slow = TransportError("GitHub took too long to answer".to_owned());
-                Err(github_error(slow.into()))
-            })
+            .unwrap_or_else(|_| Err(too_slow()))
     }
 
     async fn ask_for_build(
@@ -416,17 +438,29 @@ impl GitHub {
         app: &GitHubApp,
         installation_id: u64,
         site: &Site,
-        (run_id, attempt): (u64, u64),
+        run: (u64, u64),
         sha: &str,
     ) -> laravel::Result<RunBuild> {
         let (token, repository) = self.open(app, installation_id, site, TokenRequest::builds()).await?;
-        let build = build_of(&self.client, &token, &repository.name, run_id, attempt, sha).await?;
+        self.build_on_branch(&token, &repository.name, &site.branch, run, sha)
+            .await
+    }
+
+    async fn build_on_branch(
+        &self,
+        token: &Secret,
+        repo: &RepoName,
+        branch: &str,
+        (run_id, attempt): (u64, u64),
+        sha: &str,
+    ) -> laravel::Result<RunBuild> {
+        let build = build_of(&self.client, token, repo, run_id, attempt, sha).await?;
         if !matches!(build, RunBuild::Ready(_)) {
             return Ok(build);
         }
         let on_branch = self
             .client
-            .has_commit(&token, &repository.name, &site.branch, sha)
+            .has_commit(token, repo, branch, sha)
             .await
             .map_err(github_error)?;
         Ok(if on_branch { build } else { RunBuild::NotOnBranch })
@@ -578,4 +612,8 @@ impl GitHubError {
 
 fn github_error(error: sokmo_github::Error) -> laravel::Error {
     GitHubError(error).into()
+}
+
+fn too_slow() -> laravel::Error {
+    github_error(TransportError("GitHub took too long to answer".to_owned()).into())
 }

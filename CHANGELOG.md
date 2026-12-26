@@ -7,6 +7,13 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+**The first deploy asks for the build file.** An app that GitHub builds needs a file in its repository. Whoever left
+it out in the form for a new site met it again only as "Sokmo found no build". Now the card "Get … online" has the
+step **Build file on GitHub** until there is a build. It says what is there: no file, a file that a push does not
+start, no run yet, a run that goes on, or one that failed, and leads to the right page on GitHub. The message about
+the missing build has the same buttons. A site that is built on its server has no such step
+([#911](https://github.com/sokmo-io/sokmo/issues/911)).
+
 **A deploy says when the domain does not lead to the server yet.** The check at the end of a deploy opens the public
 address, so the first deploy failed for everybody who had not set the DNS record yet, and the site was "down" with an
 app that worked. The window before the deploy now says it, with the record to add and **Check again**. You can deploy
