@@ -44,11 +44,11 @@ and run these commands in the directory containing the checksums, the signature 
 ```sh
 gpg --dearmor < /path/to/sokmo/ops/provision/sokmo-archive-keyring.asc > release.gpg
 gpgv --keyring "$PWD/release.gpg" SHA256SUMS.sig SHA256SUMS &&
-    grep -Fx '# Sokmo v0.1.0' SHA256SUMS &&
+    grep -Fx '# Sokmo v0.2.0' SHA256SUMS &&
     sha256sum --check --strict --ignore-missing SHA256SUMS
 ```
 
-Replace `v0.1.0` with the expected tag. For the agent's list of parts, look for `# sokmo-agent agent-v0.17.0` instead.
+Replace `v0.2.0` with the expected tag. For the agent's list of parts, look for `# sokmo-agent agent-v0.17.0` instead.
 For key rotation, update the embedded key, the fingerprint in both release workflows and this document together. Obtain the updated installer from the reviewed release.
 
 Maintainers must configure the Actions secret `RELEASE_SIGNING_KEY` in `sokmo-io/sokmo` with the
