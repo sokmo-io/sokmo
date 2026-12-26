@@ -474,8 +474,9 @@ it('asks for a restart in every state but a silent one, and counts it', () => {
     expect(silent.textContent).not.toMatch(/needs a restart|Remove server|1 to do/);
     polled.length = 0;
     const updates = page('updates', 1, { reading, server: { ...server, unreachable_since: at } });
-    // Whether it needs a restart comes with the reading too.
+    // Whether it needs a restart comes with the reading too, and that it answers again with the server.
     expect(polled.find((only) => only.includes('snapshot'))).toContain('reading');
+    expect(polled).toContainEqual(['server', 'reading']);
     expect(updates.textContent).toMatch(/Needs a restart\s*Not known/);
     expect(updates.textContent).not.toContain('Get the restart command');
 });
