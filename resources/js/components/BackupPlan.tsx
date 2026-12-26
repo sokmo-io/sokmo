@@ -140,6 +140,7 @@ function PlanForm({
         <form onSubmit={submit} noValidate className="flex flex-col gap-5">
             <Choice<BackupEvery>
                 legend="How often"
+                column
                 name="every"
                 value={data.every}
                 onChange={(every) => form.setData('every', every)}

@@ -883,7 +883,7 @@ export default function AuditIndex({ entries: page, next_page, activity: counts 
                                     </span>
                                 }
                             />
-                            <div className="px-4 pt-1 pb-3.5 max-sm:min-w-0 max-sm:flex-1 max-sm:px-0 max-sm:py-3">
+                            <div className="px-4 pb-3.5 max-sm:min-w-0 max-sm:flex-1 max-sm:px-0 max-sm:py-3">
                                 <Bars
                                     label={`Diary entries per day for the last ${DAYS} days: ${formatNumber(activity.total)} in all, ${formatNumber(activity.bad)} failed or denied`}
                                     height={roomy ? 44 : 32}

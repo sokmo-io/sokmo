@@ -103,7 +103,7 @@ export function ShowPassword({ siteId, tunnel }: { siteId: string; tunnel?: stri
                 title="Your app’s database login"
                 description="For a database app on your computer. Your app has it already."
                 closeButton
-                className="w-[min(520px,calc(100vw-2rem))]"
+                size="lg"
             >
                 {login && <LoginDetails siteId={siteId} login={login} tunnel={tunnel} onDone={hide} />}
             </Dialog>

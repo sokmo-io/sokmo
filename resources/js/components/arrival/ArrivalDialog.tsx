@@ -46,7 +46,8 @@ export function ArrivalDialog({ open, onClose, ...rest }: Props & { open: boolea
             title="How visitors arrive"
             description={<span className="font-mono text-[12px] [overflow-wrap:anywhere]">{rest.site.domain}</span>}
             locked={saving}
-            className="ends-stay w-[min(600px,calc(100vw-2rem))]"
+            size="lg"
+            className="ends-stay"
         >
             <ArrivalForm {...rest} close={onClose} onSaving={setSaving} />
         </Dialog>
@@ -195,7 +196,7 @@ function Ways({
                                 on ? 'text-accent-fg' : 'text-fg-muted',
                             )}
                         >
-                            <WayMark way={way} size={way === 'cloudflare' ? 24 : 22} />
+                            <WayMark way={way} size={24} />
                         </span>
                         {/* Without room for both, the badge goes below the words. */}
                         <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1">

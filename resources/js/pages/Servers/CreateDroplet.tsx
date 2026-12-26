@@ -105,7 +105,7 @@ export default function ServersCreateDroplet(props: CreateDropletPageProps) {
                                     icon="ssh-key"
                                     description="Once for the whole team"
                                 />
-                                <div className="p-5 pt-2">
+                                <div className="px-4 pb-4">
                                     <DigitalOceanToken scopes={scopes} label="Connect account" cancel="/servers" />
                                 </div>
                             </Card>
@@ -117,7 +117,7 @@ export default function ServersCreateDroplet(props: CreateDropletPageProps) {
                 open={replacing}
                 onClose={() => setReplacing(false)}
                 locked={busy}
-                className="w-[min(600px,calc(100vw-2rem))]"
+                size="lg"
                 title="Replace the DigitalOcean token"
                 description="Use a token of the same DigitalOcean account. Delete the old one there afterwards."
             >
@@ -185,7 +185,7 @@ function NoOffer({
     return (
         <Card>
             <CardHeader title="Droplet details" icon="server" />
-            <div className="grid gap-4 p-5 pt-2">
+            <div className="grid gap-4 px-4 pb-4">
                 <FormAlert title="Couldn’t load regions and sizes" messages={[offer.error]} />
                 <ActionBar cancel="/servers">
                     {offer.token_problem ? (
@@ -274,7 +274,7 @@ function Order({
     return (
         <Card>
             <CardHeader title="Droplet details" icon="server" description="In your DigitalOcean account" />
-            <form noValidate ref={formRef} className="@container grid gap-5 p-5" onSubmit={review}>
+            <form noValidate ref={formRef} className="@container grid gap-5 px-4 pb-4" onSubmit={review}>
                 {again && (
                     <Banner title={`This takes the place of ${again.name}`}>
                         Sokmo removes the failed entry when it creates this droplet. Pick a size again.

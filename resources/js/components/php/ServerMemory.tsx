@@ -72,7 +72,7 @@ function MemorySum({ use, others, className }: { use: PhpUse; others: number; cl
             </p>
             <p className={cn('flex items-start gap-1.5 text-[12.5px] leading-[18px] text-fg-2', className)}>
                 <span className="grid h-[18px] place-items-center">
-                    <StatusMark tone={tooMuch ? 'warn' : free < 0 || open ? 'neutral' : 'ok'} size={9} />
+                    <StatusMark tone={tooMuch ? 'warn' : free < 0 || open ? 'neutral' : 'ok'} />
                 </span>
                 <span>
                     {free < 0
@@ -129,7 +129,7 @@ export function ServerMemory({
                     </span>
                 }
             />
-            <div className="flex flex-1 flex-col gap-4 border-t border-line-muted p-4">
+            <div className="flex flex-1 flex-col gap-4 border-t border-line-muted p-4 pt-3">
                 <MemorySum use={use} others={values.neighbours} />
                 <div
                     aria-hidden="true"

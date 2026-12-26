@@ -9,7 +9,7 @@ import { Field, TextArea, TextInput } from '@/components/Field';
 import { FormAlert } from '@/components/FormAlert';
 import { Pencil, Plus, Trash } from '@/components/icons';
 import { Menu, type MenuItem } from '@/components/Menu';
-import { StatusChip } from '@/components/SettingsNav';
+import { StatusPill } from '@/components/Badge';
 import { Time } from '@/components/Time';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { plural } from '@/lib/format';
@@ -56,6 +56,7 @@ export function StatusIncidents({
         <Card as="section" aria-labelledby="incidents-title">
             <CardHeader
                 id="incidents-title"
+                icon="history"
                 title="Incidents"
                 description={
                     incidents.length > 0 ? `${plural(incidents.length, 'incident')} in 90 days` : 'Last 90 days'
@@ -70,7 +71,7 @@ export function StatusIncidents({
                 }
             />
             {incidents.length === 0 ? (
-                <p className="px-4 pt-1 pb-4 text-[12.5px] leading-relaxed text-fg-muted">
+                <p className="px-4 pb-4 text-[12.5px] leading-relaxed text-fg-muted">
                     None. Sokmo opens one when a site fails several checks in a row, and closes it when the site answers
                     again. For trouble the checks do not see, open one by hand.
                 </p>
@@ -118,7 +119,7 @@ function Incident({
                         {incident.automatic ? 'found by the checks' : 'opened by hand'}
                     </p>
                 </div>
-                <StatusChip tone={ended ? 'ok' : 'warn'}>{incidentLabel[incident.state].toLowerCase()}</StatusChip>
+                <StatusPill tone={ended ? 'ok' : 'warn'}>{incidentLabel[incident.state]}</StatusPill>
                 {canDeploy && (
                     <div className="ml-auto flex items-center gap-1">
                         <Button size="sm" variant="default" onClick={() => onTask({ kind: 'note', incident })}>
@@ -213,7 +214,7 @@ function TaskDialog({ task, page, onClose }: { task: Task | null; page: StatusPa
             locked={busy}
             title={words.title}
             description={words.description || undefined}
-            className="w-[min(520px,calc(100vw-2rem))]"
+            size="lg"
         >
             <TaskForm key={shown.key} task={shown.task} page={page} onClose={onClose} onBusy={setBusy} />
         </Dialog>

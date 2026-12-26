@@ -1,3 +1,4 @@
+import { tile } from '@/components/Tile';
 import { useQueryParam } from '@/hooks/useQueryParam';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { BrandMark, partName, ProviderMark, providerChoices, providerName } from '@/components/icons/Chips';
@@ -6,6 +7,7 @@ import { WebServerChoices } from '@/components/WebServer';
 import { OwnPairOrder, type OwnPairProps } from '@/components/OwnPairOrder';
 import { planOf, ServerPlan, type Plan } from '@/components/ServerPlan';
 import { ServerSource } from '@/components/ServerSource';
+import { cn } from '@/lib/cn';
 import type { ServerRole, WebServer } from '@/types/models';
 import { Icon } from '@/components/Icon';
 import type { ReactNode } from 'react';
@@ -145,7 +147,7 @@ export default function ServersCreate({
                         <form
                             noValidate
                             ref={formRef}
-                            className="grid gap-5 p-5"
+                            className="grid gap-5 px-4 pb-4"
                             onSubmit={(event) => {
                                 event.preventDefault();
                                 void submit();
@@ -297,9 +299,7 @@ function SpecList({
             <ul className="grid gap-2">
                 {rows.map((row) => (
                     <li key={row.text} className="flex items-center gap-2.5 text-ui text-fg-2">
-                        <span className="grid size-6 shrink-0 place-items-center rounded-md bg-raised text-fg-muted ring-1 ring-line ring-inset">
-                            {row.mark}
-                        </span>
+                        <span className={cn(tile.sm, 'border border-line bg-raised text-fg-muted')}>{row.mark}</span>
                         {row.text}
                     </li>
                 ))}

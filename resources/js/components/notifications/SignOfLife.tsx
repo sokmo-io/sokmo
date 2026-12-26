@@ -3,11 +3,11 @@ import { useState, type FormEvent } from 'react';
 
 import { ActionBar } from '@/components/ActionBar';
 import { Button } from '@/components/Button';
-import { Card, CardHeader } from '@/components/Card';
+import { Card, CardHeader, CardBody } from '@/components/Card';
 import { Dialog } from '@/components/Dialog';
 import { Field, TextInput } from '@/components/Field';
 import { FoldedCard } from '@/components/Phone';
-import { StatusChip } from '@/components/SettingsNav';
+import { StatusPill } from '@/components/Badge';
 import { Time } from '@/components/Time';
 import { useRoomy } from '@/hooks/useWide';
 import type { Heartbeat } from '@/types/models';
@@ -48,9 +48,9 @@ export function SignOfLife({ heartbeat }: { heartbeat: Heartbeat }) {
     }
 
     const chip = (
-        <StatusChip tone={heartbeat.failing_since ? 'bad' : heartbeat.last_ok_at ? 'ok' : 'info'}>
-            {heartbeat.failing_since ? 'failing' : heartbeat.last_ok_at ? 'works' : 'waiting'}
-        </StatusChip>
+        <StatusPill tone={heartbeat.failing_since ? 'bad' : heartbeat.last_ok_at ? 'ok' : 'info'}>
+            {heartbeat.failing_since ? 'Failing' : heartbeat.last_ok_at ? 'Works' : 'Waiting'}
+        </StatusPill>
     );
     const onlyYou = 'Only you, the panel’s owner, see this.';
     const body = (
@@ -166,7 +166,7 @@ export function SignOfLife({ heartbeat }: { heartbeat: Heartbeat }) {
     return (
         <Card as="section" aria-labelledby="sign-of-life-title">
             <CardHeader id="sign-of-life-title" title="Sign of life" icon="server" description={onlyYou} />
-            <div className="flex max-w-3xl flex-col gap-3 px-4 pt-1 pb-4 text-[12.5px]">{body}</div>
+            <CardBody className="flex max-w-3xl flex-col gap-3 text-[12.5px]">{body}</CardBody>
             {question}
         </Card>
     );

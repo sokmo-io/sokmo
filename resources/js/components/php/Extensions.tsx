@@ -2,8 +2,7 @@ import { Link } from '@inertiajs/react';
 import { useEffect, useState, type ReactNode } from 'react';
 
 import { Button } from '@/components/Button';
-import { Card } from '@/components/Card';
-import { Icon } from '@/components/Icon';
+import { Card, CardHeader } from '@/components/Card';
 import { Clock, Release, Trash } from '@/components/icons';
 import { Spinner } from '@/components/Spinner';
 import { StatusMark } from '@/components/StatusLed';
@@ -89,20 +88,14 @@ export function Extensions({
 
     return (
         <Card as="section" aria-label="PHP extensions">
-            <div className="flex items-center gap-3 px-4 py-2.5">
-                <div className="flex min-h-8 min-w-0 flex-1 items-center gap-3">
-                    <Icon name={Release} className="text-fg-muted" />
-                    <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-3 max-sm:flex-col">
-                        <h2 className="text-[13px] leading-5 font-medium text-fg max-sm:text-[14px]">Extensions</h2>
-                        <p className="min-w-0 text-[12px] leading-4 text-fg-muted">
-                            <Sentence all={all} site={site} version={version} until={until} />
-                        </p>
-                    </div>
-                </div>
-                {roomy && buttons}
-            </div>
+            <CardHeader
+                title="Extensions"
+                icon={Release}
+                description={<Sentence all={all} site={site} version={version} until={until} />}
+                actions={roomy && buttons}
+            />
             {problems.length + others.length > 0 && (
-                <ul className="grid gap-2 px-4 pt-1 pb-4">
+                <ul className="grid gap-2 px-4 pb-4">
                     {problems.map((one) => (
                         <Problem
                             key={one.id}
@@ -251,7 +244,7 @@ function Problem({
             )}
         >
             <MarkTile>
-                <ExtensionMark one={one} size={22} />
+                <ExtensionMark one={one} size={20} />
             </MarkTile>
             <div className="grid min-w-0 gap-0.5">
                 <Name one={one} />
@@ -284,6 +277,7 @@ function Problem({
             {!working && choose && (one.on || one.available) && (
                 <div className="flex gap-2 max-sm:col-span-2 max-sm:*:flex-1">
                     <Button
+                        size="sm"
                         variant={adds && alone ? 'primary' : 'default'}
                         aria-haspopup="dialog"
                         aria-label={`${adds ? 'Add' : 'Remove'} ${one.called}`}
@@ -294,6 +288,7 @@ function Problem({
                     </Button>
                     {one.failing && (
                         <Button
+                            size="sm"
                             variant={alone ? 'primary' : 'default'}
                             icon="refresh"
                             aria-label={`Try ${one.called} again`}
@@ -314,7 +309,7 @@ function NotOffered({ one: { name, by } }: { one: MissingExtension }) {
     return (
         <li className={cn(problemRow, 'border-dashed border-line-strong')}>
             <MarkTile>
-                <Release size={22} className="text-fg-subtle" />
+                <Release size={20} className="text-fg-subtle" />
             </MarkTile>
             <div className="grid min-w-0 gap-0.5 sm:col-span-2">
                 <h3 className="text-[13.5px] leading-5 font-semibold [overflow-wrap:anywhere] text-fg">{name}</h3>
@@ -362,13 +357,13 @@ function Added({
     return (
         <li className="flex min-w-0 items-center gap-3 py-1.5">
             <MarkTile>
-                <ExtensionMark one={one} size={22} />
+                <ExtensionMark one={one} size={20} />
             </MarkTile>
             <div className="grid min-w-0 flex-1 gap-0.5">
                 <Name one={one} />
                 <p className="flex min-w-0 items-start gap-1.5 text-[12px] leading-4 text-fg-muted">
                     <span className="grid h-4 shrink-0 place-items-center">
-                        <StatusMark tone="ok" size={8} pulse={false} />
+                        <StatusMark tone="ok" pulse={false} />
                     </span>
                     <span className="min-w-0 [overflow-wrap:anywhere]">
                         <span className="text-fg-2">
@@ -386,7 +381,7 @@ function Added({
                         aria-haspopup="dialog"
                         aria-label={`Keep ${one.called} on for longer`}
                         onClick={longer}
-                        className="ui-press -mr-2 grid size-8 shrink-0 place-items-center rounded-md text-fg-muted hover:bg-hover hover:text-fg pointer-coarse:size-10"
+                        className="ui-press grid h-[26px] w-7 shrink-0 place-items-center rounded-md text-fg-muted hover:bg-hover hover:text-fg pointer-coarse:size-10"
                     >
                         <Clock size={16} aria-hidden="true" />
                     </button>
@@ -399,7 +394,7 @@ function Added({
                         aria-haspopup="dialog"
                         aria-label={`Remove ${one.called}`}
                         onClick={() => choose({ remove: [one.id] })}
-                        className="ui-press grid size-8 shrink-0 place-items-center rounded-md text-fg-muted hover:bg-hover hover:text-danger-fg pointer-coarse:size-10"
+                        className="ui-press grid h-[26px] w-7 shrink-0 place-items-center rounded-md text-fg-muted hover:bg-hover hover:text-danger-fg pointer-coarse:size-10"
                     >
                         <Trash size={16} aria-hidden="true" />
                     </button>
@@ -430,7 +425,7 @@ function Sentence({
     const mark = (tone: 'warn' | 'bad', text: ReactNode) => (
         <span className="inline-flex items-start gap-2 text-fg-2">
             <span className="grid h-4 place-items-center">
-                <StatusMark tone={tone} size={9} pulse={false} />
+                <StatusMark tone={tone} pulse={false} />
             </span>
             <span>{text}</span>
         </span>

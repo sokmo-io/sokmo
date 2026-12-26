@@ -5,7 +5,9 @@ import { Icon } from '@/components/Icon';
 import { PartMark, partName } from '@/components/icons/Chips';
 import { waitingName } from '@/components/ServerUpdates';
 import { StatusMark } from '@/components/StatusLed';
+import { tile } from '@/components/Tile';
 import { Time } from '@/components/Time';
+import { cn } from '@/lib/cn';
 import { plural, pluralWord } from '@/lib/format';
 import type { ServerUpdates, UpdateSource, WaitingUpdate } from '@/types/models';
 
@@ -169,16 +171,13 @@ function Command({ row, onFix }: { row: Row; onFix: (kind: FixKind) => void }) {
 function Line({ row, onFix }: { row: Row; onFix?: (kind: FixKind) => void }) {
     return (
         <li className="grid grid-cols-[32px_minmax(0,1fr)] items-center gap-x-3 gap-y-2 py-2.5 sm:grid-cols-[32px_minmax(0,1fr)_auto]">
-            <span
-                aria-hidden="true"
-                className="grid size-8 place-items-center rounded-md border border-line bg-raised text-fg-2"
-            >
+            <span aria-hidden="true" className={cn(tile.md, 'border border-line bg-raised text-fg-2')}>
                 {row.logo ? <PartMark part={row.logo} size={18} /> : <Icon name="release" size={16} />}
             </span>
             <span className="min-w-0 [overflow-wrap:anywhere]">
                 <span className="block text-ui text-fg">{row.name}</span>
                 <span className="mt-0.5 block text-[12px] leading-4 text-fg-muted">
-                    {row.warn && <StatusMark tone="warn" size={9} pulse={false} className="mr-1.5 inline-block" />}
+                    {row.warn && <StatusMark tone="warn" pulse={false} className="mr-1.5 inline-block" />}
                     {row.states.map((state, at) => (
                         <Fragment key={state.text}>
                             {at > 0 && ' · '}

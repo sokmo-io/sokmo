@@ -181,7 +181,7 @@ const boxes = (root: ParentNode = document) =>
 it('compares both databases, and switches only with the name of the site', () => {
     show(ready);
     const [own, restored] = boxes();
-    expect(own).toContain('the site uses this');
+    expect(own).toContain('The site uses this');
     expect(restored).toContain('shop_restored_20261223_040506');
     expect(restored).toContain('(UTC)');
     expect(own).not.toContain('(UTC)');
@@ -195,8 +195,8 @@ it('compares both databases, and switches only with the name of the site', () =>
     expect(dialog.textContent).toMatch(/in the backup.*not in it/);
     expect(dialog.textContent).toContain('takes the name of the current one');
     expect(dialog.textContent).toContain('2 deploys since then');
-    expect(boxes(dialog)[0]).toContain('the site uses this');
-    expect(boxes(dialog)[1]).toContain('after the switch');
+    expect(boxes(dialog)[0]).toContain('The site uses this');
+    expect(boxes(dialog)[1]).toContain('After the switch');
     expect(inDialog('Switch the site').disabled).toBe(true);
 });
 
@@ -205,7 +205,7 @@ it('shows what is lost before it goes back, and how much space a removal gives',
     show(live, { disk });
     const [old, restored] = boxes();
     expect(old).toContain('shop_before_20261223_050607');
-    expect(restored).toContain('the site uses this');
+    expect(restored).toContain('The site uses this');
     act(() => buttons('Go back to the old data')[0].click());
     expect(document.querySelector('dialog[open]')!.textContent).toContain('It stays in the restored database.');
     expect(remove).not.toHaveBeenCalled();
@@ -335,7 +335,7 @@ it('marks no database as the one in use while nobody knows which it is', () => {
         const switched_at = status === 'returning' ? at : null;
         show({ ...ready, status, kept_name, switched_at, error, unsure: true });
         expect(boxes()).toHaveLength(2);
-        expect(text()).not.toContain('the site uses this');
+        expect(text()).not.toContain('The site uses this');
         expect(text()).not.toContain('for a few seconds');
         expect(text()).toContain('Not known');
         expect(text()).not.toContain('Switching');
@@ -346,7 +346,7 @@ it('marks no database as the one in use while nobody knows which it is', () => {
         expect(text()).toContain(error);
     }
     show({ ...ready, status: 'switching', kept_name });
-    expect(boxes()[0]).toContain('the site uses this');
+    expect(boxes()[0]).toContain('The site uses this');
 });
 
 it('does not say that a restore goes on, or is whole, when nobody knows it', () => {
@@ -354,7 +354,7 @@ it('does not say that a restore goes on, or is whole, when nobody knows it', () 
     expect(text()).not.toContain('The server fills a new database');
     expect(document.querySelector('[role="progressbar"]')).toBeNull();
     expect(text()).not.toContain('(running)');
-    expect(boxes()[0]).toContain('the site uses this');
+    expect(boxes()[0]).toContain('The site uses this');
     expect(buttons('Stop')).toHaveLength(1);
 
     show({ ...ready, tables: null, rows: null, unsure: true });
@@ -375,7 +375,7 @@ it('shows the steps of a restore with the time each took', () => {
     expect(text()).toMatch(
         /Open the backup, look for room \(done\)9\.0\ss.*Read the data \(running\)2\.5\sMB of 5\sMB/,
     );
-    expect(boxes()[0]).toContain('the site uses this');
+    expect(boxes()[0]).toContain('The site uses this');
 
     log.push({ at: second(20), tone: 'bad', text: 'The file is damaged.' });
     show({ ...ready, status: 'failed', tables: null, error: 'The file is damaged.', log });

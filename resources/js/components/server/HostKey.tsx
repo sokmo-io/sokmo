@@ -83,7 +83,7 @@ export function HostKeyCard({ server, mismatch }: { server: ServerDetail; mismat
                     ) : undefined
                 }
             />
-            <div className="flex flex-col gap-3 border-t border-line px-4 py-3.5">
+            <div className="flex flex-col gap-3 border-t border-line px-4 pt-3 pb-3.5">
                 {mismatch && (
                     <div role="alert">
                         <Banner tone="danger" title="The server showed a different key, so Sokmo refused to connect.">

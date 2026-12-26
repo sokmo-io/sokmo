@@ -132,7 +132,7 @@ export function VisitorsCard({
         return (
             <Card as="section" id="visitors" aria-labelledby="visitors-title" className="scroll-mt-24">
                 {header}
-                <div className="flex items-center gap-4 border-t border-line p-4">
+                <div className="flex items-center gap-4 border-t border-line p-4 pt-3">
                     <AnswerPicture answer="page" className="h-10 w-[60px] opacity-60" />
                     <p className="min-w-0 flex-1 text-[13px] leading-5 text-pretty text-fg-muted">
                         <span className="block font-medium text-fg">
@@ -167,9 +167,7 @@ export function VisitorsCard({
                             >
                                 <div className="mb-3 flex items-end gap-3">
                                     <div className="min-w-0 flex-1">
-                                        <h3 className="text-[14px] leading-5 font-semibold text-fg">
-                                            {questions[question].ask}
-                                        </h3>
+                                        <h3 className="text-answer text-fg">{questions[question].ask}</h3>
                                         <p className="text-[12px] leading-4 text-fg-muted">
                                             {questions[question].about}
                                         </p>
@@ -207,7 +205,7 @@ export function VisitorsCard({
                     className="flex flex-wrap items-center gap-3 border-t border-line px-4 py-3"
                 >
                     <p className="flex min-w-0 flex-1 items-center gap-2 text-[13px] leading-5 font-medium text-fg">
-                        <StatusMark tone="neutral" size={10} />
+                        <StatusMark tone="neutral" />
                         {plural(changed.length, 'answer')} not saved
                     </p>
                     <Button variant="invisible" disabled={saving} onClick={() => forget(both)}>

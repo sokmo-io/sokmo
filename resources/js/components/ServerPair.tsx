@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 
+import { tile } from '@/components/Tile';
 import { cn } from '@/lib/cn';
 import type { IconName } from '@/lib/status';
 
@@ -111,7 +112,7 @@ export function PairCard({
                     className={bad ? 'text-danger-fg' : role === 'app' ? 'text-accent-fg' : databaseInk}
                 />
                 <div className="grid min-w-0 flex-1 gap-0.5">
-                    <h2 className="-my-1 truncate py-1 text-[14px] leading-5 font-semibold text-fg">{title}</h2>
+                    <h2 className="-my-1 truncate py-1 text-answer text-fg">{title}</h2>
                     <p className="flex min-w-0 items-center gap-1.5 text-[12px] leading-4 whitespace-nowrap text-fg-muted">
                         {text}
                     </p>
@@ -128,13 +129,7 @@ export const databaseInk = 'text-info-fg';
 
 function IconBox({ icon, className }: { icon: IconName; className?: string }) {
     return (
-        <span
-            aria-hidden="true"
-            className={cn(
-                'grid size-9 shrink-0 place-items-center rounded-lg border border-line-strong bg-raised',
-                className,
-            )}
-        >
+        <span aria-hidden="true" className={cn(tile.md, 'border border-line-strong bg-raised', className)}>
             <Icon name={icon} size={18} />
         </span>
     );
@@ -151,7 +146,7 @@ export interface ChainPart {
 /** The parts of the connection in their order, next to each other, or below each other on a phone. */
 export function Chain({ parts, quiet = false }: { parts: ChainPart[]; quiet?: boolean }) {
     return (
-        <ol className="grid grid-cols-1 gap-5 p-4 pt-3.5 md:grid-cols-4">
+        <ol className="grid grid-cols-1 gap-5 px-4 pb-4 md:grid-cols-4">
             {parts.map(({ icon, title, text, state }, index) => {
                 const next = parts[index + 1];
                 const done = state === 'ok';

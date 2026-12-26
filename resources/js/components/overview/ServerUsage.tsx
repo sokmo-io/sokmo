@@ -30,6 +30,7 @@ export function ServerUsageCard({ servers }: { servers: ServerUsage[] }) {
     return (
         <Trend
             id="usage-title"
+            icon="gauge"
             title="Server usage"
             range="now"
             figure={tight > 0 ? `${formatNumber(tight)} above 80%` : 'All have room'}

@@ -11,7 +11,7 @@ import type { RestoreTests, TestWeek } from '@/types/models';
 
 import type { MarkState } from './NightMark';
 import { StateMark } from './StateMark';
-import { IconTile, type IconTone } from './Tile';
+import { IconTile, type IconTone } from '@/components/Tile';
 
 const weekWords: Record<TestWeek['state'], { label: string; mark: MarkState }> = {
     failed: { label: 'did not restore', mark: 'failed' },

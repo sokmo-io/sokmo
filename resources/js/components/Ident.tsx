@@ -148,9 +148,9 @@ export function Ident({
                 className={cn(iconButton, 'ml-0.5', !href && 'pointer-coarse:-ml-2.5', copied !== 'value' && reveal)}
             >
                 {copied === 'value' ? (
-                    <Check size={12} strokeWidth={2.25} aria-hidden="true" className="text-success-fg" />
+                    <Check size={12} aria-hidden="true" className="text-success-fg" />
                 ) : (
-                    <Copy size={12} strokeWidth={1.75} aria-hidden="true" />
+                    <Copy size={12} aria-hidden="true" />
                 )}
             </button>
             {kind === 'ip' && ssh && (
@@ -162,9 +162,9 @@ export function Ident({
                     className={cn(iconButton, copied !== 'ssh' && reveal)}
                 >
                     {copied === 'ssh' ? (
-                        <Check size={12} strokeWidth={2.25} aria-hidden="true" className="text-success-fg" />
+                        <Check size={12} aria-hidden="true" className="text-success-fg" />
                     ) : (
-                        <Terminal size={12} strokeWidth={1.75} aria-hidden="true" />
+                        <Terminal size={12} aria-hidden="true" />
                     )}
                 </button>
             )}
@@ -178,7 +178,7 @@ export function Ident({
                     className={cn(iconButton, reveal)}
                     onClick={(event) => event.stopPropagation()}
                 >
-                    <ExternalLink size={12} strokeWidth={1.75} aria-hidden="true" />
+                    <ExternalLink size={12} aria-hidden="true" />
                 </a>
             )}
         </span>

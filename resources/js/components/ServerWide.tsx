@@ -158,10 +158,7 @@ export function ServerWide({ server }: { server: RackServer }) {
             <header className="flex flex-wrap items-center gap-x-4 gap-y-3 px-4 py-3.5">
                 <div className="flex min-w-0 flex-[1_1_16rem] flex-col gap-1.5">
                     <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
-                        <h2
-                            id="only-server"
-                            className="min-w-0 text-[16px] leading-6 font-semibold text-fg [overflow-wrap:anywhere]"
-                        >
+                        <h2 id="only-server" className="min-w-0 text-answer text-fg [overflow-wrap:anywhere]">
                             <Link href={href} className="tap-compact hover:underline">
                                 {server.name}
                             </Link>

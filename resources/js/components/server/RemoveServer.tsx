@@ -1,9 +1,10 @@
+import { Trash } from '@/components/icons';
 import { useForm, usePage } from '@inertiajs/react';
 import { useState, type FormEvent } from 'react';
 
 import { ActionBar } from '@/components/ActionBar';
 import { Button } from '@/components/Button';
-import { Card } from '@/components/Card';
+import { Card, CardHeader } from '@/components/Card';
 import { Dialog } from '@/components/Dialog';
 import { Field, TextInput } from '@/components/Field';
 import { FormAlert } from '@/components/FormAlert';
@@ -29,12 +30,12 @@ export function RemoveServer({
     const gone = Boolean(server.unreachable_since);
     return (
         <Card as="section" aria-labelledby="remove-server" className="border-danger-line/60">
-            <div className="flex flex-wrap items-center gap-x-6 gap-y-3 px-4 py-3.5">
-                <div className="flex min-w-0 flex-[1_1_320px] flex-col gap-0.5">
-                    <h2 id="remove-server" className="scroll-mt-24 text-title text-fg">
-                        Remove from Sokmo
-                    </h2>
-                    <p className="prose-width text-[12.5px] text-fg-muted">
+            <CardHeader
+                id="remove-server"
+                title="Remove from Sokmo"
+                icon={Trash}
+                under={
+                    <span className="block prose-width">
                         {databases > 0
                             ? gone
                                 ? 'Remove the sites that keep their database here first.'
@@ -44,17 +45,17 @@ export function RemoveServer({
                               : sites.length > 0
                                 ? `Move or remove its ${sites.length === 1 ? 'site' : plural(sites.length, 'site')} first.`
                                 : 'Sokmo forgets the server, its setup record and metrics. The server itself keeps running until you delete it at its provider.'}
-                    </p>
-                </div>
-                <div className="ml-auto">
+                    </span>
+                }
+                actions={
                     <RemoveServerButton
                         server={server}
                         sites={gone ? sites : []}
                         logins={gone ? logins : []}
                         disabled={databases > 0 || (!gone && sites.length > 0)}
                     />
-                </div>
-            </div>
+                }
+            />
         </Card>
     );
 }
@@ -126,7 +127,7 @@ export function RemoveServerButton({
                 title={`Remove ${server.name} from Sokmo?`}
                 description={draft ? 'Nothing is connected to it yet.' : <StepOf step={typing ? 2 : 1} />}
                 guide={!draft && 'leave-sokmo'}
-                className="w-[min(580px,calc(100vw-2rem))]"
+                size="lg"
             >
                 <form className="grid gap-4 text-ui" onSubmit={submit} aria-busy={form.processing}>
                     {typing ? (

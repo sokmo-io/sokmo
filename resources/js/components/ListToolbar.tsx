@@ -196,7 +196,7 @@ export function ListToolbar({
                                                 onClick={groups.onToggle}
                                                 className="tap-compact ui-press inline-flex size-8 shrink-0 items-center justify-center rounded-md border border-line-strong text-fg-2 hover:bg-hover hover:text-fg pointer-coarse:size-9"
                                             >
-                                                <ChevronsUpDown size={15} aria-hidden="true" />
+                                                <ChevronsUpDown size={16} aria-hidden="true" />
                                             </button>
                                         </Tip>
                                     )}

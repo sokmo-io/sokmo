@@ -2,7 +2,7 @@ import { useState } from 'react';
 
 import { ActionBar } from '@/components/ActionBar';
 import { Button } from '@/components/Button';
-import { Card } from '@/components/Card';
+import { AnswerHead, Card } from '@/components/Card';
 import { CommandBox } from '@/components/CommandBox';
 import { Dialog } from '@/components/Dialog';
 import { Time } from '@/components/Time';
@@ -133,30 +133,30 @@ export function ThingCard({
     const [open, setOpen] = useState(false);
     const { step } = thing;
     return (
-        <Card as="article" className="flex flex-col gap-3.5 p-3.5 sm:p-4">
-            <div className="flex min-w-0 flex-wrap items-start gap-x-3 gap-y-3.5">
-                <GroupTile icon={groupLook(thing.group).icon} />
-                <div className="grid min-w-0 flex-1 basis-40 gap-0.5">
-                    <h2 className="text-[15px] leading-5 font-semibold text-pretty text-fg [overflow-wrap:anywhere]">
-                        {thing.title}
-                    </h2>
-                    <p className="text-[13px] leading-5 text-pretty text-fg-2">{thing.why}</p>
-                </div>
-                <div className="flex shrink-0 gap-2 max-sm:order-last max-sm:w-full max-sm:[&>*]:flex-1">
-                    <Button variant="invisible" onClick={onAccept}>
-                        Accept
-                    </Button>
-                    {step && 'href' in step ? (
-                        <Button href={step.href} variant="default">
-                            {step.label}
+        <Card as="article" className="flex flex-col gap-3.5 p-4">
+            <AnswerHead
+                className="items-start gap-y-3.5"
+                tile={<GroupTile icon={groupLook(thing.group).icon} />}
+                title={thing.title}
+                aside={
+                    <div className="flex shrink-0 gap-2 max-sm:order-last max-sm:w-full max-sm:[&>*]:flex-1">
+                        <Button variant="invisible" onClick={onAccept}>
+                            Accept
                         </Button>
-                    ) : (
-                        <Button variant="default" onClick={() => setOpen(true)}>
-                            {step ? 'Show the command' : 'What to do'}
-                        </Button>
-                    )}
-                </div>
-            </div>
+                        {step && 'href' in step ? (
+                            <Button href={step.href} variant="default">
+                                {step.label}
+                            </Button>
+                        ) : (
+                            <Button variant="default" onClick={() => setOpen(true)}>
+                                {step ? 'Show the command' : 'What to do'}
+                            </Button>
+                        )}
+                    </div>
+                }
+            >
+                <p className="text-[13px] leading-5 text-pretty text-fg-2">{thing.why}</p>
+            </AnswerHead>
             <div
                 className={cn(
                     'grid flex-1 rounded-lg border border-line bg-inset',

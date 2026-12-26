@@ -350,7 +350,7 @@ function MobileBar({
                 aria-keyshortcuts="Meta+K Control+K"
                 className="ml-auto grid size-11 shrink-0 place-items-center rounded-md text-fg-2"
             >
-                <Search size={19} aria-hidden="true" />
+                <Search size={20} aria-hidden="true" />
             </button>
         </header>
     );

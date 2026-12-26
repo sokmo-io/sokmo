@@ -1,3 +1,4 @@
+import { tile } from '@/components/Tile';
 import { Link, router } from '@inertiajs/react';
 import { useState } from 'react';
 
@@ -5,25 +6,25 @@ import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { Icon } from '@/components/Icon';
 import { PhoneList } from '@/components/Phone';
-import { StatusChip } from '@/components/SettingsNav';
+import { StatusPill } from '@/components/Badge';
 import { Time } from '@/components/Time';
 import { useRoomy } from '@/hooks/useWide';
 import { cn } from '@/lib/cn';
 import { formatNumber } from '@/lib/format';
 import type { Outage } from '@/types/models';
 
-const downWords = { site: 'site down', server: 'server down', database: 'database stopped' } as const;
+const downWords = { site: 'Site down', server: 'Server down', database: 'Database stopped' } as const;
 
 /** It answered at the last check. Without a check since, nobody knows how it is now. */
 function look(outage: Outage) {
-    if (outage.unchecked) return { tone: 'muted', chip: 'not checked', short: 'Not checked now' } as const;
-    if (outage.answers_since) return { tone: 'ok', chip: 'answers again', short: 'Answers again' } as const;
+    if (outage.unchecked) return { tone: 'neutral', chip: 'Not checked', short: 'Not checked now' } as const;
+    if (outage.answers_since) return { tone: 'ok', chip: 'Answers again', short: 'Answers again' } as const;
     return { tone: outage.reacted_at ? 'warn' : 'bad', chip: downWords[outage.kind], short: null } as const;
 }
 
 const phoneTone = {
     ok: 'bg-success-muted text-success-fg',
-    muted: 'bg-raised text-fg-muted',
+    neutral: 'bg-raised text-fg-muted',
     warn: 'bg-attention-muted text-attention-fg',
     bad: 'bg-danger-muted text-danger-fg',
 };
@@ -121,7 +122,7 @@ export function DownNow({ outages, canReact }: { outages: Outage[]; canReact: bo
                                     >
                                         {outage.name}
                                     </Link>
-                                    <StatusChip tone={look(outage).tone}>{look(outage).chip}</StatusChip>
+                                    <StatusPill tone={look(outage).tone}>{look(outage).chip}</StatusPill>
                                 </span>
                                 <span className="text-[12px] text-fg-muted">
                                     {outage.unchecked
@@ -143,8 +144,8 @@ export function DownNow({ outages, canReact }: { outages: Outage[]; canReact: bo
 function PhoneOutage({ outage, canReact }: { outage: Outage; canReact: boolean }) {
     return (
         <li className="relative flex min-h-14 items-center gap-3 px-4 py-2.5 active:bg-hover">
-            <span className={cn('grid size-7 shrink-0 place-items-center rounded-md', phoneTone[look(outage).tone])}>
-                <Icon name={outage.kind} size={14} />
+            <span className={cn(tile.sm, phoneTone[look(outage).tone])}>
+                <Icon name={outage.kind} size={16} />
                 {!outage.answers_since && <span className="sr-only">{downWords[outage.kind]}</span>}
             </span>
             <span className="flex min-w-0 flex-1 flex-col gap-0.5">

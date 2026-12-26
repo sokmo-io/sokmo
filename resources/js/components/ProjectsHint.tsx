@@ -13,7 +13,7 @@ export function ProjectsHint({ onSelect }: { onSelect: () => void }) {
             aria-label="Projects"
             className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-line-muted px-4 py-2 text-ui text-fg-2"
         >
-            <Icon name="folder" size={15} className="shrink-0 text-fg-muted max-sm:hidden" />
+            <Icon name="folder" size={16} className="shrink-0 text-fg-muted max-sm:hidden" />
             <p className="min-w-0 flex-[1_1_16rem]">
                 Many sites? Put them in projects, one for each product or client. Then you can filter by project.
             </p>

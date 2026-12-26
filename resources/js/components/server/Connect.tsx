@@ -50,7 +50,7 @@ export function ConnectPicture({ server, line, note }: { server: ServerDetail; l
                         name={server.name}
                         about={roleTitle(server.role)}
                         bad={line === 'failed'}
-                        mark={<ProviderMark provider={server.provider} size={26} />}
+                        mark={<ProviderMark provider={server.provider} size={24} />}
                     />
                     {/* From the edge of one tile to the edge of the other: a tile is 56 wide in its column. */}
                     <div
@@ -80,7 +80,7 @@ export function ConnectPicture({ server, line, note }: { server: ServerDetail; l
                             </span>
                         )}
                     </div>
-                    <End name="Sokmo" about="This panel" mark={<Logo wordmark={false} size={26} />} />
+                    <End name="Sokmo" about="This panel" mark={<Logo wordmark={false} size={24} />} />
                 </div>
                 <p
                     role="status"
@@ -109,7 +109,7 @@ function End({ name, about, mark, bad = false }: { name: string; about: string; 
                 {mark}
                 {bad && (
                     <span className="absolute -top-2 -right-2 grid size-5 place-items-center rounded-full border border-danger-line bg-panel">
-                        <StepIcon state="failed" size={11} />
+                        <StepIcon state="failed" size={12} />
                     </span>
                 )}
             </span>
@@ -175,7 +175,7 @@ export function NoCommand({
                 !low && 'sm:min-h-[173px]',
             )}
         >
-            <Icon name="terminal" size={22} className="text-fg-muted" />
+            <Icon name="terminal" size={20} className="text-fg-muted" />
             <div className="grid min-w-0 max-w-[52ch] gap-1 text-ui text-balance">
                 <Title id={id} className="font-medium text-fg">
                     {title}
@@ -223,7 +223,7 @@ export function Waiting({ server, reveal }: { server: ServerDetail; reveal: bool
         <FormLayout level={!state.host_changed} aside={<ConnectSteps server={server} reveal={reveal} />}>
             <Card as="section" aria-labelledby="connect-title" className="flex flex-col">
                 <ConnectPicture server={server} line={failed ? 'failed' : active ? 'waiting' : 'idle'} />
-                <div className="grid min-w-0 grow grid-cols-1 content-start gap-3.5 p-4 sm:p-5">
+                <div className="grid min-w-0 grow grid-cols-1 content-start gap-3.5 p-4">
                     {hints.length > 0 && (
                         <Banner
                             tone="warning"
@@ -240,7 +240,7 @@ export function Waiting({ server, reveal }: { server: ServerDetail; reveal: bool
                     )}
                     {shown && (
                         <div className="grid gap-0.5">
-                            <h2 id="connect-title" className="text-[14px] leading-5 font-semibold text-fg">
+                            <h2 id="connect-title" className="text-answer text-fg">
                                 {failed ? 'Then run the same command again' : 'Run this on your server'}
                             </h2>
                             <p className="text-ui text-fg-muted">
@@ -297,7 +297,7 @@ export function Waiting({ server, reveal }: { server: ServerDetail; reveal: bool
                 {(!state.reported || byHand) && !server.droplet && (
                     <details className="group border-t border-line" open={byHand}>
                         <Summary icon="ssh-key">Can’t run commands on it?</Summary>
-                        <div className="flex flex-wrap items-center gap-x-4 gap-y-3 px-4 pb-4 text-ui sm:px-5">
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-3 px-4 pb-4 text-ui">
                             <p className="min-w-0 flex-[1_1_18rem] text-fg-muted">
                                 Enter its IP address and SSH port, and add Sokmo’s key by hand. This cancels the
                                 command.
@@ -314,7 +314,7 @@ export function Waiting({ server, reveal }: { server: ServerDetail; reveal: bool
                     open={hints.some((hint) => hint.includes('Server options'))}
                 >
                     <Summary icon="settings">Server options</Summary>
-                    <div className="flex flex-wrap justify-end gap-2 px-4 pt-1.5 pb-4 sm:px-5">
+                    <div className="flex flex-wrap justify-end gap-2 px-4 pt-1.5 pb-4">
                         <EditServer server={server} />
                         <RemoveServerButton server={server} disabled={false} />
                     </div>
@@ -335,7 +335,7 @@ export function WaitingFor({ server }: { server: ServerDetail }) {
                     server={server}
                     line={failed ? 'failed' : server.connection?.active ? 'waiting' : 'idle'}
                 />
-                <div className="p-4 sm:p-5">
+                <div className="p-4">
                     <ReadOnlyNote>An owner or admin runs a command on the server to connect it.</ReadOnlyNote>
                 </div>
             </Card>
@@ -366,7 +366,7 @@ export function ConnectSteps({ server, reveal = false }: { server: ServerDetail;
             <CardHeader id="steps-title" icon="logs" title="Steps" />
             <ol
                 className={cn(
-                    'grid grid-cols-1 gap-5 border-t border-line px-4 pt-4 pb-5 @2xl:gap-6',
+                    'grid grid-cols-1 gap-5 border-t border-line px-4 pt-3 pb-5 @2xl:gap-6',
                     server.role === 'database'
                         ? '@2xl:grid-cols-[1fr_1.7fr_1.2fr]'
                         : '@2xl:grid-cols-[1fr_1.7fr_1.2fr_.9fr]',
@@ -444,7 +444,7 @@ function Step({
                 )}
             >
                 {progress === 'done' || progress === 'failed' ? (
-                    <StepIcon state={progress === 'done' ? 'ok' : 'failed'} size={13} />
+                    <StepIcon state={progress === 'done' ? 'ok' : 'failed'} size={14} />
                 ) : (
                     number
                 )}
@@ -490,7 +490,7 @@ function Checks({ groups, reveal }: { groups: CheckGroup[]; reveal: boolean }) {
                             {state === 'pending' ? (
                                 <Icon name={icon} size={16} className="text-fg-muted" />
                             ) : (
-                                <StepIcon state={state as StepState} size={13} />
+                                <StepIcon state={state as StepState} size={14} />
                             )}
                         </span>
                         {name}

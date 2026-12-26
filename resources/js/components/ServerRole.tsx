@@ -14,8 +14,8 @@ export const roleTitle = (role: ServerRole) => roles[role].title;
 function RoleIcon({ role }: { role: ServerRole }) {
     return (
         <span className="inline-flex items-center gap-0.5">
-            {role !== 'database' && <Icon name="site" size={15} />}
-            {role !== 'app' && <Icon name="database" size={15} />}
+            {role !== 'database' && <Icon name="site" size={16} />}
+            {role !== 'app' && <Icon name="database" size={16} />}
         </span>
     );
 }

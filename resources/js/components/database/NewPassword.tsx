@@ -1,3 +1,4 @@
+import { tile } from '@/components/Tile';
 import { router } from '@inertiajs/react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 
@@ -6,7 +7,7 @@ import { Dialog } from '@/components/Dialog';
 import { FormAlert } from '@/components/FormAlert';
 import { Icon, type IconSource } from '@/components/Icon';
 import { PartMark, partName } from '@/components/icons/Chips';
-import { Key, X, Check, Rollback } from '@/components/icons';
+import { Key, Minus, Check, Rollback } from '@/components/icons';
 import { SiteMark } from '@/components/SiteMark';
 import { Spinner } from '@/components/Spinner';
 import { StatusMark } from '@/components/StatusLed';
@@ -75,7 +76,7 @@ function News({ change }: { change?: PasswordChange | null }) {
             );
         case 'undoing':
             return change.waiting ? (
-                <Line mark={<StatusMark tone="bad" size={9} />} title="The old password is not back yet">
+                <Line mark={<StatusMark tone="bad" />} title="The old password is not back yet">
                     {change.error} The app may be without its database. Sokmo tries again by itself.
                 </Line>
             ) : (
@@ -85,14 +86,14 @@ function News({ change }: { change?: PasswordChange | null }) {
             );
         case 'kept':
             return (
-                <Line mark={<StatusMark tone="warn" size={9} />} title="The password change did not finish">
+                <Line mark={<StatusMark tone="warn" />} title="The password change did not finish">
                     {change.error}
                 </Line>
             );
         case 'done':
             return (
                 <Line
-                    mark={<StatusMark tone="ok" size={9} />}
+                    mark={<StatusMark tone="ok" />}
                     title={
                         <>
                             The password is new since <Time at={change.at} mode="near" />
@@ -141,16 +142,10 @@ function Ask({ site, open, onClose }: { site: Site; open: boolean; onClose: () =
     }
 
     return (
-        <Dialog
-            open={open}
-            onClose={onClose}
-            locked={busy}
-            title="Give the app a new database password?"
-            className="w-[min(520px,calc(100vw-2rem))]"
-        >
+        <Dialog open={open} onClose={onClose} locked={busy} title="Give the app a new database password?" size="lg">
             <Picture site={site} />
             <ul className="grid gap-3 text-[12.5px] leading-[18px] text-fg-muted">
-                <Point icon={X} title="The old password stops">
+                <Point icon={Minus} title="The old password stops">
                     Whoever copied it needs the new one, from “Show password” on this page.
                 </Point>
                 <Point icon="refresh" title="The app restarts with the new one">
@@ -176,11 +171,8 @@ function Ask({ site, open, onClose }: { site: Site; open: boolean; onClose: () =
 function Point({ icon, title, children }: { icon: IconSource; title: string; children: ReactNode }) {
     return (
         <li className="grid grid-cols-[28px_minmax(0,1fr)] gap-x-3">
-            <span
-                aria-hidden="true"
-                className="grid size-7 place-items-center rounded-md border border-line bg-raised text-fg-2"
-            >
-                <Icon name={icon} size={14} />
+            <span aria-hidden="true" className={cn(tile.sm, 'border border-line bg-raised text-fg-2')}>
+                <Icon name={icon} size={16} />
             </span>
             <div>
                 <p className="font-medium text-fg">{title}</p>
@@ -218,10 +210,10 @@ function Place({ mark, name }: { mark: ReactNode; name: string }) {
 }
 
 function Way({ label, works = false }: { label: string; works?: boolean }) {
-    const Mark = works ? Check : X;
+    const Mark = works ? Check : Minus;
     const line = cn(
         'h-0 min-w-2 flex-1 border-t-2',
-        works ? 'border-success-line' : 'border-dashed border-danger-line',
+        works ? 'border-success-line' : 'border-dashed border-line-strong',
     );
     return (
         <div className="flex items-center">
@@ -231,7 +223,7 @@ function Way({ label, works = false }: { label: string; works?: boolean }) {
                     'flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-[12px] font-medium',
                     works
                         ? 'border-success-line bg-success-muted text-success-fg'
-                        : 'border-danger-line bg-danger-muted text-danger-fg',
+                        : 'border-line-strong bg-raised text-fg-muted',
                 )}
             >
                 <Key size={14} />

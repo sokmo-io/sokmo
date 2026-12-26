@@ -88,11 +88,10 @@ export type IconSource = IconName | GlyphComponent;
 
 interface IconProps extends Omit<GlyphProps, 'name'> {
     name: IconSource;
-    size?: number;
 }
 
 /** A line icon by name (or a glyph component). Hidden from screen readers unless given a label. */
-export function Icon({ name, size = 16, strokeWidth = 1.5, className, ...rest }: IconProps) {
+export function Icon({ name, size = 16, className, ...rest }: IconProps) {
     const Component = typeof name === 'string' ? lineIcons[name] : name;
-    return <Component size={size} strokeWidth={strokeWidth} className={cn('shrink-0', className)} {...rest} />;
+    return <Component size={size} className={cn('shrink-0', className)} {...rest} />;
 }

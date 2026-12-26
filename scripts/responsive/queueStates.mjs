@@ -47,6 +47,8 @@ export function queuePages(site) {
         page('no-tables', { queue: queue('redis'), queue_status: status({ state: 'missing' }) }),
         page('deferred', { queue: queue('deferred'), queue_status: status() }),
         page('own', { queue: queue('other', 'warehouse-orders'), queue_status: status() }),
+        // One word that no line can hold, in the head of a card beside a button.
+        page('one-word', { queue: queue('other', 'w'.repeat(90)), queue_status: status() }),
         page('waits', {
             queue: queue('sqs', 'sqs', true),
             queue_status: status({ queues: [row(long, 2, 1)], failed: [failure('83', 'database', long)] }),

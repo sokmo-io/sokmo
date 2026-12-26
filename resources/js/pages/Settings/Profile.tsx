@@ -76,7 +76,7 @@ export default function Profile({ two_factor, ssh_key_count, activity }: Profile
                     <CardHeader title="Personal details" icon="user" />
                     <form
                         ref={nameRef}
-                        className="grid gap-4 p-4"
+                        className="grid gap-4 px-4 pb-4"
                         onSubmit={(event) => {
                             event.preventDefault();
                             profile.patch('/settings/profile', {
@@ -131,7 +131,7 @@ export default function Profile({ two_factor, ssh_key_count, activity }: Profile
                     <form
                         key={round}
                         ref={passwordRef}
-                        className="grid gap-4 p-4"
+                        className="grid gap-4 px-4 pb-4"
                         onSubmit={(event) => {
                             event.preventDefault();
                             password.put('/settings/password', {

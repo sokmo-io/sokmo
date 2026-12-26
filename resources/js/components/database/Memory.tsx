@@ -1,7 +1,6 @@
 import type { CSSProperties } from 'react';
 
-import { Card } from '@/components/Card';
-import { Icon } from '@/components/Icon';
+import { Card, CardHeader } from '@/components/Card';
 import { StatusMark } from '@/components/StatusLed';
 import { useRoomy } from '@/hooks/useWide';
 import { cn } from '@/lib/cn';
@@ -36,7 +35,7 @@ export function MemoryLeft({ memory, className }: { memory: ServerMemory; classN
                 {gigabytes(Math.abs(free))}
             </b>
             <span className="flex items-center gap-1.5 text-[12.5px] leading-[18px] text-fg-muted">
-                <StatusMark tone={short ? 'warn' : 'ok'} size={9} />
+                <StatusMark tone={short ? 'warn' : 'ok'} />
                 {short ? 'too little when all are busy' : 'stays free when all are busy'}
             </span>
         </p>
@@ -205,15 +204,17 @@ export function MemoryCard({
     const roomy = useRoomy();
     return (
         <Card as="section" aria-label={`Memory of ${server}`} className={cn('flex flex-col', className)}>
-            <div className="flex min-h-11 items-center gap-2 px-4 pt-3 pb-2">
-                <Icon name="memory" size={16} className="shrink-0 text-fg-2" />
-                <h2 title={server} className="min-w-0 flex-1 truncate text-title text-fg">
-                    Memory of {server}
-                </h2>
-                {memory && (
-                    <span className="nums shrink-0 text-[12px] leading-4 text-fg-muted">{gigabytes(memory.total)}</span>
-                )}
-            </div>
+            <CardHeader
+                icon="memory"
+                title={
+                    <span title={server} className="min-w-0 truncate">
+                        Memory of {server}
+                    </span>
+                }
+                beside
+                description={memory && <span className="nums whitespace-nowrap">{gigabytes(memory.total)}</span>}
+                className="flex-nowrap"
+            />
             {memory ? (
                 <div className="flex flex-1 flex-col gap-2.5 px-4 pb-4">
                     <MemoryLeft memory={memory} />

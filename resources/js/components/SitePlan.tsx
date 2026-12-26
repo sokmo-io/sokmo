@@ -2,7 +2,8 @@ import type { ReactNode } from 'react';
 
 import { GitHub, Globe, Rocket, Server } from '@/components/icons';
 import { PartMark } from '@/components/icons/Chips';
-import { Card, CardHeader } from '@/components/Card';
+import { Card, CardHeader, CardBody } from '@/components/Card';
+import { tile } from '@/components/Tile';
 import { cn } from '@/lib/cn';
 import type { NewDatabase } from '@/lib/databaseChoice';
 
@@ -42,7 +43,7 @@ export function SitePlan({
     return (
         <Card as="section" aria-label="What Sokmo will make" className={cn('flex flex-col', className)}>
             <CardHeader icon="server" title="What Sokmo will make" />
-            <div className="flex flex-1 flex-col px-4 pt-0.5 pb-4">
+            <CardBody className="flex flex-1 flex-col">
                 <Node icon={<GitHub size={16} />} title={repository}>
                     {here
                         ? 'sends its code after a push'
@@ -78,7 +79,7 @@ export function SitePlan({
                 <Node icon={<Globe size={16} />} title={domain || 'Web address'} waits={!domain}>
                     with HTTPS
                 </Node>
-            </div>
+            </CardBody>
         </Card>
     );
 }
@@ -96,10 +97,7 @@ function Node({
 }) {
     return (
         <div className="flex items-center gap-3">
-            <span
-                aria-hidden="true"
-                className="grid size-9 shrink-0 place-items-center rounded-lg border border-line-strong bg-raised text-fg"
-            >
+            <span aria-hidden="true" className={cn(tile.md, 'border border-line-strong bg-raised text-fg')}>
                 {icon}
             </span>
             <span className="min-w-0">

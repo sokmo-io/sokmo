@@ -10,7 +10,7 @@ import { StartDialog } from '@/components/backups/StartDialog';
 import { BackupWay } from '@/components/backups/Way';
 import { Banner } from '@/components/Banner';
 import { Button } from '@/components/Button';
-import { Card, CardHeader } from '@/components/Card';
+import { Card, CardHeader, CardBody } from '@/components/Card';
 import { CheckboxCard } from '@/components/Checkbox';
 import { CommandBox } from '@/components/CommandBox';
 import { Dialog } from '@/components/Dialog';
@@ -201,7 +201,7 @@ export function KeyCard({ backupKey, canDownload, reload }: KeyProps) {
     return (
         <Card as="section">
             <CardHeader icon="ssh-key" title="Backup key" actions={button} />
-            <div className="grid gap-2 px-4 pb-4 text-[12.5px] leading-relaxed text-fg-muted">{words}</div>
+            <CardBody className="grid gap-2 text-[12.5px] leading-relaxed text-fg-muted">{words}</CardBody>
         </Card>
     );
 }
@@ -634,7 +634,7 @@ function DetailsDialog({
             open={backup !== null}
             onClose={close}
             closeButton
-            className="w-[min(600px,calc(100vw-2rem))]"
+            size="lg"
             title={
                 shown && (
                     <>
@@ -659,7 +659,7 @@ function DetailsDialog({
         >
             {shown && (
                 <>
-                    <div className="rounded-md border border-line bg-subtle px-3 py-4">
+                    <div className="rounded-lg border border-line bg-subtle p-3">
                         <BackupWay backup={shown} />
                     </div>
                     {shown.error && (
@@ -805,7 +805,7 @@ function RestoreDialog({ backup, onClose }: { backup: Backup | null; onClose: ()
             open={backup !== null}
             onClose={onClose}
             closeButton
-            className="w-[min(640px,calc(100vw-2rem))]"
+            size="lg"
             title="Restore by hand"
             description="This makes a new database next to the old one. Nothing you have is changed."
         >

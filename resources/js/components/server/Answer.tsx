@@ -377,14 +377,14 @@ export function Answer({
             as="section"
             aria-labelledby="answer-title"
             tone={answer.look.tone === 'bad' ? 'danger' : answer.look.tone === 'warn' ? 'attention' : 'default'}
-            className="flex flex-wrap items-center gap-x-6 gap-y-3 px-4 py-4 sm:px-5"
+            className="flex flex-wrap items-center gap-x-6 gap-y-3 p-4"
         >
             <div className="min-w-0 flex-[1_1_20rem]">
                 <h2
                     id="answer-title"
-                    className="flex items-start gap-2.5 text-[17px] leading-6 font-semibold tracking-[-0.01em] text-balance text-fg [overflow-wrap:anywhere]"
+                    className="flex items-start gap-2.5 text-answer text-balance text-fg [overflow-wrap:anywhere]"
                 >
-                    <StatusMark tone={answer.look.tone} size={14} className="mt-[5px]" />
+                    <StatusMark tone={answer.look.tone} size={14} className="mt-[3px]" />
                     <span className="min-w-0">{answer.sentence}</span>
                 </h2>
                 <p className="mt-1 max-w-[80ch] pl-6 text-ui leading-relaxed text-pretty text-fg-muted empty:hidden [overflow-wrap:anywhere]">

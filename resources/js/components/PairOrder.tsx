@@ -615,7 +615,7 @@ function SizeChoice({
                 aria-label={`Size of the ${server.toLowerCase()}`}
                 aria-invalid={error ? true : undefined}
                 aria-describedby={error ? errorId : undefined}
-                className="rounded-xl border border-line p-1"
+                className="rounded-lg border border-line p-1"
             >
                 <div
                     aria-hidden="true"
@@ -643,7 +643,7 @@ function SizeChoice({
                         key={size.slug}
                         className={cn(
                             sizeRow,
-                            'group/size h-14 cursor-pointer content-center gap-y-[5px] rounded-inner text-[12.5px] whitespace-nowrap transition-colors duration-[120ms] hover:bg-hover has-checked:bg-accent-muted has-focus-visible:outline-2 has-focus-visible:-outline-offset-2 has-focus-visible:outline-(--color-ring) @min-[24.5rem]:h-[34px] pointer-coarse:@min-[24.5rem]:h-11',
+                            'group/size h-14 cursor-pointer content-center gap-y-[5px] rounded-sm text-[12.5px] whitespace-nowrap transition-colors duration-[120ms] hover:bg-hover has-checked:bg-accent-muted has-focus-visible:outline-2 has-focus-visible:-outline-offset-2 has-focus-visible:outline-(--color-ring) @min-[24.5rem]:h-[34px] pointer-coarse:@min-[24.5rem]:h-11',
                         )}
                     >
                         <input
@@ -679,7 +679,7 @@ function SizeChoice({
             <Dialog
                 open={choosing}
                 onClose={() => setChoosing(false)}
-                className="w-[min(560px,calc(100vw-2rem))]"
+                size="lg"
                 title={`Size of the ${server.toLowerCase()}`}
             >
                 <DropletSizes name={`${role}_all_sizes`} sizes={all} value={value?.slug} onChange={onChange} />

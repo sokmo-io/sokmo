@@ -44,7 +44,7 @@ export function DatabaseSpace({
                     )
                 }
             />
-            <div className="flex flex-1 flex-col gap-5 border-t border-line-muted p-4 max-xl:grid max-xl:grid-cols-1 max-xl:gap-4 md:max-xl:grid-cols-2 md:max-xl:gap-x-8">
+            <div className="flex flex-1 flex-col gap-5 border-t border-line-muted p-4 pt-3 max-xl:grid max-xl:grid-cols-1 max-xl:gap-4 md:max-xl:grid-cols-2 md:max-xl:gap-x-8">
                 <div>
                     <p
                         title={facts && exactBytes(facts.bytes)}

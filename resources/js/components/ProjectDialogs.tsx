@@ -58,7 +58,7 @@ export function DeleteProject({ project, close }: { project: Project | null; clo
             open={!!project}
             title={<span className="[overflow-wrap:anywhere]">Delete {project?.name}?</span>}
             onClose={close}
-            className="w-[min(560px,calc(100vw-2rem))]"
+            size="lg"
         >
             {project && <DeleteForm project={project} close={close} />}
         </Dialog>

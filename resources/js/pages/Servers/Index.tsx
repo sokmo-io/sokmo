@@ -1,4 +1,5 @@
 import { useMemo } from 'react';
+import { Plus } from '@/components/icons';
 import { router, usePage } from '@inertiajs/react';
 import { usePermissions } from '@/hooks/usePermissions';
 import { Button } from '@/components/Button';
@@ -85,7 +86,7 @@ export default function ServersIndex({ servers, sites, site_counts: counts, proj
                             {manage && (
                                 <Button
                                     href={'/servers/create' + (project ? `?project=${project.id}` : '')}
-                                    icon="server"
+                                    icon={Plus}
                                     variant="primary"
                                 >
                                     Add a server
@@ -176,23 +177,22 @@ function ServerCards({
                 icon="server"
                 beside
                 description="Problems first"
-                actions={
-                    servers.length > 1 &&
-                    roomy && (
-                        <SegBar
-                            label="Servers by state"
-                            className="w-56"
-                            height={5}
-                            segments={listedLooks.toReversed().map(({ value, label, tone }) => ({
-                                key: value,
-                                label,
-                                value: all.filter((server) => listedOf(server) === value).length,
-                                tone: tone === 'neutral' || tone === 'done' ? 'off' : tone,
-                            }))}
-                        />
-                    )
-                }
             />
+            {servers.length > 1 && roomy && (
+                <div className="border-t border-line px-4 py-3">
+                    <SegBar
+                        label="Servers by state"
+                        className="w-full"
+                        height={5}
+                        segments={listedLooks.toReversed().map(({ value, label, tone }) => ({
+                            key: value,
+                            label,
+                            value: all.filter((server) => listedOf(server) === value).length,
+                            tone: tone === 'neutral' || tone === 'done' ? 'off' : tone,
+                        }))}
+                    />
+                </div>
+            )}
             {state && (
                 <p className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-t border-line px-4 py-2 text-ui text-fg-2">
                     {state.label}: {formatNumber(rack.length)} of {plural(servers.length, 'server')}

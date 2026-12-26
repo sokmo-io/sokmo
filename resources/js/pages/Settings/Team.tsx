@@ -4,14 +4,14 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { ActionBar } from '@/components/ActionBar';
 import { ConfirmButton, CopyButton } from '@/components/Actions';
 import { Button } from '@/components/Button';
-import { Card, CardHeader } from '@/components/Card';
+import { Card, CardHeader, CardBody } from '@/components/Card';
 import { Dialog } from '@/components/Dialog';
 import { Field, TextInput } from '@/components/Field';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { Plus } from '@/components/icons';
 import { Fact, Facts, FoldedCard, SheetRow } from '@/components/Phone';
 import { RolePicker } from '@/components/RolePicker';
-import { StatusChip } from '@/components/SettingsNav';
+import { StatusPill } from '@/components/Badge';
 import { Time } from '@/components/Time';
 import { notify } from '@/components/Toast';
 import { useFlash } from '@/hooks/useFlash';
@@ -163,7 +163,7 @@ function NewLink({ invitation, covered }: { invitation: NewInvitation; covered: 
                     ref={title}
                     tabIndex={-1}
                     id="new-link-title"
-                    className="w-fit text-title outline-offset-4 [overflow-wrap:anywhere]"
+                    className="w-fit text-answer outline-offset-4 [overflow-wrap:anywhere]"
                 >
                     Invitation link for {invitation.email}
                 </h2>
@@ -330,7 +330,7 @@ function MemberRow({
                     title={member.name}
                     end={
                         <span className="flex items-center gap-2">
-                            {member.is_you && <StatusChip tone="ok">you</StatusChip>}
+                            {member.is_you && <StatusPill tone="ok">You</StatusPill>}
                             <span className="capitalize">{member.role}</span>
                         </span>
                     }
@@ -376,7 +376,7 @@ function MemberRow({
             <div className="min-w-0 flex-[1_1_14rem]">
                 <p className="flex flex-wrap items-center gap-x-2 gap-y-1 font-medium">
                     <span className="[overflow-wrap:anywhere]">{member.name}</span>
-                    {member.is_you && <StatusChip tone="ok">you</StatusChip>}
+                    {member.is_you && <StatusPill tone="ok">You</StatusPill>}
                 </p>
                 <p className="mt-0.5 text-xs text-fg-muted [overflow-wrap:anywhere]">
                     {member.email && <>{member.email} · </>}
@@ -627,11 +627,11 @@ function Leave({ team, lastOwner }: { team: string; lastOwner: boolean }) {
     }
     return (
         <Card as="section" aria-labelledby="leave-title">
-            <CardHeader id="leave-title" title="Leave team" />
-            <div className="flex flex-wrap items-center justify-between gap-3 px-4 pb-4 text-[12.5px] text-fg-muted">
+            <CardHeader id="leave-title" icon="team" title="Leave team" />
+            <CardBody className="flex flex-wrap items-center justify-between gap-3 text-[12.5px] text-fg-muted">
                 <p className="min-w-0 flex-[1_1_16rem] leading-relaxed">{what}</p>
                 {button}
-            </div>
+            </CardBody>
         </Card>
     );
 }

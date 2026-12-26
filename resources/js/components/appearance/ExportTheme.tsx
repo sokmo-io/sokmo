@@ -21,7 +21,7 @@ export function ExportTheme({ theme, own, onClose }: { theme: Theme | null; own:
             title={`Export ${last?.name ?? ''}`}
             description="A small file with a name and colours. Nothing about you or your servers is in it."
             closeButton
-            className="sm:w-[min(620px,calc(100vw-2rem))]!"
+            size="lg"
         >
             {last && <Content theme={last} own={own} onDone={onClose} />}
         </Dialog>

@@ -6,7 +6,7 @@ import { Badge } from '@/components/Badge';
 import { Card, CardHeader } from '@/components/Card';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { OlderAgent } from '@/components/ServerUpdates';
-import { StatusChip } from '@/components/SettingsNav';
+import { StatusPill } from '@/components/Badge';
 import { StatusMark } from '@/components/StatusLed';
 import { Time } from '@/components/Time';
 import { visitToast } from '@/components/Toast';
@@ -259,7 +259,7 @@ function NightRestart({
             <div className="min-w-0 flex-[1_1_180px]">
                 <p className="flex flex-wrap items-center gap-2 font-medium">
                     Restart the server at night
-                    <StatusChip tone={on ? 'ok' : 'muted'}>{on ? 'On' : 'Off'}</StatusChip>
+                    <StatusPill tone={on ? 'ok' : 'neutral'}>{on ? 'On' : 'Off'}</StatusPill>
                 </p>
                 <p className="mt-1 max-w-[68ch] text-xs text-pretty text-fg-muted">
                     {server.unreachable_since ? (

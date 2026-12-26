@@ -49,9 +49,7 @@ export function EmptyState({ title, children, action, guide, art, level = 'h2', 
             >
                 <EmptyArt name={art} />
                 <div className="flex min-w-0 max-w-[52ch] flex-col gap-1.5 [overflow-wrap:anywhere]">
-                    <Heading className="text-[15px] leading-snug font-semibold tracking-[-0.01em] text-balance text-fg">
-                        {title}
-                    </Heading>
+                    <Heading className="text-answer text-balance text-fg">{title}</Heading>
                     <div className="text-[12.5px] leading-relaxed text-pretty text-fg-muted">{children}</div>
                     {guide && <GuideLink to={guide} />}
                 </div>

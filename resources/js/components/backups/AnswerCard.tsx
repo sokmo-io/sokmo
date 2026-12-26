@@ -5,7 +5,7 @@ import type { IconSource } from '@/components/Icon';
 import { Check, Warning } from '@/components/icons';
 import { cn } from '@/lib/cn';
 
-import { IconTile, type IconTone } from './Tile';
+import { IconTile, type IconTone } from '@/components/Tile';
 import { WayPicture, type WayState } from './WayPicture';
 
 export type AnswerTone = IconTone;
@@ -45,12 +45,12 @@ export function AnswerCard({
             <div className="flex flex-col gap-4 px-4 py-4 @min-[660px]/answer:flex-row @min-[660px]/answer:items-center @min-[660px]/answer:gap-8 @min-[660px]/answer:py-5">
                 <div className="flex min-w-0 flex-1 flex-col gap-4">
                     <div className="flex min-w-0 gap-3">
-                        <IconTile large icon={icons[tone]} tone={tone} />
+                        <IconTile size="lg" icon={icons[tone]} tone={tone} />
                         <div
                             role="status"
                             className="flex min-w-0 flex-col gap-1 self-center text-[12.5px] leading-relaxed text-pretty [overflow-wrap:anywhere] text-fg-2"
                         >
-                            <h2 id={id} className="text-[14px] leading-5 font-medium text-fg">
+                            <h2 id={id} className="text-answer text-fg">
                                 {title}
                             </h2>
                             {children}

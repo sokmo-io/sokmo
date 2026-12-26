@@ -1,3 +1,4 @@
+import { tile } from '@/components/Tile';
 import { router } from '@inertiajs/react';
 import { useId, useState, type FormEvent } from 'react';
 
@@ -282,13 +283,7 @@ function SignIn({
     }
 
     return (
-        <Dialog
-            open={open}
-            onClose={close}
-            locked={Boolean(saving)}
-            title="Sign-in for private packages"
-            className="w-[min(540px,calc(100vw-2rem))]"
-        >
+        <Dialog open={open} onClose={close} locked={Boolean(saving)} title="Sign-in for private packages" size="lg">
             <form noValidate onSubmit={submit} className="flex flex-col gap-4 text-[12.5px]">
                 <WhoGetsIt />
                 <Field
@@ -350,21 +345,21 @@ function SignIn({
 
 /** The sign-in goes to the download and stops there. */
 function WhoGetsIt() {
-    const tile = 'grid size-[34px] shrink-0 place-items-center rounded-lg border';
+    const box = cn(tile.md, 'border');
     return (
-        <div className="rounded-xl border border-line bg-inset px-3.5 py-3.5">
+        <div className="rounded-lg border border-line bg-inset p-3">
             <div aria-hidden="true" className="mx-auto mb-3 flex max-w-[320px] items-center">
-                <span className={cn(tile, 'border-line-strong bg-raised text-fg-2')}>
+                <span className={cn(box, 'border-line-strong bg-raised text-fg-2')}>
                     <Key size={16} />
                 </span>
                 <i className="h-0.5 flex-1 bg-success-emphasis" />
-                <span className={cn(tile, 'border-success-line bg-success-muted text-success-fg')}>
+                <span className={cn(box, 'border-success-line bg-success-muted text-success-fg')}>
                     <Download size={16} />
                 </span>
                 <i className="h-0 flex-1 border-t-2 border-dashed border-line-strong" />
                 <Lock size={14} className="mx-1.5 shrink-0 text-fg-muted" />
                 <i className="h-0 flex-1 border-t-2 border-dashed border-line-strong" />
-                <span className={cn(tile, 'border-line bg-panel text-fg-subtle')}>
+                <span className={cn(box, 'border-line bg-panel text-fg-subtle')}>
                     <Terminal size={16} />
                 </span>
             </div>

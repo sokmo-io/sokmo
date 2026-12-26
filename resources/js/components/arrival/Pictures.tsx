@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 
-import { Network, Server, User } from '@/components/icons';
+import { Network, Server, User, type IconSize } from '@/components/icons';
 import { BrandMark } from '@/components/icons/Chips';
 import { SiteMark } from '@/components/SiteMark';
 import { cn } from '@/lib/cn';
@@ -19,7 +19,7 @@ const chip = 'flex min-w-0 items-center rounded-lg border border-line-strong bg-
 const column = 'grid h-(--h) min-w-0 grid-rows-3 items-center';
 
 /** The mark of what visitors reach first. */
-export function WayMark({ way, size, className }: { way: ArrivalWay | InFront; size: number; className?: string }) {
+export function WayMark({ way, size, className }: { way: ArrivalWay | InFront; size: IconSize; className?: string }) {
     if (way === 'cloudflare') return <BrandMark name="cloudflare" size={size} className={className} />;
     const Glyph = way === 'direct' ? Server : Network;
     return <Glyph size={size} aria-hidden="true" className={cn('shrink-0', className)} />;
@@ -80,7 +80,7 @@ export function OneForAll({
                 </div>
                 <Fan className="text-fg-subtle" />
                 <div className={box}>
-                    <WayMark way={seen} size={28} className={seen === 'other' ? 'text-fg-2' : undefined} />
+                    <WayMark way={seen} size={24} className={seen === 'other' ? 'text-fg-2' : undefined} />
                     <span className={name}>{seen === 'cloudflare' ? 'Cloudflare' : 'Proxy'}</span>
                 </div>
                 <div className="relative h-(--h)">
@@ -95,7 +95,7 @@ export function OneForAll({
                     <span className="absolute inset-x-0 top-[calc(50%-1px)] h-0.5 bg-fg-subtle" />
                 </div>
                 <div className={cn(box, end?.className)}>
-                    {end?.mark ?? <SiteMark site={site} size={26} />}
+                    {end?.mark ?? <SiteMark site={site} size={24} />}
                     <span className={name} title={end?.name ?? site.name}>
                         {end?.name ?? site.name}
                     </span>
@@ -122,7 +122,7 @@ function Way({ through, apart, proxy }: { through: ArrivalWay | InFront; apart: 
                 ))}
             </div>
             <Fan className={apart ? 'text-success-emphasis' : 'text-fg-subtle'} />
-            <span className="grid size-8 place-items-center rounded-lg border border-line-strong bg-raised text-fg-2 sm:size-[34px]">
+            <span className="grid size-7 place-items-center rounded-md border border-line-strong bg-raised text-fg-2 sm:size-9 sm:rounded-lg">
                 <WayMark way={through} size={through === 'cloudflare' ? 20 : 18} />
             </span>
             {apart ? (
@@ -191,13 +191,7 @@ export function NowAndAfter({ now, after, proxy }: { now: Outcome; after: Outcom
 
 function Panel({ good, className, children }: { good: boolean; className?: string; children: ReactNode }) {
     return (
-        <div
-            className={cn(
-                'min-w-0 rounded-xl border p-2.5 sm:px-3.5 sm:py-3',
-                good ? 'border-success-line' : 'border-line',
-                className,
-            )}
-        >
+        <div className={cn('min-w-0 rounded-lg border p-3', good ? 'border-success-line' : 'border-line', className)}>
             {children}
         </div>
     );

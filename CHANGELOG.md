@@ -7,6 +7,11 @@ refuses an agent version without one.
 
 ## [Unreleased]
 
+**Every page has the same look.** Cards, their titles and icons, margins, dialogs and the marks for a state are the same
+everywhere: a failure is a cross, or a red diamond where the mark is very small. A button keeps its width while it works,
+and a long name wraps in its card instead of pushing the button beside it out. A check reads all pages on a desktop and a
+phone, and names each place that looks different ([#970](https://github.com/sokmo-io/sokmo/issues/970)).
+
 **The Backups page of a site answers at a glance.** Its first card says in one sentence whether the data is safe, with a
 picture of the way from the server to the bucket that shows where it stops, and one button that leads out. When the
 bucket refused a copy, that is the way to Storage, because another backup would be refused too. Below it stand the last

@@ -8,6 +8,7 @@ import { useRoomy } from '@/hooks/useWide';
 import { GuideLink } from './GuideLink';
 import { Icon } from './Icon';
 import { FoldedNotice } from './Phone';
+import { tile } from './Tile';
 import type { IconName } from '@/lib/status';
 
 export type BannerTone = 'bad' | 'warn' | 'info' | 'ok';
@@ -100,14 +101,14 @@ export function Banner({
         <div
             role={role}
             className={cn(
-                'gap-x-3.5 gap-y-2.5 rounded-lg border py-[11px] pr-3 pl-3.5',
+                'gap-x-3 gap-y-2.5 rounded-lg border py-[11px] px-4',
                 thin ? 'flex flex-wrap items-center' : 'grid grid-cols-[28px_minmax(0,1fr)] items-start',
                 !thin && (wide ? 'xl:flex xl:items-center' : 'sm:flex sm:items-center'),
                 plain ? 'card-face' : look.box,
                 className,
             )}
         >
-            <span aria-hidden="true" className={cn('grid size-7 shrink-0 place-items-center rounded-md', chip)}>
+            <span aria-hidden="true" className={cn(tile.sm, chip)}>
                 <Icon name={icon ?? look.icon} size={16} />
             </span>
             <div className={cn('min-w-0', thin ? 'flex-auto' : 'flex-1')}>

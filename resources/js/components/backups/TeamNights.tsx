@@ -1,3 +1,4 @@
+import { StateMark } from '@/components/backups/StateMark';
 import { Link } from '@inertiajs/react';
 import { useMemo, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
 
@@ -106,7 +107,7 @@ export function TeamSafety({
     return (
         <Card as="section" aria-labelledby="safe-title" className="flex flex-col gap-3 pt-3">
             <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1 px-4">
-                <h2 id="safe-title" role="status" className="text-[14px] leading-5 font-medium text-pretty text-fg">
+                <h2 id="safe-title" role="status" className="text-answer text-pretty text-fg">
                     {sentence(sites.length, counts.covered, counts.other, today)}
                 </h2>
                 {summary && (
@@ -136,9 +137,10 @@ export function TeamSafety({
                             key={cause.key}
                             className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2.5 max-sm:flex-nowrap"
                         >
-                            <NightMark
+                            <StateMark
                                 state={cause.kind === 'test' ? 'failed' : groupMark[cause.kind]}
-                                className="self-start max-sm:mt-1 sm:mt-1.5"
+                                size={14}
+                                className="self-start max-sm:mt-0.5 sm:mt-1"
                             />
                             <div className="flex min-w-0 flex-[1_1_220px] flex-col gap-0.5 text-[12.5px] leading-relaxed">
                                 <p className="[overflow-wrap:anywhere] text-fg-2">
@@ -182,7 +184,7 @@ export function TeamSafety({
                 open={cause !== null}
                 onClose={() => setCause(null)}
                 closeButton
-                className="w-[min(560px,calc(100vw-2rem))]"
+                size="lg"
                 title={shown && `${nameOf(shown.sites)} ${causeWords(shown, today)}`}
                 description={shown?.reason}
             >
@@ -232,7 +234,7 @@ function SitesOfNight({
                             key={site.id}
                             className="relative flex items-start gap-3 px-3 py-2 hover:bg-hover pointer-coarse:py-3"
                         >
-                            <NightMark state={test ? 'failed' : state} className="mt-[5px]" />
+                            <StateMark state={test ? 'failed' : state} size={14} className="mt-[3px]" />
                             <span className="flex min-w-0 flex-1 flex-col">
                                 <Link
                                     href={`/sites/${site.id}/backups`}
@@ -411,7 +413,7 @@ export function ServerNights({ sites, nights }: { sites: BackupSite[]; nights: T
                 open={opened !== null}
                 onClose={() => setOpened(null)}
                 closeButton
-                className="w-[min(560px,calc(100vw-2rem))]"
+                size="lg"
                 title={shown && `${shown.server.name}, ${calendarNight(nights.dates[shown.night])}`}
                 description={shown && <span className="inline-block first-letter:uppercase">{countWords(states)}</span>}
             >
@@ -512,7 +514,7 @@ function ServerRow({
                         )}
                     >
                         <span className="relative">
-                            <NightMark state={worst(states)} size={12} />
+                            <NightMark state={worst(states)} size={11} />
                             <Trouble states={states} />
                         </span>
                     </span>

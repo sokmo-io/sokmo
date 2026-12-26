@@ -7,7 +7,7 @@ import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { FirstRunEmpty, useFirstRun } from '@/components/FirstRun';
 import { Plus } from '@/components/icons';
 import { PageHeader } from '@/components/PageHeader';
-import { StatusChip } from '@/components/SettingsNav';
+import { StatusPill } from '@/components/Badge';
 import { StatusMark } from '@/components/StatusLed';
 import { plural } from '@/lib/format';
 import { publicTone } from '@/lib/statusPages';
@@ -82,7 +82,7 @@ export default function StatusPagesIndex({ pages, can_manage, has_sites }: Statu
                                         </Link>
                                     </h3>
                                     <p className="flex items-center gap-1.5 text-[12px] text-fg-2">
-                                        <StatusMark tone={publicTone[page.state]} size={9} />
+                                        <StatusMark tone={publicTone[page.state]} />
                                         <span
                                             title={page.headline}
                                             className="min-w-0 [overflow-wrap:anywhere] max-sm:truncate"
@@ -93,9 +93,9 @@ export default function StatusPagesIndex({ pages, can_manage, has_sites }: Statu
                                     </p>
                                 </div>
                                 <div className="flex items-center gap-2">
-                                    <StatusChip tone={page.published ? 'ok' : 'muted'}>
-                                        {page.published ? 'published' : 'not published'}
-                                    </StatusChip>
+                                    <StatusPill tone={page.published ? 'ok' : 'neutral'}>
+                                        {page.published ? 'Published' : 'Not published'}
+                                    </StatusPill>
                                     {page.published && (
                                         // On a phone the page itself has it.
                                         <span className="relative z-1 max-sm:hidden">

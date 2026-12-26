@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 
 import { Button } from '@/components/Button';
 import { Dialog } from '@/components/Dialog';
-import { Check, ChevronLeft, ChevronRight, Info, Trash } from '@/components/icons';
+import { Check, ChevronLeft, ChevronRight, Info, NotEqual, Trash } from '@/components/icons';
 import {
     DisguisedFile,
     DocumentFile,
@@ -79,7 +79,7 @@ export function RefusedFiles({
                       ? `Refused ${time}, before ${name} got it.`
                       : `Counted ${time}. ${name} got it, because Protection only watched.`)
             }
-            className="w-[min(560px,calc(100vw-2rem))]"
+            size="lg"
         >
             {looked && file && (
                 <>
@@ -145,11 +145,9 @@ function Compared({ file: { why, says } }: { file: RefusedFile }) {
                     </Tile>
                     <span
                         aria-hidden="true"
-                        className="absolute top-[62px] left-1/2 grid size-8 -translate-1/2 place-items-center rounded-lg border border-danger-line bg-overlay text-danger-fg sm:top-[74px]"
+                        className="absolute top-[62px] left-1/2 grid size-7 -translate-1/2 place-items-center rounded-md border border-danger-line bg-overlay text-danger-fg sm:top-[74px]"
                     >
-                        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor">
-                            <path strokeWidth="1.75" strokeLinecap="round" d="M3 6h10M3 10h10M10.5 2.5l-5 11" />
-                        </svg>
+                        <NotEqual size={16} />
                     </span>
                 </>
             )}
@@ -164,7 +162,7 @@ function Tile({ label, name, bad, children }: { label: string; name: string; bad
     return (
         <div
             className={cn(
-                'flex min-w-0 flex-col items-center rounded-xl border px-3 pt-5 pb-4 text-center sm:pt-6',
+                'flex min-w-0 flex-col items-center rounded-lg border px-3 pt-5 pb-4 text-center sm:pt-6',
                 bad ? 'border-danger-line' : 'border-line',
             )}
         >

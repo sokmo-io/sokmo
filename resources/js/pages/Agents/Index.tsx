@@ -1,3 +1,4 @@
+import { tile } from '@/components/Tile';
 import { Tip } from '@/components/Tip';
 import { ActionBar } from '@/components/ActionBar';
 import { router, useForm } from '@inertiajs/react';
@@ -7,7 +8,7 @@ import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent,
 import { CopyButton } from '@/components/Actions';
 import { AppExamples, AppProgress, AppState, useAppNews } from '@/components/AppProgress';
 import { Button } from '@/components/Button';
-import { Card, CardHeader } from '@/components/Card';
+import { Card, CardHeader, CardBody } from '@/components/Card';
 import { CommandText } from '@/components/CommandBox';
 import { Checkbox } from '@/components/Checkbox';
 import { LineChart } from '@/components/charts';
@@ -240,18 +241,15 @@ export default function AgentsIndex({ grants, tokens, sites, mcp_url, tools, can
                     className="flex flex-col gap-3 px-4 py-3.5 ui-enter"
                 >
                     <div className="flex items-start gap-3">
-                        <span
-                            aria-hidden="true"
-                            className="grid size-7 shrink-0 place-items-center rounded-md bg-success-muted text-success-fg"
-                        >
-                            <Token size={14} />
+                        <span aria-hidden="true" className={cn(tile.sm, 'bg-success-muted text-success-fg')}>
+                            <Token size={16} />
                         </span>
                         <div className="flex min-w-0 flex-col gap-0.5">
                             <h2
                                 ref={newTokenRef}
                                 tabIndex={-1}
                                 id="new-token-title"
-                                className="w-fit text-title outline-offset-4"
+                                className="w-fit text-answer outline-offset-4"
                             >
                                 Here is your new token
                             </h2>
@@ -315,7 +313,7 @@ export default function AgentsIndex({ grants, tokens, sites, mcp_url, tools, can
                     }
                 />
                 {revokeError && (
-                    <div className="px-4 pt-1 pb-2">
+                    <div className="px-4 pb-2">
                         <FormAlert messages={[revokeError]} />
                     </div>
                 )}
@@ -688,13 +686,14 @@ function TokenRow({ token, revoke }: { token: AccessToken; revoke: ReactNode }) 
                 <span
                     aria-hidden="true"
                     className={cn(
-                        'grid size-7 shrink-0 place-items-center rounded-md border',
+                        tile.sm,
+                        'border',
                         recent
                             ? 'border-transparent bg-accent-muted text-accent-fg'
                             : 'border-line bg-raised text-fg-2',
                     )}
                 >
-                    <Token size={14} />
+                    <Token size={16} />
                 </span>
                 <span className="flex min-w-0 flex-col gap-[3px]">
                     <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
@@ -899,7 +898,7 @@ function ConnectClient({ url }: { url: string }) {
                 icon="terminal"
                 description="Sign in through Sokmo to choose a workspace and access level."
             />
-            <div className="flex flex-col gap-3 px-4 pb-4">
+            <CardBody className="flex flex-col gap-3">
                 <div
                     role="tablist"
                     aria-label="MCP client"
@@ -971,7 +970,7 @@ function ConnectClient({ url }: { url: string }) {
                         </pre>
                     </details>
                 </div>
-            </div>
+            </CardBody>
         </Card>
     );
 }
@@ -1013,7 +1012,7 @@ function ToolMatrix({ tools }: { tools: McpTool[] }) {
                                 <span role="img" aria-label={`${scope.label} may call it`}>
                                     <Check
                                         size={14}
-                                        strokeWidth={2}
+
                                         aria-hidden="true"
                                         className="inline-block text-success-fg"
                                     />

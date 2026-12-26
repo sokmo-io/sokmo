@@ -54,7 +54,7 @@ export default function Error({ error, request_id }: ErrorPageProps) {
                 <EmptyArt name={code >= 500 ? 'server-error' : 'not-found'} />
                 <div className="flex max-w-[44ch] flex-col gap-1.5">
                     <p className="num text-[12px] text-fg-subtle">Error {code}</p>
-                    <h1 className="text-[18px] leading-snug font-semibold tracking-[-0.015em] text-balance text-fg">
+                    <h1 className="text-[21px] leading-snug font-semibold tracking-[-0.015em] text-balance text-fg">
                         {copy.title}
                     </h1>
                     <p className="text-[13px] leading-relaxed text-pretty text-fg-muted">{copy.body}</p>

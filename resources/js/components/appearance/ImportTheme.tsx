@@ -54,7 +54,7 @@ export function ImportTheme({ open, onClose, names, onAdd }: ImportProps) {
             title={shown ? 'Add this theme?' : 'Import a theme'}
             description={shown ? undefined : 'Sokmo shows it first. Nothing changes before you add it.'}
             closeButton
-            className="sm:w-[min(620px,calc(100vw-2rem))]!"
+            size="lg"
         >
             {shown ? (
                 <Preview

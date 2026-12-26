@@ -1,5 +1,5 @@
 import { Icon, type IconSource } from '@/components/Icon';
-import { Check, Clock, Minus, Shield, X } from '@/components/icons';
+import { Check, Minus, Ring, Shield, X, type IconSize } from '@/components/icons';
 import { nightWords } from '@/lib/backups';
 import { cn } from '@/lib/cn';
 import { toneText } from '@/lib/status';
@@ -13,14 +13,14 @@ export const signs: Record<MarkState, IconSource | null> = {
     failed: X,
     missed: Minus,
     running: 'backup',
-    due: Clock,
+    due: Ring,
     skipped: Minus,
-    idle: Clock,
+    idle: Ring,
     unknown: null,
 };
 
 /** The sign of a copy, a night or a test in a line of text. `NightMark` is for pictures of very many of them. */
-export function StateMark({ state, size = 16, className }: { state: MarkState; size?: number; className?: string }) {
+export function StateMark({ state, size = 16, className }: { state: MarkState; size?: IconSize; className?: string }) {
     const sign = signs[state] ?? 'pending';
     const ink =
         state === 'skipped' || state === 'idle' || state === 'unknown'

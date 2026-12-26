@@ -9,7 +9,7 @@ import { KeepTrial } from '@/components/appearance/KeepTrial';
 import { RenameTheme } from '@/components/appearance/RenameTheme';
 import { CardPicture, CornerPicture, MenuPicture, ThemePicture } from '@/components/appearance/ThemePicture';
 import { Button } from '@/components/Button';
-import { Card, CardHeader } from '@/components/Card';
+import { Card, CardHeader, CardBody } from '@/components/Card';
 import { ChoiceBadge } from '@/components/ChoiceBadge';
 import { Field, TextInput } from '@/components/Field';
 import { Icon } from '@/components/Icon';
@@ -89,6 +89,7 @@ export default function Appearance({ themes }: { themes: OwnTheme[] }) {
             <Card as="section" aria-labelledby="themes">
                 <CardHeader
                     id="themes"
+                    icon="palette"
                     title="Theme"
                     className="max-sm:flex-nowrap"
                     actions={
@@ -121,7 +122,7 @@ export default function Appearance({ themes }: { themes: OwnTheme[] }) {
                 <div
                     role="group"
                     aria-labelledby="themes"
-                    className="grid grid-cols-2 gap-2.5 px-4 pt-1 min-[1200px]:grid-cols-3"
+                    className="grid grid-cols-2 gap-2.5 px-4 min-[1200px]:grid-cols-3"
                 >
                     {readyThemes.map(({ id, ...ready }) => (
                         <Tile
@@ -255,8 +256,8 @@ export default function Appearance({ themes }: { themes: OwnTheme[] }) {
                     <Accent theme={theme} />
                 )}
                 <Card as="section" aria-labelledby="cards" className="@container">
-                    <CardHeader id="cards" title="Cards" />
-                    <div role="group" aria-labelledby="cards" className="grid grid-cols-3 gap-2.5 px-4 pt-1 pb-4">
+                    <CardHeader id="cards" icon="grid" title="Cards" />
+                    <CardBody role="group" aria-labelledby="cards" className="grid grid-cols-3 gap-2.5">
                         {cardStyles.map((cards) => (
                             <Choice key={cards} on={theme.cards === cards} onClick={() => editTheme({ cards })}>
                                 <CardPicture theme={{ ...theme, cards }} own={own} />
@@ -265,7 +266,7 @@ export default function Appearance({ themes }: { themes: OwnTheme[] }) {
                                 </Name>
                             </Choice>
                         ))}
-                    </div>
+                    </CardBody>
                     {own && (
                         <div className="px-4 pb-4 max-[1399px]:hidden">
                             <Sample />
@@ -273,8 +274,8 @@ export default function Appearance({ themes }: { themes: OwnTheme[] }) {
                     )}
                 </Card>
                 <Card as="section" aria-labelledby="corners" className="@container">
-                    <CardHeader id="corners" title="Corners" />
-                    <div role="group" aria-labelledby="corners" className="grid grid-cols-3 gap-2.5 px-4 pt-1 pb-4">
+                    <CardHeader id="corners" icon="grid" title="Corners" />
+                    <CardBody role="group" aria-labelledby="corners" className="grid grid-cols-3 gap-2.5">
                         {cornerNames.map(([label, corners]) => (
                             <Choice key={label} on={theme.corners === corners} onClick={() => editTheme({ corners })}>
                                 <CornerPicture theme={{ ...theme, corners }} own={own} />
@@ -283,7 +284,7 @@ export default function Appearance({ themes }: { themes: OwnTheme[] }) {
                                 </Name>
                             </Choice>
                         ))}
-                    </div>
+                    </CardBody>
                 </Card>
                 <MenuCard theme={theme} own={own} />
             </div>
@@ -477,6 +478,7 @@ function MenuCard({ theme, own }: { theme: Theme; own: boolean }) {
         <Card as="section" aria-labelledby="menu-colour">
             <CardHeader
                 id="menu-colour"
+                icon="sidebar"
                 title="Menu"
                 actions={
                     colour && (
@@ -491,7 +493,7 @@ function MenuCard({ theme, own }: { theme: Theme; own: boolean }) {
                 }
             />
             <div className="@container">
-                <div role="group" aria-labelledby="menu-colour" className="grid grid-cols-3 gap-2.5 px-4 pt-1 pb-4">
+                <div role="group" aria-labelledby="menu-colour" className="grid grid-cols-3 gap-2.5 px-4 pb-4">
                     {ways.map(([label, way, on]) => (
                         <Choice key={label} on={on} onClick={() => (setWrong(false), editTheme({ menu: way }))}>
                             <MenuPicture theme={{ ...theme, menu: way }} own={own} />
@@ -520,8 +522,8 @@ function Accent({ theme }: { theme: Theme }) {
     const name = readyAccents.find((one) => one.colour === theme.accent)?.name ?? 'Your colour';
     return (
         <Card as="section" aria-labelledby="accent">
-            <CardHeader id="accent" title="Accent" description={name} beside />
-            <div className="grid grid-cols-1 gap-4 px-4 pt-1.5 pb-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,10.5rem)]">
+            <CardHeader id="accent" icon="palette" title="Accent" description={name} beside />
+            <CardBody className="grid grid-cols-1 gap-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,10.5rem)]">
                 <div className="flex min-w-0 flex-col gap-4">
                     <Accents value={theme.accent} />
                     <div className="sm:max-w-52">
@@ -529,7 +531,7 @@ function Accent({ theme }: { theme: Theme }) {
                     </div>
                 </div>
                 <Sample />
-            </div>
+            </CardBody>
         </Card>
     );
 }
@@ -608,11 +610,12 @@ function OwnTheme({ theme, others, tried }: { theme: Theme; others: string[]; tr
         <Card as="section" aria-labelledby="own">
             <CardHeader
                 id="own"
+                icon="palette"
                 title={tried ? 'Colours' : 'Your own theme'}
                 description={<span className="nums">Text contrast {formatNumber(text, 1)}:1</span>}
                 beside
             />
-            <div className="flex flex-col gap-4 px-4 pt-1.5 pb-4">
+            <CardBody className="flex flex-col gap-4">
                 {/* One that is tried out has its name beside Keep. */}
                 {!tried && (
                     <Field label="Name" error={name === theme.name ? undefined : nameProblem(name, others)}>
@@ -657,7 +660,7 @@ function OwnTheme({ theme, others, tried }: { theme: Theme; others: string[]; tr
                         </div>
                     </div>
                 </div>
-            </div>
+            </CardBody>
         </Card>
     );
 }

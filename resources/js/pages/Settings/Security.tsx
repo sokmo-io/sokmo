@@ -1,6 +1,8 @@
+import { tile } from '@/components/Tile';
 import { FormLayout } from '@/layouts/FormLayout';
 import { NEXT_STEP, NextStep } from '@/components/FirstRun';
 import { ActionBar } from '@/components/ActionBar';
+import { cn } from '@/lib/cn';
 import { Link, router, useForm, usePage } from '@inertiajs/react';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 
@@ -11,11 +13,11 @@ import { RememberedDevices } from '@/components/RememberedDevices';
 import { Dialog } from '@/components/Dialog';
 import { Field, TextInput } from '@/components/Field';
 import { PasswordInput } from '@/components/PasswordInput';
-import { Card, CardHeader } from '@/components/Card';
+import { Card, CardHeader, CardBody } from '@/components/Card';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { SettingsLayout } from '@/layouts/SettingsLayout';
 import { Check, Shield } from '@/components/icons';
-import { StatusChip } from '@/components/SettingsNav';
+import { StatusPill } from '@/components/Badge';
 import { Time } from '@/components/Time';
 import { notify } from '@/components/Toast';
 import { useFlash } from '@/hooks/useFlash';
@@ -124,12 +126,12 @@ function RecoveryCodesLeft({ state }: { state: TwoFactorState }) {
             >
                 {state.enabled && (
                     <span className="ml-auto">
-                        <StatusChip tone={low ? 'warn' : 'ok'}>{left} left</StatusChip>
+                        <StatusPill tone={low ? 'warn' : 'ok'}>{left} left</StatusPill>
                     </span>
                 )}
             </CardHeader>
             {state.enabled ? (
-                <div className="flex flex-col gap-3 px-4 pt-1 pb-4">
+                <div className="flex flex-col gap-3 px-4 pb-4">
                     <p className="max-w-2xl text-[12.5px] text-fg-muted">
                         Use a code after your password if you lose access to your passkey or authenticator app.
                     </p>
@@ -152,14 +154,14 @@ function Password() {
     return (
         <Card as="section" aria-labelledby="password-title">
             <CardHeader id="password-title" title="Password" icon="https" />
-            <div className="grid gap-0.5 px-4 pb-4 text-ui text-accent-fg">
+            <CardBody className="grid gap-0.5 text-ui text-accent-fg">
                 <Link className="min-h-6 content-center hover:underline" href="/settings/profile#password">
                     Change password
                 </Link>
                 <Link className="min-h-6 content-center hover:underline" href="/settings/profile">
                     View profile and session activity
                 </Link>
-            </div>
+            </CardBody>
         </Card>
     );
 }
@@ -192,7 +194,7 @@ function Off({ state, onStart }: { state: keyof typeof START; onStart: () => voi
 
     return (
         <Card as="section" aria-labelledby="tfa-title">
-            <TwoFactorHeader state={<StatusChip tone="warn">off</StatusChip>} />
+            <TwoFactorHeader state={<StatusPill tone="warn">Off</StatusPill>} />
             <div className="flex flex-col items-start gap-3 px-4 pt-1 pb-4">
                 {state === 'paused' ? (
                     <Banner role="status" title="Your setup still waits" className="w-full">
@@ -288,7 +290,11 @@ function Pending({ state, takesFocus }: { state: TwoFactorState; takesFocus: boo
         <Card as="section" aria-labelledby="tfa-title">
             <TwoFactorHeader
                 title="Set up an authenticator app"
-                state={<StatusChip tone="info">not on yet</StatusChip>}
+                state={
+                    <StatusPill tone="info" pulse={false}>
+                        Not on yet
+                    </StatusPill>
+                }
             />
             <div className="flex flex-wrap items-start gap-x-8 gap-y-6 px-4 pt-2 pb-4">
                 <div className="flex min-w-0 flex-none flex-col items-center gap-2 max-sm:w-full">
@@ -395,14 +401,11 @@ function Enabled({ state, hasPasskey }: { state: TwoFactorState; hasPasskey: boo
 
     return (
         <Card as="section" aria-labelledby="tfa-title">
-            <TwoFactorHeader state={<StatusChip tone="ok">on</StatusChip>} />
+            <TwoFactorHeader state={<StatusPill tone="ok">On</StatusPill>} />
             <div className="divide-y divide-line">
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 pt-1 pb-3">
-                    <span
-                        aria-hidden="true"
-                        className="grid size-7 shrink-0 place-items-center rounded-md bg-success-muted text-success-fg"
-                    >
-                        <Shield size={14} />
+                    <span aria-hidden="true" className={cn(tile.sm, 'bg-success-muted text-success-fg')}>
+                        <Shield size={16} />
                     </span>
                     <p className="min-w-0 flex-[1_1_260px] text-[12.5px]">
                         You can use an authenticator code after your password.
@@ -533,18 +536,15 @@ function RecoveryCodes({ text, onSaved }: { text: string; onSaved: () => void })
         <Card as="section" tone="attention" aria-labelledby="codes-title" className="ui-enter">
             <div className="flex flex-col gap-3 px-4 py-3.5">
                 <div className="flex items-start gap-3">
-                    <span
-                        aria-hidden="true"
-                        className="grid size-7 shrink-0 place-items-center rounded-md bg-attention-muted text-attention-fg"
-                    >
-                        <Check size={14} />
+                    <span aria-hidden="true" className={cn(tile.sm, 'bg-attention-muted text-attention-fg')}>
+                        <Check size={16} />
                     </span>
                     <div className="flex min-w-0 flex-col gap-0.5">
                         <h2
                             ref={headingRef}
                             tabIndex={-1}
                             id="codes-title"
-                            className="w-fit text-title outline-offset-4"
+                            className="w-fit text-answer outline-offset-4"
                         >
                             Save these recovery codes now
                         </h2>

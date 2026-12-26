@@ -1,8 +1,9 @@
+import { tile } from '@/components/Tile';
 import { Link } from '@inertiajs/react';
 import { useState, type ReactNode } from 'react';
 
 import { Button } from '@/components/Button';
-import { Card, CardHeader } from '@/components/Card';
+import { AnswerHead, Card, CardHeader } from '@/components/Card';
 import { Icon } from '@/components/Icon';
 import { Skeleton } from '@/components/Skeleton';
 import { Time } from '@/components/Time';
@@ -28,37 +29,33 @@ import type { DeployChanges, DeploymentDetail, DeploymentStep, HealthSide } from
 /** The first line of a commit message. The rest stands in its title. */
 export const firstLine = (message: string) => message.split('\n', 1)[0].trim();
 
-const look: Record<LiveNews['tone'], { box: string; tile: string; icon: IconName }> = {
-    ok: { box: 'card-face', tile: 'bg-success-muted text-success-fg', icon: 'badge-up' },
-    quiet: { box: 'card-face', tile: 'bg-raised text-fg-2', icon: 'clock' },
+const look: Record<LiveNews['tone'], { box: string; ink: string; icon: IconName }> = {
+    ok: { box: 'card-face', ink: 'bg-success-muted text-success-fg', icon: 'badge-up' },
+    quiet: { box: 'card-face', ink: 'bg-raised text-fg-2', icon: 'clock' },
     warn: {
         box: 'border-attention-line bg-attention-muted',
-        tile: 'bg-attention-muted text-attention-fg',
+        ink: 'bg-attention-muted text-attention-fg',
         icon: 'alert',
     },
-    bad: { box: 'border-danger-line bg-danger-muted', tile: 'bg-danger-muted text-danger-fg', icon: 'alert' },
+    bad: { box: 'border-danger-line bg-danger-muted', ink: 'bg-danger-muted text-danger-fg', icon: 'alert' },
 };
 
 /** How it goes with this release, in one sentence. */
 export function LiveBanner({ changes, down, unknown }: { changes: DeployChanges; down: boolean; unknown: boolean }) {
     const news = liveNews(changes, useNow(30_000), down, unknown);
-    const { box, tile, icon } = look[news.tone];
+    const { box, ink, icon } = look[news.tone];
     const { next } = changes;
     return (
-        <section
-            aria-label="This release"
-            className={cn('flex items-start gap-3.5 rounded-lg border px-4 py-3.5 max-sm:gap-3 sm:items-center', box)}
-        >
-            <span aria-hidden="true" className={cn('grid size-8 shrink-0 place-items-center rounded-md', tile)}>
-                <Icon name={icon} size={16} />
-            </span>
-            <div className="min-w-0 flex-1">
-                <h2
-                    className="text-[15px] leading-[22px] font-semibold tracking-[-0.005em] text-pretty text-fg"
-                    suppressHydrationWarning
-                >
-                    {news.title}
-                </h2>
+        <section aria-label="This release" className={cn('flex rounded-lg border px-4 py-3.5', box)}>
+            <AnswerHead
+                className="flex-1 flex-nowrap items-start sm:items-center"
+                tile={
+                    <span aria-hidden="true" className={cn(tile.md, ink)}>
+                        <Icon name={icon} size={18} />
+                    </span>
+                }
+                title={<span suppressHydrationWarning>{news.title}</span>}
+            >
                 <p className="text-ui leading-5 text-pretty text-fg-2">
                     {next && (
                         <>
@@ -73,7 +70,7 @@ export function LiveBanner({ changes, down, unknown }: { changes: DeployChanges;
                     )}
                     {togetherSentence(changes)}
                 </p>
-            </div>
+            </AnswerHead>
         </section>
     );
 }
@@ -136,6 +133,7 @@ export function ReleasePath({ deployment, changes }: { deployment: DeploymentDet
         <Card as="section" aria-labelledby="path-title">
             <CardHeader
                 id="path-title"
+                icon="release"
                 title="From the last release to this one"
                 actions={
                     changes.compare_url && (
@@ -151,7 +149,7 @@ export function ReleasePath({ deployment, changes }: { deployment: DeploymentDet
                     )
                 }
             />
-            <div className="grid border-t border-line-muted px-4 py-3.5 md:grid-cols-[minmax(0,190px)_minmax(0,1fr)_minmax(0,190px)] xl:grid-cols-[minmax(0,230px)_minmax(0,1fr)_minmax(0,230px)]">
+            <div className="grid border-t border-line-muted px-4 pt-3 pb-3.5 md:grid-cols-[minmax(0,190px)_minmax(0,1fr)_minmax(0,190px)] xl:grid-cols-[minmax(0,230px)_minmax(0,1fr)_minmax(0,230px)]">
                 {before ? (
                     <ReleaseBox
                         label="Before"
@@ -215,12 +213,12 @@ function Group({
     children?: ReactNode;
 }) {
     return (
-        <li className="grid grid-cols-[32px_minmax(0,1fr)] gap-x-3 px-4 py-3">
-            <span aria-hidden="true" className="grid size-8 place-items-center rounded-md bg-raised text-fg-2">
-                <Icon name={icon} size={16} />
+        <li className="grid grid-cols-[36px_minmax(0,1fr)] gap-x-3 px-4 py-2.5">
+            <span aria-hidden="true" className={cn(tile.md, 'bg-raised text-fg-2')}>
+                <Icon name={icon} size={18} />
             </span>
             <div className="min-w-0">
-                <div className="flex min-h-8 flex-wrap items-center gap-x-2.5 gap-y-1">
+                <div className="flex min-h-9 flex-wrap items-center gap-x-2.5 gap-y-1">
                     <h3 className="nums min-w-0 text-ui leading-[18px] font-semibold text-fg">{title}</h3>
                     {chip && <Mark>{chip}</Mark>}
                 </div>
@@ -282,7 +280,7 @@ function Few<T>({
     );
 }
 
-const keyMark = { new: 'new', changed: 'changed', removed: 'removed', set: 'new value' } as const;
+const keyMark = { new: 'New', changed: 'Changed', removed: 'Removed', set: 'New value' } as const;
 
 const shortName = (name: string) => (name.length > 32 ? `${name.slice(0, 31).trimEnd()}…` : name);
 
@@ -333,6 +331,7 @@ export function ChangesCard({ changes }: { changes: DeployChanges }) {
         <Card as="section" aria-labelledby="changes-title" className="flex flex-col">
             <CardHeader
                 id="changes-title"
+                icon="git-branch"
                 title="What changed"
                 beside
                 description={
@@ -344,7 +343,7 @@ export function ChangesCard({ changes }: { changes: DeployChanges }) {
                     <Group
                         icon="database"
                         title={`${plural(migrations.count, 'migration')} ran`}
-                        chip="stays after a roll back"
+                        chip="Stays after a roll back"
                     >
                         <Few
                             what="Migrations"
@@ -515,13 +514,14 @@ export function SinceLiveCard({
         <Card as="section" aria-labelledby="since-title">
             <CardHeader
                 id="since-title"
+                icon="health"
                 title={live ? 'Since it is live' : 'While it was live'}
                 beside
                 description={`${sideSpan(now)} against ${sideSpan(before)}`}
             />
             <div
                 className={cn(
-                    'grid gap-3.5 border-t border-line-muted px-4 py-3.5 text-ui',
+                    'grid gap-3.5 border-t border-line-muted px-4 pt-3 pb-3.5 text-ui',
                     wide === 'always' ? 'md:grid-cols-2 md:gap-x-10' : 'md:max-xl:grid-cols-2 md:max-xl:gap-x-10',
                 )}
             >
@@ -571,11 +571,12 @@ export function StepsCard({
         <Card as="section" aria-labelledby="steps-title" className="flex flex-col">
             <CardHeader
                 id="steps-title"
+                icon="logs"
                 title="Steps"
                 beside
                 description={usual !== null && `usually ${formatDuration(usual)}`}
             />
-            <div className="flex flex-1 flex-col border-t border-line-muted px-4 py-3.5 max-sm:py-3">
+            <div className="flex flex-1 flex-col border-t border-line-muted px-4 pt-3 pb-3.5 max-sm:pb-3">
                 <div aria-hidden="true" className="flex h-[26px] gap-[3px]">
                     {ran.map((step) => (
                         <i

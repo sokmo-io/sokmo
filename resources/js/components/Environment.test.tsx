@@ -178,7 +178,7 @@ it('defaults to Save and restart for a live release and allows saving only', () 
     act(() => root.render(<Environment site={{ ...site, release_sha: 'abc123' }} keys={[config]} can_manage />));
     act(() => document.querySelector<HTMLButtonElement>('[aria-label="Change APP_ENV"]')!.click());
     const choice = document.querySelector<HTMLInputElement>('dialog input[type="checkbox"]')!;
-    const label = () => document.querySelector('dialog button[type="submit"] .grid > span:first-child')?.textContent;
+    const label = () => document.querySelector('dialog button[type="submit"]')?.textContent;
     expect(choice.checked).toBe(true);
     expect(label()).toContain('Save and restart');
     act(() => choice.click());

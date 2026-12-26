@@ -50,7 +50,7 @@ function Noticed({ site, arrival, canManage }: Props & { canManage: boolean }) {
     return (
         <Card as="section" aria-labelledby="site-arrival-title">
             <CardHeader id="site-arrival-title" title="How visitors arrive" icon={Users} />
-            <p className="px-4 pt-1 text-[14px] leading-5 font-medium tracking-[-0.005em] text-pretty">
+            <p className="px-4 text-[14px] leading-5 font-medium tracking-[-0.005em] text-pretty">
                 Your app cannot tell {every ? 'your visitors' : 'some of your visitors'} apart.
             </p>
             <OneForAll seen={seen} site={site} />
@@ -104,7 +104,7 @@ function Chosen({ site, arrival, canManage }: Props & { canManage: boolean }) {
     const trouble = missed.length > 0;
     const there = site.setup_status === 'ok' && !site.setup_waiting;
     const mark = (
-        <span className="grid size-[34px] shrink-0 place-items-center rounded-lg border border-line-strong bg-raised text-fg-2">
+        <span className="grid size-9 shrink-0 place-items-center rounded-lg border border-line-strong bg-raised text-fg-2">
             <WayMark way={arrival.how} size={cloudflare ? 20 : 18} />
         </span>
     );

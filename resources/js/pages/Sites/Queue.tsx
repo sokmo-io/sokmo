@@ -8,7 +8,6 @@ import { Card, CardHeader } from '@/components/Card';
 import { Cell, columnsFrom, DataTable, Row, type Column } from '@/components/DataTable';
 import { Banner } from '@/components/FormAlert';
 import { SettingRow } from '@/components/PhoneRows';
-import { Icon } from '@/components/Icon';
 import { Skeleton } from '@/components/Skeleton';
 import { Time } from '@/components/Time';
 import { Unknown } from '@/components/Unknown';
@@ -268,6 +267,7 @@ export function QueuePanel({ site, worker, states, queue = USUAL_QUEUE, status: 
                         <Card as="section">
                             <CardHeader
                                 id="queues-title"
+                                icon="worker"
                                 title={
                                     inDatabase
                                         ? 'Jobs by queue'
@@ -315,6 +315,7 @@ export function QueuePanel({ site, worker, states, queue = USUAL_QUEUE, status: 
                         <Card as="section">
                             <CardHeader
                                 id="failed-title"
+                                icon="worker"
                                 title="Failed jobs"
                                 description={status.failed.length === 50 ? 'Latest 50' : undefined}
                                 actions={
@@ -451,23 +452,24 @@ export function QueuePanel({ site, worker, states, queue = USUAL_QUEUE, status: 
 function WhereJobsGo({ site, queue }: { site: SiteDetail; queue: SiteQueue }) {
     const { title, note } = queueWords(queue);
     return (
-        <Card as="section" className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 px-4 py-3">
-            <Icon name="bolt" className="text-fg-muted sm:row-span-2" />
-            <h2 className="font-semibold [overflow-wrap:anywhere] sm:self-end">{title}</h2>
-            <Button
-                size="sm"
-                variant="default"
-                href={siteTabHref(site.id, 'environment')}
-                className="sm:order-1 sm:col-start-3 sm:row-span-2 sm:row-start-1"
-            >
-                Environment
-            </Button>
-            <p className="flex flex-wrap gap-x-3 text-xs text-fg-muted max-sm:col-span-full max-sm:mt-2 sm:col-start-2 sm:self-start">
-                {queue.connection && (
-                    <code className="[overflow-wrap:anywhere]">QUEUE_CONNECTION={queue.connection}</code>
-                )}
-                {note && <span>{note}</span>}
-            </p>
+        <Card as="section">
+            <CardHeader
+                icon="worker"
+                title={title}
+                under={
+                    <span className="flex flex-wrap gap-x-3">
+                        {queue.connection && (
+                            <code className="[overflow-wrap:anywhere]">QUEUE_CONNECTION={queue.connection}</code>
+                        )}
+                        {note && <span>{note}</span>}
+                    </span>
+                }
+                actions={
+                    <Button size="sm" variant="default" href={siteTabHref(site.id, 'environment')}>
+                        Environment
+                    </Button>
+                }
+            />
         </Card>
     );
 }
@@ -485,7 +487,7 @@ function QueuesLoading({ queues }: { queues: string[] | null }) {
             </p>
             {queues && (
                 <Card as="section">
-                    <CardHeader id="queues-title" title="Jobs by queue" />
+                    <CardHeader id="queues-title" icon="worker" title="Jobs by queue" />
                     <DataTable
                         labelledBy="queues-title"
                         columns={queueColumns}
@@ -508,7 +510,7 @@ function QueuesLoading({ queues }: { queues: string[] | null }) {
                 </Card>
             )}
             <Card as="section">
-                <CardHeader title="Failed jobs" />
+                <CardHeader icon="worker" title="Failed jobs" />
                 <p className="px-4 pb-4">
                     <Skeleton className="w-28" />
                 </p>

@@ -8,12 +8,11 @@ import { MissingTime } from '@/components/backups/MissingTime';
 import { hasRoom, RoomBar } from '@/components/backups/RoomBar';
 import { StatusPill } from '@/components/Badge';
 import { Button } from '@/components/Button';
-import { Card, CardHeader } from '@/components/Card';
+import { Card, CardHeader, CardBody } from '@/components/Card';
 import { Dialog } from '@/components/Dialog';
 import { Field, TextInput } from '@/components/Field';
 import { FormAlert } from '@/components/FormAlert';
 import { ChevronRight } from '@/components/icons';
-import { StatusChip } from '@/components/SettingsNav';
 import { StepChecklist, StepIcon, type ChecklistItem } from '@/components/Steps';
 import { Time } from '@/components/Time';
 import { cn } from '@/lib/cn';
@@ -190,7 +189,7 @@ export function RestoreCard({
                 description={<Time at={restore.backup_at} mode="near" prefix="Backup of " focusable />}
                 actions={<StatusPill tone={look.tone}>{look.label}</StatusPill>}
             />
-            <div className="flex flex-col gap-3.5 px-4 pb-4">
+            <CardBody className="flex flex-col gap-3.5">
                 <p className="text-[13px] leading-relaxed text-fg" role="status">
                     {sentence(restore)}
                 </p>
@@ -198,7 +197,7 @@ export function RestoreCard({
                 {status === 'ready' && restore.deploy_again && (
                     <p
                         role="alert"
-                        className="rounded-md border border-attention-line bg-attention-muted px-3 py-2 text-[12.5px] leading-relaxed text-fg-2"
+                        className="rounded-lg border border-attention-line bg-attention-muted p-3 text-[12.5px] leading-relaxed text-fg-2"
                     >
                         <b className="font-medium text-attention-fg">
                             The live release ran its migrations only in the restored database.
@@ -276,7 +275,7 @@ export function RestoreCard({
                         <p className="text-[12px] text-fg-muted">Only an owner or admin can go on with it.</p>
                     )
                 )}
-            </div>
+            </CardBody>
             <SwitchDialog
                 open={asking === 'switch'}
                 onClose={() => setAsking(null)}
@@ -357,7 +356,7 @@ function Complete({ restore: { tables, live_tables, deploys } }: { restore: Rest
     return (
         <p
             role="alert"
-            className="rounded-md border border-attention-line bg-attention-muted px-3 py-2 text-[12.5px] leading-relaxed text-fg-2"
+            className="rounded-lg border border-attention-line bg-attention-muted p-3 text-[12.5px] leading-relaxed text-fg-2"
         >
             <b className="font-medium text-attention-fg">
                 It has {plural(tables, 'table')}, but the site’s own database has {formatNumber(live_tables)}.
@@ -600,7 +599,13 @@ function SwitchDialog({
                 <DatabasePicture
                     label={`${siteName} uses its own database now, and the restored one after the switch.`}
                     site={siteName}
-                    boxes={asked(restore, 1, <StatusChip tone="info">after the switch</StatusChip>)}
+                    boxes={asked(
+                        restore,
+                        1,
+                        <StatusPill tone="info" pulse={false}>
+                            After the switch
+                        </StatusPill>,
+                    )}
                     used={0}
                     next={1}
                 />
@@ -699,7 +704,13 @@ function GoBackDialog({
             <DatabasePicture
                 label={`${siteName} uses the restored database now, and its own one after this.`}
                 site={siteName}
-                boxes={asked(restore, 0, <StatusChip tone="info">after going back</StatusChip>)}
+                boxes={asked(
+                    restore,
+                    0,
+                    <StatusPill tone="info" pulse={false}>
+                        After going back
+                    </StatusPill>,
+                )}
                 used={1}
                 next={0}
             />
@@ -739,7 +750,7 @@ function RemoveDialog({
     const restore = useShown(seen) ?? now;
     const live = isLive(restore);
     const moved = seen !== null && !busy && (now.id !== seen.id || now.status !== seen.status);
-    const boxes = asked(restore, live ? 0 : 1, <StatusChip tone="bad">goes away</StatusChip>, 'going');
+    const boxes = asked(restore, live ? 0 : 1, <StatusPill tone="bad">Goes away</StatusPill>, 'going');
 
     function close() {
         clear();

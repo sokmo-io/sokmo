@@ -32,6 +32,7 @@ import {
     SiVultr,
 } from '@icons-pack/react-simple-icons';
 import { cn } from '@/lib/cn';
+import type { IconSize } from './glyph';
 import { Activity, Bolt, Cloud, Database, Scheduler, Server, Terminal, Worker } from './index';
 import { CaddyLogo, PostgresqlLogo } from './Logos';
 
@@ -199,7 +200,12 @@ const ownColour: Record<string, string> = {
 export function BrandMark({ name, size = 16, className }: { name: string; size?: number; className?: string }) {
     const Mark = brand(software, name, Terminal).mark;
     return (
-        <Mark aria-hidden="true" focusable="false" size={size} className={cn('shrink-0', ownColour[name], className)} />
+        <Mark
+            aria-hidden="true"
+            focusable="false"
+            size={size as IconSize}
+            className={cn('shrink-0', ownColour[name], className)}
+        />
     );
 }
 
@@ -264,7 +270,7 @@ export function ProviderMark({
         <Mark
             aria-hidden="true"
             focusable="false"
-            size={size}
+            size={size as IconSize}
             {...(branded ? { color: 'default' } : {})}
             // OVHcloud's navy and UpCloud's violet disappear on a dark canvas: lift them there only.
             className={cn(

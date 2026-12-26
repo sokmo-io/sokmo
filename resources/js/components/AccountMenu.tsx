@@ -6,10 +6,10 @@ import { cn } from '@/lib/cn';
 import { initials } from '@/lib/format';
 import type { AuthUser } from '@/types/shared';
 
-import { ChevronUp, LogOut, Monitor, Moon, Palette, Settings, Shield, Sun, User } from './icons';
+import { ChevronUp, LogOut, Monitor, Moon, Palette, Settings, Shield, Sun, User, type IconSize } from './icons';
 import { OnThePage } from './MenuColours';
 
-type IconComponent = ComponentType<{ size?: number; className?: string }>;
+type IconComponent = ComponentType<{ size?: IconSize; className?: string }>;
 
 const themes: { value: ThemeChoice; label: string; Icon: IconComponent }[] = [
     { value: 'light', label: 'Light', Icon: Sun },
@@ -41,7 +41,7 @@ export function AccountMenu({ user, rail, tip }: { user: AuthUser; rail: boolean
                 {!rail && (
                     <>
                         <span className="truncate">{user.name}</span>
-                        <ChevronUp size={15} className="ml-auto text-fg-muted" />
+                        <ChevronUp size={16} className="ml-auto text-fg-muted" />
                     </>
                 )}
             </button>
@@ -138,7 +138,7 @@ function MenuLink({
 }) {
     return (
         <Link href={href} onClick={onClick} className={row}>
-            <Icon size={15} className="shrink-0 text-fg-muted" />
+            <Icon size={16} className="shrink-0 text-fg-muted" />
             {children}
         </Link>
     );
@@ -190,7 +190,7 @@ export function SignOut() {
             onFinish={() => setPending(false)}
             className={cn(row, 'flex-1')}
         >
-            <LogOut size={15} className="shrink-0 text-fg-muted" />
+            <LogOut size={16} className="shrink-0 text-fg-muted" />
             Sign out
         </Link>
     );

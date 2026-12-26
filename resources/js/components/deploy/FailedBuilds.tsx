@@ -104,7 +104,7 @@ export function FailedBuilds({ builds }: { builds: FailedBuild[] }) {
                             >
                                 Open the build
                                 <span className="sr-only"> of {build.site.name} (opens in a new tab)</span>
-                                <ExternalLink size={13} aria-hidden="true" />
+                                <ExternalLink size={14} aria-hidden="true" />
                             </a>
                         </li>
                     ))}

@@ -1,6 +1,6 @@
 import { useMemo, useState, type ReactNode } from 'react';
 
-import { Card, CardHeader } from '@/components/Card';
+import { Card, CardHeader, CardBody } from '@/components/Card';
 import { ChartTable, TableToggle } from '@/components/charts/ChartTable';
 import { Icon, type IconSource } from '@/components/Icon';
 import { Moon } from '@/components/icons';
@@ -24,7 +24,7 @@ import type { Backup, BackupNight, NightState } from '@/types/models';
 import type { SiteBackups } from '@/types/pages';
 
 import { signs, StateMark } from './StateMark';
-import { IconTile } from './Tile';
+import { IconTile } from '@/components/Tile';
 
 /** The boxes of the nights. The sign inside says the state without its colour. */
 const looks: Record<NightState, string> = {
@@ -122,7 +122,7 @@ function NightMarks({
                     )
                 }
             />
-            <div className="px-4 pb-4">
+            <CardBody>
                 {table ? (
                     <ChartTable
                         label="Backups of the last nights"
@@ -202,7 +202,7 @@ function NightMarks({
                         })}
                     </ol>
                 )}
-            </div>
+            </CardBody>
         </>
     );
 }

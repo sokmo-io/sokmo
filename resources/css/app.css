@@ -168,6 +168,11 @@
     --text-title--line-height: 18px;
     --text-title--letter-spacing: -0.005em;
     --text-title--font-weight: 600;
+    /* The title of a card that is an answer in a sentence. */
+    --text-answer: 14px;
+    --text-answer--line-height: 20px;
+    --text-answer--letter-spacing: -0.005em;
+    --text-answer--font-weight: 500;
     --text-body: 13px;
     --text-body--line-height: 20px;
     --text-ui: 12.5px;
@@ -2608,7 +2613,7 @@ html[data-input='keyboard'] .ui-dialog[data-next-step] > div {
 @layer components {
     .card-header:has(+ :not(.border-t)):not(:has(+ * > .border-t:first-child)) {
         border-bottom: 1px solid var(--color-line);
-        margin-bottom: 0.625rem;
+        margin-bottom: 0.75rem;
         &:has(+ * > table) {
             margin-bottom: 0;
         }

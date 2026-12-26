@@ -1,3 +1,4 @@
+import { tile } from '@/components/Tile';
 import { router } from '@inertiajs/react';
 import { useState, type ReactNode } from 'react';
 
@@ -76,7 +77,7 @@ export function BuildStory({
                 <span
                     aria-hidden="true"
                     className={cn(
-                        'grid size-[34px] shrink-0 place-items-center rounded-lg',
+                        tile.md,
                         fine
                             ? 'bg-success-muted text-success-fg'
                             : down
@@ -87,7 +88,7 @@ export function BuildStory({
                     {fine ? <CircleCheck size={18} /> : <Warning size={18} />}
                 </span>
                 <div className="min-w-0">
-                    <h2 id="story-title" className="text-[14px] leading-5 font-semibold text-pretty text-fg">
+                    <h2 id="story-title" className="text-answer text-pretty text-fg">
                         {fine && newest ? (
                             <>
                                 The site is still live on{' '}

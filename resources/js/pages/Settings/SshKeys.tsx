@@ -55,7 +55,7 @@ export default function SettingsSshKeys({ keys }: SettingsSshKeysPageProps) {
                     <CardHeader id="keys-title" title="Your keys" icon="ssh-key" description={`${keys.length} of 20`} />
                     {keys.length === 0 ? (
                         // The add form sits right below, so an empty list is one quiet line, not a picture.
-                        <p className="border-t border-line px-4 py-3.5 text-[12.5px] text-fg-muted">
+                        <p className="border-t border-line px-4 pt-3 pb-3.5 text-[12.5px] text-fg-muted">
                             No keys yet. Add one below so an admin can grant you SSH access to a site.
                         </p>
                     ) : (
@@ -131,7 +131,7 @@ export default function SettingsSshKeys({ keys }: SettingsSshKeysPageProps) {
 
                 <Card as="section" aria-labelledby="add-key-title">
                     <CardHeader id="add-key-title" title="Add a key" icon="ssh-key" />
-                    <form noValidate ref={formRef} onSubmit={submit} className="flex flex-col gap-3 px-4 pt-1 pb-4">
+                    <form noValidate ref={formRef} onSubmit={submit} className="flex flex-col gap-3 px-4 pb-4">
                         <SshKeyFields form={form} />
                         <div>
                             <ActionBar

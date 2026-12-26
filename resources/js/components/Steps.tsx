@@ -1,5 +1,6 @@
 import { memo, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 
+import { ChevronRight } from '@/components/icons';
 import { useNow } from '@/hooks/useNow';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { cn } from '@/lib/cn';
@@ -9,21 +10,23 @@ import type { StepStatus } from '@/types/models';
 
 import { Elapsed } from './deploy/Elapsed';
 import { OutputText } from './deploy/OutputText';
+import type { IconSize } from './icons';
+import { MarkDrawing, type MarkShape } from './marks';
 import { NewPill } from './NewPill';
 import { ReleaseMark } from './Release';
 
 export type StepState = StepStatus | 'rolled-back';
 
-/*
- * A step's state as a small shape, in the same grammar as StatusMark:
- *   done      a green check
- *   running   a ring with its top half filled in blue, pulsing
- *   failed    a red diamond
- *   skipped   a short dash
- *   waiting   an empty ring
- *   rolled back an arrow back
- */
-export function StepIcon({ state, size = 14, className }: { state: StepState; size?: number; className?: string }) {
+const drawings: Record<StepStatus, MarkShape> = {
+    ok: 'done',
+    running: 'running',
+    failed: 'failed',
+    skipped: 'dash',
+    pending: 'waiting',
+};
+
+/** The mark of a step, see marks.tsx. A step that was rolled back has an arrow back. */
+export function StepIcon({ state, size = 14, className }: { state: StepState; size?: IconSize; className?: string }) {
     if (state === 'rolled-back') {
         return <ReleaseMark state="rolled-back" size={size} className={className} />;
     }
@@ -34,6 +37,7 @@ export function StepIcon({ state, size = 14, className }: { state: StepState; si
             height={size}
             aria-hidden="true"
             focusable="false"
+            data-mark={drawings[state]}
             className={cn(
                 'shrink-0',
                 state === 'ok' && 'text-success-fg',
@@ -43,27 +47,7 @@ export function StepIcon({ state, size = 14, className }: { state: StepState; si
                 className,
             )}
         >
-            {state === 'ok' && (
-                <path
-                    d="M2.25 6.4 4.9 9 9.75 3.25"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.6"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                />
-            )}
-            {state === 'running' && (
-                <>
-                    <circle cx="6" cy="6" r="4.25" fill="none" stroke="currentColor" strokeWidth="1.5" />
-                    <path d="M1.75 6A4.25 4.25 0 0 1 10.25 6Z" fill="currentColor" />
-                </>
-            )}
-            {state === 'failed' && <path d="M6 1 11 6 6 11 1 6Z" fill="currentColor" />}
-            {state === 'skipped' && <path d="M3 6H9" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />}
-            {state === 'pending' && (
-                <circle cx="6" cy="6" r="3.75" fill="none" stroke="currentColor" strokeWidth="1.3" />
-            )}
+            <MarkDrawing shape={drawings[state]} size={size} />
         </svg>
     );
 }
@@ -301,18 +285,7 @@ export function StepChecklist({
 }
 
 function Chevron({ className }: { className?: string }) {
-    return (
-        <svg
-            width="12"
-            height="12"
-            viewBox="0 0 12 12"
-            aria-hidden="true"
-            focusable="false"
-            className={cn('ui-chevron shrink-0', className)}
-        >
-            <path d="m4 2 4 4-4 4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-        </svg>
-    );
+    return <ChevronRight size={12} aria-hidden="true" className={cn('ui-chevron shrink-0', className)} />;
 }
 
 /** Within this many px of the end counts as being at the end. */

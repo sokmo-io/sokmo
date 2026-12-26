@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 
 import { Shield, ShieldX, Users, X } from '@/components/icons';
 import { SiteMark } from '@/components/SiteMark';
+import { tile } from '@/components/Tile';
 import { cn } from '@/lib/cn';
 import { formatCompact, formatNumber, plural } from '@/lib/format';
 import { NORMAL, WOULD_BE_REFUSED } from '@/lib/protection';
@@ -77,7 +78,7 @@ function Way({
             )}
             {stops && (
                 <span className="absolute top-[30px] right-0 grid size-[18px] -translate-y-1/2 place-items-center rounded-knob bg-fg-subtle text-panel @min-[540px]:top-[calc(50%+8px)]">
-                    <X size={12} strokeWidth={2} />
+                    <X size={12} />
                 </span>
             )}
         </span>
@@ -165,7 +166,7 @@ export function Flow({ site, mode, through, stopped }: { site: DrawnSite; mode: 
                     </Pair>
                 )}
                 <span className={cn(box, plain)}>
-                    <ProtectedMark site={site} size={26} />
+                    <ProtectedMark site={site} size={24} />
                     <span className={cn(name, 'text-fg')} title={site.name}>
                         {site.name}
                     </span>
@@ -179,19 +180,19 @@ const Straight = () => <i className={cn('h-0.5 self-center', good)} />;
 
 /** The same in small, for a choice: what happens to one visitor now, and after it. */
 export function SmallWay({ site, passes }: { site: DrawnSite; passes: boolean }) {
-    const tile = 'grid size-8 shrink-0 place-items-center rounded-lg border';
+    const box = cn(tile.md, 'border');
     const line = cn('h-0.5 min-w-3 flex-1', passes ? good : dashed);
     return (
         <div aria-hidden="true" className="flex items-center">
-            <span className={cn(tile, plain)}>
+            <span className={cn(box, plain)}>
                 <Users size={16} />
             </span>
             <i className={line} />
-            <span className={cn(tile, passes ? 'border-success-line bg-success-muted text-success-fg' : plain)}>
+            <span className={cn(box, passes ? 'border-success-line bg-success-muted text-success-fg' : plain)}>
                 <Shield size={16} />
             </span>
             <i className={line} />
-            <span className={cn(tile, plain)}>
+            <span className={cn(box, plain)}>
                 <ProtectedMark site={site} size={18} />
             </span>
         </div>

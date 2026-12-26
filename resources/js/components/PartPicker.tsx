@@ -1,3 +1,4 @@
+import { tile } from '@/components/Tile';
 import { router, type InertiaLinkProps } from '@inertiajs/react';
 import { useRef, useState } from 'react';
 
@@ -67,10 +68,7 @@ export function PartPicker<Tab extends string>({
                 onClick={() => setOpen(true)}
                 className="focus-inset flex h-14 w-full items-center gap-3 rounded-l-lg px-2.5 text-left active:bg-hover"
             >
-                <span
-                    aria-hidden="true"
-                    className="grid size-9 shrink-0 place-items-center rounded-md bg-accent-muted text-accent-fg max-[359px]:hidden"
-                >
+                <span aria-hidden="true" className={cn(tile.md, 'bg-accent-muted text-accent-fg max-[359px]:hidden')}>
                     <Icon name={current.icon} size={18} />
                 </span>
                 <span className="flex min-w-0 flex-1 flex-col gap-0.5">

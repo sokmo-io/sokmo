@@ -1,3 +1,4 @@
+import { tile } from '@/components/Tile';
 import { Link } from '@inertiajs/react';
 import { useState } from 'react';
 
@@ -135,14 +136,11 @@ function ServerTable({ rows, what }: { rows: Array<{ server: ProjectServer; note
 function TableHead({ title, sites }: { title: string; sites: number }) {
     return (
         <div className="flex h-16 items-center gap-3 rounded-t-inner px-4">
-            <span
-                aria-hidden="true"
-                className="grid size-9 shrink-0 place-items-center rounded-lg border border-line-strong bg-raised text-accent-fg"
-            >
+            <span aria-hidden="true" className={cn(tile.md, 'border border-line-strong bg-raised text-accent-fg')}>
                 <Icon name="server" size={18} />
             </span>
             <div className="grid gap-0.5">
-                <h2 className="text-[14px] leading-5 font-semibold text-fg">{title}</h2>
+                <h2 className="text-answer text-fg">{title}</h2>
                 <p className="text-[12px] leading-4 text-fg-muted">{plural(sites, 'site')}</p>
             </div>
         </div>

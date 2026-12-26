@@ -9,6 +9,7 @@ import { Dialog } from './Dialog';
 import { InFilterSheet } from './FilterTiles';
 import { Icon, type IconSource } from './Icon';
 import { ChevronDown, ChevronRight, Filter } from './icons';
+import { tile } from './Tile';
 
 /*
  * What a page is made of on a phone: rows of two lines that open a sheet from the bottom. Wider screens
@@ -122,12 +123,9 @@ export function FoldedNotice({
                 type="button"
                 aria-haspopup="dialog"
                 onClick={() => setOpen(true)}
-                className="focus-inset flex min-h-12 w-full items-center gap-3 rounded-lg px-3 py-2 text-left"
+                className="focus-inset flex min-h-12 w-full items-center gap-3 rounded-lg px-4 py-2 text-left"
             >
-                <span
-                    aria-hidden="true"
-                    className={cn('grid size-7 shrink-0 place-items-center rounded-md', look.chip)}
-                >
+                <span aria-hidden="true" className={cn(tile.sm, look.chip)}>
                     <Icon name={icon} size={16} />
                 </span>
                 <span
@@ -191,7 +189,7 @@ export function FilterSheet({
                 {summary ? (
                     <span className="flex items-center gap-2 text-left">
                         <span className="-my-1 min-w-0 flex-1 truncate py-1">{summary}</span>
-                        <ChevronDown size={14} strokeWidth={2} aria-hidden="true" className="shrink-0 text-fg-2" />
+                        <ChevronDown size={14} aria-hidden="true" className="shrink-0 text-fg-2" />
                     </span>
                 ) : (
                     <>

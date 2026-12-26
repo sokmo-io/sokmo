@@ -1,8 +1,8 @@
+import { StatusMark } from '@/components/StatusLed';
 import { Link } from '@inertiajs/react';
 import { useLayoutEffect, useRef, useState } from 'react';
 
 import { Card, CardHeader } from '@/components/Card';
-import { StateShape } from '@/components/StateShape';
 import { Time } from '@/components/Time';
 import { useInProject } from '@/hooks/useInProject';
 import type { useListNav } from '@/hooks/useHotkeys';
@@ -46,6 +46,7 @@ export function LookCard({
         <Card as="section" aria-labelledby="look-title" className="@container flex flex-col">
             <CardHeader
                 id="look-title"
+                icon="alert"
                 title="Needs a look"
                 description={lines.length > 1 ? 'worst first' : undefined}
                 beside
@@ -57,7 +58,7 @@ export function LookCard({
                         {...rowProps(index)}
                         className="group kbd-row relative flex min-h-[58px] flex-auto items-center gap-3.5 px-4 py-2.5 transition-colors duration-100 hover:bg-hover"
                     >
-                        <StateShape state={line.tone === 'bad' ? 'down' : 'slow'} />
+                        <StatusMark tone={line.tone === 'bad' ? 'bad' : 'warn'} />
                         <div className="min-w-0 flex-1">
                             <Link
                                 href={line.href}

@@ -1,3 +1,4 @@
+import { tile } from '@/components/Tile';
 import { Link } from '@inertiajs/react';
 import type { ReactNode } from 'react';
 
@@ -161,10 +162,7 @@ function ConnectionRow({ connection, canManage }: { connection: Connection; canM
                 !connect && 'transition-colors duration-[120ms] hover:bg-hover',
             )}
         >
-            <span
-                aria-hidden="true"
-                className="grid size-9 place-items-center rounded-lg border border-line bg-raised text-fg-2"
-            >
+            <span aria-hidden="true" className={cn(tile.md, 'border border-line bg-raised text-fg-2')}>
                 {icon}
             </span>
             <div className="flex min-w-0 flex-col gap-0.5 max-sm:col-start-2 max-sm:row-start-1">
