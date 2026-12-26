@@ -198,10 +198,12 @@ rmdir "$ROOT/var/lib/sokmo-installer/previous"
 [[ ! -e $ROOT/systemctl ]] || die "a refusal stopped something"
 echo "ok: refuses what cannot work before anything stops"
 
-# Cut off near its end, the archive has its tables and not all of their rows, keys and indexes.
-size=$(stat -c %s "$backups/$backup")
+# Cut off inside a row, the archive has its tables and not all of their rows, keys and indexes. The last bytes
+# are no good place for that: PostgreSQL 16 of Ubuntu can end the file with a second table of contents.
 half=sokmo-20261223T081500Z-v0.1.0.dump
-head -c $((size - 60)) "$backups/$backup" >"$backups/$half"
+pg_dump --format=custom --compress=0 sokmo --exclude-table=later >"$work/plain"
+row=$(grep -abo docs "$work/plain" | tail -n 1)
+head -c $((${row%%:*} + 2)) "$work/plain" >"$backups/$half"
 refuses 'The backup could not be restored, for the reason above. The panel was not touched.' "half a backup" $half
 [[ ! -e $ROOT/systemctl ]] || die "half a backup stopped the panel"
 # The same with one that fails late, at a function that this server does not have.
