@@ -1,9 +1,12 @@
 use crate::support;
 use crate::support::SignsIn as _;
 
-use app::models::TeamRole;
+use crate::two_factor::{code_for, now};
+use app::models::{TeamRole, User};
 use laravel::model::update;
+use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
+use serde_json::json;
 
 fn requiring_two_factor() -> Application {
     app::testing::configure()
@@ -31,6 +34,7 @@ async fn owners_and_admins_without_two_factor_are_sent_to_turn_it_on(app: Applic
             .await
             .assert_ok()
             .assert_inertia()
+            .component("Auth/SecondFactor")
             .equals("two_factor.required", true)
             .etc();
         app.post("/logout").acting_as(&user).await.assert_redirect_to("/login");
@@ -85,5 +89,108 @@ async fn owners_must_enable_two_factor_before_writing(app: Application) -> larav
     assert_eq!(saved.current_release_id, site.current_release_id);
     assert_eq!(saved.updated_at, site.updated_at);
     queue.assert_nothing_pushed();
+    Ok(())
+}
+
+/// What the Security page says it goes on to, in this browser.
+async fn next(app: &Application, user: &User, browser: &TestResponse) -> (TestResponse, serde_json::Value) {
+    let page = app
+        .get("/settings/security")
+        .acting_as(user)
+        .with_cookies_from(browser)
+        .await;
+    let next = page.assert_ok().assert_inertia().page().props["two_factor"]["next"].clone();
+    (page, next)
+}
+
+#[laravel::test(app = requiring_two_factor)]
+async fn the_page_they_came_for_opens_once_after_an_authenticator_app(app: Application) -> laravel::Result<()> {
+    let (user, _) = support::owner().await?;
+    let asked = app
+        .get("/github?organization=acme")
+        .acting_as(&user)
+        .header("accept", "text/html")
+        .await;
+    asked.assert_redirect_to("/settings/security");
+    let (_, wanted) = next(&app, &user, &asked).await;
+    assert_eq!(wanted, json!("/github?organization=acme"));
+
+    // The logo, what a page loads by itself, and a form do not take its place.
+    app.get("/").acting_as(&user).with_cookies_from(&asked).await;
+    app.get("/servers")
+        .acting_as(&user)
+        .with_cookies_from(&asked)
+        .header("accept", "text/event-stream")
+        .await;
+    app.get("/servers")
+        .acting_as(&user)
+        .with_cookies_from(&asked)
+        .header("accept", "text/html")
+        .header("purpose", "prefetch")
+        .await;
+    app.post("/agents/tokens")
+        .acting_as(&user)
+        .with_cookies_from(&asked)
+        .form([("name", "reader"), ("scope", "read")])
+        .await
+        .assert_redirect_to("/settings/security");
+    assert_eq!(next(&app, &user, &asked).await.1, wanted);
+
+    let setup = app
+        .post("/settings/two-factor")
+        .signed_in_as(&user)
+        .with_cookies_from(&asked)
+        .await;
+    let user = User::find_or_fail(user.id).await?;
+    let secret = user.two_factor_secret.clone().or_abort(500)?;
+    let code = code_for(&secret, now());
+    let confirmed = app
+        .post("/settings/two-factor/confirm")
+        .acting_as(&user)
+        .with_cookies_from(&setup)
+        .form([("code", code.as_str())])
+        .await;
+    confirmed.assert_redirect_to("/settings/security");
+
+    // The codes come first, on the same page that says where to go on.
+    let user = User::find_or_fail(user.id).await?;
+    let (page, wanted) = next(&app, &user, &confirmed).await;
+    assert_eq!(wanted, json!("/github?organization=acme"));
+    let shown = page.assert_inertia();
+    assert!(shown.page().flash.contains_key("recovery_codes"));
+    shown.component("Auth/SecondFactor").etc();
+    let (later, wanted) = next(&app, &user, &page).await;
+    assert_eq!(wanted, json!(null));
+    later.assert_inertia().component("Settings/Security").etc();
+    Ok(())
+}
+
+#[laravel::test(app = requiring_two_factor)]
+async fn only_their_own_page_of_the_panel_is_kept(app: Application) -> laravel::Result<()> {
+    let (user, _) = support::owner().await?;
+    // Nobody asked for a page, as right after the first account.
+    let fresh = app.get("/settings/security").acting_as(&user).await;
+    assert_eq!(next(&app, &user, &fresh).await.1, json!("/"));
+
+    for kept in [
+        json!([user.id, "//example.com"]),
+        json!([user.id, "https://example.com"]),
+        json!([user.id, "/\\example.com"]),
+        json!([user.id + 1, "/github"]),
+    ] {
+        let page = app
+            .get("/settings/security")
+            .acting_as(&user)
+            .with_session(json!({ "second_factor_wanted": kept }))
+            .await;
+        let shown = page.assert_ok().assert_inertia();
+        assert_eq!(shown.page().props["two_factor"]["next"], json!("/"), "{kept}");
+    }
+
+    // Whoever does not have to add one sees the page as it always was.
+    let (viewer, _) = support::member(TeamRole::Viewer).await?;
+    let page = app.get("/settings/security").acting_as(&viewer).await;
+    page.assert_ok().assert_inertia().component("Settings/Security").etc();
+    assert_eq!(next(&app, &viewer, &page).await.1, json!(null));
     Ok(())
 }

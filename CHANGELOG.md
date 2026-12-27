@@ -7,6 +7,11 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**The second factor is one clear step.** An owner or admin without one no longer lands on a settings page where every
+menu item leads back to it. They see one page with two ways, Touch ID or a passkey first and an app on the phone second,
+save the recovery codes, and go on to the page they asked for
+([#984](https://github.com/sokmo-io/sokmo/issues/984)).
+
 **The first day with Sokmo is clearer.** Overview shows a server that needs a look, such as a full disk, also while the
 first steps are still there. The bars of an open server page follow each reading, and a new server says that it has not
 looked for updates yet instead of blaming apt ([#982](https://github.com/sokmo-io/sokmo/issues/982)).

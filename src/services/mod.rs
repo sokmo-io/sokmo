@@ -25,3 +25,4 @@ pub mod ssh_keys;
 pub mod step_log;
 pub mod trusted_devices;
 pub mod two_factor;
+pub mod wanted_page;

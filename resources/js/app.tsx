@@ -34,6 +34,7 @@ const standalonePages = new Set([
     'Auth/NoTeam',
     'Auth/Owner',
     'Auth/Rescue',
+    'Auth/SecondFactor',
     'Auth/SetupLink',
     'Auth/TwoFactorChallenge',
     'Error',

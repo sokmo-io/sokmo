@@ -21,7 +21,10 @@ link that opens one account again. No email is needed.
 
 2. Open the link that it prints, choose a new password and save it. Then sign in with it.
 
-3. After `--second-factor`, the panel opens **Settings, Security**. Set up a passkey or an authenticator app again.
+3. After `--second-factor`, the panel asks for a new second factor before anything else. Choose **Use Touch ID or a
+   passkey** or **Use an app on your phone**, save the recovery codes, and go on to Overview. Deployers and viewers, and
+   everybody on a panel with `SOKMO_REQUIRE_TWO_FACTOR=false`, see **Settings, Security** instead and can go on without
+   one.
 
 The command also works while the panel's web server is stopped. The link needs a running panel.
 

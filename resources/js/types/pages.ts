@@ -1394,6 +1394,8 @@ export interface TwoFactorState {
     required?: boolean;
     /** A new password from the panel's server removed them in this browser, and there is no new one yet. */
     removed?: boolean;
+    /** The page to go on to: while a second factor is required, and once after it was turned on. */
+    next?: string;
 }
 
 export interface SavedPasskey {
@@ -1416,6 +1418,8 @@ export interface SettingsSecurityPageProps {
     passkeys: SavedPasskey[];
     devices: RememberedDevice[];
     two_factor: TwoFactorState;
+    /** "Chrome on macOS": the name of a passkey that is made without asking for one. */
+    this_device?: string;
     errors?: Partial<Record<'code' | 'password', string>>;
 }
 
