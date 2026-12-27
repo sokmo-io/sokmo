@@ -113,6 +113,23 @@ async fn silence_and_old_looks_are_never_up_to_date(app: Application) -> laravel
 
     store(&server, with(json!({"waiting": null})), 0).await?;
     assert_eq!(says(&app, &owner, &server).await, unknown("plan"));
+    // Right after setup the first look is still running, so apt was not asked yet.
+    store(&server, with(json!({"waiting": null, "sources": []})), 0).await?;
+    assert_eq!(says(&app, &owner, &server).await, unknown("no_answer"));
+    // A source this panel cannot read is no empty answer, and an agent that never gets further has a fault.
+    store(
+        &server,
+        with(json!({"waiting": null, "sources": [{"kind": "ubuntu"}]})),
+        0,
+    )
+    .await?;
+    assert_eq!(says(&app, &owner, &server).await, unknown("plan"));
+    store(&server, with(json!({"waiting": null, "sources": []})), 0).await?;
+    update!(ServerUpdate::query().filter(ServerUpdate::server_id.eq(server.id)) {
+        created_at: laravel::now().minus(2.hours()).timestamp(),
+    })
+    .await?;
+    assert_eq!(says(&app, &owner, &server).await, unknown("plan"));
 
     store(&server, fine(), 0).await?;
     update!(server {

@@ -7,6 +7,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**The first day with Sokmo is clearer.** Overview shows a server that needs a look, such as a full disk, also while the
+first steps are still there. The bars of an open server page follow each reading, and a new server says that it has not
+looked for updates yet instead of blaming apt ([#982](https://github.com/sokmo-io/sokmo/issues/982)).
+
 **The releases of the panel have a signing key of their own.** The `Sokmo Release Signing Key` signs what is on GitHub,
 and the installer and the panel accept no other. The key of apt.sokmo.io stays for the agent, so nothing changes on your
 servers. `v0.2.0-rc.1` was built but never published, because it could not be signed

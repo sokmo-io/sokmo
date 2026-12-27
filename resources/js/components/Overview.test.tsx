@@ -11,7 +11,7 @@ import { barStarts } from './overview/StateCard';
 const page = vi.hoisted(() => ({
     url: '/',
     component: 'Overview',
-    props: { teams: [] as object[], team: { id: 't' } },
+    props: { teams: [] as object[], team: { id: 't' }, first_run: undefined as object | undefined },
 }));
 vi.mock('@inertiajs/react', async (original) => ({
     ...(await original<typeof import('@inertiajs/react')>()),
@@ -24,6 +24,7 @@ let root: Root;
 beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     page.props.teams = [{ id: 't', name: 'Acme', role: 'admin' }];
+    page.props.first_run = undefined;
     root = createRoot(document.body.appendChild(document.createElement('div')));
 });
 afterEach(() => {
@@ -233,4 +234,37 @@ it('marks every server on the way to full and names the fullest', () => {
     expect(section('usage-title')?.textContent).toContain('All have room');
     show(large);
     expect(section('usage-title')).toBeNull();
+});
+
+it('names a server in trouble above the first steps, and a failed setup only once', () => {
+    const run = (state: string) => ({
+        hidden: false,
+        next: 'server',
+        managers: [],
+        steps: [
+            { key: 'server', id: 'w', state, optional: false, allowed: true, started: false },
+            { key: 'site', id: 's9', state, optional: false, allowed: true, started: false },
+        ],
+    });
+    const failed: OverviewTrouble = { kind: 'setup_failed', server_id: 'w', server_name: 'web-1', step: 2 };
+    const site = { ...down(9), problem: 'setup_failed' } as OverviewTrouble;
+    const first = { ...large, sites: [], troubles: [down(1), failed], troubles_total: 2 };
+
+    page.props.first_run = run('done');
+    show(first);
+    const look = section('look-title')!;
+    expect(look.querySelectorAll('li')).toHaveLength(2);
+    const steps = section('first-run-title')!;
+    expect(look.compareDocumentPosition(steps) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    page.props.first_run = run('failed');
+    show({ ...first });
+    expect(section('look-title')!.querySelectorAll('li')).toHaveLength(1);
+    // Of two servers that failed, the steps name one.
+    show({ ...first, troubles: [failed, { ...failed, server_id: 'x', server_name: 'web-2' }] });
+    expect(section('look-title')!.textContent).toContain('web-2');
+    expect(section('look-title')!.textContent).not.toContain('web-1');
+    show({ ...first, troubles: [failed, site], troubles_total: 2 });
+    expect(section('look-title')).toBeNull();
+    expect(section('first-run-title')).not.toBeNull();
 });

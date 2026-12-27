@@ -377,7 +377,7 @@ export function NotMeasured() {
                     <Button
                         variant="default"
                         size="sm"
-                        onClick={() => router.reload({ only: ['metrics', 'server', 'disk'] })}
+                        onClick={() => router.reload({ only: ['metrics', 'reading', 'server', 'disk'] })}
                     >
                         Refresh readings
                     </Button>

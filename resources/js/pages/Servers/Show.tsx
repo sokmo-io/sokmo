@@ -184,6 +184,13 @@ export default function ServersShow(page: ServerShowPageProps) {
         // Once it is set up, `tab` brings the pages of the server.
         ['server', 'steps', 'sites', 'logins_elsewhere', 'databases', 'fleet', 'tab'],
     );
+    // The place of the server is beside every tab: its bars, and whether it answers. The overview asks for more.
+    useLivePoll(
+        server.status === 'ready' && !server.switching_agent && tab !== null && tab !== 'overview',
+        60_000,
+        ['server', 'reading'],
+        'pause',
+    );
     function provision(consoleAccess = false) {
         router.post(
             `/servers/${server.id}/provision`,
