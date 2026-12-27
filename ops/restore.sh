@@ -285,7 +285,7 @@ SQL
         fail 3 "Sokmo $new_version did not say which commands it has."
     if grep -Eq '^[[:space:]]*sokmo:after-restore([[:space:]]|$)' <<<"$commands"; then
         unfinished=$(cd "$app_dir/releases/$wanted" && as_sokmo "./$binary" sokmo:after-restore) ||
-            fail 3 "Sokmo $new_version could not end the work that was unfinished in the backup."
+            fail 3 "Sokmo $new_version could not take over the backup, for the reason above. The panel goes on as before."
         [[ -z $unfinished ]] ||
             unfinished="Work that was unfinished in the backup does not go on (${unfinished//$'\n'/, }). Look at the server before you start it again."
     else

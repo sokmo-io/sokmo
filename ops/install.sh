@@ -42,6 +42,8 @@ repo=sokmo-io/sokmo
 version=latest
 domain=
 email=
+# 1 after `--email ''`, which takes a saved address away.
+no_email=
 web_server=
 # Only for the updater: a folder with a release that it already checked (see parse_args), and whether
 # this run shows its progress to the panel.
@@ -180,6 +182,13 @@ is_email() {
     [[ $1 =~ $email_re ]]
 }
 
+# An address from an example. Let's Encrypt refuses it, and then the panel would have no certificate.
+is_nobodys() {
+    local host=${1##*@}
+    host=${host,,}
+    [[ .${host%.} =~ \.(example\.(com|net|org)|example|test|invalid|localhost)$ ]]
+}
+
 parse_args() {
     read_args "$@"
     check_args
@@ -201,7 +210,10 @@ read_args() {
                         [[ -n $2 ]] || fail 2 "--domain needs a value."
                         domain=$2
                         ;;
-                    --email) email=$2 ;;
+                    --email)
+                        email=$2 no_email=
+                        [[ -n $email ]] || no_email=1
+                        ;;
                     --web-server) web_server=${2:-none} ;;
                     --version) version=$2 ;;
                     --repo) repo=$2 ;;
@@ -222,7 +234,11 @@ check_args() {
     domain=${domain,,}
     [[ -n $domain ]] || fail 2 "--domain is required (for example --domain panel.example.com)."
     is_domain "$domain" || fail 2 "--domain is not a hostname: $domain"
+    # An update never stops because of what was saved before.
+    if [[ -n $email && -n $updating ]] && is_nobodys "$email"; then email=; fi
     [[ -z $email ]] || is_email "$email" || fail 2 "--email is not an email address: $email"
+    [[ -z $email ]] || ! is_nobodys "$email" ||
+        fail 2 "Let's Encrypt refuses $email, because it is an example address. Use your own, or leave --email out."
     [[ -z $web_server || $web_server == caddy || $web_server == nginx ]] ||
         fail 2 "--web-server must be caddy or nginx: $web_server"
     [[ $repo =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || fail 2 "--repo must look like owner/name: $repo"
@@ -528,13 +544,20 @@ ask_domain() {
 
 ask_email() {
     local default=$1 enter='to leave out'
+    ! is_nobodys "$default" || default=
     [[ -z $default ]] || enter="for $default"
     say "${bold}Email for Let's Encrypt$reset  ${dim}optional, Enter $enter$reset"
     while :; do
         answer "$default"
         # certbot, which works beside Nginx, reads = and # as its own signs.
-        if [[ -z $reply ]] || { is_email "$reply" && [[ $reply != *[=#]* ]]; }; then break; fi
-        beware "Type an address such as you@example.com, or only Enter"
+        if [[ -z $reply ]]; then break; fi
+        if is_nobodys "$reply"; then
+            beware "Let's Encrypt refuses an example address. Type your own, or only Enter"
+        elif is_email "$reply" && [[ $reply != *[=#]* ]]; then
+            break
+        else
+            beware "Type an address such as name@domain.com, or only Enter"
+        fi
     done
     email=$reply
 }
@@ -572,7 +595,7 @@ ask() {
     gap
     ask_domain "$(saved domain "$answers" | grep . || printf '%s' "$domain")"
     gap
-    if [[ -z $email ]]; then
+    if [[ -z $email && $no_email != 1 ]]; then
         ask_email "$(saved email "$answers")"
         gap
     fi
@@ -593,7 +616,8 @@ find_domain() {
     known=$(saved domain "$settings")
     if is_domain "$known"; then
         domain=$known
-        email=${email:-$(saved email "$settings")}
+        [[ $no_email == 1 ]] || email=${email:-$(saved email "$settings")}
+        ! is_nobodys "$email" || email=
     elif (: <>/dev/tty) 2>/dev/null; then
         check_server
         exec 4<>/dev/tty
@@ -932,7 +956,9 @@ choose_web_server() {
 }
 
 run_provision_steps() {
-    local steps=$1/ops/provision step
+    local steps=$1/ops/provision step without=
+    # Without an address, the step keeps the one that the web server has.
+    if [[ $no_email == 1 && -z $updating ]]; then without=1; fi
     for step in 01-connect 02-packages 05-postgresql 06-firewall "07-$web_server"; do
         [[ -f $steps/$step.sh ]] || fail 3 "The release is missing ops/provision/$step.sh."
         if [[ $step == 07-* && $(cat "$web_server_file" 2>/dev/null) != "$web_server" ]]; then
@@ -948,7 +974,7 @@ run_provision_steps() {
         esac
         info "Provision step $step"
         # A daemon started by a step must not hold the installer's lock.
-        SOKMO_ACME_EMAIL=$email SOKMO_TLS_ASK=http://127.0.0.1:$port/internal/certificates \
+        SOKMO_ACME_EMAIL=$email SOKMO_ACME_NO_EMAIL=$without SOKMO_TLS_ASK=http://127.0.0.1:$port/internal/certificates \
             SOKMO_WEB_SERVER=$web_server SOKMO_WITHOUT_AGENT=1 bash "$steps/$step.sh" 9>&-
     done
     info "SSH login is left as it is. To allow keys only, run ops/provision/04-ssh-keys-only.sh from the release."

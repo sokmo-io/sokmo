@@ -38,7 +38,7 @@ It does not open with a double click. Only your key opens it:
 |---|---|---|
 | `….dump.age`, `….sql.gz.age` | In the bucket | A locked backup |
 | `sokmo-backup-key.txt` | With you | The key for the backups of the team |
-| `sokmo-recovery-file.txt` | With you | The key for the [copies of Sokmo itself](#sokmo-itself), and for the backups of the team |
+| `sokmo-recovery-file-<panel>-<day>.txt` | With you | The key for the [copies of Sokmo itself](#sokmo-itself), and for the backups of the team |
 
 Keep the two apart: a key in the bucket opens everything beside it. To restore in the panel you need neither file. For a restore without the panel, see [Restore by hand](#restore-by-hand).
 
@@ -302,9 +302,38 @@ mysql -e 'CREATE DATABASE `shop_restored` CHARACTER SET utf8mb4' &&
 
 **Never read the file into a database that you use.** It drops each table before it makes it again, so what was in there is gone. The `&&` takes care of that: when the name is taken, nothing is read.
 
-On a Sokmo server, run `mysql` as `root`. The views, triggers, routines and events then belong to `root`, so give the login of the app rights on the new database before it uses them. MySQL begins to run the events at once. Afterwards delete `restore.sql.gz`.
+On a Sokmo server, run `mysql` as `root`. The views, triggers, routines and events then belong to `root`, so give the login of the app rights on the new database before it uses them. MySQL begins to run the events at once. Delete `restore.sql.gz` when you no longer need it: it is not encrypted.
 
 A backup of MariaDB ends the same way, and needs MariaDB of the same version (12.3 or 11.8) or a newer one. Use `mariadb` in place of `mysql` in these commands.
+
+### Put MySQL or MariaDB data back into the app
+
+The steps above leave the restored data in a database of its own. Do not point the app at that one: Sokmo would go on with backups of the old database. Put the data back under the old name instead. Check `shop_restored` first, and keep `restore.sql.gz` until the end. Do this in a `root` shell on the server, with the file in `/root` and the names of your site in place of `shop`:
+
+1. Stop the app and save what is there now. Go on only when the last line is `SAVED`.
+
+   ```sh
+   set -o pipefail
+   cd /home/shop/shop/current && sudo -u shop php artisan down &&
+       mysqldump --single-transaction --routines --triggers --events \
+           --no-tablespaces --set-gtid-purged=OFF shop | gzip > /root/before.part &&
+       mv /root/before.part /root/before-restore.sql.gz && echo SAVED
+   ```
+
+2. Replace the database, and start the app. This deletes what is there, and only after it has read both files once. If a step fails, the app stays off.
+
+   ```sh
+   set -o pipefail
+   cd /home/shop/shop/current &&
+       gzip -t /root/before-restore.sql.gz /root/restore.sql.gz &&
+       mysql -e 'DROP DATABASE `shop`; CREATE DATABASE `shop` CHARACTER SET utf8mb4' &&
+       gunzip -c /root/restore.sql.gz | mysql --binary-mode shop &&
+       sudo -u shop php artisan up
+   ```
+
+The app keeps its login, its password and its rights, because they belong to the name of the database. What was written after the backup is only in `before-restore.sql.gz`. To go back, do step 2 with that file in place of `restore.sql.gz`. When all is well, delete both files and `shop_restored`.
+
+For MariaDB, use `mariadb-dump` without `--set-gtid-purged=OFF`, and `mariadb`. When the database is on another server than the app, run `artisan` on the server of the app. An app without Laravel has to be stopped in another way.
 
 ### Give the app its key
 

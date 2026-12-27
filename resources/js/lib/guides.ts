@@ -38,6 +38,7 @@ export const guides = {
     // A choice that is hard to undo.
     'server-roles': { at: 'server-roles/', about: 'the role of a server' },
     restore: { at: 'backups/#restore-a-backup', about: 'restoring a backup' },
+    'data-back': { at: 'backups/#put-the-data-back-into-your-app', about: 'putting restored data back into an app' },
     'delete-site': { at: 'first-deploy/#delete-a-site', about: 'deleting a site' },
     'leave-sokmo': { at: 'leave-sokmo/', about: 'what a server keeps without Sokmo' },
 } as const satisfies Record<string, { at: string; about: string }>;

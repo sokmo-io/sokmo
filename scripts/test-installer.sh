@@ -355,16 +355,16 @@ flat() { tr -s ' \n' ' ' < "$ASK/screen" > "$ASK/words" && mv "$ASK/words" "$ASK
 hides() { if grep -Fq -- "$1" "$ASK/screen"; then cat "$ASK/screen" >&2; echo "The terminal shows: $1" >&2; exit 1; fi; }
 unchanged() { [[ ! -e $ASK/state && ! -e $ASK/home ]] || { echo "Something changed before the questions were over" >&2; exit 1; }; }
 domain=('Domain of the panel' 'panel.example.com\r')
-rest=("Email for Let's Encrypt" 'you@example.com\r' 'Web server ' '\r' 'now? [Y/n]' '\r')
+rest=("Email for Let's Encrypt" 'you@sokmo.io\r' 'Web server ' '\r' 'now? [Y/n]' '\r')
 
 empty_server
 asks 0 "${domain[@]}" "${rest[@]}"
 shows '✓ Ubuntu 26.04 LTS, x86-64' '✓ 2 GB memory, 38 GB of disk free' '✓ No web server runs here yet' \
-    '✓ Points to this server (203.0.113.10)' '› Nginx' 'Install Sokmo 1.0.0 now?' 'RESULT panel.example.com,you@example.com,nginx,v1.0.0'
+    '✓ Points to this server (203.0.113.10)' '› Nginx' 'Install Sokmo 1.0.0 now?' 'RESULT panel.example.com,you@sokmo.io,nginx,v1.0.0'
 unchanged
 
 asks 0 'Domain of the panel' 'https://panel.example.com/\r' 'Type a domain' '\r' 'Type a domain' ' Panel.Example.com \r' \
-    "Email for Let's Encrypt" 'you@example\r' 'Type an address' '\r' 'Web server ' 'apache\r' 'Type nginx or caddy' 'Caddy\r' 'now?' 'yes\r'
+    "Email for Let's Encrypt" 'you@domain\r' 'Type an address' '\r' 'Web server ' 'apache\r' 'Type nginx or caddy' 'Caddy\r' 'now?' 'yes\r'
 shows 'RESULT panel.example.com,,caddy,v1.0.0'
 
 asks 0 'Domain of the panel' 'old.example.com\r' 'another domain' '\r' 'another domain' 'c\r' 'Domain of the panel' 'new.example.com\r' \
@@ -469,7 +469,7 @@ asks 130 'Domain of the panel' '\x04'
 echo nginx > "$ASK/running"
 asks 130 'configuration of Nginx?' '\r'
 asks 0 'configuration of Nginx?' 'y\r' "${domain[@]}" "${rest[@]:0:2}" 'now?' '\r'
-shows 'RESULT panel.example.com,you@example.com,nginx,'
+shows 'RESULT panel.example.com,you@sokmo.io,nginx,'
 echo apache2 > "$ASK/running"
 asks 2
 shows 'already: apache2' 'Nothing has changed on this server.'
@@ -588,8 +588,21 @@ asks 0 'Enter for panel.example.com' '\r' "${rest[@]:0:2}" 'now?' '\r'
 
 # What the options say is not asked.
 empty_server
-asks 0 "${domain[@]}" 'now?' '\r' -- --email me@example.com --web-server caddy --version v0.9.0
-shows 'Install Sokmo 0.9.0 now?' 'RESULT panel.example.com,me@example.com,caddy,v0.9.0'
+asks 0 "${domain[@]}" 'now?' '\r' -- --email me@sokmo.io --web-server caddy --version v0.9.0
+shows 'Install Sokmo 0.9.0 now?' 'RESULT panel.example.com,me@sokmo.io,caddy,v0.9.0'
+hides "Let's Encrypt"
+for address in me@example.com me@mail.Example.org me@panel.test me@localhost.localhost; do
+    asks 2 -- --domain panel.example.com --email "$address"
+    shows "Let's Encrypt refuses $address, because"
+done
+asks 0 -- --domain panel.example.com --email me@example.community
+# An update goes on without the address that an older installer took.
+mkdir -p "$ASK/verified"/{release,ops} && : > "$ASK/verified/checksum"
+asks 0 -- --verified "$ASK/verified" --version v1.0.0 --domain panel.example.com --email me@example.com
+shows 'RESULT panel.example.com,,'
+asks 0 "${domain[@]}" "Email for Let's Encrypt" 'me@example.com\r' 'refuses an example address' '\r' "${rest[@]:2}"
+shows 'RESULT panel.example.com,,nginx,'
+asks 0 "${domain[@]}" 'Web server ' '\r' 'now?' '\r' -- --email ''
 hides "Let's Encrypt"
 asks 0 -- --domain panel.example.com
 [[ $(<"$ASK/screen") == 'RESULT panel.example.com,,,latest' ]]
@@ -603,14 +616,14 @@ unchanged
 
 # A first install that stopped offers the same answers. A panel that is here is not asked at all.
 mkdir "$ASK/state"
-printf 'domain=panel.example.com\nemail=you@example.com\nweb_server=caddy\n' > "$ASK/state/settings.asked"
-asks 0 'Enter for panel.example.com' '\r' 'Enter for you@example.com' '\r' 'Enter for Caddy, or type nginx' '\r' 'now?' '\r'
-shows 'optional, Enter for you@example.com' 'RESULT panel.example.com,you@example.com,caddy,'
-printf 'domain=panel.example.com\nemail=you@example.com\nversion=v0.9.0\n' > "$ASK/state/settings"
+printf 'domain=panel.example.com\nemail=you@sokmo.io\nweb_server=caddy\n' > "$ASK/state/settings.asked"
+asks 0 'Enter for panel.example.com' '\r' 'Enter for you@sokmo.io' '\r' 'Enter for Caddy, or type nginx' '\r' 'now?' '\r'
+shows 'optional, Enter for you@sokmo.io' 'RESULT panel.example.com,you@sokmo.io,caddy,'
+printf 'domain=panel.example.com\nemail=you@sokmo.io\nversion=v0.9.0\n' > "$ASK/state/settings"
 asks 0
-[[ $(<"$ASK/screen") == 'RESULT panel.example.com,you@example.com,,latest' ]]
+[[ $(<"$ASK/screen") == 'RESULT panel.example.com,you@sokmo.io,,latest' ]]
 rm "$ASK/state/settings.asked"
-printf 'domain=\nemail=you@example.com\nversion=v0.9.0\n' > "$ASK/state/settings"
+printf 'domain=\nemail=you@sokmo.io\nversion=v0.9.0\n' > "$ASK/state/settings"
 asks 0 "${domain[@]}" "${rest[@]}"
 shows 'RESULT panel.example.com,'
 empty_server

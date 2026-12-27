@@ -831,7 +831,7 @@ if command -v python3 >/dev/null; then
         for text in "$@"; do grep -Fq -- "$text" "$root/log" || die "the terminal does not show: $text"; done
     }
     hides() { ! grep -Fq -- "$1" "$root/log" || die "the terminal shows: $1"; }
-    answers=('Domain of the panel' 'panel.example.com\r' "Email for Let's Encrypt" 'you@example.com\r' 'Web server ' '\r' 'now?' '\r')
+    answers=('Domain of the panel' 'panel.example.com\r' "Email for Let's Encrypt" 'you@sokmo.io\r' 'Web server ' '\r' 'now?' '\r')
 
     fresh "$work/person"
     echo 0123456789abcdef >"$root/token"
@@ -851,18 +851,18 @@ STEP
     build refused 200
     echo 'echo "[err] PostgreSQL is on this server already." >&2; exit 2' >"$root/build/refused/ops/provision/05-postgresql.sh"
     pack refused v1.0.0
-    person refused 2 "a step that refuses the server" 'Enter for panel.example.com' '\r' 'Enter for you@example.com' '\r' 'Web server ' '\r' 'now?' '\r'
+    person refused 2 "a step that refuses the server" 'Enter for panel.example.com' '\r' 'Enter for you@sokmo.io' '\r' 'Web server ' '\r' 'now?' '\r'
     shows '✗ PostgreSQL 18' 'PostgreSQL is on this server already.' 'The panel is not installed yet.'
     hides 'Run the same line again'
 
     # Ctrl+C in the middle, and the answers again.
     touch "$root/hold"
-    person good 130 "Ctrl+C" 'Enter for panel.example.com' '\r' 'Enter for you@example.com' '\r' 'Web server ' '\r' 'now?' '\r' \
+    person good 130 "Ctrl+C" 'Enter for panel.example.com' '\r' 'Enter for you@sokmo.io' '\r' 'Web server ' '\r' 'now?' '\r' \
         '● Ubuntu packages' '\r\r\x03'
     rm "$root/hold"
     shows '✗ Ubuntu packages' 'Stopped before it was done.' 'The panel is not installed yet.'
     [[ -f $log.1 ]] || die "the log of the run before is gone"
-    person good 0 "an install" 'Enter for panel.example.com' '\r' 'Enter for you@example.com' '\r' 'Web server ' '\r' 'now?' '\r'
+    person good 0 "an install" 'Enter for panel.example.com' '\r' 'Enter for you@sokmo.io' '\r' 'Web server ' '\r' 'now?' '\r'
     shows 'Installing Sokmo 1.0.0' '✓ Sokmo 1.0.0 is ready' "$link" 'sudo cat /root/sokmo-setup-link'
     for name in 'Download and check the signature' 'Ubuntu packages' 'PostgreSQL 18' Firewall Nginx 'The panel and its database' 'Start and check'; do
         [[ $(grep -cE "^  ✓ $name +[0-9]+ s$" "$root/log") == 1 ]] || die "not once on the terminal: $name"
@@ -877,7 +877,7 @@ STEP
     private "$log" "an install"
     [[ $(cat "$root/root/sokmo-setup-link") == "$link" ]] || die "the file has another link"
     ! grep -Frq 0123456789abcdef "$root/var/log" || die "the link is in the log"
-    grep -qx 'email=you@example.com' "$root/var/lib/sokmo-installer/settings" || die "the email is not saved"
+    grep -qx 'email=you@sokmo.io' "$root/var/lib/sokmo-installer/settings" || die "the email is not saved"
     no_leftovers "an install with answers"
 
     # The short line on a server with a panel asks nothing. Nobody can read a link in a file but root.
@@ -889,7 +889,7 @@ STEP
     hides 'Domain of the panel'
     hides 'private link'
     hides 'does not lead here yet'
-    grep -qx 'email=you@example.com' "$root/var/lib/sokmo-installer/settings" || die "the update forgot the email"
+    grep -qx 'email=you@sokmo.io' "$root/var/lib/sokmo-installer/settings" || die "the update forgot the email"
     echo 0123456789abcdef >"$root/token"
     VERSION=v1.1.0 TERM=dumb person next 0 "a plain terminal"
     shows 'Installing Sokmo 1.1.0 again' "$link" 'panel.example.com does not lead here yet.' 'server is 203.0.113.10.'
@@ -928,7 +928,7 @@ STEP
         echo 0123456789abcdef >"$root/token"
         person "$stage" 3 "a first install that stops ($stage)" "${answers[@]}"
         shows 'The panel is not installed yet.'
-        person good 0 "another domain ($stage)" 'Enter for panel.example.com' 'right.example.com\r' 'Enter for you@example.com' '\r' \
+        person good 0 "another domain ($stage)" 'Enter for panel.example.com' 'right.example.com\r' 'Enter for you@sokmo.io' '\r' \
             'now?' '\r'
         shows 'https://right.example.com/login#setup='
         hides 'APP_URL'
@@ -978,6 +978,9 @@ for damage in 's/^domain=.*/domain=/' 's/^domain=.*/domain=$(id).example.com/' '
     sed "$damage" "$root/kept" >"$settings"
     answers new 'v1.1.0\n' 'refused setup'
 done
+# An address that an older installer took does not stop an update.
+sed 's/^email=.*/email=me@example.com/' "$root/kept" >"$settings"
+answers new 'v0.9.0\n' 'refused version'
 rm "$settings"
 answers new 'v1.1.0\n' 'refused setup'
 cp "$root/kept" "$settings"

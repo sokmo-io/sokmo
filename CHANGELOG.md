@@ -7,6 +7,20 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**Coming back on a new server is safer.** A restore that finds the wrong app key stops, says which lines of the
+recovery file belong into `.env`, and leaves the panel as it was
+([#1006](https://github.com/sokmo-io/sokmo/issues/1006)). Afterwards Sokmo makes a new copy of itself at once, and
+Backups no longer says in red that there is none ([#1007](https://github.com/sokmo-io/sokmo/issues/1007)). The recovery
+file has the panel and the day in its name ([#1003](https://github.com/sokmo-io/sokmo/issues/1003)).
+
+**Restore by hand says how the app gets its data back.** For MySQL and MariaDB, the page and the guide show how to put
+a backup back under the name of the old database, so that the app keeps its login and the backups go on
+([#1004](https://github.com/sokmo-io/sokmo/issues/1004)).
+
+**A wrong email no longer costs the certificate.** The installer refuses example addresses such as `me@example.com`,
+which Let's Encrypt does not take. When it refuses another address, Nginx gets the certificate without one, and Caddy is
+not given an address whose ending does not exist. `--email ''` removes a saved address ([#1005](https://github.com/sokmo-io/sokmo/issues/1005)).
+
 **A key that may too little says what to change.** For a Space, Sokmo names the choice in DigitalOcean, and no longer a
 right of S3 that is not on that page ([#998](https://github.com/sokmo-io/sokmo/issues/998)).
 

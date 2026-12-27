@@ -6,11 +6,12 @@
 # sokmo-certificates gets a certificate for each name in them. Safe to rerun.
 #
 # Input:  SOKMO_ACME_EMAIL      optional; the contact address for Let's Encrypt
+#         SOKMO_ACME_NO_EMAIL   optional; when set, a saved address goes away
 #         SOKMO_ACME_DIRECTORY  optional; another certificate authority, such as one for tests.
 #         SOKMO_TLS_ASK         optional; on the panel's server, the URL that lists the other names
 #                               that may have a certificate: the domains of status pages.
 #                               All three are kept when they are not given
-# Run as root: ssh root@<ip> "SOKMO_ACME_EMAIL=you@example.com bash -s" < 07-nginx.sh
+# Run as root: ssh root@<ip> "SOKMO_ACME_EMAIL=<your address> bash -s" < 07-nginx.sh
 # Exit codes: 0 ok · 1 unexpected failure · 2 bad input or server not supported
 #             3 check failed (an nginx.conf that was replaced is restored)
 set -Eeuo pipefail
@@ -65,6 +66,19 @@ directory=${SOKMO_ACME_DIRECTORY:-}
 if [[ -f $certbot_config ]]; then
     [[ -n $email ]] || email=$(awk '$1 == "email" { print $3; exit }' "$certbot_config")
     [[ -n $directory ]] || directory=$(awk '$1 == "server" { print $3; exit }' "$certbot_config")
+fi
+# An address from an example is refused by Let's Encrypt, and then no site would
+# get a certificate.
+is_nobodys() {
+    local host=${1##*@}
+    host=${host,,}
+    [[ .${host%.} =~ \.(example\.(com|net|org)|example|test|invalid|localhost)$ ]]
+}
+if [[ -n ${SOKMO_ACME_NO_EMAIL:-} ]]; then
+    email=
+elif is_nobodys "$email"; then
+    info "Going on without $email: Let's Encrypt refuses an example address"
+    email=
 fi
 directory=${directory:-https://acme-v02.api.letsencrypt.org/directory}
 email_re='^[^[:space:]@=#"]+@[^[:space:]@=#"]+\.[^[:space:]@=#"]+$'
@@ -523,6 +537,19 @@ forget() { # <name>
     rm -f "$state/why/$1" || echo "The old reason for $1 could not be removed from $state/why"
 }
 
+get() { certbot certonly --config /etc/letsencrypt/sokmo.ini --cert-name "$1" -d "$1" 2>&1; }
+
+# The authority wants no address, and it sends no emails. So one that it refuses never costs a certificate.
+without_email() { # <certbot's output>
+    local config=/etc/letsencrypt/sokmo.ini address
+    address=$(sed -n 's/^email = //p' "$config") || return 1
+    # Only the one that was refused: somebody can have written a better one meanwhile.
+    [[ -n $address && $1 == *"$address is an invalid email address"* ]] || return 1
+    awk -v refused="email = $address" '$0 == refused { $0 = "register-unsafely-without-email = true" } 1' "$config" >"$config.new" &&
+        chmod 644 "$config.new" && mv -fT "$config.new" "$config" || return 1
+    echo "The certificate authority refuses the email address, so it goes on without one"
+}
+
 order() { # <name>
     local name=$1 tried=$state/tried/$1 times=0 wait=0 here_now=no seen=here=no output why
     local through='does not lead to this server yet'
@@ -555,7 +582,7 @@ order() { # <name>
         tell "$name" "$seen" "$wait"
         return 0
     fi
-    if output=$(certbot certonly --config /etc/letsencrypt/sokmo.ini --cert-name "$name" -d "$name" 2>&1); then
+    if output=$(get "$name") || { without_email "$output" && output=$(get "$name"); }; then
         # certbot runs the hook only for a new one. This one can be left from a site of before.
         is_valid "$name" || RENEWED_LINEAGE=/etc/letsencrypt/live/$name "$0" install
         echo "$name has its certificate"

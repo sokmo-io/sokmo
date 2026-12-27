@@ -34,6 +34,8 @@ read_settings() {
     email=$(sed -n 's/^email=//p' "$settings")
     installed=$(sed -n 's/^version=//p' "$settings")
     [[ $installed =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$ ]] || return 1
+    # An address from an example, which an older installer took. The installer leaves it out.
+    ! is_nobodys "$email" || email=
     (parse_args --domain "$domain" --email "$email" --version "$installed")
 }
 

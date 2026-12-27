@@ -80,8 +80,14 @@ impl PanelCopyState {
         let last_good_at = last_good.as_ref().and_then(|copy| copy.started_at);
         let newest = PanelCopy::query().order_by(PanelCopy::id.desc()).first().await?;
         let long_ago = laravel::now().minus(MISSING_AFTER_DAYS.days()).timestamp();
-        let missing = last_good_at.max(Some(plan.turned_on_at)) <= Some(long_ago);
-        let failed = newest.as_ref().is_some_and(|copy| copy.status == BackupStatus::Failed);
+        // The next one starts within the minute, such as right after a restore. When it does not, nothing works here.
+        let lately = laravel::now().minus(10.minutes()).timestamp();
+        let due = plan.next_run_at <= laravel::now().timestamp() && plan.next_run_at > lately;
+        let running = newest.as_ref().filter(|copy| copy.status.active());
+        let active = due || running.is_some();
+        let coming = due || running.is_some_and(|copy| copy.created_at > lately);
+        let missing = !coming && last_good_at.max(Some(plan.turned_on_at)) <= Some(long_ago);
+        let failed = !due && newest.as_ref().is_some_and(|copy| copy.status == BackupStatus::Failed);
         let problem = if plan.failing_since.is_some() || failed || missing {
             let last = PanelCopy::query()
                 .filter(PanelCopy::status.eq(BackupStatus::Failed))
@@ -108,7 +114,7 @@ impl PanelCopyState {
                 bytes: copy.bytes,
                 release: copy.release,
             }),
-            active: newest.is_some_and(|copy| copy.status.active()),
+            active,
             problem,
             without,
             downloaded_at: plan.downloaded_at,

@@ -274,7 +274,7 @@ echo "ok: when the version does not work with the backup, the panel is back as i
 
 rm "$panel/releases/$old/broken"
 touch "$panel/releases/$old/cannot-end"
-refuses 'could not end the work that was unfinished in the backup' "work that does not end" $backup
+refuses 'could not take over the backup, for the reason above' "work that does not end" $backup
 rm "$panel/releases/$old/cannot-end"
 # A version that does not say which commands it has is not one from before that command.
 for how in cannot-list lists-nothing; do

@@ -14,10 +14,11 @@ use super::site_protection::{self, Known};
 use crate::models::{
     AccountRescue, ActorType, AuditLog, Backup, BackupRestore, BackupStatus, BuildState, BuildTrouble, Deployment,
     DeploymentStatus, DomainChangeState, Droplet, DropletProblem, DropletState, GitHubDelivery, OwedNotice,
-    PairProblem, PairState, PanelCopy, PanelUpdate, PanelUpdateStatus, PasswordChangeState, PendingBuild,
-    PhpChangeState, PhpLeftover, ProgramState, RestorePurpose, RestoreStatus, Server, ServerComposer, ServerDatabase,
-    ServerPair, ServerStatus, ServerTuning, ServerTuningSite, SetupStatus, Site, SiteBuild, SiteDomainChange,
-    SitePasswordChange, SitePhpChange, SiteStatus, Team, TroubleCode, TunedState, TuningState, VisitorAnswer,
+    PairProblem, PairState, PanelCopy, PanelCopyPlan, PanelUpdate, PanelUpdateStatus, PasswordChangeState,
+    PendingBuild, PhpChangeState, PhpLeftover, ProgramState, RestorePurpose, RestoreStatus, Server, ServerComposer,
+    ServerDatabase, ServerPair, ServerStatus, ServerTuning, ServerTuningSite, SetupStatus, Site, SiteBuild,
+    SiteDomainChange, SitePasswordChange, SitePhpChange, SiteStatus, Team, TroubleCode, TunedState, TuningState,
+    VisitorAnswer,
 };
 use crate::notifications::{Delivery, DeliveryStatus};
 
@@ -26,6 +27,11 @@ pub const WENT_BACK: &str = "Sokmo went back to an older copy of itself while th
 
 const BACKUP: &str = "Sokmo went back to an older copy of itself while this was unfinished, so it does not know how it ended. The file can be whole and in the bucket: Sokmo leaves it there.";
 
+/// For the copy itself too: it still ran when it was made.
+const PANEL_COPY: &str = "Sokmo came back from an older copy of itself, which was made before this one ended. The file can be whole and in the bucket: Sokmo leaves it there. A new copy starts by itself.";
+
+const OTHER_KEYS: &str = "The keys in /home/sokmo-panel/panel/shared/.env do not open the secrets in this copy. Put APP_KEY, APP_CIPHER and APP_PREVIOUS_KEYS from your recovery file there, in place of the lines that have these names now. Then run the restore again.";
+
 const PASSWORD: &str = "Sokmo went back to an older copy of itself during this change, so it does not know which password the database has. Compare DATABASE_URL in the Environment tab with the .env file on the server.";
 
 /// How many of each kind were unfinished, for the person who restores.
@@ -33,6 +39,7 @@ pub type Closed = Vec<(&'static str, u64)>;
 
 /// Ends everything that was unfinished when the copy was made. All of it or nothing, and a second run finds nothing.
 pub async fn close_unfinished() -> laravel::Result<Closed> {
+    keys_fit().await?;
     db::transaction(async |_| {
         let mut closed = Closed::new();
         Box::pin(backups(&mut closed)).await?;
@@ -48,6 +55,37 @@ pub async fn close_unfinished() -> laravel::Result<Closed> {
     .await
 }
 
+/// A new server has an app key of its own. With that one the panel starts and looks well, and reaches no server.
+/// The next copy of the panel and its recovery file need three of them, which an earlier app key may have locked.
+/// Of all others, one that opens is enough: a single damaged one must not stop somebody from coming back.
+async fn keys_fit() -> laravel::Result<()> {
+    let opens = |(secret,): &(String,)| laravel::crypt::decrypt_string(secret).is_ok();
+    let needed = db::query!(
+        "SELECT private_key FROM panel_copy_plans
+         UNION ALL SELECT keys FROM storage_connections
+             WHERE id IN (SELECT storage_connection_id FROM panel_copy_plans)
+         UNION ALL SELECT private_key FROM backup_keys
+             WHERE team_id = (SELECT min(id) FROM teams) AND EXISTS (SELECT FROM panel_copy_plans)"
+    );
+    let needed: Vec<(String,)> = needed.select_as().await?;
+    let others = db::query!(
+        "SELECT private_key FROM backup_keys
+         UNION ALL SELECT keys FROM storage_connections
+         UNION ALL SELECT token FROM digitalocean_accounts
+         UNION ALL SELECT private_key FROM github_apps
+         UNION ALL SELECT secrets FROM notification_channels
+         UNION ALL SELECT ssh_private_key FROM servers WHERE ssh_private_key IS NOT NULL
+         UNION ALL SELECT agent_private_key FROM servers WHERE agent_private_key IS NOT NULL
+         UNION ALL SELECT url FROM panel_heartbeats WHERE url IS NOT NULL
+         UNION ALL SELECT two_factor_secret FROM users WHERE two_factor_secret IS NOT NULL"
+    );
+    let others: Vec<(String,)> = others.select_as().await?;
+    if !needed.iter().all(opens) || !(others.is_empty() || others.iter().any(opens)) {
+        return Err(laravel::Error::msg(OTHER_KEYS));
+    }
+    Ok(())
+}
+
 async fn backups(closed: &mut Closed) -> laravel::Result<()> {
     // The file stays: it can be the good one that the panel counted later.
     let ended = update!(Backup::query().filter(Backup::status.is_in(BackupStatus::ACTIVE)) {
@@ -60,16 +98,20 @@ async fn backups(closed: &mut Closed) -> laravel::Result<()> {
     })
     .await?;
     closed.push(("backups", ended));
-    let ended = update!(PanelCopy::query().filter(PanelCopy::status.is_in(BackupStatus::ACTIVE)) {
+    // Not counted: the copy that came back is one of these, and nobody has to look at a server for it.
+    update!(PanelCopy::query().filter(PanelCopy::status.is_in(BackupStatus::ACTIVE)) {
         status: BackupStatus::Failed,
-        error: Some(BACKUP),
+        error: Some(PANEL_COPY),
         upload_open: false,
         upload_id: None::<String>,
         clean_up_at: None::<Timestamp>,
         finished_at: laravel::now(),
     })
     .await?;
-    closed.push(("copies of the panel", ended));
+    update!(PanelCopyPlan::query().filter(PanelCopyPlan::storage_connection_id.is_not_null()) {
+        next_run_at: laravel::now(),
+    })
+    .await?;
 
     let moving = || BackupRestore::query().filter(BackupRestore::status.is_in(RestoreStatus::MOVING));
     let tests = update!(moving().filter(BackupRestore::purpose.ne(RestorePurpose::Keep)) {
