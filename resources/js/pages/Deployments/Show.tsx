@@ -14,14 +14,7 @@ import { Card, CardHeader } from '@/components/Card';
 import { Roll } from '@/components/charts';
 import { DeploySteps, type TouchedRelease } from '@/components/deploy/DeploySteps';
 import { Elapsed } from '@/components/deploy/Elapsed';
-import {
-    ChangesCard,
-    firstLine,
-    LiveBanner,
-    ReleasePath,
-    SinceLiveCard,
-    StepsCard,
-} from '@/components/deploy/WentLive';
+import { ChangesCard, LiveBanner, ReleasePath, SinceLiveCard, StepsCard } from '@/components/deploy/WentLive';
 import { goToLines, LOG_LINES_EVENT, lineNumber, LogViewer, parseLineHash } from '@/components/deploy/LogViewer';
 import { ExternalLink, Stop } from '@/components/icons';
 import { PageHeader } from '@/components/PageHeader';
@@ -32,6 +25,7 @@ import { buildEnded, neverLive } from '@/lib/buildTrack';
 import { cn } from '@/lib/cn';
 import { useNow } from '@/hooks/useNow';
 import { useRoomy } from '@/hooks/useWide';
+import { firstLine } from '@/lib/commit';
 import { formatClock, formatDuration, plural, shortSha } from '@/lib/format';
 import { changesLayout } from '@/lib/deployChanges';
 import { canMove } from '@/lib/motion';
@@ -611,7 +605,11 @@ export default function DeploymentsShow({
             <PageHeader
                 crumbs={crumbs}
                 within={!site.removing}
-                title={deployment.message}
+                title={
+                    <span className="line-clamp-3" title={deployment.message}>
+                        {firstLine(deployment.message) || `Deploy ${deployment.sha}`}
+                    </span>
+                }
                 badge={
                     <span className="inline-flex items-center gap-2.5">
                         <StatusPill tone={look.tone}>

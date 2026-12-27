@@ -3,8 +3,18 @@ import { Checkbox } from '@/components/Checkbox';
 import { ActionBar } from '@/components/ActionBar';
 import type { Tone } from '@/lib/status';
 import { router, useForm } from '@inertiajs/react';
-import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import {
+    useEffect,
+    useId,
+    useMemo,
+    useRef,
+    useState,
+    type FormEvent,
+    type ReactNode,
+    type ComponentPropsWithRef,
+} from 'react';
 
+import { PasswordInput } from '@/components/PasswordInput';
 import {
     Check,
     Hash,
@@ -118,7 +128,7 @@ interface FieldMeta {
     label: string;
     hint: string;
     placeholder: string;
-    type?: 'url' | 'email' | 'password' | 'text';
+    type?: 'url' | 'email';
 }
 
 /** Label, hint and placeholder of each destination field, by channel type where it differs. */
@@ -150,7 +160,6 @@ function fieldMeta(field: ChannelField, type: ChannelType): FieldMeta {
                 label: 'Bot token',
                 hint: 'From @BotFather, like 123456:ABC…',
                 placeholder: '123456:ABC-DEF…',
-                type: 'password',
             };
         case 'chat_id':
             return {
@@ -1051,22 +1060,29 @@ function DestinationField({
     const meta = fieldMeta(field, type);
     return (
         <Field label={meta.label} hint={keepHint ?? meta.hint} error={error}>
-            {({ id, describedBy, invalid }) => (
-                <TextInput
-                    id={id}
-                    mono
-                    type={meta.type ?? 'text'}
-                    inputMode={meta.type === 'url' ? 'url' : meta.type === 'email' ? 'email' : undefined}
-                    aria-describedby={describedBy}
-                    aria-invalid={invalid}
-                    value={value}
-                    onChange={(event) => onChange(event.target.value)}
-                    placeholder={meta.placeholder}
-                    autoComplete="off"
-                    autoCapitalize="none"
-                    spellCheck={false}
-                />
-            )}
+            {({ id, describedBy, invalid }) => {
+                const all: ComponentPropsWithRef<typeof TextInput> = {
+                    id,
+                    mono: true,
+                    'aria-describedby': describedBy,
+                    'aria-invalid': invalid,
+                    value,
+                    onChange: (event) => onChange(event.target.value),
+                    placeholder: meta.placeholder,
+                    autoComplete: 'off',
+                    autoCapitalize: 'none',
+                    spellCheck: false,
+                };
+                return field === 'bot_token' ? (
+                    <PasswordInput what="bot token" {...all} />
+                ) : (
+                    <TextInput
+                        type={meta.type ?? 'text'}
+                        inputMode={meta.type === 'url' ? 'url' : meta.type === 'email' ? 'email' : undefined}
+                        {...all}
+                    />
+                );
+            }}
         </Field>
     );
 }

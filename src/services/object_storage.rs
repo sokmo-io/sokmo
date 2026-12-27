@@ -253,7 +253,7 @@ impl<'a> Bucket<'a> {
         if url.scheme() != "https" {
             return Err(refused("The endpoint must start with https://.".to_owned()));
         }
-        let host = match timeout(TIMEOUT, resolver.resolve(&url)).await {
+        let host = match timeout(TIMEOUT, resolver.resolve_storage(&url)).await {
             Ok(Ok(host)) => host,
             Ok(Err(ResolveError::Blocked)) => {
                 return Err(refused(

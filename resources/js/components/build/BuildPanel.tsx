@@ -12,6 +12,7 @@ import { StatusMark } from '@/components/StatusLed';
 import { visitToast } from '@/components/Toast';
 import { buildChanges, buildSummary, keptDraft, savedDraft } from '@/lib/buildSettings';
 import { cn } from '@/lib/cn';
+import { firstLine } from '@/lib/commit';
 import { plural, shortSha } from '@/lib/format';
 import type { BuildsOn, SiteBuild, SiteDetail } from '@/types/models';
 
@@ -184,7 +185,7 @@ function Loaded({
                                         title={build.waiting_push.message}
                                         className="line-clamp-2 [overflow-wrap:anywhere] text-fg-2"
                                     >
-                                        {build.waiting_push.message}
+                                        {firstLine(build.waiting_push.message)}
                                     </span>
                                     <span className="block text-pretty">
                                         <span className="font-mono">{shortSha(build.waiting_push.sha)}</span>{' '}

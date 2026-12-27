@@ -91,6 +91,26 @@ it('calls a stopped build stopped, and explains no failure', () => {
     expect([...document.querySelectorAll('button')].some((one) => one.textContent === 'Deploy again')).toBe(true);
 });
 
+it('has only the first line of the commit as its title, in every state', () => {
+    const message = 'Show the price with tax\n\n* Read the rate of the country\n* Round once';
+    for (const status of ['running', 'failed'] as const) {
+        act(() =>
+            root.render(
+                <DeploymentShow
+                    deployment={{ ...deployment, message, status }}
+                    site={site}
+                    steps={[]}
+                    log={[]}
+                    can_deploy
+                />,
+            ),
+        );
+        const title = document.querySelector('h1')!;
+        expect(title.textContent).toBe('Show the price with tax');
+        expect(title.querySelector('[title]')!.getAttribute('title')).toBe(message);
+    }
+});
+
 it('opens the log at a step of the build, which comes before the first one', () => {
     window.location.hash = '#step--2';
     act(() =>

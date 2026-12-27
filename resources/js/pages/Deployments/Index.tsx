@@ -29,6 +29,7 @@ import { usePermissions } from '@/hooks/usePermissions';
 import { useRoomy } from '@/hooks/useWide';
 import { announce } from '@/lib/announce';
 import { cn } from '@/lib/cn';
+import { firstLine } from '@/lib/commit';
 import { buildStep } from '@/lib/firstRun';
 import { formatDuration, formatNumber, plural } from '@/lib/format';
 import { loadsSearchIndex, useSearchIndex } from '@/lib/searchIndex';
@@ -384,7 +385,7 @@ function DeployRow({ deployment, changed, ...keys }: DeployRowProps) {
                         state === 'rolled-back' ? 'text-fg-muted line-through' : 'text-fg max-sm:text-fg-2',
                     )}
                 >
-                    {deployment.message || 'Commit message unavailable'}
+                    {firstLine(deployment.message) || 'Commit message unavailable'}
                 </Link>
                 <small className="mt-0.5 block font-mono text-[11px] text-fg-subtle [overflow-wrap:anywhere] max-sm:sr-only">
                     <span className="text-fg-2">{deployment.sha}</span> · {site.branch} ·{' '}

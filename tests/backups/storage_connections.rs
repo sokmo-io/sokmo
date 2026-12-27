@@ -279,6 +279,24 @@ async fn private_endpoints_are_refused_when_saved_and_after_the_name_resolves(ap
 }
 
 #[laravel::test]
+async fn a_space_is_tested_at_the_private_address_that_a_droplet_gets(app: Application) -> laravel::Result<()> {
+    app.swap(Resolver::fake(vec![IpAddr::from([10, 130, 255, 254])]));
+    let http = client::fake()
+        .prevent_stray_requests()
+        .with("https://sgp1.digitaloceanspaces.com/*", 403);
+    let (owner, _) = support::owner().await?;
+    app.post(PAGE)
+        .acting_as(&owner)
+        .json(form("https://sgp1.digitaloceanspaces.com"))
+        .await
+        .assert_status(422)
+        .assert_invalid(&["access_key", "test"])
+        .assert_see("may not write");
+    http.assert_sent_count(1);
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_public_name_is_tested_at_its_checked_address(app: Application) -> laravel::Result<()> {
     app.swap(Resolver::fake(vec![IpAddr::from([203, 0, 113, 8])]));
     let http = client::fake()

@@ -9,6 +9,7 @@ import { Skeleton } from '@/components/Skeleton';
 import { Time } from '@/components/Time';
 import { useNow } from '@/hooks/useNow';
 import { cn } from '@/lib/cn';
+import { firstLine } from '@/lib/commit';
 import {
     commitsTitle,
     failedChecks,
@@ -25,9 +26,6 @@ import {
 import { formatDuration, formatLatency, formatSpan, plural, pluralWord } from '@/lib/format';
 import { stepName, type IconName } from '@/lib/status';
 import type { DeployChanges, DeploymentDetail, DeploymentStep, HealthSide } from '@/types/models';
-
-/** The first line of a commit message. The rest stands in its title. */
-export const firstLine = (message: string) => message.split('\n', 1)[0].trim();
 
 const look: Record<LiveNews['tone'], { box: string; ink: string; icon: IconName }> = {
     ok: { box: 'card-face', ink: 'bg-success-muted text-success-fg', icon: 'badge-up' },

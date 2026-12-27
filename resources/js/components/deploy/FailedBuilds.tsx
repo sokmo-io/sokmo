@@ -7,6 +7,7 @@ import { ExternalLink } from '@/components/icons';
 import { SheetRow } from '@/components/Phone';
 import { Time } from '@/components/Time';
 import { useRoomy } from '@/hooks/useWide';
+import { firstLine } from '@/lib/commit';
 import { formatNumber } from '@/lib/format';
 import type { FailedBuild } from '@/types/models';
 
@@ -24,7 +25,7 @@ function liveNow({ live_sha, live_unknown }: FailedBuild): string {
 }
 
 function PhoneBuild({ build }: { build: FailedBuild }) {
-    const message = build.message || 'Commit message unavailable';
+    const message = firstLine(build.message) || 'Commit message unavailable';
     return (
         <li>
             <SheetRow
@@ -89,7 +90,9 @@ export function FailedBuilds({ builds }: { builds: FailedBuild[] }) {
                                     >
                                         {build.site.name}
                                     </Link>{' '}
-                                    <span className="text-fg-2">{build.message || 'Commit message unavailable'}</span>
+                                    <span title={build.message ?? undefined} className="text-fg-2">
+                                        {firstLine(build.message) || 'Commit message unavailable'}
+                                    </span>
                                 </p>
                                 <p className="text-[12px] text-fg-muted">
                                     <span className="font-medium text-danger-fg">{reasons[build.reason]}</span>{' '}

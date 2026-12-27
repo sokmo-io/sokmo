@@ -5,12 +5,12 @@ import { cn } from '@/lib/cn';
 import { TextInput } from './Field';
 import { Eye, EyeOff } from './icons';
 
-type PasswordInputProps = Omit<ComponentPropsWithRef<typeof TextInput>, 'type' | 'mono'> & {
+type PasswordInputProps = Omit<ComponentPropsWithRef<typeof TextInput>, 'type'> & {
     /** What the button calls it, where two of them stand in one form. */
     what?: string;
 };
 
-/** A hidden password with a button that shows it. Sending the form hides it again. */
+/** A hidden password, key or token with a button that shows it. Sending the form hides it again. */
 export function PasswordInput({ what = 'password', className, id, ...rest }: PasswordInputProps) {
     const [shown, setShown] = useState(false);
     const around = useRef<HTMLDivElement>(null);
@@ -30,7 +30,7 @@ export function PasswordInput({ what = 'password', className, id, ...rest }: Pas
                 data-password
                 {...rest}
                 type={shown ? 'text' : 'password'}
-                // A visible password is a text field: phones would write its first letter large.
+                // A visible one is a text field: phones would write its first letter large.
                 autoCapitalize="none"
                 autoCorrect="off"
                 spellCheck={false}

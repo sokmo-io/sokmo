@@ -1,7 +1,7 @@
 # Changelog
 
 All notable changes to Sokmo. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
-The panel has no stable release yet: `v0.2.0-rc.2` is a candidate for tests, with everything under Unreleased up to
+The panel has no stable release yet: `v0.2.0-rc.3` is a candidate for tests, with everything under Unreleased up to
 its tag. The server agent (`sokmo-agent`, installed as root from apt.sokmo.io) is versioned on its own: every version
 has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refuses an agent version without one.
 
@@ -12,10 +12,22 @@ shows the one step that is next. When GitHub is connected, you see the repositor
 site. An app that was deleted or removed on GitHub is noticed when you open the page, and a new app gets a name that is
 not cut in the middle ([#987](https://github.com/sokmo-io/sokmo/issues/987)).
 
+**A deploy is named by the first line of its commit.** The page of a running or failed deploy and the lists of deploys no
+longer run the whole commit message together. The full message is the tooltip
+([#991](https://github.com/sokmo-io/sokmo/issues/991)).
+
 **The second factor is one clear step.** An owner or admin without one no longer lands on a settings page where every
 menu item leads back to it. They see one page with two ways, Touch ID or a passkey first and an app on the phone second,
 save the recovery codes, and go on to the page they asked for
 ([#984](https://github.com/sokmo-io/sokmo/issues/984)).
+
+**A key can be checked before it is sent.** The secret key of a bucket, the DigitalOcean token and the bot token of a
+Telegram channel have the same eye button as a password: it shows what you just pasted, never a saved one
+([#994](https://github.com/sokmo-io/sokmo/issues/994)).
+
+**DigitalOcean Spaces work on a droplet.** DigitalOcean can give a droplet a private address for the Spaces of its
+region, and the panel refused it as an address inside the network. It now accepts one for Spaces alone, over HTTPS. All
+other private addresses stay refused ([#995](https://github.com/sokmo-io/sokmo/issues/995)).
 
 **Appearance shows one chosen theme, and has a way back.** While the panel follows your device, only the theme that shows
 now is chosen, and the two that take turns are marked "Day" and "Night". Reset brings back the look Sokmo starts with.

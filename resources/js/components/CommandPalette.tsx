@@ -33,6 +33,7 @@ import { useFleetCounts } from '@/hooks/useFleetCounts';
 import { usePermissions } from '@/hooks/usePermissions';
 import { useTheme } from '@/hooks/useTheme';
 import { cn } from '@/lib/cn';
+import { firstLine } from '@/lib/commit';
 import { enterDialog, leaveDialog } from '@/lib/dialogStack';
 import { returnFocus, trapTab } from '@/lib/focus';
 import { plural, shortSha } from '@/lib/format';
@@ -226,7 +227,7 @@ function workspaceHistory() {
                 key: `deployment-${deployment.id}`,
                 kind: 'deployment',
                 label: `Deploy ${shortSha(str(deployment.sha))} of ${name}`,
-                hint: [site?.domain, str(deployment.message)].filter(Boolean).join(' · '),
+                hint: [site?.domain, firstLine(str(deployment.message))].filter(Boolean).join(' · '),
                 href: `/deployments/${deployment.id}`,
             });
         }
