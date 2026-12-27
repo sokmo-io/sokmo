@@ -482,7 +482,10 @@ async fn plan_new_sites() -> laravel::Result<()> {
     .select_as()
     .await?;
     for (site_id,) in new {
-        Box::pin(plan_new_site(u64::try_from(site_id)?)).await?;
+        // As below: one site's trouble must not keep the others waiting.
+        if let Err(error) = Box::pin(plan_new_site(u64::try_from(site_id)?)).await {
+            tracing::error!(site_id, %error, "could not plan the backups of a new site");
+        }
     }
     Ok(())
 }
@@ -814,6 +817,7 @@ struct LastTold {
     recovered: Option<Timestamp>,
 }
 
+/// The reason is the one of [`failing_because`]: only a backup in the place of the schedule can give it.
 /// The CASE is for its order: only for the few schedules whose team waits for good news does PostgreSQL look
 /// through the copies of the site.
 async fn news(team: Option<i64>) -> laravel::Result<Vec<News>> {
@@ -822,8 +826,10 @@ async fn news(team: Option<i64>) -> laravel::Result<Vec<News>> {
         "SELECT * FROM (
             SELECT plans.id AS plan_id, plans.team_id, sites.public_id AS site_id, sites.name, sites.domain,
                 good.started_at AS last_good_at,
-                (SELECT error FROM backups WHERE site_id = plans.site_id AND status = 'failed' ORDER BY id DESC LIMIT 1)
-                    AS reason,
+                (SELECT error FROM backups WHERE site_id = plans.site_id AND status = 'failed'
+                    AND storage_connection_id = plans.storage_connection_id AND database_kind = sites.database_kind
+                    AND finished_at >= COALESCE(plans.failing_since, good.finished_at, plans.turned_on_at)
+                    ORDER BY id DESC LIMIT 1) AS reason,
                 plans.failing_since IS NOT NULL
                     AND (plans.failed_told_at IS NULL OR plans.failed_told_at < plans.failing_since) AS failed,
                 since.at <= {long_ago}

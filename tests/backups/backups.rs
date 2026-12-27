@@ -1868,3 +1868,20 @@ async fn what_a_server_says_about_mysql_is_read_with_care(app: Application) -> l
     );
     Ok(())
 }
+
+#[laravel::test(app = local_storage)]
+async fn a_backup_that_cannot_go_on_does_not_hold_up_the_next(app: Application) -> laravel::Result<()> {
+    let mut world = World::ready(app).await?;
+    let broken = world.request().await?;
+    world.site = site(&world.team).await?;
+    let next = world.request().await?;
+    assert_ne!(broken.id, next.id);
+    refuses_changes("backups", "id", broken.id).await?;
+
+    // Both waited for more than a day.
+    world.app.travel(25.hours());
+    backups::move_along(&Resolver::default()).await?;
+    assert_eq!(Backup::find_or_fail(broken.id).await?.status, BackupStatus::Queued);
+    assert_eq!(Backup::find_or_fail(next.id).await?.status, BackupStatus::Failed);
+    Ok(())
+}
