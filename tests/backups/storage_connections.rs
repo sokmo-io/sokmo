@@ -160,17 +160,14 @@ async fn a_failed_test_says_what_to_fix_without_the_services_own_text(app: Appli
         (Mode::Refuses("PUT", 503, "SlowDown"), "Try again in a few minutes"),
         (Mode::Refuses("PUT", 400, "SomethingNew"), "HTTP 400 (SomethingNew)"),
         (Mode::Floods, "not the one it wrote"),
-        (
-            Mode::Refuses("POST", 403, "AccessDenied"),
-            "Give it the right PutObject",
-        ),
+        (Mode::Refuses("POST", 403, "AccessDenied"), "That needs PutObject"),
         (
             Mode::RefusesParts(403, "AccessDenied"),
-            "Give it the right ListMultipartUploadParts",
+            "That needs ListMultipartUploadParts",
         ),
         (
             Mode::RefusesUploads(403, "AccessDenied"),
-            "Give it the right ListBucketMultipartUploads",
+            "That needs ListBucketMultipartUploads",
         ),
     ] {
         s3.set(mode);
@@ -291,7 +288,9 @@ async fn a_space_is_tested_at_the_private_address_that_a_droplet_gets(app: Appli
         .await
         .assert_status(422)
         .assert_invalid(&["access_key", "test"])
-        .assert_see("may not write");
+        .assert_see("may not write to acme-files. In DigitalOcean")
+        .assert_see("choose Read/Write/Delete for acme-files.")
+        .assert_dont_see("PutObject");
     http.assert_sent_count(1);
     Ok(())
 }

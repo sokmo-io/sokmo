@@ -12,7 +12,9 @@ Once a week Sokmo [restores the newest one as a test](#the-weekly-restore-test).
 2. **Save the backup key.** The owner of the team downloads it under **Backups**. Keep the file away from your servers, such as in a password manager. No backup starts before this.
 3. **Use the Sokmo agent.** A server that Sokmo still reaches as root cannot make backups. The panel names it under **Backups**, with a button to switch. It needs sokmo-agent 0.12.0 or later, which servers install within a day. For a database in MySQL it needs 0.15.0, and for MariaDB 0.17.0.
 
-The storage key needs these rights:
+For a Space of DigitalOcean, give the key **Read/Write/Delete** on the bucket. **Read** alone is not enough.
+
+Where you write the policy of the key yourself, it needs these rights:
 
 | Right (S3 name) | For |
 |---|---|
@@ -22,7 +24,7 @@ The storage key needs these rights:
 | `ListMultipartUploadParts` | Checking that every part arrived |
 | `AbortMultipartUpload`, `ListBucketMultipartUploads` | Removing what a failed backup left |
 
-The test of a connection opens a small upload in parts and throws it away. When a right is missing, it names the right.
+The test of a connection opens a small upload in parts and throws it away. When a right is missing, it says so and what to change.
 
 If your service supports it, also add a rule to the bucket that removes unfinished uploads after a few days. Sokmo removes its own, but it cannot do that when the panel is gone.
 

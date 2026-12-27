@@ -22,7 +22,7 @@ use tokio::time::{Instant, timeout};
 use url::Url;
 
 use crate::models::{StorageConnection, StorageKeys};
-use crate::services::public_http::{PublicHost, ResolveError, Resolver};
+use crate::services::public_http::{PublicHost, ResolveError, Resolver, is_cloud_storage};
 
 const TIMEOUT: Duration = Duration::from_secs(8);
 /// Storage can need minutes to put a large object together.
@@ -646,7 +646,14 @@ impl<'a> Bucket<'a> {
                 "The bucket {bucket} is not in {region} at this endpoint. Check the region, and use the endpoint of that region."
             ),
             (401, _) => "The storage service did not accept the keys. Check the access key and secret key.".to_owned(),
-            (403, _) => format!("The key may not {verb} {bucket}. Give it the right {}.", operation.right()),
+            // A key for one Space has "Read" or "Read/Write/Delete" there, and no rights with the names of S3.
+            (403, _) if is_cloud_storage(&self.host_name()) => format!(
+                "The key may not {verb} {bucket}. In DigitalOcean, open the access keys of Spaces, edit the permissions of this key, and choose Read/Write/Delete for {bucket}."
+            ),
+            (403, _) => format!(
+                "The key may not {verb} {bucket}. That needs {}. Let the key read, write, list and delete there.",
+                operation.right()
+            ),
             (_, Some("NoSuchUpload")) => {
                 format!("The unfinished upload is no longer in {bucket}. A clean-up rule of the bucket can remove it.")
             }
