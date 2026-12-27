@@ -93,7 +93,8 @@ describe('what the example file asks for', () => {
         await seen(list());
         expect(mock.request).toHaveBeenCalledWith(expect.objectContaining({ url: '/sites/shop/environment/asked' }));
         expect(text()).toContain('3 keys set.');
-        expect(text()).toContain('Some may be optional.');
+        expect(text()).toContain('if your app needs them:');
+        expect(text()).toContain('Environment: To do');
         expect(text()).toContain('and 5 more');
         expect(text()).not.toMatch(/missing/i);
         expect(links()).toEqual(['/sites/shop/environment?key=STRIPE_SECRET', '/sites/shop/environment?key=MAPS_KEY']);
@@ -104,14 +105,68 @@ describe('what the example file asks for', () => {
     it('speaks of one, and of none', async () => {
         answer({ names: ['MAPS_KEY'], more: 0 });
         await seen(list());
-        expect(text()).toContain('It may be optional.');
+        expect(text()).toContain('Add this one too, if your app needs it:');
         expect(text()).not.toMatch(/and \d+ more/);
 
         answer({ names: [], more: 0 });
         await seen(list({ id: 'blog' }));
         expect(text()).toContain('Sokmo found no other empty key in .env.example.');
-        expect(text()).toContain('such as APP_ or MAIL_');
         expect(links()).toEqual([]);
+    });
+
+    describe('beside what Sokmo filled in', () => {
+        const filled = ['APP_URL', 'APP_DEBUG', 'CACHE_STORE', 'QUEUE_CONNECTION', 'SESSION_DRIVER', 'DATABASE_URL'];
+        const before = { filled, app_key: false, first_site: true };
+        const opener = () => button('What is filled in?');
+
+        it('is done when the file asks for nothing else, and only then', async () => {
+            answer({ names: [], more: 0 });
+            await seen(list({}, { before }));
+            expect(text()).toContain('Environment: Done');
+            expect(text()).toContain('Sokmo filled in 6 keys for you. No need to copy .env.example.');
+
+            answer({ names: ['MAPS_KEY'], more: 0 });
+            await seen(list({ id: 'asks' }, { before }));
+            expect(text()).toContain('Environment: To do');
+
+            answer({ names: null, more: 0 });
+            await seen(list({ id: 'no-file' }, { before }));
+            expect(text()).toContain('Environment: To do');
+            expect(text()).toContain(unknown);
+            expect(text()).not.toContain('No need to copy');
+        });
+
+        it('explains it by itself for the first site, and later when asked', async () => {
+            answer({ names: [], more: 0 });
+            await seen(list({}, { before }));
+            expect(opener()?.getAttribute('aria-expanded')).toBe('true');
+            expect(text()).toContain('Database, address, user, password');
+            expect(text()).toContain('Web address, and debug is off');
+            expect(text()).toContain('Cache and queue, in the database');
+            expect(text()).toContain('App key, comes with the first deploy');
+            expect(links()).toEqual(['/sites/shop/environment?paste=1']);
+
+            await seen(list({ id: 'second' }, { before: { ...before, first_site: false } }));
+            expect(text()).not.toContain('Sokmo did this');
+            await press('What is filled in?');
+            expect(text()).toContain('Sokmo did this');
+        });
+
+        it('claims nothing that a person changed, and asks for nothing that is there', async () => {
+            answer({ names: [], more: 0 });
+            const changed = { filled: ['APP_URL'], app_key: true, first_site: true };
+            await seen(list({}, { before: changed, keys: ['APP_URL', 'APP_DEBUG', 'MAIL_HOST'] }));
+            expect(text()).not.toMatch(/Database,|debug is off|Cache and/);
+            expect(text()).toContain('App key, the one you added');
+            expect(text()).not.toContain('Mail,');
+            expect(text()).toContain('Payments, like STRIPE_SECRET');
+        });
+
+        it('offers no way to paste to people who only look', async () => {
+            await seen(list({}, { before, canManage: false }));
+            expect(text()).toContain('Sokmo did this');
+            expect(links()).toEqual([]);
+        });
     });
 
     it('keeps the general sentence without a file or an answer', async () => {

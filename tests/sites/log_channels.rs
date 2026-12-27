@@ -28,7 +28,10 @@ async fn live(team: &Team, runtime: Runtime) -> laravel::Result<Site> {
     })
     .await?;
     let address = "postgres://shop:one@127.0.0.1:5432/shop";
-    let written = environments::with_missing("APP_KEY=base64:kept\n", &environments::baseline(&site, Some(address)));
+    let written = environments::with_missing(
+        "APP_KEY=base64:kept\n",
+        &app::actions::baseline::values(&site, Some(address)),
+    );
     update!(site { environment: written }).await?;
     Ok(site)
 }

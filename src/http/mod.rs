@@ -4,6 +4,7 @@ pub mod checks;
 pub mod daily;
 pub mod deploy_changes;
 pub mod disk;
+pub mod first_deploy;
 pub mod fleet_map;
 pub mod handlers;
 pub mod middleware;

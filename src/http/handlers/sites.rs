@@ -39,6 +39,7 @@ use crate::http::answers::{AnswerTimes, Range};
 use crate::http::changes::Changes;
 use crate::http::checks::{self, PulseStrip};
 use crate::http::daily;
+use crate::http::first_deploy::BeforeFirstDeploy;
 use crate::http::fleet_map::went_down_after_deploy;
 use crate::http::handlers::deployments::step_timeline;
 use crate::http::handlers::projects::ProjectFilter;
@@ -1020,6 +1021,7 @@ pub async fn show(
                 let may_manage = page.can_manage().await?;
                 SiteProtection::load(page.with_server().await?, may_manage).await
             })),
+            first_deploy => inertia::lazy(page.callback(async |page| BeforeFirstDeploy::load(&page.site).await)),
             env_plain => inertia::lazy(page.callback(async |page| {
                 Ok::<_, laravel::Error>(if page.can_manage().await? {
                     crate::actions::environments::plain_settings(&page.site)

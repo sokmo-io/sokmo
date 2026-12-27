@@ -219,6 +219,7 @@ export default function SitesShow(page: SiteShowPageProps) {
                     <FirstDeploy
                         site={state.needsSetup ? { ...site, setup_status: 'failed' } : site}
                         keys={(page.env_keys ?? []).map(({ key }) => key)}
+                        before={page.first_deploy}
                         canManage={canManage}
                         canDeploy={canDeploy}
                         onEnvironment={() => openTab('environment')}

@@ -11,6 +11,7 @@ mod database_passwords;
 mod database_people;
 mod environment;
 mod environment_imports;
+mod first_deploy;
 mod hidden_values;
 mod log_channels;
 mod missing_certificates;

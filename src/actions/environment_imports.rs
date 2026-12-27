@@ -9,7 +9,7 @@ use laravel::validation::invalid;
 use serde::Serialize;
 
 use super::environments::{self, UpdateEnvironment};
-use super::log_channels;
+use super::{baseline, log_channels};
 use crate::models::{Runtime, SetupStatus, Site, User, environment_key};
 
 #[laravel::input]
@@ -75,7 +75,7 @@ pub fn compare(site: &Site, pasted: &[PastedKey]) -> Vec<Comparison> {
     let coming = if site.setup_status == SetupStatus::Ok {
         Vec::new()
     } else {
-        environments::baseline(site, None)
+        baseline::values(site, None)
     };
     let backed_up = site.uses_program();
     let pasted_value = |name: &str| {
