@@ -44,6 +44,12 @@ pub const ROLLBACK_STEPS: [(&str, &str); 4] = [
 /// The key of the deploy step that only runs when a step after the switch failed...
 pub const ROLLBACK_IF_FAILED: &str = "rollback";
 
+/// A deploy fetches a release; a rollback uses one that the server still has. Every run has its steps from the
+/// moment it is queued, so one without any says nothing about a rollback, and counts as a deploy.
+pub fn is_rollback(steps: &[DeploymentStep]) -> bool {
+    !steps.is_empty() && !steps.iter().any(|step| step.key == DEPLOY_STEPS[0].0)
+}
+
 /// Whether a release of this site has to answer on its server before visitors get it. Only the agent can
 /// run a second PHP for that.
 pub fn tries_first(server: &Server, site: &Site) -> bool {

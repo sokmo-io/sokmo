@@ -26,8 +26,8 @@ use super::databases::not_yet;
 use super::{
     agent_updates, backup_plans,
     backup_seals::{self, File},
-    backups, database_copies, database_people, database_programs, deploy_changes, deployments, php_versions,
-    restore_leftovers, restore_tests, site_data, storage,
+    backups, database_copies, database_people, database_programs, deployments, php_versions, restore_leftovers,
+    restore_tests, site_data, storage,
 };
 use crate::jobs::MoveRestore;
 use crate::models::{
@@ -271,7 +271,7 @@ async fn migrated_since(site_id: u64, from: Timestamp) -> laravel::Result<Vec<De
         .await?;
     deploys.retain(|deploy| {
         let succeeded = deploy.has_worked();
-        (succeeded && !deploy_changes::is_rollback(&deploy.steps)) || migrated(deploy)
+        (succeeded && !deployments::is_rollback(&deploy.steps)) || migrated(deploy)
     });
     Ok(deploys)
 }
