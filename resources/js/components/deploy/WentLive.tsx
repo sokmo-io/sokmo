@@ -527,7 +527,7 @@ export function SinceLiveCard({
             >
                 {before.ms !== null && now.ms !== null && (
                     <div className="grid content-start gap-2">
-                        <h3 className="leading-5 text-fg">Usual answer time</h3>
+                        <h3 className="leading-5 text-fg">Typical answer time</h3>
                         <Pair before={before.ms} now={now.ms} live={live} slower={slower} />
                     </div>
                 )}

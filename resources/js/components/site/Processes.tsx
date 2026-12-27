@@ -175,12 +175,11 @@ function ProcessLine({
             <div className="col-start-1 flex min-w-0 items-center gap-2.5">
                 <StatusMark tone={daemonLook(daemon).tone} label={daemonLook(daemon).label} />
                 <span className="flex min-w-0 flex-auto flex-col gap-0.5">
-                    <span className="font-mono text-[12.5px] font-medium">
-                        {daemon.kind}
-                        <span className="ml-1.5 font-sans text-[11.5px] font-normal text-fg-subtle">
-                            {daemonLabel[daemon.kind] ?? ''}
-                            {daemon.kind === 'web' && site.port ? ` on port ${site.port}` : ''}
-                        </span>
+                    <span className="text-[13px] font-medium">
+                        {daemonLabel[daemon.kind] ?? daemon.kind}
+                        {daemon.kind === 'web' && site.port && (
+                            <span className="ml-1.5 text-[12px] font-normal text-fg-muted">port {site.port}</span>
+                        )}
                         {daemon.kind === 'worker' && (site.workers ?? 1) > 1 && (
                             <span className="num ml-1.5 text-[11px] font-normal text-fg-muted">×{site.workers}</span>
                         )}
@@ -189,7 +188,7 @@ function ProcessLine({
                 </span>
                 <span
                     className={cn(
-                        'shrink-0 font-mono text-[11px]',
+                        'shrink-0 text-[12px]',
                         daemonLook(daemon).tone === 'bad' ? 'font-medium text-danger-fg' : 'text-fg-muted',
                     )}
                 >

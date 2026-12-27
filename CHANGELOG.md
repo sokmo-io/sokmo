@@ -7,6 +7,12 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**The page of a site says first how it is.** Its first card has the typical answer time of the last hour, whether that
+is as usual, and a bar for each check. When the site is down, it says for how long and what the check got. The words
+p50 and p95 are gone. On Overview, "Needs a look" shows whether it is a site, a server or a database, and "Answer
+time" says when the sites answer slower or faster than before. Part of
+[#224](https://github.com/sokmo-io/sokmo/issues/224).
+
 **The installer says what its PostgreSQL is for.** It is for Sokmo's own data. Sites can use MySQL, MariaDB or PostgreSQL.
 
 **Adding a passkey says that the old one comes first.** "Confirm it's you" names the passkeys that you have, and that the

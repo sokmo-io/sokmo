@@ -3,8 +3,11 @@ import { Link } from '@inertiajs/react';
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 
 import { Card, CardHeader } from '@/components/Card';
+import { Change } from '@/components/Change';
 import { Bars, LineChart } from '@/components/charts';
+import { Figure } from '@/components/Figure';
 import { Time } from '@/components/Time';
+import { changeInHour, type AnswerChange } from '@/lib/change';
 import { cn } from '@/lib/cn';
 import { calendarDay, formatDuration, formatLatency, formatNumber, plural } from '@/lib/format';
 import type { DiaryEntry } from '@/types/models';
@@ -42,6 +45,7 @@ export function Trend({
     range,
     figure,
     note,
+    change,
     foot,
     empty = false,
     children,
@@ -49,9 +53,12 @@ export function Trend({
     id: string;
     icon: IconSource;
     title: string;
-    range: string;
+    /** At the right of the title, where a card with a `change` has that. */
+    range?: string;
     figure: ReactNode;
     note?: ReactNode;
+    /** How the figure moved, when the panel keeps what it was before. */
+    change?: AnswerChange | null;
     /** The one that stands out, in a line under the chart. */
     foot?: ReactNode;
     /** There is nothing to draw: on a phone the sentence for it is all there is. */
@@ -60,16 +67,15 @@ export function Trend({
 }) {
     return (
         <Card as="section" aria-labelledby={id} className={cn('flex flex-col', !foot && 'pb-3.5')}>
-            <CardHeader id={id} icon={icon} title={title} description={range} beside />
-            <p
-                className={cn(
-                    'flex items-baseline gap-2 px-4 pb-3 text-[12px] text-fg-muted',
-                    empty && 'max-sm:hidden',
-                )}
-            >
-                <span className="display text-[20px] leading-7 text-fg">{figure}</span>
-                {note}
-            </p>
+            <CardHeader
+                id={id}
+                icon={icon}
+                title={title}
+                description={range}
+                beside
+                actions={change && <Change change={change} />}
+            />
+            <Figure value={figure} name={note} className={cn('px-4 pb-3', empty && 'max-sm:hidden')} />
             <div className="flex flex-1 flex-col px-4">{children}</div>
             {foot && (
                 <p className="mt-3 flex items-center gap-2 border-t border-line px-4 py-2.5 text-[12px] leading-[18px] text-fg-muted">
@@ -114,12 +120,12 @@ export function AnswerTimeCard({ times, sites, foot }: { times?: AnswerTimes; si
             foot={foot}
             icon="clock"
             title="Answer time"
-            range="last hour"
+            change={times && !silent ? changeInHour(times) : null}
             empty={Boolean(times) && typical === null}
             figure={typical === null ? (times ? 'None' : ' ') : formatLatency(Math.round(typical))}
             note={
                 typical !== null &&
-                ['typical', silent || (shares && 'band to the slowest 5%')].filter(Boolean).join(', ')
+                ['typical, last hour', silent || (shares && 'band to the slowest 5%')].filter(Boolean).join(', ')
             }
         >
             {!times ? (
@@ -140,7 +146,7 @@ export function AnswerTimeCard({ times, sites, foot }: { times?: AnswerTimes; si
                                 status: point.failed > 0 ? `${plural(point.failed, 'check')} failed` : undefined,
                             }))}
                             label={`Typical answer time in the last hour, ${formatLatency(Math.round(typical))}`}
-                            high={shares ? 'slowest 5%' : undefined}
+                            high={shares ? 'slowest 5% over' : undefined}
                             height={height}
                             yMin={0}
                             yAtLeast={100}
