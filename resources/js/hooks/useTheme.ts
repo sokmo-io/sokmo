@@ -465,6 +465,10 @@ function stepBack(): void {
     write(before.state, undefined, before.list);
 }
 
+/** Raised with Sokmo's accent, normal corners and a quiet menu, whatever the device does. The own themes stay. */
+export const resetLook = () => change({ ...LEFT_OUT, ...FIRST, own: read().own });
+const isFirst = () => trial === null && same({ ...read(), own: undefined }, FIRST);
+
 /** The ready theme of this half of the day, also while the own theme is in its place. */
 function readyPick(base: Base, state = read()): ReadyPick {
     const pick = state[base];
@@ -626,6 +630,7 @@ export function useLook(): {
     theme: Theme;
     trial: Theme | null;
     canUndo: boolean;
+    canReset: boolean;
 } {
     const state = useSyncExternalStore(subscribe, shown, () => FIRST);
     const kept = useSyncExternalStore(subscribe, read, () => FIRST);
@@ -644,5 +649,10 @@ export function useLook(): {
         () => trial !== null || steps().length > 0,
         () => false,
     );
-    return { state, kept, base, theme: pickedTheme(state, base), trial: shows, canUndo };
+    const canReset = useSyncExternalStore(
+        subscribe,
+        () => !isFirst(),
+        () => false,
+    );
+    return { state, kept, base, theme: pickedTheme(state, base), trial: shows, canUndo, canReset };
 }
