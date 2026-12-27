@@ -15,18 +15,7 @@ import {
 } from 'react';
 
 import { PasswordInput } from '@/components/PasswordInput';
-import {
-    Check,
-    Hash,
-    Mail,
-    MessageSquare,
-    Pencil,
-    Plus,
-    Send,
-    Trash,
-    Webhook,
-    type GlyphComponent,
-} from '@/components/icons';
+import { Check, Pencil, Plus, Send, Trash } from '@/components/icons';
 
 import { CopyButton } from '@/components/Actions';
 import { Button } from '@/components/Button';
@@ -36,7 +25,6 @@ import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { Field, TextInput, ValidationMessage } from '@/components/Field';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { NextStep } from '@/components/FirstRun';
-import { Icon } from '@/components/Icon';
 import { Menu, type MenuItem } from '@/components/Menu';
 import { PageHeader } from '@/components/PageHeader';
 import { Fact, Facts, PhoneList, PhoneRow } from '@/components/Phone';
@@ -52,9 +40,10 @@ import {
     rulesSummary,
     type RulesForm,
 } from '@/components/notifications/ChannelRules';
+import { ChannelMark } from '@/components/notifications/ChannelMark';
 import { NoMailServer } from '@/components/notifications/NoMailServer';
 import { DownNow } from '@/components/notifications/Outages';
-import { SignOfLife } from '@/components/notifications/SignOfLife';
+import { PanelDown } from '@/components/notifications/PanelDown';
 import { StatusPill } from '@/components/Badge';
 import { useFlash } from '@/hooks/useFlash';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
@@ -101,15 +90,7 @@ const extraEvents: Record<string, string> = {
     quiet_hours: 'After quiet hours',
 };
 
-const typeIcon: Record<ChannelType, GlyphComponent> = {
-    webhook: Webhook,
-    slack: Hash,
-    discord: MessageSquare,
-    telegram: Send,
-    email: Mail,
-};
-
-/** A channel type's glyph (it says where the alert goes) on E's 28px tile; red when its last message failed. */
+/** A channel type's mark (it says where the alert goes) on E's 28px tile; red when its last message failed. */
 function TypeMark({ type, size = 'md', bad = false }: { type: ChannelType; size?: 'sm' | 'md'; bad?: boolean }) {
     return (
         <span
@@ -120,7 +101,7 @@ function TypeMark({ type, size = 'md', bad = false }: { type: ChannelType; size?
                 bad ? 'border-transparent bg-danger-muted text-danger-fg' : 'border-line bg-raised text-fg-2',
             )}
         >
-            <Icon name={typeIcon[type] ?? Webhook} size={14} />
+            <ChannelMark type={type} size={14} />
         </span>
     );
 }
@@ -281,24 +262,19 @@ export default function NotificationsIndex({
             <PageHeader title="Notifications" description={roomy && about} />
             <FormLayout
                 aside={
-                    (channels.length > 0 || heartbeat) && (
-                        <>
-                            {channels.length > 0 && (
-                                <Context
-                                    icon="bell"
-                                    title="Alert routing"
-                                    fold={`${plural(channels.length, 'channel')} configured`}
-                                >
-                                    {!roomy && <p>{about}</p>}
-                                    <p>{plural(channels.length, 'channel')} configured for this team.</p>
-                                    <p>
-                                        Choose events for each destination. Send a test after changing a channel and
-                                        check recent deliveries for errors.
-                                    </p>
-                                </Context>
-                            )}
-                            {heartbeat && <SignOfLife heartbeat={heartbeat} />}
-                        </>
+                    channels.length > 0 && (
+                        <Context
+                            icon="bell"
+                            title="Alert routing"
+                            fold={`${plural(channels.length, 'channel')} configured`}
+                        >
+                            {!roomy && <p>{about}</p>}
+                            <p>{plural(channels.length, 'channel')} configured for this team.</p>
+                            <p>
+                                Choose events for each destination. Send a test after changing a channel and check
+                                recent deliveries for errors.
+                            </p>
+                        </Context>
                     )
                 }
             >
@@ -440,6 +416,8 @@ export default function NotificationsIndex({
                         }}
                     />
                 )}
+
+                {heartbeat && !adding && <PanelDown heartbeat={heartbeat} />}
 
                 {/* Nothing can have been delivered before there is a channel. */}
                 {(channels.length > 0 || deliveries.length > 0) && <Deliveries deliveries={deliveries} label={label} />}
@@ -974,7 +952,7 @@ function AddChannel({ types, eventTypes, signal, mailReady, onClose }: AddChanne
                                     }}
                                     className="sr-only"
                                 />
-                                <Icon name={typeIcon[type.value] ?? Webhook} size={16} />
+                                <ChannelMark type={type.value} />
                                 {type.label}
                                 {type.value === 'email' && !mailReady && (
                                     <span className="text-[11px] font-normal text-fg-muted">needs a mail server</span>

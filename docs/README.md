@@ -38,7 +38,7 @@ These pages describe how Sokmo works inside and what it does on your servers. Th
 |---|---|
 | [Status pages](status-pages.md) | Public pages with uptime and incidents, and what they never show |
 | [MCP](mcp.md) | Connecting agents and the tools they can use |
-| [Notifications](notifications.md) | Channels, quiet hours, the daily summary and the sign of life |
+| [Notifications](notifications.md) | Channels, quiet hours, the daily summary and a warning when Sokmo itself is down |
 | [Mail for the panel](mail.md) | Sending invitations and alerts by email |
 | [When you cannot sign in](lost-sign-in.md) | Opening an account again after a lost password or second factor |
 

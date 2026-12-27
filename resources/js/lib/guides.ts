@@ -17,6 +17,7 @@ export const guides = {
     storage: { at: 'backups/#connect-a-bucket', about: 'connecting a bucket' },
     'status-pages': { at: 'status-pages/', about: 'status pages' },
     alerts: { at: 'server-at-night/#before-the-first-night', about: 'alerts' },
+    'sokmo-down': { at: 'server-at-night/#get-told-when-sokmo-is-down', about: 'getting told when Sokmo is down' },
     'ai-clients': { at: 'agents-and-mcp/', about: 'connecting an AI client' },
 
     // Something does not work.

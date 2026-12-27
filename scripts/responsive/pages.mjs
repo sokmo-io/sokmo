@@ -3201,6 +3201,17 @@ export function pages({
             },
         },
         { name: 'notifications-none', path: '/notifications', open: ['Add channel'] },
+        ...Object.entries({
+            off: {},
+            waiting: { host: 'hc-ping.com' },
+            works: { host: 'hc-ping.com', last_ok_at: before },
+            failing: { host: 'hc-ping.com', last_ok_at: before, failing_since: before, error: longText },
+        }).map(([state, of]) => ({
+            name: `notifications-panel-down-${state}`,
+            path: '/notifications',
+            open: [state === 'off' ? 'Set up' : 'Change'],
+            props: { heartbeat: { host: null, last_ok_at: null, failing_since: null, error: null, ...of } },
+        })),
         {
             name: 'notifications-down-now',
             path: '/notifications',
