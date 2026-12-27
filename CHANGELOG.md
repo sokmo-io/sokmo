@@ -7,6 +7,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**Every command of the agent is in one table.** [Commands of the agent](docs/agent-commands.md) says who calls each one,
+what it changes and checks on the server, and whether it is safe to send twice. A test compares it with the code
+([#733](https://github.com/sokmo-io/sokmo/issues/733)).
+
 **An answer of GitHub that Sokmo does not know is an error.** Until now it read as "the branch does not have this
 commit" ([#1036](https://github.com/sokmo-io/sokmo/issues/1036)).
 
