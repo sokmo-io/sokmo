@@ -9,6 +9,7 @@ pub mod backup_plans;
 pub mod backup_retention;
 pub mod backup_seals;
 pub mod backups;
+pub mod baseline;
 pub mod build_settings;
 pub mod builds;
 pub mod certificates;

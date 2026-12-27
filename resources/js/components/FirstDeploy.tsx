@@ -1,20 +1,18 @@
-import { Link } from '@inertiajs/react';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect } from 'react';
 
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
+import { EnvironmentStep } from '@/components/first-deploy/EnvironmentStep';
+import { Step } from '@/components/first-deploy/Step';
 import { BuildActions, BuildFound, buildStep, useFirstBuild } from '@/components/FirstBuild';
-import { Plus } from '@/components/icons';
 import { DnsAnswer, useLookup, type Answer } from '@/components/SiteSource';
-import { StepIcon, type StepState } from '@/components/Steps';
-import { formatNumber, plural } from '@/lib/format';
-import { siteTabHref } from '@/lib/siteParts';
-import type { SiteDetail } from '@/types/models';
+import type { BeforeFirstDeploy, SiteDetail } from '@/types/models';
 
 interface FirstDeployProps {
     site: SiteDetail;
     /** The names in its environment. */
     keys: string[];
+    before?: BeforeFirstDeploy | null;
     canManage: boolean;
     canDeploy: boolean;
     onEnvironment: () => void;
@@ -22,7 +20,7 @@ interface FirstDeployProps {
 }
 
 /** What is left before the site answers. It takes the place of the health tiles until the first deploy. */
-export function FirstDeploy({ site, keys, canManage, canDeploy, onEnvironment, onDeploy }: FirstDeployProps) {
+export function FirstDeploy({ site, keys, before, canManage, canDeploy, onEnvironment, onDeploy }: FirstDeployProps) {
     const setup = site.setup_status ?? 'ok';
     const ready = setup === 'ok';
     // The panel answers this for the people who may create sites.
@@ -71,25 +69,15 @@ export function FirstDeploy({ site, keys, canManage, canDeploy, onEnvironment, o
                         )}
                     </Step>
                 )}
-                <Step
-                    state="pending"
-                    title="Environment"
-                    action={
-                        canManage && (
-                            <Button size="sm" variant="default" onClick={onEnvironment}>
-                                Open environment
-                            </Button>
-                        )
-                    }
-                >
-                    {keys.length > 0 ? `${plural(keys.length, 'key')} set. ` : ''}
-                    {canManage ? (
-                        // Another file or other keys are another question, and an answer to the old one is dropped.
-                        <Asked key={JSON.stringify([site.id, site.repository, site.branch, keys])} siteId={site.id} />
-                    ) : (
-                        UNKNOWN
-                    )}
-                </Step>
+                <EnvironmentStep
+                    // Another file or other keys are another question, and an answer to the old one is dropped.
+                    key={JSON.stringify([site.id, site.repository, site.branch, keys])}
+                    site={site}
+                    keys={keys}
+                    before={before}
+                    canManage={canManage}
+                    onEnvironment={onEnvironment}
+                />
                 <Step
                     state={points ? 'ok' : 'pending'}
                     title="Domain"
@@ -130,95 +118,10 @@ export function FirstDeploy({ site, keys, canManage, canDeploy, onEnvironment, o
                     }
                 >
                     {ready
-                        ? `${site.builds_on === 'server' ? 'Builds the newest commit' : 'Ships the latest build'} of ${site.branch ?? 'your branch'}. A push there deploys by itself too.`
+                        ? `Press it once. After that, a push to ${site.branch ?? 'your branch'} goes live by itself.`
                         : 'Possible once the setup is done.'}
                 </Step>
             </ol>
         </Card>
-    );
-}
-
-/** What `.env.example` has without a value and the site does not have. No names without such a file. */
-interface AskedNames {
-    names: string[] | null;
-    more: number;
-}
-
-const UNKNOWN = 'Add what your app needs, like mail or payment keys. Sokmo can’t know which ones are missing.';
-
-/** Longer than the panel waits for GitHub. */
-const WAIT = 12_000;
-
-/** A value can also have a default in the code, so no name is called missing. */
-function Asked({ siteId }: { siteId: string }) {
-    const [late, setLate] = useState(false);
-    const { data, loading } = useLookup<AskedNames>(late ? null : `/sites/${siteId}/environment/asked`);
-    useEffect(() => {
-        if (!loading) return;
-        const timer = window.setTimeout(() => setLate(true), WAIT);
-        return () => window.clearTimeout(timer);
-    }, [loading]);
-    if (loading) return 'Reading .env.example…';
-    if (!data?.names) return UNKNOWN;
-    const { names, more } = data;
-    if (names.length === 0)
-        return 'Sokmo found no other empty key in .env.example. It did not look at names that begin like Laravel’s own, such as APP_ or MAIL_.';
-    return (
-        <>
-            {names.length === 1
-                ? 'Only you know this one from .env.example. It may be optional.'
-                : 'Only you know these from .env.example. Some may be optional.'}
-            <ul
-                aria-label="Keys to add"
-                className="mt-2 flex flex-wrap items-center gap-1.5 pointer-coarse:mb-1 pointer-coarse:gap-y-3"
-            >
-                {names.map((name) => (
-                    <li key={name} className="max-w-full min-w-0">
-                        <Link
-                            href={`${siteTabHref(siteId, 'environment')}?key=${name}`}
-                            aria-label={`Add ${name}`}
-                            className="ui-press flex min-h-[26px] items-center gap-1.5 rounded-md border border-line-strong/70 bg-subtle py-1 pr-2.5 pl-2 font-mono text-[11.5px] leading-4 text-fg hover:border-line-strong hover:bg-raised pointer-coarse:min-h-8! light:bg-panel light:hover:bg-subtle"
-                        >
-                            <Plus size={14} className="shrink-0 text-fg-2" />
-                            <span className="min-w-0">{name}</span>
-                        </Link>
-                    </li>
-                ))}
-                {more > 0 && <li className="px-1">and {formatNumber(more)} more</li>}
-            </ul>
-        </>
-    );
-}
-
-const stateLabel: Partial<Record<StepState, string>> = {
-    ok: 'Done',
-    running: 'Running',
-    failed: 'Failed',
-    pending: 'To do',
-};
-
-function Step({
-    state,
-    title,
-    action,
-    children,
-}: {
-    state: StepState;
-    title: string;
-    action?: ReactNode;
-    children?: ReactNode;
-}) {
-    return (
-        <li className="flex flex-wrap items-start gap-x-3 gap-y-2 px-4 py-3">
-            <StepIcon state={state} className="mt-[3px]" />
-            <div className="min-w-0 flex-[1_1_16rem] text-ui">
-                <h3 className="font-medium text-fg">
-                    {title}
-                    <span className="sr-only">: {stateLabel[state]}</span>
-                </h3>
-                {children && <div className="text-fg-muted [overflow-wrap:anywhere]">{children}</div>}
-            </div>
-            {action && <div className="ml-auto flex flex-wrap justify-end gap-2 empty:hidden">{action}</div>}
-        </li>
     );
 }

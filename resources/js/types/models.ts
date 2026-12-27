@@ -1385,6 +1385,18 @@ export interface HealthCheck {
     checked_at: Timestamp;
 }
 
+/** What Sokmo did already for a site that was never deployed. */
+export interface BeforeFirstDeploy {
+    /** The keys that have the value from Sokmo. */
+    filled: string[];
+    /** The app has a key of its own. Without one the first deploy makes it. */
+    app_key: boolean;
+    /** The cache, the queue and the sessions that Sokmo chose are in the site's database. */
+    in_database: boolean;
+    /** Nothing of this team is live yet. */
+    first_site: boolean;
+}
+
 export interface EnvKey {
     key: string;
     type: 'config' | 'secret';

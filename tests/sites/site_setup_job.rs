@@ -2544,7 +2544,7 @@ async fn php_gets_the_authority_of_mysql_in_a_line_of_its_own(app: Application) 
         let address = &format!("{kind}://shop:secret@203.0.113.4:3306/shop");
         let public = format!("{address}?ssl-mode=verify_identity&ssl-ca=/home/shop/database-ca.pem");
         // The driver of Laravel with the same name.
-        let values = environments::baseline(&site, Some(address));
+        let values = app::actions::baseline::values(&site, Some(address));
         assert!(values.contains(&("DB_CONNECTION", kind.to_owned())), "{values:?}");
         environments::set_database_url(&mut site, &public).await?;
         assert_eq!(line(&site, "MYSQL_ATTR_SSL_CA"), Some("/home/shop/database-ca.pem"));

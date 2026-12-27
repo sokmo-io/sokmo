@@ -245,14 +245,19 @@ function check(data: EnvForm, canKeep: boolean) {
     });
 }
 
-/** The name that a link asks for, taken out of the address. */
-function takeKey(): string | null {
+/** What a link asks for, taken out of the address. */
+function takeWish(name: 'key' | 'paste'): string | null {
     const url = new URL(window.location.href);
-    const key = url.searchParams.get('key');
-    if (key === null) return null;
-    url.searchParams.delete('key');
+    const wish = url.searchParams.get(name);
+    if (wish === null) return null;
+    url.searchParams.delete(name);
     window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
-    return key;
+    return wish;
+}
+
+function dropWishes() {
+    takeWish('key');
+    takeWish('paste');
 }
 
 /** The keys that say which database an app uses. Only Laravel PHP reads the parts. */
@@ -390,12 +395,13 @@ export function EnvironmentPanel({
         else if (editing) (form.data.key ? valueRef : keyRef).current?.focus();
     }, [editing, replacing]);
 
-    // A failed deploy hands over here: `?key=<name>` opens the editor, and is dropped once used.
+    // Other pages hand over here: `?key=<name>` opens the editor and `?paste=1` the dialog for a whole .env.
     useEffect(() => {
-        const key = takeKey()?.toUpperCase();
-        if (key && canManage && !checkEnvKey(key)) edit(key);
+        const key = takeWish('key')?.toUpperCase();
+        if (takeWish('paste') && canManage) setPasting('');
+        else if (key && canManage && !checkEnvKey(key)) edit(key);
         // After a first load Inertia writes the address again as it was.
-        return router.on('navigate', () => void takeKey());
+        return router.on('navigate', dropWishes);
     }, []);
 
     function closeEditor() {

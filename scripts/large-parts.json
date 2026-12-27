@@ -123,7 +123,7 @@
         "resources/js/components/CommandPalette.tsx > (without a name) (2)": 35,
         "resources/js/components/CommandPalette.tsx > CommandPalette": 35,
         "resources/js/components/DropletProgress.tsx > DropletProgress": 45,
-        "resources/js/components/FirstDeploy.tsx > FirstDeploy": 35,
+        "resources/js/components/FirstDeploy.tsx > FirstDeploy": 30,
         "resources/js/components/Ident.tsx > Ident": 25,
         "resources/js/components/NeedsALook.tsx > lineOf": 25,
         "resources/js/components/OwnPairOrder.tsx > OwnPairOrder": 35,

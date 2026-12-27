@@ -24,6 +24,7 @@ import type {
     DeploymentStep,
     DiaryEntry,
     DiskOutlook,
+    BeforeFirstDeploy,
     EnvKey,
     EventTypeOption,
     FailedBuild,
@@ -1020,6 +1021,8 @@ export interface SiteShowPageProps {
     build?: SiteBuild | null;
     /** The .env keys, for the Environment tab. */
     env_keys?: EnvKey[];
+    /** What is done already before the first deploy. Null after it. */
+    first_deploy?: BeforeFirstDeploy | null;
     env_plain?: PlainSettings;
     /** The keys for the browser that changed after the live release was built. A removed one has its type from before. */
     env_next_build?: EnvKey[];

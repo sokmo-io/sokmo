@@ -276,17 +276,33 @@ function firstDeploys(site) {
         'ERP_USER',
         'ERP_KEY',
     ];
+    const filled = [
+        'APP_ENV',
+        'APP_DEBUG',
+        'APP_URL',
+        'LOG_CHANNEL',
+        'CACHE_STORE',
+        'QUEUE_CONNECTION',
+        'SESSION_DRIVER',
+    ];
+    filled.push('DB_CONNECTION', 'DATABASE_URL', 'DB_URL');
     const states = {
         1: { names: ['STRIPE_SECRET'], more: 0 },
         3: { names: names.slice(0, 3), more: 0 },
         30: { names, more: 22 },
         none: { names: [], more: 0 },
+        'none-later': { names: [], more: 0 },
         unread: { names: null, more: 0 },
     };
     return Object.entries(states).map(([name, asked]) => ({
         name: `first-deploy-${name}`,
         path: `/sites/${site}`,
-        props: { can_manage: true, deployments: [], site: { release_id: null, release_sha: null, setup_status: 'ok' } },
+        props: {
+            can_manage: true,
+            deployments: [],
+            first_deploy: { filled, app_key: false, in_database: true, first_site: name !== 'none-later' },
+            site: { release_id: null, release_sha: null, setup_status: 'ok' },
+        },
         answers: { '/environment/asked': asked },
     }));
 }

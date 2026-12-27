@@ -23,7 +23,7 @@ use sokmo_engine::{
 use sokmo_mcp::{EnvKey, EnvType, FailedStore, QueueDriver};
 
 use super::database_logins::{OwnDatabase, names_only_the_place};
-use super::databases;
+use super::{baseline, databases};
 use crate::jobs::PushEnvironment;
 use crate::models::{
     ActorType, AuditLog, Deployment, DeploymentStatus, KeyChange, Runtime, Server, SetupStatus, Site, SitePolicy,
@@ -883,7 +883,7 @@ pub(crate) async fn cancel_revoke(site: &mut Site) -> laravel::Result<()> {
 }
 
 /// The site's database, with every address where the app can reach it.
-async fn own_database(site: &Site) -> laravel::Result<Option<OwnDatabase>> {
+pub(super) async fn own_database(site: &Site) -> laravel::Result<Option<OwnDatabase>> {
     let here = site.database_server_id.is_none();
     let host = Server::find(site.database_server_id.unwrap_or(site.server_id)).await?;
     Ok(host.map(|host| OwnDatabase {
@@ -1062,7 +1062,7 @@ pub(crate) async fn replace_database_url(remote: &dyn Remote, site: &mut Site) -
 /// Returns the text of the first `.env`. A key that waits for its one write stays out of it, because only [`put`]
 /// compares that key with the one on the server.
 pub async fn add_baseline(site: &mut Site) -> laravel::Result<String> {
-    let defaults = baseline(site, None);
+    let defaults = baseline::values(site, None);
     modify(site, |current, config| {
         config.retain(|key| current.lines().any(|line| environment_key(line) == Some(key)));
         // The defaults Sokmo writes are settings, not secrets: show them as Config so the owner
@@ -1155,49 +1155,6 @@ pub(super) async fn set_parts(site: &mut Site, address: IpAddr, password: &str, 
     .await
 }
 
-/// The `.env` every new site starts with (`ops/templates/README.md`). Keys the owner already set
-/// are kept.
-pub fn baseline(site: &Site, database_url: Option<&str>) -> Vec<(&'static str, String)> {
-    let mut values = vec![
-        ("APP_ENV", "production".to_owned()),
-        ("APP_DEBUG", "false".to_owned()),
-        ("APP_URL", format!("https://{}", site.domain)),
-        ("LOG_CHANNEL", "stderr".to_owned()),
-        ("CACHE_STORE", "database".to_owned()),
-        ("QUEUE_CONNECTION", "database".to_owned()),
-        ("SESSION_DRIVER", "database".to_owned()),
-    ];
-    let php = site.runtime == Runtime::Php;
-    if site.database == "none" {
-        values.retain(|(key, _)| !matches!(*key, "CACHE_STORE" | "QUEUE_CONNECTION" | "SESSION_DRIVER"));
-        if php {
-            // Laravel PHP itself falls back to a SQLite file that no release has.
-            values.extend([
-                ("CACHE_STORE", "file".to_owned()),
-                ("QUEUE_CONNECTION", "sync".to_owned()),
-                ("SESSION_DRIVER", "file".to_owned()),
-            ]);
-        }
-        return values;
-    }
-    if let Some(file) = site.database_file() {
-        // The whole path: every release has a folder of its own, and the file is in none of them.
-        match site.runtime {
-            Runtime::Php => values.extend([("DB_CONNECTION", "sqlite".to_owned()), ("DB_DATABASE", file)]),
-            Runtime::Rust => values.push(("DATABASE_URL", format!("sqlite://{file}?mode=rwc"))),
-            Runtime::Go => values.push(("DATABASE_URL", format!("sqlite://{file}"))),
-        }
-        return values;
-    }
-    if php {
-        values.push(("DB_CONNECTION", site.database_program().connection().to_owned()));
-    }
-    if let Some(url) = database_url {
-        values.push(("DATABASE_URL", url.to_owned()));
-    }
-    values
-}
-
 /// Adds each key the environment does not have yet.
 pub fn with_missing(environment: &str, values: &[(&str, String)]) -> String {
     let present: Vec<&str> = environment.lines().filter_map(environment_key).collect();
@@ -1223,6 +1180,10 @@ pub(crate) fn whole(site: &Site) -> String {
 }
 
 const APP_KEY: &str = "APP_KEY";
+
+pub(crate) fn has_app_key(site: &Site) -> bool {
+    app_key(contents(site)).is_some()
+}
 
 /// The app key in the text of a `.env` that the panel wrote.
 fn app_key(environment: &str) -> Option<String> {

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use app::actions::deployments::{Actor, SiteBusy};
-use app::actions::{deployments, environments, php_extensions, php_versions};
+use app::actions::{baseline, deployments, php_extensions, php_versions};
 use app::jobs::{ChangeSitePhp, RunDeployment, ServerUpkeep, SetUpSite};
 use app::models::{
     AccessToken, AppFacts, AuditLog, ChosenExtensions, Deployment, DeploymentStatus, DeploymentStep, LineTone,
@@ -373,7 +373,7 @@ async fn a_php_site_without_a_database_keeps_its_state_in_files(_app: Applicatio
     let (_, team) = support::owner().await?;
     let mut site = new_site(&team).await?;
     update!(site { database: "none" }).await?;
-    let values = environments::baseline(&site, None);
+    let values = baseline::values(&site, None);
     for (key, value) in [
         ("CACHE_STORE", "file"),
         ("SESSION_DRIVER", "file"),

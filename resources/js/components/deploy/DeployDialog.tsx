@@ -191,7 +191,7 @@ export function DeployDialog() {
                                 ? 'This replaces the live release.'
                                 : plan.release_unknown
                                   ? 'The live release is unknown. Check the server before deploying.'
-                                  : 'This is the first deploy.'}{' '}
+                                  : 'This is the first deploy. An app that you move here needs its old APP_KEY first. Other keys can wait.'}{' '}
                         {beforeTheSwitch(plan)}
                     </p>
                 </div>
