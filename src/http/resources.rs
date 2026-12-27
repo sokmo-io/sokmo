@@ -543,12 +543,8 @@ impl MetricsSnapshot {
 }
 
 impl ServerMetrics {
-    /// The latest snapshot and the last 24 hours, or `None` before the first snapshot.
-    pub async fn for_server(server_id: u64) -> laravel::Result<Option<Self>> {
-        let Some(latest) = MetricsSnapshot::latest(server_id).await? else {
-            return Ok(None);
-        };
-
+    /// The last 24 hours up to `latest`. One that is saved while the page loads waits for the next answer.
+    pub async fn with(latest: MetricsSnapshot, server_id: u64) -> laravel::Result<Self> {
         let at = laravel::now().timestamp();
         let oldest = ServerMetric::query()
             .filter(ServerMetric::server_id.eq(server_id))
@@ -557,7 +553,11 @@ impl ServerMetrics {
             .await?;
         let since = at.minus(24.hours());
         let series = ServerMetric::query()
-            .filter(ServerMetric::server_id.eq(server_id) & ServerMetric::captured_at.ge(since))
+            .filter(
+                ServerMetric::server_id.eq(server_id)
+                    & ServerMetric::captured_at.ge(since)
+                    & ServerMetric::captured_at.le(latest.captured_at),
+            )
             .order_by(ServerMetric::captured_at)
             .order_by(ServerMetric::id)
             .get()
@@ -566,12 +566,12 @@ impl ServerMetrics {
             .map(MetricsPoint::from)
             .collect();
 
-        Ok(Some(Self {
+        Ok(Self {
             since: oldest.unwrap_or(latest.captured_at),
             latest,
             series,
             at,
-        }))
+        })
     }
 }
 
