@@ -1,5 +1,7 @@
 //! The Storage page: the buckets the team connected.
 
+use std::collections::HashMap;
+
 use laravel::db;
 use laravel::head::{self, Head};
 use laravel::inertia::{self, Page, props};
@@ -11,8 +13,8 @@ use laravel::validation::invalid;
 use serde::Serialize;
 use serde_json::json;
 
-use crate::actions::panel_copies;
 use crate::actions::storage::{self, Destination, SiteStorage};
+use crate::actions::{panel_copies, panel_updates};
 use crate::models::{
     AuditLog, Backup, BackupDefault, BackupEvery, BackupPlan, BackupStorage, PANEL_COPY_KEEP_DAYS, PanelCopy,
     StorageConnection, StorageConnectionPolicy, User,
@@ -34,8 +36,62 @@ struct ConnectionRow {
     test_error: Option<String>,
     /// The backups it holds. While there are any, it keeps its endpoint and bucket.
     backups: u64,
+    /// The good copies in it.
+    copies: Copies,
+    /// The domains of the sites with this bucket in their `.env`.
+    sites: Vec<String>,
     /// The domains of the sites that reach the backups there with their `.env`.
     sites_with_key: Vec<String>,
+}
+
+/// What a bucket holds of the sites, and of Sokmo itself.
+#[derive(Clone, Default, Serialize)]
+struct Copies {
+    /// Also those that are on their way in or out.
+    #[serde(skip)]
+    held: u64,
+    sites: i64,
+    bytes: i64,
+    newest: Option<Timestamp>,
+    /// Copies of Sokmo are there too. Only owners of the panel get to know.
+    panel: bool,
+}
+
+impl Copies {
+    /// By connection. One question for all, because an old team has many backups.
+    async fn of_team(user: &User) -> laravel::Result<HashMap<i64, Self>> {
+        let team = i64::try_from(user.current_team_id)?;
+        let with_panel = panel_updates::is_panel_owner(user).await?;
+        let rows: Vec<(i64, i64, i64, i64, Option<Timestamp>, bool)> = db::query!(
+            "SELECT connection, count(*) FILTER (WHERE NOT panel), count(DISTINCT site) FILTER (WHERE good),
+                 COALESCE(sum(bytes) FILTER (WHERE good), 0)::bigint, max(at) FILTER (WHERE good), bool_or(panel)
+             FROM (
+                 SELECT storage_connection_id AS connection, COALESCE(site_id::text, domain) AS site, bytes,
+                     started_at AS at, status = 'succeeded' AS good, false AS panel
+                 FROM backups WHERE status NOT IN ('failed', 'stopped')
+                 UNION ALL
+                 SELECT storage_connection_id, NULL, bytes, started_at, true, true
+                 FROM panel_copies WHERE status = 'succeeded' AND {with_panel}
+             ) AS copies
+             WHERE connection IN (SELECT id FROM storage_connections WHERE team_id = {team})
+             GROUP BY connection"
+        )
+        .select_as()
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(connection, held, sites, bytes, newest, panel)| {
+                let copies = Self {
+                    held: u64::try_from(held).unwrap_or_default(),
+                    sites,
+                    bytes,
+                    newest,
+                    panel,
+                };
+                (connection, copies)
+            })
+            .collect())
+    }
 }
 
 pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
@@ -43,30 +99,36 @@ pub async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<
 
     let backups = BackupStorage::of(user.current_team_id).await?;
     let sites = SiteStorage::of_team(user.current_team_id).await?;
-    let sites_with = |connection: &StorageConnection| {
-        let used = backups.uses(connection);
-        let sites = sites.iter().filter(|site| used && site.reaches(connection));
+    let sites_that = |yes: &dyn Fn(&SiteStorage) -> bool| -> Vec<String> {
+        let sites = sites.iter().filter(|site| yes(site));
         sites.map(|site| site.domain.clone()).collect()
     };
+    let mut copies = Copies::of_team(&user).await?;
     let connections: Vec<ConnectionRow> = StorageConnection::query()
         .filter(StorageConnection::team_id.eq(user.current_team_id))
-        .with_count_where(StorageConnection::backups, Backup::is_held())
         .order_by(StorageConnection::id)
         .get()
         .await?
         .into_iter()
-        .map(|connection| ConnectionRow {
-            backups: connection.backups.count(),
-            sites_with_key: sites_with(&connection),
-            key_hint: connection.keys.hint(),
-            id: connection.public_id,
-            name: connection.name,
-            endpoint: connection.endpoint,
-            region: connection.region,
-            bucket: connection.bucket,
-            prefix: connection.prefix,
-            tested_at: connection.tested_at,
-            test_error: connection.test_error,
+        .map(|connection| {
+            let id = i64::try_from(connection.id).unwrap_or_default();
+            let copies = copies.remove(&id).unwrap_or_default();
+            let kept = backups.uses(&connection);
+            ConnectionRow {
+                backups: copies.held,
+                copies,
+                sites: sites_that(&|site| site.uses(&connection)),
+                sites_with_key: sites_that(&|site| kept && site.reaches(&connection)),
+                key_hint: connection.keys.hint(),
+                id: connection.public_id,
+                name: connection.name,
+                endpoint: connection.endpoint,
+                region: connection.region,
+                bucket: connection.bucket,
+                prefix: connection.prefix,
+                tested_at: connection.tested_at,
+                test_error: connection.test_error,
+            }
         })
         .collect();
     let can_manage = user.can(StorageConnectionPolicy::create, ()).await?;
@@ -384,7 +446,7 @@ async fn flash_test(
         ),
         Some(Err(_)) => inertia::flash(
             "error",
-            format!("{done} {name}, but the test failed. The reason is in the list."),
+            format!("{done} {name}, but the test failed. Open it to see why."),
         ),
         None => inertia::flash(
             "error",

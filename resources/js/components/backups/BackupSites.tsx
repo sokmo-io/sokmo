@@ -220,6 +220,7 @@ export function SitesView({
                     from={servers.length === 1 ? servers[0] : plural(servers.length, 'server')}
                     what={sites.length === 1 ? sites[0].domain : plural(sites.length, 'site')}
                     to={storage[0]?.name ?? null}
+                    endpoint={storage[0]?.endpoint}
                     toNote={storage[0]?.bucket ?? 'not connected yet'}
                     lost={
                         servers.length === 1

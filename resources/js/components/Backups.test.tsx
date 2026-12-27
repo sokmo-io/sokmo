@@ -62,8 +62,8 @@ const saved: Backup = {
 };
 const key = { public_key: 'age1example', downloaded_at: '2026-12-01T00:00:00Z' };
 const buckets = [
-    { id: 'one', name: 'Offsite', bucket: 'acme-files', prefix: null },
-    { id: 'two', name: 'Second', bucket: 'acme-more', prefix: 'shop' },
+    { id: 'one', name: 'Offsite', endpoint: 'https://s3.example.com', bucket: 'acme-files', prefix: null },
+    { id: 'two', name: 'Second', endpoint: 'https://s3.example.com', bucket: 'acme-more', prefix: 'shop' },
 ];
 const props: BackupsIndexPageProps = {
     view: 'history',

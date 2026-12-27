@@ -10,6 +10,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 **A key that may too little says what to change.** For a Space, Sokmo names the choice in DigitalOcean, and no longer a
 right of S3 that is not on that page ([#998](https://github.com/sokmo-io/sokmo/issues/998)).
 
+**A bucket shows whose it is and what it holds.** Storage and Backups show the logo of the provider, such as
+DigitalOcean, Cloudflare or Backblaze, with the city where it is known. Each bucket says how many sites have copies there,
+how large they are and how old the newest is ([#999](https://github.com/sokmo-io/sokmo/issues/999)).
+
 **The GitHub page says where you are.** It asks whose repositories you deploy, an organization or your own account, and
 shows the one step that is next. When GitHub is connected, you see the repositories that Sokmo reads and which have a
 site. An app that was deleted or removed on GitHub is noticed when you open the page, and a new app gets a name that is

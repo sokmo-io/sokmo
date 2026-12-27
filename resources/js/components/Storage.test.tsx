@@ -34,6 +34,8 @@ const backups: StorageConnection = {
     key_hint: '…WXYZ',
     tested_at: '2026-12-22T01:00:00Z',
     backups: 0,
+    copies: { sites: 0, bytes: 0, newest: null, panel: false },
+    sites: [],
     sites_with_key: [],
     test_error: 'There is no bucket named acme-files at this endpoint.',
 };
@@ -59,19 +61,59 @@ function field(label: string) {
     return document.getElementById(found!.htmlFor) as HTMLInputElement;
 }
 
+function openDetails() {
+    const row = Array.from(document.querySelectorAll<HTMLElement>('button[aria-haspopup="dialog"]'));
+    act(() => row.find((item) => item.textContent?.includes('acme-files'))!.click());
+}
+
 it('shows why a test failed, and offers no changes to people who only read', () => {
     act(() => root.render(<Storage connections={[backups]} can_manage={false} />));
+    openDetails();
     expect(document.body.textContent).toContain('There is no bucket named acme-files');
     expect(document.body.textContent).toContain('Read only');
     expect(button('Test connection')).toBeUndefined();
     expect(button('Connect a bucket')).toBeUndefined();
 });
 
+it('says whose storage it is and what it holds', () => {
+    const connections: StorageConnection[] = [
+        {
+            ...backups,
+            endpoint: 'https://sgp1.digitaloceanspaces.com',
+            region: 'sgp1',
+            copies: { sites: 3, bytes: 2_100_000_000, newest: '2026-12-22T01:00:00Z', panel: true },
+        },
+        { ...backups, id: 'b', name: 'Files', sites: ['shop.example.com'] },
+        { ...backups, id: 'c', name: 'New' },
+        { ...backups, id: 'd', name: 'Leaving', backups: 1 },
+    ];
+    act(() => root.render(<Storage connections={connections} can_manage />));
+    const rows = Array.from(document.querySelectorAll('button[aria-haspopup="dialog"]'), (row) => row.textContent);
+    expect(rows[0]).toContain('DigitalOcean Spaces, Singapore');
+    expect(rows[0]).toContain('Copies of 3 sites and Sokmo');
+    expect(rows[0]).toMatch(/2\.1\sGB, newest/);
+    expect(rows[1]).toContain('s3.example.com');
+    expect(rows[1]).toContain('Used by 1 siteshop.example.com');
+    expect(rows[2]).toContain('Not used yet');
+    expect(rows[3]).toContain('No finished copy1 backup on the way in or out');
+});
+
+it('asks before it removes one, in place of the details', () => {
+    act(() => root.render(<Storage connections={[backups]} can_manage />));
+    openDetails();
+    act(() => button('Remove')!.click());
+    expect(document.querySelectorAll('dialog[open]')).toHaveLength(1);
+    expect(document.querySelector('dialog[open]')?.textContent).toContain('Remove Backups?');
+    act(() => button('Cancel')!.click());
+    expect(document.querySelectorAll('dialog[open]')).toHaveLength(1);
+    expect(document.querySelector('dialog[open]')?.textContent).toContain('eu-west-1');
+});
+
 it('edits without the saved keys, and asks for them on a new connection', () => {
     const request = vi.spyOn(http.getClient(), 'request');
     act(() => root.render(<Storage connections={[backups]} can_manage />));
-    act(() => document.querySelector<HTMLButtonElement>('[aria-label="More actions for Backups"]')!.click());
-    act(() => Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]'))[0].click());
+    openDetails();
+    act(() => button('Edit')!.click());
     expect(field('Endpoint').value).toBe('https://s3.example.com');
     expect(field('Access key').value).toBe('');
     expect(field('Secret key').value).toBe('');
@@ -92,8 +134,8 @@ it('edits without the saved keys, and asks for them on a new connection', () => 
 it('keeps the form with the reason at its field, and can save anyway', () => {
     const put = vi.spyOn(router, 'put').mockImplementation(() => {});
     act(() => root.render(<Storage connections={[backups]} can_manage />));
-    act(() => document.querySelector<HTMLButtonElement>('[aria-label="More actions for Backups"]')!.click());
-    act(() => Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]'))[0].click());
+    openDetails();
+    act(() => button('Edit')!.click());
     expect(button('Save anyway')).toBeUndefined();
     act(() => button('Test and save')!.click());
     expect(put.mock.lastCall![1]).toMatchObject({ save_anyway: false });
@@ -112,8 +154,22 @@ it('keeps the form with the reason at its field, and can save anyway', () => {
 
 it('says which .env keys it adds and which it replaces', () => {
     const connections = [
-        { id: 'a', name: 'Files', bucket: 'acme-files', prefix: null, for_backups: false },
-        { id: 'b', name: 'Uploads', bucket: 'acme-uploads', prefix: 'shop', for_backups: false },
+        {
+            id: 'a',
+            name: 'Files',
+            endpoint: 'https://s3.example.com',
+            bucket: 'acme-files',
+            prefix: null,
+            for_backups: false,
+        },
+        {
+            id: 'b',
+            name: 'Uploads',
+            endpoint: 'https://s3.example.com',
+            bucket: 'acme-uploads',
+            prefix: 'shop',
+            for_backups: false,
+        },
     ];
     act(() =>
         root.render(
@@ -146,8 +202,22 @@ it('sends a team without a bucket to the Storage page', () => {
 });
 
 it('does not offer the storage of the backups to a site', () => {
-    const kept = { id: 'a', name: 'Backups', bucket: 'acme-files', prefix: null, for_backups: true };
-    const uploads = { id: 'b', name: 'Uploads', bucket: 'acme-uploads', prefix: null, for_backups: false };
+    const kept = {
+        id: 'a',
+        name: 'Backups',
+        endpoint: 'https://s3.example.com',
+        bucket: 'acme-files',
+        prefix: null,
+        for_backups: true,
+    };
+    const uploads = {
+        id: 'b',
+        name: 'Uploads',
+        endpoint: 'https://s3.example.com',
+        bucket: 'acme-uploads',
+        prefix: null,
+        for_backups: false,
+    };
     const show = (connections: (typeof kept)[]) =>
         act(() =>
             root.render(

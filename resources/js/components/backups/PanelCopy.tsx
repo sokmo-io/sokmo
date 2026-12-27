@@ -9,9 +9,10 @@ import { Dialog } from '@/components/Dialog';
 import { Field } from '@/components/Field';
 import { FormAlert } from '@/components/FormAlert';
 import { Icon, type IconSource } from '@/components/Icon';
-import { ArrowRight, Cloud, Plus, Shield } from '@/components/icons';
+import { ArrowRight, Plus, Shield } from '@/components/icons';
 import { Logo } from '@/components/Logo';
 import { FoldedCard } from '@/components/Phone';
+import { StorageMark } from '@/components/StorageMark';
 import { named, Picker } from '@/components/Picker';
 import { Time } from '@/components/Time';
 import { useLivePoll } from '@/hooks/useLivePoll';
@@ -28,7 +29,7 @@ const reload = ['panel_copy', 'backup_key'];
 const DAY = 86_400_000;
 
 interface Half {
-    icon: IconSource | 'logo';
+    icon: IconSource | 'logo' | 'storage';
     state: TileState;
     title: ReactNode;
     note: ReactNode;
@@ -92,7 +93,7 @@ function wordsFor(copy: PanelCopyState, storage: StorageOption[], now: number): 
             text: 'If its server is lost, your sites go on, but nobody can manage them from here.',
             halves: [
                 {
-                    icon: Cloud,
+                    icon: 'storage',
                     state: 'todo',
                     title: 'No copy yet',
                     note: bucket ? `Goes to ${bucket}` : 'Needs a storage connection',
@@ -113,7 +114,7 @@ function wordsFor(copy: PanelCopyState, storage: StorageOption[], now: number): 
             text: problem,
             halves: [
                 {
-                    icon: Cloud,
+                    icon: 'storage',
                     state: active ? 'running' : 'failed',
                     title: good ? <Time at={good.at} mode="day" prefix="Last copy: " /> : 'No copy yet',
                     note: active ? 'Sokmo tries again' : good ? `It is kept${size}` : `Goes to ${bucket}`,
@@ -140,12 +141,12 @@ function wordsFor(copy: PanelCopyState, storage: StorageOption[], now: number): 
     }
     const copied: Half = good
         ? {
-              icon: Cloud,
+              icon: 'storage',
               state: active ? 'running' : 'ok',
               title: <Time at={good.at} mode="near" prefix="Copied " />,
               note: `${bucket}${size}`,
           }
-        : { icon: Cloud, state: 'running', title: 'Making the first copy', note: `Goes to ${bucket}` };
+        : { icon: 'storage', state: 'running', title: 'Making the first copy', note: `Goes to ${bucket}` };
     if (outdated) {
         return {
             title: 'Your recovery file is too old',
@@ -176,7 +177,7 @@ function wordsFor(copy: PanelCopyState, storage: StorageOption[], now: number): 
     };
 }
 
-function Side({ half, sign }: { half: Half; sign?: 'plus' | 'arrow' }) {
+function Side({ half, endpoint, sign }: { half: Half; endpoint?: string; sign?: 'plus' | 'arrow' }) {
     return (
         <li className="contents">
             {sign && (
@@ -193,6 +194,8 @@ function Side({ half, sign }: { half: Half; sign?: 'plus' | 'arrow' }) {
                         <span className={cn(half.state === 'todo' && 'opacity-45 grayscale')}>
                             <Logo size={20} wordmark={false} />
                         </span>
+                    ) : half.icon === 'storage' ? (
+                        <StorageMark endpoint={endpoint} />
                     ) : (
                         <Icon name={half.icon} size={20} />
                     )}
@@ -382,7 +385,7 @@ export function PanelCopy({ copy, storage }: { copy: PanelCopyState; storage: St
                 aria-label="What a new server needs"
                 className="flex flex-col @min-[44rem]:flex-row @min-[44rem]:items-center @min-[44rem]:gap-4"
             >
-                <Side half={first} />
+                <Side half={first} endpoint={(copy.storage ?? storage[0])?.endpoint} />
                 <Side half={second} sign="plus" />
                 <Side half={third} sign="arrow" />
             </ul>
