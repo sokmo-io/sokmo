@@ -1616,12 +1616,15 @@ pub async fn agree_to_app_key(user: &User, site: &mut Site) -> laravel::Result<(
     if site.app_key_kept_at.is_none() {
         return Ok(());
     }
-    update!(site {
-        app_key_kept_at: None::<Timestamp>
+    db::transaction(async |_| {
+        update!(site {
+            app_key_kept_at: None::<Timestamp>
+        })
+        .await?;
+        AuditLog::for_team(user, site.team_id, "site.app_key.keep", &site.domain, "succeeded", None).await?;
+        Ok(())
     })
-    .await?;
-    AuditLog::for_team(user, site.team_id, "site.app_key.keep", &site.domain, "succeeded", None).await?;
-    Ok(())
+    .await
 }
 
 /// The connection broke while `.env` was on its way. Its text is ours, so it can be shown.

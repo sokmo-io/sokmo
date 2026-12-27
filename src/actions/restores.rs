@@ -634,8 +634,10 @@ async fn locked(id: u64) -> laravel::Result<Option<(Server, Site, BackupRestore)
 }
 
 async fn begin(restore: &mut BackupRestore, status: RestoreStatus) -> laravel::Result<()> {
+    let switches = RestoreStatus::SWITCHES.contains(&status);
     update!(restore {
         status,
+        switch_asked_at: switches.then(|| laravel::now().timestamp()),
         job_id: None::<Uuid>,
         claimed_at: None::<Timestamp>,
         sent_at: None::<Timestamp>,
@@ -695,17 +697,26 @@ pub async fn move_along() -> laravel::Result<()> {
         .get()
         .await?;
     for restore in open {
-        if restore.site_id.is_none() || restore.server_id.is_none() {
-            // The copies went with the database, or the panel no longer reaches them.
-            Box::pin(forget(restore)).await?;
-        } else if restore_tests::too_late(&restore) {
-            // Said from here, because the queue may be what does not run.
-            Box::pin(settle(&restore, End::Failed(restore_tests::never_started(&restore)))).await?;
-        } else if Box::pin(call_off_late_switch(&restore)).await? {
-            // The same.
-        } else if RestoreStatus::MOVING.contains(&restore.status) {
-            MoveRestore { restore_id: restore.id }.dispatch().await?;
+        let restore_id = restore.id;
+        // One restore's trouble must not keep the others waiting.
+        if let Err(error) = Box::pin(move_one(restore)).await {
+            tracing::error!(restore_id, %error, "could not go on with a restore");
         }
+    }
+    Ok(())
+}
+
+async fn move_one(restore: BackupRestore) -> laravel::Result<()> {
+    if restore.site_id.is_none() || restore.server_id.is_none() {
+        // The copies went with the database, or the panel no longer reaches them.
+        Box::pin(forget(restore)).await?;
+    } else if restore_tests::too_late(&restore) {
+        // Said from here, because the queue may be what does not run.
+        Box::pin(settle(&restore, End::Failed(restore_tests::never_started(&restore)))).await?;
+    } else if Box::pin(call_off_late_switch(&restore)).await? {
+        // The same.
+    } else if RestoreStatus::MOVING.contains(&restore.status) {
+        MoveRestore { restore_id: restore.id }.dispatch().await?;
     }
     Ok(())
 }
@@ -718,7 +729,7 @@ fn switch_deadline() -> Timestamp {
 fn late_switch(restore: &BackupRestore) -> bool {
     RestoreStatus::SWITCHES.contains(&restore.status)
         && restore.job_id.is_none()
-        && restore.updated_at <= switch_deadline()
+        && restore.switch_asked_at.is_none_or(|at| at <= switch_deadline())
 }
 
 /// Returns whether it was too late for this one.
@@ -967,7 +978,11 @@ async fn send(remote: &dyn Remote, resolver: &Resolver, restore: &mut BackupRest
     let mut expected = BackupRestore::query()
         .filter(BackupRestore::id.eq(id) & BackupRestore::status.eq(restore.status) & BackupRestore::job_id.is_null());
     if RestoreStatus::SWITCHES.contains(&restore.status) {
-        expected = expected.filter(BackupRestore::updated_at.gt(switch_deadline()));
+        // It can have been called off meanwhile, and a person asked again.
+        expected = expected.filter(
+            BackupRestore::switch_asked_at.gt(switch_deadline())
+                & BackupRestore::switch_asked_at.eq(restore.switch_asked_at),
+        );
     }
     let running = match restore.status {
         RestoreStatus::Queued => RestoreStatus::Restoring,
@@ -1585,12 +1600,13 @@ fn compare(restore: &BackupRestore, beside: &Beside, comes: Option<&str>, goes: 
     })
 }
 
-/// This restore, if nothing has changed about its job meanwhile.
+/// This restore, if nothing has changed about its job meanwhile, and it is no later switch of the same copy.
 fn still(restore: &BackupRestore) -> db::Builder<BackupRestore> {
     BackupRestore::query().filter(
         BackupRestore::id.eq(restore.id)
             & BackupRestore::status.eq(restore.status)
-            & BackupRestore::job_id.eq(restore.job_id),
+            & BackupRestore::job_id.eq(restore.job_id)
+            & BackupRestore::switch_asked_at.eq(restore.switch_asked_at),
     )
 }
 
@@ -1674,8 +1690,11 @@ async fn settle(seen: &BackupRestore, end: End) -> laravel::Result<bool> {
             status => status,
         };
         // Who saw no job cannot say how the one of now ended.
-        let same =
-            |restore: &BackupRestore| begun(restore.status) == begun(seen.status) && restore.job_id == seen.job_id;
+        let same = |restore: &BackupRestore| {
+            begun(restore.status) == begun(seen.status)
+                && restore.job_id == seen.job_id
+                && restore.switch_asked_at == seen.switch_asked_at
+        };
         let Some(restore) = current.filter(same) else {
             return Ok(false);
         };
