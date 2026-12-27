@@ -35,6 +35,20 @@ interface Plan {
     repeated: boolean;
     release_unknown: boolean;
     builds_on?: BuildsOn;
+    /** The release has to answer on its server before visitors get it. */
+    tries_first: boolean;
+}
+
+/** What happens before visitors get the release. A small server has no room for the trial. */
+function beforeTheSwitch(plan: Plan): string {
+    if (plan.builds_on !== 'server') {
+        return plan.tries_first
+            ? 'Sokmo tries the release first, if the server has room for that.'
+            : 'Sokmo switches releases before checking health.';
+    }
+    const visitors = plan.live_sha ? ' Visitors stay on the live release until then.' : '';
+    const trial = plan.tries_first ? ' Then Sokmo tries the release, if the server has room for that.' : '';
+    return `${plan.server} builds it first.${visitors}${trial}`;
 }
 
 const eventName = 'sokmo:preview-deploy';
@@ -178,9 +192,7 @@ export function DeployDialog() {
                                 : plan.release_unknown
                                   ? 'The live release is unknown. Check the server before deploying.'
                                   : 'This is the first deploy.'}{' '}
-                        {plan.builds_on === 'server'
-                            ? `${plan.server} builds it first.${plan.live_sha ? ' Visitors stay on the live release until then.' : ''}`
-                            : 'Sokmo switches releases before checking health.'}
+                        {beforeTheSwitch(plan)}
                     </p>
                 </div>
             ) : (

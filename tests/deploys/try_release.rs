@@ -99,7 +99,6 @@ async fn run(app: &Application, deployment: &Deployment) -> laravel::Result<(Dep
 
 #[laravel::test]
 async fn only_a_php_site_with_an_agent_that_can_gets_the_step(app: Application) -> laravel::Result<()> {
-    let _ = app;
     let _queue = queue::fake();
     for (runtime, agent, tried) in [
         (Runtime::Php, "0.16.0", true),
@@ -108,6 +107,15 @@ async fn only_a_php_site_with_an_agent_that_can_gets_the_step(app: Application) 
         (Runtime::Go, "0.16.0", false),
     ] {
         let (user, site, releases) = shop(runtime, agent).await?;
+        let plan = app
+            .get(format!(
+                "/sites/{}/deploy?release_id={}",
+                site.public_id, releases[1].id
+            ))
+            .acting_as(&user)
+            .await
+            .json();
+        assert_eq!(plan["tries_first"], tried, "{runtime:?} {agent}: {plan}");
         let deploy = deployments::deploy(&site, &releases[1], Trigger::Manual, Actor::User(&user)).await?;
         let expected: Vec<_> = DEPLOY
             .into_iter()
