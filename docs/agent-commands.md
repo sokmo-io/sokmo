@@ -16,7 +16,7 @@ The agent does not know which of these called. "Called by" says who does it in o
 
 - **Root.** The commands of the panel and of the units stop when they do not run as root. They drop every environment variable, set a fixed `PATH` and work from `/`. `build fetch` is the other way round: it runs inside a build, and refuses to run as root.
 - **Size.** It reads its input up to a limit and refuses more: 64 KiB, but 1 MiB for `job start`, `build start` and `visitors apply`, and 256 KiB for `site remove` and `db remote`. `journal … follow` and `log … follow` read no input: it stays open for as long as somebody watches.
-- **Form.** Requests are JSON on standard input, except for four commands. `site pg-ca` and `site database-ca` read the certificate itself, `site command` reads the text of the command, and `build fetch` reads one line with an address, at most 8 KiB. An unknown field is refused, and so is input for a command that takes none.
+- **Form.** Requests are JSON on standard input, except for four commands. `site pg-ca` and `site database-ca` read the certificate itself, `site command` reads the text of the command, and both forms of `build fetch` read one line with an address, at most 8 KiB. An unknown field is refused, and so is input for a command that takes none.
 - **Owner.** `--owner <public ID>` can stand before `unit`, `site owner`, `site remove`, `site keys`, `site release`, `site try`, `site command`, `site pg-ca`, `site database-ca`, `db create`, `db login`, `db failures`, `protection apply` and `redis status`. When the number belongs to another site, the command changes nothing and says "The server has another site under this number". Before any other command it is refused. The panel sends it to every agent from 0.17.0 on.
 - **Role.** On a database server, the commands for sites are refused. `db remote` works only there.
 
@@ -173,6 +173,7 @@ A job runs in a systemd unit of its own and goes on without the panel. [Jobs on 
 | `build take <id>` | Panel, in a deploy | Nothing, it prints the packed release | The form of the ID, and that it is a plain file. No lock | Safe until `build drop`, or until another build starts more than 24 hours later. After that it fails, and the site has to be built again |
 | `build drop <id>` | Panel, in a deploy | Removes the packed release | The form of the ID. No lock | Safe, no change |
 | `build fetch` | A step of a build, as the user of builds | Unpacks the code of one commit into the folder of the build | That it does not run as root. That its input is one address of code and nothing else. Each path and link in the archive stays inside. At most 1 GiB and 100,000 files | **Not safe in a folder with other files.** A download that breaks off empties the folder before the next try. Each build has a new folder |
+| `build fetch frontend` | The same, when a later step builds the frontend | The same, also for an app whose `package.json` has a build script | The same | The same |
 
 ### Kinds of jobs
 

@@ -1368,7 +1368,7 @@ it('says in plain words that the bucket refused a copy, and leaves other errors 
 
 it('knows the words of a refusal as the server writes them', () => {
     const read = (file: string) => readFileSync(file, 'utf8');
-    expect(read('crates/sokmo-engine/src/job.rs')).toContain(`"${uploadRefused}"`);
+    expect(read('crates/sokmo-engine/src/job/problem.rs')).toContain(`"${uploadRefused}"`);
     const storage = read('src/services/object_storage.rs');
     const verbs = ['write to', 'read from', 'list the uploads in', 'delete from'];
     for (const verb of verbs) expect(storage).toContain(`=> "${verb}"`);

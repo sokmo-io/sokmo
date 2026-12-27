@@ -204,6 +204,7 @@ pub fn build(
             sign_in: site.composer_auth.as_deref().cloned(),
             install: commands.and_then(|commands| commands.install.clone()),
             used_mib,
+            frontend: None,
         }),
         limits: JobLimits {
             memory_mib,

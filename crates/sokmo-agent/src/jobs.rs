@@ -718,10 +718,10 @@ impl<H: Host> Jobs<'_, H> {
             }
             JobWork::Build(work) => {
                 build::known(self.host, work)?;
-                build::prepare(self.host, self.root())?;
+                build::prepare(self.host, self.root(), work.frontend.is_some())?;
                 return build::keep(self.host, self.root(), work);
             }
-            JobWork::SetComposer { .. } => return build::prepare(self.host, self.root()),
+            JobWork::SetComposer { .. } => return build::prepare(self.host, self.root(), false),
             JobWork::SetRedis { site, owner, .. } | JobWork::RemoveRedis { site, owner } => {
                 return redis::check(self.host, *site, owner);
             }
