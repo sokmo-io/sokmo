@@ -8,7 +8,7 @@ Once a week Sokmo [restores the newest one as a test](#the-weekly-restore-test).
 
 1. **Connect a bucket** under **Storage**. Use a bucket for backups only, and a key that reaches only that bucket. Use one key for backups and another one for the files of your apps: Sokmo gives a site no storage that your backups need, also not the same bucket with another key.
 
-   The address of the storage must be public and start with `https://`. DigitalOcean Spaces also work from a droplet, which reaches them through DigitalOcean's private network. For storage in your own network, set `SOKMO_STORAGE_ALLOW_PRIVATE_ENDPOINTS=true` in the panel's `.env`. Everyone who may connect a bucket can then point the panel at that network.
+   The address of the storage must be public and start with `https://`. DigitalOcean can give a droplet a private address for its Spaces, and Sokmo accepts that one too. For storage in your own network, set `SOKMO_STORAGE_ALLOW_PRIVATE_ENDPOINTS=true` in the panel's `.env`. Everyone who may connect a bucket can then point the panel at that network, also over `http://` without encryption.
 2. **Save the backup key.** The owner of the team downloads it under **Backups**. Keep the file away from your servers, such as in a password manager. No backup starts before this.
 3. **Use the Sokmo agent.** A server that Sokmo still reaches as root cannot make backups. The panel names it under **Backups**, with a button to switch. It needs sokmo-agent 0.12.0 or later, which servers install within a day. For a database in MySQL it needs 0.15.0, and for MariaDB 0.17.0.
 
