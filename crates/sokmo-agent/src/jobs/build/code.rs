@@ -11,9 +11,9 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use flate2::read::GzDecoder;
-use sokmo_engine::job::JobProblem;
+use sokmo_engine::{build::is_code_address, job::JobProblem};
 
 /// What the code may be after unpacking.
 #[derive(Clone, Copy)]
@@ -55,12 +55,13 @@ pub fn problem(code: Option<i32>) -> JobProblem {
 
 /// Reads curl's settings with the address from standard input.
 pub fn fetch() -> Result<i32> {
-    let mut settings = Vec::new();
-    io::stdin().lock().take(8192).read_to_end(&mut settings)?;
+    let mut settings = String::new();
+    io::stdin().lock().take(8192).read_to_string(&mut settings)?;
+    ensure!(only_an_address(&settings), "This is not an address of code");
     let folder = Path::new(".");
     let mut waits = WAITS.iter();
     let result = loop {
-        match download(&settings, folder)? {
+        match download(settings.as_bytes(), folder)? {
             Err(JobProblem::CodeFailed) => {}
             result => break result,
         }
@@ -82,6 +83,20 @@ pub fn fetch() -> Result<i32> {
             .find(|(_, known)| *known == problem)
             .map_or(1, |(code, _)| *code),
     })
+}
+
+/// The address in curl's settings, where a server's list of programs does not show it.
+pub fn settings(address: &str) -> String {
+    format!("url = \"{address}\"\n")
+}
+
+/// Any other setting could write a file. An update can put another version of the agent on the other end, so
+/// both keep to this one line.
+fn only_an_address(settings: &str) -> bool {
+    settings
+        .strip_prefix("url = \"")
+        .and_then(|rest| rest.strip_suffix("\"\n"))
+        .is_some_and(is_code_address)
 }
 
 fn download(settings: &[u8], folder: &Path) -> Result<Result<Unpacked, JobProblem>> {

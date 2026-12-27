@@ -2268,6 +2268,13 @@ is older than the version it needs and records each update in the Diary.
 
 Each published version is also a [release on GitHub](https://github.com/sokmo-io/sokmo/releases).
 
+### 0.18.0 — 2026-12-27
+
+- A security repair. The internal command that gets the code of a build no longer runs as root, and it takes one address
+  and nothing else. Before, whoever held the key of the panel for a server could use it to write files there as root.
+  Servers install this version by themselves within a day. To have it at once, run
+  `sudo apt-get update && sudo apt-get install --only-upgrade sokmo-agent`.
+
 ### 0.17.0 — 2026-12-27
 
 - A new database in PostgreSQL is always in UTF-8. When PostgreSQL itself was made in another encoding, the database gets

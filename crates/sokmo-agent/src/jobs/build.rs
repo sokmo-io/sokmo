@@ -617,7 +617,7 @@ impl<H: Host> Running<'_, '_, H> {
             command: ["/usr/sbin/sokmo-agent", "build", "fetch"].map(String::from).to_vec(),
             ..Step::default()
         };
-        let settings = format!("url = \"{}\"\n", work.code);
+        let settings = code::settings(&work.code);
         let ended = self.step(&fetch, sandbox, watch, settings.as_bytes())?;
         if ended.code != Some(0) {
             return Ok(Some(code::problem(ended.code)));
