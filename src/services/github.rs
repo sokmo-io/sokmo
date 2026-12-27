@@ -5,6 +5,8 @@
 
 mod code;
 pub mod compare;
+mod connection;
+pub use connection::Connection;
 mod discovery;
 pub use discovery::{BUILD_FILE, Catalog, Detection, FirstBuild, ONLY_THE_TOP};
 mod repositories;

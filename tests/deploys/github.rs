@@ -610,6 +610,143 @@ async fn registering_the_app_checks_the_state_and_stores_secrets_encrypted(app: 
     Ok(())
 }
 
+/// What the page gets about the app after it is there.
+async fn connection(app: &Application, user: &app::models::User) -> Value {
+    let page = app.get("/github").acting_as(user).await;
+    page.assert_ok().assert_inertia().missing("github");
+    let loaded = page.assert_inertia().load_deferred_props().await;
+    loaded.page().props["github"].clone()
+}
+
+#[laravel::test]
+async fn the_page_shows_the_repositories_and_their_sites(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    support::github_app(&team).await?;
+    for (repository, repository_id) in [
+        ("Acme-Labs/Shop", None),
+        ("acme-labs/shop", Some(1)),
+        // Renamed since the site was made.
+        ("acme-labs/old-shop", Some(1)),
+        // Another repository had this name before.
+        ("acme-labs/docs", Some(41)),
+    ] {
+        let mut site = Site::factory().recycle(&team).create().await?;
+        update!(site {
+            repository: repository,
+            repository_id: repository_id
+        })
+        .await?;
+    }
+    let (_, other) = support::owner().await?;
+    let mut theirs = Site::factory().recycle(&other).create().await?;
+    update!(theirs {
+        repository: "acme-labs/docs"
+    })
+    .await?;
+    let repositories = [("shop", 1), ("docs", 2)].map(|(name, id)| {
+        json!({ "id": id, "full_name": format!("acme-labs/{name}"), "private": true, "default_branch": "main", "owner": { "type": "Organization" } })
+    });
+    let http = Arc::new(FakeHttpClient::new());
+    http.always(
+        "/app/installations/77",
+        200,
+        json!({ "id": 77, "app_id": 4242, "account": { "login": "acme-labs", "id": 1, "type": "Organization" }, "repository_selection": "selected", "permissions": { "contents": "read" } }).to_string(),
+    )
+    .always("/access_tokens", 201, r#"{"token":"ghs_test","expires_at":"2026-12-19T12:00:00Z"}"#)
+    .always(
+        "/installation/repositories",
+        200,
+        json!({ "total_count": 2, "repositories": repositories }).to_string(),
+    );
+    app.swap(GitHub::fake(Arc::clone(&http)));
+
+    let shown = connection(&app, &user).await;
+    assert_eq!(
+        shown,
+        json!({
+            "state": "installed",
+            "account": "acme-labs",
+            "repositories": [{ "full_name": "acme-labs/docs", "sites": 0 }, { "full_name": "acme-labs/shop", "sites": 3 }],
+            "permissions": { "contents": "read" },
+        }),
+        "only the sites of this team, by the id of the repository"
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_app_that_github_does_not_know_was_deleted(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let mut stored = support::github_app(&team).await?;
+    let http = Arc::new(FakeHttpClient::new());
+    let gone = r#"{"message":"Integration not found"}"#;
+    http.always("api.github.com/app", 404, gone);
+    app.swap(GitHub::fake(Arc::clone(&http)));
+    assert_eq!(connection(&app, &user).await, json!({ "state": "deleted" }));
+
+    // The app is there, and somebody removed it from the account.
+    http.always("api.github.com/app", 200, "{}")
+        .always("/app/installations/77", 404, gone);
+    assert_eq!(connection(&app, &user).await, json!({ "state": "not_installed" }));
+
+    // Neither an error nor silence says that the app is gone.
+    for status in [401, 403, 500, 503] {
+        http.always("api.github.com/app", status, "{}");
+        assert_eq!(connection(&app, &user).await, json!({ "state": "unknown" }), "{status}");
+    }
+
+    http.always("api.github.com/app", 200, "{}").hold("api.github.com/app");
+    app.swap(GitHub::fake(Arc::clone(&http)).answering_within(std::time::Duration::from_millis(200)));
+    let asked = tokio::time::timeout(std::time::Duration::from_secs(10), connection(&app, &user)).await;
+    assert_eq!(
+        asked.expect("the page waits only for a moment"),
+        json!({ "state": "unknown" })
+    );
+    http.let_go();
+
+    // Before the repositories are chosen there is only the app to ask for.
+    update!(stored {
+        installation_id: None::<u64>
+    })
+    .await?;
+    http.always("api.github.com/app", 404, gone);
+    assert_eq!(connection(&app, &user).await, json!({ "state": "deleted" }));
+    assert_eq!(
+        GitHubApp::query().count().await?,
+        1,
+        "the panel removes nothing by itself"
+    );
+    Ok(())
+}
+
+/// GitHub leads there after a change of the repositories, also when it did not start in the panel.
+#[laravel::test]
+async fn a_change_of_the_repositories_on_github_is_no_expired_link(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let stored = support::github_app(&team).await?;
+    for (id, error) in [(77, false), (78, true)] {
+        let back = app
+            .get(format!(
+                "/settings/github/installed?installation_id={id}&setup_action=update"
+            ))
+            .acting_as(&user)
+            .await;
+        back.assert_redirect_to("/github");
+        let page = app.get("/github").acting_as(&user).with_cookies_from(&back).await;
+        assert_eq!(
+            page.assert_inertia()
+                .page()
+                .flash
+                .get("error")
+                .is_some_and(|text| !text.is_null()),
+            error,
+            "{id}"
+        );
+        assert_eq!(GitHubApp::find_or_fail(stored.id).await?.installation_id, Some(77));
+    }
+    Ok(())
+}
+
 #[laravel::test]
 async fn the_manifest_state_survives_a_refresh(app: Application) -> laravel::Result<()> {
     let (user, _) = support::owner().await?;

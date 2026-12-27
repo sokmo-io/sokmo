@@ -1362,6 +1362,18 @@ export interface GitHubAppSummary {
     installed: boolean;
 }
 
+/** What GitHub says about the team's app now. */
+export type GitHubConnection =
+    | { state: 'deleted' | 'not_installed' | 'unknown' }
+    | {
+          state: 'installed';
+          /** The person or organization that has the repositories. */
+          account: string;
+          repositories: Array<{ full_name: string; sites: number }>;
+          /** What the account allowed the app, such as `contents` to `read`. */
+          permissions: Record<string, string>;
+      };
+
 export interface GitHubShowPageProps {
     app?: GitHubAppSummary | null;
     /** The app manifest as a JSON string, posted to GitHub as the `manifest` field. */
@@ -1371,6 +1383,10 @@ export interface GitHubShowPageProps {
     webhook_url: string;
     /** Owners and admins change settings; when false, owner/admin-only actions are hidden. */
     can_manage: boolean;
+    /** The organization that a link to this page named. */
+    organization?: string | null;
+    /** Comes after the page, and only with an app. */
+    github?: GitHubConnection;
     errors?: Partial<Record<'organization' | 'state' | 'code' | 'installation_id', string>>;
 }
 

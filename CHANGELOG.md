@@ -7,6 +7,11 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**The GitHub page says where you are.** It asks whose repositories you deploy, an organization or your own account, and
+shows the one step that is next. When GitHub is connected, you see the repositories that Sokmo reads and which have a
+site. An app that was deleted or removed on GitHub is noticed when you open the page, and a new app gets a name that is
+not cut in the middle ([#987](https://github.com/sokmo-io/sokmo/issues/987)).
+
 **The second factor is one clear step.** An owner or admin without one no longer lands on a settings page where every
 menu item leads back to it. They see one page with two ways, Touch ID or a passkey first and an app on the phone second,
 save the recovery codes, and go on to the page they asked for

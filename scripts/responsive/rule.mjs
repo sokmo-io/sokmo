@@ -87,7 +87,16 @@ export const exceptions = [
         why: 'A step on a line stands in a ring, so that the line ends at it.',
         fact: /^tile: size/,
         value: /round$/,
-        in: ['BuildTrack', 'ConnectSteps', 'StepTimeline', 'WhereItStopsCard', 'ReleaseTrack', 'Steps', 'Cut'],
+        in: [
+            'BuildTrack',
+            'ConnectSteps',
+            'StepTimeline',
+            'WhereItStopsCard',
+            'ReleaseTrack',
+            'Steps',
+            'StepsFoot',
+            'Cut',
+        ],
     },
     {
         why: 'The things in a picture of servers or places are drawn larger than a tile in a row.',
