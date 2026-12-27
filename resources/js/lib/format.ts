@@ -423,7 +423,8 @@ export function formatNear(value: string, now: Date = new Date()): string {
     }
     const days = daysBetween(date, now);
     const time = formatTime(value);
-    const past = date.getTime() <= now.getTime();
+    // What began just now is not ahead: the clock of a page moves on only now and then.
+    const past = date.getTime() <= now.getTime() + 2 * 60_000;
     if (days === 0) {
         return `${past ? (date.getHours() < 12 ? 'this morning' : 'today') : date.getHours() < 6 ? 'tonight' : 'today'} ${time}`;
     }

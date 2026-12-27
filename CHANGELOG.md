@@ -7,6 +7,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**A backup or restore goes on about two minutes after the panel is back, when the panel's server lost its power in the
+middle.** Before, that could take 31 minutes at its start and 13 minutes later on. No other backup of that server could
+start until then, and the page gave a wrong reason ([#1074](https://github.com/sokmo-io/sokmo/issues/1074)).
+
 **"Get told when Sokmo is down" takes the place of "Sign of life".** It is one row below the alert channels. Its dialog shows with
 a picture who warns you then, and says in three steps how to set it up
 ([#1069](https://github.com/sokmo-io/sokmo/issues/1069)).

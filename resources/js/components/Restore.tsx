@@ -313,7 +313,7 @@ function sentence(restore: Restore): ReactNode {
     }
     switch (restore.status) {
         case 'queued':
-            return 'Starts soon. Another job on the server goes first.';
+            return 'Waiting to start. Another job on the server can go first.';
         case 'restoring':
             return 'The server fills a new database. The site keeps using its own.';
         case 'ready':

@@ -24,7 +24,7 @@ use super::status_report::array;
 use super::{
     agent_updates, backup_plans,
     backup_seals::{self, File},
-    database_programs, php_versions, restore_tests, restores, server_builds, site_data, storage,
+    claims, database_programs, php_versions, restore_tests, restores, server_builds, site_data, storage,
 };
 use crate::jobs::{FollowBackup, StartBackup};
 use crate::models::{
@@ -367,18 +367,10 @@ async fn waits_for_quiet(backup: &Backup) -> laravel::Result<bool> {
     Ok(recent.is_some())
 }
 
-/// Before this, a worker that took a backup is gone.
-fn lost() -> Timestamp {
-    laravel::now()
-        .minus(StartBackup::TIMEOUT_MINUTES.minutes())
-        .minus(1.minute())
-        .timestamp()
-}
-
 /// Whether a server works on a backup, or is about to. One that only waits for storage is not its
 /// business any more.
 pub(super) async fn busy(server_id: u64) -> laravel::Result<bool> {
-    let taken = Backup::status.eq(BackupStatus::Queued) & Backup::claimed_at.ge(lost());
+    let taken = Backup::status.eq(BackupStatus::Queued) & Backup::claimed_at.ge(claims::lost());
     Backup::query()
         .filter(Backup::server_id.eq(server_id))
         .filter((Backup::status.eq(BackupStatus::Running) & Backup::job_ended_at.is_null()) | taken)
@@ -396,7 +388,7 @@ enum Claim {
 /// Takes a waiting backup if nothing is in its way. The locks and their order are those of a new
 /// deploy, so a deploy sees this backup or this sees the deploy.
 async fn claim(id: u64) -> laravel::Result<Claim> {
-    let lost = lost();
+    let lost = claims::lost();
     db::transaction(async |_| {
         let waiting = Backup::query().find(id).await?;
         let Some((server_id, site_id)) = waiting.and_then(|backup| Some((backup.server_id?, backup.site_id?))) else {
@@ -450,7 +442,7 @@ async fn claim(id: u64) -> laravel::Result<Claim> {
             return Ok(Claim::Waits);
         }
         update!(backup {
-            claimed_at: Some(laravel::now().timestamp())
+            claimed_at: Some(claims::time())
         })
         .await?;
         Ok(Claim::Taken(Box::new(backup)))
@@ -460,7 +452,7 @@ async fn claim(id: u64) -> laravel::Result<Claim> {
 
 /// Starts a waiting backup on its server. Returns whether a job may be running there now.
 pub async fn start(remote: &dyn Remote, resolver: &Resolver, id: u64) -> laravel::Result<bool> {
-    let mut backup = match Box::pin(claim(id)).await? {
+    let backup = match Box::pin(claim(id)).await? {
         Claim::Taken(backup) => *backup,
         Claim::Waits => return Ok(false),
         Claim::Over => {
@@ -468,6 +460,47 @@ pub async fn start(remote: &dyn Remote, resolver: &Resolver, id: u64) -> laravel
             return Ok(false);
         }
     };
+    let mut mine = Mine {
+        id,
+        times: claims::Times::new(backup.claimed_at),
+    };
+    let work = Box::pin(start_taken(remote, resolver, backup));
+    let Some(started) = claims::hold(&mut mine, work).await else {
+        tracing::warn!(backup_id = id, "another worker took over the start of a backup");
+        return Ok(false);
+    };
+    started
+}
+
+/// The claim of the worker that makes this start.
+struct Mine {
+    id: u64,
+    times: claims::Times,
+}
+
+impl claims::Claim for Mine {
+    async fn renew(&mut self) -> laravel::Result<bool> {
+        if self.times.too_old() {
+            return Ok(false);
+        }
+        let now = Some(claims::time());
+        let waiting = Backup::query().filter(Backup::id.eq(self.id) & Backup::status.eq(BackupStatus::Queued));
+        let known = Backup::claimed_at.eq(self.times.at) | Backup::claimed_at.eq(self.times.sent);
+        self.times.sent = now;
+        let renewed = update!(waiting.clone().filter(known) {
+            claimed_at: now
+        })
+        .await?;
+        if won(renewed, waiting.clone().filter(Backup::claimed_at.eq(now))).await? {
+            self.times.at = now;
+            return Ok(true);
+        }
+        Ok(!waiting.filter(Backup::claimed_at.is_not_null()).exists().await?)
+    }
+}
+
+async fn start_taken(remote: &dyn Remote, resolver: &Resolver, mut backup: Backup) -> laravel::Result<bool> {
+    let id = backup.id;
     // An earlier start that was cut off can have opened an upload.
     if backup.upload_open {
         backup.load(Backup::storage_connection).await?;

@@ -299,7 +299,7 @@ export function waitingFor(backup: Backup) {
             </>
         );
     }
-    return 'Starts soon. A deploy or another backup on the same server goes first.';
+    return 'Waiting to start. A deploy of this site or another backup on the server can go first.';
 }
 
 /** What a press on a copy opens. Only one of these is open at a time. */
