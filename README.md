@@ -16,8 +16,18 @@ Applications run as systemd services behind Nginx or Caddy, without containers. 
 
 [Website](https://sokmo.io) · [User guide](https://sokmo.io/docs/) · [Developer documentation](docs/README.md) · [Roadmap](docs/roadmap.md) · [Changelog](CHANGELOG.md)
 
-> [!WARNING]
-> Sokmo is under development and is not ready for production. The first public release will be v0.2.
+> [!NOTE]
+> v0.2 is the first public release. Try Sokmo with a site that is not important first, and keep backups that you have restored once.
+
+## Install
+
+On an empty x86-64 server with Ubuntu 24.04 or 26.04, for the panel only:
+
+```shell
+curl -fsSL https://sokmo.io/install.sh | sudo bash
+```
+
+[The guide](https://sokmo.io/docs/empty-server-to-first-site) goes from there to the first site.
 
 ## Features
 
@@ -50,7 +60,7 @@ If the health check fails, Sokmo restores the previous release, unless the serve
 
 ## Running Sokmo locally
 
-The installer will be available with v0.2. To run Sokmo from source, you need Rust 1.99 or later, Node.js 24.11 or later and PostgreSQL.
+To look around with demo data, run Sokmo from source. You need Rust 1.99 or later, Node.js 24.11 or later and PostgreSQL.
 
 ```shell
 git clone https://github.com/sokmo-io/sokmo.git
