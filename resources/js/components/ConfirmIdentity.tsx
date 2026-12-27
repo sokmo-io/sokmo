@@ -138,7 +138,7 @@ function ConfirmForm({ id, methods, reason, also }: { id: number; methods: strin
             setBusy(false);
             setError(
                 reason.newPasskey && (problem as Error).name !== 'Error'
-                    ? 'No passkey was used. This step needs one you already have. The new one comes after it.'
+                    ? 'No passkey was used. Try one you already have, or choose another way.'
                     : passkeyError(problem),
             );
         }
@@ -198,7 +198,7 @@ function ConfirmForm({ id, methods, reason, also }: { id: number; methods: strin
                             >
                                 <Fingerprint size={20} />
                             </span>
-                            <p className="text-[12.5px] leading-[18px] text-pretty text-fg-2">
+                            <p className="min-w-0 text-[12.5px] leading-[18px] text-pretty text-fg-2 [overflow-wrap:anywhere]">
                                 {busy
                                     ? 'Answer the question of your device.'
                                     : reason.newPasskey

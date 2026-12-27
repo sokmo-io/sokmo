@@ -234,7 +234,10 @@ it('says that a new passkey comes after one that the account has', async () => {
     expect(dialog().textContent).toContain('You save the new one after this step.');
     expect(dialog().textContent).toContain('Use a passkey you already have: “Chrome on macOS”.');
     await act(async () => button('Continue with passkey')!.click());
-    expect(dialog().textContent).toContain('No passkey was used. This step needs one you already have.');
+    expect(dialog().textContent).toContain('Try one you already have, or choose another way.');
+    await act(async () => button('Use your password')!.click());
+    await answerWith('right');
+    expect(confirmed).toBe(true);
 });
 
 it('asks for no passkey that an account with only a password does not have', async () => {
