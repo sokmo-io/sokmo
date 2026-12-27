@@ -106,11 +106,7 @@ function RecoveryCodesLeft({ state }: { state: TwoFactorState }) {
                 icon="token"
                 description="one-time codes for your second step"
             >
-                {state.enabled && (
-                    <span className="ml-auto">
-                        <StatusPill tone={low ? 'warn' : 'ok'}>{left} left</StatusPill>
-                    </span>
-                )}
+                {state.enabled && <StatusPill tone={low ? 'warn' : 'ok'}>{left} left</StatusPill>}
             </CardHeader>
             {state.enabled ? (
                 <div className="flex flex-col gap-3 px-4 pb-4">
@@ -195,7 +191,7 @@ function TwoFactorHeader({ title = 'Authenticator app', state }: { title?: strin
             title={title}
             description="a code from your phone after the password"
         >
-            <span className="ml-auto">{state}</span>
+            {state}
         </CardHeader>
     );
 }
