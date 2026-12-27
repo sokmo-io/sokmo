@@ -96,7 +96,7 @@ The same in every Sokmo repository. SOLID, DRY, KISS and clean code, as far as t
 - **One place for a rule.** Whether a site can have its first deploy is decided in `check_set_up` (`src/actions/deployments.rs`), and everything else asks it.
 - **Dependencies go one way.** Routes, handlers, actions, then models and services. `crates/sokmo-engine` knows nothing of the panel.
 - **Wrong states cannot be written.** `RestoreStatus` in `src/models/backup_restore.rs`.
-- **Derive, do not copy.** The temporary address in `pages/Sites/Create.tsx` comes from the name and the server; only the choice to use it is saved.
+- **Derive, do not copy.** The temporary address in `components/new-site/useNewSite.ts` comes from the name and the server; only the choice to use it is saved.
 - **An error is never a good answer.** `has_commit` in `crates/sokmo-github/src/client.rs` fails for an answer that nobody knows. `move_along` in `src/actions/backups.rs` logs a failure and goes on with the next backup.
 - **Small parts that fit together.** A tab, a dialog or a step can be read and tested alone, such as `hooks/useSurface.ts` below every dialog.
 - **Moving code.** Compare the pages before and after with the same data on a phone and a desktop, and the number of queries.
