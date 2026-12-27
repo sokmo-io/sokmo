@@ -55,10 +55,10 @@ impl PackageManager {
         }
     }
 
-    /// The files that hold the exact versions of the packages.
+    /// The files that hold the exact versions of the packages, the one first that counts when both are there.
     pub fn lock_files(self) -> &'static [&'static str] {
         match self {
-            Self::Npm => &["package-lock.json", "npm-shrinkwrap.json"],
+            Self::Npm => &["npm-shrinkwrap.json", "package-lock.json"],
             Self::Pnpm => &["pnpm-lock.yaml"],
             Self::Yarn => &["yarn.lock"],
             Self::Bun => &["bun.lock", "bun.lockb"],
@@ -107,28 +107,30 @@ impl PackageManager {
         };
         Some(format!("{name}@{version}"))
     }
+}
 
-    /// What to tell a person when the lock file does not fit `package.json`.
-    pub fn lock_message(self) -> &'static str {
-        match self {
-            Self::Npm => {
-                "package-lock.json does not fit package.json. Run npm install on your computer and push \
-                 package-lock.json."
-            }
-            Self::Pnpm => {
-                "pnpm-lock.yaml does not fit package.json. Run pnpm install on your computer and push pnpm-lock.yaml."
-            }
-            Self::Yarn => "yarn.lock does not fit package.json. Run yarn install on your computer and push yarn.lock.",
-            Self::Bun => "bun.lock does not fit package.json. Run bun install on your computer and push bun.lock.",
+/// What to tell a person when this lock file does not fit `package.json`.
+pub(super) fn lock_message(file: Option<&str>) -> &'static str {
+    match file {
+        Some("package-lock.json") => {
+            "package-lock.json does not fit package.json. Run npm install on your computer and push package-lock.json."
         }
-    }
-
-    /// What to tell a person about a build with this package manager.
-    pub fn message(self, problem: JobProblem) -> &'static str {
-        match problem {
-            JobProblem::FrontendLockMismatch => self.lock_message(),
-            other => other.message_for_build(),
+        // npm 12 and newer do not read it any more. The other name works with every version.
+        Some("npm-shrinkwrap.json") => {
+            "npm-shrinkwrap.json does not fit package.json. Rename it to package-lock.json, run npm install on your \
+             computer and push the change."
         }
+        Some("pnpm-lock.yaml") => {
+            "pnpm-lock.yaml does not fit package.json. Run pnpm install on your computer and push pnpm-lock.yaml."
+        }
+        Some("yarn.lock") => {
+            "yarn.lock does not fit package.json. Run yarn install on your computer and push yarn.lock."
+        }
+        Some("bun.lock") => "bun.lock does not fit package.json. Run bun install on your computer and push bun.lock.",
+        Some("bun.lockb") => {
+            "bun.lockb does not fit package.json. Run bun install on your computer and push bun.lockb."
+        }
+        _ => JobProblem::FrontendLockMismatch.message_for_build(),
     }
 }
 

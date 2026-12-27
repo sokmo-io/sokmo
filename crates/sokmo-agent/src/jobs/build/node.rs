@@ -15,7 +15,7 @@ use sokmo_engine::job::JobProblem;
 
 use super::super::now;
 use super::source::{Look, Patience, looks, request};
-use super::{MIB, list, remove_folder, sha256, there};
+use super::{MIB, Watch, list, remove_folder, sha256, there};
 use crate::host::{self, Host};
 
 const SOURCE: &str = "https://nodejs.org/dist";
@@ -77,6 +77,8 @@ fn no_answer(_: Error) -> Error {
 struct Whole {
     /// The SHA-256 of `bin/node`, by far its largest file.
     program: String,
+    /// The SHA-256 of what `bin/npm` leads to. Each package manager comes through it.
+    npm: String,
     /// The last build with it, in seconds since 1970.
     used: u64,
 }
@@ -91,8 +93,7 @@ struct Published {
 pub struct Node<'a, H> {
     pub host: &'a H,
     pub folder: PathBuf,
-    /// Whether the disk is too full for this many more bytes.
-    pub short: &'a dyn Fn(u64) -> Result<bool>,
+    pub watch: &'a Watch<'a, H>,
 }
 
 impl<H: Host> Node<'_, H> {
@@ -111,9 +112,9 @@ impl<H: Host> Node<'_, H> {
     /// Whether this version is here and still as it came.
     fn good(&self, version: &str) -> bool {
         is_node_version(version)
-            && self.whole(version).is_some_and(|whole| {
-                sha256(&self.program(version).join("bin/node")).is_ok_and(|program| program == whole.program)
-            })
+            && self
+                .whole(version)
+                .is_some_and(|whole| sums(&self.program(version)).is_ok_and(|sums| sums == (whole.program, whole.npm)))
     }
 
     /// The newest good version here of this major version.
@@ -133,7 +134,7 @@ impl<H: Host> Node<'_, H> {
     pub fn ready(&self, wanted: &str, say: &mut dyn FnMut(&str)) -> Result<String> {
         let version = if is_node_version(wanted) {
             if !self.good(wanted) {
-                self.get(&self.published(wanted, &NEEDED)?, &NEEDED, say)?;
+                self.needed(wanted, say)?;
             }
             wanted.to_owned()
         } else {
@@ -144,12 +145,20 @@ impl<H: Host> Node<'_, H> {
         Ok(version)
     }
 
+    /// Gets a version that the build cannot do without.
+    fn needed(&self, wanted: &str, say: &mut dyn FnMut(&str)) -> Result<String> {
+        let new = self.published(wanted, &NEEDED)?;
+        // The build then ends with the reason that the disk gives.
+        ensure!(!self.watch.is_short(ROOM)?, Reason::NotSaved);
+        self.get(&new, &NEEDED, say)?;
+        Ok(new.version)
+    }
+
     fn newest(&self, major: &str, say: &mut dyn FnMut(&str)) -> Result<String> {
         let Some(old) = self.here(major) else {
-            let new = self.published(major, &NEEDED)?;
-            self.get(&new, &NEEDED, say)?;
+            let version = self.needed(major, say)?;
             let _ = self.looked(major, true);
-            return Ok(new.version);
+            return Ok(version);
         };
         let last = fs::read(self.last_look(major)).ok();
         let last: Option<Look> = last.and_then(|last| serde_json::from_slice(&last).ok());
@@ -171,8 +180,8 @@ impl<H: Host> Node<'_, H> {
         let new = self.published(major, &EXTRA)?;
         let newer = numbers(&new.version) > numbers(old);
         if newer {
-            // An update that can wait does not take the room that the build needs.
-            ensure!(!(self.short)(ROOM)?, "the disk has too little room for it");
+            // An update that can wait does not take the room that the build needs, and is no reason to end it.
+            ensure!(self.watch.lacks(ROOM)?.is_none(), "the disk has too little room for it");
             self.get(&new, &EXTRA, say)?;
             say(&format!(
                 "Node.js was brought up to date, from {old} to {}.",
@@ -257,8 +266,6 @@ impl<H: Host> Node<'_, H> {
     }
 
     fn get(&self, new: &Published, patience: &Patience, say: &mut dyn FnMut(&str)) -> Result<()> {
-        // The build then ends with the reason that the disk gives.
-        ensure!(!(self.short)(ROOM)?, Reason::NotSaved);
         say(&format!("Getting Node.js {}", new.version));
         let packed = self.folder.join("new.tar");
         let folder = self.folder.join("new");
@@ -317,8 +324,10 @@ impl<H: Host> Node<'_, H> {
                 &without[1],
             ],
         )?;
+        let (program, npm) = sums(folder)?;
         let whole = Whole {
-            program: sha256(&folder.join("bin/node"))?,
+            program,
+            npm,
             used: now().as_secs(),
         };
         self.host.exec("/usr/bin/sync", &["--file-system", text])?;
@@ -329,6 +338,12 @@ impl<H: Host> Node<'_, H> {
         File::open(&self.folder)?.sync_all()?;
         host::replace(self.about(&new.version), &serde_json::to_vec(&whole)?, 0o600)
     }
+}
+
+/// The SHA-256 of Node.js and of its npm.
+fn sums(folder: &Path) -> Result<(String, String)> {
+    let npm = fs::canonicalize(folder.join("bin/npm"))?;
+    Ok((sha256(&folder.join("bin/node"))?, sha256(&npm)?))
 }
 
 /// Removes the versions that no build used for a while, and what a cut left. No build runs meanwhile.

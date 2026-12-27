@@ -12,7 +12,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::agent::HELPER;
-use crate::job::{JobStep, START_LIMIT, job_id_time};
+use crate::job::{JobProblem, JobStep, START_LIMIT, job_id_time};
 use crate::{RemoteCommand, ValidationError};
 
 pub mod frontend;
@@ -175,6 +175,10 @@ pub struct BuildReport {
     /// The Node.js that built the frontend, such as `24.11.1`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub node: Option<String>,
+    /// The lock file that the JavaScript packages were installed by, such as `package-lock.json`. Empty: the app
+    /// has none. Absent: no frontend, an own install command, or the build ended before it looked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lock_file: Option<String>,
     /// The steps that ended, in their order.
     pub steps: Vec<StepTime>,
     /// The most memory it used at once, in MiB. It is looked at a few times in a second.
@@ -188,6 +192,22 @@ pub struct BuildReport {
     /// The release, once it is packed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub release: Option<BuiltRelease>,
+}
+
+impl BuildReport {
+    /// Whether the build ran `npm install`, or its like, because the app has no lock file. The next build can then
+    /// get other versions of the packages.
+    pub fn has_no_lock_file(&self) -> bool {
+        self.lock_file.as_deref() == Some("")
+    }
+
+    /// What to tell a person about a build with this report that ended with this problem.
+    pub fn message(&self, problem: JobProblem) -> &'static str {
+        match problem {
+            JobProblem::FrontendLockMismatch => frontend::lock_message(self.lock_file.as_deref()),
+            other => other.message_for_build(),
+        }
+    }
 }
 
 /// How long one step took.

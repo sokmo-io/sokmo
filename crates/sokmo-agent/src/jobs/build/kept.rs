@@ -13,6 +13,9 @@ use sokmo_engine::build::{BuildWork, KEPT_PACKAGES, PackageManager};
 use super::{MIB, known, list, make_for_builds, node, remove_folder, there};
 use crate::host::{self, Host};
 
+/// At the front of the name of a folder that is being removed.
+const OLD: &str = "old-";
+
 /// Keeps the packages of each site within their limit, and removes those of a site that is gone.
 pub fn tidy(host: &impl Host, root: &Path) -> Result<()> {
     let packages = list(&root.join("packages"))?;
@@ -35,11 +38,15 @@ pub fn tidy(host: &impl Host, root: &Path) -> Result<()> {
     }
     for kept in frontends {
         if gone(&kept) {
-            remove_folder(&kept)?;
+            discard(&kept)?;
             continue;
         }
         for manager in list(&kept)? {
-            keep_whole(&manager, u64::from(KEPT_FRONTEND) * MIB)?;
+            if is_old(&manager) {
+                discard(&manager)?;
+            } else {
+                keep_whole(&manager, u64::from(KEPT_FRONTEND) * MIB)?;
+            }
         }
     }
     node::tidy(&root.join("node"))
@@ -58,7 +65,7 @@ pub fn keep(host: &impl Host, root: &Path, work: &BuildWork) -> Result<()> {
     let site = kept.parent().context("Bad path")?;
     // The app changed its package manager, so nobody needs the packages of the other one.
     for other in list(site)?.iter().filter(|other| **other != kept) {
-        remove_folder(other)?;
+        discard(other)?;
     }
     if !site.is_dir() {
         fs::create_dir(site)?;
@@ -73,10 +80,28 @@ pub fn frontend(root: &Path, site: u64, manager: PackageManager) -> PathBuf {
 
 /// With the site goes what it kept.
 pub fn forget(root: &Path, site: u64) -> Result<()> {
-    for kept in ["packages", "frontend"] {
-        remove_folder(&root.join(kept).join(site.to_string()))?;
+    remove_folder(&root.join("packages").join(site.to_string()))?;
+    discard(&root.join("frontend").join(site.to_string()))
+}
+
+fn is_old(folder: &Path) -> bool {
+    folder
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.starts_with(OLD))
+}
+
+/// Removes a folder that is broken as soon as a part of it is missing. It gets another name first, so a cut in
+/// the middle leaves nothing that looks like a smaller one. The next build removes the rest.
+fn discard(folder: &Path) -> Result<()> {
+    if is_old(folder) {
+        return remove_folder(folder);
     }
-    Ok(())
+    let name = folder.file_name().and_then(|name| name.to_str()).context("Bad path")?;
+    let old = folder.with_file_name(format!("{OLD}{name}"));
+    remove_folder(&old)?;
+    there(fs::rename(folder, &old))?;
+    remove_folder(&old)
 }
 
 /// npm gets one file again that is missing. The others count on what they unpacked once, so with them it is
@@ -88,7 +113,7 @@ fn keep_whole(folder: &Path, most: u64) -> Result<()> {
     {
         keep_newest(folder, most)
     } else if size_and_use(folder)?.0 > most {
-        remove_folder(folder)
+        discard(folder)
     } else {
         Ok(())
     }

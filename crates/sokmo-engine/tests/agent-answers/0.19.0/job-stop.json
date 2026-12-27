@@ -1,0 +1,12 @@
+{
+"answer":"job",
+"id":"01a2b948-13eb-7000-8000-000000000001",
+"kind":"measure_dump",
+"state":"stopped",
+"step":"starting",
+"started_at":1798404838,
+"updated_at":1798404838,
+"finished_at":1798404838,
+"bytes":0,
+"postgres":null,
+"problem":null}

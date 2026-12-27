@@ -1,5 +1,5 @@
 use super::*;
-use crate::build::BuildWork;
+use crate::build::{BuildReport, BuildWork};
 use crate::job::{JobLimits, JobRequest, JobWork, start};
 
 const ALL: [PackageManager; 4] = [
@@ -225,17 +225,37 @@ fn the_registry_has_each_manager_in_the_version_that_the_repository_asks_for() {
 }
 
 #[test]
-fn a_lock_file_that_does_not_fit_is_named() {
-    for manager in ALL {
-        let message = manager.message(JobProblem::FrontendLockMismatch);
-        assert!(message.contains(manager.lock_files()[0]), "{message}");
-        assert!(
-            message.contains(&format!("Run {} install", manager.name())),
-            "{message}"
-        );
+fn a_lock_file_that_does_not_fit_is_the_one_that_is_there_or_none() {
+    let message = |file: Option<&str>| {
+        let report = BuildReport {
+            lock_file: file.map(String::from),
+            ..BuildReport::default()
+        };
         assert_eq!(
-            manager.message(JobProblem::DiskSpace),
+            report.message(JobProblem::DiskSpace),
             JobProblem::DiskSpace.message_for_build()
         );
+        assert_eq!(report.has_no_lock_file(), file == Some(""));
+        report.message(JobProblem::FrontendLockMismatch)
+    };
+    let files = ALL.map(PackageManager::lock_files).concat();
+    for manager in ALL {
+        for file in manager.lock_files() {
+            let message = message(Some(file));
+            assert!(message.starts_with(&format!("{file} does not fit")), "{message}");
+            assert!(message.contains(&format!("un {} install", manager.name())), "{message}");
+        }
     }
+    // An own command, no lock file, and one that this version does not know.
+    for unknown in [None, Some(""), Some("other.lock")] {
+        let message = message(unknown);
+        assert!(!files.iter().any(|file| message.contains(file)), "{message}");
+    }
+}
+
+#[test]
+fn a_report_without_a_frontend_says_nothing_about_a_lock_file() {
+    let text = serde_json::to_string(&BuildReport::default()).unwrap();
+    assert!(!text.contains("lock"), "{text}");
+    assert!(!BuildReport::default().has_no_lock_file());
 }

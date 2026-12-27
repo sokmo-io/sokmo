@@ -14,8 +14,9 @@ use sokmo_engine::laravel_php::MAX_MISSING;
 use super::log::Log;
 use super::sandbox::{self, Sandbox, Step};
 use super::{
-    APP, BIN, Build, COMMAND, COMPOSER, DISK_RESERVE, DOWNLOAD, KEPT, MIB, OUT, PACK, Php, RELEASE, Short, Watch, code,
-    composer, give, kept, make_for_builds, needs, out_of_memory, plain_file, remove_folder, sha256, short, text_of,
+    APP, BIN, Build, COMMAND, COMPOSER, DISK_RESERVE, DOWNLOAD, DROP_PACKAGES, KEPT, MIB, OUT, PACK, Php, RELEASE,
+    Short, Watch, code, composer, give, kept, make_for_builds, needs, out_of_memory, plain_file, remove_folder, sha256,
+    short, text_of,
 };
 use crate::host::Host;
 
@@ -278,7 +279,9 @@ impl<H: Host> Running<'_, '_, H> {
         self.begin(JobStep::PackingRelease)?;
         let script = match work.frontend {
             // What Yarn keeps beside the app can be larger than the app.
-            Some(_) => PACK.replace("! -name node_modules", "! -name node_modules ! -name .yarn"),
+            Some(_) => PACK
+                .replace("! -name node_modules", "! -name node_modules ! -name .yarn")
+                .replace("\nfind . ", &format!("\n{DROP_PACKAGES}find . ")),
             None => PACK.to_owned(),
         };
         let shell = ["/bin/bash", "-o", "pipefail", "-c", &script].map(String::from);
@@ -343,13 +346,31 @@ impl<H: Host> Running<'_, '_, H> {
     }
 
     pub fn step(&mut self, step: &Step, sandbox: &Sandbox, watch: &Watch<'_, H>, input: &[u8]) -> Result<Ended> {
+        self.step_since(Instant::now(), step, sandbox, watch, input)
+    }
+
+    /// Writes how long the step took that ends now.
+    pub fn took(&mut self, begun: Instant) {
+        let step = self.status.step;
+        let ms = u64::try_from(begun.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.report().steps.push(StepTime { step, ms });
+    }
+
+    /// For a step that began before its program, because something had to be got for it.
+    pub fn step_since(
+        &mut self,
+        begun: Instant,
+        step: &Step,
+        sandbox: &Sandbox,
+        watch: &Watch<'_, H>,
+        input: &[u8],
+    ) -> Result<Ended> {
         if watch.is_short(0)? {
             return Ok(Ended {
                 code: None,
                 said: String::new(),
             });
         }
-        let begun = Instant::now();
         let said = RefCell::new(String::new());
         let hear = |line: Option<&str>| match line {
             Some(line) => {
@@ -367,12 +388,10 @@ impl<H: Host> Running<'_, '_, H> {
             None => watch.look(),
         };
         let code = step.run(self.build.host, sandbox, input, &hear)?;
-        let current = self.status.step;
-        let ms = u64::try_from(begun.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.took(begun);
         let peak = u32::try_from(watch.peak.get().div_ceil(MIB)).unwrap_or(u32::MAX);
         let report = self.report();
         report.peak_mib = report.peak_mib.max(peak);
-        report.steps.push(StepTime { step: current, ms });
         // Also a step that ended well is the last one then. A full disk takes no status before the clean-up.
         let short = watch.is_short(0)?;
         let written = self.build.jobs.write(self.status);

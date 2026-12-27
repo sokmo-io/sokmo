@@ -3,7 +3,9 @@
 //! Scripts of packages run while they are installed. Composer has a step without them because it may read a
 //! secret. Here no secret is there, and the build script runs the same code a moment later.
 
+use std::fs;
 use std::path::Path;
+use std::time::Instant;
 
 use anyhow::Result;
 use sokmo_engine::build::{Frontend, PackageManager};
@@ -22,15 +24,13 @@ const KEPT: &str = "/var/build/frontend";
 /// How the installing script says that it did not come to the packages.
 const NO_MANAGER: i32 = 90;
 
-/// Gets the package manager and installs the packages. Its arguments: the package, the command with a lock file
-/// and the one without, the same three for a newer Yarn, then the names of lock files. The command that somebody
-/// wrote comes on standard input, and a subshell gives it an exit code of its own.
+/// Gets the package manager and installs the packages. Its arguments: the package and the command, then the same
+/// two for a newer Yarn. The command that somebody wrote comes on standard input. It gets no arguments, and a
+/// subshell gives it an exit code of its own.
 const INSTALL: &str = r#"own=$(cat)
-package=$1 exact=$2 free=$3
-if grep -qs '^__metadata:' yarn.lock; then package=$4 exact=$5 free=$6; fi
-shift 6
-command=$free
-for lock; do if [ -f "$lock" ]; then command=$exact; fi; done
+package=$1 command=$2
+if grep -qs '^__metadata:' yarn.lock; then package=$3 command=$4; fi
+set --
 if [ -n "$package" ]; then
     echo "Getting $package"
     (cd / && exec npm install --global --prefix /var/build/manager --allow-scripts=pnpm,bun --loglevel=error "$package") || exit 90
@@ -57,20 +57,19 @@ impl<H: Host> Running<'_, '_, H> {
         tools: &Tools<'_>,
     ) -> Result<Option<JobProblem>> {
         self.begin(JobStep::InstallingFrontend)?;
-        let version = {
-            let short = |more| place.watch.is_short(more);
-            let node = self.build.node(&short);
-            node.ready(&frontend.node, &mut |line| self.log.borrow_mut().say(line))
-        };
+        let begun = Instant::now();
+        let node = self.build.node(place.watch);
+        let version = node.ready(&frontend.node, &mut |line| self.log.borrow_mut().say(line));
         let version = match version {
             Ok(version) => version,
             Err(error) => {
                 self.log.borrow_mut().say(&format!("{error:#}"));
+                self.took(begun);
                 return Ok(Some(super::node::problem(&error)));
             }
         };
         self.log.borrow_mut().say(&format!("Node.js {version}"));
-        let program = self.build.node(&|_| Ok(false)).program(&version);
+        let program = node.program(&version);
         self.report().node = Some(version);
 
         let manager = place.folder.join("manager");
@@ -78,16 +77,22 @@ impl<H: Host> Running<'_, '_, H> {
         let kept = super::kept::frontend(self.build.root, place.site, frontend.manager);
         let folders = [(text_of(&manager), MANAGER), (text_of(&kept), KEPT)];
 
-        if frontend.install.is_some() {
+        // Nobody but its author knows what an own command goes by.
+        let lock = if frontend.install.is_some() {
             self.log
                 .borrow_mut()
                 .say("Running your install command for the frontend");
-        }
-        let mut install = tools.step(&install_command(frontend), vec![place.app()]);
+            None
+        } else {
+            let lock = lock_file(&place.folder.join("app"), frontend.manager);
+            self.report().lock_file = Some(lock.unwrap_or_default().to_owned());
+            lock
+        };
+        let mut install = tools.step(&install_command(frontend, lock.is_some()), vec![place.app()]);
         with_node(&mut install, &program, frontend.manager);
         install.write.extend(folders.clone());
         let own = frontend.install.as_deref().unwrap_or_default();
-        let ended = self.step(&install, place.sandbox, place.watch, own.as_bytes())?;
+        let ended = self.step_since(begun, &install, place.sandbox, place.watch, own.as_bytes())?;
         if ended.code != Some(0) {
             return Ok(Some(install_problem(&ended)));
         }
@@ -116,28 +121,34 @@ pub(super) fn build_command() -> [String; 6] {
 
 /// With what [`INSTALL`] reads. A `yarn.lock` says itself which Yarn made it, and nobody outside the step
 /// reads it.
-pub(super) fn install_command(frontend: &Frontend) -> Vec<String> {
+pub(super) fn install_command(frontend: &Frontend, locked: bool) -> Vec<String> {
     let manager = frontend.manager;
     let version = frontend.manager_version.as_deref();
-    let three = |version: Option<&str>, package: Option<String>| {
+    let newer = match (manager, version) {
+        (PackageManager::Yarn, None) => Some("4"),
+        _ => version,
+    };
+    let two = |version: Option<&str>| {
         [
-            package.unwrap_or_default(),
-            manager.install(version, true).to_owned(),
-            manager.install(version, false).to_owned(),
+            manager.package(version).unwrap_or_default(),
+            manager.install(version, locked).to_owned(),
         ]
     };
-    let newer = match (manager, version) {
-        (PackageManager::Yarn, None) => three(Some("4"), manager.package(Some("4"))),
-        _ => three(version, manager.package(version)),
-    };
-    let locks = manager.lock_files().iter().map(|file| (*file).to_owned());
     ["/bin/bash", "-o", "pipefail", "-c", INSTALL, "bash"]
         .map(String::from)
         .into_iter()
-        .chain(three(version, manager.package(version)))
-        .chain(newer)
-        .chain(locks)
+        .chain(two(version))
+        .chain(two(newer))
         .collect()
+}
+
+/// The lock file that is there before anything is installed. This runs as root, so a link counts only when it
+/// stays in the app.
+fn lock_file(app: &Path, manager: PackageManager) -> Option<&'static str> {
+    let app = fs::canonicalize(app).ok()?;
+    let is_there =
+        |file: &str| fs::canonicalize(app.join(file)).is_ok_and(|file| file.starts_with(&app) && file.is_file());
+    manager.lock_files().iter().copied().find(|file| is_there(file))
 }
 
 /// What [`BUILD`] reads.

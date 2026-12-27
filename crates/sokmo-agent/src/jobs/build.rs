@@ -111,6 +111,13 @@ find . -mindepth 1 -maxdepth 1 ! -name .git ! -name .github ! -name node_modules
     tar -czf /var/build/out/release.tar.gz --null -T -
 cat .sokmo-built-with"#;
 
+/// Before the archive is made of an app with a frontend: the packages were only for the build, also those of a
+/// frontend in a folder of its own. A package of PHP can have such a folder in `vendor`, and publish one into
+/// `public`, where the app serves it.
+const DROP_PACKAGES: &str = r#"find . \( -path ./vendor -o -path ./public -o -path ./node_modules -o -path ./.yarn \) -prune \
+    -o \( -name node_modules -o -name .yarn \) -prune -exec rm -rf {} +
+"#;
+
 /// Whether the site of a build is on this server.
 pub fn known(host: &impl Host, work: &BuildWork) -> Result<()> {
     let records = host.records()?;
@@ -307,12 +314,18 @@ impl<H: Host> Watch<'_, H> {
     }
 
     /// Whether the reserve is gone, or will be when somebody writes `more` bytes.
+    /// The build then ends with that reason, so this is for what it cannot do without.
     fn is_short(&self, more: u64) -> Result<bool> {
         if self.short.get().is_none() {
-            let room = self.host.room(&self.folder)?;
-            self.short.set(short(&room, self.reserve + more, FILES_NEEDED / 5));
+            self.short.set(self.lacks(more)?);
         }
         Ok(self.short.get().is_some())
+    }
+
+    /// The same for something that can wait: the build goes on without it.
+    fn lacks(&self, more: u64) -> Result<Option<Short>> {
+        let room = self.host.room(&self.folder)?;
+        Ok(short(&room, self.reserve + more, FILES_NEEDED / 5))
     }
 }
 
@@ -394,11 +407,11 @@ impl<H: Host> Build<'_, H> {
         composer(self.host, self.root)
     }
 
-    fn node<'n>(&'n self, short: &'n dyn Fn(u64) -> Result<bool>) -> Node<'n, H> {
+    fn node<'n>(&'n self, watch: &'n Watch<'n, H>) -> Node<'n, H> {
         Node {
             host: self.host,
             folder: self.root.join("node"),
-            short,
+            watch,
         }
     }
 

@@ -15,6 +15,8 @@ pub struct Site {
     cut: Cell<bool>,
     /// curl has no room to write.
     full: Cell<bool>,
+    /// How long each answer takes.
+    pub slow: Cell<Duration>,
     /// The number of the answer for the list.
     code: Cell<&'static str>,
     pub xz: Cell<bool>,
@@ -29,6 +31,7 @@ impl Default for Site {
             damaged: Cell::default(),
             cut: Cell::default(),
             full: Cell::default(),
+            slow: Cell::default(),
             code: Cell::new("200"),
             xz: Cell::new(true),
             asked: RefCell::default(),
@@ -36,11 +39,20 @@ impl Default for Site {
     }
 }
 
+/// The program behind `bin/npm`, which is a link.
+const NPM: &str = "lib/node_modules/npm/bin/npm-cli.js";
+
 /// The packed program as it is published, with the parts that nobody needs here.
 fn packed(name: &str, version: &str) -> Vec<u8> {
     let dir = tempfile::tempdir().unwrap();
     let inside = dir.path().join(name);
-    for folder in ["bin", "include/node", "share/doc", "lib/node_modules/npm/share"] {
+    for folder in [
+        "bin",
+        "include/node",
+        "share/doc",
+        "lib/node_modules/npm/share",
+        "lib/node_modules/npm/bin",
+    ] {
         fs::create_dir_all(inside.join(folder)).unwrap();
     }
     for (file, text) in [
@@ -48,9 +60,11 @@ fn packed(name: &str, version: &str) -> Vec<u8> {
         ("include/node/node.h", "header".into()),
         ("share/doc/node.md", "text".into()),
         ("lib/node_modules/npm/share/npm.js", "npm".into()),
+        (NPM, "npm of this version".into()),
     ] {
         fs::write(inside.join(file), text).unwrap();
     }
+    std::os::unix::fs::symlink(format!("../{NPM}"), inside.join("bin/npm")).unwrap();
     let made = std::process::Command::new("tar")
         .args(["-czf", "-", "-C"])
         .arg(dir.path())
@@ -79,6 +93,7 @@ impl Site {
     pub fn answer(&self, args: &[&str], allowed: &[i32]) -> Result<String> {
         let address = args.last().unwrap();
         self.asked.borrow_mut().push((*address).to_owned());
+        std::thread::sleep(self.slow.get());
         ensure!(!self.silent.get(), "/usr/bin/curl failed (exit status: 28)");
         let rest = address.strip_prefix("https://nodejs.org/dist/").unwrap();
         let (folder, file) = rest.split_once('/').unwrap();
@@ -339,6 +354,70 @@ fn a_damaged_version_is_got_again() {
     assert_eq!(machine.asked().len(), 2);
     let program = fs::read_to_string(machine.node("24.24.0/bin/node")).unwrap();
     assert_eq!(program, "program 24.24.0");
+}
+
+/// Each package manager comes through npm, so without it a version is of no use.
+#[test]
+fn a_version_without_a_working_npm_is_got_again() {
+    let damages: [fn(PathBuf); 3] = [
+        |npm| fs::remove_file(npm).unwrap(),
+        |npm| fs::write(npm, "damaged").unwrap(),
+        |npm| fs::remove_file(npm.ancestors().nth(5).unwrap().join("bin/npm")).unwrap(),
+    ];
+    for (at, damage) in damages.into_iter().enumerate() {
+        let machine = Machine::new();
+        machine.with_node("24.24.0");
+        damage(machine.node(&format!("24.24.0/{NPM}")));
+        machine.asked();
+        assert_eq!(used(&machine.with_node("24.24.0")), Some("24.24.0"));
+        assert_eq!(machine.asked().len(), 2, "{at}");
+        let npm = fs::read_to_string(machine.node("24.24.0/bin/npm")).unwrap();
+        assert_eq!(npm, "npm of this version");
+        // It is good again, so nobody is asked.
+        machine.with_node("24.24.0");
+        assert!(machine.asked().is_empty());
+    }
+}
+
+/// 200 MiB are left beyond the reserve: enough for the rest of this build, and too little for one more Node.js.
+#[test]
+fn an_update_that_has_no_room_waits_and_the_build_goes_on() {
+    let machine = Machine::new();
+    machine.nodejs.versions.replace(vec!["24.11.1"]);
+    machine.with_node("24");
+    machine.nodejs.versions.replace(vec!["24.11.1", "24.24.0"]);
+    machine.looked("24", DAY, true);
+    machine.steps.replace(WITH.into());
+    machine.steps.borrow_mut()[2] = "echo 5320 > ../../../free";
+    let status = machine.build(|work| work.frontend = Some(frontend("24")));
+    assert_eq!(used(&status), Some("24.11.1"), "{:?}", machine.log());
+    let line = "Could not look for a newer Node.js: the disk has too little room for it. This build uses 24.11.1.";
+    assert!(machine.log().iter().any(|said| said == line), "{:?}", machine.log());
+    assert!(status.build.unwrap().release.is_some());
+}
+
+#[test]
+fn the_time_of_the_first_step_has_getting_node_in_it() {
+    let took = |status: &JobStatus| {
+        let steps = &status.build.as_ref().unwrap().steps;
+        let mut steps = steps.iter().filter(|step| step.step == JobStep::InstallingFrontend);
+        let ms = steps.next().map(|step| step.ms);
+        assert_eq!(steps.count(), 0);
+        ms
+    };
+    let machine = Machine::new();
+    machine.nodejs.slow.set(Duration::from_millis(200));
+    let status = machine.with_node("24");
+    assert_eq!(status.problem, None);
+    // The list and the program.
+    assert!(took(&status) >= Some(400), "{:?}", took(&status));
+
+    let machine = Machine::new();
+    machine.nodejs.slow.set(Duration::from_millis(200));
+    machine.nodejs.silent.set(true);
+    let status = machine.with_node("24");
+    assert_eq!(status.problem, Some(JobProblem::NodeSource));
+    assert!(took(&status) >= Some(200), "{:?}", took(&status));
 }
 
 #[test]

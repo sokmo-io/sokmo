@@ -324,6 +324,191 @@ fn what_is_kept_has_a_limit_and_belongs_to_one_package_manager() {
     assert_eq!(machine.left("frontend/7/npm").len(), 1);
 }
 
+#[test]
+fn the_report_says_which_lock_file_was_there_before_the_packages() {
+    let report = |act: Act, edit: fn(&mut Frontend)| {
+        let machine = Machine::new();
+        machine.steps.replace(WITH.into());
+        machine.steps.borrow_mut()[2] = act;
+        // It writes one, as `npm install` does.
+        machine.steps.borrow_mut()[3] = "touch package-lock.json";
+        let status = machine.with_frontend(edit);
+        assert_eq!(status.problem, None);
+        let install = machine.units()[3].clone();
+        (status.build.unwrap().lock_file, install)
+    };
+    for (act, file) in [
+        ("echo {} > package-lock.json", "package-lock.json"),
+        ("echo {} > npm-shrinkwrap.json", "npm-shrinkwrap.json"),
+        ("touch other; ln -s other package-lock.json", "package-lock.json"),
+        ("true", ""),
+        // A folder, a link to nothing, and one that leads out of the app.
+        ("mkdir package-lock.json; ln -s nothing npm-shrinkwrap.json", ""),
+        ("ln -s ../../../jobs/*.json npm-shrinkwrap.json", ""),
+    ] {
+        let (lock, install) = report(act, |_| {});
+        assert_eq!(lock.as_deref(), Some(file), "{act}");
+        // `npm install` stands in the script too, where it gets a package manager.
+        assert_eq!(install.ends_with(" npm ci"), !file.is_empty(), "{act}: {install}");
+    }
+    let (lock, _) = report("echo {} > package-lock.json", |frontend| {
+        frontend.install = Some("cd frontend && npm ci".into());
+    });
+    assert_eq!(lock, None);
+}
+
+/// What is left of a store after a cut is smaller than the limit, and broken.
+#[test]
+fn a_cut_while_a_store_goes_leaves_nothing_that_a_build_uses() {
+    let machine = Machine::new();
+    machine.steps.replace(WITH.into());
+    machine.steps.borrow_mut()[3] = "true";
+    machine.with_frontend(|frontend| frontend.manager = PackageManager::Pnpm);
+    let store = machine.dir.path().join("frontend/7/pnpm");
+    for name in ["one", "two"] {
+        File::create(store.join(name)).unwrap().set_len(700 * MIB).unwrap();
+    }
+    // Nobody but root can remove what is in this folder, so the removal ends in the middle.
+    let stuck = store.join("stuck");
+    fs::create_dir(&stuck).unwrap();
+    fs::write(stuck.join("file"), "").unwrap();
+    fs::set_permissions(&stuck, Permissions::from_mode(0o500)).unwrap();
+    let _ = tidy(&machine, machine.dir.path());
+    assert!(!store.exists(), "{:?}", machine.left("frontend/7/pnpm"));
+
+    // What the cut left goes with the next look, and never counts as a store.
+    for left in machine.left("frontend/7") {
+        let stuck = machine.dir.path().join("frontend/7").join(left).join("stuck");
+        fs::set_permissions(stuck, Permissions::from_mode(0o700)).unwrap();
+    }
+    tidy(&machine, machine.dir.path()).unwrap();
+    assert!(
+        machine.left("frontend/7").is_empty(),
+        "{:?}",
+        machine.left("frontend/7")
+    );
+}
+
+/// The app went to another package manager and back, or its site was removed, with a cut in the middle.
+#[test]
+fn every_store_goes_under_another_name_first() {
+    let removals: [fn(&Machine); 2] = [
+        |machine| {
+            let (_, work) = machine.request(|work| work.frontend = Some(frontend("24")));
+            assert!(keep(machine, machine.dir.path(), &work).is_err());
+        },
+        |machine| assert!(forget(machine.dir.path(), 7).is_err()),
+    ];
+    for (at, remove) in removals.into_iter().enumerate() {
+        let machine = Machine::new();
+        machine.steps.replace(WITH.into());
+        machine.steps.borrow_mut()[3] =
+            "mkdir ../../../frontend/7/pnpm/stuck; touch ../../../frontend/7/pnpm/stuck/file";
+        machine.with_frontend(|frontend| frontend.manager = PackageManager::Pnpm);
+        let store = machine.dir.path().join("frontend/7/pnpm");
+        // Only root can remove what is in it. As root, nothing is cut and nothing can be seen here.
+        fs::set_permissions(store.join("stuck"), Permissions::from_mode(0o500)).unwrap();
+        if fs::File::create(store.join("stuck/other")).is_ok() {
+            return;
+        }
+        remove(&machine);
+        assert!(!store.exists(), "{at}");
+        let (old, stuck) = [("frontend/7/old-pnpm", "stuck"), ("frontend/old-7", "pnpm/stuck")][at];
+        let stuck = machine.dir.path().join(old).join(stuck);
+        fs::set_permissions(stuck, Permissions::from_mode(0o700)).unwrap();
+        // The site is still there, because its removal did not end.
+        tidy(&machine, machine.dir.path()).unwrap();
+        assert!(!machine.dir.path().join(old).exists(), "{at}");
+    }
+}
+
+/// Packs a real app with the real command, but for the place of the archive. Returns what is in it.
+fn packed(command: &[String], files: &[&str]) -> Vec<String> {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, bin, out) = (dir.path().join("app"), dir.path().join("bin"), dir.path().join("out"));
+    for folder in [&app, &bin, &out] {
+        fs::create_dir(folder).unwrap();
+    }
+    let always = [
+        "artisan",
+        "public/index.php",
+        "vendor/autoload.php",
+        "public/build/manifest.json",
+    ];
+    for file in always.iter().chain(files) {
+        let file = app.join(file);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, "text").unwrap();
+    }
+    fs::write(bin.join("php"), "#!/bin/sh\necho PHP 8.5.14\n").unwrap();
+    fs::set_permissions(bin.join("php"), Permissions::from_mode(0o755)).unwrap();
+    let (script, before) = command.split_last().unwrap();
+    let done = Command::new(&before[0])
+        .args(&before[1..])
+        .arg(script.replace(OUT, out.to_str().unwrap()))
+        .current_dir(&app)
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .output()
+        .unwrap();
+    assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+    let list = Command::new("tar").arg("-tzf").arg(out.join(RELEASE)).output().unwrap();
+    let list = String::from_utf8(list.stdout).unwrap();
+    let names = list.lines().filter(|name| !name.ends_with('/'));
+    let mut names: Vec<_> = names.map(|name| name.trim_start_matches("./").to_owned()).collect();
+    names.retain(|name| !always.contains(&name.as_str()) && name != ".sokmo-built-with");
+    names.sort();
+    names
+}
+
+/// The command of the last step, as systemd gets it.
+fn packing(machine: &Machine) -> Vec<String> {
+    let units = machine.units();
+    let (_, script) = units.last().unwrap().split_once(" -c ").unwrap();
+    ["/bin/bash", "-o", "pipefail", "-c", script].map(String::from).to_vec()
+}
+
+#[test]
+fn packages_of_a_frontend_in_a_folder_are_not_in_the_release() {
+    let stay = [
+        "frontend/package.json",
+        "frontend/src/node_modules.ts",
+        // A package of PHP published its files, and the app serves them.
+        "public/vendor/chart/node_modules/chart/index.js",
+        "vendor/acme/chart/dist/node_modules/chart/index.js",
+        "vendor/acme/chart/.yarn/file",
+    ];
+    let go = [
+        "node_modules/vite/index.js",
+        ".yarn/cache/vite.zip",
+        "frontend/node_modules/vite/index.js",
+        "frontend/node_modules/vite/node_modules/esbuild/index.js",
+        "frontend/.yarn/cache/vite.zip",
+        "packages/admin/ui/node_modules/vite/index.js",
+        "packages/admin/vendor/node_modules/vite/index.js",
+    ];
+    let files = [&stay[..], &go].concat();
+    let machine = Machine::new();
+    assert_eq!(machine.with_node("24").problem, None);
+    assert_eq!(packed(&packing(&machine), &files), sorted(&stay));
+
+    // Without a frontend it is the command as it always was, and nothing below the first level is left out.
+    let machine = Machine::new();
+    machine.build(|_| {});
+    let command = packing(&machine);
+    assert_eq!(command[4], PACK);
+    let all: Vec<_> = files
+        .into_iter()
+        .filter(|file| *file != "node_modules/vite/index.js")
+        .collect();
+    assert_eq!(packed(&command, &all), sorted(&all));
+}
+
+fn sorted(names: &[&str]) -> Vec<String> {
+    let mut names: Vec<_> = names.iter().map(|name| (*name).to_owned()).collect();
+    names.sort();
+    names
+}
+
 /// Runs a script of a step in a folder with these files, with programs that say how they were called.
 fn shell(command: &[String], files: &[(&str, &str)], input: &str) -> (i32, Vec<String>) {
     let dir = tempfile::tempdir().unwrap();
@@ -360,10 +545,17 @@ fn shell(command: &[String], files: &[(&str, &str)], input: &str) -> (i32, Vec<S
 
 /// The command of a step, as systemd gets it.
 fn script(at: usize, edit: impl FnOnce(&mut Frontend)) -> (Vec<String>, String) {
+    script_with(at, &[("package-lock.json", "{}")], edit)
+}
+
+fn script_with(at: usize, files: &[(&str, &str)], edit: impl FnOnce(&mut Frontend)) -> (Vec<String>, String) {
     let mut frontend = frontend("24");
     edit(&mut frontend);
     let command = match at {
-        3 => super::super::frontend::install_command(&frontend),
+        3 => {
+            let locks = frontend.manager.lock_files();
+            super::super::frontend::install_command(&frontend, files.iter().any(|(file, _)| locks.contains(file)))
+        }
         _ => super::super::frontend::build_command().to_vec(),
     };
     (command, super::super::frontend::input(&frontend))
@@ -378,7 +570,7 @@ fn each_manager_is_got_in_its_version_and_follows_its_lock_file() {
         )
     };
     let said = |manager: PackageManager, version: Option<&str>, files: &[(&str, &str)]| {
-        let (command, _) = script(3, |frontend| {
+        let (command, _) = script_with(3, files, |frontend| {
             frontend.manager = manager;
             frontend.manager_version = version.map(String::from);
         });
@@ -464,6 +656,8 @@ fn an_own_command_ends_at_its_first_error_and_never_looks_like_a_missing_manager
     let (code, said) = run("false\necho never");
     assert_eq!((code, said.len()), (1, 1), "{said:?}");
     assert_eq!(run("exit 90").0, 1);
+    // Nobody called it with arguments.
+    assert_eq!(run("echo \"$# [$*]\"").1.last().unwrap(), "0 []");
     let (command, _) = script(3, |frontend| frontend.manager_version = Some("99.0.0".into()));
     let (code, said) = shell(&command, &lock, "");
     assert_eq!((code, said.last().unwrap().as_str()), (90, "no such version"));

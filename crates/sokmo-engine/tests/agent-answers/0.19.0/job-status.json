@@ -1,0 +1,17 @@
+{
+"answer":"job",
+"id":"01a2b948-19e4-7000-8000-000000000001",
+"kind":"measure_dump",
+"state":"succeeded",
+"step":"starting",
+"started_at":1798404839,
+"updated_at":1798404842,
+"finished_at":1798404842,
+"bytes":0,
+"postgres":null,
+"problem":null,
+"output":{
+"before":0,
+"lines":[
+"Setting up first (1) ...",
+"Setting up second (1) ..."]}}
