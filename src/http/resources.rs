@@ -1841,7 +1841,11 @@ impl AuditDetail {
         let person = meta.filter(|_| entry.action.starts_with("site.database_login."));
         let words = matches!(
             entry.action.as_str(),
-            "site.arrival"
+            "deploy"
+                | "rollback"
+                | "deploy_site"
+                | "rollback_site"
+                | "site.arrival"
                 | "set_arrival"
                 | "site.database_way"
                 | "site.build"
@@ -1977,19 +1981,29 @@ fn describe(entry: &AuditLog, may_manage: bool) -> String {
         let meta = entry.meta.as_ref().filter(|_| entry.action == "site.php_extensions");
         meta.and_then(|meta| meta[key].as_str())
     };
+    let unhealthy = entry
+        .meta
+        .as_ref()
+        .is_some_and(|meta| meta["step"] == sokmo_engine::deploy::keys::HEALTH_CHECK);
     let as_role = role("role").map_or_else(String::new, |role| format!(" as {}", role.with_article()));
 
     match (entry.action.as_str(), entry.result.as_str()) {
         ("deploy", "waiting") => format!("is waiting to deploy {sha} to {target}."),
         ("deploy", "queued") => format!("started a deploy of {sha} to {target}{over_mcp}."),
         ("deploy", "succeeded") => format!("deployed {sha} to {target}."),
-        ("deploy", "rolled_back") => format!("saw {sha} fail its health check on {target} and rolled it back."),
+        ("deploy", "rolled_back") if unhealthy => {
+            format!("saw {sha} fail its health check on {target} and rolled it back.")
+        }
+        ("deploy", "rolled_back") => format!("couldn't start {sha} on {target} and rolled it back."),
         ("deploy" | "rollback", "failed") if entry.meta.as_ref().is_some_and(|meta| meta["cause"] == OUT_OF_REACH) => {
             format!("put {sha} live on {target}, but visitors do not reach it. It stays live.")
         }
         ("deploy", _) => format!("couldn't deploy {sha} to {target}."),
         ("rollback", "queued") => format!("asked to roll {target} back to {sha}{over_mcp}."),
         ("rollback", "succeeded") => format!("rolled {target} back to {sha}."),
+        ("rollback", "failed") if unhealthy => {
+            format!("rolled {target} back to {sha}, but it did not pass its health check.")
+        }
         ("rollback", _) => format!("couldn't roll {target} back to {sha}."),
         ("server.connect.expire", _) => format!("removed the unused draft {target}."),
         ("server.connect.create", _) => format!("created an install command for {target}."),
