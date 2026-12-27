@@ -18,6 +18,7 @@ use laravel::model::{create, update};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use serde_json::Value;
+use tokio::time::Instant;
 use url::Url;
 
 const CALLBACK: &str = "http://localhost:52341/callback";
@@ -734,9 +735,9 @@ impl Resolver for Dns {
 struct Fetcher(AtomicUsize);
 #[async_trait]
 impl MetadataFetcher for Fetcher {
-    async fn fetch(&self, url: Url, address: SocketAddr) -> Option<(Vec<u8>, String)> {
+    async fn fetch(&self, url: Url, addresses: &[SocketAddr], _: Instant) -> Option<(Vec<u8>, String)> {
         self.0.fetch_add(1, Ordering::SeqCst);
-        assert_eq!(address, SocketAddr::from(([1, 1, 1, 1], 443)));
+        assert_eq!(addresses, [SocketAddr::from(([1, 1, 1, 1], 443))]);
         assert_eq!(url.host_str(), Some("claude.ai"));
         let body =
             json!({"client_id":"https://claude.ai/client.json","client_name":"Claude","redirect_uris":[CALLBACK]});
@@ -748,7 +749,7 @@ impl MetadataFetcher for Fetcher {
 struct AnyApp;
 #[async_trait]
 impl MetadataFetcher for AnyApp {
-    async fn fetch(&self, url: Url, _: SocketAddr) -> Option<(Vec<u8>, String)> {
+    async fn fetch(&self, url: Url, _: &[SocketAddr], _: Instant) -> Option<(Vec<u8>, String)> {
         let body = json!({"client_id": url.as_str(), "client_name": "App",
             "redirect_uris": ["https://app.example/callback"]});
         Some((body.to_string().into_bytes(), String::new()))

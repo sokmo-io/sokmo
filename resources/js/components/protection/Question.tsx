@@ -54,7 +54,7 @@ export function Question({
                                         </span>
                                         <i
                                             aria-hidden="true"
-                                            className="w-5 max-w-full rounded-t-[4px] bg-cell-warn"
+                                            className="w-5 max-w-full rounded-t-sm bg-cell-warn"
                                             style={{ height: Math.max(3, Math.round((count / most) * 34)) }}
                                         />
                                     </>
@@ -68,7 +68,7 @@ export function Question({
                     ))}
                 </ol>
                 <div className="min-w-0">
-                    <h2 id="protection-question" className="text-[14px] leading-5 font-medium">
+                    <h2 id="protection-question" className="text-answer">
                         Are these your people?
                     </h2>
                     <p className="mt-1.5 text-[12.5px] leading-[19px] text-pretty text-fg-2">
@@ -111,7 +111,7 @@ export function Question({
 export function StillCounts({ save }: { save: ProtectionSave }) {
     return (
         <Card as="section" aria-labelledby="protection-waits" className="border-attention-line! p-4">
-            <h2 id="protection-waits" className="text-[14px] leading-5 font-medium">
+            <h2 id="protection-waits" className="text-answer">
                 The sign-in limit still only counts
             </h2>
             <p className="mt-1.5 text-[12.5px] leading-[19px] text-pretty text-fg-2">

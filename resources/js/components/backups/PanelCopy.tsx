@@ -9,7 +9,7 @@ import { Dialog } from '@/components/Dialog';
 import { Field } from '@/components/Field';
 import { FormAlert } from '@/components/FormAlert';
 import { Icon, type IconSource } from '@/components/Icon';
-import { Cloud, Shield } from '@/components/icons';
+import { ArrowRight, Cloud, Plus, Shield } from '@/components/icons';
 import { Logo } from '@/components/Logo';
 import { FoldedCard } from '@/components/Phone';
 import { named, Picker } from '@/components/Picker';
@@ -22,7 +22,7 @@ import { formatBytes, plural } from '@/lib/format';
 import type { PanelCopyState, StorageOption } from '@/types/models';
 
 import { NightLegend, NightRow } from './NightMark';
-import { Tile, type TileState } from './Tile';
+import { StateTile, type TileState } from '@/components/Tile';
 
 const reload = ['panel_copy', 'backup_key'];
 const DAY = 86_400_000;
@@ -184,22 +184,11 @@ function Side({ half, sign }: { half: Half; sign?: 'plus' | 'arrow' }) {
                     aria-hidden="true"
                     className="grid w-11 shrink-0 place-items-center text-fg-subtle @max-[44rem]:h-6 @min-[44rem]:w-6"
                 >
-                    <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5">
-                        {sign === 'plus' ? (
-                            <path d="M8 3v10M3 8h10" strokeLinecap="round" />
-                        ) : (
-                            <path
-                                d="M2.5 8h11M9.5 4l4 4-4 4"
-                                strokeLinecap="round"
-                                strokeLinejoin="round"
-                                className="origin-center @max-[44rem]:rotate-90"
-                            />
-                        )}
-                    </svg>
+                    {sign === 'plus' ? <Plus size={16} /> : <ArrowRight size={16} className="@max-[44rem]:rotate-90" />}
                 </span>
             )}
             <span className="flex min-w-0 items-center gap-4 @min-[44rem]:flex-1">
-                <Tile state={half.state}>
+                <StateTile state={half.state}>
                     {half.icon === 'logo' ? (
                         <span className={cn(half.state === 'todo' && 'opacity-45 grayscale')}>
                             <Logo size={20} wordmark={false} />
@@ -207,7 +196,7 @@ function Side({ half, sign }: { half: Half; sign?: 'plus' | 'arrow' }) {
                     ) : (
                         <Icon name={half.icon} size={20} />
                     )}
-                </Tile>
+                </StateTile>
                 <span className="flex min-w-0 flex-col gap-0.5">
                     <span className="text-[13px] leading-5 font-medium text-fg">{half.title}</span>
                     <span className="nums text-[12px] leading-4 [overflow-wrap:anywhere] text-fg-muted">
@@ -440,7 +429,7 @@ export function PanelCopy({ copy, storage }: { copy: PanelCopyState; storage: St
         >
             <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3 px-4 py-4">
                 <div className="flex min-w-0 flex-[1_1_18rem] flex-col gap-1" role="status">
-                    <h2 id="panel-copy-title" className="text-[14px] leading-5 font-medium text-pretty text-fg">
+                    <h2 id="panel-copy-title" className="text-answer text-pretty text-fg">
                         {title}
                     </h2>
                     <p className="text-[12.5px] leading-relaxed text-pretty [overflow-wrap:anywhere] text-fg-2">

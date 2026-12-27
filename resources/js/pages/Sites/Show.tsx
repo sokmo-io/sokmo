@@ -1,3 +1,4 @@
+import { firstLine } from '@/lib/commit';
 import { markDeploys, passed as ok, type ChartCheck } from '@/lib/health';
 import { FormLayout, Context } from '@/layouts/FormLayout';
 import { ActionBar } from '@/components/ActionBar';
@@ -24,7 +25,7 @@ import { StepTimeline } from '@/components/deploy/StepTimeline';
 import { PartMark, RuntimeChip, RuntimeMark } from '@/components/icons/Chips';
 import { Kpi, latencyTile } from '@/components/Kpi';
 import { Button } from '@/components/Button';
-import { Card, CardHeader } from '@/components/Card';
+import { Card, CardBody, CardHeader } from '@/components/Card';
 import { Field, TextInput } from '@/components/Field';
 import { Cell, columnsFrom, DataTable, Row, type Column } from '@/components/DataTable';
 import { Dialog } from '@/components/Dialog';
@@ -86,7 +87,7 @@ import { LogsPanel } from '@/pages/Sites/Logs';
 import { PhpPanel } from '@/pages/Sites/Php';
 import { QueuePanel, WorkerDetail } from '@/pages/Sites/Queue';
 import { EnvironmentPanel } from '@/pages/Sites/Environment';
-import { byWhom, deploymentLook, lookFor, processStatus, siteStatus, type StatusLook } from '@/lib/status';
+import { byWhom, deploymentLook, lookFor, processStatus, siteStatus, wentLive, type StatusLook } from '@/lib/status';
 import { releaseLook } from '@/components/Release';
 import { ReleaseTrack, servingDeploy } from '@/components/ReleaseTrack';
 import { SshAccessCard } from '@/components/SshAccessCard';
@@ -97,6 +98,7 @@ import { announce } from '@/lib/announce';
 import { asksToSetUp } from '@/lib/arrival';
 import { BuildPanel, BuildSummary } from '@/components/build/BuildPanel';
 import { protectionLook } from '@/lib/protection';
+import { USUAL_QUEUE } from '@/lib/queue';
 import { cn } from '@/lib/cn';
 import type {
     Daemon,
@@ -108,7 +110,7 @@ import type {
     RestartableDaemon,
     SiteDetail,
 } from '@/types/models';
-import type { SiteShowPageProps, SiteTab } from '@/types/pages';
+import type { SiteQueue, SiteShowPageProps, SiteTab } from '@/types/pages';
 import { named, Picker } from '@/components/Picker';
 
 function daemonLook(daemon: Daemon): StatusLook {
@@ -161,11 +163,13 @@ function SchedulerDetail({ daemon, onOpenLog }: { daemon: Daemon; onOpenLog: () 
 function ProcessRow({
     daemon,
     site,
+    queue,
     restart,
     onOpenLog,
 }: {
     daemon: Daemon;
     site: SiteDetail;
+    queue: SiteQueue;
     restart: ReactNode;
     onOpenLog: () => void;
 }) {
@@ -188,7 +192,7 @@ function ProcessRow({
             <Ident kind="unit" value={daemon.unit_name} showCopy className="text-[12.5px] text-fg-2" />
             {daemon.kind === 'worker' && (
                 <div className="-ml-[18px]">
-                    <WorkerDetail daemon={daemon} site={site} />
+                    <WorkerDetail daemon={daemon} site={site} queue={queue} />
                 </div>
             )}
             {daemon.kind === 'scheduler' && (daemon.checked_at || daemon.stopped_at) && (
@@ -300,6 +304,7 @@ export default function SitesShow({
     database_host,
     database_disk,
     database_login_change,
+    queue = USUAL_QUEUE,
     queue_status,
     worker_states,
     domains,
@@ -308,6 +313,7 @@ export default function SitesShow({
     build,
     env_keys = [],
     env_plain,
+    env_next_build,
     storage_connections = [],
     backups,
     outage,
@@ -412,6 +418,17 @@ export default function SitesShow({
         // A short setup can run between two polls, so the state in the middle may never show.
         if (was !== setupStatus && !setupBusy) readTabAgain();
     }, [setupStatus, setupBusy, readTabAgain]);
+
+    // Another live release has other values for the browser in it, and somebody else can have saved a key while a
+    // change of the environment went to the server. The poll says so, and only then the page asks for them.
+    const buildWas = useRef({ release: site.release_id, pending: environmentPending });
+    useEffect(() => {
+        const was = buildWas.current;
+        buildWas.current = { release: site.release_id, pending: environmentPending };
+        const arrived = was.pending && !environmentPending;
+        if ((was.release !== site.release_id || arrived) && tab === 'environment')
+            router.reload({ only: ['env_next_build'] });
+    }, [site.release_id, environmentPending, tab]);
 
     function runSetup(restartHost?: string) {
         router.post(
@@ -566,6 +583,7 @@ export default function SitesShow({
             art="deploys"
             title="No deployments yet"
             level="h3"
+            guide={canDeploy && setupStatus === 'ok' && 'first-release'}
             action={
                 canDeploy &&
                 setupStatus === 'ok' && (
@@ -652,7 +670,9 @@ export default function SitesShow({
 
     // One white button on a screen: a card has the next step.
     const cardLeads =
-        tab === 'protection' || (tab === 'settings' && canManage && arrival !== undefined && asksToSetUp(arrival));
+        tab === 'protection' ||
+        tab === 'backups' ||
+        (tab === 'settings' && canManage && arrival !== undefined && asksToSetUp(arrival));
     const story = siteStory({
         site,
         latest,
@@ -669,7 +689,7 @@ export default function SitesShow({
         databaseStopped: database_stopped,
     });
     const lastCheck = pulse[pulse.length - 1];
-    const liveDeploy = deployments.find((d) => d.status === 'succeeded' && d.release_id === site.release_id);
+    const liveDeploy = deployments.find((d) => wentLive(d) && d.release_id === site.release_id);
     const stateLabel =
         siteLook.label +
         (lastCheck && site.status === 'up' ? ` · ${lastCheck.status_code}` : '') +
@@ -681,32 +701,36 @@ export default function SitesShow({
         <WhatTheAppSays stops={where_it_stops} onOpenLog={() => openTab('logs')} />
     );
     const uptime = uptime_days.length > 0 && (
-        <Card as="section" aria-labelledby="uptime-title" className="px-4 pt-3.5 pb-3.5">
-            <div className="mb-3 flex flex-wrap items-baseline gap-x-2.5">
-                <h2 id="uptime-title" className="text-title">
-                    Uptime
-                </h2>
-                <span className="text-[12px] text-fg-muted">{plural(uptime_days.length, 'day')} (UTC)</span>
-                {(status_page || canManage) && (
-                    <Link
-                        href={status_page ? `/status-pages/${status_page}` : `/status-pages/create?site=${site.id}`}
-                        className="ml-auto text-[12px] text-accent-fg hover:underline max-sm:-my-3"
-                    >
-                        {status_page ? 'Status page' : 'Create a status page'}
-                    </Link>
-                )}
-            </div>
-            <Heatmap
-                days={uptime_days}
-                label={`Daily uptime for the last ${plural(uptime_days.length, 'day')} (UTC)`}
+        <Card as="section" aria-labelledby="uptime-title">
+            <CardHeader
+                id="uptime-title"
+                icon="scheduler"
+                title="Uptime"
+                description={`${plural(uptime_days.length, 'day')} (UTC)`}
+                actions={
+                    (status_page || canManage) && (
+                        <Link
+                            href={status_page ? `/status-pages/${status_page}` : `/status-pages/create?site=${site.id}`}
+                            className="text-accent-fg hover:underline"
+                        >
+                            {status_page ? 'Status page' : 'Create a status page'}
+                        </Link>
+                    )
+                }
             />
-            {outage && !outage.answers_since && incident_page && (
-                <div className="mt-3 flex justify-end">
-                    <Button size="sm" variant="default" href={`/status-pages/${incident_page}?tell=${site.id}`}>
-                        Tell visitors
-                    </Button>
-                </div>
-            )}
+            <CardBody>
+                <Heatmap
+                    days={uptime_days}
+                    label={`Daily uptime for the last ${plural(uptime_days.length, 'day')} (UTC)`}
+                />
+                {outage && !outage.answers_since && incident_page && (
+                    <div className="mt-3 flex justify-end">
+                        <Button size="sm" variant="default" href={`/status-pages/${incident_page}?tell=${site.id}`}>
+                            Tell visitors
+                        </Button>
+                    </div>
+                )}
+            </CardBody>
         </Card>
     );
 
@@ -817,7 +841,7 @@ export default function SitesShow({
                                             title={site.repository + (site.branch ? `@${site.branch}` : '')}
                                             className="inline-flex min-w-0 items-center gap-1.5"
                                         >
-                                            <GitHub size={13} className="shrink-0 text-fg-subtle" />
+                                            <GitHub size={14} className="shrink-0 text-fg-subtle" />
                                             <span className="min-w-0 [overflow-wrap:anywhere] lg:truncate">
                                                 {site.repository}
                                                 {site.branch ? `@${site.branch}` : ''}
@@ -829,7 +853,7 @@ export default function SitesShow({
                                             data-more=""
                                             className="inline-flex max-w-full min-w-0 items-center gap-1.5 max-lg:flex-wrap"
                                         >
-                                            <Server size={13} className="shrink-0 text-fg-subtle" aria-hidden="true" />
+                                            <Server size={14} className="shrink-0 text-fg-subtle" aria-hidden="true" />
                                             {site.server_id ? (
                                                 <Link
                                                     href={`/servers/${site.server_id}`}
@@ -1115,13 +1139,18 @@ export default function SitesShow({
                         site={site}
                         keys={env_keys}
                         plain={env_plain}
+                        nextBuild={env_next_build}
                         storage={storage_connections}
                         can_manage={can_manage}
                     />
                 ) : tab === 'database' ? (
                     database_choice === 'none' ? (
                         <Card>
-                            <CardHeader title="No database" description="This site has no managed database." />
+                            <CardHeader
+                                icon="database"
+                                title="No database"
+                                description="This site has no managed database."
+                            />
                         </Card>
                     ) : database_choice === 'file' ? (
                         <DatabaseFile baseDir={site.base_dir} />
@@ -1152,6 +1181,7 @@ export default function SitesShow({
                 ) : tab === 'queue' ? (
                     <QueuePanel
                         site={site}
+                        queue={queue}
                         status={queue_status}
                         canDeploy={canDeploy}
                         worker={daemons.find((daemon) => daemon.kind === 'worker')}
@@ -1242,7 +1272,7 @@ export default function SitesShow({
                 ) : beforeFirst ? (
                     <FirstDeploy
                         site={needsSetup ? { ...site, setup_status: 'failed' } : site}
-                        keys={env_keys.length}
+                        keys={env_keys.map(({ key }) => key)}
                         canManage={canManage}
                         canDeploy={canDeploy}
                         onEnvironment={() => openTab('environment')}
@@ -1328,7 +1358,6 @@ export default function SitesShow({
                                                 id="deploys-title"
                                                 title="Releases"
                                                 icon="release"
-                                                beside
                                                 description={
                                                     typeof releases_kept === 'number' && releases_kept > 0
                                                         ? `keeps ${releases_kept}`
@@ -1397,6 +1426,7 @@ export default function SitesShow({
                                                     <ProcessRow
                                                         daemon={daemon}
                                                         site={site}
+                                                        queue={queue}
                                                         restart={restartOf(daemon)}
                                                         onOpenLog={() => openTab('logs', '?source=scheduler')}
                                                     />
@@ -1450,7 +1480,7 @@ export default function SitesShow({
                                                     </div>
                                                     {daemon.kind === 'worker' && (
                                                         <div className="col-start-1">
-                                                            <WorkerDetail daemon={daemon} site={site} />
+                                                            <WorkerDetail daemon={daemon} site={site} queue={queue} />
                                                         </div>
                                                     )}
                                                     {daemon.kind === 'scheduler' &&
@@ -1576,7 +1606,7 @@ function SiteAddress({ site, className }: { site: SiteDetail; className?: string
         >
             {site.favicon_url && <SiteMark site={site} size={16} />}
             <span className="min-w-0 max-lg:[overflow-wrap:anywhere] lg:-my-1 lg:truncate lg:py-1">{site.domain}</span>
-            <ExternalLink size={13} aria-hidden="true" className="shrink-0" />
+            <ExternalLink size={14} aria-hidden="true" className="shrink-0" />
             <span className="sr-only"> (opens in a new tab)</span>
         </a>
     );
@@ -1629,7 +1659,7 @@ function ReleaseLineage({
                                 // On a phone: what it is and when, then how it went. The rest is on its page.
                                 'max-sm:gap-x-2 max-sm:gap-y-1',
                                 columnsFrom['36rem'],
-                                'last:rounded-b-[7px]',
+                                'last:rounded-b-inner',
                                 state === 'live' && 'bg-subtle shadow-[inset_2px_0_0_var(--color-accent-fg)]',
                             )}
                         >
@@ -1663,7 +1693,7 @@ function ReleaseLineage({
                                     )}
                                     title={deployment.message}
                                 >
-                                    {deployment.message}
+                                    {firstLine(deployment.message) || 'Commit message unavailable'}
                                 </Link>
                                 <small className="block font-mono text-[11px] text-fg-subtle max-sm:hidden">
                                     {byWhom(deployment.trigger, deployment.actor)}
@@ -1851,7 +1881,7 @@ function SiteSettingsCard({
             <form ref={formRef} onSubmit={submit} noValidate className="flex flex-col">
                 <fieldset
                     disabled={!canManage}
-                    className={cn('flex min-w-0 flex-col', rows ? 'divide-y divide-line-muted' : 'gap-6 p-4')}
+                    className={cn('flex min-w-0 flex-col', rows ? 'divide-y divide-line-muted' : 'gap-6 px-4 pb-4')}
                 >
                     <legend className="sr-only">Site settings</legend>
                     {rows && (
@@ -2054,7 +2084,7 @@ function SetupBanner({
             className="flex items-start gap-3 px-4 py-3.5"
         >
             <div className="flex min-w-0 flex-1 flex-col gap-2" aria-live="polite">
-                <h2 id="site-setup-title" className="text-sm font-semibold">
+                <h2 id="site-setup-title" className="text-answer">
                     {failed
                         ? update
                             ? 'The update on the server failed'
@@ -2168,66 +2198,72 @@ function HealthStrip({ pulse, path, tall = false }: { pulse: ChartCheck[]; path:
     const p50 = pct(times, 0.5);
     const p95 = pct(times, 0.95);
     return (
-        <Card as="section" aria-labelledby="pulse-title" className="px-4 pt-3.5 pb-3.5">
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-                <h2 id="pulse-title" className="text-title">
-                    Health
-                </h2>
-                <span className="text-[12px] text-fg-muted">
-                    last {checks.length > 0 ? plural(checks.length, 'check') : 'checks'} of{' '}
-                    <code className="font-mono">{path}</code>
-                </span>
-                <span className="num flex w-full flex-wrap items-center gap-x-4 gap-y-1 text-[11.5px] text-fg-muted sm:ml-auto sm:w-auto">
-                    {checks.length > 0 && (
-                        <span>
-                            <b className="font-medium text-fg">{good}</b>/{checks.length} ok
-                        </span>
-                    )}
-                    {p50 !== null && (
-                        <span>
-                            p50 <b className="font-medium text-fg">{formatLatency(p50)}</b>
-                        </span>
-                    )}
-                    {p95 !== null && (
-                        <span>
-                            p95 <b className="font-medium text-fg">{formatLatency(p95)}</b>
-                        </span>
-                    )}
-                </span>
-            </div>
-            {checks.length === 0 ? (
-                <p className="mt-3.5 rounded-md border border-dashed border-line-strong/70 px-3 py-3 text-[12px] text-fg-subtle max-sm:mt-2 max-sm:border-0 max-sm:p-0">
-                    No checks yet. Sokmo asks {path} every minute once the site serves a release.
-                </p>
-            ) : (
-                <Bars
-                    className="mt-3.5"
-                    height={tall && roomy ? 82 : 44}
-                    gap={3}
-                    label={`Health checks: ${good} of ${checks.length} answered ok; p95 ${p95 === null ? 'not known' : formatLatency(p95)}`}
-                    format={formatLatency}
-                    data={checks.map((check) => ({
-                        id: check.checked_at,
-                        label: String(check.status_code),
-                        detail: `${path} · ${check.status_code || 'No answer'} · ${formatTime(check.checked_at)}`,
-                        deploy: check.deploy,
-                        parts: [
-                            {
-                                value: check.response_ms ?? 0,
-                                tone: ok(check) ? 'ok' : 'bad',
-                                name: ok(check) ? 'OK' : 'Failed',
-                                display: check.response_ms == null ? 'time not known' : undefined,
-                            },
-                        ],
-                        fullHeight: !ok(check),
-                    }))}
-                    axis={[
-                        formatTime(checks[0]?.checked_at),
-                        checks.some((c) => c.deploy) ? 'Ticks mark deploys' : '',
-                        formatTime(checks.at(-1)?.checked_at),
-                    ]}
-                />
-            )}
+        <Card as="section" aria-labelledby="pulse-title">
+            <CardHeader
+                id="pulse-title"
+                icon="health"
+                title="Health"
+                beside
+                description={
+                    <>
+                        last {checks.length > 0 ? plural(checks.length, 'check') : 'checks'} of{' '}
+                        <code className="font-mono">{path}</code>
+                    </>
+                }
+                actions={
+                    <span className="num flex w-full flex-wrap items-center gap-x-4 gap-y-1 text-[12px] text-fg-muted sm:w-auto">
+                        {checks.length > 0 && (
+                            <span>
+                                <b className="font-medium text-fg">{good}</b>/{checks.length} ok
+                            </span>
+                        )}
+                        {p50 !== null && (
+                            <span>
+                                p50 <b className="font-medium text-fg">{formatLatency(p50)}</b>
+                            </span>
+                        )}
+                        {p95 !== null && (
+                            <span>
+                                p95 <b className="font-medium text-fg">{formatLatency(p95)}</b>
+                            </span>
+                        )}
+                    </span>
+                }
+            />
+            <CardBody>
+                {checks.length === 0 ? (
+                    <p className="rounded-md border border-dashed border-line-strong/70 px-3 py-3 text-[12px] text-fg-subtle max-sm:border-0 max-sm:p-0">
+                        No checks yet. Sokmo asks {path} every minute once the site serves a release.
+                    </p>
+                ) : (
+                    <Bars
+                        height={tall && roomy ? 82 : 44}
+                        gap={3}
+                        label={`Health checks: ${good} of ${checks.length} answered ok; p95 ${p95 === null ? 'not known' : formatLatency(p95)}`}
+                        format={formatLatency}
+                        data={checks.map((check) => ({
+                            id: check.checked_at,
+                            label: String(check.status_code),
+                            detail: `${path} · ${check.status_code || 'No answer'} · ${formatTime(check.checked_at)}`,
+                            deploy: check.deploy,
+                            parts: [
+                                {
+                                    value: check.response_ms ?? 0,
+                                    tone: ok(check) ? 'ok' : 'bad',
+                                    name: ok(check) ? 'OK' : 'Failed',
+                                    display: check.response_ms == null ? 'time not known' : undefined,
+                                },
+                            ],
+                            fullHeight: !ok(check),
+                        }))}
+                        axis={[
+                            formatTime(checks[0]?.checked_at),
+                            checks.some((c) => c.deploy) ? 'Ticks mark deploys' : '',
+                            formatTime(checks.at(-1)?.checked_at),
+                        ]}
+                    />
+                )}
+            </CardBody>
         </Card>
     );
 }

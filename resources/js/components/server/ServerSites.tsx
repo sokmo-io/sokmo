@@ -49,7 +49,7 @@ function Standing({ sites }: { sites: SiteUnit[] }) {
         <ul className="mt-3 grid grid-cols-[repeat(auto-fit,minmax(min(15rem,100%),1fr))] gap-x-8 text-[12.5px] leading-[18px]">
             {cells.slice(0, NAMED).map((cell) => (
                 <li key={cell.id} className="flex min-w-0 items-center gap-2 border-t border-line-muted py-2">
-                    <StatusMark tone={cellTone[cell.state]} size={10} />
+                    <StatusMark tone={cellTone[cell.state]} />
                     <Link
                         href={cell.href}
                         title={cell.name}
@@ -92,7 +92,7 @@ export function ServerSites({
             <CardHeader
                 id="sites-title"
                 title="Sites on this server"
-                icon={short ? undefined : 'site'}
+                icon="site"
                 description={short ? cells && summary(sites) : `${plural(sites.length, 'site')} · problems first`}
                 actions={
                     short && cells ? (

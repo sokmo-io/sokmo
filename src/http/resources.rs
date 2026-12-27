@@ -26,8 +26,8 @@ use crate::http::server_marks::ServerMarks;
 use crate::models::{
     ActorType, AuditLog, Backup, BackupEvery, BackupPart, BackupRestore, BackupStatus, BackupTrigger, BuildsOn,
     ConnectToken, Deployment, DeploymentStatus, Droplet, DropletState, GitHubApp, HealthCheck, METRICS_KEPT_DAYS,
-    Project, ProtectionMode, Provider, RestoreLine, RestoreStatus, Runtime, Server, ServerMetric, ServerRole,
-    ServerStatus, SetupStatus, Site, SiteStatus, TeamRole, VisitorAnswer, VisitorQuestion, short_sha,
+    OUT_OF_REACH, Project, ProtectionMode, Provider, RestoreLine, RestoreStatus, Runtime, Server, ServerMetric,
+    ServerRole, ServerStatus, SetupStatus, Site, SiteStatus, TeamRole, VisitorAnswer, VisitorQuestion, short_sha,
 };
 use crate::services::remote::Remote;
 use crate::support::counted;
@@ -791,6 +791,8 @@ pub struct SiteDetail {
     pub environment_restart: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub environment_error: Option<String>,
+    /// The server had another `APP_KEY`, and nobody decided yet.
+    pub app_key_kept: bool,
     /// The program of its database, wherever that is, or `sqlite` when it is a file.
     pub database_kind: String,
     pub removing: bool,
@@ -898,7 +900,8 @@ impl SiteToLookAt {
         let protection = site.protection_needs.is_some();
         let found = db::query!(
             "SELECT COALESCE((
-                    SELECT status IN ('failed', 'rolled_back') AND NOT build_stopped FROM deployments
+                    SELECT status IN ('failed', 'rolled_back') AND NOT build_stopped
+                        AND cause IS DISTINCT FROM {OUT_OF_REACH} FROM deployments
                     WHERE site_id = {id} ORDER BY created_at DESC, id DESC LIMIT 1
                 ), false) AS deploy,
                 COALESCE(plan.every <> 'off' AND plan.failing_since IS NOT NULL, false) AS backup,
@@ -978,6 +981,7 @@ impl From<&Site> for SiteDetail {
             environment_claimed: site.environment_claimed,
             environment_restart: site.environment_restart,
             environment_error: site.environment_error.clone(),
+            app_key_kept: site.app_key_kept_at.is_some(),
             removing: site.removing(),
             removal_error: site.removal_error.clone(),
             release_id: site.current_release_id,
@@ -1214,7 +1218,7 @@ impl From<&Site> for SiteCard {
             deployed_at: site
                 .latest_deployment
                 .as_ref()
-                .filter(|deployment| deployment.status == DeploymentStatus::Succeeded)
+                .filter(|deployment| deployment.has_worked())
                 .map(|deployment| deployment.created_at),
             checked_at: site.latest_check.as_ref().map(|check| check.checked_at),
             deploy_failed: deploy_failed(site),
@@ -1255,6 +1259,9 @@ fn note(site: &Site) -> String {
                 && site.current_release_id == Some(deployment.release_id) =>
         {
             "Not rolled back: the server has a problem".into()
+        }
+        DeploymentStatus::Failed if deployment.out_of_reach() => {
+            format!("{sha} is live, but visitors did not reach it")
         }
         DeploymentStatus::RolledBack => match current {
             Some(current) => format!("{sha} failed its health check; rolled back to {current}"),
@@ -1627,14 +1634,21 @@ fn target_of(entry: &AuditLog) -> Option<(TargetKind, TargetKey)> {
             TargetKind::Environment
         }
         "daemon.restart" | "site_status" | "deploy_log" | "app_log" | "deploy_site" | "rollback_site"
-        | "restart_daemon" | "queue_status" | "retry_failed_job" | "site.app_key" => TargetKind::Site,
+        | "restart_daemon" | "queue_status" | "retry_failed_job" | "site.app_key" | "site.app_key.keep" => {
+            TargetKind::Site
+        }
         "token.create" | "token.revoke" => TargetKind::Token,
         "team.invite" | "team.invite.cancel" | "team.join" | "team.leave" | "team.role" | "team.remove" => {
             return Some((TargetKind::User, TargetKey::Unnamed));
         }
         "team.create" => return Some((TargetKind::Team, TargetKey::Unnamed)),
         // The actor is the member. Other members need not read an email address here.
-        "two_factor.enable" | "two_factor.disable" | "login" | "sessions.revoke" => {
+        "two_factor.enable"
+        | "two_factor.disable"
+        | "login"
+        | "sessions.revoke"
+        | "account.rescue"
+        | "account.rescue_link" => {
             return Some((TargetKind::User, TargetKey::Unnamed));
         }
         _ if action.starts_with("site.") => TargetKind::Site,
@@ -1970,6 +1984,9 @@ fn describe(entry: &AuditLog, may_manage: bool) -> String {
         ("deploy", "queued") => format!("started a deploy of {sha} to {target}{over_mcp}."),
         ("deploy", "succeeded") => format!("deployed {sha} to {target}."),
         ("deploy", "rolled_back") => format!("saw {sha} fail its health check on {target} and rolled it back."),
+        ("deploy" | "rollback", "failed") if entry.meta.as_ref().is_some_and(|meta| meta["cause"] == OUT_OF_REACH) => {
+            format!("put {sha} live on {target}, but visitors do not reach it. It stays live.")
+        }
         ("deploy", _) => format!("couldn't deploy {sha} to {target}."),
         ("rollback", "queued") => format!("asked to roll {target} back to {sha}{over_mcp}."),
         ("rollback", "succeeded") => format!("rolled {target} back to {sha}."),
@@ -2288,6 +2305,7 @@ fn describe(entry: &AuditLog, may_manage: bool) -> String {
         ("restore.tested", "failed") => format!("tested the newest backup of {target}, and it does not restore."),
         ("restore.tested", _) => format!("did not finish the restore test of {target}."),
         ("site.app_key", _) => format!("saved the app key of {target} in Sokmo."),
+        ("site.app_key.keep", _) => format!("kept the app key that the server of {target} has."),
         ("env.update", "queued") => format!("queued an environment update for {target}."),
         ("env.update", "failed") => format!("couldn’t apply the environment for {target}."),
         ("env.update", _) if entry.meta.as_ref().is_some_and(|m| m["restarted"] == true) => {
@@ -2308,6 +2326,14 @@ fn describe(entry: &AuditLog, may_manage: bool) -> String {
         ("token.revoke", _) => format!("revoked the access token {target}."),
         ("profile.update", _) => "changed their name.".to_owned(),
         ("password.update", _) => "changed their password.".to_owned(),
+        ("account.rescue_link", _) => {
+            format!("made a link to open the account of {target} again, from the panel’s server.")
+        }
+        ("account.rescue", _) if entry.meta.as_ref().is_some_and(|meta| meta["second_factor"] == true) => {
+            "set a new password with a link from the panel’s server. Their passkeys and authenticator app were removed."
+                .to_owned()
+        }
+        ("account.rescue", _) => "set a new password with a link from the panel’s server.".to_owned(),
         ("passkey.add", _) => format!("added the passkey {target}."),
         ("passkey.remove", _) => format!("removed the passkey {target}."),
         ("login", _) if entry.meta.as_ref().is_some_and(|meta| meta["method"] == "passkey") => {
@@ -2473,6 +2499,7 @@ fn phrase(action: &str) -> Option<(&'static str, &'static str)> {
         ),
         "restore.remove" => ("removed the second database of", "remove the second database of"),
         "restore.removed" => ("removed the second database of", "remove the second database of"),
+        "site.app_key.download" => ("downloaded the app key of", "download the app key of"),
         "backup_key.download" => ("downloaded the backup key of", "download the backup key of"),
         "panel_copy.plan" => ("set up the nightly copy of", "set up the nightly copy of"),
         "panel_copy.start" => ("asked for a copy of", "ask for a copy of"),

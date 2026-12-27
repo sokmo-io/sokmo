@@ -18,6 +18,8 @@ interface CodeInputProps {
     readOnly?: boolean;
     /** Which code it is, for screen readers. */
     label?: string;
+    /** Off where something above it comes first: a phone would open its keyboard over it. */
+    takesFocus?: boolean;
 }
 
 /** Six boxes for the code from an authenticator app or an email. */
@@ -31,6 +33,7 @@ export function CodeInput({
     describedBy,
     readOnly = false,
     label = 'Authenticator code',
+    takesFocus = true,
 }: CodeInputProps) {
     function enter(index: number, value: string) {
         if (readOnly) return;
@@ -70,8 +73,8 @@ export function CodeInput({
                     )}
                     inputMode="numeric"
                     autoComplete={index === 0 ? 'one-time-code' : 'off'}
-                    autoFocus={index === 0}
-                    data-autofocus={index === 0 || undefined}
+                    autoFocus={takesFocus && index === 0}
+                    data-autofocus={(takesFocus && index === 0) || undefined}
                     value={digit}
                     readOnly={readOnly}
                     onFocus={(event) => event.currentTarget.select()}

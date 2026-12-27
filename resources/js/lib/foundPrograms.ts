@@ -17,16 +17,20 @@ export const portsOf = (ports: number[]) => {
 
 /** What a setup does to it, in one or two short sentences. */
 export function whatHappens(program: FoundProgram): string {
-    const { effect, kind, ports, name } = program;
+    const { effect, kind, ports, blocks = [], name } = program;
     if (effect === 'stays') return 'Keeps running. Only this server reaches it, as now.';
     if (effect === 'replaced') {
         const file = name === 'caddy' ? 'Caddyfile' : `${name}.conf`;
         return `Its sites stop. Sokmo writes its own settings, and keeps yours as ${file}.before-sokmo.`;
     }
     if (effect === 'in_the_way') {
-        return kind === 'database'
-            ? 'Sokmo does not take over a database, so this server cannot be set up.'
-            : `It has ${portsOf(ports.filter((port) => port === 80 || port === 443))}, which the web server of Sokmo needs.`;
+        if (name === 'postgresql') return 'Sokmo does not take over a database, so this server cannot be set up.';
+        const web = blocks.filter((port) => port !== 5432);
+        const has = [
+            web.length > 0 && `${portsOf(web)}, which the web server of Sokmo needs`,
+            blocks.includes(5432) && 'port 5432, which PostgreSQL needs',
+        ];
+        return `It has ${has.filter(Boolean).join(', and ')}.`;
     }
     return kind === 'web'
         ? `Keeps running, but its sites go offline: the new firewall closes ${portsOf(ports)}.`

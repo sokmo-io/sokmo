@@ -41,6 +41,7 @@ import {
     Users,
     Worker,
     type GlyphComponent,
+    type IconSize,
 } from '@/components/icons';
 import { PostgresqlLogo } from '@/components/icons/Logos';
 import { cn } from '@/lib/cn';
@@ -121,7 +122,7 @@ export const groupOf = ({ kind, group }: Pick<PhpExtension, 'kind' | 'group'>): 
     kind === 'octane' ? 'octane' : group;
 
 /** The logo of what an extension talks to, or a picture of what it does. Decorative. */
-export function ExtensionMark({ one, size }: { one: Pick<PhpExtension, 'id' | 'kind' | 'group'>; size: number }) {
+export function ExtensionMark({ one, size }: { one: Pick<PhpExtension, 'id' | 'kind' | 'group'>; size: IconSize }) {
     if (one.id === 'pgsql') return <PostgresqlLogo aria-hidden="true" size={size} className="shrink-0" />;
     const logo = logos[one.id];
     if (logo) {

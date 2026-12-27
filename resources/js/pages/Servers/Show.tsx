@@ -9,6 +9,7 @@ import { CommandBox } from '@/components/CommandBox';
 import { DropletProgress, dropletSteps } from '@/components/DropletProgress';
 import { NextStep } from '@/components/FirstRun';
 import { Banner, FormAlert } from '@/components/FormAlert';
+import { GuideLink } from '@/components/GuideLink';
 import { Plus } from '@/components/icons';
 import { ProviderChip, providerName } from '@/components/icons/Chips';
 import { ServerAddress } from '@/components/ServerAddress';
@@ -33,6 +34,7 @@ import { Tuning } from '@/components/server/Tuning';
 import { openAll, ServerScope, useHasOthers } from '@/components/server/ServerScope';
 import { RemoveServer, RemoveServerButton } from '@/components/server/RemoveServer';
 import { RootAccess } from '@/components/server/RootAccess';
+import { SeenAddress } from '@/components/server/SeenAddress';
 import { askForProgram } from '@/components/server/ServerPrograms';
 import { ServerSites } from '@/components/server/ServerSites';
 import { Settings } from '@/components/server/Settings';
@@ -182,6 +184,13 @@ export default function ServersShow(page: ServerShowPageProps) {
         // Once it is set up, `tab` brings the pages of the server.
         ['server', 'steps', 'sites', 'logins_elsewhere', 'databases', 'fleet', 'tab'],
     );
+    // The place of the server is beside every tab: its bars, and whether it answers. The overview asks for more.
+    useLivePoll(
+        server.status === 'ready' && !server.switching_agent && tab !== null && tab !== 'overview',
+        60_000,
+        ['server', 'reading'],
+        'pause',
+    );
     function provision(consoleAccess = false) {
         router.post(
             `/servers/${server.id}/provision`,
@@ -267,6 +276,23 @@ export default function ServersShow(page: ServerShowPageProps) {
             </>
         );
     }
+    if (waiting && connection?.confirmation?.own) {
+        return (
+            <>
+                <PageHeader
+                    icon="server"
+                    crumbs={[
+                        { label: 'Servers', href: '/servers' },
+                        { label: server.name, switcher },
+                    ]}
+                    title="Connect your server"
+                    actions={project}
+                />
+                <SeenAddress server={server} reveal={awaitingReport} />
+                {canManage && <RemoveServerButton server={server} disabled={false} />}
+            </>
+        );
+    }
     if (waiting && connection?.confirmation) {
         const { source, address: reported, nonce } = connection.confirmation;
         return (
@@ -336,7 +362,7 @@ export default function ServersShow(page: ServerShowPageProps) {
                 <FormLayout level aside={<ConnectSteps server={server} reveal={awaitingReport} />}>
                     <Card className="flex flex-col">
                         <ConnectPicture server={server} line="connected" note="Connected. It needs your answer" />
-                        <div className="p-4 sm:p-5">
+                        <div className="p-4">
                             {canManage ? (
                                 <FoundQuestion
                                     key={server.found.programs.map(({ name }) => name).join()}
@@ -377,7 +403,7 @@ export default function ServersShow(page: ServerShowPageProps) {
                         <Card className="flex flex-col">
                             {connection && <ConnectPicture server={server} line="connected" />}
                             <CardHeader title="Confirm access" icon="ssh-key" />
-                            <div className="grid grow content-start gap-3 p-4">
+                            <div className="grid grow content-start gap-3 px-4 pb-4">
                                 {pinned ? (
                                     <RootAccess
                                         key={server.id + address}
@@ -397,7 +423,7 @@ export default function ServersShow(page: ServerShowPageProps) {
                             {waiting && (
                                 <details className="group border-t border-line">
                                     <Summary icon="settings">Server options</Summary>
-                                    <div className="flex justify-end px-4 pt-1.5 pb-4 sm:px-5">
+                                    <div className="flex justify-end px-4 pt-1.5 pb-4">
                                         <RemoveServerButton server={server} disabled={false} />
                                     </div>
                                 </details>
@@ -754,6 +780,9 @@ export default function ServersShow(page: ServerShowPageProps) {
                                         ? 'Waiting to start. Sokmo sets up a few servers at a time. You can leave this page.'
                                         : 'This takes a few minutes. You can leave this page; setup keeps going and every step is logged.'}
                             </p>
+                            {failed && !hostKeyMismatch && canManage && (
+                                <GuideLink to="connect-trouble" className="-mt-2" />
+                            )}
                             <SetupBar total={items.length} done={done} failed={failed} waits={server.setup_waits} />
                             {failed && server.provision_error && !canManage && (
                                 <p className="text-[12.5px] leading-relaxed text-fg-2">{server.provision_error}</p>

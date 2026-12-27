@@ -59,7 +59,7 @@ A subdomain is the better choice: its record names the panel, so it stays right 
 | Points somewhere else | There is a record, but it leads to the address you see there | Change or remove that record. When only one of several is wrong, the panel names that one. An old `AAAA` record beside a right `A` record counts too |
 | Behind a proxy | The record leads to a proxy or CDN that passes visitors on to the panel | Turn the proxy off for this record, often called "DNS only". Behind a proxy the panel cannot get a certificate |
 | The record is right | The panel sets up HTTPS, or waits until you publish the page | Nothing, or publish |
-| No certificate yet | Let's Encrypt gave no certificate. The panel shows the reason and when it asks again. Only when the panel's server uses Nginx | Do what the reason says |
+| No certificate yet, or Certificate expired | Let's Encrypt gave no certificate. The panel shows the reason and when it asks again. Only when the panel's server uses Nginx | Do what the reason says |
 | HTTPS does not work yet | The record is right for more than 10 minutes, but the page does not open | See below |
 | No answer from the DNS | The DNS servers of your domain give the panel no answer | Nothing when it is short. Otherwise look at the company where your domain has its DNS |
 

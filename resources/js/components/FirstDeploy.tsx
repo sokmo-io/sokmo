@@ -1,16 +1,20 @@
-import { useEffect, type ReactNode } from 'react';
+import { Link } from '@inertiajs/react';
+import { useEffect, useState, type ReactNode } from 'react';
 
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
+import { BuildActions, BuildFound, buildStep, useFirstBuild } from '@/components/FirstBuild';
+import { Plus } from '@/components/icons';
 import { DnsAnswer, useLookup, type Answer } from '@/components/SiteSource';
 import { StepIcon, type StepState } from '@/components/Steps';
-import { plural } from '@/lib/format';
+import { formatNumber, plural } from '@/lib/format';
+import { siteTabHref } from '@/lib/siteParts';
 import type { SiteDetail } from '@/types/models';
 
 interface FirstDeployProps {
     site: SiteDetail;
-    /** Keys in the site's .env. */
-    keys: number;
+    /** The names in its environment. */
+    keys: string[];
     canManage: boolean;
     canDeploy: boolean;
     onEnvironment: () => void;
@@ -34,6 +38,9 @@ export function FirstDeploy({ site, keys, canManage, canDeploy, onEnvironment, o
         return () => window.removeEventListener('focus', retry);
     }, [query, retry]);
     const points = dns.data?.status === 'matches';
+    const onGitHub = site.builds_on !== 'server';
+    // The panel answers this for the people who may deploy.
+    const build = useFirstBuild(onGitHub && canDeploy ? site.id : null);
 
     return (
         <Card as="section" aria-labelledby="first-deploy-title">
@@ -51,6 +58,19 @@ export function FirstDeploy({ site, keys, canManage, canDeploy, onEnvironment, o
                             ? 'It stopped. The reason is above.'
                             : null}
                 </Step>
+                {onGitHub && (
+                    <Step
+                        state={buildStep(build)}
+                        title="Build file on GitHub"
+                        action={canDeploy && <BuildActions {...build} canManage={canManage} />}
+                    >
+                        {canDeploy ? (
+                            <BuildFound {...build} canManage={canManage} />
+                        ) : (
+                            'GitHub builds your app with a file in the repository.'
+                        )}
+                    </Step>
+                )}
                 <Step
                     state="pending"
                     title="Environment"
@@ -62,8 +82,13 @@ export function FirstDeploy({ site, keys, canManage, canDeploy, onEnvironment, o
                         )
                     }
                 >
-                    {keys > 0 ? `${plural(keys, 'key')} set. ` : ''}
-                    Add what your app needs, like mail or payment keys. Sokmo can’t know which ones are missing.
+                    {keys.length > 0 ? `${plural(keys.length, 'key')} set. ` : ''}
+                    {canManage ? (
+                        // Another file or other keys are another question, and an answer to the old one is dropped.
+                        <Asked key={JSON.stringify([site.id, site.repository, site.branch, keys])} siteId={site.id} />
+                    ) : (
+                        UNKNOWN
+                    )}
                 </Step>
                 <Step
                     state={points ? 'ok' : 'pending'}
@@ -113,6 +138,58 @@ export function FirstDeploy({ site, keys, canManage, canDeploy, onEnvironment, o
     );
 }
 
+/** What `.env.example` has without a value and the site does not have. No names without such a file. */
+interface AskedNames {
+    names: string[] | null;
+    more: number;
+}
+
+const UNKNOWN = 'Add what your app needs, like mail or payment keys. Sokmo can’t know which ones are missing.';
+
+/** Longer than the panel waits for GitHub. */
+const WAIT = 12_000;
+
+/** A value can also have a default in the code, so no name is called missing. */
+function Asked({ siteId }: { siteId: string }) {
+    const [late, setLate] = useState(false);
+    const { data, loading } = useLookup<AskedNames>(late ? null : `/sites/${siteId}/environment/asked`);
+    useEffect(() => {
+        if (!loading) return;
+        const timer = window.setTimeout(() => setLate(true), WAIT);
+        return () => window.clearTimeout(timer);
+    }, [loading]);
+    if (loading) return 'Reading .env.example…';
+    if (!data?.names) return UNKNOWN;
+    const { names, more } = data;
+    if (names.length === 0)
+        return 'Sokmo found no other empty key in .env.example. It did not look at names that begin like Laravel’s own, such as APP_ or MAIL_.';
+    return (
+        <>
+            {names.length === 1
+                ? 'Only you know this one from .env.example. It may be optional.'
+                : 'Only you know these from .env.example. Some may be optional.'}
+            <ul
+                aria-label="Keys to add"
+                className="mt-2 flex flex-wrap items-center gap-1.5 pointer-coarse:mb-1 pointer-coarse:gap-y-3"
+            >
+                {names.map((name) => (
+                    <li key={name} className="max-w-full min-w-0">
+                        <Link
+                            href={`${siteTabHref(siteId, 'environment')}?key=${name}`}
+                            aria-label={`Add ${name}`}
+                            className="ui-press flex min-h-[26px] items-center gap-1.5 rounded-md border border-line-strong/70 bg-subtle py-1 pr-2.5 pl-2 font-mono text-[11.5px] leading-4 text-fg hover:border-line-strong hover:bg-raised pointer-coarse:min-h-8! light:bg-panel light:hover:bg-subtle"
+                        >
+                            <Plus size={14} className="shrink-0 text-fg-2" />
+                            <span className="min-w-0">{name}</span>
+                        </Link>
+                    </li>
+                ))}
+                {more > 0 && <li className="px-1">and {formatNumber(more)} more</li>}
+            </ul>
+        </>
+    );
+}
+
 const stateLabel: Partial<Record<StepState, string>> = {
     ok: 'Done',
     running: 'Running',
@@ -141,7 +218,7 @@ function Step({
                 </h3>
                 {children && <div className="text-fg-muted [overflow-wrap:anywhere]">{children}</div>}
             </div>
-            {action && <div className="ml-auto flex justify-end">{action}</div>}
+            {action && <div className="ml-auto flex flex-wrap justify-end gap-2 empty:hidden">{action}</div>}
         </li>
     );
 }

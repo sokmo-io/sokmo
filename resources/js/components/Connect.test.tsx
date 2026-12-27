@@ -1045,6 +1045,72 @@ it('shows the owner both addresses before continuing setup', () => {
     expect(view({ connection: { ...connection, confirmation: {} } })).toContain('An owner needs to confirm');
 });
 
+it('asks an owner about an address that only Sokmo saw, and says why it is not the right one', () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const confirmation = {
+        source: '198.51.100.7',
+        address: '198.51.100.7',
+        port: 2222,
+        own: ['10.128.0.2'],
+        nonce: 'one-time',
+    };
+    const connection = {
+        expires_at,
+        reported: true,
+        active: false,
+        failures: [],
+        checks: ['Public IP', 'OpenSSH port'].map((label): [string, 'ok'] => [label, 'ok']),
+        confirmation,
+    };
+    const post = vi.spyOn(router, 'post').mockImplementation((_, __, options) => {
+        options?.onError?.({ address: 'Another machine answers at 198.51.100.7, port 22.' });
+    });
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    // The draft still has the port that every new server starts with.
+    const seen = { ...server, ip_address: '0.0.0.0', ssh_port: 22, host_key_fingerprint: null, connection };
+    try {
+        act(() => root.render(<Show server={seen} sites={[]} steps={[]} can_manage />));
+        expect(container.textContent).toContain('Is this the address of your server?198.51.100.7');
+        expect(container.textContent).toContain('The server itself knows only 10.128.0.2');
+        expect(container.textContent).toContain('Network, doneAddress to confirm');
+        expect(container.textContent).toContain('SSH, donePort 2222');
+        expect(container.textContent).toContain('signs in there once, at port 2222');
+        expect(container.textContent).not.toContain('don’t match');
+        const button = (name: string) =>
+            [...container.querySelectorAll('button')].find(({ textContent }) => textContent === name)!;
+        expect(button('Enter server details')).toBeDefined();
+        act(() => button('Use this address').click());
+        expect(post.mock.calls[0].slice(0, 2)).toEqual(['/servers/one/connect/confirm', { nonce: 'one-time' }]);
+        expect(container.querySelector('[role=alert]')?.textContent).toContain('Another machine answers');
+    } finally {
+        act(() => root.unmount());
+        container.remove();
+        post.mockRestore();
+        vi.unstubAllGlobals();
+    }
+});
+
+it('opens the way to enter the details of a server that has no public address', () => {
+    // Also for a report from before the last update: the check says it, not the sentence.
+    const failed = {
+        expires_at,
+        reported: true,
+        active: true,
+        failures: ['Assign a public IP to the server.'],
+        checks: [['Public IP', 'failed'] as [string, 'failed']],
+    };
+    const html = view({ ip_address: '0.0.0.0', connection: failed });
+    expect(html).toMatch(/<details[^>]* open=""[^>]*>(?:(?!<details).)*Can’t run commands on it\?/s);
+    expect(html).toContain('Enter server details');
+    const other = {
+        ...failed,
+        failures: ['Free up at least 2 GB of disk space, or add a disk by hand.'],
+        checks: [['Disk space', 'failed'] as [string, 'failed']],
+    };
+    expect(view({ ip_address: '0.0.0.0', connection: other })).not.toContain('Enter server details');
+});
+
 it('stays on the screen while the server goes from waiting to ready', () => {
     const connection = { expires_at, reported: false, active: true, failures: [] };
     const container = document.body.appendChild(document.createElement('div'));

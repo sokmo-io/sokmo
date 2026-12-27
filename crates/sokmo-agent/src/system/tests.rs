@@ -159,6 +159,8 @@ struct Machine {
     /// The folders that the agent made. The others are [`FOLDERS`].
     folders: RefCell<BTreeSet<String>>,
     reject: Cell<&'static str>,
+    /// The database of the site goes away while somebody reads it.
+    leaves: Cell<bool>,
     /// How many files can still be written before the power goes. After that nothing works.
     power: Cell<Option<usize>>,
     /// The same, for files and commands together.
@@ -736,7 +738,13 @@ impl Host for Machine {
                     _ if sql.contains("'job', CASE WHEN") => self.copies.get(),
                     // What there was before the removal of a database, and what is left after it.
                     _ if sql.contains("DROP DATABASE") => "[\"shop\", \"shop_old\"]\n[\"shop_old\"]",
-                    _ if sql.contains("\\connect ") => "{}",
+                    _ if sql.contains("\\connect ") => {
+                        if self.leaves.get() {
+                            let state = "/var/lib/sokmo/databases.json";
+                            self.files.borrow_mut().insert(state.into(), "[]".into());
+                        }
+                        "{}"
+                    }
                     _ if sql.starts_with("DROP ROLE IF EXISTS sokmo_reader_") => "",
                     _ => panic!("unexpected query"),
                 }
@@ -2749,6 +2757,22 @@ fn remote_grants_share_a_firewall_rule_and_revoke_only_the_owned_database() -> R
             .any(|s| s.contains(" dbname=shop user=sokmo_reader_") && s.contains("pg_database_size"))
     );
     assert!(host.calls.borrow().iter().any(|s| s.contains("public.failed_jobs")));
+    let failures = |ask| json!({"operation":"failures","site":first["site"],"ask":ask});
+    let each = failures(json!({"each":{"oldest":3,"newest":9}}));
+    assert_eq!(limit(each.clone())?, 14);
+    assert!(
+        host.calls
+            .borrow()
+            .iter()
+            .any(|s| s.contains(" dbname=shop user=sokmo_reader_") && s.contains("id BETWEEN 3 AND 9"))
+    );
+    // The next site can have its name by then.
+    let state = host.config("/var/lib/sokmo/databases.json")?.unwrap();
+    host.leaves.set(true);
+    let late = remote(&host, each.clone()).map_err(|error| error.to_string());
+    assert_eq!(late, Err("Unknown database".into()));
+    host.leaves.set(false);
+    host.save("/var/lib/sokmo/databases.json", state.as_bytes())?;
     let revoke = json!({"operation":"revoke","site":first["site"],"drop_database":false});
     remote(&host, revoke.clone())?;
     remote(&host, revoke)?;
@@ -2762,6 +2786,7 @@ fn remote_grants_share_a_firewall_rule_and_revoke_only_the_owned_database() -> R
             .any(|s| s.contains("delete allow") || s.contains("DROP DATABASE"))
     );
     assert!(remote(&host, json!({"operation":"status","site":first["site"],"queue":false})).is_err());
+    assert!(remote(&host, each).is_err());
     let drop = json!({"operation":"revoke","site":second["site"],"drop_database":true,"copies":[]});
     for _ in 0..2 {
         remote(&host, drop.clone())?;
@@ -3588,6 +3613,41 @@ fn an_upgrade_gives_php_sites_the_new_pool_with_a_reload() -> Result<()> {
 }
 
 #[test]
+fn an_upgrade_teaches_php_sites_to_stop_without_touching_php() -> Result<()> {
+    for web_server in [WebServer::Caddy, WebServer::Nginx] {
+        let host = if web_server == WebServer::Nginx {
+            nginx_server()?
+        } else {
+            Machine::default()
+        };
+        host.php.set(true);
+        let mut spec = php_spec(1);
+        spec.web_server = web_server;
+        crate::apply(&host, spec, &[])?;
+        let unit = "/etc/systemd/system/app-1-web.service";
+        let new = host.config(unit)?.unwrap();
+        // As an older agent wrote it.
+        let old: String = new
+            .split_inclusive('\n')
+            .filter(|line| !line.starts_with("ExecStop="))
+            .collect();
+        assert_ne!(old, new);
+        let mut record = registry::one(&host, 1)?.unwrap();
+        host.install(unit, Some(&old))?;
+        record.installed.insert(unit.into(), old);
+        host.calls.take();
+
+        reconcile(&host, &record, std::slice::from_ref(&record), None)?;
+        assert_eq!(host.config(unit)?, Some(new));
+        let calls = host.calls.take();
+        assert!(calls.iter().any(|call| call.ends_with("daemon-reload")), "{calls:?}");
+        let touched = |call: &&String| call.contains("restart") || call.contains(" stop ") || call.contains(" reload ");
+        assert_eq!(calls.iter().find(touched), None);
+    }
+    Ok(())
+}
+
+#[test]
 fn a_new_main_domain_reaches_caddy_right_before_the_app_restarts() -> Result<()> {
     let host = Machine::default();
     let site = || sokmo_engine::agent::SiteSpec {
@@ -4306,6 +4366,73 @@ mod protected {
                 host.install(&new.path, Some(&mine))?;
                 configure_server(&host, ProvisionRole::AppDatabase, Ok((vec![record], None)));
                 assert_eq!(host.config(&new.path)?, Some(mine), "{form}");
+            }
+        }
+        Ok(())
+    }
+
+    /// Before 0.17.0, only port 80 of a site on Nginx answered a certificate authority.
+    #[test]
+    fn a_site_on_nginx_gets_the_place_for_the_certificate_authority_with_the_update() -> Result<()> {
+        const COMMENT: &str = "    # Here too, because a proxy in front can send the certificate authority to HTTPS.\n";
+        let older = |new: &str| -> String {
+            let servers = new.split("\nserver {\n").map(|server| {
+                let Some((before, rest)) = server.split_once("    location ^~ /.well-known/acme-challenge/ {\n") else {
+                    return server.to_owned();
+                };
+                if before.contains("listen 80;") {
+                    return server.to_owned();
+                }
+                let (_, after) = rest.split_once("    }\n").unwrap();
+                format!("{}{after}", before.replace(COMMENT, ""))
+            });
+            servers.collect::<Vec<_>>().join("\nserver {\n")
+        };
+        for php in [false, true] {
+            for arrival in [Arrival::Direct, Arrival::Cloudflare] {
+                for protection in [None, Some(all_on())] {
+                    let form = format!("php {php} {arrival:?} {protection:?}");
+                    let host = nginx_server()?;
+                    let mut request = php_spec(1);
+                    if !php {
+                        (request.runtime, request.php) = (None, None);
+                    }
+                    request.web_server = WebServer::Nginx;
+                    request.arrival = Some(arrival.clone());
+                    request.www_redirect = true;
+                    crate::apply(&host, request, &[])?;
+                    host.known.set(true);
+                    if let Some(protection) = &protection {
+                        set(&host, protection)?;
+                    }
+
+                    let mut record = host.records()?.remove(0);
+                    let new = registry::render(&host, &record.site.target()?)?.site;
+                    let place = "location ^~ /.well-known/acme-challenge/";
+                    let old = older(&new.contents);
+                    // The site, the redirecting name and port 80.
+                    assert_eq!(new.contents.matches(place).count(), 3, "{form}");
+                    assert_eq!(old.matches(place).count(), 1, "{form}\n{old}");
+                    host.install(&new.path, Some(&old))?;
+                    record.installed.insert(new.path.clone(), old.clone());
+                    record.save(&host)?;
+
+                    host.calls.take();
+                    configure_server(&host, ProvisionRole::App, Ok((vec![record], None)));
+                    assert_eq!(host.config(&new.path)?.as_ref(), Some(&new.contents), "{form}");
+                    let calls = host.calls.take().join("\n");
+                    assert!(calls.contains("reload nginx"), "{form}\n{calls}");
+                    for word in ["restart app-", "reload app-", "restart nginx"] {
+                        assert!(!calls.contains(word), "{form}\n{calls}");
+                    }
+
+                    // Somebody else's change is still not overwritten.
+                    let record = host.records()?.remove(0);
+                    let mine = format!("{old}# mine\n");
+                    host.install(&new.path, Some(&mine))?;
+                    configure_server(&host, ProvisionRole::App, Ok((vec![record], None)));
+                    assert_eq!(host.config(&new.path)?, Some(mine), "{form}");
+                }
             }
         }
         Ok(())
@@ -5757,6 +5884,20 @@ fn a_command_for_another_owner_of_the_number_is_refused() -> Result<()> {
     let error = crate::apply(&host, docs, &records).unwrap_err();
     assert_eq!(error.to_string(), NUMBER_TAKEN);
     assert!(host.calls.borrow().is_empty() && *host.files.borrow() == before);
+
+    // The failed jobs of a site can have data of its customers. Nobody reads them without a word about the owner.
+    let look = crate::database::sites::Look::Failures(sokmo_engine::failures::Ask::Together {});
+    for (owner, said) in [(None, "Name the owner"), (Some("docs"), NUMBER_TAKEN)] {
+        let error = crate::site_report(&host, &records, 1, owner, look).unwrap_err();
+        assert_eq!(error.to_string(), said);
+    }
+    assert!(host.calls.borrow().is_empty());
+    let asked = sokmo_engine::agent::site_database_failures(1, "docs", sokmo_engine::failures::Ask::Together {})?;
+    assert!(
+        asked.script.ends_with(" --owner docs db failures 1"),
+        "{}",
+        asked.script
+    );
 
     for name in BY_NUMBER {
         let words: Vec<_> = ["--owner", "docs"]

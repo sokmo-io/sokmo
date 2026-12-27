@@ -613,8 +613,8 @@ async fn replacing_a_managed_url_requires_successful_revoke_and_keeps_the_data(
     assert_eq!(saved.database, "none");
     assert!(saved.database_server_id.is_none());
     assert!(saved.environment.as_deref().unwrap().contains("DATABASE_URL=new"));
-    assert_eq!(runner.keys(), ["database.revoke", "site.app_key", "site.env"]);
-    assert!(stdin(&runner.history()[0]).contains("\"drop_database\":false"));
+    assert_eq!(runner.keys(), ["site.app_key", "database.revoke", "site.env"]);
+    assert!(stdin(&runner.history()[1]).contains("\"drop_database\":false"));
     Ok(())
 }
 
@@ -692,7 +692,7 @@ async fn a_slow_database_revoke_allows_health_writes_but_blocks_competing_saves(
 }
 
 /// A running site whose database is on another server.
-async fn live_with_remote_database(team: &app::models::Team) -> laravel::Result<Site> {
+pub async fn live_with_remote_database(team: &app::models::Team) -> laravel::Result<Site> {
     let (mut site, _) = support::site_with_releases(team, 1).await?;
     support::seed_secrets(&mut site).await?;
     let environment = format!("APP_KEY=kept\nDATABASE_URL={}\n", support::DATABASE_URL);
@@ -710,7 +710,7 @@ async fn live_with_remote_database(team: &app::models::Team) -> laravel::Result<
     Ok(site)
 }
 
-const NEW_URL: &str = "postgres://shop:other@db.example.com:5432/shop";
+pub const NEW_URL: &str = "postgres://shop:other@db.example.com:5432/shop";
 
 #[laravel::test(app = support::single_health_attempt)]
 async fn the_old_database_stays_open_when_the_app_fails_with_the_new_address(app: Application) -> laravel::Result<()> {
@@ -741,11 +741,19 @@ async fn the_old_database_stays_open_when_the_app_fails_with_the_new_address(app
         // Written and restarted with the new address, and then again with the old one.
         assert_eq!(
             runner.keys(),
-            ["site.env", "site.restart", "site.env", "site.restart", "site.status"]
+            [
+                "site.app_key",
+                "site.env",
+                "site.restart",
+                "site.app_key",
+                "site.env",
+                "site.restart",
+                "site.status"
+            ]
         );
         let history = runner.history();
-        assert!(!stdin(&history[0]).contains(support::DATABASE_URL));
-        assert_eq!(stdin(&history[2]), site.environment.as_deref().unwrap().as_str());
+        assert!(!stdin(&history[1]).contains(support::DATABASE_URL));
+        assert_eq!(stdin(&history[4]), site.environment.as_deref().unwrap().as_str());
         let failed = Site::find_or_fail(site.id).await?;
         assert_eq!(failed.database_server_id, site.database_server_id);
         assert_eq!(failed.database_network, site.database_network);
@@ -811,7 +819,7 @@ async fn a_new_database_address_stays_when_nobody_knows_whether_the_app_has_it(
         .assert_succeeded();
     assert_eq!(
         runner.keys(),
-        ["site.env", "site.restart"],
+        ["site.app_key", "site.env", "site.restart"],
         "the old one does not go back"
     );
     let failed = Site::find_or_fail(site.id).await?;
@@ -841,10 +849,18 @@ async fn a_new_database_address_that_cannot_be_applied_leaves_the_old_one(app: A
     let _queue = laravel::queue::fake();
     let (owner, team) = support::owner().await?;
     for (step, keys) in [
-        ("site.env", vec!["site.env", "site.env"]),
+        ("site.env", vec!["site.app_key", "site.env", "site.app_key", "site.env"]),
         (
             "site.restart",
-            vec!["site.env", "site.restart", "site.env", "site.restart", "site.status"],
+            vec![
+                "site.app_key",
+                "site.env",
+                "site.restart",
+                "site.app_key",
+                "site.env",
+                "site.restart",
+                "site.status",
+            ],
         ),
     ] {
         let site = live_with_remote_database(&team).await?;
@@ -885,7 +901,13 @@ async fn the_old_login_closes_last_and_can_be_closed_later(app: Application) -> 
     Box::pin(app.job(support::environment_job(&site).await?).into_future())
         .await
         .assert_succeeded();
-    let keys = ["site.env", "site.restart", "site.status", "database.revoke"];
+    let keys = [
+        "site.app_key",
+        "site.env",
+        "site.restart",
+        "site.status",
+        "database.revoke",
+    ];
     assert_eq!(runner.keys(), keys);
     let half = Site::find_or_fail(site.id).await?;
     // The app writes to its new database now, so nothing may take it back to the old one.
@@ -983,7 +1005,7 @@ async fn a_switch_that_was_cut_off_never_goes_back_by_itself(app: Application) -
     let web = Server::find_or_fail(before.server_id).await?;
     let connection = app::services::remote::Remote::connect(&remote, &web).await?;
     app::actions::environments::push(&connection, &mut unsure.clone()).await?;
-    assert!(stdin(&remote.runner.history()[0]).contains(NEW_URL));
+    assert!(stdin(&remote.runner.history()[1]).contains(NEW_URL));
 
     // Only a person takes the old one again.
     app.post(&path)
@@ -995,8 +1017,11 @@ async fn a_switch_that_was_cut_off_never_goes_back_by_itself(app: Application) -
     Box::pin(app.job(support::environment_job(&before).await?).into_future())
         .await
         .assert_succeeded();
-    assert_eq!(runner.keys(), ["site.env", "site.restart", "site.status"]);
-    assert!(stdin(&runner.history()[0]).contains(support::DATABASE_URL));
+    assert_eq!(
+        runner.keys(),
+        ["site.app_key", "site.env", "site.restart", "site.status"]
+    );
+    assert!(stdin(&runner.history()[1]).contains(support::DATABASE_URL));
     let back = Site::find_or_fail(before.id).await?;
     assert_eq!(back.environment_status(), Some("applied"));
     assert_eq!(back.database_server_id, before.database_server_id);
@@ -1363,7 +1388,7 @@ async fn the_address_of_the_own_database_never_closes_it(app: Application) -> la
         Box::pin(app.job(support::environment_job(&site).await?).into_future())
             .await
             .assert_succeeded();
-        assert_eq!(runner.keys(), ["site.env"], "{url}");
+        assert_eq!(runner.keys(), ["site.app_key", "site.env"], "{url}");
         let saved = Site::find_or_fail(site.id).await?;
         assert_eq!(saved.database_server_id, site.database_server_id);
         assert!(saved.environment.as_deref().unwrap().contains("sslmode=disable"));
@@ -1464,7 +1489,7 @@ async fn an_open_login_is_remembered_until_it_is_closed(app: Application) -> lar
         Box::pin(app.job(support::environment_job(&site).await?).into_future())
             .await
             .assert_succeeded();
-        assert_eq!(runner.keys(), ["site.env"]);
+        assert_eq!(runner.keys(), ["site.app_key", "site.env"]);
     }
     Ok(())
 }
@@ -1836,8 +1861,8 @@ async fn removing_the_remote_database_url_revokes_access_and_clears_placement(ap
     Box::pin(app.job(support::environment_job(&site).await?).into_future())
         .await
         .assert_succeeded();
-    assert_eq!(runner.keys(), ["database.revoke", "site.app_key", "site.env"]);
-    let request: serde_json::Value = serde_json::from_str(&stdin(&runner.history()[0]))?;
+    assert_eq!(runner.keys(), ["site.app_key", "database.revoke", "site.env"]);
+    let request: serde_json::Value = serde_json::from_str(&stdin(&runner.history()[1]))?;
     assert_eq!(request["site"], json!(site.database_identity()));
     assert_eq!(request["drop_database"], false);
     let saved = Site::find_or_fail(site.id).await?;

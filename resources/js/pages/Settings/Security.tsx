@@ -1,7 +1,9 @@
+import { tile } from '@/components/Tile';
 import { FormLayout } from '@/layouts/FormLayout';
 import { NEXT_STEP, NextStep } from '@/components/FirstRun';
 import { ActionBar } from '@/components/ActionBar';
-import { Link, router, useForm, usePage } from '@inertiajs/react';
+import { cn } from '@/lib/cn';
+import { Link, useForm, usePage } from '@inertiajs/react';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 
 import { CopyButton } from '@/components/Actions';
@@ -11,31 +13,23 @@ import { RememberedDevices } from '@/components/RememberedDevices';
 import { Dialog } from '@/components/Dialog';
 import { Field, TextInput } from '@/components/Field';
 import { PasswordInput } from '@/components/PasswordInput';
-import { Card, CardHeader } from '@/components/Card';
+import { Card, CardHeader, CardBody } from '@/components/Card';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { SettingsLayout } from '@/layouts/SettingsLayout';
 import { Check, Shield } from '@/components/icons';
-import { StatusChip } from '@/components/SettingsNav';
+import { StatusPill } from '@/components/Badge';
 import { Time } from '@/components/Time';
 import { notify } from '@/components/Toast';
 import { useFlash } from '@/hooks/useFlash';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { useNow } from '@/hooks/useNow';
+import { useStartSetup } from '@/hooks/useStartSetup';
 import { plural } from '@/lib/format';
+import { downloadCodes, groupSecret, qrSource, REMOVED, setupEnd } from '@/lib/twoFactor';
 import type { SettingsSecurityPageProps, TwoFactorState } from '@/types/pages';
 
 /** Few enough recovery codes left that it is time to make new ones. */
 const LOW_CODES = 3;
-
-/** The end of each setup that this tab saw. Going back in the browser brings old seconds, which must not count again. */
-const ends = new Map<string, number>();
-
-function setupEnd({ secret, setup_seconds_left }: TwoFactorState): number {
-    if (!secret || setup_seconds_left === undefined) return Infinity;
-    const end = ends.get(secret) ?? Date.now() + setup_seconds_left * 1000;
-    ends.set(secret, end);
-    return end;
-}
 
 export default function SettingsSecurity({ two_factor, passkeys, devices }: SettingsSecurityPageProps) {
     const totp = two_factor.totp ?? two_factor.enabled;
@@ -60,16 +54,11 @@ export default function SettingsSecurity({ two_factor, passkeys, devices }: Sett
                 aside={
                     <>
                         <RecoveryCodesLeft state={two_factor} />
-                        {!two_factor.required && <Password />}
+                        <Password />
                     </>
                 }
             >
-                {two_factor.required && (
-                    <Banner tone="warning" title="Turn on two-factor sign-in to keep using Sokmo">
-                        Add a passkey or set up an authenticator app. Owners and admins need a second factor to manage
-                        servers and team access.
-                    </Banner>
-                )}
+                {two_factor.removed && <Banner tone="info">{REMOVED}</Banner>}
 
                 {showCodes ? (
                     <RecoveryCodes text={codes} onSaved={() => setSaved(codes)} />
@@ -119,12 +108,12 @@ function RecoveryCodesLeft({ state }: { state: TwoFactorState }) {
             >
                 {state.enabled && (
                     <span className="ml-auto">
-                        <StatusChip tone={low ? 'warn' : 'ok'}>{left} left</StatusChip>
+                        <StatusPill tone={low ? 'warn' : 'ok'}>{left} left</StatusPill>
                     </span>
                 )}
             </CardHeader>
             {state.enabled ? (
-                <div className="flex flex-col gap-3 px-4 pt-1 pb-4">
+                <div className="flex flex-col gap-3 px-4 pb-4">
                     <p className="max-w-2xl text-[12.5px] text-fg-muted">
                         Use a code after your password if you lose access to your passkey or authenticator app.
                     </p>
@@ -147,14 +136,14 @@ function Password() {
     return (
         <Card as="section" aria-labelledby="password-title">
             <CardHeader id="password-title" title="Password" icon="https" />
-            <div className="grid gap-0.5 px-4 pb-4 text-ui text-accent-fg">
+            <CardBody className="grid gap-0.5 text-ui text-accent-fg">
                 <Link className="min-h-6 content-center hover:underline" href="/settings/profile#password">
                     Change password
                 </Link>
                 <Link className="min-h-6 content-center hover:underline" href="/settings/profile">
                     View profile and session activity
                 </Link>
-            </div>
+            </CardBody>
         </Card>
     );
 }
@@ -165,29 +154,11 @@ const START = { off: 'Set up an authenticator app', paused: 'Continue setup', en
 
 function Off({ state, onStart }: { state: keyof typeof START; onStart: () => void }) {
     const errors = (usePage().props.errors ?? {}) as Record<string, string | undefined>;
-    const [busy, setBusy] = useState(false);
-    const [error, setError] = useState<string | null>(null);
-
-    function start() {
-        router.post(
-            state === 'paused' ? '/settings/two-factor/continue' : '/settings/two-factor',
-            {},
-            {
-                preserveScroll: true,
-                onStart: () => {
-                    setBusy(true);
-                    setError(null);
-                    onStart();
-                },
-                onError: (failed) => setError(Object.values(failed)[0] ?? 'Couldn’t start the setup.'),
-                onFinish: () => setBusy(false),
-            },
-        );
-    }
+    const { start, busy, error } = useStartSetup(state === 'paused', onStart);
 
     return (
         <Card as="section" aria-labelledby="tfa-title">
-            <TwoFactorHeader state={<StatusChip tone="warn">off</StatusChip>} />
+            <TwoFactorHeader state={<StatusPill tone="warn">Off</StatusPill>} />
             <div className="flex flex-col items-start gap-3 px-4 pt-1 pb-4">
                 {state === 'paused' ? (
                     <Banner role="status" title="Your setup still waits" className="w-full">
@@ -231,25 +202,11 @@ function TwoFactorHeader({ title = 'Authenticator app', state }: { title?: strin
 
 // ----------------------------------------------------------------- pending
 
-/** "JBSW Y3DP EHPK 3PXP": easier to read out and type. */
-function groupSecret(secret: string): string {
-    return secret.replace(/\s+/g, '').replace(/(.{4})(?=.)/g, '$1 ');
-}
-
-/**
- * The QR code as an <img>: an SVG loaded as an image runs no scripts and
- * reaches nothing else on the page, so the server's markup never becomes DOM.
- */
-function qrSource(svg: string): string | null {
-    const trimmed = svg.trim();
-    return trimmed.startsWith('<svg') ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(trimmed)}` : null;
-}
-
 function Pending({ state, takesFocus }: { state: TwoFactorState; takesFocus: boolean }) {
     const form = useForm({ code: '' });
     const formRef = useRef<HTMLFormElement>(null);
     const focusError = useFocusFirstError(formRef, form.errors);
-    const qr = state.qr_svg ? qrSource(state.qr_svg) : null;
+    const qr = qrSource(state.qr_svg);
 
     // The button that was pressed is gone. The heading comes before the QR code; the field would
     // open a phone's keyboard over it.
@@ -283,7 +240,11 @@ function Pending({ state, takesFocus }: { state: TwoFactorState; takesFocus: boo
         <Card as="section" aria-labelledby="tfa-title">
             <TwoFactorHeader
                 title="Set up an authenticator app"
-                state={<StatusChip tone="info">not on yet</StatusChip>}
+                state={
+                    <StatusPill tone="info" pulse={false}>
+                        Not on yet
+                    </StatusPill>
+                }
             />
             <div className="flex flex-wrap items-start gap-x-8 gap-y-6 px-4 pt-2 pb-4">
                 <div className="flex min-w-0 flex-none flex-col items-center gap-2 max-sm:w-full">
@@ -390,14 +351,11 @@ function Enabled({ state, hasPasskey }: { state: TwoFactorState; hasPasskey: boo
 
     return (
         <Card as="section" aria-labelledby="tfa-title">
-            <TwoFactorHeader state={<StatusChip tone="ok">on</StatusChip>} />
+            <TwoFactorHeader state={<StatusPill tone="ok">On</StatusPill>} />
             <div className="divide-y divide-line">
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 pt-1 pb-3">
-                    <span
-                        aria-hidden="true"
-                        className="grid size-7 shrink-0 place-items-center rounded-md bg-success-muted text-success-fg"
-                    >
-                        <Shield size={14} />
+                    <span aria-hidden="true" className={cn(tile.sm, 'bg-success-muted text-success-fg')}>
+                        <Shield size={16} />
                     </span>
                     <p className="min-w-0 flex-[1_1_260px] text-[12.5px]">
                         You can use an authenticator code after your password.
@@ -509,37 +467,19 @@ function RecoveryCodes({ text, onSaved }: { text: string; onSaved: () => void })
         headingRef.current?.focus();
     }, [text]);
 
-    function download() {
-        const blob = new Blob(
-            [`Sokmo recovery codes\n${window.location.host}\n\n${text}\n\nEach code works once after your password.\n`],
-            { type: 'text/plain' },
-        );
-        const url = URL.createObjectURL(blob);
-        const link = document.createElement('a');
-        link.href = url;
-        link.download = 'sokmo-recovery-codes.txt';
-        document.body.append(link);
-        link.click();
-        link.remove();
-        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    }
-
     return (
         <Card as="section" tone="attention" aria-labelledby="codes-title" className="ui-enter">
             <div className="flex flex-col gap-3 px-4 py-3.5">
                 <div className="flex items-start gap-3">
-                    <span
-                        aria-hidden="true"
-                        className="grid size-7 shrink-0 place-items-center rounded-md bg-attention-muted text-attention-fg"
-                    >
-                        <Check size={14} />
+                    <span aria-hidden="true" className={cn(tile.sm, 'bg-attention-muted text-attention-fg')}>
+                        <Check size={16} />
                     </span>
                     <div className="flex min-w-0 flex-col gap-0.5">
                         <h2
                             ref={headingRef}
                             tabIndex={-1}
                             id="codes-title"
-                            className="w-fit text-title outline-offset-4"
+                            className="w-fit text-answer outline-offset-4"
                         >
                             Save these recovery codes now
                         </h2>
@@ -561,7 +501,7 @@ function RecoveryCodes({ text, onSaved }: { text: string; onSaved: () => void })
                 </ul>
                 <div className="flex flex-wrap justify-end gap-2">
                     <CopyButton value={text} label="Copy all codes" />
-                    <Button variant="default" icon="backup" onClick={download}>
+                    <Button variant="default" icon="backup" onClick={() => downloadCodes(text)}>
                         Download .txt
                     </Button>
                     <Button

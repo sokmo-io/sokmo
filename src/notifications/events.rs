@@ -5,11 +5,12 @@ use std::time::Duration;
 
 use laravel::str::Uuid;
 use laravel::time::Timestamp;
-use sokmo_engine::ProvisionOutcome;
 use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::protection::Check;
+use sokmo_engine::{DomainTrouble, ProvisionOutcome};
 
 use crate::actions::deployments::{AFTER_LIVE, BEFORE_LIVE, DEPLOY_STEPS, ROLLBACK_STEPS, TRY_NEW};
+use crate::actions::domain_way::Told;
 use crate::actions::panel_updates;
 use crate::actions::server_builds::BUILD_STEPS;
 use crate::actions::server_changes;
@@ -202,6 +203,9 @@ pub async fn deploy_finished(
         .await?
         .is_some();
 
+    // What kept visitors away then says nothing about now.
+    let over = deployment.out_of_reach() && (overtaken || site_up || deployment.reached_at.is_some());
+
     let (event, title, mut text, severity) = match (deployment.status, is_rollback) {
         (DeploymentStatus::Succeeded, false) => (
             EventType::DeploySucceeded,
@@ -242,6 +246,18 @@ pub async fn deploy_finished(
                 Severity::Warning,
             )
         }
+        (DeploymentStatus::Failed, _) if over => (
+            EventType::DeployFailed,
+            format!("Visitors did not reach {name}"),
+            format!("{sha} worked on its server, so Sokmo kept it live. {by}."),
+            Severity::Warning,
+        ),
+        (DeploymentStatus::Failed, _) if deployment.out_of_reach() => (
+            EventType::DeployFailed,
+            format!("Visitors do not reach {name}"),
+            format!("{sha} is live and works on its server, so Sokmo kept it live. {by}."),
+            Severity::Danger,
+        ),
         (DeploymentStatus::RolledBack, _) => (
             EventType::DeployRolledBack,
             format!("Rolled back {name}"),
@@ -278,8 +294,10 @@ pub async fn deploy_finished(
 
     if overtaken {
         text.push_str(" A newer deploy has run since.");
+    } else if over && site_up {
+        text.push_str(" The site answers now.");
     }
-    if let Some(findings) = &deployment.findings {
+    if let Some(findings) = deployment.findings.as_ref().filter(|_| !over) {
         for finding in findings.iter() {
             text.push_str(&format!(" {}. {}", finding.message, finding.action));
         }
@@ -367,7 +385,18 @@ pub(super) const NEAR_MINUTES: i64 = 30;
 
 /// The alert when a site has failed `failures` checks in a row. `status_code` is the last answer,
 /// 0 when there was none.
-pub fn site_down(site: &Site, failures: u32, status_code: i32, changed: Option<&WhatChanged>) -> Notice {
+///
+/// With `way`, what keeps visitors from the server comes first. What changed on the site is no reason then.
+pub fn site_down(
+    site: &Site,
+    failures: u32,
+    status_code: i32,
+    changed: Option<&WhatChanged>,
+    way: Option<&Told>,
+) -> Notice {
+    if let Some(way) = way {
+        return out_of_reach(site, failures, status_code, way);
+    }
     let last = if status_code == 0 {
         "no answer at all".to_owned()
     } else {
@@ -395,6 +424,39 @@ pub fn site_down(site: &Site, failures: u32, status_code: i32, changed: Option<&
             title: format!("{} is down", site.name),
             text: format!(
                 "GET {} failed {failures} checks in a row; the last one got {last}. Checks continue every minute; you'll hear when it's back.",
+                site.health_path
+            ),
+            severity: Severity::Danger,
+            url: Some(panel_url(&format!("/sites/{}", site.public_id))),
+            facts,
+            picture: None,
+        },
+    }
+}
+
+fn out_of_reach(site: &Site, failures: u32, status_code: i32, way: &Told) -> Notice {
+    // Only what this check got. The way was looked at after it.
+    let last = match status_code {
+        0 => "no answer at all".to_owned(),
+        301 | 302 | 303 | 307 | 308 => format!("{status_code}, a redirect"),
+        525 | 526 => format!("{status_code}, from Cloudflare"),
+        code => code.to_string(),
+    };
+    let mut facts = vec![Fact::new("Site", site.domain.as_str())];
+    if way.trouble == DomainTrouble::Circles {
+        facts.push(Fact::new("Check at Cloudflare", "Encryption mode: \"Full (strict)\""));
+    }
+    facts.push(Fact::new("Last answer", last));
+    Notice {
+        team_id: site.team_id,
+        event: EventType::SiteDown,
+        also: None,
+        message: Message {
+            title: format!("{} is down", site.name),
+            text: format!(
+                "{} {} GET {} failed {failures} checks in a row. You'll hear when it's back.",
+                way.reason(false),
+                way.repair,
                 site.health_path
             ),
             severity: Severity::Danger,

@@ -21,6 +21,7 @@ use crate::models::{
     ProtectionAlert, ProtectionMode, ProtectionNeed, ProtectionSettings, RefusesSince, Release, Server, SiteDatabase,
     SiteFavicon, Team, TeamRole, User, team_access,
 };
+use crate::support::app_key;
 
 /// What stands in for a program's name where the app has none to build.
 pub const PHP_PROGRAM: &str = "artisan";
@@ -142,9 +143,20 @@ pub struct Site {
     #[serde(skip)]
     pub environment_before: Option<Encrypted<String>>,
     /// The secret lines that `environment` had before, the newest last. Logs and messages from then can still
-    /// hold them, so they are hidden there. Nothing else reads this.
+    /// hold them, so they are hidden there. An `APP_KEY` in it is also one that Sokmo has seen.
     #[serde(skip)]
     pub environment_retired: Option<Encrypted<String>>,
+    /// The server had another `APP_KEY` than the panel, so Sokmo kept that one. Until somebody decides, the
+    /// Environment page says so.
+    #[serde(skip)]
+    pub app_key_kept_at: Option<Timestamp>,
+    /// The keys that the next write may replace on the server, because a person said so: a SHA-256 of each, with
+    /// spaces between them. The next write uses it up before it goes out.
+    #[serde(skip)]
+    pub app_key_replaces: Option<String>,
+    /// Another one with each change of the key. A confirmation names it, and it says nothing about the key itself.
+    #[serde(skip)]
+    pub app_key_revision: Option<Uuid>,
     /// Encrypted until managed access has been revoked. An empty replacement removes the key.
     #[serde(skip)]
     pub pending_database_url: Option<Encrypted<String>>,
@@ -540,15 +552,7 @@ impl Site {
 
 /// The `KEY` of a `.env` line, or `None` for blank lines and comments...
 pub fn environment_key(line: &str) -> Option<&str> {
-    let line = line.trim();
-
-    if line.starts_with('#') {
-        return None;
-    }
-
-    let (key, _) = line.trim_start_matches("export ").split_once('=')?;
-
-    Some(key.trim())
+    app_key::assignment(line).map(|(key, _)| key)
 }
 
 /// Extensions that somebody added to the PHP of a site.
@@ -591,6 +595,10 @@ impl SitePolicy {
 
     pub async fn update(user: &User, site: &Site) -> laravel::Result<Access> {
         team_access(user, site.team_id, TeamRole::can_manage).await
+    }
+
+    pub async fn download_app_key(user: &User, site: &Site) -> laravel::Result<Access> {
+        team_access(user, site.team_id, |role| role == TeamRole::Owner).await
     }
 }
 

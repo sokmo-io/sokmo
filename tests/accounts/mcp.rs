@@ -1028,9 +1028,32 @@ async fn queue_tools_check_team_and_scope_and_retry_only_one_id(app: Application
         "[redacted] [redacted]"
     );
     support::assert_no_secrets(&status);
+    update!(site {
+        environment: support::own_environment(&site, "").await?
+    })
+    .await?;
     let result = mcp(&app, Some(&deploy.plain_text), retry(site.id, "42")).await.json();
-    assert_eq!(result["result"]["structuredContent"]["job_id"], "42");
+    assert_eq!(result["result"]["structuredContent"]["job_id"], "42", "{result}");
     assert_eq!(runner.keys(), ["site.queue.status", "site.queue.retry"]);
+
+    // The app keeps its failures in another table than the one that was read.
+    let environment = support::own_environment(&site, "DB_QUEUE_FAILED_TABLE=dead_jobs").await?;
+    update!(site {
+        environment: environment
+    })
+    .await?;
+    let refused = mcp(&app, Some(&deploy.plain_text), retry(site.id, "42")).await.json();
+    assert_eq!(refused["result"]["isError"], true);
+    let said = refused["result"]["content"][0]["text"].to_string();
+    assert!(said.contains("may keep its failed jobs elsewhere"), "{said}");
+    update!(site {
+        environment_pending_at: laravel::now()
+    })
+    .await?;
+    let refused = mcp(&app, Some(&deploy.plain_text), retry(site.id, "42")).await.json();
+    let said = refused["result"]["content"][0]["text"].to_string();
+    assert!(said.contains("in progress for this site"), "{said}");
+    assert_eq!(runner.keys().len(), 2);
     Ok(())
 }
 
@@ -1693,6 +1716,54 @@ async fn dns_status_names_the_records_of_both_addresses(app: Application) -> lar
     );
     let servers = send("list_servers", json!({})).await;
     assert_eq!(servers["servers"][0]["second_ip_address"], "2001:db8::8");
+    Ok(())
+}
+
+/// Cloudflare's own records are right. An AI client that is told to change them would take the site away.
+#[laravel::test]
+async fn dns_status_calls_no_record_of_cloudflare_wrong(app: Application) -> laravel::Result<()> {
+    struct Proxied;
+    #[async_trait::async_trait]
+    impl app::services::dns::Resolver for Proxied {
+        async fn addresses(&self, name: &str) -> laravel::Result<Vec<std::net::IpAddr>> {
+            let second = if name.starts_with("old.") {
+                "2001:db8::9"
+            } else {
+                "104.16.0.10"
+            };
+            Ok(vec!["104.16.0.9".parse()?, second.parse()?])
+        }
+    }
+    app.swap_as(std::sync::Arc::new(Proxied) as std::sync::Arc<dyn app::services::dns::Resolver>);
+    let (user, team) = support::owner().await?;
+    let mut server = Server::factory().recycle(&team).create().await?;
+    update!(server {
+        ip_address: "203.0.113.8".parse::<std::net::IpAddr>()?
+    })
+    .await?;
+    let token = AccessToken::issue(&user, "dns", TokenScope::Read).await?;
+    let question = json!({ "server_id": server.id, "domain": "shop.example.com" });
+    let body = mcp(&app, Some(&token.plain_text), call("dns_status", question))
+        .await
+        .json();
+    let answer = &body["result"]["structuredContent"];
+    assert_eq!((&answer["status"], &answer["wrong"]), (&json!("proxied"), &json!([])));
+    assert_eq!(
+        answer["advice"],
+        "It goes through Cloudflare, which hides the server behind it. Let its record there lead to 203.0.113.8."
+    );
+    // Beside it, a record that leads elsewhere is still wrong, and only that one.
+    let question = json!({ "server_id": server.id, "domain": "old.example.com" });
+    let body = mcp(&app, Some(&token.plain_text), call("dns_status", question))
+        .await
+        .json();
+    let answer = &body["result"]["structuredContent"];
+    assert_eq!(answer["status"], "elsewhere");
+    assert_eq!(
+        answer["wrong"],
+        json!([{ "record_type": "AAAA", "address": "2001:db8::9" }])
+    );
+    assert_eq!(answer["advice"], "The AAAA record points to 2001:db8::9. Remove it.");
     Ok(())
 }
 

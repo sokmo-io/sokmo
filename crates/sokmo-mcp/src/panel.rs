@@ -121,6 +121,9 @@ pub struct SetEnv {
     /// always restarts a deployed site whose managed database is on another server.
     #[serde(default)]
     pub restart: bool,
+    /// Only for `APP_KEY`, and only when a person agreed: the app can't read any more what it encrypted with the key
+    /// that it has. Without it the answer names the value to send, which counts only for that key.
+    pub replace_app_key: Option<String>,
     /// Site from list_sites.
     pub site_id: i64,
     /// Uppercase variable name.
@@ -132,10 +135,31 @@ pub struct SetEnv {
     pub kind: Option<EnvType>,
 }
 
-/// Snapshot of the database queue, with no raw payloads.
+/// Snapshot of the queue tables in the site's database, with no raw payloads.
 #[derive(Serialize, Deserialize, JsonSchema)]
 pub struct QueueStatus {
     pub state: QueueState,
+    /// The app's queue connection, from QUEUE_CONNECTION. Null when only the app can read the value.
+    #[serde(default)]
+    pub connection: Option<String>,
+    /// Where that connection keeps its jobs. Only jobs in the site's database are counted in `queues`.
+    #[serde(default)]
+    pub driver: QueueDriver,
+    /// QUEUE_CONNECTION was saved, and the running app still has the value from before.
+    #[serde(default)]
+    pub waits_for_restart: bool,
+    /// Whether `failed` is what the app uses. Unless it is `here`, an empty list proves nothing and no job can be
+    /// retried or deleted through Sokmo.
+    #[serde(default)]
+    pub failed_store: FailedStore,
+    /// The tables that the database does not have: `jobs`, `failed_jobs`. Empty with the state `missing` when the agent
+    /// of the database's server is older than 0.17.0: then one of them can be there.
+    #[serde(default)]
+    pub missing_tables: Vec<String>,
+    /// Where all failed jobs came from, not only the latest 50. Null when there are too many places, or when the agent
+    /// is too old to say it.
+    #[serde(default)]
+    pub origins: Option<Vec<JobOrigin>>,
     pub queues: Vec<QueueCounts>,
     pub failed: Vec<FailedJob>,
 }
@@ -146,6 +170,58 @@ pub enum QueueState {
     Ready,
     Missing,
     Unsupported,
+}
+
+/// What Laravel's own queue connections do with a job.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum QueueDriver {
+    /// In the site's database.
+    #[default]
+    Database,
+    /// Runs it at once, inside the request. No worker gets it.
+    Sync,
+    /// Runs it in the same process right after the request. No worker gets it.
+    Deferred,
+    /// Runs it in a process of its own right after the request. No worker gets it.
+    Background,
+    /// Throws it away.
+    Discard,
+    /// In the first of several connections that takes it. Workers read only the first one.
+    Failover,
+    Sqs,
+    Redis,
+    Beanstalkd,
+    /// A connection of the app's own.
+    Other,
+}
+
+impl QueueDriver {
+    /// Whether a worker gets the jobs.
+    pub const fn has_workers(self) -> bool {
+        !matches!(self, Self::Sync | Self::Deferred | Self::Background | Self::Discard)
+    }
+}
+
+/// Where the app records its failed jobs, as far as its environment says it. The surest stands last.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FailedStore {
+    /// In the table `failed_jobs` of the site's database, which is what Sokmo reads.
+    Here,
+    /// Only the app can tell.
+    #[default]
+    Unknown,
+    /// In another table, another database or no database.
+    Elsewhere,
+}
+
+/// A place that a retry puts a failed job back into.
+#[derive(Serialize, Deserialize, JsonSchema)]
+pub struct JobOrigin {
+    #[serde(default)]
+    pub connection: Option<String>,
+    pub queue: String,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -161,6 +237,9 @@ pub struct QueueCounts {
 pub struct FailedJob {
     pub job_id: String,
     pub name: String,
+    /// The connection that it came from. A retry puts it back there, so it waits for ever when no worker reads that one.
+    #[serde(default)]
+    pub connection: Option<String>,
     pub queue: String,
     pub failed_at: String,
     pub error: String,
@@ -1304,7 +1383,9 @@ pub struct Deployment {
     pub actor: String,
     /// The state.
     pub status: DeploymentStatus,
-    /// The likely cause, server or app, when known.
+    /// The likely cause when known: `server`, `app`, or `domain`. With `domain` the release works and stays live
+    /// although the deploy `failed`, because visitors do not reach its server. The findings say why. Going back would
+    /// not help.
     pub cause: Option<String>,
     /// A person stopped its build. Then `failed` is no fault.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -1424,6 +1505,9 @@ pub struct SiteSetup {
 pub struct StopsAt {
     /// One sentence, or `null` when no fact explains the outage.
     pub reason: Option<String>,
+    /// What to do about it, when it is known: the setting at Cloudflare, or the DNS record to change.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repair: Option<String>,
     /// When the server was asked, in RFC 3339 format. `null` when it did not answer.
     pub asked_at: Option<String>,
     /// The first line of the newest error in the app's own log, with secrets removed.
@@ -1655,7 +1739,8 @@ pub struct BuildWorkflow {
 pub struct DnsStatus {
     /// All observed A and AAAA answers.
     pub addresses: Vec<std::net::IpAddr>,
-    /// matches, elsewhere or missing. It matches when every answer is an address of the server.
+    /// matches, elsewhere, missing or proxied. It matches when every answer is an address of the server. `proxied`: the
+    /// name goes through Cloudflare, which hides the server behind it.
     pub status: String,
     /// A or AAAA, of the first record in `records`.
     pub record_type: String,
@@ -1665,9 +1750,11 @@ pub struct DnsStatus {
     pub value: std::net::IpAddr,
     /// Every record that leads the name to the server. The first one is needed, the others are optional.
     pub records: Vec<DnsRecord>,
-    /// The records that lead somewhere else. Behind a proxy these are the proxy's own.
+    /// The records that lead somewhere else. None with `proxied`: Cloudflare's own are right. Behind another proxy these
+    /// are the proxy's own.
     pub wrong: Vec<WrongDnsRecord>,
-    /// Which records to change, in words. Null when none are wrong.
+    /// Which records to change, in words. With `proxied`, where the record at Cloudflare has to lead. Null when none are
+    /// wrong.
     pub advice: Option<String>,
 }
 

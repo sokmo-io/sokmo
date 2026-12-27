@@ -4,13 +4,13 @@ import { Fragment, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 
 import { ActionBar } from '@/components/ActionBar';
-import { NightMark } from '@/components/backups/NightMark';
+import { StateMark } from '@/components/backups/StateMark';
 import { SizeBars } from '@/components/backups/SizeBars';
 import { StartDialog } from '@/components/backups/StartDialog';
 import { BackupWay } from '@/components/backups/Way';
 import { Banner } from '@/components/Banner';
 import { Button } from '@/components/Button';
-import { Card, CardHeader } from '@/components/Card';
+import { Card, CardHeader, CardBody } from '@/components/Card';
 import { CheckboxCard } from '@/components/Checkbox';
 import { CommandBox } from '@/components/CommandBox';
 import { Dialog } from '@/components/Dialog';
@@ -28,6 +28,7 @@ import { byHand, carriesTime, covered, nightWords, olderCopy, readBy, sizesUpTo 
 import { cn } from '@/lib/cn';
 import { exactBytes, formatBytes, formatList, formatNumber, plural } from '@/lib/format';
 import { panelJson } from '@/lib/panelHttp';
+import { stoppedAt } from '@/lib/refusedCopy';
 import { backupStatus, lookFor, toneText } from '@/lib/status';
 import type {
     Backup,
@@ -57,8 +58,8 @@ function reason(error: unknown, fallback: string): string {
 interface SavedFile {
     name: string;
     content: string;
-    /** Goes back to the panel once the file is here. */
-    receipt: string;
+    /** Goes back to the panel once the file is here, when the panel keeps a note of that. */
+    receipt?: string;
 }
 
 function saveFile(name: string, content: string) {
@@ -72,8 +73,8 @@ function saveFile(name: string, content: string) {
 }
 
 /**
- * Gets a file with keys, saves it, tells the panel that it is here, then reloads what the page says about it. The
- * panel counts a file only after that report: an answer that breaks off on its way is no file.
+ * Gets a file with keys and saves it. A file with a receipt counts for the panel only after the report that it is
+ * here, because an answer can break off on its way. Then the page reloads what it says about it.
  */
 export function FileButton({
     url,
@@ -88,7 +89,7 @@ export function FileButton({
     /** Said when the file did not come and the panel gave no reason. */
     missing: string;
     primary: boolean;
-    reload: string[];
+    reload?: string[];
     className?: string;
 }) {
     const [busy, setBusy] = useState(false);
@@ -100,8 +101,10 @@ export function FileButton({
         try {
             const file = await panelJson<SavedFile>({ method: 'post', url });
             saveFile(file.name, file.content);
-            await panelJson({ method: 'put', url, data: { receipt: file.receipt } });
-            router.reload({ only: reload });
+            if (file.receipt) {
+                await panelJson({ method: 'put', url, data: { receipt: file.receipt } });
+                router.reload({ only: reload });
+            }
         } catch (error) {
             setError(reason(error, missing));
         } finally {
@@ -127,13 +130,13 @@ export function FileButton({
 }
 
 /** Saves the team's key as a file. */
-export function KeyButton({ first, reload }: { first: boolean; reload: string[] }) {
+export function KeyButton({ first, primary = first, reload }: { first: boolean; primary?: boolean; reload: string[] }) {
     return (
         <FileButton
             url="/backups/key"
             words={first ? 'Download the key' : 'Download again'}
             missing="Couldn’t get the key. Try again."
-            primary={first}
+            primary={primary}
             reload={reload}
         />
     );
@@ -198,7 +201,7 @@ export function KeyCard({ backupKey, canDownload, reload }: KeyProps) {
     return (
         <Card as="section">
             <CardHeader icon="ssh-key" title="Backup key" actions={button} />
-            <div className="grid gap-2 px-4 pb-4 text-[12.5px] leading-relaxed text-fg-muted">{words}</div>
+            <CardBody className="grid gap-2 text-[12.5px] leading-relaxed text-fg-muted">{words}</CardBody>
         </Card>
     );
 }
@@ -422,7 +425,7 @@ interface BackupListProps {
 }
 
 /** Up to this many rows are there at once. The newest matter most. */
-const FEW = 10;
+const FEW = 5;
 
 export function BackupList({ backups, showSite = false, canStop, onOpen }: BackupListProps) {
     const [whole, setWhole] = useState(false);
@@ -450,8 +453,8 @@ export function BackupList({ backups, showSite = false, canStop, onOpen }: Backu
             </ol>
             {short && (
                 <div className="border-t border-line px-4 py-2">
-                    <Button size="sm" variant="invisible" onClick={showAll}>
-                        Show {plural(backups.length - FEW, 'more backup')}
+                    <Button size="sm" variant="invisible" onClick={showAll} className="-ml-2.5">
+                        Show {plural(backups.length - FEW, 'more copy', 'more copies')}
                     </Button>
                 </div>
             )}
@@ -492,7 +495,7 @@ function BackupRow({
     return (
         <li aria-label={`Backup of ${backup.domain}`} className="relative flex flex-col gap-1.5 px-4 py-1.5">
             <div className="flex min-h-8 items-center gap-3 max-sm:gap-2 pointer-coarse:min-h-10">
-                <NightMark state={mark} size={12} />
+                <StateMark state={mark} />
                 <button
                     type="button"
                     aria-haspopup="dialog"
@@ -561,9 +564,9 @@ function BackupRow({
                     <ChevronRight size={14} aria-hidden="true" className="shrink-0 text-fg-subtle" />
                 )}
             </div>
-            {backup.status === 'queued' && <p className="pb-1 pl-6 text-[12px] text-fg-muted">{waitingFor(backup)}</p>}
+            {backup.status === 'queued' && <p className="pb-1 pl-7 text-[12px] text-fg-muted">{waitingFor(backup)}</p>}
             {active && backup.error && (
-                <p className="pb-1 pl-6 text-[12px] [overflow-wrap:anywhere] text-attention-fg">{backup.error}</p>
+                <p className="pb-1 pl-7 text-[12px] [overflow-wrap:anywhere] text-attention-fg">{backup.error}</p>
             )}
             <FormAlert messages={[error]} />
         </li>
@@ -631,7 +634,7 @@ function DetailsDialog({
             open={backup !== null}
             onClose={close}
             closeButton
-            className="w-[min(600px,calc(100vw-2rem))]"
+            size="lg"
             title={
                 shown && (
                     <>
@@ -643,7 +646,7 @@ function DetailsDialog({
                 shown &&
                 mark && (
                     <span className="flex flex-wrap items-center gap-x-2">
-                        <NightMark state={mark} />
+                        <StateMark state={mark} size={14} />
                         <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
                             <span className={saved ? undefined : toneText[nightWords[mark].tone]}>
                                 {stateWords(shown)}
@@ -656,7 +659,7 @@ function DetailsDialog({
         >
             {shown && (
                 <>
-                    <div className="rounded-md border border-line bg-subtle px-3 py-4">
+                    <div className="rounded-lg border border-line bg-subtle p-3">
                         <BackupWay backup={shown} />
                     </div>
                     {shown.error && (
@@ -667,7 +670,7 @@ function DetailsDialog({
                             )}
                         >
                             {shown.error}
-                            {shown.status === 'failed' && shown.stopped_at === null && (
+                            {shown.status === 'failed' && stoppedAt(shown) === null && (
                                 <span className="text-fg-muted"> The reason does not say how far it came.</span>
                             )}
                         </p>
@@ -802,7 +805,7 @@ function RestoreDialog({ backup, onClose }: { backup: Backup | null; onClose: ()
             open={backup !== null}
             onClose={onClose}
             closeButton
-            className="w-[min(640px,calc(100vw-2rem))]"
+            size="lg"
             title="Restore by hand"
             description="This makes a new database next to the old one. Nothing you have is changed."
         >

@@ -325,7 +325,8 @@ async fn a_build_ends_in_the_deploy_of_today_and_shows_no_secret(app: Applicatio
     let (user, team) = team().await?;
     let mut site = shop(&team).await?;
     update!(site {
-        composer_auth: Some(r#"{"github-oauth":{"github.com":"package-token-1"}}"#.to_owned())
+        composer_auth: Some(r#"{"github-oauth":{"github.com":"package-token-1"}}"#.to_owned()),
+        environment: "API_KEY=value-of-nobody\nVITE_API_URL=value-of-nobody",
     })
     .await?;
     let (hub, http) = github(&app);
@@ -343,7 +344,10 @@ async fn a_build_ends_in_the_deploy_of_today_and_shows_no_secret(app: Applicatio
         .unwrap();
     assert!(!start.script.contains("very-secret") && !start.display.contains("very-secret"));
     let request: JobRequest = serde_json::from_slice(start.stdin.as_deref().unwrap()).unwrap();
-    assert!(!format!("{}", String::from_utf8_lossy(start.stdin.as_deref().unwrap())).contains("ghs_test"));
+    let sent = String::from_utf8_lossy(start.stdin.as_deref().unwrap());
+    assert!(!sent.contains("ghs_test"));
+    // A build gets nothing of the site's environment.
+    assert!(!sent.contains("value-of-nobody") && !start.script.contains("value-of-nobody"));
     let JobWork::Build(work) = &request.work else {
         panic!("not a build")
     };

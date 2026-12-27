@@ -12,6 +12,7 @@ use sokmo_engine::build::LogPart;
 use sokmo_engine::certificate::NoCertificate;
 use sokmo_engine::database::{DatabaseKind, DatabaseProgram};
 use sokmo_engine::database_programs::{self, DatabaseAnswers, DatabaseStart};
+use sokmo_engine::failures;
 use sokmo_engine::job::{JobAnswer, JobState, JobStatus};
 use sokmo_engine::known::{self, Known, Unread};
 use sokmo_engine::look::{LoginLook, SiteLook};
@@ -57,6 +58,7 @@ fn unknown_in(command: &str, text: &str) -> Unknown {
         "updates-status" => of::<UpdatesStatus>(text)?,
         "database-answers" => of::<DatabaseAnswers>(text)?,
         "database-start" => of::<DatabaseStart>(text)?,
+        "db-failures" => of::<failures::Answer>(text)?,
         "php-status" => of::<PhpStatus>(text)?,
         "php-usage" => of::<Vec<SiteUsage>>(text)?,
         "site-look" => of::<SiteLook>(text)?,

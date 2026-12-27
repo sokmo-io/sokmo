@@ -7,7 +7,8 @@ Sokmo can use a server from any provider. You run one command on it, and Sokmo d
 - Ubuntu 24.04 or 26.04 LTS on an x86-64 processor, as a virtual or physical server (not a container)
 - 1 GB of memory, and 2 GB when one server should run your sites with MySQL or MariaDB beside PostgreSQL
 - 2 GB of free storage
-- A public address, and login as `root` with an SSH key
+- A public address, and login as `root` with an SSH key. The address may be translated outside the server, as on Google
+  Cloud: see [below](#when-the-server-does-not-see-its-public-address)
 
 A new, empty server is best. A server that is in use works too, but read the next part first.
 
@@ -29,6 +30,23 @@ the team, and is not saved in your settings. Without a key, choose your provider
 this too when the server keeps no log of sign-ins.
 
 A command works for one hour and one server. When a check fails, fix it and run the same command again.
+
+### When the server does not see its public address
+
+On some clouds the server has only a private address, such as `10.128.0.2`, and the cloud translates the public one. The
+command then tells Sokmo that the server names no public address, and Sokmo shows the address that the command called from:
+
+1. Compare it with the address that your provider shows for this server.
+2. Press **Use this address**. Only an owner of the team can. Sokmo does not connect to the address before that.
+3. Sokmo signs in there once and compares the SSH host key with the one that the command reported. When it is the same
+   server, the setup goes on as usual. If not, nothing changes, and the page says why.
+
+Is it another address, or another SSH port from outside? Press **Enter server details**. This happens when several servers
+share one way out: the address that Sokmo sees is then the one of the gateway.
+
+When Sokmo sees no public address either, for example because the panel is in the same private network, the check **Public
+IP** fails and names the addresses that it found. Give the server a public address and run the command again, or enter its
+details by hand. A private address works there unless `SOKMO_PRIVATE_SERVERS=false` is set.
 
 ## An app server and a database server
 
@@ -83,11 +101,15 @@ install, **the setup waits for your answer**. It waits as long as you need. The 
 | A web server, on a server that only keeps databases | It keeps running, but the new firewall closes the ports 80 and 443, so its sites go offline |
 | Another program with an open port | It keeps running. The new firewall closes its port |
 
-Two things stop the setup before anything changes:
+Three things stop the setup before anything changes:
 
 - **Another program has port 80 or 443**, and the server should have sites. Stop that program, or use another server.
-- **PostgreSQL is there already**, also when it is stopped, and the server should have databases. Sokmo does not take over a
-  database. Use another server.
+- **Another program has port 5432**, and the server should have databases. PostgreSQL needs that port, so this counts also
+  when only the server itself reaches the program, as with a tunnel or a container. Stop it, or use another server.
+- **PostgreSQL is there already**, also when it is stopped or has no databases yet, and the server should have databases.
+  Sokmo does not take over a database. Use another server.
+
+When the server cannot say what runs on it, the setup stops too, and names the command that shows why.
 
 **Use another server** takes Sokmo's SSH key off the machine again and removes it from the panel. Everything else on the machine
 stays as it is. When Sokmo cannot log in to do that, it says which line to delete.

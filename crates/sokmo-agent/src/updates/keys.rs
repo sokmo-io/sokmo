@@ -127,7 +127,8 @@ pub fn end(host: &impl Host, source: &str) -> Option<u64> {
 
 /// What gpg says about a file with keys, or about `input`.
 pub fn listing(host: &impl Host, file: Option<&str>, input: &[u8]) -> Result<String> {
-    // Without this, the trust model and `--quiet`, each look fills the log of the server with warnings.
+    // Without this and `--quiet`, each look fills the log of the server with warnings. With the trust model
+    // "always", gpg 2.4.4 of Ubuntu 24.04 cannot read a key that ended.
     let home = tempfile::Builder::new()
         .permissions(Permissions::from_mode(0o700))
         .tempdir()?;
@@ -136,7 +137,7 @@ pub fn listing(host: &impl Host, file: Option<&str>, input: &[u8]) -> Result<Str
         "--batch",
         "--quiet",
         "--trust-model",
-        "always",
+        "direct",
         "--homedir",
         home,
         "--no-keyring",

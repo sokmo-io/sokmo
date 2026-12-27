@@ -1,5 +1,6 @@
 use laravel::inertia;
 use laravel::prelude::*;
+use laravel::str::Uuid;
 use serde_json::json;
 
 use crate::actions::environment_imports::{self, PastedKey};
@@ -98,6 +99,8 @@ pub mod imports {
         entries: Vec<PastedKey>,
         #[serde(default)]
         restart: bool,
+        #[serde(default)]
+        replace_app_key: Option<Uuid>,
     }
 
     pub async fn store(
@@ -105,7 +108,14 @@ pub mod imports {
         site: Site,
         Valid(input): Valid<Import>,
     ) -> laravel::Result<Redirect> {
-        let (saved, count) = Box::pin(environment_imports::save(&user, &site, &input.entries, input.restart)).await?;
+        let (saved, count) = Box::pin(environment_imports::save(
+            &user,
+            &site,
+            &input.entries,
+            input.restart,
+            input.replace_app_key,
+        ))
+        .await?;
         let keys = if count == 1 {
             "1 key".to_owned()
         } else {
@@ -128,10 +138,11 @@ pub mod imports {
             Valid(input): Valid<Import>,
         ) -> laravel::Result<Response> {
             environment_imports::admit(&user, &site, &input.entries).await?;
-            Ok(
-                Json(json!({"keys": environment_imports::compare(&site, &input.entries)}))
-                    .with_header("cache-control", "no-store"),
-            )
+            Ok(Json(json!({
+                "keys": environment_imports::compare(&site, &input.entries),
+                "app_key_revision": environments::app_key_revision(&site),
+            }))
+            .with_header("cache-control", "no-store"))
         }
     }
 }

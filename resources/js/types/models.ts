@@ -297,6 +297,8 @@ export interface FoundProgram {
     ports: number[];
     /** What a setup does to it. */
     effect: 'stays' | 'closed' | 'replaced' | 'in_the_way';
+    /** The ports of it that Sokmo needs, when it is in the way for them. */
+    blocks?: number[];
     /** It started after the last answer. */
     new?: boolean;
 }
@@ -324,7 +326,8 @@ export interface ServerDetail extends Omit<ServerSummary, 'sites'> {
         checks?: [string, StepStatus][];
         active: boolean;
         host_changed?: boolean;
-        confirmation?: { source?: string; address?: string; nonce?: string };
+        /** `own`: only when the server has no public address, the ones it has. Empty for who may not answer. */
+        confirmation?: { source?: string; address?: string; port?: number; own?: string[]; nonce?: string };
         failures: string[];
     } | null;
     ssh_port?: number;
@@ -868,6 +871,8 @@ export interface SiteDetail {
     environment_restart?: boolean;
     environment_claimed?: boolean;
     environment_error?: string | null;
+    /** The server had another APP_KEY than the one that was added here, and nobody decided yet. */
+    app_key_kept?: boolean;
     removing?: boolean;
     removal_error?: string | null;
     id: PublicId;
@@ -1175,6 +1180,8 @@ export interface DnsFacts {
 export interface CertificateReason {
     /** Nothing went wrong so far: the server waits before it asks. */
     waits: boolean;
+    /** There is one, but its last day is over. */
+    expired: boolean;
     text: string;
     /** The words of the certificate authority, when Sokmo does not know the reason. */
     said: string | null;
@@ -1187,7 +1194,7 @@ export interface CertificateReason {
 
 /** What a visitor of one domain meets now, and the DNS records it needs. */
 export interface DomainCheck extends DnsFacts {
-    state: 'waiting' | 'elsewhere' | 'proxied' | 'certificate' | 'refused' | 'live' | 'unknown';
+    state: 'waiting' | 'elsewhere' | 'proxied' | 'circles' | 'certificate' | 'refused' | 'live' | 'unknown';
     behind?: InFront | null;
     /** It answers through Cloudflare, and nothing says that this server gave the answer. */
     hidden?: boolean;
@@ -1202,13 +1209,16 @@ export interface DeploymentRow {
     trigger: DeploymentTrigger;
     actor: string;
     status: DeploymentStatus;
-    cause: 'server' | 'app' | null;
+    /** `domain`: the release works and stays live, but visitors did not reach it. */
+    cause: 'server' | 'app' | 'domain' | null;
+    /** After `domain`: visitors reached the site since. */
+    reached?: boolean;
     findings: { message: string; action: string }[] | null;
     restored_healthy: boolean | null;
     /** Somebody stopped its build, so nothing went wrong. */
     build_stopped?: boolean;
     duration_ms?: number | null;
-    /** When visitors got the release. Only on a deploy that succeeded. */
+    /** When its release went live. Only on a deploy that worked. */
     live_at?: Timestamp;
     created_at: Timestamp;
 }
@@ -1400,6 +1410,8 @@ export interface McpTool {
 export interface AuditMeta {
     /** The whole sentence after the name, written by the server. */
     words?: string;
+    /** A link from the panel's server also removed the passkeys and the authenticator app. */
+    second_factor?: boolean;
     /** Whether somebody looked at a database login or copied it. */
     how?: 'shown' | 'copied';
     /** Who or what a database login is for, and what it may do. */
@@ -1840,6 +1852,8 @@ export interface BackupPlan {
     state: BackupCoverage;
     /** The last one failed twice. */
     failing: boolean;
+    /** Why, in the place where the schedule sends its copies. A copy somewhere else says nothing about that. */
+    failing_because: string | null;
     /** Nothing is deleted for now, because there is no recent good backup. */
     keeps_old: 'backup' | 'restore_test' | null;
 }
@@ -2100,7 +2114,8 @@ export interface WhereItStops {
     silence: 'old_agent' | 'no_answer' | null;
     web_server: string;
     parts: StopPart[];
-    reason: { part: StopKind; text: string } | null;
+    /** `repair` is what to do, when it is known. */
+    reason: { part: StopKind; text: string; repair?: string } | null;
     server: { id: string; name: string };
     room: {
         cpu_percent: number | null;

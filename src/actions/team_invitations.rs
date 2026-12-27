@@ -21,6 +21,7 @@ use super::{oauth, site_keys};
 use crate::models::{AccessToken, AuditLog, Membership, Passkey, Server, SshKey, Team, TeamInvitation, TeamRole, User};
 use crate::notifications::framed;
 use crate::services::trusted_devices;
+use crate::support::look;
 use crate::support::mail::mail_is_set_up;
 
 pub struct Issued {
@@ -306,6 +307,7 @@ pub async fn start_over(digest: &str, name: &str, password: &PasswordHash) -> la
             two_factor_last_step: None::<i64>,
         })
         .await?;
+        look::forget(&user).await?;
         trusted_devices::sign_out_everywhere(&mut user).await?;
         let team = enter(&user, invitation).await?;
         AuditLog::for_team(&user, team.id, "password.update", "", "succeeded", None).await?;

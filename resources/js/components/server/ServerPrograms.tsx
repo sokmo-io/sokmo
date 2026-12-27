@@ -135,7 +135,7 @@ function Known({
                         <div role="status" className="flex min-w-0 flex-col gap-0.5">
                             <p className="flex items-center gap-2 text-[13px] leading-5 font-medium text-fg">
                                 Installing {partName(running.kind)} {running.version}
-                                <StatusMark tone="info" size={10} />
+                                <StatusMark tone="info" />
                             </p>
                             <p className="text-[12px] leading-[18px] text-fg-muted">
                                 {running.error ??
@@ -206,12 +206,10 @@ function ProgramCard({ program, memory }: { program: Program; memory: Memory | n
                 <span className="grid h-7 shrink-0 place-items-center">
                     <PartMark part={kind} size={22} />
                 </span>
-                <h3 className="nums min-w-0 flex-1 truncate text-[14px] leading-5 font-semibold tracking-[-0.01em] text-fg">
-                    {nameOf(program)}
-                </h3>
+                <h3 className="nums min-w-0 flex-1 truncate text-answer text-fg">{nameOf(program)}</h3>
                 {state && (
                     <span className="flex items-center gap-1.5 text-[12px] leading-4 text-fg-2">
-                        <StatusMark tone={state[0]} size={9} />
+                        <StatusMark tone={state[0]} />
                         {state[1]}
                     </span>
                 )}
@@ -273,7 +271,7 @@ function Used({
     return (
         <>
             <dd className="nums flex items-center gap-1.5 text-fg">
-                {full && <StatusMark tone="warn" size={9} label="Almost all used" />}
+                {full && <StatusMark tone="warn" label="Almost all used" />}
                 {say(now)} <span className="text-fg-muted">of {say(most)}</span>
             </dd>
             <dd aria-hidden="true" className="col-span-2">
@@ -287,7 +285,7 @@ function Used({
 function NoneOpen({ most }: { most: number }) {
     return (
         <dd className="nums flex items-center gap-1.5 text-fg">
-            <StatusMark tone="ok" size={9} />
+            <StatusMark tone="ok" />
             None open <span className="text-fg-muted">· {formatNumber(most)} possible</span>
         </dd>
     );
@@ -307,7 +305,7 @@ function ProgramRow({ program, memory }: { program: Program; memory: Memory | nu
             <div className="min-w-0 flex-1">
                 <p className="nums truncate text-[13px] leading-5 font-medium text-fg">{nameOf(program)}</p>
                 <p className="flex items-center gap-1.5 text-fg-muted">
-                    {state && <StatusMark tone={full ? 'warn' : state[0]} size={9} />}
+                    {state && <StatusMark tone={full ? 'warn' : state[0]} />}
                     {program.running === false || connections === null
                         ? state?.[1]
                         : connections > 0
@@ -338,7 +336,7 @@ function MemoryCard({ memory, server, className }: { memory: Memory; server: str
                 <span className="grid h-7 place-items-center text-fg-2">
                     <Icon name="memory" size={16} />
                 </span>
-                <h3 className="flex-1 text-[14px] leading-5 font-semibold tracking-[-0.01em] text-fg">Memory</h3>
+                <h3 className="flex-1 text-answer text-fg">Memory</h3>
                 <span className="nums text-[12px] leading-4 text-fg-muted">{formatGigabytes(memory.total)}</span>
             </div>
             <div className="flex flex-col gap-2.5 px-4 pt-1 pb-4">

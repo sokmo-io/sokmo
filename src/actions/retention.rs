@@ -7,7 +7,8 @@ use crate::actions::incidents::INCIDENT_DAYS;
 use crate::actions::protection_sums;
 use crate::actions::server_changes::KEPT_YEARS as SERVER_CHANGES_KEPT_YEARS;
 use crate::models::{
-    Backup, BackupStatus, GitHubDelivery, PanelCopy, RememberedDevice, ServerChange, SiteIncident, SiteProtectionDay,
+    AccountRescue, Backup, BackupStatus, GitHubDelivery, PanelCopy, RememberedDevice, ServerChange, SiteIncident,
+    SiteProtectionDay,
 };
 
 /// A year of the Diary answers who changed what, and when.
@@ -54,6 +55,8 @@ pub async fn delete_old_history() -> laravel::Result<()> {
     let old_changes = now.minus(SERVER_CHANGES_KEPT_YEARS.years()).timestamp();
     log("server_changes", delete_server_changes(old_changes).await);
     log("remembered_devices", delete_expired_devices(now.timestamp()).await);
+    let ended = AccountRescue::expires_at.lt(now.timestamp());
+    log("account_rescues", AccountRescue::query().filter(ended).delete().await);
     let old_incidents = now.minus(INCIDENT_DAYS.days()).timestamp();
     log("site_incidents", delete_old_incidents(old_incidents).await);
     log("site_protection_days", delete_protection_days().await);

@@ -10,6 +10,7 @@
 import { readFileSync } from 'node:fs';
 
 import { arrivalPages } from './arrivalStates.mjs';
+import { backupStates } from './backupStates.mjs';
 import { buildCreatePages, buildDeployPages, buildServerPages, buildSettingsPages } from './buildStates.mjs';
 import { connectStates } from './connectStates.mjs';
 import { deployPages } from './deployChanges.mjs';
@@ -20,6 +21,7 @@ import { ownPairPages } from './ownPairStates.mjs';
 import { allSecurityPages, securityPages } from './securityPages.mjs';
 import { tuningPages } from './tuningPages.mjs';
 import { protectionPages } from './protectionStates.mjs';
+import { queuePages } from './queueStates.mjs';
 import { pairPages } from './serverPairs.mjs';
 import { visitorPages } from './visitors.mjs';
 
@@ -49,6 +51,34 @@ const urgent = { problems: holes, closed_by: 'v19.10.11', gone: false, later: fa
 
 const longText =
     'The service answered 403 AccessDenied for https://s3.eu-central-003.storage.example.com/acme-logistics';
+
+const githubApp = {
+    name: 'Sokmo panel.acme-labs.example',
+    html_url: 'https://github.com/apps/sokmo-panel-acme-labs-example',
+    install_url: 'https://github.com/apps/sokmo-panel-acme-labs-example/installations/new',
+    installed: true,
+};
+
+/** What GitHub says about an app that reads these repositories. */
+const connected = (names) => ({
+    state: 'installed',
+    account: 'acme-labs',
+    repositories: names.map((name) => ({
+        full_name: `acme-labs/${name}`,
+        sites: { shop: 1, 'service-4': 12 }[name] ?? 0,
+    })),
+    settings_url: 'https://github.com/organizations/acme-labs/settings/installations/1',
+    permissions: { actions: 'read', contents: 'read', metadata: 'read' },
+});
+
+const githubPage = (name, github, app = {}) => ({
+    name,
+    path: '/github',
+    props: {
+        app: { ...githubApp, ...app },
+        github,
+    },
+});
 
 const backupSetup = {
     storage: [
@@ -232,6 +262,61 @@ const databaseOutage = {
     reacted_at: null,
     reacted_by: null,
 };
+/** Before its first deploy a site names what the example file asks for. */
+function firstDeploys(site) {
+    // As long as a name may be.
+    const long = 'THE_SECRET_KEY_OF_THE_PAYMENT_PROVIDER_FOR_THE_STAGING_SHOP_01_'.repeat(2).slice(0, 128);
+    const names = [
+        'STRIPE_SECRET',
+        'MAPS_KEY',
+        long,
+        'SEARCH_KEY',
+        'SMTP_RELAY_TOKEN',
+        'CRM_URL',
+        'ERP_USER',
+        'ERP_KEY',
+    ];
+    const states = {
+        1: { names: ['STRIPE_SECRET'], more: 0 },
+        3: { names: names.slice(0, 3), more: 0 },
+        30: { names, more: 22 },
+        none: { names: [], more: 0 },
+        unread: { names: null, more: 0 },
+    };
+    return Object.entries(states).map(([name, asked]) => ({
+        name: `first-deploy-${name}`,
+        path: `/sites/${site}`,
+        props: { can_manage: true, deployments: [], site: { release_id: null, release_sha: null, setup_status: 'ok' } },
+        answers: { '/environment/asked': asked },
+    }));
+}
+
+/** Keys whose values are in the JavaScript, after a change of them. */
+function browserValues(site) {
+    const long = 'VITE_THE_ADDRESS_OF_THE_PAYMENT_PROVIDER_FOR_THE_STAGING_SHOP_01';
+    const names = ['VITE_API_URL', 'VITE_MAPS_KEY', 'VITE_STRIPE_SECRET', long];
+    const many = [...names, ...Array.from({ length: 26 }, (_, at) => `VITE_VALUE_${at + 1}`)];
+    const typed = (key) => ({ key, type: /SECRET/.test(key) ? 'secret' : 'config' });
+    const state = (name, changed, more = {}, kept = changed) => ({
+        name: `browser-values-${name}`,
+        path: `/sites/${site}/environment`,
+        props: {
+            can_manage: true,
+            env_keys: ['APP_NAME', ...kept].map(typed),
+            env_next_build: changed.map(typed),
+            site: { runtime: 'php', builds_on: 'github', environment_status: 'applied', ...more },
+        },
+    });
+    return [
+        state('php', names.slice(0, 1)),
+        state('rust', names, { runtime: 'rust' }),
+        state('server', [long], { builds_on: 'server' }),
+        state('30', many),
+        // One is still there, one was taken out, and so was a secret.
+        state('removed', ['VITE_API_URL', 'VITE_OLD_ADDRESS', 'VITE_STRIPE_SECRET'], {}, ['VITE_API_URL']),
+    ];
+}
+
 /** It answers again, and Sokmo makes sure that it stays. */
 const answersAgain = {
     answers_since: minutesAgo(1),
@@ -572,6 +657,12 @@ const databaseChoices = [
     withDatabase('new', { repo: 'acme/shop', servers: [shopServer] }),
     withDatabase('other', { repo: 'acme/shop', servers: [shopServer], press: ['PostgreSQL'] }),
     withDatabase('long', { servers: longServer(databaseHost([postgres], roomForMore)) }),
+    withDatabase('server-name', {
+        servers: longServer(databaseHost([postgres], roomForMore)).map((server) => ({
+            ...server,
+            name: 'production-west-warehouse-application-database-replica-00001',
+        })),
+    }),
     withDatabase('mariadb', { servers: longServer(databaseHost([postgres], roomForMore)), press: ['MariaDB'] }),
     withDatabase(
         'mariadb-app',
@@ -1381,6 +1472,7 @@ const mysqlBackups = (state, tests = {}) => ({
     rows: [mysqlCopy],
     total: 1,
     nights: nights.map((night, day) => ({ ...night, state: 'saved', backup_id: day === 13 ? mysqlCopy.id : null })),
+    other_database: null,
     tests: { ...restoreTests(state), ...tests },
     disk: disk(null),
     restore: null,
@@ -1435,6 +1527,17 @@ const firstCopies = (path) => {
         page('copying', { rows: [{ ...first, status: 'running', sent: false }] }),
         page('opening', { rows: [first], last_good: first, tests: restoreTests('running') }),
         page('failed', { rows: [retry, { ...failed, first: true }], total: 2 }),
+        page('refused', {
+            rows: [
+                {
+                    ...failed,
+                    first: true,
+                    started_at: null,
+                    stopped_at: 'server',
+                    error: 'The key may not write to acme-logistics-europe. Give it the right PutObject.',
+                },
+            ],
+        }),
         page('unopened', { rows: [first], last_good: first, tests: { ...restoreTests('skipped'), passed: null } }),
         page('no-key-left', { rows: [first], last_good: first, backup_key: null, tests: restoreTests('passed') }),
         page('safe', { rows: [first], last_good: first, tests: { ...restoreTests('passed'), weeks: [] } }),
@@ -1720,6 +1823,7 @@ export function pages({
     return [
         { name: 'login', path: '/login', guest: true },
         { name: 'owner-setup', path: '/login', guest: true, component: 'Auth/Owner' },
+        { name: 'owner-setup-over', path: '/setup', guest: true },
         {
             name: 'two-factor',
             path: '/login',
@@ -1727,6 +1831,44 @@ export function pages({
             component: 'Auth/TwoFactorChallenge',
             props: { has_totp: true, has_passkey: true, has_recovery: true },
         },
+        ...[
+            ['second-factor', { enabled: false, pending: false, required: true }],
+            [
+                'second-factor-app',
+                {
+                    enabled: false,
+                    pending: true,
+                    required: true,
+                    setup_seconds_left: 900,
+                    secret: 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP',
+                    otpauth_url: 'otpauth://totp/Sokmo',
+                    qr_svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><path d="M0 0h1v1H0z"/></svg>',
+                },
+            ],
+        ].map(([name, state]) => ({
+            name,
+            path: '/login',
+            guest: true,
+            component: 'Auth/SecondFactor',
+            props: {
+                passkeys: [],
+                devices: [],
+                this_device: 'Chrome on macOS',
+                two_factor: { recovery_codes_left: 0, next: '/github', ...state },
+            },
+        })),
+        { name: 'rescue-over', path: '/rescue', guest: true },
+        ...[false, true].map((second_factor) => ({
+            name: second_factor ? 'rescue-second-factor' : 'rescue',
+            path: '/rescue',
+            guest: true,
+            props: {
+                rescue: {
+                    email: 'alexandra.featherstone-richardson@customer-support.acme-logistics.example.com',
+                    second_factor,
+                },
+            },
+        })),
         { name: 'invitation-over', path: '/invitation', guest: true },
         {
             name: 'invitation',
@@ -1853,6 +1995,46 @@ export function pages({
                     },
                 ],
                 troubles_total: 2,
+            },
+        },
+        {
+            name: 'overview-first-steps',
+            path: '/',
+            props: {
+                summary: { servers: { total: 1 } },
+                sites: [],
+                servers: [],
+                troubles: [
+                    {
+                        kind: 'alerts',
+                        server_id: 'one',
+                        server_name: 'acme-logistics-eu-central-production-web-01',
+                        alerts: ['Disk'],
+                        levels: { cpu: 4, memory: 31, disk: 92, disk_bytes: [46e9, 50e9] },
+                    },
+                ],
+                troubles_total: 1,
+                first_run: {
+                    hidden: false,
+                    next: 'github',
+                    steps: [
+                        ['security', 'done'],
+                        ['server', 'done'],
+                        ['github', 'todo'],
+                        ['site', 'blocked'],
+                        ['deploy', 'blocked'],
+                        ['notifications', 'todo', true],
+                        ['storage', 'todo', true],
+                    ].map(([key, state, optional = false]) => ({
+                        key,
+                        state,
+                        optional,
+                        allowed: true,
+                        started: false,
+                        href: '/connections',
+                        name: key === 'server' ? 'acme-logistics-eu-central-production-web-01' : undefined,
+                    })),
+                },
             },
         },
         { name: 'toast', path: '/', flash: { error: `Couldn’t deploy. ${longText}` } },
@@ -2214,6 +2396,7 @@ export function pages({
         })),
         ...arrivalPages(longSite),
         ...protectionPages(longSite),
+        ...queuePages(longSite),
         ...buildSettingsPages(longSite),
         ...databasePages.map(({ name, ...page }) => ({ name, path: `/sites/${longSite}/database`, ...page })),
         { name: 'shop-overview', path: `/sites/${shop}` },
@@ -2645,7 +2828,7 @@ export function pages({
                     },
                     extensions: [],
                     failing: [],
-                    queue: { workers: 1, sync: false },
+                    queue: { workers: 1, driver: 'deferred' },
                 },
             },
         },
@@ -2686,7 +2869,20 @@ export function pages({
                     'Changing the PHP version needs sokmo-agent 0.14.0 or later, and production-frankfurt-web-server-1 has 0.12.0. Servers install a new agent by themselves within a day of its release.',
             }),
         },
+        ...firstDeploys(longSite),
+        ...browserValues(longSite),
         { name: 'environment', path: `/sites/${longSite}/environment`, open: ['Add key', 'Add variable'] },
+        {
+            name: 'environment-kept-app-key',
+            path: `/sites/${longSite}/environment`,
+            props: { site: { app_key_kept: true } },
+        },
+        ...['saved', 'kept', 'changing', 'waiting', 'unclear'].map((app_key) => ({
+            name: `site-backups-app-key-${app_key}`,
+            path: `/sites/${longSite}/backups`,
+            open: ['Recovery keys'],
+            props: { backups: { app_key, can_download_key: true } },
+        })),
         { name: 'deployments', path: '/deployments' },
         { name: 'deployment-long', path: `/deployments/${longDeploy}` },
         { name: 'deployment-rolled-back', path: `/deployments/${deploy}` },
@@ -2725,6 +2921,17 @@ export function pages({
             },
         },
         ...firstCopies(`/sites/${longSite}/backups`),
+        ...backupStates(
+            { longSite, shop },
+            {
+                copy: backupRows[1],
+                setup: backupSetup,
+                plan: mysqlBackups('passed').plan,
+                tests: restoreTests,
+                reason: longText,
+                refused: 'The key may not write to acme-logistics-europe. Give it the right PutObject.',
+            },
+        ),
         {
             name: 'backups-history',
             path: '/backups?view=history',
@@ -2758,6 +2965,7 @@ export function pages({
                     last_good: backupRows[1],
                     needs_agent: null,
                     can_start: true,
+                    other_database: null,
                     ...backupSetup,
                 },
             },
@@ -2777,6 +2985,7 @@ export function pages({
                     last_good: backupRows[1],
                     needs_agent: null,
                     can_start: true,
+                    other_database: null,
                     ...backupSetup,
                 },
             },
@@ -2806,6 +3015,7 @@ export function pages({
                     last_good: manyBackups[0],
                     needs_agent: null,
                     can_start: true,
+                    other_database: null,
                     ...backupSetup,
                 },
             },
@@ -2842,6 +3052,7 @@ export function pages({
                     last_good: manyBackups[0],
                     needs_agent: null,
                     can_start: true,
+                    other_database: null,
                     ...backupSetup,
                 },
             },
@@ -2914,17 +3125,26 @@ export function pages({
             },
         },
         { name: 'github-none', path: '/github' },
+        { name: 'github-own-account', path: '/github', press: ['My own account'] },
+        githubPage('github-install', { state: 'not_installed' }, { installed: false }),
+        githubPage('github-deleted', { state: 'deleted' }),
+        githubPage('github-loading', undefined),
+        githubPage('github-no-answer', { state: 'unknown' }),
+        githubPage('github-no-answer-yet', { state: 'unknown' }, { installed: false }),
+        githubPage('github-no-repositories', connected([])),
+        githubPage('github', connected(['shop', 'docs', 'internal-tools'])),
+        githubPage(
+            'github-many',
+            connected([
+                'a-repository-with-a-name-that-is-nearly-as-long-as-github-allows-it-to-be-europe-production',
+                ...Array.from({ length: 59 }, (_, index) => `service-${index + 1}`),
+            ]),
+        ),
         {
-            name: 'github',
+            name: 'github-open',
             path: '/github',
-            props: {
-                app: {
-                    name: 'sokmo-acme-logistics-europe-production',
-                    html_url: 'https://github.com/apps/sokmo-acme-logistics-europe-production',
-                    install_url: 'https://github.com/apps/sokmo-acme-logistics-europe-production/installations/new',
-                    installed: true,
-                },
-            },
+            press: ['What GitHub shares with Sokmo', 'Use another account', 'My own account'],
+            props: { app: githubApp, github: connected(['shop', 'docs']) },
         },
         { name: 'agents', path: '/agents', open: ['New token'] },
         {
@@ -3029,7 +3249,27 @@ export function pages({
             },
         },
         { name: 'profile', path: '/settings/profile' },
-        { name: 'appearance', path: '/settings/appearance', open: ['Paste'] },
+        { name: 'appearance', path: '/settings/appearance', open: ['Import', 'Export'] },
+        { name: 'appearance-surprise', path: '/settings/appearance', press: ['Surprise me'] },
+        {
+            name: 'appearance-full',
+            path: '/settings/appearance',
+            press: ['Surprise me'],
+            open: ['More for', 'Import'],
+            // Twenty with the longest name, in words and in one piece.
+            props: {
+                themes: Array.from({ length: 20 }, (_, index) => ({
+                    key: `t${index}`,
+                    name:
+                        index % 2 ? `Late evenings at the harbour of Klang ${index}` : `${'W'.repeat(38)}${index + 10}`,
+                    base: index % 3 ? 'dark' : 'light',
+                    page: index % 3 ? '#17110c' : '#f6e9ec',
+                    card: index % 3 ? '#241b14' : '#fffafb',
+                    accent: '#c58af9',
+                    cards: 'raised',
+                })),
+            },
+        },
         { name: 'security', path: '/settings/security' },
         {
             name: 'security-on',
@@ -3154,6 +3394,7 @@ export function fleetPages({ server, project, site }) {
         { name: 'connections', path: '/connections' },
         { name: 'storage', path: '/storage' },
         { name: 'agents', path: '/agents' },
+        { name: 'appearance', path: '/settings/appearance', open: ['Import', 'Export'] },
     ];
 }
 

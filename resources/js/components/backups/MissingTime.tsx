@@ -58,7 +58,7 @@ export function MissingTime({
                 ))}
                 <div className="flex h-3 gap-0.5">
                     <i className="block bg-cell-ok" style={{ width: `${BEFORE}%`, maskImage: FADE }} />
-                    <i className="ui-missing block flex-1 rounded-r-[4px]" />
+                    <i className="ui-missing block flex-1 rounded-r-sm" />
                 </div>
             </div>
             <figcaption

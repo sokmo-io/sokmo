@@ -9,8 +9,7 @@ use serde::Serialize;
 
 use crate::actions::deploy_changes::Migrations;
 use crate::models::{
-    CommitSource, DeployCommit, Deployment, DeploymentChange, DeploymentStatus, DeploymentStep, FileCounts, KeyFact,
-    PhpFact, Site,
+    CommitSource, DeployCommit, Deployment, DeploymentChange, DeploymentStep, FileCounts, KeyFact, PhpFact, Site,
 };
 use crate::services::github::compare::compare_page;
 
@@ -83,7 +82,7 @@ impl DeployChanges {
         steps: &[DeploymentStep],
         newest: bool,
     ) -> laravel::Result<Option<Self>> {
-        if deployment.status != DeploymentStatus::Succeeded {
+        if !deployment.has_worked() {
             return Ok(None);
         }
         let noted = DeploymentChange::first_where(DeploymentChange::deployment_id.eq(deployment.id)).await?;
@@ -163,7 +162,7 @@ impl DeployChanges {
 async fn next(deployment: &Deployment) -> laravel::Result<Option<Deployment>> {
     Deployment::query()
         .filter(Deployment::site_id.eq(deployment.site_id) & Deployment::id.gt(deployment.id))
-        .filter(Deployment::status.eq(DeploymentStatus::Succeeded))
+        .filter(Deployment::worked())
         .order_by(Deployment::id)
         .with(Deployment::release)
         .first()
@@ -177,7 +176,7 @@ async fn before(deployment: &Deployment) -> laravel::Result<Option<(Before, Opti
     };
     let put_live = Deployment::query()
         .filter(Deployment::site_id.eq(deployment.site_id) & Deployment::id.lt(deployment.id))
-        .filter(Deployment::release_id.eq(release.id) & Deployment::status.eq(DeploymentStatus::Succeeded))
+        .filter(Deployment::release_id.eq(release.id) & Deployment::worked())
         .order_by(Deployment::id.desc())
         .first()
         .await?;

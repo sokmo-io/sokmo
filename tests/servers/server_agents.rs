@@ -730,6 +730,69 @@ async fn an_older_postgresql_needs_agent_0_15(_app: Application) -> laravel::Res
     Ok(())
 }
 
+/// It would refuse the whole site, and say only that a queue has a wrong name.
+#[laravel::test]
+async fn a_long_queue_name_needs_agent_0_17(app: Application) -> laravel::Result<()> {
+    use app::actions::agent_updates::ready_for;
+    use app::services::remote::Remote;
+
+    let _queue = laravel::queue::fake();
+    support::FakeRemote::new().install(&app);
+    let (mut site, ..) = support::queued_deploy(&app).await?;
+    let mut server = Server::find_or_fail(site.server_id).await?;
+    install_agent(&mut server).await?;
+    let needs = "Queue names over 64 characters need sokmo-agent 0.17.0 or later. Check the server page and retry.";
+    for (length, version, error) in [(64, "0.16.0", None), (65, "0.16.0", Some(needs)), (80, "0.17.0", None)] {
+        update!(site {
+            queues: vec!["q".repeat(length)]
+        })
+        .await?;
+        let remote = support::FakeRemote::new();
+        remote.runner().on_key(
+            "agent.version",
+            FakeResponse::ok().stdout(format!("sokmo-agent {version} protocol 1 configured")),
+        );
+        let connection = remote.connect(&server).await?;
+        let ready = Box::pin(ready_for(&connection, &mut server, &site)).await;
+        assert_eq!(ready.err().as_deref(), error, "{length} {version}");
+    }
+    Ok(())
+}
+
+/// A new server gets the agent before its first site, so nothing asked for the version that the site needs.
+#[laravel::test]
+async fn a_new_server_with_a_long_queue_name_gets_a_newer_agent_on_the_next_try(
+    app: Application,
+) -> laravel::Result<()> {
+    let _queue = laravel::queue::fake();
+    let runner = support::FakeRemote::new().install(&app);
+    let old = FakeResponse::ok().stdout("sokmo-agent 0.16.0 protocol 1 configured");
+    runner.on_key("agent.version", old);
+    let (server, mut site) = existing().await?;
+    update!(site {
+        setup_status: SetupStatus::Pending,
+        queues: vec!["q".repeat(70)]
+    })
+    .await?;
+    assert_eq!(server.required_agent().await?, (0, 17, 0));
+    app.job(SwitchServerAgent::new(server.clone())).await.assert_succeeded();
+    let mut saved = Server::find_or_fail(server.id).await?;
+    assert_eq!(saved.ssh_user, "root");
+    let error = saved.agent_error.clone().unwrap();
+    assert!(error.contains("needs sokmo-agent 0.17.0 or later"), "{error}");
+    assert_eq!(runner.keys(), ["provision.agent", "agent.version"]);
+
+    let retry = compatible(&app);
+    update!(saved { switching_agent: true }).await?;
+    app.job(SwitchServerAgent::new(saved)).await.assert_succeeded();
+    assert_eq!(retry.keys()[0], "provision.agent");
+    let saved = Server::find_or_fail(server.id).await?;
+    assert_eq!(saved.ssh_user, "sokmo");
+    // Known from the first minute, not only from the first look.
+    assert_eq!(saved.agent_version.as_deref(), Some("0.17.0"));
+    Ok(())
+}
+
 /// An older agent must get nothing of the sites of a server with Nginx.
 #[laravel::test]
 async fn servers_with_nginx_need_agent_0_15(app: Application) -> laravel::Result<()> {

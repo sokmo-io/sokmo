@@ -16,7 +16,7 @@ export default function Refused({ client_name, redirect_host, back }: Props) {
             <div className="flex flex-col gap-5">
                 <header className="flex flex-col gap-2">
                     <div className="text-xs font-medium text-fg-muted">Unverified app</div>
-                    <h1 className="text-[22px] font-semibold leading-tight tracking-tight wrap-anywhere">
+                    <h1 className="text-[21px] font-semibold leading-tight tracking-tight wrap-anywhere">
                         <bdi>{client_name}</bdi> could not connect
                     </h1>
                     <p className="text-[13px] leading-relaxed text-pretty text-fg-muted">

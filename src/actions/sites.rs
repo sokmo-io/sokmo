@@ -10,6 +10,7 @@ use laravel::rate_limit::{self, Limit};
 use laravel::str::Uuid;
 use laravel::validation::{InvalidInput, Rule, Rules, invalid};
 use laravel::{cache, db};
+use sokmo_engine::agent::{SHORT_QUEUE_NAME, agent_for_queues, parse_version};
 use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::php::{PhpState, PhpVersion};
 use sokmo_engine::{RemoteCommand, Runner, www_counterpart};
@@ -436,7 +437,7 @@ pub struct NewSite {
         max_items(10),
         distinct,
         each(
-            max_length(64),
+            max_length(80),
             regex(r"\A[A-Za-z0-9][A-Za-z0-9._-]*\z")
                 .message("Use letters, digits, dots, dashes and underscores, like high or emails.")
         )
@@ -595,6 +596,25 @@ pub async fn create(user: &User, team_id: u64, input: NewSite) -> laravel::Resul
     Ok((site, server))
 }
 
+/// Why the server cannot run workers for these queues. The setup would only say so after the site was saved.
+pub(crate) fn queues_refusal(server: &Server, queues: &[String]) -> Option<String> {
+    // Over root the panel writes the files itself.
+    let needed = agent_for_queues(queues).filter(|_| server.on_agent())?;
+    let what = format!("Queue names over {SHORT_QUEUE_NAME} characters need");
+    php_versions::agent_refusal(server, &what, needed).or_else(|| {
+        let known = server.agent_version.as_deref();
+        let known = known.and_then(|version| parse_version(&format!("sokmo-agent {version}")));
+        let (major, minor, patch) = needed;
+        known.is_none().then(|| {
+            format!(
+                "{what} sokmo-agent {major}.{minor}.{patch} or later, and Sokmo does not know yet which sokmo-agent \
+                 {} has. Try again in a few minutes.",
+                server.name
+            )
+        })
+    })
+}
+
 /// What most apps of this kind use. The form suggests the same: `suggestedDatabase` in `databaseChoice.ts`.
 pub const fn usual_database(runtime: Runtime) -> DatabaseKind {
     match runtime {
@@ -707,6 +727,9 @@ async fn save(user: &User, team_id: u64, input: NewSite) -> laravel::Result<(Sit
             (_, Some(_)) => invalid!(php_version => "Only a Laravel PHP site has a PHP version."),
             _ => None,
         };
+        if let Some(reason) = queues_refusal(&server, &input.queues) {
+            invalid!(queues => reason);
+        }
         let builds_on = input.builds_on.unwrap_or_default();
         if builds_on == BuildsOn::Server
             && let Some(reason) = build_settings::refusal(&server, input.runtime)

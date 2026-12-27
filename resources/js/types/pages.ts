@@ -160,6 +160,22 @@ export interface InvitationPageProps {
     invitation: OpenInvitation | null;
 }
 
+/** The account that a link from the panel's server opens again. */
+export interface OpenRescue {
+    id: number;
+    email: string;
+    /** Saving removes the passkeys and the authenticator app too. */
+    second_factor: boolean;
+    /** The email of somebody else who is signed in here. Saving signs them out. */
+    signs_out: string | null;
+}
+
+export interface RescuePageProps {
+    /** Null for any link that does not work, whatever the reason. */
+    rescue: OpenRescue | null;
+    errors?: { rescue?: string };
+}
+
 export interface LoginPageProps {
     errors?: Partial<Record<'email' | 'password', string>>;
 }
@@ -871,8 +887,8 @@ export interface AppNews {
     extensions: MissingExtension[];
     /** Those that it needs and the site has, but PHP does not load. */
     failing: MissingExtension[];
-    /** `sync`: the app runs its jobs at once, so the workers have nothing to do. */
-    queue: { workers: number; sync: boolean } | null;
+    /** With some drivers the workers have nothing to do. */
+    queue: { workers: number; driver: QueueDriver; waits_for_restart: boolean } | null;
 }
 
 /** The last new password of the app's own database login, while it still says something. */
@@ -991,6 +1007,7 @@ export interface SiteShowPageProps {
         needs_setup?: boolean;
         unreachable?: boolean;
     } | null;
+    queue?: SiteQueue;
     queue_status?: QueueStatus | Locked | null;
     worker_states?: string[] | null;
     /** The domains, for the Settings tab. */
@@ -1004,6 +1021,8 @@ export interface SiteShowPageProps {
     /** The .env keys, for the Environment tab. */
     env_keys?: EnvKey[];
     env_plain?: PlainSettings;
+    /** The keys for the browser that changed after the live release was built. A removed one has its type from before. */
+    env_next_build?: EnvKey[];
     /** The team's buckets, for the Environment tab; empty for people who can't change settings. */
     storage_connections?: SiteStorage[];
     /** The Backups tab, loaded when it opens; null for a site without a database. */
@@ -1045,8 +1064,11 @@ export interface SiteBackups {
     can_download_key: boolean;
     /** The repository of the code, such as "acme/shop". No backup has to hold that. */
     code: string;
-    /** Where the `APP_KEY` is; null before the first deploy made one. `changing`: the server may still have the old one. */
-    app_key: 'saved' | 'changing' | 'server' | null;
+    /**
+     * Where the `APP_KEY` is; null before the first deploy made one. `kept`: Sokmo took the key of the server in place
+     * of the one saved here, and nobody decided yet. `changing`: the server may still have the old one.
+     */
+    app_key: 'saved' | 'kept' | 'changing' | 'waiting' | 'unclear' | 'server' | null;
     /** The one the site used last comes first. */
     storage: StorageOption[];
     can_start: boolean;
@@ -1083,10 +1105,14 @@ export interface BackupsIndexPageProps {
 export interface SiteDatabase {
     name: string;
     role: string;
+    /** Whether its server makes the next one in UTF-8. Only beside `encoding`. */
+    new_in_utf8?: boolean;
     facts: {
         version: number;
         /** Such as `9.7`, when the first number does not say enough. */
         release?: string;
+        /** Such as `SQL_ASCII`, only when it is not UTF-8. */
+        encoding?: string;
         bytes: number;
         connections: number;
         tables: number;
@@ -1127,10 +1153,45 @@ export interface DatabaseLogins {
 /** Something else holds a table, for example a migration. */
 export type Locked = 'locked';
 
+/** What Laravel's own queue connections do with a job. `other` is a connection of the app's own. */
+export type QueueDriver =
+    | 'database'
+    | 'sqs'
+    | 'redis'
+    | 'beanstalkd'
+    | 'failover'
+    | 'other'
+    | 'sync'
+    | 'deferred'
+    | 'background'
+    | 'discard';
+
+export interface SiteQueue {
+    /** The value of QUEUE_CONNECTION. Null when only the app can read it. */
+    connection: string | null;
+    driver: QueueDriver;
+    /** The value was saved, and the running app still has the one from before. */
+    waits_for_restart: boolean;
+}
+
 export interface QueueStatus {
     state: 'ready' | 'missing' | 'unsupported';
+    /** Whether the app records its failed jobs in the table that Sokmo reads. Only then it changes them. */
+    failed_store: 'here' | 'unknown' | 'elsewhere';
+    /** Empty with `missing`: an agent before 0.17.0 does not say which. */
+    missing_tables?: string[];
+    /** Where a retry sends all of them, not only those in `failed`. Null when nobody can say it. */
+    origins?: Array<{ connection: string | null; queue: string }> | null;
     queues: Array<{ queue: string; pending: number; reserved: number; failed: number; oldest_seconds: number | null }>;
-    failed: Array<{ job_id: string; name: string; queue: string; failed_at: string; error: string }>;
+    failed: Array<{
+        job_id: string;
+        name: string;
+        /** Where a retry sends it. Missing from an older agent. */
+        connection?: string | null;
+        queue: string;
+        failed_at: string;
+        error: string;
+    }>;
 }
 
 /** A developer SSH key as a site lists it. */
@@ -1193,6 +1254,8 @@ export interface SiteEnvironmentPageProps {
     keys: EnvKey[];
     plain?: PlainSettings;
     storage?: SiteStorage[];
+    /** The keys for the browser that changed after the live release was built. */
+    nextBuild?: EnvKey[];
     /** Owners and admins change settings; when false, owner/admin-only actions are hidden. */
     can_manage: boolean;
 }
@@ -1299,6 +1362,20 @@ export interface GitHubAppSummary {
     installed: boolean;
 }
 
+/** What GitHub says about the team's app now. */
+export type GitHubConnection =
+    | { state: 'deleted' | 'not_installed' | 'unknown' }
+    | {
+          state: 'installed';
+          /** The person or organization that has the repositories. */
+          account: string;
+          repositories: Array<{ full_name: string; sites: number }>;
+          /** Where GitHub lets a person choose the repositories. */
+          settings_url: string;
+          /** What the account allowed the app, such as `contents` to `read`. */
+          permissions: Record<string, string>;
+      };
+
 export interface GitHubShowPageProps {
     app?: GitHubAppSummary | null;
     /** The app manifest as a JSON string, posted to GitHub as the `manifest` field. */
@@ -1308,6 +1385,10 @@ export interface GitHubShowPageProps {
     webhook_url: string;
     /** Owners and admins change settings; when false, owner/admin-only actions are hidden. */
     can_manage: boolean;
+    /** The organization that a link to this page named. */
+    organization?: string | null;
+    /** Comes after the page, and only with an app. */
+    github?: GitHubConnection;
     errors?: Partial<Record<'organization' | 'state' | 'code' | 'installation_id', string>>;
 }
 
@@ -1329,6 +1410,10 @@ export interface TwoFactorState {
     recovery_codes_left: number;
     /** The panel requires it of this owner or admin and it is not on yet. */
     required?: boolean;
+    /** A new password from the panel's server removed them in this browser, and there is no new one yet. */
+    removed?: boolean;
+    /** The page to go on to: while a second factor is required, and once after it was turned on. */
+    next?: string;
 }
 
 export interface SavedPasskey {
@@ -1351,6 +1436,8 @@ export interface SettingsSecurityPageProps {
     passkeys: SavedPasskey[];
     devices: RememberedDevice[];
     two_factor: TwoFactorState;
+    /** "Chrome on macOS": the name of a passkey that is made without asking for one. */
+    this_device?: string;
     errors?: Partial<Record<'code' | 'password', string>>;
 }
 

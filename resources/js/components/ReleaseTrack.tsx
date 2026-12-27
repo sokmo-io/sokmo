@@ -4,8 +4,9 @@ import { Time } from '@/components/Time';
 import { Tooltip } from '@/components/Tooltip';
 import { useScrub } from '@/components/charts/Scrub';
 import { cn } from '@/lib/cn';
+import { firstLine } from '@/lib/commit';
 import { formatDuration, formatNumber, shortSha } from '@/lib/format';
-import type { Tone } from '@/lib/status';
+import { wentLive, type Tone } from '@/lib/status';
 import type { DeploymentRow } from '@/types/models';
 
 /** So many have room for their commit and a large mark on a phone, and so many on a wide card. */
@@ -43,7 +44,7 @@ const underWay = ({ status }: DeploymentRow) => status === 'queued' || status ==
 /** How the last deploys ended, in one sentence. */
 function summary(deployments: DeploymentRow[]): string {
     const ended = deployments.filter((deployment) => !underWay(deployment));
-    const live = ended.filter(({ status }) => status === 'succeeded').length;
+    const live = ended.filter(wentLive).length;
     const all = formatNumber(ended.length);
     if (live === ended.length && live === 2) return 'Both deploys went live.';
     if (live === ended.length) return `All of the last ${all} deploys went live.`;
@@ -157,7 +158,7 @@ export function ReleaseTrack({
                 </div>
                 {wentBack && (
                     <div
-                        className="absolute bottom-[22px] h-2.5 rounded-b-[8px] border-x-[1.5px] border-b-[1.5px] border-dashed border-attention-fg/60"
+                        className="absolute bottom-[22px] h-2.5 rounded-b-lg border-x-[1.5px] border-b-[1.5px] border-dashed border-attention-fg/60"
                         style={{ left: `${place(at)}%`, right: `${100 - place(last)}%` }}
                     >
                         <svg
@@ -204,7 +205,7 @@ export function ReleaseTrack({
                             <b className="font-medium">{looks[hover].word}</b>
                             <span className="ml-auto pl-3 font-mono text-fg-muted">{shortSha(about.sha)}</span>
                         </span>
-                        <span className="mt-1 line-clamp-2 block text-fg-2">{about.message}</span>
+                        <span className="mt-1 line-clamp-2 block text-fg-2">{firstLine(about.message)}</span>
                         <span className="mt-1 block text-fg-muted">
                             {about.duration_ms ? `${formatDuration(about.duration_ms)} · ` : ''}
                             <Time at={about.created_at} mode="short" />

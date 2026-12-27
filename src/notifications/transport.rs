@@ -4,7 +4,7 @@ use laravel::http::client::{self, PendingRequest, reqwest};
 use laravel::mail;
 use laravel::stream::TryStreamExt;
 use serde_json::{Value, json};
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout};
 use url::Url;
 
 use crate::models::Team;
@@ -162,7 +162,7 @@ async fn post(request: PendingRequest, settings: &NotificationSettings) -> Resul
 }
 
 /// A `POST` to a webhook URL that may only reach a public address: the name is resolved here,
-/// every address it gives must be public, and the request is pinned to the one that was checked so
+/// every address it gives must be public, and the request is pinned to those that were checked so
 /// a second lookup cannot swap in a private one. Redirects are never followed.
 async fn guarded_post(raw: &str, settings: &NotificationSettings) -> Result<PendingRequest, Failure> {
     let url = Url::parse(raw).map_err(|_| Failure::permanent("The webhook URL is not valid."))?;
@@ -180,7 +180,7 @@ async fn guarded_post(raw: &str, settings: &NotificationSettings) -> Result<Pend
         },
     })?;
 
-    Ok(host.pin(client::post(raw)))
+    Ok(host.pin(client::post(raw), Instant::now() + *settings.timeout))
 }
 
 fn event_name(delivery: &Delivery) -> String {

@@ -53,6 +53,12 @@ pub struct NoCertificate {
     /// The server asked for itself under this name and got no answer, so it holds the next order back.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub not_here: bool,
+    /// Cloudflare answered in place of the server, with this status. Then `not_here` is true too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloudflare: Option<u16>,
+    /// There is a certificate, and its last day is over.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub expired: bool,
     /// When it last asked for a certificate, in Unix seconds.
     #[serde(default)]
     pub tried: Option<i64>,
@@ -89,6 +95,10 @@ impl NoCertificate {
         let mut known = Self {
             name: name.to_owned(),
             not_here: here == "no",
+            cloudflare: field("cloudflare")
+                .and_then(|status| status.parse().ok())
+                .filter(is_status),
+            expired: field("expired") == Some("yes"),
             tried: time("tried"),
             next: time("next"),
             ..Self::default()
@@ -124,6 +134,7 @@ impl NoCertificate {
     /// The same, as if it came from a stranger. The panel does not trust what a server sends either.
     #[must_use]
     pub fn cleaned(mut self) -> Self {
+        self.cloudflare = self.cloudflare.filter(is_status);
         self.problem = self.problem.as_deref().and_then(problem);
         self.said = self.said.as_deref().map(safe_text).filter(|said| !said.is_empty());
         self.authority = self
@@ -133,14 +144,21 @@ impl NoCertificate {
         self
     }
 
-    /// Which of the usual reasons it is. `ours` knows the addresses of the server.
-    pub fn obstacle(&self, ours: impl Fn(IpAddr) -> bool) -> Obstacle {
+    /// Which of the usual reasons it is. `ours` knows the addresses of the server, and `cloudflare` those of
+    /// Cloudflare while the name leads there.
+    pub fn obstacle(&self, ours: impl Fn(IpAddr) -> bool, cloudflare: impl Fn(IpAddr) -> bool) -> Obstacle {
+        // What the server sees now is newer than the last answer of the authority.
+        let through = self
+            .cloudflare
+            .map(|status| Obstacle::Cloudflare { status: Some(status) });
         let Some(said) = self.said.as_deref() else {
             return match self.problem.as_deref() {
                 Some("caa") => Obstacle::Caa { at: None },
                 Some("serverInternal") => Obstacle::Away,
-                _ if self.not_here && self.tried.is_none() => Obstacle::NotHere,
-                _ => Obstacle::Unknown,
+                _ => through.unwrap_or(match self.not_here && self.tried.is_none() {
+                    true => Obstacle::NotHere,
+                    false => Obstacle::Unknown,
+                }),
             };
         };
         // What stands in quotes can be the answer of whoever is behind the name.
@@ -176,10 +194,19 @@ impl NoCertificate {
             };
         }
 
+        if let Some(through) = through {
+            return through;
+        }
+
         let address = asked_address(own);
         let visited = matches!(self.problem.as_deref(), Some("connection" | "unauthorized" | "tls"));
         if visited && let Some(address) = address.filter(|address| !ours(*address)) {
-            return Obstacle::Elsewhere { address };
+            return match cloudflare(address) {
+                true => Obstacle::Cloudflare {
+                    status: answered_status(own),
+                },
+                false => Obstacle::Elsewhere { address },
+            };
         }
         match self.problem.as_deref() {
             // The rules for redirects, and an app that speaks something else on the port.
@@ -254,6 +281,11 @@ pub enum Obstacle {
         /// As RFC 3339.
         until: Option<String>,
     },
+    /// Cloudflare stands in front of the server and does not let the question through to it.
+    Cloudflare {
+        /// The HTTP status of its answer, when there was one.
+        status: Option<u16>,
+    },
     /// The authority was led to another server.
     Elsewhere {
         /// Where it came to.
@@ -282,12 +314,21 @@ pub enum Obstacle {
 }
 
 fn wrong_answer(said: &str) -> Obstacle {
-    let status = said
-        .contains("Invalid response from")
+    Obstacle::WrongAnswer {
+        status: answered_status(said),
+    }
+}
+
+/// `… Invalid response from http://…: 404`
+fn answered_status(said: &str) -> Option<u16> {
+    said.contains("Invalid response from")
         .then(|| said.rsplit_once(": ")?.1.trim_end_matches('.').parse().ok())
         .flatten()
-        .filter(|status| (100..600).contains(status));
-    Obstacle::WrongAnswer { status }
+        .filter(is_status)
+}
+
+fn is_status(status: &u16) -> bool {
+    (100..600).contains(status)
 }
 
 /// `203.0.113.7: Fetching …`, maybe behind `During secondary validation: `.

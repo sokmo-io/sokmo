@@ -89,6 +89,9 @@ pub struct Installed {
     pub installation_id: u64,
     #[validate(max_length(100))]
     pub state: Option<String>,
+    /// `update`: the person changed the repositories on GitHub.
+    #[validate(max_length(20))]
+    pub setup_action: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -102,13 +105,18 @@ struct AppSummary {
 
 fn install_url(app: &GitHubApp, session: &Session) -> Option<String> {
     let url = app.install_url()?;
-    let state = laravel::str::random(40);
+    // The page asks again for what GitHub says, so a link that is on it already has to stay good.
+    let state = session
+        .get::<(u64, u64, String)>(INSTALL_STATE)
+        .filter(|(id, expires, _)| *id == app.id && *expires > now_seconds())
+        .map_or_else(|| laravel::str::random(40), |(_, _, state)| state);
     session.put(INSTALL_STATE, (app.id, now_seconds() + STATE_LIFETIME_SECONDS, &state));
     Some(format!("{url}?state={state}"))
 }
 
 pub async fn show(
     Authenticated(user): Authenticated<User>,
+    github: Inject<GitHub>,
     Query(query): Query<Organization>,
     session: Session,
 ) -> laravel::Result<Page> {
@@ -132,14 +140,13 @@ pub async fn show(
         );
     }
 
-    let app = GitHubApp::first_where(GitHubApp::team_id.eq(user.current_team_id))
-        .await?
-        .map(|app| AppSummary {
-            install_url: install_url(&app, &session),
-            installed: app.installation_id.is_some(),
-            name: app.name,
-            html_url: app.html_url,
-        });
+    let found = GitHubApp::first_where(GitHubApp::team_id.eq(user.current_team_id)).await?;
+    let app = found.as_ref().map(|app| AppSummary {
+        install_url: install_url(app, &session),
+        installed: app.installation_id.is_some(),
+        name: app.name.clone(),
+        html_url: app.html_url.clone(),
+    });
 
     // Reuse a state that is still valid, so a refresh or a second tab does not expire the form
     // that is already open.
@@ -157,7 +164,8 @@ pub async fn show(
     };
     let register_url = registration_url(query.organization.as_deref(), &state)
         .map_err(|error| laravel::Error::msg(error.to_string()))?;
-    let manifest = manifest()?
+    let manifest = manifest()
+        .await?
         .to_json()
         .map_err(|error| laravel::Error::msg(error.to_string()))?;
 
@@ -167,7 +175,13 @@ pub async fn show(
 
     Ok(inertia::render(
         "GitHub/Show",
-        props! { app, manifest, register_url, webhook_url => url("/webhooks/github"), can_manage },
+        props! {
+            app, manifest, register_url, webhook_url => url("/webhooks/github"), can_manage,
+            organization => query.organization,
+            if let Some(found) = found {
+                github => inertia::defer(async move || Ok::<_, laravel::Error>(github.connection(&found).await)),
+            }
+        },
     ))
 }
 
@@ -249,6 +263,13 @@ pub async fn installed(
     let Some(mut app) = GitHubApp::first_where(GitHubApp::team_id.eq(user.current_team_id)).await? else {
         return fail("Register the GitHub App first.");
     };
+    // GitHub also sends somebody here who changed the repositories from a page of GitHub. Nothing is new then.
+    if query.state.is_none()
+        && query.setup_action.as_deref() == Some("update")
+        && app.installation_id == Some(query.installation_id)
+    {
+        return Ok(redirect!(show));
+    }
     let expected = session.pull::<(u64, u64, String)>(INSTALL_STATE);
     let Some(((id, expires, value), state)) = expected.zip(query.state) else {
         return fail(INVALID_INSTALL);
@@ -295,13 +316,51 @@ fn url(path: &str) -> String {
     format!("{}{path}", laravel::config().app.url.trim_end_matches('/'))
 }
 
-fn manifest() -> laravel::Result<AppManifest> {
+/// The most characters that GitHub allows in the name of an app.
+const LONGEST_NAME: usize = 34;
+
+fn up_to_a_word(host: &str, most: usize) -> String {
+    let mut name = format!("Sokmo {host}");
+    while name.len() > most {
+        let end = name.rfind(['.', '-']).unwrap_or(0);
+        // One very long word has no better place.
+        name.truncate(if end > "Sokmo ".len() { end } else { most });
+    }
+    name.trim_end_matches(['.', '-']).to_owned()
+}
+
+/// A name for the app that ends at a whole word. Names are unique on GitHub, and an app that was registered before
+/// can still be there, so the next one gets a higher number.
+fn app_name(host: &str, registered: &[String]) -> String {
+    // The address that a panel without a domain of its own gets.
+    let host = host.strip_suffix(".sslip.io").unwrap_or(host);
+    let whole = up_to_a_word(host, LONGEST_NAME);
+    if !registered.contains(&whole) {
+        return whole;
+    }
+    // Room for a number.
+    let name = &*up_to_a_word(host, LONGEST_NAME - 4);
+    let last = registered.iter().filter_map(|other| {
+        let rest = other.strip_prefix(name)?;
+        if rest.is_empty() {
+            Some(1)
+        } else {
+            rest.strip_prefix(' ')?.parse::<u8>().ok()
+        }
+    });
+    match last.max() {
+        Some(number) if number < 99 => format!("{name} {}", number + 1),
+        Some(_) => format!("{name} {}", laravel::str::random(3)),
+        None => name.to_owned(),
+    }
+}
+
+async fn manifest() -> laravel::Result<AppManifest> {
     let host = url::Url::parse(&laravel::config().app.url)
         .ok()
         .and_then(|url| url.host_str().map(str::to_owned))
         .unwrap_or_else(|| "panel".to_owned());
-    // GitHub App names are unique and at most 34 characters.
-    let name: String = format!("Sokmo {host}").chars().take(34).collect();
+    let name = app_name(&host, &GitHubApp::query().pluck(GitHubApp::name).await?);
 
     Ok(AppManifest::new(
         name,
@@ -311,4 +370,61 @@ fn manifest() -> laravel::Result<AppManifest> {
     )
     .setup_url(url("/settings/github/installed"), true)
     .description("Deploys this team's Laravel apps to its own servers."))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_name_of_the_app_ends_at_a_whole_word_and_is_new() {
+        for (host, name) in [
+            ("panel.acme.com", "Sokmo panel.acme.com"),
+            ("localhost", "Sokmo localhost"),
+            ("internationaltechnologies.io", "Sokmo internationaltechnologies.io"),
+            ("panel-203-0-113-10.sslip.io", "Sokmo panel-203-0-113-10"),
+            ("panel-203-0-113-100.sslip.io", "Sokmo panel-203-0-113-100"),
+            (
+                "deploys.internal.acme-logistics.example.com",
+                "Sokmo deploys.internal.acme",
+            ),
+            ("panel.north-america-logistics.com", "Sokmo panel.north-america"),
+            (
+                "a-very-long-name-for-one-single-panel.example",
+                "Sokmo a-very-long-name-for-one",
+            ),
+            (
+                "averyveryveryverylongnamewithoutanyend",
+                "Sokmo averyveryveryverylongnamewit",
+            ),
+        ] {
+            assert_eq!(app_name(host, &[]), name);
+        }
+        let names = |all: &[&str]| all.iter().map(|&name| name.to_owned()).collect::<Vec<_>>();
+        for (registered, name) in [
+            (names(&["Sokmo panel.acme.com"]), "Sokmo panel.acme.com 2"),
+            (
+                names(&["Sokmo panel.acme.com", "Sokmo panel.acme.com 2"]),
+                "Sokmo panel.acme.com 3",
+            ),
+            (
+                names(&["Sokmo panel.acme.com 9", "Sokmo panel.acme.com"]),
+                "Sokmo panel.acme.com 10",
+            ),
+            (
+                names(&["My own name", "Sokmo panel.acme.com.my"]),
+                "Sokmo panel.acme.com",
+            ),
+        ] {
+            assert_eq!(app_name("panel.acme.com", &registered), name);
+        }
+        assert!(
+            app_name(
+                "panel-203-0-113-100.sslip.io",
+                &names(&["Sokmo panel-203-0-113-100 99"])
+            )
+            .len()
+                <= LONGEST_NAME
+        );
+    }
 }

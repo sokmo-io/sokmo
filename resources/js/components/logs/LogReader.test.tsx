@@ -184,6 +184,20 @@ it('says when one error is new and came often, and goes to the first one', async
     expect(location.hash).toBe('#L50');
 });
 
+it('leaves no timer behind when the log closes just after a jump to a line', async () => {
+    const later = vi.spyOn(window, 'setTimeout');
+    const stopped = vi.spyOn(window, 'clearTimeout');
+    history.replaceState(null, '', '/sites/shop/logs#L50');
+    await show(hour());
+    const jumps = later.mock.calls.flatMap(([, wait], at) => (wait === 250 ? [later.mock.results[at].value] : []));
+    expect(jumps).not.toHaveLength(0);
+
+    await act(async () => root.unmount());
+    const cleared = stopped.mock.calls.map(([timer]) => timer);
+    expect(jumps.filter((timer) => !cleared.includes(timer))).toEqual([]);
+    root = createRoot(document.getElementById('app')!);
+});
+
 it('keeps the pick while lines come, and the two counts agree', async () => {
     const lines = hour(failed(50, 59));
     await show(lines);

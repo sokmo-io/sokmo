@@ -70,6 +70,25 @@ cannot connect to this server or to private networks, and it cannot open a port.
 It can reach the internet, because packages come from many places. So a bad package could send the code of your app away, or
 change the release that goes live. That is also true in GitHub Actions.
 
+## Values for the browser
+
+A key that begins with `VITE_` is written into the JavaScript when the frontend is built, so a browser gets a change of it
+only with the next build. Everybody who opens the site can read a value that is in a build. No build sees the site's **Environment**: put the
+value into the build file on GitHub, at the step that builds the JavaScript. In a file from Sokmo it is **Build frontend**.
+A server installs only PHP packages, so there you change the value where you run `npm run build` and push the new files.
+
+Sokmo warns about a key that is marked **Secret** and leaves it out of the lines to copy. A new key is Secret when its name
+sounds like one, unless a service made it for the browser, such as `VITE_GOOGLE_MAPS_API_KEY`. If the warning is wrong, save
+the key as **Config**. After you remove a Secret key, a warning stays until the next release: if the value was in the build,
+it is still in the live JavaScript.
+
+```yaml
+- name: Build frontend
+  env:
+      VITE_API_URL: 'https://api.example.com'
+  run: |
+```
+
 ## Your own commands
 
 Three commands under **Settings → Build** are yours to change. **Back to …** below a command undoes it.

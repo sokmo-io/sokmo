@@ -220,6 +220,17 @@ impl<C: HttpClient> GitHubClient<C> {
         decode(&expect_status(response, 200)?)
     }
 
+    /// Asks GitHub for the app itself (`GET /app`). `false`: GitHub does not know it, because its owner deleted it.
+    pub async fn knows(&self, app: &AppAuth) -> Result<bool, Error> {
+        let url = self.url(&["app"], &[])?;
+        let response = self.http.send(self.request(Method::Get, url, Some(app.jwt()?))).await?;
+        if response.status == 404 {
+            return Ok(false);
+        }
+        expect_status(response, 200)?;
+        Ok(true)
+    }
+
     /// Reads the installation account, even if it grants access to no repositories.
     pub async fn installation(&self, app: &AppAuth, id: u64) -> Result<crate::webhook::Installation, Error> {
         let url = self.url(&["app", "installations", &id.to_string()], &[])?;
@@ -362,6 +373,27 @@ mod tests {
     use super::*;
     use crate::FakeHttpClient;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn only_a_404_means_that_the_app_is_gone() -> Result<(), Error> {
+        let client = GitHubClient::new(FakeHttpClient::new());
+        let pem = Secret::new(include_str!("../../tests/fixtures/test-app-key.pem"));
+        let app = AppAuth::from_pem("4242", &pem)?;
+        client
+            .http()
+            .respond(200, "{}")
+            .respond(404, r#"{"message":"Integration not found"}"#);
+        assert!(client.knows(&app).await?);
+        assert!(!client.knows(&app).await?);
+        for status in [401, 403, 500] {
+            client.http().respond(status, "{}");
+            assert!(client.knows(&app).await.is_err(), "{status}");
+        }
+        client.http().fail("no route");
+        assert!(client.knows(&app).await.is_err());
+        assert!(client.http().requests()[0].url.ends_with("/app"));
+        Ok(())
+    }
 
     #[tokio::test]
     async fn discovery_follows_pages_and_encodes_branch_names() -> Result<(), Error> {

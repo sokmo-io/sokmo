@@ -6,7 +6,7 @@ import { useRef, useState, type FormEvent } from 'react';
 
 import { CopyButton } from '@/components/Actions';
 import { Button } from '@/components/Button';
-import { Card, CardHeader } from '@/components/Card';
+import { Card, CardHeader, CardBody } from '@/components/Card';
 import { CommandText } from '@/components/CommandBox';
 import { Dialog } from '@/components/Dialog';
 import { Field } from '@/components/Field';
@@ -109,7 +109,7 @@ export function SshAccessCard({
                 icon="ssh-key"
                 description={`log in as ${access.user}`}
             />
-            <div className="flex flex-col gap-3 px-4 pt-1 pb-4">
+            <CardBody className="flex flex-col gap-3">
                 {access.pending && (
                     <Banner tone="warning" title="The server does not have the latest change yet">
                         Sokmo retries every five minutes until it does
@@ -221,7 +221,7 @@ export function SshAccessCard({
                             No other keys in this team. Team members add theirs in Settings → SSH keys.
                         </p>
                     ))}
-            </div>
+            </CardBody>
             <Dialog
                 open={revoking !== null}
                 onClose={() => setRevoking(null)}

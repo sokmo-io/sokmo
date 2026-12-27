@@ -1,3 +1,4 @@
+import { tile } from '@/components/Tile';
 import { Link } from '@inertiajs/react';
 import type { ReactNode } from 'react';
 
@@ -124,7 +125,7 @@ export function ServerHead({
     return (
         <div
             className={cn(
-                'relative flex shrink-0 items-center gap-3 rounded-t-[7px] px-4 transition-colors duration-100',
+                'relative flex shrink-0 items-center gap-3 rounded-t-inner px-4 transition-colors duration-100',
                 low ? 'h-[68px]' : 'h-16',
                 className,
             )}
@@ -132,14 +133,15 @@ export function ServerHead({
             <span
                 aria-hidden="true"
                 className={cn(
-                    'grid size-9 shrink-0 place-items-center rounded-lg border border-line-strong bg-raised',
+                    tile.md,
+                    'border border-line-strong bg-raised',
                     bad ? 'text-danger-fg' : keeps ? 'text-info-fg' : 'text-accent-fg',
                 )}
             >
                 <Icon name={keeps ? 'database' : server.role === 'app' ? 'site' : 'server'} size={18} />
             </span>
             <div className="grid min-w-0 flex-1 gap-0.5">
-                <h2 className="min-w-0 font-mono text-[14px] leading-5 font-medium text-fg">
+                <h2 className="min-w-0 font-mono text-answer text-fg">
                     <Link href={`/servers/${server.id}`} title={server.name} className="stretch-link block">
                         <CutName name={server.name} />
                     </Link>
@@ -157,7 +159,7 @@ export function ServerHead({
 export const useWords = (use: Use | null, what: 'Memory' | 'Storage') =>
     use ? (what === 'Memory' ? formatMemoryUse(use) : formatDiskUse(use)).replace('/', 'of') : UNKNOWN;
 
-const sizes = { full: 'h-2 rounded-[5px]', small: 'h-[3px] rounded-[2px]' };
+const sizes = { full: 'h-2 rounded-knob', small: 'h-[3px] rounded-[2px]' };
 
 /** How full it is, with the numbers. */
 export function Level({

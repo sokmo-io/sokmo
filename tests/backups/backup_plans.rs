@@ -159,11 +159,15 @@ async fn count() -> laravel::Result<u64> {
 
 /// Lets a waiting backup fail on its server.
 async fn fail(world: &World, backup: &Backup) -> laravel::Result<Backup> {
+    fail_with(world, backup, "dump_failed").await
+}
+
+async fn fail_with(world: &World, backup: &Backup, problem: &str) -> laravel::Result<Backup> {
     world.start(backup).await?;
     let backup = Backup::find_or_fail(backup.id).await?;
     assert_eq!(backup.status, BackupStatus::Running, "{:?}", backup.error);
     let (backup, _) = world
-        .follow(&backup, job(&backup, "failed", 1, "\"dump_failed\""))
+        .follow(&backup, job(&backup, "failed", 1, &format!("\"{problem}\"")))
         .await?;
     assert_eq!(backup.status, BackupStatus::Failed);
     Ok(backup)
@@ -866,7 +870,12 @@ async fn a_copy_in_another_bucket_does_not_hide_a_broken_schedule(app: Applicati
 
     let due = plan(&world.site).await?.next_run_at.unwrap();
     world.app.travel_to(due.minus(15.minutes()));
+    let reason = world.latest().await?.error;
     chosen_elsewhere(&mut world).await?;
+    let refused = world.request().await?;
+    let refused = fail_with(&world, &refused, "upload_refused").await?;
+    assert_ne!(refused.storage_connection_id, Some(planned));
+    assert!(reason.is_some() && refused.error != reason);
     let own = world.request().await?;
     let own = succeed(&world, &own).await?;
     assert_ne!(own.storage_connection_id, Some(planned));
@@ -875,6 +884,21 @@ async fn a_copy_in_another_bucket_does_not_hide_a_broken_schedule(app: Applicati
         since,
         "its own bucket still fails"
     );
+    // The newest copy is good, and the page still says why the schedule fails.
+    let page = async || {
+        world
+            .app
+            .get(format!("/sites/{}/backups", world.site.public_id))
+            .acting_as(&world.owner)
+            .await
+            .assert_ok()
+            .assert_inertia()
+    };
+    page()
+        .await
+        .equals("backups.rows.0.status", "succeeded")
+        .equals("backups.plan.failing", true)
+        .equals("backups.plan.failing_because", reason);
     world.app.travel(1.hour());
     backup_plans::tell().await?;
     assert_eq!(messages().await?.len(), 1, "nothing works again");
@@ -886,9 +910,50 @@ async fn a_copy_in_another_bucket_does_not_hide_a_broken_schedule(app: Applicati
     );
     succeed(&world, &next).await?;
     assert!(plan(&world.site).await?.failing_since.is_none());
+    page()
+        .await
+        .equals("backups.plan.failing", false)
+        .equals("backups.plan.failing_because", serde_json::Value::Null);
     backup_plans::tell().await?;
     let works = format!("Backups of {} work again", world.site.name);
     assert_eq!(messages().await?, [failed, works]);
+    Ok(())
+}
+
+/// A bucket refused a copy long ago and works again. A schedule that fails elsewhere and comes back to it does
+/// not fail because of that.
+#[laravel::test(app = local_storage)]
+async fn an_old_failure_does_not_explain_why_the_schedule_fails_now(app: Application) -> laravel::Result<()> {
+    let mut world = planned(app).await?;
+    let home = world.connection.clone();
+    let old = world.request().await?;
+    fail_with(&world, &old, "upload_refused").await?;
+    let good = world.request().await?;
+    succeed(&world, &good).await?;
+    // The first copy in the other bucket would wait for its restore test.
+    BackupRestore::query().delete().await?;
+
+    let site = world.site.public_id;
+    chosen_elsewhere(&mut world).await?;
+    set(&world, &world.owner, &[site], "daily", 14).await.assert_redirect();
+    bad_night(&world).await?;
+    world.connection = home.clone();
+    set(&world, &world.owner, &[site], "daily", 14).await.assert_redirect();
+    let now = plan(&world.site).await?;
+    assert_eq!(now.storage_connection_id, Some(home.id));
+    assert!(now.failing_since.is_some(), "nothing worked since");
+
+    let because = async || {
+        let plan = plan(&world.site).await?;
+        backup_plans::failing_because(&world.site, &plan).await
+    };
+    assert_eq!(because().await?, None);
+    // What fails there from now on does explain it.
+    world.app.travel(1.minute());
+    let own = world.request().await?;
+    let own = fail(&world, &own).await?;
+    assert!(own.error.is_some());
+    assert_eq!(because().await?, own.error);
     Ok(())
 }
 

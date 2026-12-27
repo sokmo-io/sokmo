@@ -56,6 +56,11 @@ it('draws no way back once a newer deploy went live, nor to a release that is no
     expect(show(deploys('rolled_back', 'succeeded'), 3)).not.toContain('went back');
 });
 
+it('counts a deploy that went live although visitors did not reach it', () => {
+    const [newest, ...older] = deploys('failed', 'succeeded', 'failed');
+    expect(show([{ ...newest, cause: 'domain' }, ...older], 9)).toContain('2 of the last 3 deploys went live.');
+});
+
 it('counts only deploys that ended and waits for two of them', () => {
     expect(show(deploys('running', 'succeeded', 'succeeded'), 9)).toContain('Both deploys went live.');
     expect(show(deploys('running', 'succeeded'), 9)).toBe('');

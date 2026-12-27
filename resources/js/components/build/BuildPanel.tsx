@@ -2,7 +2,7 @@ import { Link, router } from '@inertiajs/react';
 import { useEffect, useState } from 'react';
 
 import { Button } from '@/components/Button';
-import { Card, CardHeader } from '@/components/Card';
+import { Card, CardHeader, CardBody } from '@/components/Card';
 import { FormAlert } from '@/components/FormAlert';
 import { GitHub, Info } from '@/components/icons';
 import { HowThisWorks } from '@/components/PhoneRows';
@@ -12,6 +12,7 @@ import { StatusMark } from '@/components/StatusLed';
 import { visitToast } from '@/components/Toast';
 import { buildChanges, buildSummary, keptDraft, savedDraft } from '@/lib/buildSettings';
 import { cn } from '@/lib/cn';
+import { firstLine } from '@/lib/commit';
 import { plural, shortSha } from '@/lib/format';
 import type { BuildsOn, SiteBuild, SiteDetail } from '@/types/models';
 
@@ -31,7 +32,7 @@ export function BuildSummary({ site, build }: { site: SiteDetail; build?: SiteBu
     return (
         <span className="flex items-start gap-2 text-[13px] leading-5 text-fg-2">
             <span className="grid h-5 place-items-center">
-                <StatusMark tone={bad ? 'warn' : build.last.length > 0 && !open ? 'ok' : 'neutral'} size={10} />
+                <StatusMark tone={bad ? 'warn' : build.last.length > 0 && !open ? 'ok' : 'neutral'} />
             </span>
             <span className="min-w-0">
                 {text}
@@ -144,7 +145,7 @@ function Loaded({
                 <div className="flex min-w-0 flex-col gap-3.5">
                     <Card as="section" aria-labelledby="build-place-title">
                         <CardHeader id="build-place-title" title="Where it is built" icon="rocket" />
-                        <div className="px-4 pt-0.5 pb-4">
+                        <CardBody>
                             <BuildPlaces
                                 value={build.builds_on}
                                 onChange={(place) => {
@@ -158,12 +159,12 @@ function Loaded({
                                 labelledBy="build-place-title"
                                 describedBy={build.refusal ? 'build-refusal' : undefined}
                             />
-                        </div>
+                        </CardBody>
                         {build.refusal && (
                             <p id="build-refusal" className={cn(note, here && 'text-fg-2')}>
                                 {here ? (
                                     <span className="grid h-[18px] w-4 shrink-0 place-items-center">
-                                        <StatusMark tone="warn" size={10} />
+                                        <StatusMark tone="warn" />
                                     </span>
                                 ) : (
                                     <Info size={16} aria-hidden="true" className="mt-px shrink-0" />
@@ -184,7 +185,7 @@ function Loaded({
                                         title={build.waiting_push.message}
                                         className="line-clamp-2 [overflow-wrap:anywhere] text-fg-2"
                                     >
-                                        {build.waiting_push.message}
+                                        {firstLine(build.waiting_push.message)}
                                     </span>
                                     <span className="block text-pretty">
                                         <span className="font-mono">{shortSha(build.waiting_push.sha)}</span>{' '}

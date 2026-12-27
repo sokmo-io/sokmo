@@ -1,13 +1,13 @@
 use laravel::auth::{Authenticate, RedirectIfAuthenticated};
-use laravel::http::middleware::{LimitUploads, Throttle, Timeout};
+use laravel::http::middleware::{LimitBody, LimitUploads, Throttle, Timeout};
 use laravel::prelude::*;
 use laravel::rate_limit::Limit;
 use laravel::time::ToSpan;
 
 use crate::http::handlers::{
-    access_tokens, agents, audit_logs, backup_downloads, backup_keys, backup_plans, backup_runs, backups,
-    confirmations, connected_services, connections, deployment_builds, deployments, digitalocean_accounts, droplets,
-    first_runs, found_programs, github_settings, invitations, oauth, overview, owner_setup, panel_releases,
+    access_tokens, account_rescues, agents, audit_logs, backup_downloads, backup_keys, backup_plans, backup_runs,
+    backups, confirmations, connected_services, connections, deployment_builds, deployments, digitalocean_accounts,
+    droplets, first_runs, found_programs, github_settings, invitations, oauth, overview, owner_setup, panel_releases,
     panel_updates, passkey_sessions, passkeys, project_hints, projects, remembered_devices, search, server_agents,
     server_composers, server_databases, server_host_keys, server_log_streams, server_logs, server_maintenance,
     server_metric_limits, server_pairs, server_projects, server_provisions, server_root_keys, server_security,
@@ -23,8 +23,8 @@ use crate::http::handlers::{
 use crate::http::handlers::{notification_channel_tests, notification_channels, notification_settings};
 use crate::http::handlers::{outage_reactions, panel_copies, panel_heartbeats, restore_tests, restores};
 use crate::http::handlers::{
-    site_arrivals, site_branches, site_domains, site_health_paths, site_main_domain, site_php, site_php_leftovers,
-    site_protections,
+    site_arrivals, site_asked_names, site_branches, site_domains, site_first_builds, site_health_paths,
+    site_main_domain, site_php, site_php_leftovers, site_protections,
 };
 use crate::http::middleware::require_confirmation;
 
@@ -58,6 +58,16 @@ pub fn routes(route: &mut Router) {
         route.get("/two-factor-challenge", two_factor_challenges::create);
         route.post("/two-factor-challenge", two_factor_challenges::store);
     });
+
+    // The link of `sokmo:rescue`, signed in or not.
+    route
+        .middleware((oauth::no_store, oauth::no_framing))
+        .middleware(Throttle::per_minute(30).and(Limit::per_hour(120)).bucket("rescue"))
+        .group(|route| {
+            route.get("/rescue", account_rescues::show);
+            route.post("/rescue", account_rescues::store);
+            route.post("/rescue/link", account_rescues::links::store);
+        });
 
     // For people with and without an account, signed in or not.
     route
@@ -135,6 +145,9 @@ pub fn routes(route: &mut Router) {
             route
                 .post("/backups/recovery-file", panel_copies::files::store)
                 .middleware(Throttle::per_minute(10).bucket("backup-keys"));
+            route
+                .post("/sites/{site}/app-key/file", site_app_keys::files::store)
+                .middleware(Throttle::per_minute(10).bucket("app-key-files"));
             route.delete("/backups/{backup}", backups::destroy);
             route.post("/restores/{backup_restore}/switch", restores::switches::store);
             route.delete("/restores/{backup_restore}", restores::destroy);
@@ -353,8 +366,17 @@ pub fn routes(route: &mut Router) {
             .middleware(Throttle::per_minute(60).bucket("repository-branches"));
         route.put("/sites/{site}/branch", site_branches::update);
         route
+            .get("/sites/{site}/first-build", site_first_builds::show)
+            .middleware(Throttle::per_minute(30).bucket("first-builds"));
+        route
+            .get("/sites/{site}/environment/asked", site_asked_names::index)
+            .middleware(Throttle::per_minute(30).bucket("repository-files"));
+        route
             .get("/sites/{site}/deploy", site_deployments::show)
             .middleware(Throttle::per_minute(60).bucket("deploy-previews"));
+        route
+            .get("/sites/{site}/deploy/domain", site_deployments::domain::show)
+            .middleware(Throttle::per_minute(60).bucket("deploy-domains"));
         route
             .post("/sites/{site}/deploy", site_deployments::store)
             .middleware(Throttle::per_minute(60).bucket("site-deploys"));
@@ -383,6 +405,7 @@ pub fn routes(route: &mut Router) {
         route
             .post("/sites/{site}/app-key", site_app_keys::store)
             .middleware(Throttle::per_minute(10).bucket("site-app-keys"));
+        route.post("/sites/{site}/app-key/keep", site_app_keys::kept::store);
 
         route
             .post("/sites/{site}/backups", site_backups::store)
@@ -455,6 +478,10 @@ pub fn routes(route: &mut Router) {
         route.get("/settings/profile", settings::show);
         route.patch("/settings/profile", settings::update);
         route.get("/settings/appearance", settings::appearance::show);
+        route
+            .put("/settings/appearance", settings::appearance::update)
+            .middleware(LimitBody::bytes(32 * 1024))
+            .middleware(Throttle::per_minute(120).bucket("appearance"));
         route.get("/settings/about", settings::about::show);
         route
             .get("/settings/about/update", panel_updates::show)

@@ -61,6 +61,7 @@ pub mod database_programs;
 pub mod deploy;
 pub mod diagnosis;
 pub mod error;
+pub mod failures;
 pub mod health;
 pub mod job;
 pub mod known;
@@ -85,7 +86,8 @@ pub mod web_server;
 
 pub use arrival::{Arrival, CloudflareNetworks, Network};
 pub use deploy::{
-    DeployOptions, DeployOutcome, DeployPlan, LiveRelease, RollbackOutcome, RollbackPlan, run_deploy, run_rollback,
+    DeployOptions, DeployOutcome, DeployPlan, DomainProblem, DomainTrouble, LiveRelease, RollbackOutcome, RollbackPlan,
+    run_deploy, run_rollback,
 };
 pub use diagnosis::{Cause, Diagnosis, Finding, classify};
 pub use error::{HealthError, PlanError, RunnerError, ScriptsError, ValidationError};
@@ -98,8 +100,9 @@ pub use runner::{
     RunningCommand, SshOptions, SshRunner,
 };
 pub use site::{
-    ENV_NOT_KNOWN, ENV_NOT_REPLACED, SiteFile, SiteFiles, SitePlan, SiteSetupOutcome, SiteTemplates, TemplateError,
-    UNIT_RESTART_TIMEOUT, WORKER_STOP_SECS, env_replace_command, env_write_command, render_template, run_site_setup,
+    ENV_KEY_MOVED, ENV_NOT_KNOWN, ENV_NOT_REPLACED, ENV_UNCHANGED, SiteFile, SiteFiles, SitePlan, SiteSetupOutcome,
+    SiteTemplates, TemplateError, UNIT_RESTART_TIMEOUT, WORKER_STOP_SECS, app_key_command, env_replace_command,
+    env_write_command, render_template, run_site_setup,
 };
 pub use step::{Observer, PlannedStep, StepEvent, StepStatus};
 pub use target::{

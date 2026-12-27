@@ -7,7 +7,6 @@ use serde_json::{Value, json};
 
 use crate::actions::server_builds;
 use crate::models::{AuditLog, NextPush, Site, SitePolicy, User};
-use crate::services::build_file::{Build, build_file};
 use crate::services::github::GitHub;
 use crate::support::writes::boxed_transaction;
 
@@ -29,19 +28,9 @@ pub async fn show(
         None => json!({ "branches": github.branches(site.team_id, &site.repository).await? }),
         Some(branch) => {
             let found = github.build_workflow(site.team_id, &site.repository, &branch).await?;
-            let build_file = (found.workflow == Some(false)).then(|| {
-                build_file(&Build {
-                    runtime: site.runtime,
-                    branch: &branch,
-                    program: &site.binary_name,
-                    php: site.php_version.as_deref().and_then(|version| version.parse().ok()),
-                    go_command: found.go_command.as_deref(),
-                    project: found.project.as_ref().filter(|project| project.kind.value.is_some()),
-                })
-            });
             json!({
                 "workflow": found.workflow, "file": found.workflow_file, "builds_branch": found.builds_branch,
-                "build_file": build_file.flatten(),
+                "build_file": found.file_to_add(&site, &branch),
                 // Known only when Sokmo read the app, for the file to add.
                 "server_build": found.project.is_some().then_some(&found.server_build),
             })

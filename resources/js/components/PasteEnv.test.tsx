@@ -26,7 +26,7 @@ const tick = (label: string) => act(async () => box(label)!.click());
 const saved = () => mock.post.mock.lastCall![1].entries.map(({ key }: { key: string }) => key);
 
 async function compare(keys: { key: string; state: string; hold?: string }[], remoteDatabase = false, php = false) {
-    mock.request.mockResolvedValue({ keys });
+    mock.request.mockResolvedValue({ keys, app_key_revision: 'first' });
     await act(async () =>
         root.render(
             <PasteEnv
@@ -108,4 +108,35 @@ it('says when a PHP app keeps the access to its old database', async () => {
     await compare([{ key: 'DATABASE_URL', state: 'changed', hold: 'Sokmo sets this.' }], true, true);
     await tick('DATABASE_URL');
     expect(text()).toContain('The app keeps that access while DB_URL or another DB_ key still leads there.');
+});
+
+it('confirms another APP_KEY only with the box of its own row', async () => {
+    await compare([{ key: 'MAIL_MAILER', state: 'changed' }, appKey]);
+    await press('Save 1 key');
+    expect(mock.post.mock.lastCall![1].replace_app_key).toBeNull();
+    await tick('APP_KEY');
+    await press('Save 2 keys');
+    expect(mock.post.mock.lastCall![1].replace_app_key).toBe('first');
+});
+
+it('compares again when the site got an APP_KEY since the check', async () => {
+    const mail = { key: 'MAIL_MAILER', state: 'new' };
+    await compare([mail, { key: 'APP_KEY', state: 'new' }]);
+    await press('Save 2 keys');
+    expect(mock.post.mock.lastCall![1].replace_app_key).toBeNull();
+
+    mock.request.mockResolvedValue({ keys: [mail, appKey], app_key_revision: 'compared' });
+    const options = mock.post.mock.lastCall![2];
+    await act(async () => {
+        options.onError({ replace_app_key: 'Confirm it.', app_key_revision: 'refused' });
+        options.onFinish();
+    });
+    expect(text()).toContain('This site has another APP_KEY by now.');
+    expect(text()).toContain(appKey.hold);
+    expect(box('APP_KEY')!.checked).toBe(false);
+    expect(box('MAIL_MAILER')!.checked).toBe(true);
+    await tick('APP_KEY');
+    await press('Save 2 keys');
+    // The row that was ticked shows what the second look found.
+    expect(mock.post.mock.lastCall![1].replace_app_key).toBe('compared');
 });

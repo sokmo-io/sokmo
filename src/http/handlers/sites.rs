@@ -32,8 +32,8 @@ pub use crate::actions::sites::NewSite;
 use crate::actions::sites::{check_hostnames, check_name, check_port};
 use crate::actions::what_changed::WhatChanged;
 use crate::actions::{
-    app_readings, failed_builds, php_versions, projects, restores, server_builds, server_composers, site_data,
-    site_protection, sites, status_pages,
+    app_readings, deploy_changes, failed_builds, php_versions, projects, restores, server_builds, server_composers,
+    site_data, site_protection, sites, status_pages,
 };
 use crate::http::answers::{AnswerTimes, Range};
 use crate::http::changes::Changes;
@@ -58,9 +58,9 @@ use crate::http::site_protection::SiteProtection;
 use crate::jobs::SetUpSite;
 use crate::models::{
     AuditLog, Daemon, DaemonKind, Deployment, DeploymentStatus, DeploymentStep, GitHubApp, HealthCheck, KeptDatabase,
-    PULSE_LENGTH, Project, Runtime, Server, ServerComposer, ServerMetric, ServerPair, ServerStatus, SetupStatus, Site,
-    SiteDatabaseLogin, SitePolicy, SiteStatus, StorageConnection, Team, TeamRole, Trigger, User, VisitorAnswer,
-    short_sha, shown_teams,
+    OUT_OF_REACH, PULSE_LENGTH, Project, Runtime, Server, ServerComposer, ServerMetric, ServerPair, ServerStatus,
+    SetupStatus, Site, SiteDatabaseLogin, SitePolicy, SiteStatus, StorageConnection, Team, TeamRole, Trigger, User,
+    VisitorAnswer, short_sha, shown_teams,
 };
 use crate::support::writes::boxed_transaction;
 
@@ -99,7 +99,7 @@ pub struct SiteSettings {
         max_items(10),
         distinct,
         each(
-            max_length(64),
+            max_length(80),
             regex(r"\A[A-Za-z0-9][A-Za-z0-9._-]*\z")
                 .message("Use letters, digits, dots, dashes and underscores, like high or emails.")
         )
@@ -262,10 +262,12 @@ struct DeploymentRow {
     findings: Option<laravel::db::Json<Vec<sokmo_engine::Finding>>>,
     restored_healthy: Option<bool>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
+    reached: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     build_stopped: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     duration_ms: Option<i64>,
-    /// When visitors got the release. Only on a deploy that succeeded.
+    /// When its release went live. Only on a deploy that worked.
     #[serde(skip_serializing_if = "Option::is_none")]
     live_at: Option<Timestamp>,
     created_at: Timestamp,
@@ -321,7 +323,8 @@ async fn row_details(sites: &[i64]) -> laravel::Result<HashMap<i64, RowDetails>>
                 WHERE deployments.site_id = sites.id AND deployments.status IN ('queued', 'running')
             ) AS deploying,
             COALESCE((
-                SELECT status IN ('failed', 'rolled_back') AND NOT build_stopped FROM deployments
+                SELECT status IN ('failed', 'rolled_back') AND NOT build_stopped
+                    AND cause IS DISTINCT FROM {OUT_OF_REACH} FROM deployments
                 WHERE site_id = sites.id ORDER BY created_at DESC, id DESC LIMIT 1
             ), false) AS deploy_failed,
             EXISTS (
@@ -850,7 +853,7 @@ pub async fn show(
                 let switched = live_times(&recent, runtime).await?;
                 let rows = recent.iter().map(|deployment| {
                     let mut row = DeploymentRow::from(deployment);
-                    if deployment.status == DeploymentStatus::Succeeded {
+                    if deployment.has_worked() {
                         // A deploy from before the steps were kept has only its end.
                         row.live_at = switched.get(&deployment.id).copied().or(deployment.finished_at);
                     }
@@ -1024,6 +1027,13 @@ pub async fn show(
                     PlainSettings::default()
                 })
             })),
+            env_next_build => inertia::lazy(page.callback(async move |page| {
+                if matches!(tab, SiteTab::Environment) && page.can_manage().await? {
+                    deploy_changes::after_the_build(&page.site).await
+                } else {
+                    Ok(Vec::new())
+                }
+            })),
             env_keys => inertia::lazy(page.callback(async |page| crate::actions::environments::keys(&page.site))),
             database => inertia::optional(page.callback(async move |page| {
                 Ok::<_, laravel::Error>(Seen::of(site_data::database(page.with_server().await?, refresh).await))
@@ -1034,6 +1044,7 @@ pub async fn show(
             worker_states => inertia::optional(page.callback(async |page| {
                 Ok::<_, laravel::Error>(site_data::workers(page.with_server().await?).await.ok())
             })),
+            queue => crate::actions::environments::queue(&page.site),
             queue_status => inertia::optional(page.callback(async |page| {
                 Ok::<_, laravel::Error>(Seen::of(site_data::queue(page.with_server().await?).await))
             })),
@@ -1215,6 +1226,11 @@ pub async fn update(
         if reconfigure || input.port.is_some() {
             check_port(port)?;
         }
+        if let Some(queues) = input.queues.present().filter(|queues| *queues != &site.queues.0)
+            && let Some(reason) = sites::queues_refusal(&server, queues)
+        {
+            invalid!(queues => reason);
+        }
         if reconfigure {
             check_hostnames(
                 Some(site.id),
@@ -1320,6 +1336,7 @@ impl From<&Deployment> for DeploymentRow {
             cause: deployment.cause.clone(),
             findings: deployment.findings.clone(),
             restored_healthy: deployment.restored_healthy,
+            reached: deployment.reached_at.is_some(),
             build_stopped: deployment.build_stopped,
             live_at: None,
             created_at: deployment.created_at,

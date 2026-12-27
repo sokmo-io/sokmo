@@ -419,10 +419,7 @@ function Held({ save, canManage }: { save: ProtectionSave; canManage: boolean })
         <Card as="section" aria-labelledby="protection-held">
             <div className="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:gap-5">
                 <div className="flex min-w-0 flex-1 flex-col gap-1">
-                    <h2
-                        id="protection-held"
-                        className="text-[14px] leading-5 font-medium tracking-[-0.005em] text-pretty"
-                    >
+                    <h2 id="protection-held" className="text-answer text-pretty">
                         {HELD}
                     </h2>
                     <p className="max-w-[560px] text-[12.5px] leading-[18px] text-pretty text-fg-2">
@@ -473,10 +470,7 @@ function titleOf(
 function Title({ children, beside }: { children: ReactNode; beside?: ReactNode }) {
     return (
         <div className="flex items-start gap-4 px-4 pt-3.5">
-            <h2
-                id="protection-title"
-                className="min-w-0 flex-1 text-[14px] leading-5 font-medium tracking-[-0.005em] text-pretty"
-            >
+            <h2 id="protection-title" className="min-w-0 flex-1 text-answer text-pretty">
                 {children}
             </h2>
             {beside && <div className="shrink-0 text-[12px] leading-5 text-fg-muted">{beside}</div>}
@@ -510,7 +504,7 @@ function WatchDays({ watch, now }: { watch: NonNullable<SiteProtection['watch']>
 function Next({ at }: { at: string }) {
     return (
         <Card className="flex items-center gap-3 px-4 py-3">
-            <span className="grid size-[34px] shrink-0 place-items-center rounded-lg border border-line-strong bg-raised text-fg-2">
+            <span className="grid size-9 shrink-0 place-items-center rounded-lg border border-line-strong bg-raised text-fg-2">
                 <Bell size={18} aria-hidden="true" />
             </span>
             <div className="min-w-0">
@@ -593,10 +587,7 @@ function NotApart({
     const cloudflare = protection.limits.behind === 'cloudflare';
     return (
         <Card as="section" aria-labelledby="protection-apart">
-            <h2
-                id="protection-apart"
-                className="px-4 pt-3.5 text-[14px] leading-5 font-medium tracking-[-0.005em] text-pretty"
-            >
+            <h2 id="protection-apart" className="px-4 pt-3.5 text-answer text-pretty">
                 Sokmo cannot tell your visitors apart yet.
             </h2>
             <OneForAll

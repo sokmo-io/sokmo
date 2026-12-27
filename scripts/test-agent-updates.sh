@@ -39,9 +39,13 @@ php=8.5
 here=$(cd "$(dirname "$0")" && pwd)
 web_user=caddy
 web_field=''
+web_key=/usr/share/keyrings/caddy-stable-archive-keyring.gpg
+web_source=dl.cloudsmith.io
 if grep -qs nginx /var/lib/sokmo/web_server.json; then
     web_user=nginx
     web_field=',"web_server":"nginx"'
+    web_key=/usr/share/keyrings/nginx-archive-keyring.gpg
+    web_source=nginx.org
 fi
 failures=0
 skipped=0
@@ -285,6 +289,7 @@ clean() {
     fi
     if [[ -e $work/php.sources ]]; then mv "$work/php.sources" "$php_source"; fi
     if [[ -e $work/php.key ]]; then mv "$work/php.key" "$php_key"; fi
+    if [[ -e $work/web.key ]]; then mv "$work/web.key" "$web_key"; fi
     sed -i '/# sokmo-updatestest$/d' /etc/hosts
     ip route del unreachable 192.0.2.1 2>/dev/null || true
     rm -f /etc/apt/sources.list.d/updatestest.sources
@@ -296,6 +301,19 @@ clean() {
     drop_sites
     put_back
     rm -rf "$work"
+}
+
+ended_key() { # prints a key that ended in 2024
+    mkdir -m 700 "$work/gnupg"
+    gpg --homedir "$work/gnupg" --batch --quiet --faked-system-time 20240101T000000 --passphrase '' \
+        --quick-gen-key ended rsa3072 sign 30d 2>/dev/null
+    gpg --homedir "$work/gnupg" --batch --quiet --export ended
+    gpgconf --homedir "$work/gnupg" --kill all
+    rm -rf "$work/gnupg"
+}
+
+update_again() { # apt's own end counts, so a lock or a lost network is no good answer
+    apt-get -q update 2>&1 | keep update-key-again.txt
 }
 
 expired_source() { # a small source of our own, signed, that ended yesterday
@@ -451,6 +469,19 @@ all() {
     check "a look with a wrong key ends well" look
     same "the signature is the problem" "$(ask 'source("php")["problem"]')" signature
     mv "$work/php.key" "$php_key"
+
+    # The agent brings the key of the web server. gpg of Ubuntu 24.04 can fail with a key that ended.
+    cp -a "$web_key" "$work/web.key"
+    ended_key >"$work/ended.key"
+    cat "$work/ended.key" >"$web_key"
+    apt-get -q update 2>&1 | keep update-ended-key.txt || true
+    check "apt does not trust a key that ended" grep -qE "^(W|E):.*$web_source" "$output/update-ended-key.txt"
+    check "configure ends well" "$agent" configure
+    check "and brings the current key" fails cmp "$web_key" "$work/ended.key"
+    check "an update of the lists ends well" update_again
+    check "it read the source" grep -qE "^(Hit|Get):[0-9]+ https?://$web_source/" "$output/update-key-again.txt"
+    check "and apt trusts it again" fails grep -qE "^(W|E):.*$web_source" "$output/update-key-again.txt"
+    mv "$work/web.key" "$web_key"
 
     mv "$php_source" "$work/php.sources"
     check "a look without the PHP source ends well" look

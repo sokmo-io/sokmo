@@ -1,4 +1,13 @@
-import type { Backup, BackupNight, BackupSite, DatabaseKind, NightState, TeamNights } from '@/types/models';
+import type {
+    Backup,
+    BackupNight,
+    BackupSite,
+    DatabaseKind,
+    NightState,
+    StorageOption,
+    TeamNights,
+} from '@/types/models';
+import type { SiteBackups } from '@/types/pages';
 
 import { databaseNames } from './findings';
 import { formatNumber, plural } from './format';
@@ -208,7 +217,8 @@ export function byHand(program: DatabaseKind, file: string, database: string) {
         return {
             file: 'restore.dump',
             open: open('restore.dump'),
-            restore: `createdb -T template0 ${database} && pg_restore --no-owner --no-privileges --exit-on-error -d ${database} restore.dump`,
+            // A server can make its databases in another encoding, which this text would not fit.
+            restore: `createdb -T template0 -E UTF8 ${database} && pg_restore --no-owner --no-privileges --exit-on-error -d ${database} restore.dump`,
         };
     }
     const client = program === 'mariadb' ? 'mariadb' : 'mysql';
@@ -219,3 +229,9 @@ export function byHand(program: DatabaseKind, file: string, database: string) {
         restore: `${client} -e 'CREATE DATABASE \`${database}\` CHARACTER SET utf8mb4' && gunzip -c restore.sql.gz | ${client} --binary-mode ${database}`,
     };
 }
+
+/** Where a new schedule sends its copies: the place of the last one, or else the first connection. */
+export const planPlace = ({ plan, storage }: Pick<SiteBackups, 'plan' | 'storage'>): StorageOption | undefined =>
+    storage.find(({ id }) => id === plan?.storage) ?? storage[0];
+
+export const placeName = ({ name, bucket }: StorageOption) => `${name} (${bucket})`;

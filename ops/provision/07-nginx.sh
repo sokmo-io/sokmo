@@ -434,10 +434,10 @@ if [[ -n $ask ]]; then write "$state/ask" 644 <<<"$ask" || true; fi
 
 write /usr/local/sbin/sokmo-certificates 755 <<'EOF' || true
 #!/usr/bin/env bash
-# Managed by Sokmo. Gets a certificate for every name in /etc/nginx/sites that has none, and
-# removes those of names that no site has any more. On the panel's server it also asks the
-# panel for the domains of status pages. Each name has its own, so one that fails
-# or comes later changes nothing for the others. certbot.timer renews them. For each name without one,
+# Managed by Sokmo. Gets a certificate for every name in /etc/nginx/sites that has none or an expired
+# one, and removes those of names that no site has any more. On the panel's server it also asks the panel
+# for the domains of status pages. Each name has its own, so one that fails or comes later changes nothing
+# for the others. certbot.timer renews them in time. For each name that has to wait,
 # /var/lib/sokmo-certificates/why has a file that says why, which the panel shows.
 #   sokmo-certificates           what sokmo-certificates.service runs
 #   sokmo-certificates install   what certbot runs after each new certificate
@@ -459,12 +459,33 @@ fi
 
 minutes_since() { echo $((($(date +%s) - $(stat -c %Y "$1")) / 60)); }
 
-# Prints the name when it leads here. A failed order counts against the limits of the
-# certificate authority, and this question does not.
+# Whether the name has a certificate that has not expired. openssl is asked once for each file, because somebody
+# can put an older one back. When it cannot say anything, the file counts. Nothing depends on the kept dates.
+is_valid() { # <name>
+    local until=0 of='' file=$certificates/$1.pem this
+    [[ -s $file ]] || return 1
+    this=$(stat -c '%Y %s' "$file") || this=unknown
+    { read -r until of <"$state/until/$1"; } 2>/dev/null || until=0
+    [[ $until =~ ^[1-9][0-9]{0,10}$ && $of == "$this" ]] || until=0
+    ((until <= now)) || return 0
+    until=$(openssl x509 -noout -enddate -in "$file" 2>/dev/null) || return 0
+    until=$(date -d "${until#notAfter=}" +%s 2>/dev/null) || return 0
+    { echo "$until $this" >"$state/until/$1"; } 2>/dev/null || true
+    ((until > now))
+}
+
+# Prints the name when it leads here, and with a status behind it when Cloudflare answers in place of
+# this server. A failed order counts against the limits of the certificate authority, and this question
+# does not.
 leads_here() {
-    [[ $(curl -fsSLk --max-redirs 3 --max-time 5 "http://$1/.well-known/acme-challenge/$token" 2>/dev/null |
-        head -c 64) != "$token" ]] ||
+    local answer
+    answer=$(curl -fsLk --max-redirs 3 --max-time 5 --max-filesize 64 -w '\n%{http_code} %{url_effective} %header{server}' \
+        "http://$1/.well-known/acme-challenge/$token" 2>/dev/null | tr -d '\0') || true
+    if [[ $answer == "$token"$'\n'* ]]; then
         echo "$1"
+    elif [[ $answer =~ $'\n'([1-5][0-9][0-9])" "https?"://$1/"[^\ ]*" "cloudflare$ ]]; then
+        echo "$1 ${BASH_REMATCH[1]}"
+    fi
 }
 
 reason() { # from certbot's output, the authority's word for the problem and the one line that says why
@@ -479,7 +500,7 @@ reason() { # from certbot's output, the authority's word for the problem and the
 # What the panel shows. Everybody may read it, and it has nothing secret. The next try is this many
 # minutes after the last one, or sooner when the name leads here again. No certificate waits for this:
 # what fails here is only told.
-tell() { # <name> <yes or no: it leads here> <minutes> [what the last order gave]
+tell() { # <name> <what the server sees now> <minutes> [what the last order gave]
     save_reason "$@" || echo "The reason for $1 could not be saved in $state/why, so the panel does not show it"
 }
 
@@ -492,7 +513,7 @@ save_reason() { # as `tell`. After `||` bash stops at no error by itself, so eac
         # Only what belongs to the last try. One that was cut off has left no reason.
         last=$(grep -E '^(tried|by|type|said)=' "$file") || return 1
     fi
-    new=$(printf 'here=%s\nnext=%s\n%s' "$2" $((tried + $3 * 60)) "$last")
+    new=$(printf '%s\nnext=%s\n%s' "$2" $((tried + $3 * 60)) "$last")
     if [[ -f $file && $(<"$file") == "$new" ]]; then return 0; fi
     (umask 022 && printf '%s\n' "$new" >"$state/why/.new") || return 1
     mv -fT "$state/why/.new" "$file"
@@ -503,28 +524,40 @@ forget() { # <name>
 }
 
 order() { # <name>
-    local name=$1 tried=$state/tried/$1 times=0 wait=0 here_now=no output why
+    local name=$1 tried=$state/tried/$1 times=0 wait=0 here_now=no seen=here=no output why
+    local through='does not lead to this server yet'
     if [[ -e $tried ]]; then times=$(<"$tried"); fi
     if [[ $'\n'$here$'\n' == *$'\n'"$name"$'\n'* ]]; then
         here_now=yes
+        seen=here=yes
         wait=$((times * 15))
-    elif [[ -e $tried ]]; then
+    elif [[ $'\n'$here$'\n' =~ $'\n'"$name "([0-9]+)$'\n' ]]; then
+        seen+=$'\n'cloudflare=${BASH_REMATCH[1]}
+        through="does not lead to this server: Cloudflare answers (${BASH_REMATCH[1]})"
+    fi
+    if [[ -s $certificates/$name.pem ]]; then seen+=$'\n'expired=yes; fi
+    if [[ $here_now == no && -e $tried ]]; then
         # A server that cannot reach itself by its own names still gets there, only slowly.
         wait=360
-    else
-        echo "$name does not lead to this server yet"
+        # What failed before says little about the time when the name leads here again. Then it orders at once, but
+        # never within 15 minutes of an order that failed while it led here: a name can come and go.
+        if ((times > 1)); then
+            { echo 1 >"$state/tried/.new" && touch -r "$tried" "$state/tried/.new" && mv -fT "$state/tried/.new" "$tried"; } || true
+        fi
+    elif [[ $here_now == no ]]; then
+        echo "$name $through"
         echo 0 >"$tried"
-        tell "$name" no 360
+        tell "$name" "$seen" 360
         return 0
     fi
     if ((wait > 360)); then wait=360; fi
     if ((wait > 0)) && (($(minutes_since "$tried") < wait)); then
-        tell "$name" "$here_now" "$wait"
+        tell "$name" "$seen" "$wait"
         return 0
     fi
     if output=$(certbot certonly --config /etc/letsencrypt/sokmo.ini --cert-name "$name" -d "$name" 2>&1); then
         # certbot runs the hook only for a new one. This one can be left from a site of before.
-        [[ -s $certificates/$name.pem ]] || RENEWED_LINEAGE=/etc/letsencrypt/live/$name "$0" install
+        is_valid "$name" || RENEWED_LINEAGE=/etc/letsencrypt/live/$name "$0" install
         echo "$name has its certificate"
         rm -f "$tried"
         forget "$name"
@@ -534,10 +567,15 @@ order() { # <name>
         echo "$name has no certificate: ${output:0:300}"
         # First the old reason: it does not belong to this try.
         forget "$name"
-        echo $((++times)) >"$tried"
         wait=360
-        if [[ $here_now == yes ]] && ((times < 24)); then wait=$((times * 15)); fi
-        tell "$name" "$here_now" "$wait" "by=$(awk '$1 == "server" { print $3; exit }' /etc/letsencrypt/sokmo.ini)
+        if [[ $here_now == no ]]; then
+            # So it does not wait once the name leads here.
+            times=0
+        elif ((++times < 24)); then
+            wait=$((times * 15))
+        fi
+        echo "$times" >"$tried"
+        tell "$name" "$seen" "$wait" "by=$(awk '$1 == "server" { print $3; exit }' /etc/letsencrypt/sokmo.ini)
 $why"
     fi
 }
@@ -548,6 +586,8 @@ sleep 0.3
 before=$(stat -c %y "$sites")
 
 mkdir -p "$state/tried" "$state/gone"
+mkdir -p "$state/until" 2>/dev/null || true
+now=$(date +%s)
 (umask 022 && mkdir -p "$state/why") || echo "The panel cannot show why a name has no certificate"
 # While the panel does not answer, the names of the last time stay.
 if [[ -s $state/ask ]] && curl -fsS --max-time 10 -o "$state/asked.new" "$(<"$state/ask")?all=1" 2>/dev/null; then
@@ -558,11 +598,10 @@ missing=()
 while read -r name; do
     [[ $name =~ ^[a-z0-9-]+(\.[a-z0-9-]+)+$ && -z ${wanted[$name]:-} ]] || continue
     wanted[$name]=1
-    if [[ -s $certificates/$name.pem ]]; then
-        rm -f "$state/gone/$name"
+    rm -f "$state/gone/$name"
+    if is_valid "$name"; then
         forget "$name"
     else
-        rm -f "$state/gone/$name"
         missing+=("$name")
     fi
 done < <(
@@ -597,6 +636,7 @@ for file in "$certificates"/*.pem "$state"/tried/*; do
         : >"$state/gone/$name"
     elif (($(minutes_since "$state/gone/$name") >= 60)); then
         rm -f "$certificates/$name.pem" "$state/tried/$name"
+        rm -f "$state/until/$name" 2>/dev/null || true
         forget "$name"
         if [[ -e /etc/letsencrypt/renewal/$name.conf ]]; then
             certbot delete --quiet --non-interactive --cert-name "$name"

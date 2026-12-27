@@ -210,7 +210,7 @@ function Choice({
     const inside = (
         <>
             <MarkTile>
-                <ExtensionMark one={one} size={22} />
+                <ExtensionMark one={one} size={20} />
             </MarkTile>
             <span className="grid min-w-0 flex-1 gap-0.5">
                 <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-[13px] leading-5 font-semibold text-fg">

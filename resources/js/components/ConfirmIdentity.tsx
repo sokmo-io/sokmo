@@ -1,3 +1,4 @@
+import { tile } from '@/components/Tile';
 import { usePage } from '@inertiajs/react';
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
 
@@ -53,7 +54,7 @@ export function ConfirmIdentity() {
             title={<Title last={!last?.reason.signIn} />}
             description="Sokmo won’t ask again for 15 minutes."
             closeButton
-            className="w-[min(460px,calc(100vw-2rem))]"
+            size="md"
         >
             {last && (
                 <ConfirmForm key={last.id} id={last.id} methods={last.methods} reason={last.reason} also={last.also} />
@@ -182,11 +183,12 @@ function ConfirmForm({ id, methods, reason, also }: { id: number; methods: strin
                         <div className="flex items-center gap-3.5">
                             <span
                                 className={cn(
-                                    'grid size-12 shrink-0 place-items-center rounded-full bg-accent-muted text-accent-fg',
+                                    tile.lg,
+                                    'bg-accent-muted text-accent-fg',
                                     busy && 'motion-safe:animate-pulse',
                                 )}
                             >
-                                <Fingerprint size={26} strokeWidth={1.2} />
+                                <Fingerprint size={20} />
                             </span>
                             <p className="text-[12.5px] leading-[18px] text-pretty text-fg-2">
                                 {busy

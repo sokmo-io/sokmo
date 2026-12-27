@@ -6,6 +6,7 @@ use laravel::http::client::{self, reqwest};
 use laravel::model::{model, update};
 use laravel::time::Timestamp;
 use laravel::validation::InvalidInput;
+use tokio::time::Instant;
 use url::Url;
 
 use crate::notifications::channel::{UrlProblem, public_url};
@@ -111,13 +112,13 @@ async fn call(raw: &str, resolver: &Resolver, settings: &NotificationSettings) -
     let mut request = client::get(raw);
     if !settings.allow_private_urls {
         let url = Url::parse(raw).map_err(|_| "The address is not valid.".to_owned())?;
-        // Pinned to the address that was checked, so a second lookup cannot swap in a private one.
+        // Pinned to the addresses that were checked, so a second lookup cannot swap in a private one.
         let host = resolver.resolve(&url).await.map_err(|error| match error {
             ResolveError::Blocked => "The address leads to a private or local network.".to_owned(),
             ResolveError::Lookup => "Sokmo could not look up the host.".to_owned(),
             ResolveError::Unresolved(name) => format!("Sokmo could not resolve {name}."),
         })?;
-        request = host.pin(request);
+        request = host.pin(request, Instant::now() + *settings.timeout);
     }
     // Only the status counts, so the body is never read.
     let response = request

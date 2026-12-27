@@ -4,15 +4,19 @@
 mod support;
 
 mod access_tokens;
+mod account_rescues;
 mod auth;
 mod confirmations;
 mod connected_services;
 mod diary;
+mod first_owner;
+mod look;
 mod mcp;
 mod mcp_new_sites;
 mod oauth;
 mod passkeys;
 mod profile;
+mod session_cookie;
 mod team_invitations;
 mod team_members;
 mod team_scoping;

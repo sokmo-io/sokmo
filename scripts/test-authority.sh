@@ -52,11 +52,11 @@ stop() {
     for file in $(grep -lsF "$address" /etc/letsencrypt/renewal/*.conf || true); do
         name=$(basename "$file" .conf)
         certbot delete --non-interactive --cert-name "$name" >/dev/null 2>&1
-        rm -f "/etc/nginx/certificates/$name.pem" /var/lib/sokmo-certificates/{tried,gone,why}/"$name"
+        rm -f "/etc/nginx/certificates/$name.pem" /var/lib/sokmo-certificates/{tried,gone,why,until}/"$name"
     done
     # The names that got no certificate have no such file, and their next order would wait.
     if [[ -e $work/names ]]; then
-        while read -r name; do rm -f /var/lib/sokmo-certificates/{tried,gone,why}/"$name"; done <"$work/names"
+        while read -r name; do rm -f /var/lib/sokmo-certificates/{tried,gone,why,until}/"$name"; done <"$work/names"
     fi
     rm -rf "/etc/letsencrypt/accounts/${address/:/_}" "/etc/letsencrypt/accounts/$address"
     systemctl stop "$unit" 2>/dev/null || true

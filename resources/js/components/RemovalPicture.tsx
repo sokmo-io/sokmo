@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 
 import { Icon } from '@/components/Icon';
+import { X } from '@/components/icons';
 import { cn } from '@/lib/cn';
 import type { IconName } from '@/lib/status';
 
@@ -42,7 +43,7 @@ export function Side({
     return (
         <section
             className={cn(
-                'flex min-w-0 flex-col gap-2 rounded-md border px-3 py-3',
+                'flex min-w-0 flex-col gap-2 rounded-lg border p-3',
                 going ? 'border-dashed border-danger-line bg-danger-muted' : 'border-line-strong bg-raised',
             )}
         >
@@ -67,7 +68,7 @@ export function Line({ icon, children }: { icon: IconName; children: ReactNode }
 /** What to know before the removal, above or below the two boxes. */
 export function Note({ icon, children }: { icon: IconName; children: ReactNode }) {
     return (
-        <p className="flex items-start gap-2.5 rounded-md border border-attention-line bg-attention-muted px-3 py-2.5 text-[12.5px] leading-5 text-pretty text-fg">
+        <p className="flex items-start gap-2.5 rounded-lg border border-attention-line bg-attention-muted p-3 text-[12.5px] leading-5 text-pretty text-fg">
             <Icon name={icon} size={16} className="mt-0.5 shrink-0 text-attention-fg" />
             <span>{children}</span>
         </p>
@@ -80,9 +81,7 @@ export function Cut() {
         <span aria-hidden="true" className="relative grid h-9 place-items-center sm:h-auto">
             <i className="absolute inset-y-0 left-1/2 w-0 border-l-2 border-dashed border-danger-line sm:inset-x-0 sm:inset-y-auto sm:top-1/2 sm:left-0 sm:w-auto sm:border-t-2 sm:border-l-0" />
             <span className="relative grid size-6 place-items-center rounded-full border border-danger-line bg-panel text-danger-fg">
-                <svg viewBox="0 0 12 12" width="10" height="10" focusable="false">
-                    <path d="m2.5 2.5 7 7m0-7-7 7" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
-                </svg>
+                <X size={12} />
             </span>
         </span>
     );

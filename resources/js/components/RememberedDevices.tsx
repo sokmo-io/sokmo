@@ -3,9 +3,9 @@ import { useState } from 'react';
 
 import { ConfirmButton } from '@/components/Actions';
 import { Button } from '@/components/Button';
-import { Card, CardHeader } from '@/components/Card';
+import { Card, CardHeader, CardBody } from '@/components/Card';
 import { Fact, Facts, SheetRow } from '@/components/Phone';
-import { StatusChip } from '@/components/SettingsNav';
+import { StatusPill } from '@/components/Badge';
 import { Time } from '@/components/Time';
 import { notify } from '@/components/Toast';
 import { useRoomy } from '@/hooks/useWide';
@@ -42,7 +42,7 @@ export function RememberedDevices({ devices }: { devices: RememberedDevice[] }) 
     return (
         <Card as="section" aria-labelledby="devices-title">
             <CardHeader id="devices-title" title="Remembered devices" icon="https" />
-            <div className="flex flex-col gap-3 px-4 pb-4 text-[12.5px]">
+            <CardBody className="flex flex-col gap-3 text-[12.5px]">
                 <p className="leading-relaxed text-fg-muted">
                     {devices.length > 0
                         ? 'These browsers stay signed in for 30 days from the day you signed in. Sign out any you don’t recognise, then change your password.'
@@ -56,7 +56,7 @@ export function RememberedDevices({ devices }: { devices: RememberedDevice[] }) 
                                     <SheetRow
                                         title={device.name}
                                         line={<Time prefix="Last used " at={device.last_used_at} />}
-                                        lineEnd={device.is_current && <StatusChip tone="ok">this device</StatusChip>}
+                                        lineEnd={device.is_current && <StatusPill tone="ok">This device</StatusPill>}
                                     >
                                         <Facts>
                                             <Fact name="Last used">
@@ -75,7 +75,7 @@ export function RememberedDevices({ devices }: { devices: RememberedDevice[] }) 
                                     <div className="min-w-0">
                                         <p className="flex flex-wrap items-center gap-x-2 gap-y-1 font-medium">
                                             <span className="[overflow-wrap:anywhere]">{device.name}</span>
-                                            {device.is_current && <StatusChip tone="ok">this device</StatusChip>}
+                                            {device.is_current && <StatusPill tone="ok">This device</StatusPill>}
                                         </p>
                                         <p className="mt-0.5 text-xs text-fg-muted [overflow-wrap:anywhere]">
                                             <Time prefix="Last used " at={device.last_used_at} />
@@ -103,7 +103,7 @@ export function RememberedDevices({ devices }: { devices: RememberedDevice[] }) 
                         Sign out everywhere
                     </ConfirmButton>
                 </div>
-            </div>
+            </CardBody>
         </Card>
     );
 }

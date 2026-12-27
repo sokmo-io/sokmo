@@ -98,6 +98,8 @@ function Body({
     const [text, setText] = useState(initial);
     const [error, setError] = useState<string>();
     const [compared, setCompared] = useState<Compared[]>([]);
+    /** Which key of the site the comparison was about. Ticking the row of APP_KEY agrees to lose that one only. */
+    const [revision, setRevision] = useState<string | null>(null);
     const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set());
     const [restart, setRestart] = useState(live);
     const file = useMemo(() => readEnv(text), [text]);
@@ -106,6 +108,31 @@ function Body({
     const moves = remoteDatabase && chosen.has('DATABASE_URL');
     const restarts = live && (moves || restart);
     const body = (entries: EnvEntry[]) => entries.map(({ key, value, expand }) => ({ key, value, expand }));
+
+    async function compare() {
+        const { keys, app_key_revision } = await panelJson<{ keys: Compared[]; app_key_revision?: string }>({
+            method: 'post',
+            url: `/sites/${siteId}/environment/import/preview`,
+            data: { entries: body(file.entries) },
+        });
+        setCompared(keys);
+        setRevision(app_key_revision ?? null);
+        return keys;
+    }
+
+    /** The first deploy can bring the server's key while this dialog is open. The row then says what a change does. */
+    async function askAboutKey() {
+        setBusy(true);
+        try {
+            await compare();
+            setChosen((before) => new Set([...before].filter((key) => key !== 'APP_KEY')));
+            setError('This site has another APP_KEY by now. Tick APP_KEY again if yours is to replace it.');
+        } catch {
+            setError('This site has another APP_KEY by now. Go back and check the keys again.');
+        } finally {
+            setBusy(false);
+        }
+    }
 
     async function preview(event: FormEvent) {
         event.preventDefault();
@@ -118,12 +145,7 @@ function Body({
         setBusy(true);
         setError(undefined);
         try {
-            const { keys } = await panelJson<{ keys: Compared[] }>({
-                method: 'post',
-                url: `/sites/${siteId}/environment/import/preview`,
-                data: { entries: body(file.entries) },
-            });
-            setCompared(keys);
+            const keys = await compare();
             setChosen(new Set(keys.filter((entry) => entry.state !== 'same' && !entry.hold).map(({ key }) => key)));
             setStep('choose');
         } catch (failure) {
@@ -141,9 +163,17 @@ function Body({
     }
 
     function save() {
+        let asks = false;
         router.post(
             `/sites/${siteId}/environment/import`,
-            { entries: body(file.entries.filter(({ key }) => chosen.has(key))), restart: restarts },
+            {
+                entries: body(file.entries.filter(({ key }) => chosen.has(key))),
+                restart: restarts,
+                // Its row says what the app cannot read afterwards.
+                replace_app_key: compared.some(({ key, hold }) => key === 'APP_KEY' && hold && chosen.has(key))
+                    ? revision
+                    : null,
+            },
             {
                 preserveScroll: true,
                 onStart: () => {
@@ -151,13 +181,19 @@ function Body({
                     setError(undefined);
                 },
                 onSuccess: onClose,
-                onError: (errors) => setError(Object.values(errors)[0] ?? 'Couldn’t save the keys.'),
+                onError: (errors) => {
+                    asks = Boolean(errors.replace_app_key);
+                    if (!asks) setError(Object.values(errors)[0] ?? 'Couldn’t save the keys.');
+                },
                 onHttpException: ({ status }) => {
                     if (status !== 429) return;
                     setError(LIMITED);
                     return false;
                 },
-                onFinish: () => setBusy(false),
+                onFinish: () => {
+                    if (asks) void askAboutKey();
+                    else setBusy(false);
+                },
             },
         );
     }

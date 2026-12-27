@@ -121,10 +121,10 @@ export function EditServer({ server, manual = false, size }: { server: ServerDet
                             .map(([, value]) => value)}
                     />
                     <ActionBar>
-                        <Button size="sm" variant="default" onClick={close} disabled={form.processing}>
+                        <Button variant="default" onClick={close} disabled={form.processing}>
                             Cancel
                         </Button>
-                        <Button size="sm" type="submit" loading={form.processing}>
+                        <Button type="submit" loading={form.processing}>
                             Save changes
                         </Button>
                     </ActionBar>

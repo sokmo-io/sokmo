@@ -7,6 +7,8 @@ Once a week Sokmo [restores the newest one as a test](#the-weekly-restore-test).
 ## Before the first one
 
 1. **Connect a bucket** under **Storage**. Use a bucket for backups only, and a key that reaches only that bucket. Use one key for backups and another one for the files of your apps: Sokmo gives a site no storage that your backups need, also not the same bucket with another key.
+
+   The address of the storage must be public and start with `https://`. DigitalOcean can give a droplet a private address for its Spaces, and Sokmo accepts that one too. For storage in your own network, set `SOKMO_STORAGE_ALLOW_PRIVATE_ENDPOINTS=true` in the panel's `.env`. Everyone who may connect a bucket can then point the panel at that network, also over `http://` without encryption.
 2. **Save the backup key.** The owner of the team downloads it under **Backups**. Keep the file away from your servers, such as in a password manager. No backup starts before this.
 3. **Use the Sokmo agent.** A server that Sokmo still reaches as root cannot make backups. The panel names it under **Backups**, with a button to switch. It needs sokmo-agent 0.12.0 or later, which servers install within a day. For a database in MySQL it needs 0.15.0, and for MariaDB 0.17.0.
 
@@ -51,29 +53,31 @@ Sites have no schedule until you turn it on.
 
 ## Is everything safe?
 
-**One site.** The top of its **Backups** tab says it in one sentence. "Your database is safe" stands there only when three things are true, and each has its own place below the sentence:
+**One site.** The first card of its **Backups** tab says it in one sentence, with a picture of the way from your server to your bucket. "Your database is backed up" stands there only when three things are true:
 
 1. The newest copy is outside your server, in your bucket.
-2. Sokmo opened a copy and counted its tables.
+2. Sokmo restored a copy and counted its tables. The [restore test](#the-weekly-restore-test) in the same card says which copy that was: often not the newest one.
 3. The owner downloaded the backup key. Sokmo cannot see whether you still have the file, so keep it in a safe place.
 
-When one is missing, the page names it, such as "Copied, not opened yet" or "Almost safe: download your backup key". If last night has no copy, it says whether that one failed or was missed, why, and what to do. When the newest copy does not open either, the page says that first, because then perhaps no copy works. Nights before you turned backups on never count against a site.
+When one is missing, the card names it, such as "Copied, not opened yet" or "Almost safe: download your backup key". The picture shows the same place, and one button stands out: the one that helps. If last night has no copy, the card says whether that one failed or was missed, why, and what to do. If the bucket refused the copy, look at its connection in **Storage** first: another backup would be refused too. When the newest copy does not open either, the card says that first, because then perhaps no copy works. Nights before you turned backups on never count against a site.
 
-**What is in the copy** stands right below: the database is, uploaded files and `.env` are not, and the code is on GitHub. Tables and rows are named only for a copy that was opened itself.
-
-From the third night on, the card also shows the last 14 nights. Each has a shape, with a bar for the size of the copy, so you see when a database suddenly grows or shrinks:
+From the third night on, the last 14 nights stand below it:
 
 | Mark | Meaning |
 |---|---|
-| Green square | Saved |
-| Green square with a check | Saved, and a restore of it had every table |
-| Red diamond | Failed |
-| Amber bar | Missed: the schedule was on, but no copy was made |
-| Blue half disc | Running now |
-| Square with a dot | Still to come |
-| Dashed square | Not known: the schedule was off, or that copy is no longer kept |
+| Tick | Saved |
+| Shield with a tick | Saved, and a restore of it had every table |
+| Cross | Failed |
+| Dash | Missed: the schedule was on, but no copy was made |
+| Backup sign | Running now |
+| Clock | Still to come |
+| Empty box | Not known: the schedule was off, or that copy is no longer kept |
 
-Point at a night, tap it or use the arrow keys to read it. A press opens its copy: the way it went, where it stopped if it failed, and what you can do with it. When its size is at least 20% other than that of the one before, it says so and shows the sizes before it. **Table** shows the same nights as text. Below the nights stands the [restore test](#the-weekly-restore-test).
+Point at a night or go to it with the arrow keys to read it. A press opens its copy: the way it went, where it stopped if it failed, and what you can do with it. When its size is at least 20% other than that of the one before, it says so and shows the sizes before it. **Table** shows the same nights as text, with their sizes. Below the nights stand the next backup, how often it runs, how long copies are kept and **Change schedule**. The list of copies has the same marks.
+
+**What is in each backup** stands below the copies: the database is, uploaded files and `.env` are not, and the code is on GitHub.
+
+**Recovery keys** is the last row. It opens the backup key and the [app key](#the-app-key) of the site. If one of them needs somebody, the row says so while it is closed. Only the owner can download them.
 
 **Another database.** Sokmo backs up only the database that it made for the site. If the site's **Environment** leads the app to another one, by address, port or name, the site is not green any more: "The app uses another database. Sokmo backs up `shop_12`, not that one." The schedule goes on. To have a backup of the data that the app uses, make your own copies of that database, or go back to the one from Sokmo. Sokmo reads `DATABASE_URL`, and for Laravel PHP also `DB_URL` and the other `DB_` keys. It does not see an address that is written in the app's code, and it says nothing when it cannot read one.
 
@@ -105,7 +109,7 @@ A backup is only good if it can be restored. So once a week Sokmo takes the newe
 - **Your own restore counts too.** If you restore the newest backup within 3 days before the test, that is the test of this week.
 - **It reads the whole backup** from your bucket each time. Some storage services charge for that.
 
-The tab says when a test last passed, what it found and how long it took, with a mark for each of the last 8 weeks:
+The tab says when a test last passed, what it found and how long it took. If one of the last 8 weeks went another way, it has a mark for each of them:
 
 | The test | Meaning | What happens |
 |---|---|---|
@@ -159,7 +163,7 @@ A database in MySQL or MariaDB has the same backups, on the site's own server or
 - **From one moment, without locks.** The backup shows every table as it was when it began, and the app goes on. Both programs can do that only for tables in **InnoDB**, the usual kind. Tables of another kind are named in the details of the copy: what the app wrote during the backup may be there in part. `ALTER TABLE … ENGINE = InnoDB` solves it.
 - **A migration in the middle** of a backup can end it with "A table was changed while the backup ran". The schedule tries again 10 minutes later. Deploys through Sokmo stop the backup first.
 - **Routines, triggers, views and events** are in it, without the name of the login that made them, so it can be read on a server where that login does not exist.
-- **Bringing it back** is by hand for now. Sokmo tests the copies, but it cannot put one in the place of the database yet. The page says so, and **See how** shows the steps.
+- **Bringing it back** is by hand for now. Sokmo tests the copies, but it cannot put one in the place of the database yet. **Restore by hand** on the page shows the steps.
 - **The test** reads it with a login that can only reach the temporary database, so nothing in a backup can change another one. Events are left out of a test, because the program would run them.
 - **The version** stands on each copy, such as MySQL 9.7.4 or MariaDB 12.3.2. A backup of 9.7 cannot be tested on a server with 8.4, and one of 12.3 not on a server with 11.8. A backup of one program is never read by the other.
 - **Old rows** of tables with system versioning are in a backup of MariaDB too.
@@ -179,6 +183,19 @@ One key opens every backup of the team.
 
 Anyone with this file and a backup can read your data. Each download is in the Diary.
 
+## The app key
+
+An app encrypts some fields with a key of its own, the `APP_KEY` in `shared/.env`: two-factor secrets, and everything that the app marks as encrypted. A backup has these fields as they are, so a restored database needs the same key. The first deploy makes it on the server, and Sokmo keeps a copy, encrypted.
+
+The owner of the team can save it as a file. Open the site, choose **Backups**, open **Recovery keys** and press **Download app key**. The file `shop.example.com-app-key.txt` has the line `APP_KEY`, `APP_PREVIOUS_KEYS` if the site has older keys there, and `APP_CIPHER` if its environment names one. Keep it with your backup key. Each download is in the Diary, without the key.
+
+- **If you change the key,** keep the old file too. A backup from before the change needs the old key.
+- **If the server may have other keys,** or the app did not restart since you saved a change of these lines, **Recovery keys** and the file say which ones you get.
+- **If `APP_KEY` points to another value** in `.env`, or is there twice with different values or one of them empty, there is no file. Write the key that the app uses under **Environment** first.
+- **A site with SQLite** has no such button yet. Copy the lines from `shared/.env` on the server.
+- **If somebody changed the key on the server by hand,** or you brought back an older copy of Sokmo, Sokmo sees the key of the server only the next time it writes the environment. Until then, the file can have the key from before.
+- **If you remove the site,** its key is gone from Sokmo too. Download it first if you keep the backups.
+
 ## Who can do what
 
 | | Viewer | Deployer | Admin | Owner |
@@ -191,9 +208,10 @@ Anyone with this file and a backup can read your data. Each download is in the D
 | Download and delete a backup | | | Yes | Yes |
 | Restore, switch, go back and remove a copy | | | Yes | Yes |
 | Download the key | | | | Yes |
+| Download the app key of a site | | | | Yes |
 | Copy Sokmo itself, download the recovery file | | | | Yes, of the panel's first team |
 
-A shorter time deletes older backups, so it needs the same role as deleting one. Deleting a backup, downloading the key or the recovery file, switching to a restored database and removing one ask you to confirm who you are.
+A shorter time deletes older backups, so it needs the same role as deleting one. Deleting a backup, downloading the key, an app key or the recovery file, switching to a restored database and removing one ask you to confirm who you are.
 
 ## Restore a backup
 
@@ -237,20 +255,22 @@ Good to know:
 
 ## Restore by hand
 
-For a removed site, another server, or when the panel is gone. You need the backup, your key, [age](https://age-encryption.org) (`apt install age` or `brew install age`) and PostgreSQL of the same major version as the backup, or newer. The panel shows these commands with the right names: open the backup and choose **By hand**. You do not need the panel for them: the file in the bucket is the same one.
+For a removed site, another server, or when the panel is gone. You need the backup, your key, the [app key](#the-app-key) of the site, [age](https://age-encryption.org) (`apt install age` or `brew install age`) and PostgreSQL of the same major version as the backup, or newer. The panel shows these commands with the right names: open the backup and choose **By hand**. You do not need the panel for them: the file in the bucket is the same one.
 
 ```sh
 age --decrypt -i sokmo-backup-key.txt -o restore.dump shop.example.com-20261222-020000.dump.age
-createdb -T template0 shop_restored &&
+createdb -T template0 -E UTF8 shop_restored &&
   pg_restore --no-owner --no-privileges --exit-on-error -d shop_restored restore.dump
 ```
 
 This makes a new database and leaves the old one alone. Run the second command as one, with its `&&`: if there is a database with this name already, it stops there and changes nothing. Write another name in both places and run it again.
 
+The new database is in UTF-8, as those of Sokmo are. If the site's page says that its database is in another encoding, such as `SQL_ASCII`, write `-E SQL_ASCII --locale=C` with that name instead of `-E UTF8`.
+
 On a Sokmo server, run `createdb` and `pg_restore` as `postgres`, which must be able to read the file:
 
 ```sh
-sudo -u postgres createdb -T template0 shop_restored &&
+sudo -u postgres createdb -T template0 -E UTF8 shop_restored &&
   sudo -u postgres pg_restore --no-owner --no-privileges --exit-on-error -d shop_restored < restore.dump
 ```
 
@@ -269,6 +289,17 @@ mysql -e 'CREATE DATABASE `shop_restored` CHARACTER SET utf8mb4' &&
 On a Sokmo server, run `mysql` as `root`. The views, triggers, routines and events then belong to `root`, so give the login of the app rights on the new database before it uses them. MySQL begins to run the events at once. Afterwards delete `restore.sql.gz`.
 
 A backup of MariaDB ends the same way, and needs MariaDB of the same version (12.3 or 11.8) or a newer one. Use `mariadb` in place of `mysql` in these commands.
+
+### Give the app its key
+
+The new database has fields that only the app key of the site can read. So the key comes before the first start of the app:
+
+1. Open the file `shop.example.com-app-key.txt`. If you do not have it, download it from the panel. That works as long as the site is in the panel, also when its server is lost.
+2. **For a site in Sokmo,** open the site, choose **Environment** and save `APP_KEY` with the value from the file. Do the same with `APP_PREVIOUS_KEYS` and `APP_CIPHER` if the file has them. For a new site, do this before the first deploy. Do not write them only into `shared/.env` on the server: Sokmo writes that file from **Environment**, and the next change there would take the other two away again.
+3. **For an app without Sokmo,** put the lines into its `.env`, in place of the ones there.
+4. Start the app, or deploy it. If it ran already, restart it.
+
+Without this key the app starts, and most of the data is there. But it cannot read the encrypted fields: pages that need them show an error, and nobody can sign in with two-factor. If `APP_KEY` is empty, the first deploy makes a new key, and that one cannot read them either. The fields are still in the database: put the right key into `APP_KEY` and the new one into `APP_PREVIOUS_KEYS`, in the same place as above, and restart the app. Laravel 11 and later then read what either key encrypted. If you have no copy of the right key anywhere, nobody can read these fields again.
 
 `age` may warn that a future quantum computer could open the file. The file uses the classic age key, because the `age` in Ubuntu 24.04 does not know the newer kind.
 
@@ -295,7 +326,7 @@ Coming back is by hand for now, with the steps in the file. You need a new serve
 
 ## Removed sites and buckets
 
-- Backups outlive their site. They stay under **Backups** until you delete them.
+- Backups outlive their site. They stay under **Backups** until you delete them. The [app key](#the-app-key) does not: download it before you remove the site.
 - While a storage connection holds backups or a schedule uses it, you cannot remove it. While it holds backups, you cannot change its endpoint or bucket either, only its keys.
 - Until storage says that a file is gone, the backup stays on **Deleting**. Sokmo asks again within the hour, and then every 6 hours.
 - If a bucket is gone for good, delete its backups with **Only remove it from this list**.

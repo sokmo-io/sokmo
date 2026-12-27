@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, type ReactNode } from 'react';
 
 import { Icon } from '@/components/Icon';
-import { StatusChip } from '@/components/SettingsNav';
+import { StatusPill } from '@/components/Badge';
 import { carriesTime } from '@/lib/backups';
 import { cn } from '@/lib/cn';
 import { canMove, EASE_OUT } from '@/lib/motion';
@@ -82,7 +82,7 @@ export function DatabasePicture({
             aria-label={label}
             className="grid grid-cols-[minmax(4rem,6rem)_1.5rem_minmax(0,1fr)] sm:grid-cols-[minmax(6rem,10rem)_3rem_minmax(0,1fr)]"
         >
-            <div className="flex min-w-0 flex-col items-center justify-center gap-1.5 self-center rounded-md border border-line-strong bg-raised px-2 py-3 text-center">
+            <div className="flex min-w-0 flex-col items-center justify-center gap-1.5 self-center rounded-lg border border-line-strong bg-raised px-2 py-3 text-center">
                 <Icon name="site" size={16} className="text-fg-2" />
                 <span
                     className="line-clamp-3 text-[12.5px] leading-4 font-medium [overflow-wrap:anywhere] text-fg"
@@ -134,7 +134,7 @@ export function DatabasePicture({
                     <li
                         key={index}
                         className={cn(
-                            'flex min-w-0 flex-col justify-center gap-1 rounded-md border px-3 py-2.5 transition-colors duration-200',
+                            'flex min-w-0 flex-col justify-center gap-1 rounded-lg border px-3 py-2.5 transition-colors duration-200',
                             box.look === 'going'
                                 ? 'border-dashed border-danger-line bg-danger-muted'
                                 : box.look === 'new'
@@ -151,10 +151,10 @@ export function DatabasePicture({
                             </span>
                             {used === index && (
                                 <span ref={tag} className="relative z-[1] inline-flex sm:ml-auto">
-                                    <StatusChip tone="ok">
-                                        <span className="max-[359px]:hidden">the site uses this</span>
-                                        <span className="min-[360px]:hidden">in use</span>
-                                    </StatusChip>
+                                    <StatusPill tone="ok">
+                                        <span className="max-[359px]:hidden">The site uses this</span>
+                                        <span className="min-[360px]:hidden">In use</span>
+                                    </StatusPill>
                                 </span>
                             )}
                             {box.tag && <span className="inline-flex sm:ml-auto">{box.tag}</span>}

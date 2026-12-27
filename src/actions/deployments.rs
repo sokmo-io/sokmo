@@ -7,8 +7,8 @@ use sokmo_engine::trial::TRY_RELEASE_AGENT;
 
 use crate::jobs::RunDeployment;
 use crate::models::{
-    ActorType, AuditLog, BuildCommands, Deployment, DeploymentStatus, DeploymentStep, Release, Runtime, Server,
-    ServerStatus, SetupStatus, Site, StepStatus, Trigger, User,
+    ActorType, AuditLog, BuildCommands, Deployment, DeploymentStatus, DeploymentStep, OUT_OF_REACH, Release, Runtime,
+    Server, ServerStatus, SetupStatus, Site, StepStatus, Trigger, User,
 };
 
 /// The steps of a deploy as `(key, label)`, in the engine's order (`sokmo_engine::DeployPlan`). A site that
@@ -215,6 +215,7 @@ pub async fn deploy_target_without(site: &Site, gone: &[u64]) -> laravel::Result
     let unavailable = site
         .deployments()
         .filter(Deployment::id.is_in(latest) & Deployment::status.ne(DeploymentStatus::Succeeded))
+        .filter(Deployment::cause.is_null() | Deployment::cause.ne(OUT_OF_REACH))
         .select_column(Deployment::release_id);
     // After the site changed to another branch, the old one's builds are only for going back.
     let of_branch = || {
@@ -270,11 +271,11 @@ fn on_offer() -> db::Condition {
     Release::built_here.eq(false) | Release::kept_position.is_not_null()
 }
 
-/// The deploys whose release went live. One that failed after its switch because of the server stays live, and says so
-/// itself. The live release counts whatever became of its deploy, and so does one that a later deploy found live. That is
+/// The deploys whose release went live. One that failed after its switch because of the server, or because visitors do
+/// not reach it, stays live and says so itself. The live release counts whatever became of its deploy, and so does one that a later deploy found live. That is
 /// saved when the later one is queued, so it is there also when a worker died.
 pub(super) fn went_live(site: &Site) -> db::Condition {
-    let went_live = Deployment::status.eq(DeploymentStatus::Succeeded)
+    let went_live = Deployment::worked()
         | db::raw!(
             "(deployments.status = 'failed' AND deployments.cause = 'server' AND EXISTS (
                 SELECT 1 FROM deployment_steps AS step
@@ -357,7 +358,7 @@ fn may_have_switched(site: &Site) -> Builder<Deployment> {
 }
 
 /// The releases a rollback can go to, newest first: those on the server, other than the live one, whose
-/// last deploy here succeeded.
+/// last deploy here worked.
 pub async fn rollback_choices(site: &Site) -> laravel::Result<Vec<Release>> {
     choices_of(site, super::releases::kept(site).await?).await
 }
@@ -373,7 +374,7 @@ async fn choices_of(site: &Site, mut candidates: Vec<Release>) -> laravel::Resul
         .select_column(Deployment::id.max());
     let healthy = site
         .deployments()
-        .filter(Deployment::id.is_in(last_attempts) & Deployment::status.eq(DeploymentStatus::Succeeded))
+        .filter(Deployment::id.is_in(last_attempts) & Deployment::worked())
         .pluck(Deployment::release_id)
         .await?;
     candidates.retain(|release| healthy.contains(&release.id));
@@ -435,13 +436,14 @@ async fn left_by_rollback(site: &Site) -> laravel::Result<Vec<u64>> {
     let download = DEPLOY_STEPS[0].0;
     let rows: Vec<(i64,)> = db::query!(
         "SELECT DISTINCT away.previous_release_id FROM deployments away
-         WHERE away.site_id = {site_id} AND away.status = 'succeeded' AND away.previous_release_id IS NOT NULL
+         WHERE away.site_id = {site_id} AND (away.status = 'succeeded' OR away.cause = {OUT_OF_REACH})
+           AND away.previous_release_id IS NOT NULL
            AND EXISTS (SELECT 1 FROM deployment_steps WHERE deployment_id = away.id)
            AND NOT EXISTS (SELECT 1 FROM deployment_steps WHERE deployment_id = away.id AND key = {download})
            AND NOT EXISTS (
                SELECT 1 FROM deployments back
                WHERE back.site_id = away.site_id AND back.release_id = away.previous_release_id
-                 AND back.status = 'succeeded' AND back.id > away.id
+                 AND (back.status = 'succeeded' OR back.cause = {OUT_OF_REACH}) AND back.id > away.id
            )"
     )
     .select_as()
@@ -611,6 +613,22 @@ async fn may_be_older(site: &Site, build: Build) -> laravel::Result<bool> {
         })
 }
 
+/// The live release. While nobody knows which one it is: the last that surely went live, and the one of the last deploy
+/// that can have changed that.
+pub async fn perhaps_live(site: &Site) -> laravel::Result<Vec<Release>> {
+    let ids = if let Some(live) = site.current_release_id {
+        vec![live]
+    } else if site.release_unknown() {
+        let before = site.deployments().filter(went_live(site));
+        let before = before.order_by(Deployment::id.desc()).first().await?;
+        let last = may_have_switched(site).order_by(Deployment::id.desc()).first().await?;
+        before.into_iter().chain(last).map(|deploy| deploy.release_id).collect()
+    } else {
+        return Ok(Vec::new());
+    };
+    site.releases().filter(Release::id.is_in(ids)).get().await
+}
+
 /// Whether Deploy now may not offer this build: newer code is live, or on its way. One whose age nobody knows may be
 /// offered, and its reason says so.
 pub async fn is_old_code(site: &Site, build: Build) -> laravel::Result<bool> {
@@ -640,7 +658,16 @@ pub async fn release_of(
         if locked.branch != site.branch {
             return Err(NotForThisSite(NotForThisSite::OTHER_BRANCH).into());
         }
-        let mut release = Release::for_artifact(site, sha, message, installation_id, build.run_id, artifact).await?;
+        let mut release = Release::for_artifact(
+            site,
+            sha,
+            message,
+            installation_id,
+            build.run_id,
+            build.started_at,
+            artifact,
+        )
+        .await?;
         // Only what is known. What is perhaps live is asked again each time.
         let outdated = is_old_code(&locked, build).await?;
         if release.outdated != outdated && !was_tried(&locked, &release).await? {

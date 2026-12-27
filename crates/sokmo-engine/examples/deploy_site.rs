@@ -16,7 +16,8 @@ use sokmo_engine::agent::{self, SiteSpec};
 use sokmo_engine::target::parse_release_folder;
 use sokmo_engine::{
     DeployOptions, DeployOutcome, DeployPlan, HttpHealthChecker, LocalRunner, Release, RemoteCommand, RollbackOutcome,
-    RollbackPlan, Runner, ServerTarget, StepEvent, env_replace_command, env_write_command, run_deploy, run_rollback,
+    RollbackPlan, Runner, ServerTarget, SiteTarget, StepEvent, app_key_command, env_replace_command, env_write_command,
+    run_deploy, run_rollback,
 };
 
 type Failure = Box<dyn std::error::Error>;
@@ -98,18 +99,38 @@ async fn main() -> Result<ExitCode, Failure> {
         ("write-env" | "environment", []) => {
             let mut contents = String::new();
             std::io::stdin().read_to_string(&mut contents)?;
-            run(&runner, &env_write_command(&server, &site, &contents)?).await?
+            let seen = key_lines(&runner, &server, &site).await?;
+            run(&runner, &env_write_command(&server, &site, &contents, &seen)?).await?
                 && (*action == "write-env" || run(&runner, &agent::restart_environment(&site)).await?)
         }
+        // The panel also reads the key and stops when it is not sure of it. This only tries the command.
         ("replace-env", [old]) => {
             let old = std::fs::read_to_string(old)?;
             let mut contents = String::new();
             std::io::stdin().read_to_string(&mut contents)?;
-            run(&runner, &env_replace_command(&server, &site, &contents, &[&old])?).await?
+            let seen = key_lines(&runner, &server, &site).await?;
+            run(
+                &runner,
+                &env_replace_command(&server, &site, &contents, &[&old], &seen)?,
+            )
+            .await?
         }
         _ => return Err("Unknown action".into()),
     };
     Ok(if passed { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+}
+
+async fn key_lines(runner: &LocalRunner, server: &ServerTarget, site: &SiteTarget) -> Result<Vec<String>, Failure> {
+    let mut look = runner.run(&app_key_command(site, !server.needs_sudo())).await?;
+    let mut seen = Vec::new();
+    while let Some(line) = look.next_line().await {
+        seen.push(line.text);
+    }
+    if look.wait().await?.success() {
+        Ok(seen)
+    } else {
+        Err("Could not read APP_KEY".into())
+    }
 }
 
 async fn run(runner: &LocalRunner, command: &RemoteCommand) -> Result<bool, Failure> {

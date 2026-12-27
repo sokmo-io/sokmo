@@ -452,7 +452,7 @@ pub async fn update(
         {
             if provider_only {
                 update!(token { detect_provider: false }).await?;
-            } else if token.report.is_none() {
+            } else if token.report.is_none() || (other_machine && !token.passed()) {
                 token.delete().await?;
             } else {
                 update!(token {
@@ -684,9 +684,9 @@ pub async fn show(
     } else {
         None
     };
-    let confirmation = if let Some(value) = token.as_ref().and_then(ConnectToken::confirmation) {
+    let confirmation = if let Some(value) = token.as_ref().and_then(ConnectToken::question) {
         Some(if user.can(ServerPolicy::confirm_report, &server).await? {
-            value.clone()
+            value
         } else {
             serde_json::json!({})
         })

@@ -5533,7 +5533,7 @@ dependencies = [
 
 [[package]]
 name = "sokmo"
-version = "0.1.0"
+version = "0.2.0-rc.3"
 dependencies = [
  "age",
  "age-core",
@@ -5549,6 +5549,7 @@ dependencies = [
  "laravel-rust",
  "mimalloc",
  "qrcodegen",
+ "regex",
  "serde",
  "serde_json",
  "serde_urlencoded",
@@ -5571,7 +5572,7 @@ dependencies = [
 
 [[package]]
 name = "sokmo-agent"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "age",
  "age-core",
@@ -5589,7 +5590,7 @@ dependencies = [
 
 [[package]]
 name = "sokmo-engine"
-version = "0.1.0"
+version = "0.2.0-rc.3"
 dependencies = [
  "async-trait",
  "base64ct",
@@ -5607,7 +5608,7 @@ dependencies = [
 
 [[package]]
 name = "sokmo-github"
-version = "0.1.0"
+version = "0.2.0-rc.3"
 dependencies = [
  "hex",
  "hmac 0.12.1",
@@ -5623,7 +5624,7 @@ dependencies = [
 
 [[package]]
 name = "sokmo-mcp"
-version = "0.1.0"
+version = "0.2.0-rc.3"
 dependencies = [
  "bytes",
  "http",

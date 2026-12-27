@@ -1,11 +1,152 @@
 # Changelog
 
 All notable changes to Sokmo. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
-The panel has no tagged release yet. The server agent (`sokmo-agent`, installed as root from apt.sokmo.io) is
-versioned on its own: every version has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI
-refuses an agent version without one.
+The panel has no stable release yet: `v0.2.0-rc.3` is a candidate for tests, with everything under Unreleased up to
+its tag. The server agent (`sokmo-agent`, installed as root from apt.sokmo.io) is versioned on its own: every version
+has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refuses an agent version without one.
 
 ## [Unreleased]
+
+**The GitHub page says where you are.** It asks whose repositories you deploy, an organization or your own account, and
+shows the one step that is next. When GitHub is connected, you see the repositories that Sokmo reads and which have a
+site. An app that was deleted or removed on GitHub is noticed when you open the page, and a new app gets a name that is
+not cut in the middle ([#987](https://github.com/sokmo-io/sokmo/issues/987)).
+
+**A deploy is named by the first line of its commit.** The page of a running or failed deploy and the lists of deploys no
+longer run the whole commit message together. The full message is the tooltip
+([#991](https://github.com/sokmo-io/sokmo/issues/991)).
+
+**The second factor is one clear step.** An owner or admin without one no longer lands on a settings page where every
+menu item leads back to it. They see one page with two ways, Touch ID or a passkey first and an app on the phone second,
+save the recovery codes, and go on to the page they asked for
+([#984](https://github.com/sokmo-io/sokmo/issues/984)).
+
+**A key can be checked before it is sent.** The secret key of a bucket, the DigitalOcean token and the bot token of a
+Telegram channel have the same eye button as a password: it shows what you just pasted, never a saved one
+([#994](https://github.com/sokmo-io/sokmo/issues/994)).
+
+**DigitalOcean Spaces work on a droplet.** DigitalOcean can give a droplet a private address for the Spaces of its
+region, and the panel refused it as an address inside the network. It now accepts one for Spaces alone, over HTTPS. All
+other private addresses stay refused ([#995](https://github.com/sokmo-io/sokmo/issues/995)).
+
+**Appearance shows one chosen theme, and has a way back.** While the panel follows your device, only the theme that shows
+now is chosen, and the two that take turns are marked "Day" and "Night". Reset brings back the look Sokmo starts with.
+Your own themes stay, and Undo takes it back ([#985](https://github.com/sokmo-io/sokmo/issues/985)).
+
+**The first day with Sokmo is clearer.** Overview shows a server that needs a look, such as a full disk, also while the
+first steps are still there. The bars of an open server page follow each reading, and a new server says that it has not
+looked for updates yet instead of blaming apt ([#982](https://github.com/sokmo-io/sokmo/issues/982)).
+
+**The releases of the panel have a signing key of their own.** The `Sokmo Release Signing Key` signs what is on GitHub,
+and the installer and the panel accept no other. The key of apt.sokmo.io stays for the agent, so nothing changes on your
+servers. `v0.2.0-rc.1` was built but never published, because it could not be signed
+([#980](https://github.com/sokmo-io/sokmo/issues/980)).
+
+**Every page has the same look.** Cards, their titles and icons, margins, dialogs and the marks for a state are the same
+everywhere: a failure is a cross, or a red diamond where the mark is very small. A button keeps its width while it works,
+and a long name wraps in its card instead of pushing the button beside it out. A check reads all pages on a desktop and a
+phone, and names each place that looks different ([#970](https://github.com/sokmo-io/sokmo/issues/970)).
+
+**The Backups page of a site answers at a glance.** Its first card says in one sentence whether the data is safe, with a
+picture of the way from the server to the bucket that shows where it stops, and one button that leads out. When the
+bucket refused a copy, that is the way to Storage, because another backup would be refused too. Below it stand the last
+14 nights as large marks that also say their state without colour, the copies, what each backup holds, and one row that
+opens both recovery keys. People who may not start a backup, restore one or download a key now read why
+([#969](https://github.com/sokmo-io/sokmo/issues/969)).
+
+**Where you may be stuck, the page leads to its guide.** An empty page, something that does not work and a choice that is
+hard to undo now have **Read the guide** under their text. It opens the right part of the guide on sokmo.io in a new tab.
+The panel itself asks nothing there ([#82](https://github.com/sokmo-io/sokmo/issues/82)).
+
+**The owner can download the app key of a site.** An app encrypts some fields with its own key, such as two-factor
+secrets. Sokmo kept a copy of that key and showed it to nobody, so a database that you restored by hand had fields that
+nobody could read. Now the Backups page of a site has "Download app key" under "Recovery keys". The file has `APP_KEY`, with
+`APP_PREVIOUS_KEYS` and `APP_CIPHER` if there are any. Only the owner gets it, after confirming who they are, and the
+Diary has a line without the key. When the server had or may have other keys, or the app did not restart since a change
+of them, the page and the file say so. The guide [Restore by hand](docs/backups.md#restore-by-hand) says where the key
+goes ([#532](https://github.com/sokmo-io/sokmo/issues/532)).
+
+**A restart right after a deploy no longer hangs.** A deploy tells PHP to load the new release. When a restart came in
+the last few milliseconds of that, PHP lost the signal to stop. The restart then took 30 seconds, and the requests that
+PHP had in hand at its end were cut off. Now PHP is asked again until it stops. Your PHP sites get this with sokmo-agent
+0.17.0, and PHP does not restart for it ([#917](https://github.com/sokmo-io/sokmo/issues/917)).
+
+**The sign-in belongs to the exact address of the panel.** A cookie can be set for a whole domain, and the panel cannot
+see who set it. So a page at a neighbour's address, such as another name below `sslip.io` or a site below your own
+domain, could put its own session into your browser, and you worked in somebody else's account without seeing it. Over
+HTTPS the cookie now has a name that browsers accept only from the panel's own address. Two panels on one computer no
+longer sign each other out. After this update, everybody signs in once more. Over HTTPS, a browser that stays signed in
+for 30 days does that by itself. Over plain HTTP, and with a port in the address, it asks once too
+([#871](https://github.com/sokmo-io/sokmo/issues/871)).
+
+**Sokmo names the setting at Cloudflare that keeps visitors away.** With the encryption mode "Flexible", visitors see "too
+many redirects" although the server and the app are fine. Only the Domains card said so. Now "Where it stops" on the page
+of the site, the "Site down" message and `site_status` for AI clients say it too, with the setting to change. The same goes
+for a server without a certificate behind Cloudflare and for a DNS record that leads to another server. `dns_status` no
+longer calls Cloudflare's own addresses wrong ([#939](https://github.com/sokmo-io/sokmo/issues/939)).
+
+**A new version stays live when going back repairs nothing.** A deploy whose app worked on its server was taken back also
+when only the way to it was broken, such as a setting at Cloudflare. The version before had the same problem. Sokmo now
+keeps the new one and says why in the log of the deploy, the Diary, the message to the team and for AI clients. Everything
+else goes back as before ([#939](https://github.com/sokmo-io/sokmo/issues/939)).
+
+**A value for the browser says that it needs a new build.** A key that begins with `VITE_` is written into the JavaScript
+at the build, so a restart changes nothing for visitors. The Environment page now marks such keys. After a change it says
+where the value has to stand for the next build: in the build file on GitHub, or, for a site that its server builds, where
+you run `npm run build`. A name such as `VITE_STRIPE_SECRET` gets a warning, because everybody can read what is in a
+build ([#860](https://github.com/sokmo-io/sokmo/issues/860)).
+
+**The installer says what is ready and what still waits.** "Sokmo is ready" stood at the end also when nobody could
+open the panel yet, and nothing was said when the DNS did not answer. Now the end has a second line for the address:
+it leads to this server, it does not lead here yet, or Sokmo could not check it, with what to do. An address that the
+server cannot judge, for example behind NAT, is one to compare at your provider, not one to remove. The certificate
+usually takes a minute, and the end names the log that says why it takes longer. The question for the web server says
+in two sentences what differs, that it is only for the panel, and that it cannot be changed later. Sentences now also
+fit a terminal with fewer than 80 columns ([#909](https://github.com/sokmo-io/sokmo/issues/909)).
+
+**The installer refuses a server with a PostgreSQL of your own before its first question.** It found one only in the
+middle, after it had updated Ubuntu and installed packages, and then suggested to run it again, which could not help.
+Now it looks before it changes anything, with questions and with `--domain`, and says so. A PostgreSQL without a
+cluster counts too, and so does another program on port 5432, such as one in a container. The programs that only
+connect to a PostgreSQL are fine, and a run that was cut off still goes on. The panel now says the same about a server
+that you add for databases: before, it let you agree to a program on port 5432, and the setup stopped in the middle.
+A server that cannot say what runs on it is no longer taken for an empty one
+([#908](https://github.com/sokmo-io/sokmo/issues/908)).
+
+**The Queue page works with every queue connection.** It showed jobs only for the `database` driver. Now it names the
+connection of the app, such as Amazon SQS or Redis, and lists the failed jobs with **Retry**, wherever the jobs wait.
+With `sync`, `deferred` or `background` it says that no worker gets the jobs and that failed ones are in the logs. After
+a change of the connection it shows what is left in the database, and which failed jobs a retry would send where no
+worker looks. Sokmo does not count the jobs that wait outside the database. An app that keeps its failed jobs in another
+table or place gets no **Retry** and no **Delete**, because they would change jobs that the page does not show. Queue
+names can have 80 characters, as in Amazon SQS. More than 64 need sokmo-agent 0.17.0 ([#935](https://github.com/sokmo-io/sokmo/issues/935)).
+
+**Before its first deploy, a site says which keys only you know.** Sokmo reads the names in `.env.example` on the branch
+of the site and shows those that have no value there and are not on the site yet. A press on a name opens the editor for
+it. Some may be optional, so nothing stops the deploy. Values of the file are never shown. When Sokmo cannot read the
+file, the card says what it said before ([#868](https://github.com/sokmo-io/sokmo/issues/868)).
+
+**The first deploy asks for the build file.** An app that GitHub builds needs a file in its repository. Whoever left
+it out in the form for a new site met it again only as "Sokmo found no build". Now the card "Get … online" has the
+step **Build file on GitHub** until there is a build. It says what is there: no file, a file that a push does not
+start, no run yet, a run that goes on, or one that failed, and leads to the right page on GitHub. The message about
+the missing build has the same buttons. A site that is built on its server has no such step
+([#911](https://github.com/sokmo-io/sokmo/issues/911)).
+
+**A deploy says when the domain does not lead to the server yet.** The check at the end of a deploy opens the public
+address, so the first deploy failed for everybody who had not set the DNS record yet, and the site was "down" with an
+app that worked. The window before the deploy now says it, with the record to add and **Check again**. You can deploy
+all the same. When such a deploy fails, Sokmo looks at the domain once more, and the reason is the domain and not the
+app. When only some records lead to another server, it names the ones to remove. Nothing warns behind Cloudflare or
+your own proxies, for an address at sslip.io, for a site that is up, or when the DNS does not answer
+([#907](https://github.com/sokmo-io/sokmo/issues/907)).
+
+**A private link of the installer that no longer works says so.** The link for the first account works once, for 24
+hours. Whoever came back the next day saw "Page not found" and looked for a fault in the domain. Now a page says that
+the link no longer works. It has the command that shows the newest link, and the one that makes a new link. It looks
+the same for a link that was used, is too old, was replaced or never existed, so it tells a stranger nothing about the
+panel. In a browser with passkeys a good link was refused now and then. The sign-in page now waits until the link is
+open, and a tab that shows this page already opens it too ([#910](https://github.com/sokmo-io/sokmo/issues/910)).
 
 **Three gaps in the first day with Sokmo are closed.**
 
@@ -19,6 +160,17 @@ refuses an agent version without one.
   value is left to type. When the key is there by now, its own editor opens. For `APP_KEY` there is no such button:
   Sokmo makes that key on the server, and another one could not read what the app encrypted with it
   ([#906](https://github.com/sokmo-io/sokmo/issues/906)).
+
+**Adding `APP_KEY` by hand no longer replaces a key that the server has.** The first deploy makes that key on the
+server. When it failed later, Sokmo did not know the key, and one that was added then took its place: what the app had
+encrypted could not be read any more. Now Sokmo reads the server's key each time before it writes `.env`. When the server
+has one that Sokmo has never seen, that key stays, everything else is saved, and the Environment page asks: **Keep it** or
+**Replace it**. A deploy that fails after it made the key brings it to Sokmo too. Replacing a key that Sokmo knows needs a
+confirmation on the page, in a pasted `.env` and over MCP, where `set_env` has `replace_app_key` for it. The answer counts
+only for the key that the question was about, and for one write: when the server's answer gets lost, Sokmo asks again.
+When the server does not answer, `.env` is not updated. The same goes for a line that not every app reads alike, such as
+`APP_KEY=abc#note`: Sokmo says which line it is. `export APP_KEY=…` and a comment behind the key are read, also by the deploy, which made a
+second key before ([#915](https://github.com/sokmo-io/sokmo/issues/915)).
 
 **A pasted `.env` no longer takes the log away.** Laravel's example file has `LOG_CHANNEL=stack`. Pasted into a site, it
 sent the errors to a file that grows without a limit, and the Logs tab stayed empty. Now the paste leaves such a channel
@@ -51,6 +203,65 @@ how often the site went away. A time in which the panel was stopped does not cou
 follow the same rule, and a server that just came back is asked every minute until it is sure
 ([#861](https://github.com/sokmo-io/sokmo/issues/861)).
 
+**A lost password or second factor no longer locks you out.** Run `sudo sokmo-rescue alex@example.com` on the panel's
+server. It prints a link that works once, for 15 minutes, and lets that person choose a new password. With
+`--second-factor` it also removes their passkeys and authenticator app. Nothing changes before the new password is saved;
+then every session of the account ends. The Diary says when a link was made and used, and the person and the other owners
+get an email. The sign-in page shows the command under **Can't sign in?**
+([how it works](docs/lost-sign-in.md), [#855](https://github.com/sokmo-io/sokmo/issues/855)).
+
+**PostgreSQL is in UTF-8 on every server.** On a server whose language is `C`, the PostgreSQL that Sokmo installed kept
+text as SQL_ASCII: nothing checked it, `length('Zoë')` was 4, and sorting was wrong. On a server with a language that is
+not installed, the setup stopped at the database. Now the language of the server does not count. On a server that has
+such a PostgreSQL already, a new database for a site is in UTF-8 too, from sokmo-agent 0.17.0, and so is the one of the
+panel when you install it there. Sokmo never changes a database that exists: its page says when it is not in UTF-8, and a
+restore gives a new one with the same encoding, so that every old backup still comes back
+([#880](https://github.com/sokmo-io/sokmo/issues/880)).
+
+**When the first address of a name does not answer, Sokmo tries the next one.** Before the panel calls an address that
+somebody typed, it checks every address behind the name, but it then used only the first. A panel with an IPv6 address and
+no working way out over IPv6 could not reach a backup storage, a webhook, the sign of life, a site's icon or the domain of a
+status page, although IPv4 worked. Now it tries up to three addresses of each kind, all of them checked, and the time for
+the connection is shared between them. One private address still refuses the whole name
+([#881](https://github.com/sokmo-io/sokmo/issues/881)).
+
+**A server that does not see its own public address connects with the same command.** On clouds such as Google Cloud the
+server has only a private address, and the command stopped with "Assign a public IP to the server". Now Sokmo shows the
+address that the command called from, and an owner confirms it. Sokmo then signs in there once and goes on only when the
+SSH host key is the one of this server. Before that it connects to nothing. When there is no public address at all, the
+command and the page say which addresses were found, and the page offers to enter the details by hand. Details entered by
+hand now also end a command whose checks failed ([#879](https://github.com/sokmo-io/sokmo/issues/879)).
+
+**The installer says how to set Cloudflare.** When the domain of the panel goes through Cloudflare with the mode
+"Flexible", the panel goes in circles and does not open. The installer now says what to do there, and in which order:
+the record on "DNS only" until the panel opens, then "Full (strict)" under SSL/TLS, Overview, Configure, and then the
+proxy. A domain that does not go through Cloudflare shows nothing about it
+([#869](https://github.com/sokmo-io/sokmo/issues/869)).
+
+**Sokmo names the likely setting at Cloudflare when visitors go in circles.** With the mode "Flexible", Cloudflare asks the
+server over HTTP, the server answers with HTTPS, and the browser stops with "too many redirects". Sokmo then said that the
+domain leads somewhere else. Now it says "Goes in circles" and what to do: set SSL/TLS at Cloudflare to "Full (strict)",
+or look for a redirect rule there. It says so only when three answers show it, from Cloudflare and from the server itself,
+so a circle that the app makes gets no wrong advice. Under the domains of a site that goes through Cloudflare stands which
+mode it needs once the server has a certificate, before anything breaks. A domain counts as one that redirects here only
+when the answer has the status of a redirect ([#869](https://github.com/sokmo-io/sokmo/issues/869)).
+
+**The owner account is one form and not two.** After the private link of the installer and "Create account", the panel
+asked for the same password again. Now this person is signed in at once, and the next page is the second factor. While
+one is required, which is the default, every other page stays closed until it is there. The session is a new one and starts
+empty. The link still works once: when two people send the form at the same time, there is one owner, and only that person
+is signed in
+([#870](https://github.com/sokmo-io/sokmo/issues/870)).
+
+**Behind Cloudflare, a certificate renews on Nginx with "Always Use HTTPS" too.** That switch also sends the certificate
+authority to HTTPS. Nginx answered it only over HTTP, so the certificate did not renew, and when it expired visitors got
+error 526. Now every server of Nginx that has a certificate answers there itself: sites, redirecting domains, the panel
+and status pages. The app never sees these questions, and no limit or rule of a site counts for them. Sites that exist
+get it with sokmo-agent 0.17.0, without a restart of an app, and the panel with its next update. An expired or missing
+certificate still cannot come through Cloudflare with the switch on. Sokmo now says so under **Domains** and names the
+way out: set the record to "DNS only" until the certificate is there. On a server that Sokmo sets up from now on, an expired
+certificate is ordered again within a minute after that ([#940](https://github.com/sokmo-io/sokmo/issues/940)).
+
 **After an update of the panel that was cut off, PostgreSQL gets its security updates again.** During an update the
 database packages are on hold, so that the database does not restart. When the power went in between, the hold stayed, and
 nothing showed it. Now it ends however the update ends, at the latest at the next start of the server. When another
@@ -76,10 +287,26 @@ panel: Raised, Dark, Harbour, Light and Paper ([#228](https://github.com/sokmo-i
   this device, Dimmed or Black before keeps it; the two tones are now a theme of your own. Dark was the default, so
   Sokmo cannot tell who chose it: pick it again under Appearance. It looks as before, only its fields, quiet texts and
   "no data" marks are easier to see.
-- You pick an accent and a style for the cards, or make your own theme from three colours. Sokmo works out the rest, so
-  that every text can be read, and says when a colour had to move. The main button stays neutral in the five themes, and
-  has your accent in a theme of your own or after you change the accent.
-- A theme can be copied and pasted as a short text, and Undo goes back. The choice stays in the browser.
+- You pick an accent, a style for the cards, the corners (sharp, normal or rounder) and the colour of the side menu, or
+  make your own theme from three colours. The menu stays quiet, gets a deep shade of your accent, or has any colour of
+  your own, also a dark one beside a light page; on a phone the bar at the bottom has it. Sokmo works out the rest, so
+  that every text can be read, and says when a colour had to move. The main button stays neutral in the five themes,
+  and has your accent in a theme of your own or after you change the accent.
+- **You can have up to 20 themes of your own, and share them.** Export gives a small file or its text, on a phone
+  through the share sheet when the browser has one. Import takes a file, a dropped file or pasted text, and shows the
+  theme before it is added. A file holds only a name, colours and the style; everything else in it is left out and
+  named. An imported theme never takes the place of one that you have. You can rename, copy and remove your themes, and Undo
+  brings a removed one back. The one that you made before is the first in the list.
+- **"Surprise me" makes a theme for you.** Each press shows another one, with page, accent, cards, corners and menu that go
+  together, and every text in it can be read. It only shows in this tab until you press Keep and give it a name. Undo
+  brings back the theme from before the first press, and so does loading the page again
+  ([#943](https://github.com/sokmo-io/sokmo/issues/943)).
+- **Your theme follows your account.** A new browser has it from the first page after you sign in, and a change on one
+  device comes to the others with their next page. "Follow this device" is part of it: each device then goes by its own
+  day and dark. When a browser and the account had different themes before, nothing changes until you choose one under
+  Appearance. With "Same on all your devices" off, a browser keeps its own; when you turn it on again, Sokmo asks your
+  account for its newest theme first. After you sign out, the browser has the default look, so the next person on a
+  shared computer does not see your theme.
 - The light mode is new: a grey page, white cards with a soft shadow, and stronger colours for the states.
 
 **Sokmo asks the server which copies of a database there are, and which restore made them.** This needs sokmo-agent 0.17.0
@@ -2020,8 +2247,12 @@ is older than the version it needs and records each update in the Diary.
 
 Each published version is also a [release on GitHub](https://github.com/sokmo-io/sokmo/releases).
 
-### 0.17.0 — not published
+### 0.17.0 — 2026-12-27
 
+- A new database in PostgreSQL is always in UTF-8. When PostgreSQL itself was made in another encoding, the database gets
+  the locale `C.UTF-8`; otherwise it is a copy of `template1`, as before. A restored database has the encoding and locale
+  of the site's database, also with a locale of ICU or of PostgreSQL itself. The report of a database names its encoding
+  ([#880](https://github.com/sokmo-io/sokmo/issues/880)).
 - `php usage` gives the size of the site's `laravel.log` (`log_file`), when the site wrote that file itself. A link in its
   place does not count, and nothing in the file is read ([#856](https://github.com/sokmo-io/sokmo/issues/856)).
 - `db copies` lists the databases beside the one of a site: name, size and the job that made each one. It only reads, and it
@@ -2031,6 +2262,12 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
   comment of its own on its temporary database and login. Without that comment they are in `others`, also those that an
   older agent left. For MySQL and MariaDB `copies` is null, because they keep no such comment. A site of another owner gets
   an error that says nothing about it.
+- `db failures` reads the failed jobs of a site in MySQL or MariaDB, and `db remote` with `failures` those of a site on a
+  database server, for a Queue page that shows them by reason. The newest 5,000 come together by error, or each job
+  between two numbers has its own row, or it is the error of one job, up to 8,192 characters. An answer has at most
+  800 KB of rows and says when some are missing (`more`). It reads with the rights of the site and changes nothing. `db failures`
+  works only with `--owner`, so a site never gets the failed jobs of another one that had its number or its name
+  ([#946](https://github.com/sokmo-io/sokmo/issues/946)).
 - `job clear` removes the temporary database and login that one job left. It compares the owner of the site and the job,
   does nothing while the job or a session of it works, and ends no work of PostgreSQL. It never touches the site's
   database, a finished copy or something without the comment of a restore. The answer is `gone`, `working` or `unproven`.
@@ -2038,6 +2275,8 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
   copies that a person confirmed, each with its name and its job, at most 1,000. If there is another copy, or the database
   user owns something else, they change nothing and name it. Without the list they change nothing either. An empty list says
   that there is no copy. For PostgreSQL they answer with the names of the databases that they deleted.
+  A panel from before this version sends no list, so it cannot delete a site together with its database. It says "Could
+  not remove the site on its server", and the site and its database stay. Update Sokmo and press **Retry deletion**.
 - The job that removes a copy can name the job that made it, and then it removes no other one.
 - needrestart leaves the short services of the agent alone. Before, it could restart `sokmo-changes` in the middle of an
   installation and wait for its end, while that service waited up to an hour for dpkg
@@ -2072,6 +2311,11 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 - Caddy waits for up to 30 seconds for an app on a port, and it was 10. That is longer than the 20 seconds in which the old
   release may finish its requests. It tries again every 500 ms, and it was 250. Existing sites get the new file with this
   version. Caddy reloads, and no app restarts.
+- Nginx answers the certificate authority on port 443 too, for each site and each name that redirects to it. Existing
+  sites get the new file with this version. Nginx reloads, and no app restarts. A file that somebody changed stays as it is
+  ([#940](https://github.com/sokmo-io/sokmo/issues/940)).
+- `certificates why` says when Cloudflare answered in place of the server, with its status, and when a certificate has
+  expired. It needs the `sokmo-certificates` of a server that was set up with this version.
 - `build start` builds a release of a Laravel PHP site from the code of one commit, on the site's own server. It runs the
   steps of the workflow file with the same commands: the code, the packages, the scripts of the app, the checks and
   `release.tar.gz`. `build status`, `build stop` and `build log <id> <from>` tell how it goes. One build runs at a time, and
@@ -2136,6 +2380,11 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
   maker's MariaDB cannot start with it. The agent takes it out of the kernel before the installation. When its file is still
   there, the agent changes nothing and names it.
 - For MySQL and PostgreSQL every file stays byte by byte.
+- A stop or a restart of a PHP site no longer waits 30 seconds when it comes at the end of a reload. PHP can lose the
+  signal to stop there, so the unit (`ExecStop`) sends it again until PHP is gone, for up to 12 seconds. A request still
+  has 10 seconds to finish. Existing sites get the new unit with this version, and neither PHP nor an app restarts. A PHP
+  that is stuck and does not react at all now needs about 42 seconds to stop, and it was 30
+  ([#917](https://github.com/sokmo-io/sokmo/issues/917)).
 
 ### 0.16.0 — 2026-12-25
 

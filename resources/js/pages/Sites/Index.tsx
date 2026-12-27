@@ -1,3 +1,4 @@
+import { Plus } from '@/components/icons';
 import { usePage } from '@inertiajs/react';
 import { useMemo } from 'react';
 
@@ -60,7 +61,7 @@ export default function SitesIndex({
                                     {canMove && roomy && <SelectButton selection={selection} />}
                                     <Button
                                         href={'/sites/create' + (project ? `?project=${project.id}` : '')}
-                                        icon="site"
+                                        icon={Plus}
                                         variant="primary"
                                     >
                                         Create a site

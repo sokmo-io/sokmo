@@ -9,7 +9,7 @@ use serde::Serialize;
 
 use crate::actions::certificates::{CertificateReason, OwnServer};
 use crate::actions::status_domains::{self, Target};
-use crate::models::{DomainState, StatusPage};
+use crate::models::{CloudflareList, DomainState, StatusPage};
 use crate::services::dns::Resolver;
 
 #[derive(Serialize)]
@@ -55,7 +55,13 @@ async fn no_certificate(name: &str, found: &[IpAddr]) -> laravel::Result<Option<
     let Some(known) = laravel::resolve::<OwnServer>().await?.why(name).await else {
         return Ok(None);
     };
-    Ok(CertificateReason::new(known, &target().await?.known(), found))
+    let cloudflare = CloudflareList::current().await?.list();
+    Ok(CertificateReason::new(
+        known,
+        &target().await?.known(),
+        found,
+        &cloudflare,
+    ))
 }
 
 /// What a DNS record has to name to reach this panel.

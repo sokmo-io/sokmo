@@ -28,6 +28,8 @@ Code of the app and of its packages runs in steps 3 and 4. It must not reach wha
 - **Network.** Composer needs GitHub and the package sources, whose addresses change, so the internet stays open. This server, private networks and the metadata address of clouds are closed, in the firewall and in the unit. The server's own resolver answers names on port 53 and nothing else there. A build cannot open a port, because it could take that of a site that restarts. A list of system calls does that: `SocketBindDeny=` needs a part of systemd that Ubuntu 24.04 leaves out.
 - **Root reads nothing from a build but one file.** It takes `release.tar.gz` when no process of the build is left, never through a link. The file moves, because a copy could use up the room that stays free for sites.
 
+- **Nothing of the site's environment.** The request for a build has no value of it. When a server can build a frontend one day, that step alone gets the keys that begin with `VITE_`, because everybody can read those in the browser anyway. Every other key stays out of the build and its log ([#860](https://github.com/sokmo-io/sokmo/issues/860)). Until then the Environment page says where the value has to change.
+
 **What this does not stop.** A bad package can send the code of its own app to the internet, and it can change the release that then goes live. That is so in GitHub Actions too. One build runs at a time, so two builds never share the user at the same moment. The kernel is shared, as for all sites on a server.
 
 ## Visitors come first

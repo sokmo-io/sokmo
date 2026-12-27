@@ -303,6 +303,64 @@ echo "${{hosts[*]}}|${{urls[*]}}""#
     assert!(include_str!("../../ops/provision/07-nginx.sh").contains("if [[ ! -s $keyring ]]; then"));
 }
 
+/// The web server of the choice would not start, so its step ends before it installs anything.
+#[test]
+fn the_web_server_step_stops_when_another_program_has_the_ports() {
+    let ss = |name: &str, port: u16| {
+        format!("LISTEN 0 511 0.0.0.0:{port} 0.0.0.0:* users:((\"{name}\",pid=7,fd=6),(\"{name}\",pid=8,fd=6))\n")
+    };
+    for (own, script) in [
+        ("nginx", include_str!("../../ops/provision/07-nginx.sh")),
+        ("caddy", include_str!("../../ops/provision/07-caddy.sh")),
+    ] {
+        let from = script.find("\nif other=").unwrap();
+        let (part, _) = script[from..].split_once("\nfi\n").unwrap();
+        assert!(
+            !script[..from].contains("install -d") && !script[..from].contains("apt_get"),
+            "{own}"
+        );
+        let run = |listens: &str| {
+            let program = format!(
+                r#"set -Eeuo pipefail
+fail() {{ echo "$2"; exit "$1"; }}
+ss() {{ [[ $* == "-Htlnp ( sport = :80 or sport = :443 )" ]] || exit 9; printf '%s' "$LISTENS"; }}
+{part}
+fi
+echo on"#
+            );
+            let output = std::process::Command::new("bash")
+                .args(["-c", &program])
+                .env("LISTENS", listens)
+                .output()
+                .unwrap();
+            (
+                output.status.code(),
+                String::from_utf8(output.stdout).unwrap().trim_end().to_owned(),
+            )
+        };
+        let taken = |by: &str| {
+            (
+                Some(3),
+                format!("Another program already listens on port 80 or 443: {by}"),
+            )
+        };
+        for port in [80, 443] {
+            assert_eq!(run(&ss("apache2", port)), taken("apache2"), "{own}");
+            // Also beside its own, which has the other port.
+            let both = ss(own, 523 - port) + &ss("haproxy", port);
+            assert_eq!(run(&both), taken("haproxy"), "{own}");
+        }
+        assert_eq!(
+            run(&(ss("haproxy", 443) + &ss("apache2", 80))),
+            taken("apache2 haproxy")
+        );
+        // Free, or this step ran here before.
+        for listens in [String::new(), ss(own, 80) + &ss(own, 443)] {
+            assert_eq!(run(&listens), (Some(0), "on".into()), "{own}");
+        }
+    }
+}
+
 /// A droplet, or a server added by its address, has no report. Its first step finds out.
 #[laravel::test]
 async fn the_first_step_ends_the_setup_when_the_agent_is_too_old(app: Application) -> laravel::Result<()> {

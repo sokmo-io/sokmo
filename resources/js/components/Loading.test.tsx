@@ -79,7 +79,10 @@ it('has the labels of the database tab in place before the numbers', () => {
 it('has a row for each queue before the numbers', () => {
     const site = { id: 'shop', name: 'store', queues: ['high', 'default'], workers: 1 } as SiteDetail;
     show(<QueuePanel site={site} canDeploy={false} />);
-    expect([...document.querySelectorAll('code')].map((name) => name.textContent)).toEqual(['high', 'default']);
+    expect([...document.querySelectorAll('[role="rowheader"] code')].map((name) => name.textContent)).toEqual([
+        'high',
+        'default',
+    ]);
     expect(text()).toContain('Failed jobs');
     show(<QueuePanel site={site} canDeploy={false} status={null} />);
     expect(bars()).toBe(0);

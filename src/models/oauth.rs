@@ -43,6 +43,11 @@ pub struct OAuthGrant {
 impl OAuthGrant {
     /// The apps that can reach the team now.
     pub fn connected(team_id: u64) -> Builder<Self> {
+        Self::active().filter(Self::team_id.eq(team_id))
+    }
+
+    /// The apps that can reach a team now.
+    pub fn active() -> Builder<Self> {
         let active = OAuthToken::query()
             .filter(
                 OAuthToken::grant_id.eq(Self::id)
@@ -51,7 +56,7 @@ impl OAuthGrant {
             )
             .select_column(OAuthToken::id);
         Self::query()
-            .filter(Self::team_id.eq(team_id) & Self::revoked_at.is_null())
+            .filter(Self::revoked_at.is_null())
             .filter(db::exists(active))
     }
 }

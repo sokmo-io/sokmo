@@ -10,6 +10,7 @@ it.each([
     ['post', '/sites/1/environment', undefined, 'Change what the app’s .env holds'],
     ['post', '/sites/1/environment/import', undefined, 'Change what the app’s .env holds'],
     ['put', '/backup-plans', undefined, 'Keep backups for a shorter time'],
+    ['post', '/sites/1/app-key/file', undefined, 'Download the app key'],
     ['delete', '/sites/1', undefined, 'Remove a site'],
     ['delete', 'http://panel.example.com/servers/1?force=1', undefined, 'Remove a server'],
     ['post', '/servers/droplets', undefined, 'Create a server'],

@@ -11,9 +11,14 @@ use serde::Serialize;
 use sokmo_engine::{DeployOptions, HealthChecker, HealthError, HealthResponse, SiteTarget};
 use tokio::sync::Mutex;
 
+use crate::actions::domain_way::{Told, Way};
 use crate::actions::incidents;
-use crate::models::{ANSWER_DAYS, DomainChangeState, HealthCheck, PULSE_LENGTH, Site, SiteDomainChange, SiteStatus};
+use crate::models::{
+    ANSWER_DAYS, Deployment, DomainChangeState, HealthCheck, OUT_OF_REACH, PULSE_LENGTH, Server, Site,
+    SiteDomainChange, SiteStatus,
+};
 use crate::notifications;
+use crate::services::dns;
 use crate::services::remote::Remote;
 use crate::support::writes::once;
 
@@ -44,8 +49,8 @@ pub async fn check_all_while_online(remote: &dyn Remote) -> laravel::Result<()> 
         tracing::warn!("skipped the site checks: the panel has no network connection");
         return Ok(());
     }
-    for (site, answer) in held {
-        save(&site, answer).await;
+    for (site, answer, way) in held {
+        save(&site, answer, way.as_ref()).await;
     }
     Ok(())
 }
@@ -55,25 +60,25 @@ pub async fn check_all_while_online(remote: &dyn Remote) -> laravel::Result<()> 
 #[derive(Default)]
 struct Round {
     online: bool,
-    held: Vec<(Site, Answer)>,
+    held: Vec<(Site, Answer, Option<Told>)>,
 }
 
 impl Round {
-    async fn take(&mut self, site: Site, answer: Answer) {
+    async fn take(&mut self, site: Site, answer: Answer, way: Option<Told>) {
         self.online |= answer.is_ok();
         if !self.online {
-            self.held.push((site, answer));
+            self.held.push((site, answer, way));
             return;
         }
-        save(&site, answer).await;
-        for (site, answer) in std::mem::take(&mut self.held) {
-            save(&site, answer).await;
+        save(&site, answer, way.as_ref()).await;
+        for (site, answer, way) in std::mem::take(&mut self.held) {
+            save(&site, answer, way.as_ref()).await;
         }
     }
 }
 
 /// Saves each answer as soon as it is there, and returns the failures of a round without any answer.
-async fn ask_all(health: &dyn HealthChecker, round: Round) -> laravel::Result<Vec<(Site, Answer)>> {
+async fn ask_all(health: &dyn HealthChecker, round: Round) -> laravel::Result<Vec<(Site, Answer, Option<Told>)>> {
     // Between its old and its new main domain a site has no address to judge it by.
     let moving = SiteDomainChange::query()
         .filter(SiteDomainChange::state.eq(DomainChangeState::Running))
@@ -90,15 +95,40 @@ async fn ask_all(health: &dyn HealthChecker, round: Round) -> laravel::Result<Ve
     task::map(sites, CONCURRENCY, async |site| {
         let url = format!("https://{}{}", site.domain, site.health_path);
         let answer = health.check(&url).await;
-        round.lock().await.take(site, answer).await;
+        // Before its turn: a look can take seconds, and many sites can fail at once.
+        let way = way_for_the_alert(&site, &answer).await;
+        round.lock().await.take(site, answer, way).await;
         Ok::<_, laravel::Error>(())
     })
     .await?;
     Ok(round.into_inner().held)
 }
 
-async fn save(site: &Site, answer: Answer) {
-    if let Err(error) = record_answer(site, answer).await {
+/// What keeps visitors from the server, when this failed check is the one that tells the team.
+async fn way_for_the_alert(site: &Site, answer: &Answer) -> Option<Told> {
+    if answer.as_ref().is_ok_and(|answer| answer.is_up()) {
+        return None;
+    }
+    let look = async {
+        if !notifications::tells_next(site.id).await? {
+            return Ok(None);
+        }
+        let server = Server::find_or_fail(site.server_id).await?;
+        let dns = laravel::resolve::<dyn dns::Resolver>().await?;
+        Way::look(site, &server.public_addresses(), &*dns).await
+    };
+    match look.await {
+        Ok(way) => way.map(|way| way.told()),
+        // An error here must not cost the alert.
+        Err(error) => {
+            tracing::warn!(%error, site.id = site.id, "could not look at the way to the site");
+            None
+        }
+    }
+}
+
+async fn save(site: &Site, answer: Answer, way: Option<&Told>) {
+    if let Err(error) = record_answer(site, answer, way).await {
         tracing::warn!(site_id = site.id, %error, "could not record health check");
     }
 }
@@ -209,7 +239,13 @@ impl Unchecked {
 
 pub(crate) async fn check_once(site: &Site, health: &dyn HealthChecker) -> laravel::Result<i32> {
     let answer = health.check(&site.target()?.health_url()).await;
-    record_answer(site, answer).await
+    record_one(site, answer).await
+}
+
+/// Records an answer that came outside a round of checks. It can be the one that tells the team.
+pub(crate) async fn record_one(site: &Site, answer: Answer) -> laravel::Result<i32> {
+    let way = way_for_the_alert(site, &answer).await;
+    record_answer(site, answer, way.as_ref()).await
 }
 
 /// The first 200 after a restart, or the last answer when the time is over. Nothing is recorded.
@@ -226,7 +262,8 @@ pub(crate) async fn wait_for_app(target: &SiteTarget, health: &dyn HealthChecker
     }
 }
 
-pub(crate) async fn record_answer(site: &Site, answer: Answer) -> laravel::Result<i32> {
+/// `way` is for the alert, should this answer send one.
+async fn record_answer(site: &Site, answer: Answer, way: Option<&Told>) -> laravel::Result<i32> {
     let (status_code, response_ms) = match &answer {
         Ok(response) => (
             i32::from(response.status),
@@ -252,6 +289,9 @@ pub(crate) async fn record_answer(site: &Site, answer: Answer) -> laravel::Resul
         status,
     })
     .await?;
+    if changed > 0 && status == SiteStatus::Up {
+        visitors_came(site.id).await?;
+    }
     // Repeated failures still count towards an incident.
     if changed > 0
         || Site::query()
@@ -261,11 +301,22 @@ pub(crate) async fn record_answer(site: &Site, answer: Answer) -> laravel::Resul
             .await?
     {
         incidents::observe(site.id, status_code).await;
-        notifications::observe(site, status_code).await;
+        notifications::observe_way(site, status_code, way).await;
     }
 
     prune(site.id).await?;
     Ok(status_code)
+}
+
+/// What kept visitors away from the release is over.
+async fn visitors_came(site_id: u64) -> laravel::Result<()> {
+    update!(Deployment::query()
+        .filter(Deployment::site_id.eq(site_id) & Deployment::cause.eq(OUT_OF_REACH))
+        .filter(Deployment::reached_at.is_null()) {
+        reached_at: laravel::now(),
+    })
+    .await?;
+    Ok(())
 }
 
 /// Keeps the pulse, the calendar and the hours in step: one statement, so a restart leaves all of them or none.

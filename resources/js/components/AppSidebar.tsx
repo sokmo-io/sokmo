@@ -17,6 +17,7 @@ import { openPalette, useShortcutLabel } from './CommandPalette';
 import { Icon } from './Icon';
 import { Logo } from './Logo';
 import { settingsPages } from './SettingsNav';
+import { OnThePage } from './MenuColours';
 import { TeamSwitcher } from './TeamSwitcher';
 import { Tooltip } from './Tooltip';
 
@@ -282,7 +283,7 @@ function useRailTip(enabled: boolean) {
         ),
     );
 
-    return { bind, node };
+    return { bind, node: <OnThePage>{node}</OnThePage> };
 }
 
 // ------------------------------------------------------------------ sidebar

@@ -6,12 +6,14 @@ use serde_json::{Value, json};
 
 use crate::actions::deployments::{self, Actor, NotSetUp, SiteBusy};
 use crate::actions::server_builds::{self, Help};
+use crate::actions::site_domains;
 use crate::http::handlers;
 use crate::jobs::CheckLiveRelease;
 use crate::models::{
-    BuildsOn, Deployment, DeploymentStatus, DeploymentStep, NextPush, Release, Site, SitePolicy, StepStatus, Trigger,
-    User,
+    BuildsOn, Deployment, DeploymentStatus, DeploymentStep, NextPush, OUT_OF_REACH, Release, Server, Site, SitePolicy,
+    SiteStatus, StepStatus, Trigger, User,
 };
+use crate::services::dns;
 use crate::services::github::{GitHub, GitHubError, LatestBuild, NotConnected, RepositoryLost};
 
 /// Waiting builds that Deploy now compares with the branch, at most three questions each.
@@ -39,7 +41,7 @@ async fn still_wanted(github: &GitHub, site: &Site, release: &Release) -> larave
 }
 
 /// The release to offer, and those that the branch has no more.
-async fn target(github: &GitHub, site: &Site) -> laravel::Result<(Option<Release>, Vec<u64>)> {
+pub(super) async fn target(github: &GitHub, site: &Site) -> laravel::Result<(Option<Release>, Vec<u64>)> {
     let mut gone = Vec::new();
     while gone.len() < COMPARED {
         let Some(release) = deployments::deploy_target_without(site, &gone).await? else {
@@ -126,11 +128,12 @@ pub async fn show(
                     Some(release) => deployments::is_before_live(&site, release).await?,
                     None => false,
                 };
+                let no_build = old.is_none() && tried.is_none() && gone.is_empty();
                 let nothing = if old.is_some() || before {
                     "The newest build on GitHub is older than what is live or on its way. Push a commit, or choose a \
                      release under Deployments."
                         .to_owned()
-                } else if tried.is_none() && gone.is_empty() {
+                } else if no_build {
                     format!(
                         "Sokmo found no build of {} to deploy in the newest runs on GitHub. Look in the Actions tab \
                          of the repository.",
@@ -151,7 +154,12 @@ pub async fn show(
                 };
                 match (tried, wanted) {
                     (Some(release), Ok(true)) => Found::Release(release),
-                    (_, Ok(_)) => return Ok(Json(json!({ "error": nothing }))),
+                    (_, Ok(_)) => {
+                        let can_manage = user.can(SitePolicy::update, &site).await?;
+                        return Ok(Json(
+                            json!({ "error": nothing, "no_build": no_build, "can_manage": can_manage }),
+                        ));
+                    }
                     (_, Err(error)) => return Ok(Json(json!({ "error": could_not_check(&error) }))),
                 }
             }
@@ -197,6 +205,7 @@ pub async fn show(
                 .await?;
             let failed = prior
                 .filter(Deployment::status.eq(DeploymentStatus::Failed) & Deployment::build_stopped.eq(false))
+                .filter(Deployment::cause.is_null() | Deployment::cause.ne(OUT_OF_REACH))
                 .first()
                 .await?;
             let failed_step = match &failed {
@@ -249,6 +258,30 @@ pub async fn show(
         "failed_at": failed_at,
         "failed_step": failed_step,
     })))
+}
+
+pub mod domain {
+    use super::*;
+
+    /// Where the main domain leads, or null when nobody can say or it does not matter. An answer can take seconds,
+    /// so the window asks for it beside the plan and does not wait.
+    pub async fn show(
+        Authenticated(user): Authenticated<User>,
+        site: Site,
+        resolver: Inject<dyn dns::Resolver>,
+    ) -> laravel::Result<Json<Option<dns::DnsStatus>>> {
+        user.authorize(SitePolicy::deploy, &site).await?;
+        // A site that is up is reached, whatever stands in front of it.
+        if site.status == SiteStatus::Up {
+            return Ok(Json(None));
+        }
+        let server = Server::find_or_fail(site.server_id).await?.public_addresses();
+        Ok(Json(match dns::status(&*resolver, &site.domain, &server).await {
+            Ok(found) if found.status == "matches" => Some(found),
+            Ok(found) => site_domains::leads_away(&site, found).await?,
+            Err(_) => None,
+        }))
+    }
 }
 
 fn attempt_of(build: &LatestBuild) -> deployments::Build {

@@ -88,6 +88,20 @@ it('names the app, its user and its database, and holds no password', () => {
     expect(mock.request).not.toHaveBeenCalled();
 });
 
+it('says when the database is not in UTF-8, and nothing when it is', () => {
+    show();
+    expect(text()).not.toContain('UTF-8');
+    const database = { name: 'shop_2', role: 'shop_2' };
+    show({ database: { ...database, new_in_utf8: true, facts: { ...facts, encoding: 'SQL_ASCII' } } });
+    expect(text()).toContain('This database is not in UTF-8');
+    expect(text()).toContain('does not check the text');
+    expect(text()).toContain('A new database on this server is in UTF-8.');
+    show({ database: { ...database, facts: { ...facts, encoding: 'LATIN1' } } });
+    expect(text()).toContain('It is in LATIN1: a letter that this encoding does not have');
+    expect(text()).not.toContain('A new database on this server is in UTF-8.');
+    expect(text()).toContain('sokmo-agent 0.17.0');
+});
+
 it('shows the login until its reader is away for five minutes', async () => {
     show();
     await press('Show password');

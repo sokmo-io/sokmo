@@ -7,6 +7,8 @@ panel_url='@PANEL@'
 server_url='@PANEL@/servers/@SERVER@'
 endpoint="$panel_url/connect/@TOKEN@"
 source_ip='@SOURCE@'
+# The same address when it is a public one.
+seen_ip='@SEEN@'
 key='@KEY@'
 web_server='@WEB_SERVER@'
 server_name='@NAME@'
@@ -105,7 +107,7 @@ plain_root_keys() {
 
 root_public_keys() {
     # Leave room for the fingerprints and other checks in the 32 KiB report.
-    plain_root_keys | awk -v budget="$((30000 - ${#fingerprints} - ${#signed_in}))" '
+    plain_root_keys | awk -v budget="$((30000 - ${#fingerprints} - ${#signed_in} - ${#addresses}))" '
         $2 ~ /^[A-Za-z0-9+\/=]+$/ && length($2) <= 2048 && !seen[$2]++ {
             line = $1 " " $2
             sub(/^[ \t]*[^ \t]+[ \t]+[^ \t]+[ \t]*/, "")
@@ -188,17 +190,26 @@ main() {
             hint='The one this web server needs is not released yet. Pick Caddy in the panel, or try again later.'; fi
         check "$agent_ok" 'Sokmo agent for this web server' "$hint"
     fi
-    found=$(find_programs)
-    printf '%s\n' "$found" | awk 'NF == 4 {
-        printf "[found] %s %s here already", $1, ($3 == "running" ? "runs" : "is")
-        if ($4 != "-") printf ", on port %s", $4
-        print "."
-    }'
-    programs=$(printf '%s\n' "$found" | awk 'NF == 4 {
-        printf "%s{\"name\":\"%s\",\"kind\":\"%s\",\"running\":%s,\"ports\":[%s]}", sep, $1, $2,
-            ($3 == "running" ? "true" : "false"), ($4 == "-" ? "" : $4)
-        sep = ","
-    }')
+    looked=true
+    found=$(find_programs) || looked=false
+    if "$looked"; then
+        printf '%s\n' "$found" | awk 'NF >= 4 {
+            printf "[found] %s %s here already", $1, ($3 == "running" ? "runs" : "is")
+            if ($4 != "-") printf ", on port %s", $4
+            if (NF == 5) printf "%s port %s for this server only", ($4 == "-" ? ", on" : ", and on"), $5
+            print "."
+        }'
+        programs=$(printf '%s\n' "$found" | awk 'NF >= 4 {
+            printf "%s{\"name\":\"%s\",\"kind\":\"%s\",\"running\":%s,\"ports\":[%s]", sep, $1, $2,
+                ($3 == "running" ? "true" : "false"), ($4 == "-" ? "" : $4)
+            if (NF == 5) printf ",\"local_ports\":[%s]", $5
+            printf "}"
+            sep = ","
+        }')
+    else
+        check false 'Programs on this server' "$found"
+        programs=
+    fi
 
     host=$(hostname | tr -cd 'a-zA-Z0-9._-')
     provider=$(detect_provider)
@@ -213,9 +224,17 @@ main() {
     ipv6=$(printf '%s\n' "$ips" | awk -v src="$source_ip" '/^[23][0-9a-fA-F:]*:/ && /^[0-9a-fA-F:]+$/ {
         if (!ip || $0==src) ip=$0
     } END {if(ip) print "\"" ip "\""; else print "null"}')
-    public=false
-    if [ "$ipv4$ipv6" != nullnull ]; then public=true; fi
-    check "$public" 'Public IP' 'Assign a public IP to the server.'
+    known=$(printf '%s\n' "$ips" | awk '/^[0-9a-fA-F:.]+$/ && /[.:]/ && !seen[$0]++ && ++count <= 8')
+    addresses=$(printf '%s\n' "$known" | awk 'NF {printf "%s\"%s\"", sep, $0; sep=","}')
+    known=$(printf '%s\n' "$known" | awk 'NF {printf "%s%s", sep, $0; sep=", "}')
+    if [ "$ipv4$ipv6" != nullnull ]; then
+        check true 'Public IP' ''
+    elif [ -n "$seen_ip" ]; then
+        # Some clouds translate it outside the machine. An owner confirms in the panel that it is this server's.
+        check true "Public IP: Sokmo sees this server at $seen_ip. The server itself has only ${known:-none}" ''
+    else
+        check false 'Public IP' "Found only ${known:-none}. Assign a public IP, or enter the server details by hand in the panel: $server_url"
+    fi
 
     config=$(/usr/sbin/sshd -T -C user=root,host=localhost,addr=127.0.0.1 2>/dev/null || :)
     ports=$(printf '%s\n' "$config" | awk '$1=="port" && $2~/^[0-9]+$/ {printf "%s%d",sep,$2;sep=","}')
@@ -258,11 +277,11 @@ main() {
 
 report_to_panel() {
     reply=$(send_report <<REPORT
-{"hostname":"$host","provider":"$provider","ipv4":$ipv4,"private_ipv4":$private_ipv4,"ipv6":$ipv6,"ports":[$ports],"host_key":"$host_key","root_keys":[$fingerprints],
+{"hostname":"$host","provider":"$provider","ipv4":$ipv4,"private_ipv4":$private_ipv4,"ipv6":$ipv6,"addresses":[$addresses],"ports":[$ports],"host_key":"$host_key","root_keys":[$fingerprints],
 "root_public_keys":[$public_keys],"signed_in_keys":[$signed_in],
 "ram_mb":$ram,"cpus":$cpus,"disk_mb":$disk,"free_mb":$free,"ubuntu":$ubuntu,"os_name":"$os_name","x86_64":$arch,"systemd":$systemd,
 "container":$container,"panel":$panel,"mirrors":$mirrors,"failed_mirrors":[${failed_mirrors:-}],"agent":$agent,"root_login":$root_login,"installed":$installed,
-"programs":[$programs],"asks":$asks}
+"programs":[$programs],"looked":$looked,"asks":$asks}
 REPORT
     ) && return
     # Without an answer, or with one of a gateway, the report may have arrived all the same.

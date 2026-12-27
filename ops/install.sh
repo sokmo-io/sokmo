@@ -86,6 +86,8 @@ held_list=/var/lib/sokmo-held-packages
 # The updater's scripts, and the progress it shows to the panel.
 updater_dir=/usr/local/lib/sokmo-update
 update_dir=/var/lib/sokmo-update
+# The one command for a lost password or second factor. There is no general `sokmo` command.
+rescue=/usr/local/sbin/sokmo-rescue
 
 # Why `fail` ended this run. A full disk can take the log too.
 failed=
@@ -118,6 +120,40 @@ check_ubuntu() {
     return 2
 }
 # END UBUNTU CHECK
+
+# BEGIN FOREIGN CHECK
+# Says why Sokmo cannot put its PostgreSQL here, and nothing when it can or has done so. Sokmo writes its package source
+# before the first package, so a run that was cut off is known by that.
+postgresql_in_the_way() {
+    local packages program status=0
+    if grep -qs '^# Managed by Sokmo\.' /etc/apt/sources.list.d/pgdg.sources ||
+        grep -Eqs '^[[:space:]]*sokmo[[:space:]]+postgres[[:space:]]+postgres' /etc/postgresql/*/*/pg_ident.conf; then
+        return 0
+    fi
+    # The programs that only connect to a PostgreSQL are not in the way.
+    packages=$(dpkg-query -W -f='${db:Status-Status} ${Package}\n' 'postgresql-*' 2>/dev/null) || status=$?
+    # 1 is "no such package".
+    if ((status > 1)); then
+        echo "Sokmo could not read the list of installed packages, so it does not know whether PostgreSQL is here. See why with: sudo dpkg --audit. Then try again."
+        return 0
+    fi
+    packages=$(grep -E ' postgresql-[0-9]+$' <<<"$packages" | grep -vE '^(not-installed|config-files) ' || true)
+    if [[ -n $packages ]] || ls /etc/postgresql/*/*/postgresql.conf >/dev/null 2>&1; then
+        echo "PostgreSQL is on this server already, and Sokmo did not install it. Sokmo does not take it over. Use another server."
+        return 0
+    fi
+    # One in a container, for example. The new one would get another port, where nothing finds it.
+    # `ss` can end with 0 when it could not ask, and then it says only why.
+    program=$(ss -Hltnp 'sport = :5432' 2>&1) || status=2
+    if ((status > 1)) || [[ -n $program && $program != *LISTEN* ]]; then
+        echo "Sokmo could not see whether a program has port 5432, which PostgreSQL needs. See why with: sudo ss -ltnp. Then try again."
+        return 0
+    fi
+    [[ -n $program ]] || return 0
+    program=$(sed -nE 's/.*users:\(\("([^"]+)".*/\1/p' <<<"$program" | sort -u | head -n 1)
+    echo "${program:-Another program} has port 5432, which Sokmo's PostgreSQL needs. Use another server, or stop it first."
+}
+# END FOREIGN CHECK
 
 usage() {
     cat <<'USAGE'
@@ -206,14 +242,29 @@ check_server() {
     done
 }
 
+# Before anything is written, with questions and without. A panel that is here has its own PostgreSQL. Settings without
+# a usable domain are none, as in find_domain.
+check_postgresql() {
+    local found
+    [[ -z $verified && ! -L $app_dir/current ]] || return 0
+    ! is_domain "$(saved domain "$settings")" || return 0
+    found=$(postgresql_in_the_way)
+    [[ -n $found ]] || return 0
+    [[ -z $screen ]] || refuse "$found"
+    fail 2 "$found Nothing was changed on this server."
+}
+
 # --- What a person sees ----------------------------------------------------------------------
 # The steps print to the log. `screen` is the descriptor of the terminal, or empty in an update from the
 # panel, which has no screen: then everything below does nothing.
 screen=
 
-# Chooses signs and colours for descriptor $1.
+# Chooses signs, colours and the length of a line for descriptor $1.
 look() {
     screen=$1
+    width=$(stty size <&"$1" 2>/dev/null) || width=80
+    width=$((${width#* } - 6))
+    ((width >= 24 && width <= 74)) || width=74
     redraw='' bold='' dim='' teal='' amber='' red='' underline='' reset=''
     good=✓ bad=✗ busy=● later=○ prompt=›
     # The console of a provider often has the font of Linux, without these signs.
@@ -230,7 +281,7 @@ note() {
     while IFS= read -r line; do
         say "$lead${line% }"
         lead=${1:+  }
-    done < <(fold -s -w 74 <<<"$2")
+    done < <(fold -s -w "$width" <<<"$2")
 }
 passed() { note "$teal$good$reset" "$1"; }
 beware() { note "$amber!$reset" "$1"; }
@@ -305,6 +356,7 @@ look_at_server() {
     memory=$(awk '/^MemTotal:/ { printf "%d", $2 / 1024 }' /proc/meminfo)
     disk=$(df -Pm / | awk 'NR == 2 { print $4 }')
     passed "$os_name, x86-64"
+    check_postgresql
     ((memory >= 900)) || refuse "The panel needs at least 1 GB of memory, and this server has $memory MB. Give it more, or use another server."
     ((disk >= 2048)) || refuse "The panel needs at least 2 GB of free disk, and this server has $disk MB. Free some space, or use another server."
     if ((disk >= 4096)); then
@@ -349,6 +401,7 @@ own_addresses() {
 
 # The addresses of $1 in the DNS. Not from /etc/hosts, where a server often has its own name, and not
 # from a cache, because a person looks again after a change. A lookup without an answer adds `unknown`.
+# Without the resolver of systemd nothing says whether there is no record or no answer, so both are `unknown`.
 addresses_of() {
     local type answer
     if command -v resolvectl >/dev/null && systemctl is-active --quiet systemd-resolved.service; then
@@ -358,7 +411,7 @@ addresses_of() {
             sed -nE 's/.* IN (A|AAAA) ([0-9A-Fa-f.:]+).*/\2/p' <<<"$answer"
         done
     else
-        answer=$(timeout --foreground 10 getent ahosts "$1") || [[ $? != 124 ]] || echo unknown
+        answer=$(timeout --foreground 10 getent -s hosts:dns ahosts "$1") || echo unknown
         awk 'NF { print $1 }' <<<"$answer" | sort -u
     fi
 }
@@ -381,16 +434,26 @@ is_cloudflare() {
     return 1
 }
 
-# Says where $domain leads. Returns 1 when that is not this server, as far as this server can know, and 2
-# when the DNS did not answer.
+# The addresses among the lines $2 of the same family as $1.
+like() { if [[ $1 == *:* ]]; then grep : <<<"$2"; else grep -F . <<<"$2"; fi || true; }
+
+# "Full (strict)" needs a certificate on this server, and with "Flexible" the panel does not open. So the order counts.
+cloudflare_order='At Cloudflare, do this in order: set the record to "DNS only", wait until the panel opens, choose "Full (strict)" under SSL/TLS, Overview, Configure, and only then turn the proxy on. With "Flexible" the panel goes in circles and does not open.'
+
+# Says where $domain leads, and keeps it in `leads` for the end. Returns 1 when that is not this server, as far as this
+# server can know, and 2 when the DNS did not answer.
+# `other` is an address that this server does not have. `unsure` is one that it cannot judge, because it knows no public
+# address of that family: behind NAT it can still be the right one.
 check_dns() {
-    local found own other='' here='' proxy='' address record=A
+    local found own here='' proxy='' address record=A compare
+    leads=away other='' unsure='' family=IPv4
     found=$(addresses_of "$domain")
     own=$(own_addresses)
     # The first is IPv4 when there is one.
     server_address=${own%%$'\n'*}
     if [[ $found == *unknown* ]]; then
-        beware "The DNS did not answer, so it is not clear yet where this domain leads."
+        beware "This domain could not be checked in the DNS, so it is not clear yet where it leads."
+        leads=unknown
         return 2
     elif [[ -z $found ]]; then
         [[ $server_address != *:* ]] || record=AAAA
@@ -402,24 +465,38 @@ check_dns() {
             here=${here:-$address}
         elif is_cloudflare "$address"; then
             proxy=${proxy:-$address}
+        elif [[ -z $(like "$address" "$own") ]]; then
+            unsure=${unsure:-$address}
         else
             other=${other:-$address}
         fi
     done
-    if [[ -z $other$proxy ]]; then
+    [[ $unsure != *:* ]] || family=IPv6
+    compare="This server does not know a public $family address of its own. Compare it with the one at your provider."
+    if [[ -n $other && -n $here ]]; then
+        leads=both
+        beware "Points to this server ($here), and also to $other, which this server does not have. Compare it with the addresses at your provider."
+        return 1
+    elif [[ -n $other ]]; then
+        own=$(like "$other" "$own")
+        beware "Points to $other, and this server is ${own%%$'\n'*}"
+        return 1
+    elif [[ -n $unsure && -n $here ]]; then
+        leads=partly
         passed "Points to this server $dim($here)$reset"
-    elif [[ -z $other ]]; then
+        note ' ' "It also points to $unsure. $compare"
+    elif [[ -n $unsure ]]; then
+        leads=private
+        passed "Points to $unsure"
+        note ' ' "$compare"
+    elif [[ -z $proxy ]]; then
+        leads=here
+        passed "Points to this server $dim($here)$reset"
+    else
+        leads=cloudflare
         passed "Goes through Cloudflare $dim($proxy)$reset"
         note ' ' "Make sure that it leads to this server there${server_address:+: $server_address}."
-    elif [[ -z $own ]]; then
-        passed "Points to $other"
-        note ' ' "This server knows only its private address. Compare that with the public one at your provider."
-    elif [[ -n $here ]]; then
-        beware "Points to this server ($here), and also to $other, which is another one."
-        return 1
-    else
-        beware "Points to $other, and this server is $server_address"
-        return 1
+        note ' ' "$cloudflare_order"
     fi
 }
 
@@ -466,6 +543,7 @@ ask_web_server() {
     local default=${1:-nginx} other=caddy
     [[ $default == nginx ]] || other=nginx
     say "${bold}Web server$reset  ${dim}Enter for $(web_server_name "$default"), or type $other$reset"
+    note '' "Both do the same for the panel: Nginx is the better known one, and Caddy gets its certificate without a second program. This is only for the panel, not for the servers that you add, and you cannot change it later."
     while :; do
         answer "$(web_server_name "$default")"
         web_server=${reply,,}
@@ -664,23 +742,40 @@ show_failure() {
     gap
 }
 
+# The line below "is ready". The first account is made at this address, so it says what still waits, and for whom.
+show_address() {
+    local address
+    screen='' check_dns || true
+    address=${server_address:-the public address of this server}
+    case $leads in
+        here) passed "$domain leads to this server" ;;
+        both) beware "$domain leads to this server, and also to $other, which this server does not have. Compare it with the addresses at your provider. If it is another server, correct that record." ;;
+        partly) beware "$domain leads to this server, and also to $unsure. Sokmo could not check that one, because this server does not know a public $family address of its own. Compare it with the one at your provider." ;;
+        cloudflare) beware "Sokmo could not check whether $domain leads here, because it goes through Cloudflare. Its record there must lead to $address."
+            note ' ' "$cloudflare_order" ;;
+        private) beware "Sokmo could not check whether $domain leads here. It leads to $unsure, and this server does not know a public $family address of its own. Compare it with the one at your provider." ;;
+        unknown) beware "Sokmo could not check in the DNS whether $domain leads here. Its record must lead to $address." ;;
+        *) beware "$domain does not lead here yet. Correct its DNS first${server_address:+: this server is $server_address}. If that takes longer than a day, run the same line again for a new link." ;;
+    esac
+}
+
 # show_ready <link>: the link opens the first account, so it goes to a terminal and nowhere else.
 show_ready() {
-    local leads=0
+    local wait="The page opens when its certificate is there, usually within a minute." unit=caddy
+    [[ $web_server == caddy ]] || unit=sokmo-certificates
     [[ -n $screen ]] || return 0
     end_part ok
     gap
     say "$teal$good$reset $bold$(printf '%-32s' "Sokmo ${version#v} is ready")$reset $dim$(printf '%9s' "$(duration $((SECONDS - started)))")$reset"
+    [[ -z $1 ]] || show_address
     show_warnings
     gap
-    [[ -z $1 ]] || check_dns >/dev/null 3>&1 || leads=$?
-    if ((leads == 1)); then
-        beware "$domain does not lead here yet. Correct its DNS first${server_address:+: this server is $server_address}. If that takes longer than a day, run the same line again for a new link."
-        gap
-    fi
     if [[ -z $1 ]]; then
         say "Open $teal${underline}https://$domain$reset"
-    elif [[ -t $screen ]]; then
+        gap
+        return 0
+    fi
+    if [[ -t $screen ]]; then
         say "Open this private link to create your account:"
         gap
         say "$teal$underline$1$reset"
@@ -691,7 +786,13 @@ show_ready() {
         say "To see the private link that creates your account:"
         say "sudo cat /root/sokmo-setup-link"
     fi
-    [[ -z $1 ]] || say "${dim}If the page does not open yet, wait a minute for its certificate.$reset"
+    case $leads in
+        here) ;;
+        away) wait="The page usually opens a minute after $domain leads here." ;;
+        *) wait="If the page does not open, look first where $domain leads. After that, its certificate usually takes a minute." ;;
+    esac
+    note '' "$dim$wait$reset"
+    say "${dim}If it takes longer:$reset sudo journalctl -u $unit"
     gap
 }
 
@@ -728,16 +829,16 @@ resolve_version() {
     [[ $version =~ ^[0-9A-Za-z][0-9A-Za-z.+-]*$ ]] || fail 3 "Unexpected release tag from GitHub: $version"
 }
 
-# Binary keyring from ops/provision/sokmo-archive-keyring.asc, embedded for curl | bash.
-# Sokmo APT Signing Key, 8597670E85292A56A2DAFC9F4B466E8DF9B596A7.
+# Binary keyring from ops/sokmo-release-key.asc, embedded for curl | bash.
+# Sokmo Release Signing Key, 2223066F7B8879D6876312624025241055F7D0F7.
 release_keyring() {
     base64 -d <<'KEY'
-mDMEayebmhYJKwYBBAHaRw8BAQdAIuNrEOqyBaQv+DIqupKYZz/ktLDiPMjrCbRu
-AUs5U3W0JFNva21vIEFQVCBTaWduaW5nIEtleSA8YXB0QHNva21vLmlvPoi1BBMW
-CgBdFiEEhZdnDoUpKlai2vyfS0Zujfm1lqcFAmsnm5obFIAAAAAABAAObWFudTIs
-Mi41KzEuMTIsMCwzAhsDBQkJZgGABQsJCAcCAiICBhUKCQgLAgQWAgMBAh4HAheA
-AAoJEEtGbo35tZanTAMA/R53BkAdY9p8ie+7XvrymgNFS9CqRQh97jZLKl4SEcwN
-AQDzSknxlOadtK/RCcM6Gsc12MLxYlfEVuFmlzq24sCeDw==
+mDMEazAfDRYJKwYBBAHaRw8BAQdAvpdc1p4/bkzWtqfUPr4ubU1OSLX87mzU3W9h
+kgYhMU60GVNva21vIFJlbGVhc2UgU2lnbmluZyBLZXmItQQTFgoAXRYhBCIjBm97
+iHnWh2MSYkAlJBBV99D3BQJrMB8NGxSAAAAAAAQADm1hbnUyLDIuNSsxLjEyLDAs
+MwIbAwUJCWYBgAULCQgHAgIiAgYVCgkICwIEFgIDAQIeBwIXgAAKCRBAJSQQVffQ
+9/n4AP9PBELgIb3nU4SYLvohvEGCd314/nAXmVCYM1erNQcpJQD/R0YN19m8JxiL
+iMIWHRlZqhvnHYGuUeBlfQwvDJH+gQ0=
 KEY
 }
 
@@ -949,12 +1050,13 @@ psql_admin() { runuser -u postgres -- psql -X -q -v ON_ERROR_STOP=1 "$@"; }
 create_database() {
     local password=$1
     # The password travels on standard input, not psql's command line, where `ps` would show it.
-    # It is hex, so it needs no quoting inside \set.
+    # It is hex, so it needs no quoting inside \set. The database is in UTF-8 on every server, as those of
+    # sites are (IN_UTF8 in sokmo-engine).
     psql_admin -v role="$db" <<SQL >/dev/null
 \set pw '$password'
 SELECT format('CREATE ROLE %I LOGIN', :'role') WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'role') \gexec
 SELECT format('ALTER ROLE %I WITH LOGIN PASSWORD %L', :'role', :'pw') \gexec
-SELECT format('CREATE DATABASE %I OWNER %I', :'role', :'role') WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = :'role') \gexec
+SELECT format('CREATE DATABASE %I OWNER %I', :'role', :'role') || CASE WHEN EXISTS (SELECT FROM pg_database WHERE datname = 'template1' AND pg_encoding_to_char(encoding) = 'UTF8') THEN '' ELSE ' TEMPLATE template0 ENCODING ''UTF8'' LOCALE_PROVIDER libc LOCALE ''C.UTF-8''' END WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = :'role') \gexec
 SQL
 }
 
@@ -1461,6 +1563,48 @@ EOF
     ok "The panel can install newer releases"
 }
 
+# Writes $rescue. It runs the release of now as the panel's user, also while the panel's web server is stopped.
+install_rescue() {
+    {
+        printf '#!/bin/bash\n# Managed by the Sokmo installer. Edits are overwritten on the next install.\n'
+        printf 'user=%q app=%q binary=%q\n' "$user" "$app_dir/current" "$binary"
+        cat <<'EOF'
+set -euo pipefail
+
+usage() {
+    cat <<'USAGE'
+Usage: sudo sokmo-rescue <email> [--second-factor]
+
+  Prints a link that opens this account again with a new password. It works once, for 15 minutes.
+  Without an email it lists the owners of the panel.
+
+  --second-factor   the passkey or authenticator app is lost too: the link removes them
+USAGE
+}
+
+email=
+options=()
+for word in "$@"; do
+    case $word in
+        -h|--help) usage; exit 0 ;;
+        --second-factor) options=(--second-factor) ;;
+        -*) printf 'sokmo-rescue has no option %q.\n\n' "$word" >&2; usage >&2; exit 2 ;;
+        *) [[ -z $email && -n $word ]] || { usage >&2; exit 2; }; email=$word ;;
+    esac
+done
+if [[ -z $email && ${#options[@]} -gt 0 ]]; then usage >&2; exit 2; fi
+[[ $EUID == 0 ]] || { echo "Run this command as root: sudo sokmo-rescue" >&2; exit 1; }
+if ! cd "$app" 2>/dev/null || [[ ! -x $binary ]]; then
+    echo "The panel is not installed completely. Run the installer again." >&2
+    exit 1
+fi
+exec runuser -u "$user" -- "./$binary" sokmo:rescue ${options[@]+"${options[@]}"} ${email:+"$email"}
+EOF
+    } >"$rescue.tmp"
+    chmod 755 "$rescue.tmp"
+    mv -fT "$rescue.tmp" "$rescue"
+}
+
 # Writes a root-owned configuration file from standard input, in one step.
 write_file() {
     { echo "# Managed by the Sokmo installer. Edits are overwritten on the next install."; cat; } >"$1.tmp"
@@ -1549,6 +1693,12 @@ server {
     add_header Strict-Transport-Security \$sokmo_hsts always;
     add_header Referrer-Policy \$sokmo_referrer always;
 
+    # Here too, because a proxy in front can send the certificate authority to HTTPS.
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
     location / {
         js_header_filter sokmo.quiet;
         proxy_pass http://sokmo-panel;
@@ -1590,6 +1740,11 @@ server {
     listen [::]:443 ssl;
     server_name $any;
 
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
     location / {
         js_header_filter sokmo.quiet;
         proxy_pass http://sokmo-panel;
@@ -1773,6 +1928,7 @@ main() {
     [[ -n $domain || -n $verified ]] || find_domain
     check_args
     check_server
+    check_postgresql
     # postgres and sokmo cannot read root's home; commands run as them start here.
     cd /
     # A run whose SSH session was lost can still be going.
@@ -1834,6 +1990,7 @@ main() {
     forget_previous
     # First, so that after a power cut the boot unit of this release puts the panel's site back.
     install_updater
+    install_rescue
     configure_web_server
     follow_domain
     save_settings
@@ -1853,7 +2010,7 @@ main() {
     fi
     ok "Sokmo $version is installed: https://$domain"
     if [[ $web_server == nginx ]]; then
-        info "Point the domain's DNS at this server if it does not yet; the certificate comes within a minute after that."
+        info "Point the domain's DNS at this server if it does not yet; the certificate usually comes within a minute after that. If not: journalctl -u sokmo-certificates"
     else
         info "Point the domain's DNS at this server if it does not yet; Caddy gets the certificate on the first visit."
     fi

@@ -2,16 +2,23 @@
 
 use crate::support::{self, FakeRemote};
 
+use std::net::IpAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use app::actions;
 use app::models::{
-    DeploymentStatus, DeploymentStep, HealthCheck, Release, Runtime, Server, ServerMetric, Site, SiteStatus,
-    StepStatus, Team, User,
+    AccessToken, DeploymentStatus, DeploymentStep, HealthCheck, Release, Runtime, Server, ServerMetric, Site,
+    SiteStatus, StepStatus, Team, TokenScope, User,
 };
 use app::notifications::SiteMonitor;
+use app::services::dns::Resolver;
+use laravel::http::client;
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
 use laravel::time::{Dates, Timestamp, ToSpan};
 use serde_json::{Value, json};
-use sokmo_engine::FakeResponse;
+use sokmo_engine::{FakeHealthChecker, FakeResponse};
 
 const SECRET: &str = "s3cret-word";
 
@@ -380,10 +387,241 @@ async fn a_deploy_says_when_it_went_live(app: Application) -> laravel::Result<()
         update!(Site::query().filter(Site::id.eq(shop.site.id)) { runtime }).await?;
         assert_eq!(live_at().await, Some(json!(asked.plus(seconds.seconds()))));
     }
+    // Visitors did not reach it, and it went live all the same.
+    for (status, cause, live) in [
+        (
+            DeploymentStatus::Failed,
+            Some("domain"),
+            Some(json!(asked.plus(780.seconds()))),
+        ),
+        (DeploymentStatus::Failed, Some("app"), None),
+        (DeploymentStatus::RolledBack, None, None),
+    ] {
+        update!(deploy { status, cause }).await?;
+        assert_eq!(live_at().await, live, "{status:?} {cause:?}");
+    }
+    Ok(())
+}
+
+/// What kept visitors away then is no reason for an outage after they came.
+#[laravel::test]
+async fn a_good_check_ends_the_story_of_a_deploy_that_nobody_reached(app: Application) -> laravel::Result<()> {
+    let shop = Shop::down().await?;
+    let release = shop.site.current_release().first_or_fail().await?;
+    let mut deploy = support::deployed(&shop.site, &release, DeploymentStatus::Failed).await?;
     update!(deploy {
-        status: DeploymentStatus::RolledBack
+        cause: Some("domain"),
+        finished_at: laravel::now()
     })
     .await?;
-    assert_eq!(live_at().await, None);
+    let reached = async || {
+        app.get(format!("/sites/{}", shop.site.public_id))
+            .acting_as(&shop.owner)
+            .await
+            .assert_inertia()
+            .prop("deployments.0.reached")
+            .cloned()
+    };
+    for (status, came) in [(301, None), (200, Some(json!(true))), (500, Some(json!(true)))] {
+        actions::health::check_all(&FakeHealthChecker::always(status)).await?;
+        assert_eq!(reached().await, came, "{status}");
+    }
+    Ok(())
+}
+
+/// Where the domain of the site leads, and how often somebody asked.
+#[derive(Default)]
+struct Dns {
+    leads: Vec<IpAddr>,
+    asked: AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl Resolver for Dns {
+    async fn addresses(&self, _: &str) -> laravel::Result<Vec<IpAddr>> {
+        self.asked.fetch_add(1, Ordering::Relaxed);
+        Ok(self.leads.clone())
+    }
+}
+
+fn dns(app: &Application, leads: &[&str]) -> Arc<Dns> {
+    let dns = Arc::new(Dns {
+        leads: leads.iter().map(|address| address.parse().unwrap()).collect(),
+        ..Dns::default()
+    });
+    app.swap_as(Arc::clone(&dns) as Arc<dyn Resolver>);
+    dns
+}
+
+fn sends(status: u16, to: &str) -> client::FakeHandler {
+    client::response().status(status).header("location", to).into()
+}
+
+impl Shop {
+    /// The app is fine on its server, and the last check from outside got this.
+    async fn unreached(app: &Application, code: i32) -> laravel::Result<Self> {
+        let shop = Self::down().await?;
+        update!(HealthCheck::query().filter(HealthCheck::site_id.eq(shop.site.id)) { status_code: code }).await?;
+        let runner = FakeRemote::new().install(app);
+        let mut look = refused_look(shop.since);
+        (look["answer"], look["login"], look["error"]) = (json!(200), json!("ok"), Value::Null);
+        runner.on_key("site.look", FakeResponse::ok().stdout(look.to_string()));
+        Ok(shop)
+    }
+}
+
+#[laravel::test]
+async fn a_circle_at_cloudflare_stops_before_the_server(app: Application) -> laravel::Result<()> {
+    app.freeze_second();
+    let shop = Shop::unreached(&app, 301).await?;
+    let dns = dns(&app, &["104.16.0.9"]);
+    let own = format!("https://{}/up", shop.site.domain);
+    let http = client::fake()
+        .prevent_stray_requests()
+        .with(&format!("http://{}/up", shop.site.domain), sends(301, &own))
+        .with(
+            &own,
+            client::sequence()
+                .push(sends(301, &own))
+                .push(client::response().status(200)),
+        );
+    let stops = shop.stops(&app).await;
+    assert_eq!(
+        stops["reason"],
+        json!({
+            "part": "visitors",
+            "text": "Visitors see \"too many redirects\". Your server and your app are fine. The likely cause is one \
+                     setting at Cloudflare.",
+            "repair": "Set the encryption mode there to \"Full (strict)\". If it is set already, look for a redirect \
+                       rule there.",
+        })
+    );
+    let parts = &stops["parts"];
+    assert_eq!(
+        (&parts[0]["state"], &parts[1]["line"]),
+        (&json!("unknown"), &json!("bad"))
+    );
+    assert_eq!(parts[1]["cut"], "Goes in circles");
+    assert_eq!((&parts[1]["state"], &parts[2]["state"]), (&json!("ok"), &json!("ok")));
+    assert_eq!((&parts[2]["line"], &parts[2]["cut"]), (&json!("ok"), &Value::Null));
+
+    // Ten open pages ask once.
+    assert_eq!(shop.stops(&app).await["reason"], stops["reason"]);
+    http.assert_sent_count(3);
+    assert_eq!(dns.asked.load(Ordering::Relaxed), 1);
+
+    // An AI client gets the same.
+    let token = AccessToken::issue(&shop.owner, "reader", TokenScope::Read).await?;
+    let question = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": { "name": "site_status", "arguments": { "site_id": shop.site.id } } });
+    let status = app
+        .post("/mcp")
+        .header("content-type", "application/json")
+        .header("accept", "application/json, text/event-stream")
+        .header("mcp-protocol-version", "2025-06-18")
+        .token(&token.plain_text)
+        .body(question.to_string())
+        .await
+        .json();
+    let told = &status["result"]["structuredContent"]["stops_at"];
+    assert_eq!(told["reason"], stops["reason"]["text"], "{status}");
+    assert_eq!(told["repair"], stops["reason"]["repair"]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_redirect_of_the_app_itself_is_no_matter_of_cloudflare(app: Application) -> laravel::Result<()> {
+    let shop = Shop::unreached(&app, 301).await?;
+    dns(&app, &["104.16.0.9"]);
+    let own = format!("https://{}/up", shop.site.domain);
+    let _http = client::fake()
+        .prevent_stray_requests()
+        .with(&format!("http://{}/up", shop.site.domain), sends(301, &own))
+        .with(&own, sends(301, &own));
+    let stops = shop.stops(&app).await;
+    assert_ne!(stops["reason"]["part"], "visitors", "{stops}");
+    assert_ne!(stops["parts"][1]["cut"], "Goes in circles");
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_record_to_another_server_is_named_with_what_to_change(app: Application) -> laravel::Result<()> {
+    let shop = Shop::unreached(&app, 404).await?;
+    dns(&app, &["198.51.100.7"]);
+    let _http = client::fake().prevent_stray_requests().with(
+        &format!("https://{}/up", shop.site.domain),
+        client::response().status(200),
+    );
+    let stops = shop.stops(&app).await;
+    assert_eq!(stops["parts"][1]["cut"], "Leads elsewhere");
+    assert_eq!(stops["reason"]["part"], "visitors");
+    let text = stops["reason"]["text"].as_str().unwrap();
+    assert!(
+        text.starts_with("Visitors land on another server.") && !text.contains("Cloudflare"),
+        "{text}"
+    );
+    let repair = stops["reason"]["repair"].as_str().unwrap();
+    assert!(repair.contains("points to 198.51.100.7. Change it to "), "{repair}");
+    Ok(())
+}
+
+/// The panel keeps this answer in its database, where a key has 255 characters.
+fn app_with_the_cache_of_a_panel() -> Application {
+    app::testing::configure().with_env("CACHE_STORE", "database").create()
+}
+
+#[laravel::test(app = app_with_the_cache_of_a_panel)]
+async fn the_longest_domain_has_an_answer_too(app: Application) -> laravel::Result<()> {
+    let mut shop = Shop::unreached(&app, 404).await?;
+    let label = "a".repeat(55);
+    let domain = format!("{label}.{label}.{label}.{label}.example.com");
+    update!(shop.site { domain }).await?;
+    let dns = dns(&app, &["198.51.100.7"]);
+    let _http = client::fake().with("https://*", client::response().status(200));
+    for asked in [1, 1] {
+        assert_eq!(shop.stops(&app).await["reason"]["part"], "visitors");
+        assert_eq!(dns.asked.load(Ordering::Relaxed), asked);
+    }
+    // Another health path is another question.
+    update!(shop.site { health_path: "/health" }).await?;
+    assert_eq!(shop.stops(&app).await["reason"]["part"], "visitors");
+    assert_eq!(dns.asked.load(Ordering::Relaxed), 2);
+    Ok(())
+}
+
+/// One record goes through Cloudflare, and an old one does not.
+#[laravel::test]
+async fn an_old_record_beside_cloudflare_is_the_only_wrong_one(app: Application) -> laravel::Result<()> {
+    let shop = Shop::unreached(&app, 404).await?;
+    dns(&app, &["104.16.0.9", "2001:db8::9"]);
+    let _http = client::fake().prevent_stray_requests().with(
+        &format!("https://{}/up", shop.site.domain),
+        client::response().status(200),
+    );
+    let stops = shop.stops(&app).await;
+    let text = stops["reason"]["text"].as_str().unwrap();
+    assert!(text.starts_with("Some visitors land on another server."), "{text}");
+    assert_eq!(
+        stops["reason"]["repair"],
+        "The AAAA record points to 2001:db8::9. Remove it."
+    );
+    Ok(())
+}
+
+/// An error of the app says enough, and a site that works has no such card at all.
+#[laravel::test]
+async fn nobody_looks_at_the_way_when_the_app_says_what_is_wrong(app: Application) -> laravel::Result<()> {
+    let mut shop = Shop::down().await?;
+    let dns = dns(&app, &["104.16.0.9"]);
+    let http = client::fake().prevent_stray_requests();
+    let runner = FakeRemote::new().install(&app);
+    runner.on_key("site.look", refused(shop.since));
+    assert_eq!(shop.stops(&app).await["reason"]["part"], "database");
+
+    update!(shop.site { status: SiteStatus::Up }).await?;
+    update!(HealthCheck::query().filter(HealthCheck::site_id.eq(shop.site.id)) { status_code: 200 }).await?;
+    assert_eq!(shop.stops(&app).await, Value::Null);
+    assert_eq!(dns.asked.load(Ordering::Relaxed), 0);
+    http.assert_nothing_sent();
     Ok(())
 }

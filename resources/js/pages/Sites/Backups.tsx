@@ -1,7 +1,7 @@
 import { Link, router, useForm } from '@inertiajs/react';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 
-import { notCovered, PlanDialog, suggested, suggestedWhy, type PlannedSite } from '@/components/BackupPlan';
+import { PlanDialog, suggested, suggestedWhy, type PlannedSite } from '@/components/BackupPlan';
 import {
     AgentButton,
     AgentNotice,
@@ -10,28 +10,29 @@ import {
     backupActive,
     canRestore,
     KeyButton,
-    KeyCard,
     useBackupDialogs,
     waitingFor,
 } from '@/components/Backups';
 import { Banner } from '@/components/Banner';
 import { FirstCopyCard, FirstCopyFailed } from '@/components/backups/FirstCopy';
-import { NoCopies, type NextStep } from '@/components/backups/NoCopies';
+import { AnswerCard } from '@/components/backups/AnswerCard';
+import { InEachBackup } from '@/components/backups/InEachBackup';
+import { NextBackup, NightsCard, ScheduleRow } from '@/components/backups/Nights';
+import type { NextStep } from '@/components/backups/NoCopies';
+import { RecoveryKeys } from '@/components/backups/RecoveryKeys';
 import { RestoreTest } from '@/components/backups/RestoreTest';
-import { FromNowOn, InTheCopy } from '@/components/backups/Safe';
-import { StateCard } from '@/components/backups/StateCard';
+import { leadOf, StateCard } from '@/components/backups/StateCard';
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { EmptyState } from '@/components/EmptyState';
 import { FormAlert } from '@/components/FormAlert';
-import { FoldedCard } from '@/components/Phone';
+import { Eye, Moon } from '@/components/icons';
 import { olderWords, RestoreCard, restoreMoving, restoreOpen } from '@/components/Restore';
 import { Time } from '@/components/Time';
 import { useLivePoll } from '@/hooks/useLivePoll';
-import { useRoomy } from '@/hooks/useWide';
-import { Context, FormLayout } from '@/layouts/FormLayout';
+import { FormLayout } from '@/layouts/FormLayout';
 import { NO_BACKUPS } from '@/lib/databaseChoice';
-import { databaseNames } from '@/lib/findings';
+import { placeName, planPlace } from '@/lib/backups';
 import { canMove } from '@/lib/motion';
 import { firstRunOf, safetyOf } from '@/lib/safety';
 import type { BackupKey } from '@/types/models';
@@ -103,8 +104,8 @@ export function BackupsPanel({
     if (!backups) {
         return (
             // As wide and as high as the first card, so nothing jumps.
-            <FormLayout aside={<span />}>
-                <Card aria-busy="true" className="min-h-[470px] sm:min-h-[377px]">
+            <FormLayout aside={null}>
+                <Card aria-busy="true" className="min-h-[430px] sm:min-h-[250px]">
                     <CardHeader title="Backups" icon="history" description="Reading the backups…" />
                 </Card>
             </FormLayout>
@@ -181,6 +182,8 @@ function LoadedPanel({
     const begun = last_good !== null;
     const keeper = disk && serverName && disk.server !== serverName ? disk.server : null;
 
+    const lead = leadOf(safety, backups);
+    const calm = begun && lead === 'backup';
     const backUp = (label: string, variant: 'primary' | 'default' | 'invisible') =>
         can_start &&
         canBackUp && (
@@ -198,43 +201,28 @@ function LoadedPanel({
                 {label}
             </Button>
         );
+    const openCopy = (id: string) => {
+        const found = known.find((backup) => backup.id === id);
+        if (found) ask('details', found);
+    };
+    const schedule =
+        canBackUp && !blocked && (begun || run) && run?.state !== 'making' ? (
+            on ? (
+                <NextBackup
+                    backups={backups}
+                    change={can_start && <ChangePlan siteId={siteId} siteName={siteName} backups={backups} />}
+                />
+            ) : (
+                (begun || run?.state === 'failed') && (
+                    <NoSchedule turnOn={turnOn} canStart={can_start} inFirstCard={begun && lead === 'schedule'} />
+                )
+            )
+        ) : null;
 
     return (
         <>
-            <FormLayout
-                aside={
-                    <>
-                        <KeyCard {...keyProps} />
-                        {backups.app_key === 'saved' && <AppKeyCard />}
-                        <Context icon="help" title="Good to know">
-                            <p>
-                                Once a week, at a quiet hour, Sokmo restores the newest copy into a database of its own
-                                on the server, counts what is in it and removes it. The site is not touched.
-                            </p>
-                            {/* Beside a copy, the page shows it. */}
-                            {!begun && <p>{notCovered}</p>}
-                        </Context>
-                    </>
-                }
-            >
+            <FormLayout aside={null}>
                 {begun && ready && backups.needs_agent && <AgentNotice servers={[backups.needs_agent]} />}
-                {begun && backups.app_key === 'server' && !run && <AppKeyNotice siteId={siteId} canSave={can_start} />}
-                {begun && backups.app_key === 'changing' && (
-                    <Banner
-                        folded
-                        tone="warn"
-                        icon="ssh-key"
-                        title="The server does not have the new app key yet."
-                        actions={
-                            <Button size="sm" variant="default" href={`/sites/${siteId}/environment`}>
-                                Open the environment
-                            </Button>
-                        }
-                    >
-                        The app may still encrypt with the old key, and Sokmo has only the new one. If the server is
-                        lost now, nobody can read what the old key encrypted. This ends when the server has the new key.
-                    </Banner>
-                )}
                 {(!begun || run) && backups.other_database && (
                     <Banner tone="bad" icon="database" title="Sokmo would copy another database.">
                         {backups.other_database}
@@ -282,38 +270,49 @@ function LoadedPanel({
                     <FirstCopyFailed
                         run={run}
                         plan={plan}
-                        actions={backUp('Try again', 'primary')}
+                        actions={(variant) => backUp('Try again', variant)}
                         canManage={can_manage}
                     />
                 ) : !begun ? (
-                    <NoCopies
-                        from={disk?.server ?? serverName ?? 'Your server'}
-                        what={domain}
-                        to={storage[0]?.name ?? null}
-                        toNote={storage[0]?.bucket ?? 'not connected yet'}
-                        lost={
-                            run?.state === 'stopped'
-                                ? 'The first copy was stopped. If this server is lost today, its data is lost with it.'
-                                : 'If this server is lost today, its data is lost with it.'
-                        }
+                    <FirstStep
+                        ready={storage.length > 0}
+                        stopped={run?.state === 'stopped'}
                         step={nextStep({ ready, backups, keyProps, on, turnOn, backUp })}
                     />
                 ) : (
-                    <>
-                        <StateCard
-                            safety={safety}
-                            backups={backups}
-                            known={known}
-                            onOpen={(id) => {
-                                const found = known.find((backup) => backup.id === id);
-                                if (found) ask('details', found);
-                            }}
-                            actions={
-                                <>
-                                    {canRestore(last_good, can_manage) && !last_good.restore_off && (
+                    <StateCard
+                        safety={safety}
+                        backups={backups}
+                        copy={last_good}
+                        actions={
+                            <>
+                                <Button
+                                    size="sm"
+                                    variant="default"
+                                    icon={Eye}
+                                    aria-haspopup="dialog"
+                                    onClick={() => ask('details', last_good)}
+                                >
+                                    View copy
+                                </Button>
+                                {last_good.restore_off ? (
+                                    // Sokmo opens these copies to test them, but a person brings one back.
+                                    <Button
+                                        size="sm"
+                                        variant="default"
+                                        icon="rollback"
+                                        aria-haspopup="dialog"
+                                        title={last_good.restore_off}
+                                        onClick={() => ask('hand', last_good)}
+                                    >
+                                        Restore by hand
+                                    </Button>
+                                ) : (
+                                    canRestore(last_good, can_manage) && (
                                         <Button
                                             size="sm"
                                             variant="default"
+                                            icon="rollback"
                                             aria-haspopup="dialog"
                                             disabled={Boolean(restoreBlocked)}
                                             title={restoreBlocked}
@@ -321,57 +320,46 @@ function LoadedPanel({
                                         >
                                             Restore
                                         </Button>
-                                    )}
-                                    {backUp('Back up now', safety === 'key' ? 'default' : 'primary')}
-                                </>
-                            }
-                            missing={
-                                safety === 'key' && keyProps.canDownload && <KeyButton first reload={keyProps.reload} />
-                            }
-                            byHand={
-                                last_good.restore_off && (
-                                    <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-line px-4 py-3 sm:px-5">
-                                        <p className="min-w-0 flex-[1_1_16rem] text-[12.5px] leading-relaxed text-pretty text-fg-2">
-                                            Sokmo opens copies of {databaseNames[last_good.program]} to test them. To
-                                            bring one back, you restore it by hand for now.
-                                        </p>
-                                        <Button
-                                            size="sm"
-                                            variant="default"
-                                            aria-haspopup="dialog"
-                                            className="ml-auto"
-                                            onClick={() => ask('hand', last_good)}
-                                        >
-                                            See how
-                                        </Button>
-                                    </div>
-                                )
-                            }
-                            test={
-                                <RestoreTest
-                                    siteId={siteId}
-                                    tests={tests}
-                                    planned={on}
-                                    canTest={can_start}
-                                    blocked={backups.needs_agent ? blocked : undefined}
-                                />
-                            }
-                        />
-                        <InTheCopy backups={backups} />
-                    </>
-                )}
-                {canBackUp && (begun || run?.state === 'failed') && !on && !blocked && (
-                    <PlanCard turnOn={turnOn} canStart={can_start} />
-                )}
-                {canBackUp && (begun || run) && on && !blocked && run?.state !== 'making' && (
-                    <FromNowOn
-                        backups={backups}
-                        change={<ChangePlan siteId={siteId} siteName={siteName} backups={backups} />}
+                                    )
+                                )}
+                                {/* Without the key none can start, and the button beside it is what helps. */}
+                                {hasKey && backUp('Back up now', calm && !blocked ? 'primary' : 'default')}
+                                {lead === 'key' && keyProps.canDownload && <KeyButton first reload={keyProps.reload} />}
+                                {lead === 'schedule' && canBackUp && can_start && turnOn.button('primary')}
+                                {lead === 'storage' && (
+                                    <Button size="sm" variant="primary" href="/storage">
+                                        Open Storage
+                                    </Button>
+                                )}
+                                {lead === 'environment' && can_start && (
+                                    <Button size="sm" variant="primary" href={`/sites/${siteId}/environment`}>
+                                        Open the environment
+                                    </Button>
+                                )}
+                            </>
+                        }
+                        test={
+                            <RestoreTest
+                                siteId={siteId}
+                                tests={tests}
+                                planned={on}
+                                canTest={can_start}
+                                blocked={backups.needs_agent ? blocked : undefined}
+                                lead={lead === 'test'}
+                            />
+                        }
                     />
                 )}
+                <NightsCard backups={backups} known={known} schedule={schedule} onOpen={openCopy} />
                 {rows.length > 0 && (
                     <Card as="section" aria-labelledby="site-backups-title" className="scroll-mt-3">
-                        <CardHeader id="site-backups-title" icon="history" title="Copies" description="Newest first" />
+                        <CardHeader
+                            id="site-backups-title"
+                            title="Copies"
+                            icon="history"
+                            description="Newest first"
+                            beside
+                        />
                         <BackupList backups={rows} canStop={can_start} onOpen={(backup) => ask('details', backup)} />
                         {total > rows.length && (
                             <p className="border-t border-line px-4 py-3 text-[12px] text-fg-muted">
@@ -384,10 +372,28 @@ function LoadedPanel({
                         )}
                     </Card>
                 )}
+                <InEachBackup backups={backups} />
+                <RecoveryKeys siteId={siteId} backups={backups} reload={keyProps.reload} />
             </FormLayout>
             {turnOn.dialog}
             {dialogs}
         </>
+    );
+}
+
+/** Before the first copy: the data is in one place only, with one step to do. */
+function FirstStep({ ready, stopped, step }: { ready: boolean; stopped: boolean; step: NextStep }) {
+    return (
+        <AnswerCard
+            id="no-copies-title"
+            tone="plain"
+            way={ready ? 'ready' : 'nowhere'}
+            title="No copies yet"
+            actions={step.action}
+        >
+            <p>{stopped && 'The first copy was stopped. '}If this server is lost today, its data is lost with it.</p>
+            <div className="text-fg-muted">{step.words}</div>
+        </AnswerCard>
     );
 }
 
@@ -471,11 +477,12 @@ function nextStep({
     }
     if (!can_start) return { words: 'Ask a deployer or admin of this team to turn on backups.' };
     if (on) {
+        const to = storage.find(({ id }) => id === backups.plan!.storage);
         return {
             words: (
                 <>
-                    The next copy comes <Time at={backups.plan!.next_run_at} mode="near" fallback="soon" />. You do not
-                    have to wait for it.
+                    The next copy {to ? `goes to ${placeName(to)}` : 'comes'}{' '}
+                    <Time at={backups.plan!.next_run_at} mode="near" fallback="soon" />. You do not have to wait for it.
                 </>
             ),
             action: backUp('Back up now', 'primary'),
@@ -484,8 +491,8 @@ function nextStep({
     return {
         words: (
             <>
-                Sokmo makes the first copy at once and opens it to see that it works. After that one every night, kept
-                for {turnOn.keep} days.
+                Sokmo sends the first copy to {turnOn.place} at once and opens it to see that it works. After that one
+                every night, kept for {turnOn.keep} days.
                 <FormAlert messages={turnOn.errors} />
             </>
         ),
@@ -493,7 +500,7 @@ function nextStep({
             <>
                 {backUp('Back up now', 'invisible')}
                 {turnOn.choose}
-                {turnOn.button}
+                {turnOn.button('primary')}
             </>
         ),
     };
@@ -513,61 +520,6 @@ function StopTest({ id }: { id: string }) {
         >
             Stop
         </Button>
-    );
-}
-
-/** The app encrypts with a key that its first deploy made on the server. */
-function AppKeyNotice({ siteId, canSave }: { siteId: string; canSave: boolean }) {
-    const form = useForm({});
-    const errors = form.errors as Record<string, string | undefined>;
-    return (
-        <Banner
-            folded
-            tone="warn"
-            icon="ssh-key"
-            title="The app key is only on the server."
-            detail={
-                errors.app_key && (
-                    <div className="mt-2">
-                        <FormAlert messages={[errors.app_key]} />
-                    </div>
-                )
-            }
-            actions={
-                canSave && (
-                    <Button
-                        size="sm"
-                        variant="default"
-                        loading={form.processing}
-                        loadingText="Saving"
-                        onClick={() => form.post(`/sites/${siteId}/app-key`, { preserveScroll: true })}
-                    >
-                        Save it in Sokmo
-                    </Button>
-                )
-            }
-        >
-            If the server is lost, nobody can read the encrypted data in a backup, such as two-factor secrets. Sokmo
-            also saves the key by itself after the next deploy.
-        </Banner>
-    );
-}
-
-function AppKeyCard() {
-    const roomy = useRoomy();
-    const words = 'A restored database needs it to read its encrypted data. Sokmo has a copy, encrypted.';
-    if (!roomy) {
-        return (
-            <FoldedCard icon="ssh-key" title="App key" line="Saved in Sokmo">
-                <p className="text-[13px] leading-relaxed text-fg-muted">{words}</p>
-            </FoldedCard>
-        );
-    }
-    return (
-        <Card as="section">
-            <CardHeader icon="ssh-key" title="App key saved" />
-            <p className="px-4 pb-4 text-[12.5px] leading-relaxed text-fg-muted">{words}</p>
-        </Card>
     );
 }
 
@@ -599,25 +551,24 @@ function ChangePlan({ siteId, siteName, backups }: { siteId: string; siteName: s
     );
 }
 
-/** No schedule yet. Turning it on with what Sokmo suggests is one press. */
 /** Turns the schedule on with what Sokmo suggests: one press, or a choice of one's own. */
 function useTurnOn(siteId: string, siteName: string, backups: SiteBackups) {
     const [choosing, setChoosing] = useState(false);
     const form = useForm({ sites: [siteId] });
     const { plan, storage, can_manage } = backups;
     const errors = form.errors as Record<string, string | undefined>;
-    const place = storage.find((option) => option.id === plan?.storage) ?? storage[0];
+    const place = planPlace(backups);
     // Never shorter than the last choice: that would delete older backups.
     const keep = Math.max(suggested.keep_days, plan?.keep_days ?? 0);
 
     function turnOn() {
-        form.transform((data) => ({ ...data, every: suggested.every, keep_days: keep, storage: place.id }));
+        form.transform((data) => ({ ...data, every: suggested.every, keep_days: keep, storage: place?.id }));
         form.put('/backup-plans', { preserveScroll: true, preserveState: true });
     }
 
     return {
         keep,
-        place: place?.name,
+        place: place && placeName(place),
         errors: [errors.plan, errors.storage, errors.keep_days],
         choose: (
             <Button
@@ -630,8 +581,8 @@ function useTurnOn(siteId: string, siteName: string, backups: SiteBackups) {
                 Choose
             </Button>
         ),
-        button: (
-            <Button size="sm" variant="primary" loading={form.processing} loadingText="Turning on" onClick={turnOn}>
+        button: (variant: 'primary' | 'default') => (
+            <Button size="sm" variant={variant} loading={form.processing} loadingText="Turning on" onClick={turnOn}>
                 Turn on daily backups
             </Button>
         ),
@@ -649,30 +600,35 @@ function useTurnOn(siteId: string, siteName: string, backups: SiteBackups) {
 type TurnOn = ReturnType<typeof useTurnOn>;
 
 /** There is a copy, but no schedule yet. */
-function PlanCard({ turnOn, canStart }: { turnOn: TurnOn; canStart: boolean }) {
+function NoSchedule({
+    turnOn,
+    canStart,
+    inFirstCard,
+}: {
+    turnOn: TurnOn;
+    canStart: boolean;
+    /** The first card has the button that turns it on. */
+    inFirstCard: boolean;
+}) {
     return (
-        <Card as="section" aria-labelledby="site-plan-title">
-            <CardHeader
-                id="site-plan-title"
-                icon="scheduler"
-                title="Backups do not run by themselves"
-                actions={
-                    canStart && (
-                        <>
-                            {turnOn.choose}
-                            {turnOn.button}
-                        </>
-                    )
-                }
-            />
-            <div className="flex flex-col gap-2 px-4 pb-4 text-[12.5px] leading-relaxed text-fg-muted">
-                <p>
-                    {canStart
-                        ? `Every day at night, kept for ${turnOn.keep} days in ${turnOn.place}. ${suggestedWhy}`
-                        : 'Ask a deployer or admin of this team to turn it on.'}
-                </p>
-                <FormAlert messages={turnOn.errors} />
-            </div>
-        </Card>
+        <ScheduleRow
+            icon={Moon}
+            title="Backups do not run by themselves"
+            actions={
+                canStart && (
+                    <>
+                        {turnOn.choose}
+                        {!inFirstCard && turnOn.button('default')}
+                    </>
+                )
+            }
+        >
+            <p>
+                {canStart
+                    ? `Sokmo suggests one every night, kept for ${turnOn.keep} days in ${turnOn.place}. ${suggestedWhy}`
+                    : 'Ask a deployer or admin of this team to turn it on.'}
+            </p>
+            <FormAlert messages={turnOn.errors} />
+        </ScheduleRow>
     );
 }

@@ -1,4 +1,5 @@
 mod access_token;
+mod account_rescue;
 mod audit_log;
 mod backup;
 mod backup_plan;
@@ -63,6 +64,7 @@ mod user;
 pub mod visitor_answer;
 
 pub use access_token::{AccessToken, AccessTokenPolicy, NewToken, TokenScope};
+pub use account_rescue::AccountRescue;
 pub use audit_log::{ABOUT_THE_PERSON, ActorType, AuditLog};
 pub use backup::{
     Backup, BackupKey, BackupKeyPolicy, BackupKind, BackupPart, BackupPolicy, BackupStatus, BackupTrigger, FirstTry,
@@ -77,7 +79,8 @@ pub use connect_token::ConnectToken;
 pub use daemon::{Daemon, DaemonKind, DaemonStatus};
 pub use database_monitor::DatabaseMonitor;
 pub use deployment::{
-    Deployment, DeploymentFactory, DeploymentPolicy, DeploymentStatus, DeploymentStep, StepStatus, Trigger,
+    Deployment, DeploymentFactory, DeploymentPolicy, DeploymentStatus, DeploymentStep, OUT_OF_REACH, StepStatus,
+    Trigger,
 };
 pub use deployment_change::{
     CommitSource, DeployCommit, DeploymentChange, FileCounts, KeyChange, KeyFact, PhpFact, SettingFacts,

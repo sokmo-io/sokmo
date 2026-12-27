@@ -35,6 +35,7 @@ mod start_backup;
 mod start_panel_update;
 mod switch_server_agent;
 mod sync_site_keys;
+mod tell_about_rescue;
 mod tidy_panel_copies;
 mod tune_server;
 
@@ -75,6 +76,7 @@ pub use start_backup::StartBackup;
 pub use start_panel_update::StartPanelUpdate;
 pub use switch_server_agent::SwitchServerAgent;
 pub use sync_site_keys::SyncSiteKeys;
+pub use tell_about_rescue::TellAboutRescue;
 pub use tidy_panel_copies::TidyPanelCopies;
 pub use tune_server::TuneServer;
 

@@ -414,7 +414,7 @@ function Refold({ count, onFold }: { count: number; onFold: () => void }) {
             className="tap-compact nums ml-2 inline-flex h-[18px] items-center gap-0.5 rounded-sm px-1.5 align-[1px] font-sans text-[11px] font-medium text-code-muted ring-1 ring-code-line ring-inset hover:text-code-fg"
         >
             ×{count}
-            <ChevronUp size={11} aria-hidden="true" />
+            <ChevronUp size={12} aria-hidden="true" />
         </button>
     );
 }
@@ -525,6 +525,7 @@ export const LogViewer = memo(function LogViewer({
     const scroller = useRef<HTMLDivElement>(null);
     const search = useRef<HTMLInputElement>(null);
     const pendingScroll = useRef<{ line: number; page: boolean } | null>(null);
+    const stopBringing = useRef<(() => void) | null>(null);
     const glide = useRef<HTMLDivElement>(null);
     const rowsBox = useRef<HTMLDivElement>(null);
 
@@ -674,9 +675,14 @@ export const LogViewer = memo(function LogViewer({
                     target.scrollIntoView({ block: 'center' });
                 }
             };
-            window.requestAnimationFrame(bring);
+            stopBringing.current?.();
+            const frame = window.requestAnimationFrame(bring);
             // Inertia restores the page's scroll once it has loaded; check again after it.
-            window.setTimeout(bring, 250);
+            const timer = window.setTimeout(bring, 250);
+            stopBringing.current = () => {
+                window.cancelAnimationFrame(frame);
+                window.clearTimeout(timer);
+            };
         }
     }
 
@@ -818,6 +824,8 @@ export const LogViewer = memo(function LogViewer({
         atEnd();
         check();
     }, [pick]);
+
+    useEffect(() => () => stopBringing.current?.(), []);
 
     // Runs after the rows a scroll needs are on the page.
     useLayoutEffect(() => {
@@ -1047,7 +1055,7 @@ export const LogViewer = memo(function LogViewer({
             ref={root}
             className={cn(
                 'relative flex min-w-0 flex-col overflow-hidden max-lg:[--touch-gutter:44px] pointer-coarse:[--touch-gutter:44px]',
-                flush ? 'rounded-b-[7px]' : 'card-face',
+                flush ? 'rounded-b-inner' : 'card-face',
                 className,
             )}
         >
@@ -1060,7 +1068,7 @@ export const LogViewer = memo(function LogViewer({
                 <label className="relative flex h-8 min-w-0 flex-[1_1_0] items-center sm:flex-[0_1_17rem] pointer-coarse:h-11">
                     <span className="sr-only">Search the log</span>
                     <Search
-                        size={13}
+                        size={14}
                         aria-hidden="true"
                         className="pointer-events-none absolute left-2 text-code-muted"
                     />
@@ -1101,7 +1109,7 @@ export const LogViewer = memo(function LogViewer({
                     title="Previous match · Shift+Enter"
                     className={cn(toolButton, !q && 'max-sm:hidden')}
                 >
-                    <ChevronUp size={15} aria-hidden="true" />
+                    <ChevronUp size={16} aria-hidden="true" />
                 </button>
                 <button
                     type="button"
@@ -1112,7 +1120,7 @@ export const LogViewer = memo(function LogViewer({
                     title="Next match · Enter"
                     className={cn(toolButton, !q && 'max-sm:hidden')}
                 >
-                    <ChevronDown size={15} aria-hidden="true" />
+                    <ChevronDown size={16} aria-hidden="true" />
                 </button>
 
                 <span aria-hidden="true" className="mx-1 h-4 w-px bg-code-line max-sm:hidden" />
@@ -1189,7 +1197,7 @@ export const LogViewer = memo(function LogViewer({
                         title={virtual ? 'Wrapping is off for logs this long' : 'Wrap long lines'}
                         className={cn(toolButton, 'max-sm:order-1', q && 'max-sm:hidden')}
                     >
-                        <WrapText size={15} aria-hidden="true" />
+                        <WrapText size={16} aria-hidden="true" />
                     </button>
                     <button
                         type="button"
@@ -1211,7 +1219,7 @@ export const LogViewer = memo(function LogViewer({
                         className={cn(toolButton, 'max-sm:order-1', q && 'max-sm:hidden')}
                     >
                         {copied ? (
-                            <Check size={14} strokeWidth={2} aria-hidden="true" className="text-success-fg" />
+                            <Check size={14} aria-hidden="true" className="text-success-fg" />
                         ) : (
                             <Copy size={14} aria-hidden="true" />
                         )}

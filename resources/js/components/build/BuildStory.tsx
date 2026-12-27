@@ -1,3 +1,4 @@
+import { tile } from '@/components/Tile';
 import { router } from '@inertiajs/react';
 import { useState, type ReactNode } from 'react';
 
@@ -5,6 +6,7 @@ import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
 import { CircleCheck, CircleX, Package, Stop, Warning } from '@/components/icons';
 import { PartMark } from '@/components/icons/Chips';
+import { GuideLink } from '@/components/GuideLink';
 import { StepButton } from '@/components/SiteStoryBanner';
 import { visitToast } from '@/components/Toast';
 import { formatMib } from '@/lib/build';
@@ -75,7 +77,7 @@ export function BuildStory({
                 <span
                     aria-hidden="true"
                     className={cn(
-                        'grid size-[34px] shrink-0 place-items-center rounded-lg',
+                        tile.md,
                         fine
                             ? 'bg-success-muted text-success-fg'
                             : down
@@ -86,7 +88,7 @@ export function BuildStory({
                     {fine ? <CircleCheck size={18} /> : <Warning size={18} />}
                 </span>
                 <div className="min-w-0">
-                    <h2 id="story-title" className="text-[14px] leading-5 font-semibold text-pretty text-fg">
+                    <h2 id="story-title" className="text-answer text-pretty text-fg">
                         {fine && newest ? (
                             <>
                                 The site is still live on{' '}
@@ -130,6 +132,7 @@ export function BuildStory({
                         </>
                     }
                     said={story.said}
+                    help={<GuideLink to="failed-deploy" className="mt-1.5" />}
                     actions={
                         <>
                             {canDeploy && ![story.step, ...story.more].some((step) => step?.kind === 'redeploy') && (
@@ -244,6 +247,7 @@ function Block({
     title,
     text,
     said,
+    help,
     picture,
     actions,
 }: {
@@ -251,6 +255,7 @@ function Block({
     text: ReactNode;
     /** The app's own words. */
     said?: string | null;
+    help?: ReactNode;
     picture?: ReactNode;
     actions?: ReactNode;
 }) {
@@ -268,6 +273,7 @@ function Block({
                         {said}
                     </p>
                 )}
+                {help}
             </div>
             {picture}
             {actions && (
@@ -356,7 +362,7 @@ function Part({ mark, name, note, open = false }: { mark: ReactNode; name: strin
     return (
         <div
             className={cn(
-                'flex min-w-0 flex-col items-center justify-center rounded-[10px] border px-2 pt-3.5 pb-3 text-center',
+                'flex min-w-0 flex-col items-center justify-center rounded-xl border px-2 pt-3.5 pb-3 text-center',
                 open ? 'border-dashed border-danger-line' : 'border-line-strong bg-raised',
             )}
         >

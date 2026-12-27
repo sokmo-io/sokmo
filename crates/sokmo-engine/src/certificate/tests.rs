@@ -4,6 +4,7 @@ use std::process::{Command, Stdio};
 use super::*;
 
 const OURS: &str = "203.0.113.7";
+const CLOUDFLARES: &str = "104.16.0.9";
 
 fn failed(problem: &str, said: &str) -> NoCertificate {
     NoCertificate {
@@ -16,7 +17,10 @@ fn failed(problem: &str, said: &str) -> NoCertificate {
 }
 
 fn obstacle(problem: &str, said: &str) -> Obstacle {
-    failed(problem, said).obstacle(|address| address.to_string() == OURS)
+    failed(problem, said).obstacle(
+        |address| address.to_string() == OURS,
+        |address| address.to_string() == CLOUDFLARES,
+    )
 }
 
 /// The sentences are those of Boulder, the program behind Let's Encrypt.
@@ -130,6 +134,16 @@ fn each_sentence_of_lets_encrypt_has_its_reason() {
         ),
         (
             "unauthorized",
+            &format!("{CLOUDFLARES}: Invalid response from {page}: 526"),
+            Obstacle::Cloudflare { status: Some(526) },
+        ),
+        (
+            "unauthorized",
+            &format!("{CLOUDFLARES}: Cannot negotiate ALPN protocol \"acme-tls/1\" for tls-alpn-01 challenge"),
+            Obstacle::Cloudflare { status: None },
+        ),
+        (
+            "unauthorized",
             &format!("{OURS}: Invalid response from {page}: 404"),
             Obstacle::WrongAnswer { status: Some(404) },
         ),
@@ -237,6 +251,8 @@ fn a_file_of_the_server_is_read_as_data_from_outside() {
         NoCertificate {
             name: "shop.example.com".into(),
             not_here: false,
+            cloudflare: None,
+            expired: false,
             tried: Some(1_700_000_000),
             next: Some(1_700_000_900),
             gave_up: false,
@@ -258,12 +274,47 @@ fn a_file_of_the_server_is_read_as_data_from_outside() {
         (known.tried, known.next, &known.problem, &known.said),
         (None, None, &None, &None)
     );
-    assert_eq!(known.obstacle(|_| true), Obstacle::NotHere);
+    assert_eq!(known.obstacle(|_| true, |_| false), Obstacle::NotHere);
 
     assert_eq!(NoCertificate::from_state("shop.example.com", ""), None);
     assert_eq!(NoCertificate::from_state("shop.example.com", "said=x"), None);
     let long = format!("here=yes\nsaid={}", "x".repeat(STATE_LIMIT));
     assert_eq!(NoCertificate::from_state("shop.example.com", &long), None);
+}
+
+/// The server asked for itself and Cloudflare answered. That is newer than what the authority said hours ago.
+#[test]
+fn an_answer_of_cloudflare_in_place_of_the_server_is_a_reason_of_its_own() {
+    let read = |file: &str| NoCertificate::from_state("shop.example.com", file).unwrap();
+    let why = |file: &str| read(file).obstacle(|_| false, |_| false);
+    let known = read("here=no\ncloudflare=526\nexpired=yes\nnext=1700000900\n");
+    assert!(known.not_here && known.expired);
+    assert_eq!(known.cloudflare, Some(526));
+    assert_eq!(
+        why("here=no\ncloudflare=526\n"),
+        Obstacle::Cloudflare { status: Some(526) }
+    );
+    let tried = |said: &str| format!("here=no\ncloudflare=525\ntried=1700000000\n{said}\n");
+    let through = Obstacle::Cloudflare { status: Some(525) };
+    assert_eq!(
+        why(&tried("type=connection\nsaid=198.51.100.4: Fetching http://x: Timeout")),
+        through
+    );
+    assert_eq!(why(&tried("type=")), through);
+    assert!(matches!(
+        why(&tried("type=caa\nsaid=CAA record for example.com prevents issuance")),
+        Obstacle::Caa { .. }
+    ));
+
+    for odd in ["", "x", "-1", "99", "600", "70000"] {
+        let known = read(&format!("here=no\ncloudflare={odd}\nexpired=maybe\n"));
+        assert_eq!((known.cloudflare, known.expired), (None, false), "{odd}");
+    }
+    let sent = NoCertificate {
+        cloudflare: Some(7),
+        ..NoCertificate::default()
+    };
+    assert_eq!(sent.cleaned().cloudflare, None);
 }
 
 #[test]
@@ -373,15 +424,106 @@ fn the_script_finds_the_reason_in_what_certbot_prints() {
     }
 }
 
+/// Only an answer that says it comes from Cloudflare counts, and only under the name itself.
+#[test]
+fn the_script_tells_cloudflare_from_another_server() {
+    let ask = |answer: &str| {
+        let script = format!(
+            "set -Eeuo pipefail\ntoken=0123abcd\ncurl() {{ printf '%b' '{answer}'; return ${{2:-0}}; }}\n{}\nleads_here shop.example.com",
+            part("leads_here() {", "\nreason() {")
+        );
+        bash(&script, "")
+    };
+    let at = "https://shop.example.com/.well-known/acme-challenge/0123abcd";
+    assert_eq!(ask(&format!("0123abcd\\n200 {at} -")), "shop.example.com\n");
+    assert_eq!(ask(&format!("0123abcd\\n200 {at} cloudflare")), "shop.example.com\n");
+    assert_eq!(ask(&format!("\\n525 {at} cloudflare")), "shop.example.com 525\n");
+    assert_eq!(ask(&format!("a page\\n200 {at} cloudflare")), "shop.example.com 200\n");
+    for other in [
+        format!("\\n404 {at} nginx"),
+        format!("\\n404 {at} "),
+        "\\n404 https://parking.example.net/ cloudflare".into(),
+        "\\n404 https://shop.example.com.parking.example.net/ cloudflare".into(),
+        "\\n000 http://shop.example.com/x ".into(),
+        String::new(),
+    ] {
+        assert_eq!(ask(&other), "", "{other}");
+    }
+}
+
+/// openssl is asked once for each certificate, and again when its last day is over. A file that it cannot read
+/// counts as before: it is there.
+#[test]
+fn the_script_knows_a_certificate_that_has_expired() {
+    let folder = state_folder("expired");
+    let run = |steps: &str| {
+        let script = format!(
+            "openssl() {{ echo asked >>\"$state/openssl\"; cat \"${{@: -1}}\"; }}\n\
+             date() {{ if [[ $1 == -d ]]; then tr -d ' ' <<<\"$2\" | grep -x '[0-9]*'; else command date \"$@\"; fi; }}\n\
+             now=1700000000\nif is_valid \"$name\"; then echo valid; else echo not; fi\n{steps}"
+        );
+        bash(&orders(&folder, &script), "")
+    };
+    let asked = || std::fs::read_to_string(folder.join("openssl")).map_or(0, |asked| asked.lines().count());
+    let pem = folder.join("shop.example.com.pem");
+    assert_eq!((run("").as_str(), asked()), ("not\n", 0), "there is none");
+    std::fs::write(&pem, "notAfter=1700000001\n").unwrap();
+    assert_eq!((run("").as_str(), asked()), ("valid\n", 1));
+    assert_eq!((run("").as_str(), asked()), ("valid\n", 1), "it is known");
+    // Somebody puts an older file back, and the date that was kept is still to come.
+    let restore = |text: &str, modified: u64| {
+        std::fs::write(&pem, text).unwrap();
+        let modified = std::time::UNIX_EPOCH + std::time::Duration::from_secs(modified);
+        std::fs::File::options()
+            .write(true)
+            .open(&pem)
+            .and_then(|file| file.set_modified(modified))
+            .unwrap();
+    };
+    restore("notAfter=1700000000\n", 1_690_000_000);
+    assert_eq!((run("").as_str(), asked()), ("not\n", 2), "the same size");
+    restore("notAfter=1700000001 \n", 1_690_000_000);
+    assert_eq!((run("").as_str(), asked()), ("valid\n", 3), "the same time");
+    restore("notAfter=1700000001 \n", 1_690_000_000);
+    assert_eq!((run("").as_str(), asked()), ("valid\n", 3), "the same file");
+    std::fs::write(folder.join("until/shop.example.com"), "odd; reboot\n").unwrap();
+    std::fs::write(&pem, "").unwrap();
+    assert_eq!(run(""), "not\n", "an empty file is none");
+    std::fs::write(&pem, "damaged\n").unwrap();
+    assert_eq!(run(""), "valid\n");
+
+    // What the panel shows then. An authority still says no here.
+    std::fs::write(&pem, "notAfter=1600000000\n").unwrap();
+    let said = run("here=\"$name 526\" order $name");
+    assert!(
+        said.contains("shop.example.com does not lead to this server: Cloudflare answers (526)"),
+        "{said}"
+    );
+    let text = std::fs::read_to_string(folder.join("why/shop.example.com")).unwrap();
+    let known = NoCertificate::from_state("shop.example.com", &text).unwrap();
+    assert_eq!(
+        (known.not_here, known.expired, known.cloudflare),
+        (true, true, Some(526))
+    );
+
+    // The record is on "DNS only" now, so it asks at once.
+    run("here=$name order $name");
+    let text = std::fs::read_to_string(folder.join("why/shop.example.com")).unwrap();
+    let known = NoCertificate::from_state("shop.example.com", &text).unwrap();
+    assert_eq!((known.not_here, known.expired, known.cloudflare), (false, true, None));
+    assert_eq!(known.problem.as_deref(), Some("caa"));
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
 /// Runs `order` for these names, with a certbot that says what the test wants. An authority says no to each name
 /// but `blog.example.com`.
 fn orders(folder: &std::path::Path, steps: &str) -> String {
-    let functions = part("minutes_since() {", "\n# Prints the name when it leads here.")
+    let functions = part("minutes_since() {", "\n# Prints the name when it leads here")
         + &part("reason() {", "\n# systemd does not tell about a change");
     // `stat -c` and `mv -T` are those of Linux, and this test also runs on a Mac.
     format!(
-        "set -Eeuo pipefail\numask 077\nstate={folder}\ncertificates={folder}\nname=shop.example.com\n\
-         stat() {{ perl -e 'print((stat($ARGV[0]))[9])' \"${{@: -1}}\"; }}\n\
+        "set -Eeuo pipefail\numask 077\nstate={folder}\ncertificates={folder}\nname=shop.example.com\nnow=$(date +%s)\n\
+         stat() {{ perl -e '@s = stat($ARGV[1]) or exit 1; print $ARGV[0] =~ /%s/ ? \"$s[9] $s[7]\" : $s[9]' \"$2\" \"${{@: -1}}\"; }}\n\
          mv() {{ shift; [[ ! -d $2 ]] || {{ echo 'mv: cannot overwrite a directory' >&2; return 1; }}; command mv -f \"$@\"; }}\n\
          certbot() {{ echo asked >>\"$state/asked\"\n\
          if [[ $* == *blog.example.com ]]; then echo x >\"$certificates/blog.example.com.pem\"; return 0; fi\n\
@@ -395,7 +537,112 @@ fn state_folder(test: &str) -> std::path::PathBuf {
     let folder = std::env::temp_dir().join(format!("sokmo-certificates-{test}-{}", std::process::id()));
     std::fs::create_dir_all(folder.join("tried")).unwrap();
     std::fs::create_dir_all(folder.join("why")).unwrap();
+    std::fs::create_dir_all(folder.join("until")).unwrap();
     folder
+}
+
+/// What failed while Cloudflare stood in front says nothing about the server that the name leads to now.
+#[test]
+fn a_name_that_leads_here_again_does_not_wait_for_its_old_failures() {
+    let folder = state_folder("again");
+    let run = |steps: &str| bash(&orders(&folder, steps), "");
+    let asked = || std::fs::read_to_string(folder.join("asked")).map_or(0, |asked| asked.lines().count());
+    let counted = || std::fs::read_to_string(folder.join("tried/shop.example.com")).unwrap();
+    let ago = |minutes: u32| {
+        format!(
+            "touch -d \"$(perl -MPOSIX -e 'print strftime(q(%Y-%m-%dT%H:%M:%SZ), gmtime(time - {minutes} * 60))')\" \"$state/tried/$name\"\n"
+        )
+    };
+    let next = || {
+        let text = std::fs::read_to_string(folder.join("why/shop.example.com")).unwrap();
+        let known = NoCertificate::from_state("shop.example.com", &text).unwrap();
+        (known.next.unwrap() - known.tried.unwrap()) / 60
+    };
+    std::fs::write(folder.join("shop.example.com.pem"), "expired").unwrap();
+    let (away, here) = ("here=\"$name 526\" order $name", "here=$name order $name");
+
+    // It tried in vain every six hours, the last time two minutes ago.
+    std::fs::write(folder.join("tried/shop.example.com"), "24\n").unwrap();
+    run(&format!("{}{away}", ago(361)));
+    assert_eq!((asked(), next()), (1, 360));
+    run(&format!("{}{away}\n{here}", ago(2)));
+    assert_eq!(asked(), 2, "at once");
+    assert_eq!(next(), 15, "and then as usual");
+    run(here);
+    assert_eq!(asked(), 2);
+
+    // The failures are from the time before Cloudflare. A look that finds it away asks nobody.
+    std::fs::write(folder.join("tried/shop.example.com"), "24\n").unwrap();
+    run(&format!("{}{away}", ago(16)));
+    assert_eq!((asked(), counted().as_str()), (2, "1\n"));
+    run(here);
+    assert_eq!((asked(), counted().as_str()), (3, "2\n"));
+
+    // One that comes and goes still leaves a quarter of an hour between two orders.
+    for _ in 0..3 {
+        run(&format!("{away}\n{here}"));
+    }
+    assert_eq!(asked(), 3);
+    run(&format!("{}{away}\n{here}", ago(14)));
+    assert_eq!(asked(), 3);
+    run(&format!("{}{here}", ago(15)));
+    assert_eq!(asked(), 4);
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// The kept end dates save a question to openssl, and nothing else depends on them.
+#[test]
+fn a_kept_end_date_that_is_damaged_stops_no_certificate() {
+    let folder = state_folder("until");
+    let state = folder.display();
+    let tools = folder.join("tools");
+    std::fs::create_dir_all(&tools).unwrap();
+    std::fs::create_dir_all(folder.join("gone")).unwrap();
+    // `exec mv -T` is that of Linux.
+    std::fs::write(tools.join("mv"), "#!/bin/sh\nshift\nexec /bin/mv -f \"$@\"\n").unwrap();
+    Command::new("chmod").arg("755").arg(tools.join("mv")).status().unwrap();
+    std::fs::write(folder.join("fullchain.pem"), "new certificate\n").unwrap();
+    std::fs::write(folder.join("privkey.pem"), "new key\n").unwrap();
+    let live = folder.join("live");
+    std::fs::create_dir_all(&live).unwrap();
+    std::os::unix::fs::symlink(&folder, live.join("shop.example.com")).unwrap();
+    let install = format!(
+        "set -Eeuo pipefail\nPATH={state}/tools:$PATH\nstate={state}\ncertificates={state}\nchgrp() {{ :; }}\n\
+         RENEWED_LINEAGE={state}/live/shop.example.com\nset -- install\n{}",
+        part("if [[ ${1:-} == install ]]; then", "\nminutes_since() {")
+    );
+    let main = part("mkdir -p \"$state/tried\"", "\n(umask 022");
+    let removes = part(
+        "        rm -f \"$certificates/$name.pem\"",
+        "\n        if [[ -e /etc/letsencrypt/renewal",
+    );
+    let pem = folder.join("shop.example.com.pem");
+    for damage in ["the folder of the name", "a file for all"] {
+        let until = folder.join("until");
+        if damage == "a file for all" {
+            std::fs::remove_dir_all(&until).unwrap();
+            std::fs::write(&until, "").unwrap();
+        } else {
+            std::fs::create_dir_all(until.join("shop.example.com/x")).unwrap();
+        }
+        bash(&install, "");
+        assert_eq!(
+            std::fs::read_to_string(&pem).unwrap(),
+            "new certificate\nnew key\n",
+            "{damage}"
+        );
+        let said = bash(
+            &orders(
+                &folder,
+                &format!("{main}\necho begins\n{removes}\necho reached the end"),
+            ),
+            "",
+        );
+        assert!(said.starts_with("begins\n"), "{damage}: {said}");
+        assert!(said.ends_with("reached the end\n"), "{damage}: {said}");
+        assert!(!pem.exists(), "{damage}");
+    }
+    std::fs::remove_dir_all(&folder).unwrap();
 }
 
 /// Saving a reason is a service to the reader. A certificate never waits for it.

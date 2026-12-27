@@ -3,6 +3,8 @@
 //! Verify first, then parse: [`verify_signature`] on the raw body bytes exactly as received, then [`parse_event`]
 //! with the `X-GitHub-Event` header and the same bytes.
 
+use std::collections::BTreeMap;
+
 use hmac::{Hmac, Mac};
 use serde::Deserialize;
 use sha2::Sha256;
@@ -440,6 +442,9 @@ pub struct Installation {
     pub repository_selection: String,
     /// The app's ID.
     pub app_id: u64,
+    /// What the account allowed the app, such as `contents` to `read`.
+    #[serde(default)]
+    pub permissions: BTreeMap<String, String>,
 }
 
 /// A repository listed on an `installation` event.

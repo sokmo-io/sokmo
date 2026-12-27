@@ -53,6 +53,7 @@ pub(super) fn site_values(site: &SiteTarget) -> Vec<(&'static str, String)> {
         ("protection_app", app),
         ("protection_places", places),
         ("names", names),
+        ("challenge", CHALLENGE.into()),
         ("redirects", redirects),
         ("arrival", arrival),
         ("arrival_headers", headers),
@@ -96,7 +97,8 @@ fn arrival(site: &SiteTarget) -> [String; 2] {
     }
 }
 
-/// Certificate authorities ask here, also for a name that has no certificate yet.
+/// Certificate authorities ask here, also for a name that has no certificate yet. They ask on port 80, but a proxy
+/// in front can send them to HTTPS, so every server has it. With `^~` nothing else in a server comes before it.
 const CHALLENGE: &str = "    location ^~ /.well-known/acme-challenge/ {
         js_header_filter sokmo.quiet;
         default_type text/plain;
@@ -233,6 +235,8 @@ fn site_block(answer: &SiteAnswer<'_>) -> Result<(String, String), VisitorsError
     let (_, block) = answer.file.split_once("\nserver {\n").ok_or(VisitorsError::SiteFile)?;
     let (block, _) = block.split_once("\n}\n").ok_or(VisitorsError::SiteFile)?;
     let domain = &answer.site.domain;
+    // The server around it has its own.
+    let block = block.replace(CHALLENGE, "");
     let block: String = block
         .lines()
         .filter(|line| {
@@ -268,8 +272,8 @@ fn site_block(answer: &SiteAnswer<'_>) -> Result<(String, String), VisitorsError
 fn redirect(from: &str, domain: &str) -> String {
     format!(
         "\n# To {domain}, keeping the path and query.\nserver {{\n    listen 443 ssl;\n    listen [::]:443 ssl;\n    \
-         server_name {from};\n\n    location / {{\n        js_header_filter sokmo.quiet;\n        \
-         add_header Cache-Control no-cache;\n        return 301 https://{domain}$request_uri;\n    }}\n}}\n"
+         server_name {from};\n\n{CHALLENGE}    location / {{\n        js_header_filter sokmo.quiet;\n        \
+         add_header Cache-Control no-cache;\n        return 301 https://{domain}$request_uri;\n    }}\n{EMPTY_ERROR}}}\n"
     )
 }
 
@@ -299,6 +303,34 @@ mod tests {
         assert_eq!(of(&forwarded("", "$host")), of(MAIN));
     }
 
+    /// `scripts/test-web-server.sh` and `scripts/test-agent-php-sites.sh` show on a real server what each one is for.
+    #[test]
+    fn the_main_file_keeps_what_a_visitor_misses_first() {
+        for (line, without) in [
+            (
+                "ssl_reject_handshake on;",
+                "a name whose site is gone still answers, with the certificate that stays for an hour",
+            ),
+            ("proxy_buffer_size 32k;", "an app that sets many cookies answers 502"),
+            (
+                "fastcgi_buffer_size 32k;",
+                "a PHP app that sets many cookies answers 502",
+            ),
+            (
+                "server_names_hash_bucket_size 512;",
+                "Nginx does not start with a long name",
+            ),
+            (
+                "server_names_hash_max_size 16384;",
+                "Nginx warns, and later refuses, with hundreds of sites",
+            ),
+            ("text/javascript mjs;", "a browser refuses to run an .mjs file"),
+        ] {
+            let found = MAIN.lines().filter(|have| have.trim() == line).count();
+            assert_eq!(found, 1, "Without `{line}`, {without}.");
+        }
+    }
+
     #[test]
     fn the_provision_script_writes_the_same_main_file() {
         let script = include_str!("../../../../ops/provision/07-nginx.sh");
@@ -306,6 +338,19 @@ mod tests {
         let (block, _) = rest.split_once("# END NGINX CONFIG\n").unwrap();
         let (_, config) = block.split_once("<<'EOF' && changed=1\n").unwrap();
         assert_eq!(config.strip_suffix("EOF\n").unwrap(), MAIN);
+    }
+
+    /// The panel's own name, and the domains of status pages.
+    #[test]
+    fn the_installer_answers_a_certificate_authority_in_every_server() {
+        let script = include_str!("../../../../ops/install.sh");
+        let (_, rest) = script.split_once("\nnginx_site() {\n").unwrap();
+        let (file, _) = rest.split_once("\nEOF\n").unwrap();
+        let servers: Vec<_> = file.split("\nserver {\n").skip(1).collect();
+        assert_eq!(servers.len(), 4);
+        for server in servers {
+            assert_eq!(server.matches(CHALLENGE).count(), 1, "{server}");
+        }
     }
 
     #[test]

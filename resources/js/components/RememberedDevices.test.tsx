@@ -56,8 +56,8 @@ it('signs out one device, or all of them after a question', () => {
         ),
     );
     const rows = document.querySelectorAll('li');
-    expect(rows[0].textContent).toContain('this device');
-    expect(rows[1].textContent).not.toContain('this device');
+    expect(rows[0].textContent).toContain('This device');
+    expect(rows[1].textContent).not.toContain('This device');
 
     act(() => rows[1].querySelector('button')!.click());
     expect(remove).toHaveBeenCalledExactlyOnceWith('/settings/security/devices/b', expect.anything());

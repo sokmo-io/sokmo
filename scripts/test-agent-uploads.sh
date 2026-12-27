@@ -605,8 +605,8 @@ cost() {
     # Each comes once at every place, so that a server which gets slower or faster favours none.
     for mode in off watch on on off watch watch on off; do
         protect 1 "$(settings "$mode")" >/dev/null
-        # The first requests after a reload fill the memory of PHP.
-        for _ in {1..40}; do get 1 /who -o /dev/null; done
+        # The first requests after a reload fill the memory of PHP. The reload can close one of them, see `visit`.
+        for _ in {1..40}; do get 1 /who -o /dev/null || true; done
         saves 1 /photo photo good.png
         echo "$mode $(measure)" | tee -a "$work/cost" | sed 's/^/       /'
     done

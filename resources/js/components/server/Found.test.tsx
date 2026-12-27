@@ -56,6 +56,19 @@ it('says what happens to each program in plain words', () => {
     expect(whatHappens({ ...mysql, ports: [], effect: 'stays' })).toContain('as now');
 });
 
+it('names the port that is in the way, and what needs it', () => {
+    const proxy: FoundProgram = { name: 'haproxy', kind: 'other', running: true, ports: [443], effect: 'in_the_way' };
+    expect(whatHappens({ ...proxy, blocks: [443] })).toBe('It has port 443, which the web server of Sokmo needs.');
+    // Only its own server reaches it.
+    expect(whatHappens({ ...proxy, ports: [], blocks: [5432] })).toBe('It has port 5432, which PostgreSQL needs.');
+    expect(whatHappens({ ...proxy, ports: [80, 443, 5432], blocks: [80, 443, 5432] })).toBe(
+        'It has the ports 80 and 443, which the web server of Sokmo needs, and port 5432, which PostgreSQL needs.',
+    );
+    expect(whatHappens({ ...mysql, name: 'postgresql', ports: [5432], effect: 'in_the_way' })).toBe(
+        'Sokmo does not take over a database, so this server cannot be set up.',
+    );
+});
+
 it('marks the program that started after the last answer', () => {
     const page = show('app_database', mysql, { ...nginx, new: true });
     const rows = [...page.box.querySelectorAll('li')].map((row) => row.textContent);

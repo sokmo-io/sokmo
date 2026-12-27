@@ -616,7 +616,16 @@ async fn the_main_domain_changes_only_after_the_new_one_answered(app: Applicatio
     assert_eq!(site.environment.as_deref(), Some(&environment));
 
     // The restart in `apply` has to find the new file.
-    assert_eq!(shop.runner.keys(), ["agent.version", "site.env", "site.apply"]);
+    assert_eq!(
+        shop.runner.keys(),
+        [
+            "site.app_key",
+            "agent.version",
+            "site.app_key",
+            "site.env",
+            "site.apply"
+        ]
+    );
     assert_eq!(shop.sent("site.env"), [environment]);
     assert!(shop.sent("site.apply")[0].contains(&format!(r#""domain":"{NEW}""#)));
     assert_eq!(shop.health.requests().last().unwrap(), &format!("https://{NEW}/up"));

@@ -5,7 +5,7 @@ use laravel::model::update;
 use laravel::testing::prelude::*;
 use totp_rs::{Builder, Secret};
 
-fn code_for(secret: &str, time: u64) -> String {
+pub(crate) fn code_for(secret: &str, time: u64) -> String {
     Builder::new()
         .with_secret(Secret::try_from_base32(secret).unwrap_or_else(|_| Secret::from(Vec::new())))
         .build()
@@ -16,7 +16,7 @@ fn code_for(secret: &str, time: u64) -> String {
 #[path = "../../database/migrations/2026_12_25_000571_end_unfinished_authenticator_setups.rs"]
 mod unfinished_setups;
 
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     laravel::now().timestamp().as_second().try_into().unwrap()
 }
 

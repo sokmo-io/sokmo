@@ -24,6 +24,9 @@ RuntimeDirectoryMode=0700
 # and memory that it does not use is not taken.
 ExecStart=/usr/sbin/php-fpm{{php}} -d opcache.memory_consumption=256 -d opcache.max_accelerated_files=20000 --nodaemonize --force-stderr --fpm-config /etc/systemd/system/{{site}}-web.conf
 {{uploads_reload}}ExecReload=/bin/kill -USR2 $MAINPID
+# PHP loses a SIGQUIT that comes at the end of a reload, and systemd sends it once and then waits 30 s. So this asks
+# until PHP is gone, and only while PHP listens to the signal (SigCgt): before that, SIGQUIT breaks off its start.
+ExecStop=-/usr/bin/timeout 12 /usr/bin/dash -c 'while test -e /proc/$MAINPID/status; do if grep -q "^SigCgt.*[4-7c-f]$$" /proc/$MAINPID/status; then kill -QUIT $MAINPID; fi; sleep 0.1; done'
 {{uploads_stop}}Restart=always
 RestartSec=5
 RestartSteps=5

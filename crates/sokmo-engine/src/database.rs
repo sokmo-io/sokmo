@@ -162,6 +162,17 @@ pub fn database_name(site_id: u64) -> String {
     format!("site_{site_id}")
 }
 
+/// The first agent that makes every new database of a site in UTF-8. See [`IN_UTF8`].
+pub const UTF8_AGENT: (u64, u64, u64) = (0, 17, 0);
+
+/// The end of a `CREATE DATABASE` for `\gexec`, so that the new one is in UTF-8 on every server. A cluster that was made
+/// with `LANG=C` is in SQL_ASCII, and its new databases would be too. Only a copy of `template0` may have another
+/// encoding, and a locale fits only some of them: `C.UTF-8` is part of Ubuntu. A cluster in UTF-8 copies `template1`
+/// as always, with its locale and all that a person added there. `ops/install.sh` has the same.
+pub const IN_UTF8: &str = "CASE WHEN EXISTS (SELECT FROM pg_database \
+    WHERE datname = 'template1' AND pg_encoding_to_char(encoding) = 'UTF8') THEN '' \
+    ELSE ' TEMPLATE template0 ENCODING ''UTF8'' LOCALE_PROVIDER libc LOCALE ''C.UTF-8''' END";
+
 /// Creates the role and database `name` (the role owns the database) and sets the role's password,
 /// as the `postgres` superuser. The role carries `owner` in its comment, so a second run for the same
 /// site carries on where the first stopped, while a role or database of that name that Sokmo did not
@@ -182,7 +193,7 @@ SET log_min_error_statement = 'panic';
 SET pg_stat_statements.track = 'none';
 SET password_encryption = 'scram-sha-256';
 {guard}
-SELECT format('CREATE DATABASE %I OWNER %I', '{name}', '{name}') WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = '{name}')\gexec
+SELECT format('CREATE DATABASE %I OWNER %I', '{name}', '{name}') || {IN_UTF8} WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = '{name}')\gexec
 REVOKE ALL ON DATABASE "{name}" FROM PUBLIC;
 GRANT ALL ON DATABASE "{name}" TO "{name}";
 ALTER ROLE "{name}" WITH LOGIN PASSWORD '{password}';
@@ -479,6 +490,7 @@ WITH tables AS MATERIALIZED (
 SELECT json_build_object(
     'version', current_setting('server_version_num')::int / 10000,
     'bytes', pg_database_size(current_database()),
+    'encoding', current_setting('server_encoding'),
     'connections', (SELECT count(*) FROM pg_stat_activity
         WHERE datname = current_database() AND state = 'active' AND pid <> pg_backend_pid()),
     'tables', (SELECT count(*) FROM tables),
@@ -495,18 +507,25 @@ pub const LOCKED: &str = "due to lock timeout";
 /// Fixed read-only site report. Laravel for Rust and Laravel PHP name and type some queue columns
 /// differently, so it looks at them first. Only PostgreSQL 16 and later can check JSON without an
 /// error. For 15 it takes the names out of the text, and leaves out one with an escaped character.
+/// An app can have one of the two tables only, and a table `jobs` can be something else, such as a job board. The
+/// report reads nothing in the place of a table that is not there.
 pub const QUEUE: &str = r#"BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY;
 SET LOCAL lock_timeout = '3s';
 SET LOCAL statement_timeout = '12s';
 SET LOCAL search_path = pg_catalog;
 SET LOCAL TIME ZONE 'UTC';
-SELECT to_regclass('public.jobs') IS NOT NULL AND to_regclass('public.failed_jobs') IS NOT NULL AS ready \gset
-\if :ready
-SELECT CASE WHEN created.atttypid = 'timestamptz'::regtype OR created.atttypid = 'timestamp'::regtype
-        THEN 'created_at' ELSE 'to_timestamp(created_at)' END AS created,
+SELECT waiting.there OR failed.there AS ready,
+    array_to_json(array_remove(ARRAY[CASE WHEN NOT waiting.there THEN 'jobs' END,
+        CASE WHEN NOT failed.there THEN 'failed_jobs' END], NULL)) AS missing,
+    CASE WHEN waiting.there THEN 'public.jobs' ELSE '(SELECT NULL::text AS queue, NULL::int AS reserved_at,
+        now() AS created_at WHERE false) none' END AS jobs,
+    CASE WHEN failed.there THEN 'public.failed_jobs' ELSE '(SELECT 0 AS id, NULL::text AS queue, NULL::text AS payload,
+        NULL::text AS error, now() AS failed_at WHERE false) none' END AS failures,
+    CASE WHEN waiting.there AND NOT waiting.dated THEN 'to_timestamp(created_at)' ELSE 'created_at' END AS created,
     CASE WHEN 'job_id' = ANY (failed.names) THEN 'job_id::text'
         WHEN 'uuid' = ANY (failed.names) THEN 'coalesce(uuid::text, id::text)' ELSE 'id::text' END AS job,
     CASE WHEN 'exception' = ANY (failed.names) THEN 'exception' ELSE 'error' END AS error,
+    CASE WHEN 'connection' = ANY (failed.names) THEN 'left(connection::text, 1024)' ELSE 'NULL::text' END AS came,
     CASE WHEN current_setting('server_version_num')::int >= 160000
         THEN $$CASE WHEN pg_input_is_valid(payload, 'jsonb') THEN payload::jsonb END$$
         ELSE $$jsonb_build_object(
@@ -514,42 +533,58 @@ SELECT CASE WHEN created.atttypid = 'timestamptz'::regtype OR created.atttypid =
                 '"(?:displayName|display_name)"\s*:\s*("(?:[^"\\[:cntrl:]]|\\["\\/bfnrt])*")'))[1]::jsonb,
             'job', (regexp_match(payload,
                 '"job"\s*:\s*("(?:[^"\\[:cntrl:]]|\\["\\/bfnrt])*")'))[1]::jsonb)$$ END AS data
-FROM pg_attribute created, (
-    SELECT array_agg(attname::text) AS names FROM pg_attribute
-    WHERE attrelid = to_regclass('public.failed_jobs') AND attnum > 0 AND NOT attisdropped
-) failed
-WHERE created.attrelid = to_regclass('public.jobs') AND created.attname = 'created_at' \gset
+FROM (
+    SELECT coalesce(array_agg(attname::text) @> '{queue,reserved_at,created_at}', false) AS there,
+        coalesce(bool_or(attname = 'created_at' AND atttypid IN ('timestamptz'::regtype, 'timestamp'::regtype)), false)
+            AS dated
+    FROM pg_attribute WHERE attrelid = to_regclass('public.jobs') AND attnum > 0 AND NOT attisdropped
+) waiting, (
+    -- The names of a table that is not Laravel's own must not reach the question.
+    SELECT there, CASE WHEN there THEN names END AS names
+    FROM (
+        SELECT names, coalesce(names @> '{id,queue,payload,failed_at}' AND names && '{exception,error}', false) AS there
+        FROM (
+            SELECT array_agg(attname::text) AS names FROM pg_attribute
+            WHERE attrelid = to_regclass('public.failed_jobs') AND attnum > 0 AND NOT attisdropped
+        ) columns
+    ) checked
+) failed \gset
+\if :ready
 WITH jobs AS (
     SELECT queue, count(*) FILTER (WHERE reserved_at IS NULL) AS pending,
         count(reserved_at) AS reserved, min(:created) FILTER (WHERE reserved_at IS NULL) AS oldest
-    FROM public.jobs GROUP BY queue
+    FROM :jobs GROUP BY queue
 ), failures AS (
-    SELECT queue, count(*) AS failed FROM public.failed_jobs GROUP BY queue
+    SELECT queue, count(*) AS failed FROM :failures GROUP BY queue
 ), counts AS (
     SELECT queue, coalesce(pending, 0) AS pending, coalesce(reserved, 0) AS reserved,
         coalesce(failed, 0) AS failed,
         CASE WHEN oldest IS NOT NULL THEN greatest(0, extract(epoch FROM now() - oldest)::bigint) END AS oldest_seconds
     FROM jobs FULL JOIN failures USING (queue) ORDER BY queue
 ), recent AS MATERIALIZED (
-    SELECT id, :job AS job_id, queue, failed_at, left(:error, 8192) AS error,
+    SELECT id, :job AS job_id, :came AS connection, queue, failed_at, left(:error, 8192) AS error,
         CASE WHEN octet_length(payload) <= 1048576 THEN :data END AS data
-    FROM public.failed_jobs ORDER BY failed_at DESC, id DESC LIMIT 50
+    FROM :failures ORDER BY failed_at DESC, id DESC LIMIT 50
 ), details AS (
-    SELECT job_id, queue, failed_at::timestamptz AS failed_at, error,
+    SELECT job_id, connection, queue, failed_at::timestamptz AS failed_at, error,
         left(coalesce(
             CASE WHEN jsonb_typeof(data->'displayName') = 'string' THEN data->>'displayName' END,
             CASE WHEN jsonb_typeof(data->'display_name') = 'string' THEN data->>'display_name' END,
             CASE WHEN jsonb_typeof(data->'job') = 'string' THEN data->>'job' END,
             'Unknown job'), 512) AS name
     FROM recent ORDER BY failed_at DESC, id DESC
+), origins AS (
+    SELECT DISTINCT :came AS connection, queue FROM :failures LIMIT 51
 ), report AS MATERIALIZED (
-    SELECT json_build_object('state', 'ready',
+    SELECT json_build_object('state', 'ready', 'missing_tables', :'missing'::json,
+        'origins', ARRAY(SELECT row_to_json(o) FROM origins o),
         'queues', ARRAY(SELECT row_to_json(c) FROM counts c),
         'failed', ARRAY(SELECT row_to_json(d) FROM details d))::text AS body
 )
 SELECT substr(body, pos, 3000) FROM report, generate_series(1, length(body), 3000) pos ORDER BY pos;
 \else
-SELECT json_build_object('state', 'missing', 'queues', json_build_array(), 'failed', json_build_array());
+SELECT json_build_object('state', 'missing', 'missing_tables', :'missing'::json, 'queues', json_build_array(),
+    'failed', json_build_array());
 \endif
 COMMIT;
 "#;

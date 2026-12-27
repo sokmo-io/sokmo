@@ -1,5 +1,6 @@
+import { tile } from '@/components/Tile';
 import { router, useForm } from '@inertiajs/react';
-import { useRef, useState, type FormEvent } from 'react';
+import { useRef, useState, type ComponentPropsWithRef, type FormEvent } from 'react';
 
 import { ActionBar } from '@/components/ActionBar';
 import { Button } from '@/components/Button';
@@ -13,8 +14,9 @@ import { Icon } from '@/components/Icon';
 import { Pencil, Plus, Trash } from '@/components/icons';
 import { Menu } from '@/components/Menu';
 import { PageHeader } from '@/components/PageHeader';
+import { PasswordInput } from '@/components/PasswordInput';
 import { Fact, Facts, PhoneRow } from '@/components/Phone';
-import { StatusChip } from '@/components/SettingsNav';
+import { StatusPill } from '@/components/Badge';
 import { Time } from '@/components/Time';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { useShownBusy } from '@/hooks/useShownBusy';
@@ -74,6 +76,7 @@ export default function StorageIndex({ connections, can_manage }: StorageIndexPa
                                 art="storage"
                                 title="No storage connected"
                                 level="h3"
+                                guide={can_manage && 'storage'}
                                 action={
                                     can_manage && (
                                         <EmptyStateAction onClick={() => setEditing('new')}>
@@ -186,17 +189,18 @@ function ConnectionRow({
         <span
             aria-hidden="true"
             className={cn(
-                'grid size-7 shrink-0 place-items-center rounded-md border',
+                tile.sm,
+                'border',
                 failed ? 'border-transparent bg-danger-muted text-danger-fg' : 'border-line bg-raised text-fg-2',
             )}
         >
-            <Icon name="backup" size={14} />
+            <Icon name="backup" size={16} />
         </span>
     );
     const chip = (
-        <StatusChip tone={!connection.tested_at ? 'muted' : failed ? 'bad' : 'ok'}>
-            {!connection.tested_at ? 'not tested' : failed ? 'failed' : 'works'}
-        </StatusChip>
+        <StatusPill tone={!connection.tested_at ? 'neutral' : failed ? 'bad' : 'ok'}>
+            {!connection.tested_at ? 'Not tested' : failed ? 'Failed' : 'Works'}
+        </StatusPill>
     );
     const bucket = connection.bucket + (connection.prefix ? `/${connection.prefix}` : '');
     const test = (
@@ -387,7 +391,7 @@ function ConnectionDialog({ editing, onClose }: { editing: StorageConnection | '
             open={editing !== null}
             onClose={onClose}
             locked={busy}
-            className="w-[min(560px,calc(100vw-2rem))]"
+            size="lg"
             title={connection ? `Edit ${connection.name}` : 'Connect a bucket'}
             description={
                 connection
@@ -481,23 +485,24 @@ function ConnectionForm({
         props: Partial<Parameters<typeof TextInput>[0]> = {},
     ) => (
         <Field label={label} hint={hint} error={form.errors[field]} className="min-w-0">
-            {({ id, describedBy, invalid }) => (
-                <TextInput
-                    id={id}
-                    mono
-                    aria-describedby={describedBy}
-                    aria-invalid={invalid}
-                    value={form.data[field]}
-                    onChange={(event) => {
+            {({ id, describedBy, invalid }) => {
+                const all: ComponentPropsWithRef<typeof TextInput> = {
+                    id,
+                    mono: true,
+                    'aria-describedby': describedBy,
+                    'aria-invalid': invalid,
+                    value: form.data[field],
+                    onChange: (event) => {
                         form.setData(field, event.target.value);
                         if (form.errors[field]) form.clearErrors(field);
-                    }}
-                    autoComplete="off"
-                    autoCapitalize="none"
-                    spellCheck={false}
-                    {...props}
-                />
-            )}
+                    },
+                    autoComplete: 'off',
+                    autoCapitalize: 'none',
+                    spellCheck: false,
+                    ...props,
+                };
+                return field === 'secret_key' ? <PasswordInput what="secret key" {...all} /> : <TextInput {...all} />;
+            }}
         </Field>
     );
 
@@ -557,7 +562,6 @@ function ConnectionForm({
                     { maxLength: 256 },
                 )}
                 {input('secret_key', 'Secret key', connection ? 'Leave it empty to keep the current one.' : undefined, {
-                    type: 'password',
                     autoComplete: 'new-password',
                     maxLength: 256,
                 })}

@@ -234,6 +234,7 @@ export function TimeStrip({
         <Card as="section" aria-labelledby={`${hint}-title`}>
             <CardHeader
                 id={`${hint}-title`}
+                icon="clock"
                 title="When"
                 beside
                 description={
@@ -369,7 +370,7 @@ function Told({ bar, label, deploys }: { bar: StripBar; label: string; deploys: 
             <span className="font-medium whitespace-nowrap">{label}</span>
             {deploys.map(({ sha, at }) => (
                 <span key={`${at}${sha}`} className="mt-0.5 flex items-center gap-1.5 text-[11px] text-fg-muted">
-                    <Rocket size={11} aria-hidden="true" />
+                    <Rocket size={12} aria-hidden="true" />
                     <span className="font-mono">{sha}</span> went live
                 </span>
             ))}

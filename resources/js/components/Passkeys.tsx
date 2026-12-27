@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 
 import { ActionBar } from '@/components/ActionBar';
 import { Button } from '@/components/Button';
-import { Card, CardHeader } from '@/components/Card';
+import { Card, CardHeader, CardBody } from '@/components/Card';
 import { Dialog } from '@/components/Dialog';
 import { Field, TextInput } from '@/components/Field';
 import { PasswordInput } from '@/components/PasswordInput';
@@ -34,7 +34,7 @@ export function Passkeys({ keys, keepLast }: { keys: SavedPasskey[]; keepLast: b
             <CardHeader id="passkeys-title" title="Passkeys" icon="token" description={`${keys.length} of 10`}>
                 {keys.length > 0 && <span className="ml-auto text-xs text-success-fg">Two-factor sign-in on</span>}
             </CardHeader>
-            <div className="flex flex-col gap-3 px-4 pb-4 text-[12.5px]">
+            <CardBody className="flex flex-col gap-3 text-[12.5px]">
                 <p className="leading-relaxed text-fg-muted">
                     Use your fingerprint, face or device PIN to sign in without a password. A passkey also works as a
                     second step after your password.
@@ -136,7 +136,7 @@ export function Passkeys({ keys, keepLast }: { keys: SavedPasskey[]; keepLast: b
                 ) : (
                     <p className="text-fg-muted">To add a passkey, use a supported browser over HTTPS.</p>
                 )}
-            </div>
+            </CardBody>
             <PasskeyDialog
                 key={dialog.id}
                 open={dialog.open}

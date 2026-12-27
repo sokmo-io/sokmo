@@ -6,7 +6,7 @@ use laravel::prelude::*;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::services::trusted_devices::is_secure;
+use crate::services::cookies;
 
 /// Accounts that one browser remembers. The oldest goes first.
 const ACCOUNTS: usize = 5;
@@ -19,12 +19,8 @@ struct Known {
     accounts: Vec<String>,
 }
 
-fn cookie_name() -> &'static str {
-    if is_secure() {
-        "__Host-sokmo_known"
-    } else {
-        "sokmo_known"
-    }
+fn cookie_name() -> String {
+    cookies::name(&laravel::config(), "sokmo_known")
 }
 
 fn account(email: &str) -> String {
@@ -32,7 +28,7 @@ fn account(email: &str) -> String {
 }
 
 fn read(request: &Request) -> Option<Known> {
-    serde_json::from_str(&request.cookie(cookie_name())?).ok()
+    serde_json::from_str(&request.cookie(&cookie_name())?).ok()
 }
 
 /// The browser's own name for its count, when it signed in to this account before.
@@ -52,14 +48,10 @@ pub fn remember(request: &Request, email: &str) -> laravel::Result<Cookie> {
     known.accounts.push(account);
     let more = known.accounts.len().saturating_sub(ACCOUNTS);
     known.accounts.drain(..more);
-    let cookie = Cookie::new(cookie_name(), serde_json::to_string(&known)?)
+    Ok(Cookie::new(cookie_name(), serde_json::to_string(&known)?)
         .path("/")
-        .secure(is_secure())
+        .secure(cookies::is_secure(&laravel::config()))
         .http_only(true)
         .same_site(SameSite::Lax)
-        .max_age(DAYS.days());
-    Ok(match laravel::config().session.domain {
-        Some(_) => cookie.domain(""),
-        None => cookie,
-    })
+        .max_age(DAYS.days()))
 }

@@ -28,6 +28,7 @@ export function SitesCard({
         <Card as="section" aria-labelledby="sites-title" className="@container flex flex-col">
             <CardHeader
                 id="sites-title"
+                icon="site"
                 title="Sites"
                 description={checked ? 'answer time and last deploy' : undefined}
             />

@@ -1,8 +1,13 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 
 import { describe, expect, it } from 'vite-plus/test';
 
+import { faces } from '@/components/appearance/Die';
+
+import { alike, surprise } from './surprise';
 import {
+    isThemeName,
+    asOwnTheme,
     asTheme,
     baseOf,
     bearsStates,
@@ -13,6 +18,7 @@ import {
     isHex,
     defaults,
     MARK,
+    menuLook,
     movedAccent,
     oldTones,
     over,
@@ -27,7 +33,9 @@ import {
     TEXT,
     toHex,
     toOklch,
+    withoutKey,
     type Base,
+    type MenuColour,
     type Theme,
 } from './theme';
 
@@ -61,6 +69,12 @@ const everyTheme: Theme[] = (['dark', 'light'] as const).flatMap((base) =>
         ),
     ),
 );
+let seed = 228;
+/** What "Surprise me" makes, the same in every run. */
+const surprises: Theme[] = [];
+for (let i = 0; i < 1000; i++)
+    surprises.push(surprise({ before: surprises, chance: () => (seed = (seed * 48271) % 2147483647) / 2147483647 }));
+
 const worked = new Map(everyTheme.map((theme) => [theme, derive(theme)]));
 const named = (theme: Theme) => `${theme.base} ${theme.page} ${theme.card} ${theme.accent} ${theme.cards}`;
 
@@ -72,6 +86,7 @@ const accents = [...hostile, ...readyAccents.map(({ colour }) => colour)];
 const arriving = [
     ...readyThemes.flatMap((theme) => accents.map((accent) => ({ theme: { ...theme, accent }, own: false }))),
     ...everyTheme.map((theme) => ({ theme, own: true })),
+    ...surprises.map((theme) => ({ theme, own: true })),
     // Found among 40,000 at random: here the grey of a chosen row is the hardest ground for muted text.
     {
         theme: { ...everyTheme[0], page: '#74f14e', card: '#4614a2', accent: '#413ba0', cards: 'raised' as const },
@@ -202,9 +217,7 @@ describe('any colours at all', () => {
         }
         // The tint of a badge lies on the card there, not on the chosen row.
         for (const state of Object.keys(states.dark.text))
-            expect(css).toContain(
-                `--color-${state}-muted: color-mix(in srgb, var(--s-${state}-fg) 12%, var(--s-panel));`,
-            );
+            expect(css).toContain(`--s-${state}-chosen: color-mix(in srgb, var(--s-${state}-fg) 12%, var(--s-panel));`);
     });
 
     it('keep the words of the main button at 4.5:1, also under the pointer, and the button at 3:1', () => {
@@ -448,6 +461,258 @@ describe('what is painted', () => {
     });
 });
 
+describe('the corners of a theme', () => {
+    const raised = readyTheme('raised');
+    const css = readFileSync('resources/css/app.css', 'utf8');
+    const block = (start: string) =>
+        Object.fromEntries(
+            Array.from(
+                css
+                    .slice(css.indexOf(start), css.indexOf('}', css.indexOf(start)))
+                    .matchAll(/(--radius[a-z-]*): (\d+)px;/g),
+                ([, name, px]) => [name, Number(px)],
+            ),
+        );
+
+    it('are painted when they are not normal, also where nothing else is', () => {
+        expect(paintOf(raised)).toBeNull();
+        expect(paintOf({ ...raised, corners: 'round' })).toEqual({ cards: 'raised', corners: 'round', set: {} });
+        expect(paintOf({ ...readyTheme('dark'), corners: 'sharp' })).toMatchObject({ tone: 'dark', corners: 'sharp' });
+        expect(paintOf(readyTheme('harbour'))).not.toHaveProperty('corners');
+    });
+
+    it('have every step in each kind, and Normal is what the stylesheet has without one', () => {
+        const [plain, normal, sharp, round] = [
+            '@theme {',
+            "[data-corners='normal']",
+            "[data-corners='sharp']",
+            "[data-corners='round']",
+        ].map(block);
+        expect(Object.keys(plain)).toHaveLength(9);
+        expect(normal).toEqual(plain);
+        expect([Object.keys(sharp), Object.keys(round)]).toEqual([Object.keys(plain), Object.keys(plain)]);
+        for (const [name, px] of Object.entries(plain)) {
+            expect(sharp[name], name).toBeLessThan(px);
+            expect(round[name], name).toBeGreaterThan(px);
+        }
+        // What fills a card ends where the line around the card begins.
+        for (const one of [plain, sharp, round]) expect(one['--radius-inner']).toBe(one['--radius-lg'] - 1);
+    });
+
+    it('reach every box: none has a number of its own', () => {
+        const fixed = (readdirSync('resources/js', { recursive: true, encoding: 'utf8' }) as string[])
+            .filter((file) => file.endsWith('.tsx') && !file.endsWith('.test.tsx'))
+            .flatMap((file) =>
+                Array.from(
+                    readFileSync(`resources/js/${file}`, 'utf8').matchAll(
+                        /\brounded(?:-[a-z]+)?-\[(\d+(?:\.\d+)?)px\]/g,
+                    ),
+                )
+                    // Marks, such as one bar of a chart, are too small to have a corner that anybody chooses.
+                    .filter(([, px]) => Number(px) > 3)
+                    .map(([name]) => `${file}: ${name}`),
+            );
+        expect(fixed).toEqual([]);
+        // A class beside .ui-cell would win over the corners that the stylesheet gives it.
+        for (const chart of ['CellGrid', 'Heatmap']) {
+            const cell = /'[^']*\bui-cell [^']*'/.exec(
+                readFileSync(`resources/js/components/charts/${chart}.tsx`, 'utf8'),
+            );
+            expect(cell?.[0], chart).toBeDefined();
+            expect(cell?.[0], chart).not.toContain('rounded');
+        }
+    });
+});
+
+describe('the colours of the menu', () => {
+    const raised = readyTheme('raised');
+    const paper = readyTheme('paper');
+    const look = (menu: string, theme: Theme = paper) => menuLook({ ...theme, menu: menu as MenuColour })!;
+
+    it('are not there when it is quiet, and never in what is painted', () => {
+        expect(menuLook(paper)).toBeNull();
+        expect(paintOf({ ...raised, menu: '#14213a' })).toBeNull();
+    });
+
+    it('are a deep shade of the accent, beside a light page too', () => {
+        for (const theme of [raised, paper])
+            for (const { colour: accent } of readyAccents) {
+                const { base, colour, moved } = look('accent', { ...theme, accent });
+                expect([base, moved]).toEqual(['dark', null]);
+                const [L, C, H] = toOklch(colour);
+                expect(L, accent).toBeGreaterThan(0.2);
+                expect(L, accent).toBeLessThan(0.32);
+                const [, strong, hue] = toOklch(accent);
+                if (strong > 0.05) {
+                    expect(C, accent).toBeGreaterThan(0.03);
+                    expect(Math.abs(((H - hue + 540) % 360) - 180), accent).toBeLessThan(12);
+                }
+            }
+    });
+
+    it('stay as they were chosen when they can be read, also where a card would not stand out', () => {
+        for (const menu of ['#14213a', '#0f1b34', '#f3e9d2', '#ffffff', '#000000'])
+            expect([look(menu).colour, look(menu).set['--s-menu'], look(menu).moved]).toEqual([menu, menu, null]);
+        expect(look('#14213a').base).toBe('dark');
+        expect(look('#f3e9d2', raised).base).toBe('light');
+    });
+
+    it('move when words could not be read, or when they are too strong, and say so', () => {
+        expect(look('#1b2a4a').moved).toMatchObject({ from: '#1b2a4a', now: 'darker', why: 'read' });
+        expect(look('#ff0000').moved).toMatchObject({ now: 'lighter', why: 'read' });
+        const strong = look(toHex([0.2, 0.09, 330])).moved;
+        expect(strong).toMatchObject({ now: 'calmer', why: 'calm' });
+        expect(look('#1b2a4a').moved!.to).toBe(look('#1b2a4a').colour);
+    });
+
+    it('keep every word readable: on the menu, on its chosen row, on a badge there and under the pointer', () => {
+        const all = [...hostile, ...hostile.map((one) => over(one, 0.3, '#14213a')), '#14213a', '#f3e9d2', 'accent'];
+        for (const theme of [raised, paper])
+            for (const accent of accents)
+                for (const menu of all) {
+                    const { base, colour, set } = look(menu, { ...theme, accent });
+                    const hold = (word: string, ground: string, where: string) => {
+                        const ratio = contrast(word, ground);
+                        if (ratio < TEXT) expect.fail(`${menu} ${accent}: ${where} is ${ratio.toFixed(2)}`);
+                    };
+                    const row = laid(set['--s-accent-muted'], colour);
+                    for (const word of ['fg', 'fg-2', 'fg-muted', 'accent-fg']) {
+                        hold(set[`--s-${word}`], colour, word);
+                        hold(set[`--s-${word}`], row, `${word} on the chosen row`);
+                        hold(set[`--s-${word}`], laid(set['--s-hover'], colour), `${word} under the pointer`);
+                    }
+                    for (const [state, [word, tint, alpha]] of Object.entries(states[base].text)) {
+                        hold(word, colour, state);
+                        hold(word, over(tint, alpha, colour), `a badge ${state}`);
+                    }
+                    // The line of the chosen row, and the dot of a state on a phone.
+                    for (const mark of [set['--s-brand-mark'], ...states[base].marks])
+                        expect(contrast(mark, colour), `${menu} ${accent} ${mark}`).toBeGreaterThanOrEqual(MARK);
+                }
+    });
+
+    it('keep a count readable on the chosen row and under the pointer, in the colour of every state', () => {
+        // How much of the colour of a state is left on a chosen row, as the stylesheet mixes it.
+        const left = (name: string) =>
+            Number(
+                new RegExp(`--color-${name}-fg: color-mix\\(in srgb, var\\(--s-${name}-fg\\) (\\d+)%`).exec(css)?.[1] ??
+                    100,
+            ) / 100;
+        expect(left('danger')).toBeLessThan(1);
+        const menus = [
+            ...hostile,
+            '#14213a',
+            '#0f1b34',
+            '#1f1f1f',
+            '#202020',
+            '#f3e9d2',
+            '#1b2a4a',
+            '#3b0a0a',
+            'accent',
+        ];
+        for (const theme of [raised, paper])
+            for (const accent of accents)
+                for (const menu of menus) {
+                    const { base, colour, set } = look(menu, { ...theme, accent });
+                    const token = (name: string) => set[`--s-${name}`] ?? tokens(base)[`--s-${name}`];
+                    const [row, hover] = ['accent-muted', 'hover'].map((name) => laid(token(name), colour));
+                    for (const [state, [word, tint, alpha]] of Object.entries(states[base].text)) {
+                        const strong = over(word, left(state), token('fg'));
+                        const solid = base === 'dark' ? over(word, 0.12, token('panel')) : tint;
+                        for (const [where, ratio] of [
+                            ['on the chosen row', contrast(strong, solid)],
+                            ['under the pointer', contrast(strong, solid)],
+                            ['on the plain menu', contrast(word, over(tint, alpha, colour))],
+                        ] as const)
+                            if (ratio < TEXT)
+                                expect.fail(
+                                    `${menu} ${accent} ${theme.base}: ${state} ${where} is ${ratio.toFixed(2)}`,
+                                );
+                        // The dot of a narrow menu.
+                        for (const ground of [row, hover])
+                            expect(contrast(strong, ground)).toBeGreaterThanOrEqual(MARK);
+                    }
+                }
+        // That these are the colours: the menu's own theme says which badge it is, and not one further out.
+        for (const base of ['dark', 'light'] as const)
+            for (const state of Object.keys(states[base].text))
+                expect(tokens(base)[`--s-${state}-chosen`], `${base} ${state}`).toBe(
+                    base === 'dark'
+                        ? `color-mix(in srgb, var(--s-${state}-fg) 12%, var(--s-panel))`
+                        : tokens(base)[`--s-${state}-muted`],
+                );
+        for (const start of ["[aria-current='page'],", "[aria-label='Main'] .hover\\:bg-hover:hover"]) {
+            const rule = css.slice(css.lastIndexOf('}', css.indexOf(start)), css.indexOf('}', css.indexOf(start)));
+            for (const state of Object.keys(states.dark.text))
+                expect(rule, start).toContain(`--color-${state}-muted: var(--s-${state}-chosen);`);
+        }
+    });
+
+    it('say that a grey one was made darker or lighter, and never calmer', () => {
+        expect(look('#212121').moved).toMatchObject({ to: '#202020', now: 'darker', why: 'read' });
+        for (let grey = 0; grey < 256; grey++) {
+            const { moved } = look(`#${grey.toString(16).padStart(2, '0').repeat(3)}`);
+            if (moved) expect(moved.now).toBe(moved.to > moved.from ? 'lighter' : 'darker');
+        }
+    });
+
+    it('reach everything in the menu: its class names each colour of Tailwind again', () => {
+        const names = (start: string) =>
+            Array.from(
+                css
+                    .slice(css.indexOf(start), css.indexOf('\n}', css.indexOf(start)))
+                    .matchAll(/^ {4}(--color-[a-z0-9-]+: var\(--s-[a-z0-9-]+\));$/gm),
+                ([, line]) => line,
+            );
+        const known = names('\n@theme {');
+        expect(known.length).toBeGreaterThan(60);
+        expect(names('\n.own-colours {')).toEqual(known);
+    });
+});
+
+describe('a theme from "Surprise me"', () => {
+    const all = surprises.map((theme) => ({ theme, page: derive(theme, true), menu: menuLook(theme) }));
+
+    it('has a button whose three faces can be told apart where it stands: on a card, and in the theme it brought', () => {
+        const made = new Set(surprises);
+        const ready = new Set(readyThemes.map(({ name }) => name));
+        const weak: string[] = [];
+        for (const { theme, at } of arriving) {
+            if (!made.has(theme) && !ready.has(theme.name)) continue;
+            for (const card of [at('panel'), at('card-top') ?? at('panel')]) {
+                const grounds = [
+                    card,
+                    laid(at('hover'), card),
+                    made.has(theme) ? laid(at('accent-muted'), card) : at('canvas'),
+                ];
+                for (const ground of grounds)
+                    for (const [colour] of faces)
+                        if (contrast(colour, ground) < MARK) weak.push(`${colour} on ${ground}, ${theme.name}`);
+            }
+        }
+        expect(weak).toEqual([]);
+    });
+
+    it('needs no colour that had to move, and its accent does not look like a state', () => {
+        const faults = all.filter(
+            ({ theme, page, menu }) =>
+                page.moved.length || page.like !== null || menu?.moved || movedAccent(theme, true).length,
+        );
+        expect(faults.map(({ theme }) => theme)).toEqual([]);
+    });
+
+    it('never changes the colour of a state, on the page or in its menu', () => {
+        const state = /^--s-(success|attention|danger|info|done|violet|cell-(ok|bad|warn|info))/;
+        expect(Object.keys(tokens('dark')).filter((name) => state.test(name)).length).toBeGreaterThan(15);
+        const set = new Set(all.flatMap(({ page, menu }) => Object.keys({ ...page.set, ...menu?.set })));
+        expect([...set].filter((name) => state.test(name))).toEqual([]);
+    });
+
+    it('is never nearly the one before', () => {
+        for (const [at, theme] of surprises.entries()) if (at) expect(alike(theme, surprises[at - 1])).toBe(false);
+    });
+});
+
 describe('a theme as text', () => {
     const good = printTheme({ ...readyTheme('harbour'), name: 'Kopi & Teh (malam)' });
 
@@ -455,6 +720,15 @@ describe('a theme as text', () => {
         for (const { id: _, ...theme } of readyThemes)
             expect(parseTheme(printTheme(theme))).toEqual({ theme, problems: [], skipped: [] });
         expect(parseTheme(good.replaceAll('\n', '\r\n')).theme?.name).toBe('Kopi & Teh (malam)');
+        const { id: _, ...paper } = readyTheme('paper');
+        for (const corners of ['sharp', 'round'] as const)
+            expect(parseTheme(printTheme({ ...paper, corners })).theme).toEqual({ ...paper, corners });
+        for (const menu of ['accent', '#14213a'] as const)
+            expect(parseTheme(printTheme({ ...paper, menu }))).toEqual({
+                theme: { ...paper, menu },
+                problems: [],
+                skipped: [],
+            });
     });
 
     it.each([
@@ -496,6 +770,17 @@ describe('a theme as text', () => {
         ['a colour that is missing', good.replace(/^accent.*$/m, ''), /The colour “accent” is missing/],
         ['a value without quotes', good.replace('"#132136"', '#132136'), /not a name with a value in quotes/],
         ['another card style', good.replace('"outlined"', '"glass"'), /“glass” is not a card style/],
+        [
+            'another kind of corner',
+            good.replace('base', 'corners = "9999px"\nbase'),
+            /“9999px” is not a kind of corner/,
+        ],
+        [
+            'another menu',
+            good.replace('base', 'menu = "red"\nbase'),
+            /“red” is not a colour for the menu\. Write quiet/,
+        ],
+        ['CSS as the menu', good.replace('base', 'menu = "#111111;x"\nbase'), /is not a colour for the menu/],
         ['another base', good.replace('"dark"', '"sepia"'), /“sepia” is not a base/],
         ['markup in the name', good.replace('Kopi & Teh (malam)', '<img src=x>'), /The name can have/],
         ['a name of 41 letters', good.replace('Kopi & Teh (malam)', 'a'.repeat(41)), /The name can have/],
@@ -507,15 +792,47 @@ describe('a theme as text', () => {
         expect(problems[0].message).toMatch(message);
     });
 
+    it('has normal corners when it says so or says nothing, and then does not write it', () => {
+        expect(good).not.toContain('corners');
+        const { theme } = parseTheme(good.replace('base', 'corners = "normal"\nbase'));
+        expect(theme).toEqual(parseTheme(good).theme);
+        expect(theme).not.toHaveProperty('corners');
+    });
+
+    it('has a quiet menu when it says so or says nothing, and then does not write it', () => {
+        expect(good).not.toContain('menu');
+        expect(parseTheme(good).theme).not.toHaveProperty('menu');
+        expect(parseTheme(good.replace('base', 'menu = "quiet"\nbase'))).toEqual(parseTheme(good));
+        expect(parseTheme(good.replace('base', 'menu = "#F3E9D2"\nbase')).theme?.menu).toBe('#f3e9d2');
+    });
+
     it('works out dark or light from the page when the text does not say', () => {
         expect(parseTheme(good.replace('base = "dark"\n', '')).theme?.base).toBe('dark');
         expect(baseOf('#f6efe6')).toBe('light');
     });
 });
 
+it('takes the same names as the server', () => {
+    // tests/accounts/look.rs reads the same list.
+    const { good, bad } = JSON.parse(readFileSync('tests/fixtures/theme-names.json', 'utf8')) as Record<
+        string,
+        string[]
+    >;
+    expect(good.filter((name) => !isThemeName(name))).toEqual([]);
+    expect(bad.filter(isThemeName)).toEqual([]);
+});
+
 it('takes nothing from the browser’s store that is not a whole theme', () => {
     const { id: _, ...theme } = readyTheme('paper');
     expect(asTheme({ ...theme, extra: 1 })).toEqual(theme);
+    // A kind of corner from a later version is no reason to lose the theme.
+    expect(asTheme({ ...theme, corners: 'wavy' })).toEqual(theme);
+    expect(asTheme({ ...theme, corners: 'round' })).toEqual({ ...theme, corners: 'round' });
+    for (const menu of ['quiet', 'red', '#111111;x', 5, null]) expect(asTheme({ ...theme, menu })).toEqual(theme);
+    for (const menu of ['accent', '#14213a']) expect(asTheme({ ...theme, menu })).toEqual({ ...theme, menu });
+    // The list of the account gets all of it, only without the key.
+    const whole = { ...theme, corners: 'round', menu: 'accent' } as const;
+    expect(withoutKey(asOwnTheme({ key: 'a', ...whole })!)).toEqual(whole);
     for (const broken of [
         null,
         'x',

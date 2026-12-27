@@ -17,7 +17,9 @@ import { SheetActions, SettingRow } from '@/components/PhoneRows';
 import { MAX_ALIASES, wwwCounterpart } from '@/components/SiteSettingsFields';
 import { RecordsToAdd } from '@/components/SiteSource';
 import { StatusMark } from '@/components/StatusLed';
+import { GuideLink } from '@/components/GuideLink';
 import { Time } from '@/components/Time';
+import { repoDocs } from '@/lib/guides';
 import { useNow } from '@/hooks/useNow';
 import { useRoomy } from '@/hooks/useWide';
 import { cn } from '@/lib/cn';
@@ -119,13 +121,29 @@ export function domainLook(
                 help: `${check.advice ?? ''}${all ? ' Behind a proxy, turn the proxy off until the domain is live.' : ''}`,
             };
         }
+        case 'circles':
+            return {
+                tone: 'warn',
+                label: 'Goes in circles',
+                help: 'Visitors see “too many redirects”. The likely cause is one setting at Cloudflare. Set the encryption mode there to “Full (strict)”. If it is set already, look for a redirect rule there.',
+            };
         case 'certificate':
             if (check.certificate) {
                 return {
                     ...(check.certificate.waits
                         ? { tone: 'info', label: 'Certificate on its way' }
-                        : { tone: 'warn', label: 'No certificate yet' }),
+                        : {
+                              tone: 'warn',
+                              label: check.certificate.expired ? 'Certificate expired' : 'No certificate yet',
+                          }),
                     help: certificateText(check.certificate),
+                };
+            }
+            if (check.behind === 'cloudflare') {
+                return {
+                    tone: 'warn',
+                    label: 'No certificate yet',
+                    help: 'Your server gets one when nothing stands in between. Set the record at Cloudflare to “DNS only”. When Sokmo shows “Live” here, turn the proxy on again.',
                 };
             }
             return {
@@ -185,6 +203,7 @@ export function SiteDomainsCard({
         change?.state === 'failed' && change.from === site.domain && now - Date.parse(change.at) < FAILED_FOR;
     const news = Boolean(error) || moving || justFailed || Boolean(change?.can_undo && canManage);
     const rows = !useRoomy() && canManage;
+    const stuck = [site.domain, ...others.map(({ name }) => name)].find((name) => inGuide(checks[name]));
 
     const send = (method: 'put' | 'delete', url: string, data = {}) =>
         router.visit(`/sites/${site.id}/${url}`, {
@@ -347,6 +366,7 @@ export function SiteDomainsCard({
                             check={checks[site.domain]}
                             failed={failed}
                             showState={canManage}
+                            guide={site.domain === stuck}
                         >
                             {canManage && (
                                 <CheckAgain check={checks[site.domain]} failed={failed} busy={checking} again={again} />
@@ -387,6 +407,7 @@ export function SiteDomainsCard({
                                 check={check}
                                 failed={failed}
                                 showState={canManage}
+                                guide={name === stuck}
                                 menu={canManage && <Menu label={`More actions for ${name}`} items={items} />}
                             >
                                 {canManage && (
@@ -411,6 +432,7 @@ export function SiteDomainsCard({
                     })}
                 </ul>
                 <DefaultSiteRow site={site} />
+                {arrival && canManage && <CloudflareMode arrival={arrival} checks={rows ? {} : checks} />}
                 {arrival && canManage && <ArrivalRow site={site} arrival={arrival} />}
                 {domains && (
                     <>
@@ -457,6 +479,27 @@ export function SiteDomainsCard({
     );
 }
 
+/** One line for all domains that go through Cloudflare. In `checks`, one that goes in circles says it already. */
+function CloudflareMode({ arrival, checks }: { arrival: SiteArrival; checks: Record<string, DomainCheck> }) {
+    const said = arrival.domains.some(({ name }) => checks[name]?.state === 'circles');
+    if (said || !arrival.domains.some(({ behind }) => behind === 'cloudflare')) return null;
+    return (
+        <div className="flex min-h-11 items-center gap-3 border-t border-line-muted px-4 py-2 text-[12px] leading-4 text-fg-muted">
+            <p className="min-w-0 flex-1 text-pretty">
+                Once the server has a certificate, set the encryption mode at Cloudflare to “Full (strict)”.
+            </p>
+            <a
+                href={repoDocs.cloudflare}
+                target="_blank"
+                rel="noreferrer"
+                className="tap-compact shrink-0 rounded-sm text-[12.5px] text-accent-fg underline-offset-4 hover:underline pointer-coarse:-my-2.5 pointer-coarse:py-2.5"
+            >
+                Why<span className="sr-only"> Cloudflare needs this mode</span>
+            </a>
+        </div>
+    );
+}
+
 function CheckAgain({
     check,
     failed,
@@ -477,6 +520,9 @@ function CheckAgain({
 }
 
 const needsRecord = (check: DomainCheck | undefined) => check?.state === 'waiting' || check?.state === 'elsewhere';
+
+/** The guide lists these states. A new certificate comes by itself, and what Cloudflare hides is not in there. */
+const inGuide = (check: DomainCheck | undefined) => needsRecord(check) || (check?.state === 'refused' && !check.hidden);
 
 /** A domain on a phone: its state in the row, the DNS records and what can be done in a sheet. */
 function DomainSheet({
@@ -515,6 +561,7 @@ function DomainSheet({
                             <p className="[overflow-wrap:anywhere]">{look.help}</p>
                             {check?.certificate && <CertificateTimes reason={check.certificate} className="mt-1" />}
                             {needsRecord(check) && check && <RecordsToAdd {...check} />}
+                            {inGuide(check) && <GuideLink to="domain-not-live" className="mt-2 flex" />}
                         </div>
                     )}
                     {children(close)}
@@ -531,6 +578,7 @@ function DomainRow({
     check,
     failed,
     showState,
+    guide = false,
     menu,
     children,
 }: {
@@ -540,6 +588,8 @@ function DomainRow({
     check?: DomainCheck;
     failed: boolean;
     showState: boolean;
+    /** Only the first domain with a problem has the link to the guide. */
+    guide?: boolean;
     menu?: ReactNode;
     children?: ReactNode;
 }) {
@@ -587,6 +637,7 @@ function DomainRow({
                     <p className="prose-width [overflow-wrap:anywhere]">{look.help}</p>
                     {check?.certificate && <CertificateTimes reason={check.certificate} className="mt-0.5" />}
                     {needsRecord(check) && check && <RecordsToAdd {...check} />}
+                    {guide && <GuideLink to="domain-not-live" className="mt-2 flex" />}
                 </div>
             )}
         </li>

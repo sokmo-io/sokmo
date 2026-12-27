@@ -1,12 +1,13 @@
 import { useState, type CSSProperties, type ReactNode } from 'react';
 
-import { Card, CardHeader } from '@/components/Card';
+import { Card, CardHeader, CardBody } from '@/components/Card';
 import { LineChart, RangeControl, TableToggle, type ChartMark, type LinePoint } from '@/components/charts';
 import { useOnDemand } from '@/hooks/useOnDemand';
 import { usePersistentChoice } from '@/hooks/usePersistentChoice';
 import { announce } from '@/lib/announce';
 import { formatDateTime, formatLatency, formatNumber, formatTime, plural, shortSha } from '@/lib/format';
 import { passed } from '@/lib/health';
+import { wentLive } from '@/lib/status';
 import type { DeploymentRow, HealthCheck, SiteAnswerTimes } from '@/types/models';
 
 const ranges = ['1h', '24h', '7d', '30d'] as const;
@@ -113,7 +114,7 @@ export function AnswerTimes({
                     </>
                 }
             />
-            <div className="px-4 pt-3 pb-4">{body}</div>
+            <CardBody>{body}</CardBody>
         </Card>
     );
 }
@@ -183,7 +184,7 @@ function LastHour({
                 to={at}
                 since={pulse[0]?.checked_at}
                 marks={deployments
-                    .filter((deploy) => deploy.status === 'succeeded' || deploy.status === 'rolled_back')
+                    .filter((deploy) => wentLive(deploy) || deploy.status === 'rolled_back')
                     .map((deploy) => markOf(deploy.created_at, deploy.sha, 1, deploy.status === 'rolled_back'))
                     .reverse()}
                 table={table}

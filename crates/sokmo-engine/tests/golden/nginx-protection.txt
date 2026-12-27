@@ -149,6 +149,13 @@ server {
     add_header X-Content-Type-Options $sokmo_nosniff always;
     add_header X-Frame-Options $sokmo_frame always;
 
+    # Here too, because a proxy in front can send the certificate authority to HTTPS.
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
+
     # Never served and never run, also when an app lets visitors upload them.
     location ~* \.(php\d?|phps|pht|phtml|phar)(/|$) {
         return 404;
@@ -328,6 +335,13 @@ server {
     add_header X-Content-Type-Options $sokmo_nosniff always;
     add_header X-Frame-Options $sokmo_frame always;
 
+    # Here too, because a proxy in front can send the certificate authority to HTTPS.
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
+
     # Never served and never run, also when an app lets visitors upload them.
     location ~* \.(php\d?|phps|pht|phtml|phar)(/|$) {
         return 404;
@@ -482,6 +496,12 @@ server {
     add_header Strict-Transport-Security $sokmo_hsts always;
     add_header Referrer-Policy $sokmo_referrer always;
 
+    # Here too, because a proxy in front can send the certificate authority to HTTPS.
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
     location / {
         js_header_filter sokmo.quiet;
         limit_req zone=sokmo_site_1200 burst=1199 nodelay;
@@ -635,6 +655,12 @@ server {
     add_header Strict-Transport-Security $sokmo_hsts always;
     add_header Referrer-Policy $sokmo_referrer always;
 
+    # Here too, because a proxy in front can send the certificate authority to HTTPS.
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
     location / {
         js_header_filter sokmo.quiet;
         proxy_set_header Host $host;

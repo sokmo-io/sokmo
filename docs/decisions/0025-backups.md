@@ -87,7 +87,7 @@
 
 ```sh
 age --decrypt -i sokmo-backup-key.txt -o restore.dump shop.dump.age
-createdb -T template0 shop_restored &&
+createdb -T template0 -E UTF8 shop_restored &&
   pg_restore --no-owner --no-privileges --exit-on-error -d shop_restored restore.dump
 ```
 

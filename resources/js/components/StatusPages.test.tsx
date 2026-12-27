@@ -569,6 +569,7 @@ it('says what the panel sees of a domain and what to do', () => {
                 https_since: '2026-12-22T00:50:00Z',
                 certificate: {
                     waits: false,
+                    expired: false,
                     text: 'Let’s Encrypt says:',
                     said: 'forbidden by policy',
                     until: null,

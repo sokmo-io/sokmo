@@ -1,10 +1,32 @@
 import { FormLayout, Context } from '@/layouts/FormLayout';
 import { Checkbox } from '@/components/Checkbox';
 import { ActionBar } from '@/components/ActionBar';
+import type { Tone } from '@/lib/status';
 import { router, useForm } from '@inertiajs/react';
-import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import {
+    useEffect,
+    useId,
+    useMemo,
+    useRef,
+    useState,
+    type FormEvent,
+    type ReactNode,
+    type ComponentPropsWithRef,
+} from 'react';
 
-import { Hash, Mail, MessageSquare, Pencil, Send, Trash, Webhook, type GlyphComponent } from '@/components/icons';
+import { PasswordInput } from '@/components/PasswordInput';
+import {
+    Check,
+    Hash,
+    Mail,
+    MessageSquare,
+    Pencil,
+    Plus,
+    Send,
+    Trash,
+    Webhook,
+    type GlyphComponent,
+} from '@/components/icons';
 
 import { CopyButton } from '@/components/Actions';
 import { Button } from '@/components/Button';
@@ -33,7 +55,7 @@ import {
 import { NoMailServer } from '@/components/notifications/NoMailServer';
 import { DownNow } from '@/components/notifications/Outages';
 import { SignOfLife } from '@/components/notifications/SignOfLife';
-import { StatusChip, type ChipTone } from '@/components/SettingsNav';
+import { StatusPill } from '@/components/Badge';
 import { useFlash } from '@/hooks/useFlash';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { useLivePoll } from '@/hooks/useLivePoll';
@@ -61,13 +83,13 @@ const BASE = '/notifications';
 /** How long the page keeps asking for news after a test is sent. */
 const WATCH_MS = 45_000;
 
-const deliveryLook: Record<DeliveryStatus, { label: string; tone: ChipTone }> = {
-    pending: { label: 'sending', tone: 'info' },
-    sent: { label: 'sent', tone: 'ok' },
-    retrying: { label: 'retrying', tone: 'warn' },
-    failed: { label: 'failed', tone: 'bad' },
-    held: { label: 'waits: quiet hours', tone: 'muted' },
-    grouped: { label: 'grouped into one', tone: 'muted' },
+const deliveryLook: Record<DeliveryStatus, { label: string; tone: Tone }> = {
+    pending: { label: 'Sending', tone: 'info' },
+    sent: { label: 'Sent', tone: 'ok' },
+    retrying: { label: 'Retrying', tone: 'warn' },
+    failed: { label: 'Failed', tone: 'bad' },
+    held: { label: 'Waits: quiet hours', tone: 'neutral' },
+    grouped: { label: 'Grouped into one', tone: 'neutral' },
 };
 
 /** Messages no channel subscribes to: they follow from its settings or a button. */
@@ -106,7 +128,7 @@ interface FieldMeta {
     label: string;
     hint: string;
     placeholder: string;
-    type?: 'url' | 'email' | 'password' | 'text';
+    type?: 'url' | 'email';
 }
 
 /** Label, hint and placeholder of each destination field, by channel type where it differs. */
@@ -138,7 +160,6 @@ function fieldMeta(field: ChannelField, type: ChannelType): FieldMeta {
                 label: 'Bot token',
                 hint: 'From @BotFather, like 123456:ABC…',
                 placeholder: '123456:ABC-DEF…',
-                type: 'password',
             };
         case 'chat_id':
             return {
@@ -292,7 +313,7 @@ export default function NotificationsIndex({
                                 ref={secretRef}
                                 tabIndex={-1}
                                 id="secret-title"
-                                className="self-start rounded-sm text-title outline-offset-2"
+                                className="self-start rounded-sm text-answer outline-offset-2"
                             >
                                 Copy the signing secret
                             </h2>
@@ -333,6 +354,7 @@ export default function NotificationsIndex({
                                 art="notifications"
                                 title="No notification channels"
                                 level="h3"
+                                guide={can_manage && 'alerts'}
                                 action={
                                     can_manage && !adding ? (
                                         <EmptyStateAction id="add-channel-open" onClick={openAddForm}>
@@ -358,7 +380,7 @@ export default function NotificationsIndex({
                                         <Button
                                             size="sm"
                                             variant="default"
-                                            icon="bell"
+                                            icon={Plus}
                                             id="add-channel-open"
                                             onClick={openAddForm}
                                             aria-expanded={adding}
@@ -612,7 +634,7 @@ function ChannelCard({ channel, eventTypes, types, label, canManage, mailReady, 
                     title={channel.name}
                     end={typeLabel}
                     line={unreached ? <span className="text-attention-fg">needs a mail server</span> : channel.target}
-                    lineEnd={look && <StatusChip tone={look.tone}>{look.label}</StatusChip>}
+                    lineEnd={look && <StatusPill tone={look.tone}>{look.label}</StatusPill>}
                     onClick={() => setOpen(true)}
                 />
                 <Dialog
@@ -683,7 +705,7 @@ function ChannelCard({ channel, eventTypes, types, label, canManage, mailReady, 
                         <span className="inline-flex h-[17px] items-center rounded-[3px] border border-line-strong/70 px-[5px] font-mono text-[10px] text-fg-muted">
                             {typeLabel}
                         </span>
-                        {unreached && <StatusChip tone="warn">needs a mail server</StatusChip>}
+                        {unreached && <StatusPill tone="warn">Needs a mail server</StatusPill>}
                     </div>
                     <span className="font-mono text-[11px] text-fg-subtle [overflow-wrap:anywhere]">
                         {channel.target}
@@ -730,7 +752,7 @@ function DeliveryLine({
         <>
             <p className="flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[11px] text-fg-subtle">
                 <span className="lbl">{prefix}</span>
-                <StatusChip tone={look.tone}>{look.label}</StatusChip>
+                <StatusPill tone={look.tone}>{look.label}</StatusPill>
                 <span className="font-sans text-[12px] text-fg">{label(delivery.event)}</span>
                 <span aria-hidden="true">·</span>
                 <Time at={delivery.created_at} />
@@ -910,7 +932,7 @@ function AddChannel({ types, eventTypes, signal, mailReady, onClose }: AddChanne
                 ref={formRef}
                 onSubmit={submit}
                 noValidate
-                className="flex max-w-3xl flex-col gap-5 px-4 pt-1 pb-4"
+                className="flex max-w-3xl flex-col gap-5 px-4 pb-4"
             >
                 <fieldset
                     role="radiogroup"
@@ -1038,22 +1060,29 @@ function DestinationField({
     const meta = fieldMeta(field, type);
     return (
         <Field label={meta.label} hint={keepHint ?? meta.hint} error={error}>
-            {({ id, describedBy, invalid }) => (
-                <TextInput
-                    id={id}
-                    mono
-                    type={meta.type ?? 'text'}
-                    inputMode={meta.type === 'url' ? 'url' : meta.type === 'email' ? 'email' : undefined}
-                    aria-describedby={describedBy}
-                    aria-invalid={invalid}
-                    value={value}
-                    onChange={(event) => onChange(event.target.value)}
-                    placeholder={meta.placeholder}
-                    autoComplete="off"
-                    autoCapitalize="none"
-                    spellCheck={false}
-                />
-            )}
+            {({ id, describedBy, invalid }) => {
+                const all: ComponentPropsWithRef<typeof TextInput> = {
+                    id,
+                    mono: true,
+                    'aria-describedby': describedBy,
+                    'aria-invalid': invalid,
+                    value,
+                    onChange: (event) => onChange(event.target.value),
+                    placeholder: meta.placeholder,
+                    autoComplete: 'off',
+                    autoCapitalize: 'none',
+                    spellCheck: false,
+                };
+                return field === 'bot_token' ? (
+                    <PasswordInput what="bot token" {...all} />
+                ) : (
+                    <TextInput
+                        type={meta.type ?? 'text'}
+                        inputMode={meta.type === 'url' ? 'url' : meta.type === 'email' ? 'email' : undefined}
+                        {...all}
+                    />
+                );
+            }}
         </Field>
     );
 }
@@ -1226,16 +1255,7 @@ function Deliveries({ deliveries, label }: { deliveries: NotificationDelivery[];
                                     failedOnly ? 'border-accent bg-accent text-fg-on-accent' : 'border-line-strong',
                                 )}
                             >
-                                {failedOnly && (
-                                    <svg viewBox="0 0 10 10" className="size-2.5">
-                                        <path
-                                            d="M2 5.2 4.1 7.2 8 2.8"
-                                            fill="none"
-                                            stroke="currentColor"
-                                            strokeWidth="1.6"
-                                        />
-                                    </svg>
-                                )}
+                                {failedOnly && <Check size={12} />}
                             </span>
                             <span className="trim-text">Failed only</span>
                             <span
@@ -1266,7 +1286,7 @@ function Deliveries({ deliveries, label }: { deliveries: NotificationDelivery[];
                                     title={delivery.title}
                                     end={<Time at={delivery.sent_at ?? delivery.created_at} mode="short" />}
                                     line={`${delivery.channel_name} · ${label(delivery.event)}`}
-                                    lineEnd={<StatusChip tone={look.tone}>{look.label}</StatusChip>}
+                                    lineEnd={<StatusPill tone={look.tone}>{look.label}</StatusPill>}
                                     onClick={() => setPicked(delivery)}
                                 />
                             </li>
@@ -1304,7 +1324,7 @@ function Deliveries({ deliveries, label }: { deliveries: NotificationDelivery[];
                                     )}
                                 </span>
                                 <span className="flex flex-wrap items-center gap-x-3 gap-y-1 max-sm:col-start-2 sm:flex-col sm:items-end sm:gap-1">
-                                    <StatusChip tone={look.tone}>{look.label}</StatusChip>
+                                    <StatusPill tone={look.tone}>{look.label}</StatusPill>
                                     <span
                                         className={cn(
                                             'font-mono text-[11px] text-fg-subtle',
@@ -1350,7 +1370,7 @@ function DeliverySheet({
                     )}
                     <Facts>
                         <Fact name="State">
-                            <StatusChip tone={look.tone}>{look.label}</StatusChip>
+                            <StatusPill tone={look.tone}>{look.label}</StatusPill>
                         </Fact>
                         <Fact name="Channel">{delivery.channel_name}</Fact>
                         <Fact name="Event">{label(delivery.event)}</Fact>

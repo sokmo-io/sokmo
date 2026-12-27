@@ -21,6 +21,7 @@ import { usePermissions } from '@/hooks/usePermissions';
 import { cn } from '@/lib/cn';
 import { plural } from '@/lib/format';
 import { isFirstVisit, markVisited, trackInputModality } from '@/lib/motion';
+import { useMenuColours } from '@/components/MenuColours';
 import { MobileNavigation } from '@/components/MobileNavigation';
 import { ariaKeys, dispatchHotkey, setHotkeysOn } from '@/lib/hotkeys';
 import { useFleetCounts } from '@/hooks/useFleetCounts';
@@ -136,6 +137,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
         return () => window.removeEventListener('keydown', shortcut);
     }, [toggleRail]);
     useGlobalHotkeys();
+    const menu = useMenuColours();
 
     return (
         <TopbarSlot.Provider value={crumbSlot}>
@@ -150,11 +152,13 @@ export default function AppLayout({ children }: { children: ReactNode }) {
                 {/* Desktop sidebar */}
                 <aside
                     aria-label="Sidebar"
+                    {...menu.props}
                     className={cn(
                         // Pinned to the viewport at full height: the rule runs top to bottom and the
                         // account menu stays at the bottom while the page scrolls.
                         'sticky top-0 z-20 hidden h-screen supports-[height:100dvh]:h-dvh shrink-0 self-start overflow-y-auto overscroll-contain border-r border-line bg-menu lg:block',
                         rail ? 'w-[52px]' : 'w-[232px]',
+                        menu.own && 'own-colours',
                     )}
                 >
                     <AppSidebar rail={rail} onToggleRail={place ? undefined : () => setCollapsed(!collapsed)} />
@@ -346,7 +350,7 @@ function MobileBar({
                 aria-keyshortcuts="Meta+K Control+K"
                 className="ml-auto grid size-11 shrink-0 place-items-center rounded-md text-fg-2"
             >
-                <Search size={19} aria-hidden="true" />
+                <Search size={20} aria-hidden="true" />
             </button>
         </header>
     );
@@ -411,7 +415,7 @@ function TopBar({ slotRef, title }: { slotRef: (element: HTMLElement | null) => 
                 <Search size={16} aria-hidden="true" className="text-fg-2" />
                 <span className="trim-text truncate py-1">Search sites, servers, deploys…</span>
                 {shortcut && (
-                    <kbd className="ml-auto rounded-[4px] border border-line-strong/60 bg-subtle px-[5px] py-0.5 font-mono text-[10.5px] text-fg-muted">
+                    <kbd className="ml-auto rounded-sm border border-line-strong/60 bg-subtle px-[5px] py-0.5 font-mono text-[10.5px] text-fg-muted">
                         {shortcut}
                     </kbd>
                 )}

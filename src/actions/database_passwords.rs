@@ -527,7 +527,12 @@ impl Run {
         let mut site = self.site.clone();
         environments::take_app_key(&places.app, &mut site)
             .await
-            .map_err(|_| Look::Unchanged("Sokmo could not read the environment on the server.".into()))?;
+            .map_err(|error| {
+                let said = environments::told(&error);
+                Look::Unchanged(
+                    said.unwrap_or_else(|| "Sokmo could not read the environment on the server.".to_owned()),
+                )
+            })?;
         if !up(&*remote.health(), &places.target).await {
             return Err(Look::Unchanged(format!(
                 "{} does not answer with 200 now, so Sokmo could not tell whether the app works with a new password.",
@@ -537,7 +542,7 @@ impl Run {
         // The panel can have been restored from an older copy. Then the server has newer settings, and a newer
         // password that must stay.
         let ours = environments::contents(&site);
-        environments::replace(&places.app, &site, ours, &[ours])
+        environments::replace(&places.app, &site, ours, &[ours], None)
             .await
             .map_err(|error| {
                 Look::Unchanged(if error.is::<environments::EnvNotKnown>() {
@@ -628,7 +633,7 @@ impl Run {
             .await
             .map_err(|_| "Sokmo could not read the environment.")?;
         let environment = with_password(&site, &self.old, new);
-        environments::replace(&places.app, &site, &environment, &[environments::contents(&site)])
+        environments::replace(&places.app, &site, &environment, &[environments::contents(&site)], None)
             .await
             .map_err(|_| "Sokmo could not write the environment on the server.")?;
         // Too late after another run took over: that one puts the old password back.
@@ -729,7 +734,7 @@ impl Run {
         let new = self.tried.as_deref().map(|new| with_password(&site, &self.old, new));
         // Nobody knows which of the two is there.
         let known: Vec<&str> = std::iter::once(old).chain(new.as_deref()).collect();
-        if let Err(error) = environments::replace(&places.app, &site, old, &known).await {
+        if let Err(error) = environments::replace(&places.app, &site, old, &known, None).await {
             if error.is::<environments::EnvNotKnown>() {
                 return End::Kept {
                     reason: format!(

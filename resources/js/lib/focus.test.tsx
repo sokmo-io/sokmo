@@ -65,7 +65,12 @@ function App() {
                             ))}
                         </ul>
                     ) : (
-                        <button type="button">Add a key</button>
+                        <>
+                            <a href="https://example.com/guide" target="_blank" rel="noreferrer">
+                                Read the guide
+                            </a>
+                            <button type="button">Add a key</button>
+                        </>
                     )}
                 </section>
                 {title === 'Form' && <input id="first" autoFocus />}

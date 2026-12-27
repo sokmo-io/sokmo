@@ -559,7 +559,7 @@ export function ServerCard({
                         )}
                         {server.role === 'database' ? (
                             <p className="flex h-7 items-center gap-2 text-fg-muted">
-                                <Icon name="database" size={15} className="text-fg-2" />
+                                <Icon name="database" size={16} className="text-fg-2" />
                                 <span className="flex-1 font-medium text-fg">
                                     {plural(server.database_count ?? 0, 'database')}
                                 </span>
@@ -785,7 +785,7 @@ export function PhoneServer({
             data-row=""
             className="kbd-row relative flex min-h-14 items-center gap-3 px-4 py-2.5 transition-colors duration-100 hover:bg-hover has-checked:bg-accent-muted"
         >
-            <span className="grid size-8 shrink-0 place-items-center rounded-lg border border-line bg-sunken has-[input,button]:border-transparent has-[input,button]:bg-transparent">
+            <span className="grid size-7 shrink-0 place-items-center rounded-md border border-line bg-sunken has-[input,button]:border-transparent has-[input,button]:bg-transparent">
                 {picked === undefined ? (
                     <ProviderMark provider={server.provider} size={16} />
                 ) : (
@@ -824,7 +824,7 @@ export function PhoneServer({
                         <span className="flex shrink-0 items-center gap-2">
                             {waits && !noted && (
                                 <span title={waits} className="text-attention-fg">
-                                    <Icon name={server.reboot_required ? 'restart' : 'agent'} size={13} />
+                                    <Icon name={server.reboot_required ? 'restart' : 'agent'} size={14} />
                                     <span className="sr-only">{waits}</span>
                                 </span>
                             )}

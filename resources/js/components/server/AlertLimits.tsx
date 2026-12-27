@@ -41,7 +41,7 @@ export function AlertLimits({ id, limits }: { id: string; limits: NonNullable<Se
     return (
         <Card as="section" id="limits" aria-labelledby="limits-title" className="scroll-mt-24">
             <CardHeader id="limits-title" title="When Sokmo alerts you" icon="bell" />
-            <form className="grid gap-3 border-t border-line p-4 text-ui" onSubmit={save}>
+            <form className="grid gap-3 border-t border-line p-4 pt-3 text-ui" onSubmit={save}>
                 {roomy && range}
                 <div className="grid min-w-0 grid-cols-3 gap-3 max-sm:gap-2">
                     {measures.map(([key, label]) => (

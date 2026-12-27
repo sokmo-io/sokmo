@@ -845,7 +845,10 @@ impl PanelApi for Panel {
                 actions::site_data::run(&site, &QueueAction::Retry(id))
                     .await
                     .map_err(|error| {
-                        PanelError::Conflict(if error.status().as_u16() == 429 {
+                        let told = error.is::<actions::site_data::FailuresElsewhere>() || error.is::<SiteBusy>();
+                        PanelError::Conflict(if told {
+                            error.to_string()
+                        } else if error.status().as_u16() == 429 {
                             "Too many queue actions. Try again in a minute.".into()
                         } else {
                             "Could not retry the failed job.".into()
@@ -907,6 +910,7 @@ impl PanelApi for Panel {
                     }),
                     remove: false,
                     restart: input.restart,
+                    replace_app_key: input.replace_app_key.and_then(|answer| answer.parse().ok()),
                     written: None,
                 };
                 change.validate().await.map_err(|_| {
@@ -915,8 +919,12 @@ impl PanelApi for Panel {
                     )
                 })?;
                 let site = Box::pin(actions::environments::save(&user, &site, std::slice::from_ref(&change))).await.map_err(|error| {
-                    if error.is::<laravel::validation::InvalidInput>() {
-                        PanelError::InvalidInput("Check the value and site status. Wait for active operations to finish before retrying.".into())
+                    if let Some(errors) = error.downcast_ref::<laravel::validation::InvalidInput>() {
+                        PanelError::InvalidInput(if let Some(revision) = errors.errors().get("app_key_revision").and_then(|all| all.first()) {
+                            format!("The site has another APP_KEY, and the app can’t read what it encrypted with that one after a change: ask the person, then send the same call with replace_app_key set to {revision}.")
+                        } else {
+                            "Check the value and site status. Wait for active operations to finish before retrying.".into()
+                        })
                     } else {
                         internal(error)
                     }
@@ -1042,7 +1050,8 @@ impl PanelApi for Panel {
                 may_create_sites(&self.call, caller).await?;
                 let server = team_server(caller, server_id).await?;
                 let resolver = laravel::resolve::<dyn dns::Resolver>().await.map_err(internal)?;
-                let answer = dns::status(&*resolver, &domain.to_ascii_lowercase(), &server.public_addresses())
+                let name = domain.to_ascii_lowercase();
+                let answer = actions::site_domains::dns_of(&name, &server.public_addresses(), &*resolver)
                     .await
                     .map_err(lookup_error)?;
                 Ok(sokmo_mcp::DnsStatus {
@@ -1427,6 +1436,7 @@ impl PanelApi for Panel {
                         })
                         .collect(),
                     stops_at: stops.map(|stops| sokmo_mcp::StopsAt {
+                        repair: stops.reason.as_ref().and_then(|reason| reason.repair.clone()),
                         reason: stops.reason.map(|reason| reason.text),
                         asked_at: stops.asked_at.map(time),
                         last_error_count: stops.said.as_ref().map(|said| said.count),

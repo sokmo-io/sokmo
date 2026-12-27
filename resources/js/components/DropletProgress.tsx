@@ -221,7 +221,7 @@ export function DropletProgress({
                     open={replacing}
                     onClose={() => setReplacing(false)}
                     locked={saving}
-                    className="w-[min(600px,calc(100vw-2rem))]"
+                    size="lg"
                     title="Save a new DigitalOcean token"
                     description="Use a token of the same DigitalOcean account. Then try again."
                 >

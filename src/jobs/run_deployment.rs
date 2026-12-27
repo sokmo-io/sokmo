@@ -5,17 +5,20 @@ use laravel::prelude::*;
 use laravel::queue::{Queueable, job};
 use sokmo_engine::agent::{MIGRATE_LIVE_AGENT, SITE_ANSWER_AGENT};
 use sokmo_engine::database::DatabaseKind;
+use std::sync::Arc;
+
 use sokmo_engine::{
-    Cause, DeployOptions, DeployOutcome, DeployPlan, LiveRelease, PlannedStep, Release as EngineRelease,
-    RollbackOutcome, RollbackPlan, run_deploy, run_rollback,
+    Cause, DeployOptions, DeployOutcome, DeployPlan, DomainProblem, HealthChecker, HealthError, HealthResponse,
+    LiveRelease, PlannedStep, Release as EngineRelease, RollbackOutcome, RollbackPlan, run_deploy, run_rollback,
 };
 
 use crate::actions;
 use crate::actions::deployments::DEPLOY_STEPS;
+use crate::actions::domain_way::Way;
 use crate::config::sokmo::Sokmo;
 use crate::jobs::{FetchFavicon, NoteDeployChanges, ReadRelease};
 use crate::models::{
-    Deployment, DeploymentStatus, DeploymentStep, Release, Runtime, Server, Site, SiteStatus, StepStatus,
+    Deployment, DeploymentStatus, DeploymentStep, OUT_OF_REACH, Release, Runtime, Server, Site, SiteStatus, StepStatus,
 };
 use crate::services::commands::{self, Captured};
 use crate::services::dns;
@@ -136,6 +139,12 @@ impl RunDeployment {
         let mut options = Box::pin(options(&config, &server, &site, own, &*dns)).await;
         options.never_worked = actions::releases::never_worked(&site).await?;
         options.built_here = actions::server_builds::packed(deployment.id).await?;
+        let health = SiteHealth {
+            health: remote.health(),
+            dns: &*dns,
+            server: &server,
+            site: &site,
+        };
         let result = match ready {
             Err(error) => Err(error),
             Ok(connection) if is_rollback => {
@@ -144,7 +153,7 @@ impl RunDeployment {
                     connection, &server, &site, &release,
                 ))
                 .await;
-                Box::pin(rollback(connection, &*remote, options, &site, &release, &mut sink)).await
+                Box::pin(rollback(connection, &health, options, &site, &release, &mut sink)).await
             }
             Ok(connection) => match Box::pin(actions::backups::give_way(&*remote, &resolver, &site)).await? {
                 Some(server) => Err(format!(
@@ -158,7 +167,7 @@ impl RunDeployment {
                     .await;
                     Box::pin(deploy(
                         connection,
-                        &*remote,
+                        &health,
                         &github,
                         options,
                         &site,
@@ -189,8 +198,9 @@ impl RunDeployment {
             tracing::warn!(site_id = site.id, %error, "could not read kept releases");
             actions::releases::read_soon(site.id).await;
         }
-        // The first deploy makes the key on the server, and a restored database cannot be read without it.
-        if matches!(&result, Ok((ending, _)) if ending.status == DeploymentStatus::Succeeded)
+        // A deploy makes a key when the server has none, and a restored database cannot be read without it. One that
+        // failed later may have used it in a migration. The panel can have an older one.
+        if result.is_ok()
             && let Ok(connection) = &connection
             && let Err(error) = Box::pin(actions::environments::take_app_key(connection, &mut site.clone())).await
         {
@@ -252,7 +262,8 @@ impl RunDeployment {
             }
         };
 
-        if restarted && ending.status == DeploymentStatus::Succeeded && site.environment_status() == Some("saved") {
+        let works = ending.status == DeploymentStatus::Succeeded || ending.out_of_reach;
+        if restarted && works && site.environment_status() == Some("saved") {
             update!(site {
                 environment_restart: true,
                 environment_changes: Vec::<String>::new(),
@@ -262,6 +273,7 @@ impl RunDeployment {
         }
 
         let cause = match ending.cause {
+            Cause::Domain(_) if ending.out_of_reach => Some(OUT_OF_REACH.to_owned()),
             Cause::Server(_) => Some("server".to_owned()),
             Cause::App(_) => Some("app".to_owned()),
             Cause::Unknown
@@ -269,9 +281,11 @@ impl RunDeployment {
             {
                 Some("app".to_owned())
             }
-            Cause::Unknown => None,
+            // Not the app and not the server. The finding says it.
+            Cause::Domain(_) | Cause::Unknown => None,
         };
-        let findings = cause.as_ref().map(|_| ending.cause.findings().to_vec());
+        let known = cause.is_some() || matches!(ending.cause, Cause::Domain(_));
+        let findings = known.then(|| ending.cause.findings().to_vec());
         update!(deployment {
             previous_release_id,
             status: ending.status,
@@ -310,15 +324,17 @@ impl RunDeployment {
         } else if let Err(error) = actions::site_protection::read_code(&site).await {
             tracing::warn!(site_id = site.id, %error, "could not queue the reading of the live release");
         }
-        if ending.status == DeploymentStatus::Succeeded {
-            let site_id = site.id;
+        let site_id = site.id;
+        if works {
             let deployment_id = deployment.id;
             if let Err(error) = (NoteDeployChanges { deployment_id }).dispatch().await {
                 tracing::warn!(site_id, %error, "could not queue the list of what is new in the deploy");
             }
-            if let Err(error) = (FetchFavicon { site }).dispatch().await {
-                tracing::warn!(site_id, %error, "could not queue the site favicon");
-            }
+        }
+        if ending.status == DeploymentStatus::Succeeded
+            && let Err(error) = (FetchFavicon { site }).dispatch().await
+        {
+            tracing::warn!(site_id, %error, "could not queue the site favicon");
         }
 
         stored
@@ -333,6 +349,8 @@ struct Ending {
     reason: Option<String>,
     cause: Cause,
     restored_healthy: Option<bool>,
+    /// The release works and stays live, and visitors do not reach it.
+    out_of_reach: bool,
 }
 
 enum Live {
@@ -364,6 +382,7 @@ impl Ending {
             reason: None,
             cause: Cause::Unknown,
             restored_healthy: is_rollback.then_some(true),
+            out_of_reach: false,
         }
     }
 
@@ -375,6 +394,15 @@ impl Ending {
             reason: Some(reason.to_owned()),
             cause: Cause::Unknown,
             restored_healthy: None,
+            out_of_reach: false,
+        }
+    }
+
+    fn out_of_reach(step: &str, reason: &str, problem: DomainProblem) -> Self {
+        Self {
+            cause: Cause::Domain(problem),
+            out_of_reach: true,
+            ..Self::failed(true, reason, step)
         }
     }
 }
@@ -383,7 +411,7 @@ type Run = Result<(Ending, laravel::Result<()>), String>;
 
 async fn deploy(
     connection: &Connection,
-    remote: &dyn Remote,
+    health: &dyn HealthChecker,
     github: &GitHub,
     options: DeployOptions,
     site: &Site,
@@ -421,11 +449,10 @@ async fn deploy(
         DeployPlan::new(&connection.target, target, engine_release, options).map_err(|error| error.to_string())?;
     sink.plan(plan.steps()).await?;
 
-    let health = remote.health();
     let (observer, events) = step_log::channel();
     let engine = async {
         let mut observer = observer;
-        run_deploy(&plan, &*connection.runner, &*health, &mut observer).await
+        run_deploy(&plan, &*connection.runner, health, &mut observer).await
     };
     let (outcome, stored) = tokio::join!(engine, step_log::record(events, sink));
 
@@ -444,7 +471,9 @@ async fn deploy(
             reason: Some(reason),
             cause,
             restored_healthy: Some(restored_healthy),
+            out_of_reach: false,
         },
+        DeployOutcome::OutOfReach { step, reason, problem } => Ending::out_of_reach(step, &reason, problem),
         DeployOutcome::ServerProblem {
             step,
             reason,
@@ -482,7 +511,7 @@ async fn look_for(connection: &Connection, site: &Site, release: &Release) -> Re
 
 async fn rollback(
     connection: &Connection,
-    remote: &dyn Remote,
+    health: &dyn HealthChecker,
     options: DeployOptions,
     site: &Site,
     release: &Release,
@@ -502,16 +531,16 @@ async fn rollback(
         RollbackPlan::new(&connection.target, target, &release.folder(), options).map_err(|error| error.to_string())?;
     sink.plan(plan.steps()).await?;
 
-    let health = remote.health();
     let (observer, events) = step_log::channel();
     let engine = async {
         let mut observer = observer;
-        run_rollback(&plan, &*connection.runner, &*health, &mut observer).await
+        run_rollback(&plan, &*connection.runner, health, &mut observer).await
     };
     let (outcome, stored) = tokio::join!(engine, step_log::record(events, sink));
 
     let ending = match outcome {
         RollbackOutcome::Succeeded { .. } => Ending::succeeded(true),
+        RollbackOutcome::OutOfReach { step, reason, problem } => Ending::out_of_reach(step, &reason, problem),
         RollbackOutcome::Failed {
             step,
             reason,
@@ -533,6 +562,27 @@ async fn rollback(
     };
 
     Ok((ending, stored))
+}
+
+/// The health check of a deploy. It looks at the domain only after a check failed, because its record can have changed
+/// since the deploy began.
+struct SiteHealth<'a> {
+    health: Arc<dyn HealthChecker>,
+    dns: &'a dyn dns::Resolver,
+    server: &'a Server,
+    site: &'a Site,
+}
+
+#[async_trait::async_trait]
+impl HealthChecker for SiteHealth<'_> {
+    async fn check(&self, url: &str) -> Result<HealthResponse, HealthError> {
+        self.health.check(url).await
+    }
+
+    async fn domain_problem(&self) -> Option<DomainProblem> {
+        let way = Way::look(self.site, &self.server.public_addresses(), self.dns).await;
+        Some(way.ok()??.problem())
+    }
 }
 
 /// Lets the engine ask the app itself, so that another server cannot answer for it. An older agent cannot.

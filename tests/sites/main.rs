@@ -4,6 +4,7 @@
 mod support;
 
 mod app_key;
+mod app_key_file;
 mod app_readings;
 mod database_logins;
 mod database_passwords;
@@ -27,5 +28,6 @@ mod site_protection;
 mod site_setup_job;
 mod site_sources;
 mod sites_domains_and_workers;
+mod unseen_app_key;
 mod unsure_logins;
 mod what_changed;

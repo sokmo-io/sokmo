@@ -29,6 +29,7 @@ const RULES: Rule[] = [
     ['post', /^\/restores\/[^/]+\/switch$/, 'database', 'Switch to the restored database'],
     ['delete', /^\/restores\/[^/]+$/, Trash, 'Remove a restored database'],
     ['post', /^\/backups\/key$/, 'token', 'Download the backup key'],
+    ['post', /^\/sites\/[^/]+\/app-key\/file$/, 'token', 'Download the app key'],
     ['post', /^\/agents\/tokens$/, 'token', 'Create an access token'],
     ['post', /^\/settings\/team\/invitations/, 'team', 'Invite somebody to the team'],
     ['put', /^\/settings\/team\/members\//, 'team', 'Change what a person may do'],

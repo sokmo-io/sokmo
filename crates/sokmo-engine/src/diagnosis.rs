@@ -1,6 +1,7 @@
 //! Read-only deployment diagnosis shared by the agent and root connections.
 
 use crate::database::DatabaseKind;
+use crate::deploy::DomainProblem;
 use crate::{SiteTarget, shell::quote};
 use serde::{Deserialize, Serialize};
 
@@ -266,6 +267,9 @@ pub enum Cause {
     Server(Vec<Finding>),
     /// The release failed without evidence of a server problem.
     App(Vec<Finding>),
+    /// The app answers on its server, and visitors do not reach it there. Handled like `Unknown`, unless going back
+    /// to the release before cannot help.
+    Domain(DomainProblem),
     /// Insufficient evidence to change the rollback policy.
     Unknown,
 }
@@ -275,6 +279,7 @@ impl Cause {
     pub fn findings(&self) -> &[Finding] {
         match self {
             Self::Server(items) | Self::App(items) => items,
+            Self::Domain(problem) => std::slice::from_ref(&problem.finding),
             Self::Unknown => &[],
         }
     }
@@ -301,7 +306,7 @@ impl Cause {
             _ => return,
         };
         match self {
-            Self::Server(_) => {}
+            Self::Server(_) | Self::Domain(_) => {}
             Self::App(items) => items.push(finding),
             Self::Unknown => *self = Self::App(vec![finding]),
         }

@@ -31,9 +31,10 @@ separate: revoke those on the Agents page.
 
 ## Panel release signatures
 
-The installer embeds the [Sokmo APT Signing Key](ops/provision/sokmo-archive-keyring.asc).
-Its OpenPGP fingerprint is `8597 670E 8529 2A56 A2DA FC9F 4B46 6E8D F9B5 96A7`.
-The same key signs the agent repository and the panel’s release checksums.
+The installer embeds the [Sokmo Release Signing Key](ops/sokmo-release-key.asc).
+Its OpenPGP fingerprint is `2223 066F 7B88 79D6 8763 1262 4025 2410 55F7 D0F7`.
+It signs the checksums of each release on GitHub. The packages on apt.sokmo.io have another key, the
+[Sokmo APT Signing Key](ops/provision/sokmo-archive-keyring.asc), `8597 670E 8529 2A56 A2DA FC9F 4B46 6E8D F9B5 96A7`.
 
 Use the installer from a reviewed tag or commit. The signature authenticates the release assets,
 so the installer itself must come from a trusted source. The installer requires `gpgv` and checks
@@ -42,16 +43,16 @@ It refuses unsigned releases. To check a download yourself, take the key from yo
 and run these commands in the directory containing the checksums, the signature and what you downloaded.
 
 ```sh
-gpg --dearmor < /path/to/sokmo/ops/provision/sokmo-archive-keyring.asc > release.gpg
+gpg --dearmor < /path/to/sokmo/ops/sokmo-release-key.asc > release.gpg
 gpgv --keyring "$PWD/release.gpg" SHA256SUMS.sig SHA256SUMS &&
-    grep -Fx '# Sokmo v0.1.0' SHA256SUMS &&
+    grep -Fx '# Sokmo v0.2.0' SHA256SUMS &&
     sha256sum --check --strict --ignore-missing SHA256SUMS
 ```
 
-Replace `v0.1.0` with the expected tag. For the agent's list of parts, look for `# sokmo-agent agent-v0.16.0` instead.
-For key rotation, update the embedded key, the fingerprint in both release workflows and this document together. Obtain the updated installer from the reviewed release.
+Replace `v0.2.0` with the expected tag. For the agent's list of parts, look for `# sokmo-agent agent-v0.17.0` instead.
+For key rotation, update `ops/sokmo-release-key.asc`, the embedded key, the fingerprint in both release workflows and this document together. Obtain the updated installer from the reviewed release.
 
 Maintainers must configure the Actions secret `RELEASE_SIGNING_KEY` in `sokmo-io/sokmo` with the
-ASCII-armored private signing key matching the fingerprint above, usable in batch mode without a
-passphrase. Keep it out of the repository and limit release tag creation to trusted maintainers.
+ASCII-armored private half of the Sokmo Release Signing Key (`…55F7 D0F7`, not the key of the
+packages), usable in batch mode without a passphrase. Keep it out of the repository and limit release tag creation to trusted maintainers.
 The publish job stops if it cannot sign and verify the checksums.

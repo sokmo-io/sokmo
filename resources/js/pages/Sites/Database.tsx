@@ -73,7 +73,7 @@ export function DatabasePanel({
                         role={loading ? 'status' : undefined}
                     >
                         <span className="grid h-5 place-items-center">
-                            <StatusMark tone={facts ? 'ok' : 'neutral'} size={9} />
+                            <StatusMark tone={facts ? 'ok' : 'neutral'} />
                         </span>
                         {facts ? (
                             <span>
@@ -99,6 +99,17 @@ export function DatabasePanel({
                     Refresh
                 </Button>
             </div>
+            {facts?.encoding && (
+                <Banner tone="warning" folded title="This database is not in UTF-8">
+                    {facts.encoding === 'SQL_ASCII'
+                        ? 'It is in SQL_ASCII: PostgreSQL does not check the text that your app saves, and lengths, sorting and capital letters can be wrong outside English.'
+                        : `It is in ${facts.encoding}: a letter that this encoding does not have cannot be saved.`}{' '}
+                    Sokmo leaves it as it is, because a change could damage your data.{' '}
+                    {database?.new_in_utf8
+                        ? 'A new database on this server is in UTF-8.'
+                        : 'New databases on this server are in UTF-8 when it has sokmo-agent 0.17.0 or newer.'}
+                </Banner>
+            )}
             <div className={cn('grid grid-cols-1 gap-3.5', (loading || facts) && 'xl:grid-cols-[minmax(0,1fr)_336px]')}>
                 <div className="contents xl:flex xl:min-w-0 xl:flex-col xl:gap-3.5">
                     <AppConnection
@@ -147,7 +158,7 @@ function NotYet({ kind, children }: { kind: string; children: ReactNode }) {
     return (
         <Card as="section" aria-label={`Not possible with ${kind} yet`}>
             <CardHeader title="Logins for people" icon="user" />
-            <p className="border-t border-line-muted p-4 text-[12.5px] leading-[18px] text-fg-2">{children}</p>
+            <p className="border-t border-line-muted p-4 pt-3 text-[12.5px] leading-[18px] text-fg-2">{children}</p>
         </Card>
     );
 }
@@ -158,7 +169,7 @@ export function DatabaseFile({ baseDir }: { baseDir: string }) {
     return (
         <Card as="section" aria-labelledby="database-file-title">
             <CardHeader id="database-file-title" title="One file" icon="database" />
-            <div className="flex flex-col gap-4 border-t border-line-muted p-4">
+            <div className="flex flex-col gap-4 border-t border-line-muted p-4 pt-3">
                 <div className="flex min-w-0 items-center gap-3.5">
                     <PartMark part="sqlite" size={30} />
                     <div className="min-w-0">
@@ -212,7 +223,7 @@ function AppConnection({
     return (
         <Card as="section" aria-labelledby="app-login-title">
             <CardHeader id="app-login-title" title="How your app gets in" icon="link" />
-            <div className="flex flex-col gap-4 border-t border-line-muted p-4">
+            <div className="flex flex-col gap-4 border-t border-line-muted p-4 pt-3">
                 <p className="text-[12.5px] leading-[18px] text-fg-2">
                     Sokmo made this login and gave it to the app. There is nothing for you to copy.
                 </p>
@@ -449,7 +460,7 @@ function LargestTables({ facts, loading }: { facts?: SiteDatabase['facts']; load
                 }
             />
             {facts && tables.length === 0 ? (
-                <p className="border-t border-line-muted p-4 text-fg-muted" role="status">
+                <p className="border-t border-line-muted p-4 pt-3 text-fg-muted" role="status">
                     No tables yet. Your app makes them when its migrations run.
                 </p>
             ) : (

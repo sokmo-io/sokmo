@@ -525,6 +525,47 @@ fn the_example_environment_gives_names_and_no_values() {
     assert_eq!((environment.asked.len(), environment.more), (12, 28));
 }
 
+/// What the page "New site" and the card of the first deploy say, which is the same.
+fn asked(example: &str) -> Vec<String> {
+    let environment = seen(&[("Cargo.toml", CARGO_TOML), (".env.example", example)])
+        .environment
+        .unwrap();
+    assert_eq!(environment.asked, asked_in(example));
+    environment.asked
+}
+
+#[test]
+fn a_value_over_several_lines_gives_no_name() {
+    let key = "SIGNING_KEY=\"first line\nABCDEFGHIJK=\nsaid \\\"so\\\"\nLMNOP=\nlast\"\nMAPS_KEY=\n";
+    assert_eq!(asked(key), ["MAPS_KEY"]);
+    assert_eq!(
+        asked("lower-case='one\nABCDEF=\n' # it's fine\nMAPS_KEY=\n"),
+        ["MAPS_KEY"]
+    );
+    assert_eq!(
+        asked("PEM=-----BEGIN KEY-----\nABCDEF=\n-----END KEY-----\nMAPS_KEY=\n"),
+        ["MAPS_KEY"]
+    );
+    assert_eq!(asked("# it's \"open\nMAPS_KEY=\"\"\n"), ["MAPS_KEY"]);
+    // Nobody knows where these end, so nothing after them is a name.
+    for open in ["\"", "'", "`", "-----BEGIN KEY-----", "\"a\"b\"c"] {
+        let example = format!("MAPS_KEY=\nSIGNING_KEY={open}\nABCDEF=\n");
+        assert_eq!(asked(&example), ["MAPS_KEY"], "{open}");
+    }
+}
+
+#[test]
+fn the_last_value_of_a_name_counts() {
+    let example = "PAY_TOKEN=development\nMAPS_REGION=\nSTRIPE_SECRET=\nPAY_TOKEN=\nMAPS_REGION=eu\n";
+    assert_eq!(asked(example), ["PAY_TOKEN", "STRIPE_SECRET"]);
+}
+
+#[test]
+fn a_name_may_be_as_long_as_in_the_editor() {
+    let (longest, longer) = ("K".repeat(128), "L".repeat(129));
+    assert_eq!(asked(&format!("{longest}=\n{longer}=\n")), [longest]);
+}
+
 #[test]
 fn a_repository_that_is_not_a_laravel_app() {
     let lacking = |texts: &[(&str, &str)]| {

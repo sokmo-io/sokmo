@@ -17,6 +17,7 @@ use laravel::prelude::*;
 use laravel::time::Timestamp;
 use laravel::validation::{Field, RuleError, ValidationRule};
 use serde::{Deserialize, Serialize};
+use sokmo_engine::agent::agent_for_queues;
 use sokmo_engine::arrival::{ARRIVAL_AGENT, Arrival};
 use sokmo_engine::database::DatabaseKind;
 
@@ -306,6 +307,12 @@ impl Server {
         }
         if let Some(added) = ServerDatabase::on(self.id).await? {
             version = version.max(agent_for(added.program()));
+        }
+        if self.role.can_create_site() {
+            let sites = Site::query().filter(Site::server_id.eq(self.id));
+            let queues: Vec<Json<Vec<String>>> = sites.pluck(Site::queues).await?;
+            let needed = queues.iter().filter_map(|queues| agent_for_queues(queues)).max();
+            version = version.max(needed.unwrap_or_default());
         }
         let told = Site::arrival.ne(Json(Arrival::Direct)) | Site::arrival_reset.eq(true);
         let behind = Site::server_id.eq(self.id) & told;

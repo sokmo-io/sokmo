@@ -18,7 +18,7 @@ use subtle::ConstantTimeEq;
 
 use crate::http::handlers::overview;
 use crate::models::{ActorType, AuditLog, RememberedDevice, User};
-use crate::services::{confirmation, known_browsers};
+use crate::services::{confirmation, cookies, known_browsers};
 use crate::support::user_agent;
 
 pub const REMEMBERED_DAYS: i64 = 30;
@@ -39,34 +39,16 @@ struct SessionDevice {
     generation: i32,
 }
 
-pub(super) fn is_secure() -> bool {
-    let config = laravel::config();
-    config
-        .session
-        .secure
-        .unwrap_or_else(|| config.app.url.starts_with("https://"))
-}
-
-/// Browsers accept a `__Host-` cookie only when it is secure and set for this exact host.
-pub fn cookie_name() -> &'static str {
-    if is_secure() {
-        "__Host-sokmo_device"
-    } else {
-        "sokmo_device"
-    }
+pub fn cookie_name() -> String {
+    cookies::name(&laravel::config(), "sokmo_device")
 }
 
 fn cookie(value: String) -> Cookie {
-    let cookie = Cookie::new(cookie_name(), value)
+    Cookie::new(cookie_name(), value)
         .path("/")
-        .secure(is_secure())
+        .secure(cookies::is_secure(&laravel::config()))
         .http_only(true)
-        .same_site(SameSite::Lax);
-    // An empty domain stays host-only, where none would take SESSION_DOMAIN.
-    match laravel::config().session.domain {
-        Some(_) => cookie.domain(""),
-        None => cookie,
-    }
+        .same_site(SameSite::Lax)
 }
 
 fn device_cookie(id: Uuid, secret: &str, expires_at: Timestamp) -> Cookie {
@@ -98,13 +80,34 @@ pub(crate) fn credentials_hash(user: &User) -> String {
     hash(&format!("{}:{password}", user.session_version))
 }
 
-/// Finishes a sign-in after every factor has passed.
-pub async fn sign_in(auth: &Auth<User>, request: &Request, user: &User, remember: bool) -> laravel::Result<Response> {
-    let session = request.session()?;
+/// Signs in under a new session id. The person has just proved who they are.
+async fn begin(auth: &Auth<User>, session: &Session, user: &User) -> laravel::Result<()> {
     auth.login(user).await?;
     session.put(VERSION, user.session_version);
     session.forget(DEVICE);
     confirmation::record(session);
+    Ok(())
+}
+
+/// Signs in the person who made this account in the same request, and goes to `next`. The session starts
+/// empty: nothing that this browser did before, such as a page it asked for, decides where they go.
+pub async fn sign_in_first_time(
+    auth: &Auth<User>,
+    request: &Request,
+    user: &User,
+    next: Redirect,
+) -> laravel::Result<Response> {
+    let session = request.session()?;
+    session.invalidate()?;
+    begin(auth, session, user).await?;
+    let known = known_browsers::remember(request, &user.email)?;
+    Ok(without_cookie(next.into_response().with_cookie(known)))
+}
+
+/// Finishes a sign-in after every factor has passed.
+pub async fn sign_in(auth: &Auth<User>, request: &Request, user: &User, remember: bool) -> laravel::Result<Response> {
+    let session = request.session()?;
+    begin(auth, session, user).await?;
 
     let response = Redirect::intended(overview::show, ())
         .into_response()
@@ -244,7 +247,7 @@ impl OpenSession {
 }
 
 fn presented(request: &Request) -> Option<(Uuid, String)> {
-    let value = request.cookie(cookie_name())?;
+    let value = request.cookie(&cookie_name())?;
     let (id, secret) = value.split_once('.')?;
     Some((id.parse().ok()?, secret.to_owned()))
 }
@@ -262,7 +265,7 @@ enum Resumed {
 /// Signs a guest in from the device cookie. `None` when it sent none. Otherwise the change to make
 /// to the cookie, if any.
 pub async fn resume(auth: &Auth<User>, request: &Request) -> laravel::Result<Option<CookieChange>> {
-    if request.cookie(cookie_name()).is_none() {
+    if request.cookie(&cookie_name()).is_none() {
         return Ok(None);
     }
     let Some((id, secret)) = presented(request) else {
@@ -294,16 +297,13 @@ pub enum CookieChange {
 impl CookieChange {
     /// Leaves the cookie alone when the page itself changed it, such as on sign-out.
     pub fn apply(self, response: Response) -> Response {
+        let name = cookie_name();
         let decided = response
             .headers()
             .get_all(http::header::SET_COOKIE)
             .iter()
             .filter_map(|value| value.to_str().ok())
-            .any(|value| {
-                value
-                    .strip_prefix(cookie_name())
-                    .is_some_and(|rest| rest.starts_with('='))
-            });
+            .any(|value| value.strip_prefix(&name).is_some_and(|rest| rest.starts_with('=')));
         match self {
             Self::Set(cookie) if !decided => response.with_cookie(*cookie),
             Self::Remove if !decided => without_cookie(response),

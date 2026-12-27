@@ -614,57 +614,128 @@ where
 /// standard input, so they never appear in a process list or a log. Restart the units afterwards
 /// for the app to read it.
 ///
-/// When `contents` has no `APP_KEY` value and the file on the server has one, that key is kept:
-/// the first deploy generates it on the server, so the panel's copy may not hold it, and a lost
-/// key signs every visitor out and makes encrypted data unreadable. To change the key, save a new
-/// `APP_KEY` value.
-pub fn env_write_command(server: &ServerTarget, site: &SiteTarget, contents: &str) -> Result<RemoteCommand, PlanError> {
-    env_command(server, site, contents, "")
+/// `seen` is what [`app_key_command`] printed. A lost key signs every visitor out and makes encrypted data
+/// unreadable, so when the server has other lines by now, nothing is written and the command says
+/// [`ENV_KEY_MOVED`].
+pub fn env_write_command(
+    server: &ServerTarget,
+    site: &SiteTarget,
+    contents: &str,
+    seen: &[String],
+) -> Result<RemoteCommand, PlanError> {
+    env_command(server, site, contents, &same_key_or_stop(seen))
+}
+
+/// The lines of `.env` that may give the app its `APP_KEY`: the name stands before the first `=`, and is no part of
+/// a longer one. The loaders also take `export` and spaces. What else it finds is for a person to look at.
+macro_rules! app_key_line {
+    () => {
+        "^([^#=]*[^A-Za-z0-9_#=])?APP_KEY"
+    };
+}
+
+/// For `grep -aE` with `LC_ALL=C`, and in single quotes.
+pub(crate) const APP_KEY_LINE: &str = concat!(app_key_line!(), "([^A-Za-z0-9_]|$)");
+
+/// The same with a letter or a number behind it, so there can be a key.
+pub(crate) const APP_KEY_GIVEN: &str = concat!(app_key_line!(), "[^A-Za-z0-9_].*[[:alnum:]]");
+
+/// A line without a value, or with a comment instead of one, as the panel reads it too.
+pub(crate) const APP_KEY_EMPTY: &str = r#"^[[:space:]]*(export[[:space:]]+)?APP_KEY[[:space:]]*=[[:space:]]*(""|'\'''\'')?([[:space:]]+#.*)?[[:space:]]*$"#;
+
+/// Whether [`APP_KEY_LINE`] finds this line.
+fn names_app_key(line: &str) -> bool {
+    let part = |byte: &u8| byte.is_ascii_alphanumeric() || *byte == b'_';
+    line.match_indices("APP_KEY").any(|(at, name)| {
+        let (before, after) = (&line.as_bytes()[..at], &line.as_bytes()[at + name.len()..]);
+        !before.iter().any(|byte| b"#=".contains(byte))
+            && !before.last().is_some_and(part)
+            && !after.first().is_some_and(part)
+    })
+}
+
+/// Shell lines that put those lines of `$env` into `$keys`, each with its number. grep exits 1 for no match, which is
+/// fine, and 2 when it cannot read the file, which must end the script.
+fn find_app_key() -> String {
+    format!(
+        r#"keys=
+if [ -f "$env" ]; then
+  keys=$(LC_ALL=C grep -anE '{APP_KEY_LINE}' "$env" || [ $? -eq 1 ])
+  keys=$(printf '%s' "$keys" | LC_ALL=C tr '\r' ' ')
+fi
+"#
+    )
+}
+
+/// Prints the lines of `shared/.env` that may give the app its `APP_KEY`, as `<number>:<line>`. Its output is a
+/// secret: read it, never log it. It reads as the site's user, never as root: the site owns the file, so it could be
+/// a link to a file only root may read.
+pub fn app_key_command(site: &SiteTarget, root: bool) -> RemoteCommand {
+    let body = format!(
+        "set -eu\nenv={}/shared/.env\n[ ! -L \"$env\" ] || exit 3\n{}[ -z \"$keys\" ] || printf '%s\\n' \"$keys\"\n",
+        quote(&site.base_dir),
+        find_app_key(),
+    );
+    RemoteCommand {
+        key: "site.app_key".to_owned(),
+        script: format!(
+            "set -eu\nexec {} -c {}\n",
+            as_user_prefix(root, &site.user),
+            quote(&body)
+        ),
+        display: "read APP_KEY from shared/.env (not shown)".to_owned(),
+        stdin: None,
+        timeout: Duration::from_secs(30),
+    }
+}
+
+/// Compares hashes, so that no key stands in the command.
+fn same_key_or_stop(seen: &[String]) -> String {
+    let expected = if seen.is_empty() {
+        "none".to_owned()
+    } else {
+        hash(&seen.iter().map(|line| format!("{line}\n")).collect::<String>())
+    };
+    format!(
+        r#"{find}now=none
+[ -z "$keys" ] || now=$(printf '%s\n' "$keys" | sha256sum | cut -d ' ' -f 1)
+[ "$now" = {expected} ] || {{ rm -f "$new"; echo {said} >&2; exit 7; }}
+"#,
+        find = find_app_key(),
+        said = quote(ENV_KEY_MOVED),
+    )
+}
+
+fn hash(text: &str) -> String {
+    Sha256::digest(text).iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// The same, but only over one of `known`. When somebody changed the file on the server, nothing is written and
-/// the command says [`ENV_NOT_KNOWN`]. An `APP_KEY` that only one side has makes no difference, nor does one
-/// pair of quotes around it.
+/// the command says [`ENV_NOT_KNOWN`]. The lines about `APP_KEY` are left out there: `seen` is what [`app_key_command`]
+/// printed, the caller knows which key they give, and with other ones by now the command says [`ENV_KEY_MOVED`].
 pub fn env_replace_command(
     server: &ServerTarget,
     site: &SiteTarget,
     contents: &str,
     known: &[&str],
+    seen: &[String],
 ) -> Result<RemoteCommand, PlanError> {
-    env_command(server, site, contents, &known_or_stop(known))
+    let guard = known_or_stop(known) + &same_key_or_stop(seen);
+    env_command(server, site, contents, &guard)
 }
 
 /// Compares hashes, so that no value stands in the command. Each file has a random password or key in it.
 fn known_or_stop(known: &[&str]) -> String {
-    let hash = |text: &str| -> String { Sha256::digest(text).iter().map(|byte| format!("{byte:02x}")).collect() };
-    // Patterns of `case`: the hash of the lines, and the one of the key.
     let known: Vec<String> = known
         .iter()
         .map(|contents| {
-            let (keys, lines): (Vec<&str>, Vec<&str>) = contents
-                .split_terminator('\n')
-                .partition(|line| line.starts_with("APP_KEY="));
-            let lines = hash(&lines.iter().map(|line| format!("{line}\n")).collect::<String>());
-            let key = keys.last().map_or("", |line| &line["APP_KEY=".len()..]);
-            let quoted = |quote| key.strip_prefix(quote)?.strip_suffix(quote);
-            let key = quoted('"').or_else(|| quoted('\'')).unwrap_or(key);
-            // As in the script: a key has a letter or a number.
-            if key.bytes().any(|byte| byte.is_ascii_alphanumeric()) {
-                format!("{lines}:none|{lines}:{}", hash(key))
-            } else {
-                format!("{lines}:*")
-            }
+            let lines = contents.split_terminator('\n').filter(|line| !names_app_key(line));
+            hash(&lines.map(|line| format!("{line}\n")).collect::<String>())
         })
         .collect();
     format!(
-        r#"sum() {{ sha256sum | cut -d ' ' -f 1; }}
-there=missing
-if [ -f "$env" ]; then
-  key=$(LC_ALL=C grep -a '^APP_KEY=' "$env" | tail -n 1 | cut -d = -f 2-)
-  case "$key" in \"*\") key=${{key#?}}; key=${{key%?}} ;; \'*\') key=${{key#?}}; key=${{key%?}} ;; esac
-  case "$key" in *[[:alnum:]]*) key=$(printf '%s' "$key" | sum) ;; *) key=none ;; esac
-  there=$(LC_ALL=C grep -av '^APP_KEY=' "$env" | sum):$key
-fi
+        r#"there=missing
+[ ! -f "$env" ] || there=$(LC_ALL=C grep -avE '{APP_KEY_LINE}' "$env" | sha256sum | cut -d ' ' -f 1)
 case "$there" in
   {known}) ;;
   *) rm -f "$new"; echo {said} >&2; exit 6 ;;
@@ -690,6 +761,7 @@ umask 027
 base={base}
 env="$base/shared/.env"
 new="$base/shared/.env.sokmo-new"
+trap '[ $? -eq 0 ] || echo {unchanged} >&2' EXIT
 mkdir -p "$base/shared"
 {LOCK_ENV}(umask 077; cat > "$new")
 {whole}{guard}chmod 600 "$new"
@@ -702,9 +774,12 @@ if ! grep -Eq '^APP_KEY=.*[[:alnum:]]' "$new" && [ -f "$env" ]; then
     echo 'Kept the APP_KEY already on the server.'
   fi
 fi
+# A rename that ends badly can have happened, so from here on nothing says that the file is as it was.
+trap - EXIT
 mv -f "$new" "$env"
 echo 'Saved shared/.env (mode 600)'
 "#,
+        unchanged = quote(ENV_UNCHANGED).replace('\'', "\""),
         whole = whole_or_stop("$new", contents.len(), ENV_NOT_REPLACED),
         base = quote(&site.base_dir)
     );
@@ -746,6 +821,12 @@ flock -w 50 9 || { echo 'Another change of shared/.env is still going. Try again
 
 /// What the server says when only a part of a new `.env` arrived.
 pub const ENV_NOT_REPLACED: &str = "The connection broke while saving. The old .env is still in place.";
+
+/// What the server says last whenever a write stopped before the new file took the place of the old one.
+pub const ENV_UNCHANGED: &str = "shared/.env is as it was.";
+
+/// What the server says when its `APP_KEY` is not the one that the panel just read.
+pub const ENV_KEY_MOVED: &str = "The APP_KEY on the server changed meanwhile. Nothing was written.";
 
 /// What the server says when its `.env` is not one that the panel knows.
 pub const ENV_NOT_KNOWN: &str = "The .env on the server is another one. Nothing was changed.";
@@ -836,6 +917,10 @@ mod tests {
             "[ \"$1\" = -n ] && shift\n[ \"$1\" = -u ] && shift 3\numask 002\nexec sh \"$@\"",
         );
         write_stub(&bin.join("flock"), FLOCK);
+        write_stub(
+            &bin.join("sha256sum"),
+            "[ -x /usr/bin/sha256sum ] && exec /usr/bin/sha256sum\nexec /usr/bin/shasum -a 256",
+        );
         format!("{}:/usr/bin:/bin", bin.display())
     }
 
@@ -1327,7 +1412,7 @@ mod tests {
             ..site()
         };
         let secret = "DATABASE_URL=postgres://app:s3cret@127.0.0.1/app\n";
-        let command = env_write_command(&server("ubuntu"), &site, secret).unwrap();
+        let command = env_write_command(&server("ubuntu"), &site, secret, &[]).unwrap();
         assert!(!command.script.contains("s3cret") && !command.display.contains("s3cret"));
         assert!(!format!("{command:?}").contains("s3cret"));
         let exit = LocalRunner::new()
@@ -1370,9 +1455,10 @@ mod tests {
 
         let path = switch_user_stub(&dir);
         let run = |contents: &'static str| {
-            let command = env_write_command(&server("ubuntu"), &site, contents).unwrap();
-            let path = path.clone();
+            let (site, path) = (site.clone(), path.clone());
             async move {
+                let seen = app_key_lines(&site, &path).await;
+                let command = env_write_command(&server("ubuntu"), &site, contents, &seen).unwrap();
                 let mut running = LocalRunner::new().with_path(&path).run(&command).await.unwrap();
                 let mut lines = Vec::new();
                 while let Some(line) = running.next_line().await {
@@ -1450,7 +1536,8 @@ mod tests {
         assert!(run(first(), old.len()).await.0);
         assert_eq!(std::fs::read_to_string(&env).unwrap(), old);
 
-        let save = || env_write_command(&server("ubuntu"), &site, new).unwrap();
+        let seen = app_key_lines(&site, &path).await;
+        let save = || env_write_command(&server("ubuntu"), &site, new, &seen).unwrap();
         for arrived in [0, new.len() / 2, new.len() - 1] {
             let (saved, said) = run(save(), arrived).await;
             assert!(!saved && said.contains(ENV_NOT_REPLACED), "{said}");
@@ -1460,6 +1547,111 @@ mod tests {
         assert!(run(save(), new.len()).await.0);
         assert!(std::fs::read_to_string(&env).unwrap().starts_with(new));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    async fn app_key_lines(site: &SiteTarget, path: &str) -> Vec<String> {
+        let command = app_key_command(site, false);
+        let mut running = LocalRunner::new().with_path(path).run(&command).await.unwrap();
+        let mut lines = Vec::new();
+        while let Some(line) = running.next_line().await {
+            lines.push(line.text);
+        }
+        assert!(running.wait().await.unwrap().success(), "the lines could not be read");
+        lines
+    }
+
+    #[tokio::test]
+    async fn every_line_that_may_give_an_app_key_is_found() {
+        let (dir, site, env, path) = env_lab("find");
+        for (text, found) in [
+            ("", vec![]),
+            ("APP_NAME=Shop\n# APP_KEY=old\n  #APP_KEY=old\n", vec![]),
+            (
+                "MY_APP_KEY=a\nAPP_KEYS=b\nAPP_KEY_OLD=c\nVITE=${APP_KEY}\nNOTE=\"the APP_KEY\"\n",
+                vec![],
+            ),
+            ("APP_NAME=Shop\nAPP_KEY=a\n", vec!["2:APP_KEY=a"]),
+            ("APP_KEY=a", vec!["1:APP_KEY=a"]),
+            ("export APP_KEY=a # b\n", vec!["1:export APP_KEY=a # b"]),
+            ("\t APP_KEY = a\r\nX=1\r\n", vec!["1:\t APP_KEY = a "]),
+            ("'APP_KEY'=a\nAPP_KEY: b\n", vec!["1:'APP_KEY'=a", "2:APP_KEY: b"]),
+            ("\u{feff}APP_KEY=a\n", vec!["1:\u{feff}APP_KEY=a"]),
+            ("APP_KEY=\nAPP_KEY=a\n", vec!["1:APP_KEY=", "2:APP_KEY=a"]),
+        ] {
+            std::fs::write(&env, text).unwrap();
+            assert_eq!(app_key_lines(&site, &path).await, found, "{text:?}");
+        }
+        std::fs::remove_file(&env).unwrap();
+        assert!(app_key_lines(&site, &path).await.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Between the look and the write somebody can restore a copy, or put an old key back.
+    #[tokio::test]
+    async fn a_key_that_was_not_seen_is_never_replaced() {
+        let (dir, site, env, path) = env_lab("moved");
+        const NEW: &str = "APP_KEY=base64:bmV3LWtleQ==\n";
+        let a = "APP_NAME=Shop\nAPP_KEY=base64:c2VydmVyLWtleQ==\n";
+        for (seen, there, replaces) in [
+            (None, None, true),
+            (None, Some("APP_NAME=Shop\n"), true),
+            (Some(a), Some(a), true),
+            (Some("export APP_KEY=a # b\r\n"), Some("export APP_KEY=a # b\r\n"), true),
+            // Another setting is no reason to stop.
+            (Some(a), Some("APP_NAME=Other\nAPP_KEY=base64:c2VydmVyLWtleQ==\n"), true),
+            (None, Some(a), false),
+            (None, Some("export APP_KEY=a\n"), false),
+            (Some("APP_KEY=\n"), Some(a), false),
+            (Some(a), Some("APP_NAME=Shop\nAPP_KEY=base64:b3RoZXI=\n"), false),
+            (Some(a), Some("APP_NAME=Shop\n"), false),
+            (Some(a), None, false),
+        ] {
+            let put = |text: Option<&str>| match text {
+                Some(text) => std::fs::write(&env, text).unwrap(),
+                None => drop(std::fs::remove_file(&env)),
+            };
+            put(seen);
+            let lines = app_key_lines(&site, &path).await;
+            put(there);
+            let command = env_write_command(&server("ubuntu"), &site, NEW, &lines).unwrap();
+            assert!(!format!("{} {}", command.script, command.display).contains("c2Vydm"));
+            let mut running = LocalRunner::new().with_path(&path).run(&command).await.unwrap();
+            let mut said = Vec::new();
+            while let Some(line) = running.next_line().await {
+                said.push(line.text);
+            }
+            let ended = running.wait().await.unwrap();
+            assert_eq!(ended.success(), replaces, "{seen:?} {there:?} {said:?}");
+            let now = std::fs::read_to_string(&env).ok();
+            if replaces {
+                assert_eq!(now.as_deref(), Some(NEW));
+            } else {
+                assert_eq!(
+                    (now.as_deref(), said),
+                    (there, vec![ENV_KEY_MOVED.to_owned(), ENV_UNCHANGED.to_owned()])
+                );
+            }
+            assert!(!env.with_file_name(".env.sokmo-new").exists());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A folder with a site, its `.env`, and a `PATH` for the scripts.
+    fn env_lab(name: &str) -> (PathBuf, SiteTarget, PathBuf, String) {
+        let dir = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("sokmo-engine-env-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let site = SiteTarget {
+            user: "site_1".into(),
+            base_dir: dir.join("app-example-com").display().to_string(),
+            ..site()
+        };
+        let shared = dir.join("app-example-com/shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        let path = switch_user_stub(&dir);
+        (dir, site, shared.join(".env"), path)
     }
 
     #[tokio::test]
@@ -1478,19 +1670,14 @@ mod tests {
         std::fs::create_dir_all(&shared).unwrap();
         let env = shared.join(".env");
         let path = switch_user_stub(&dir);
-        write_stub(
-            &dir.join("stub-bin/sha256sum"),
-            "[ -x /usr/bin/sha256sum ] && exec /usr/bin/sha256sum\nexec /usr/bin/shasum -a 256",
-        );
         const KEY: &str = "APP_KEY=base64:c2VydmVyLWtleQ==\n";
         let old = "DATABASE_URL=postgres://app:secret@127.0.0.1/app\nNAME=\"A shop\"\n\n# end";
         let new = "DATABASE_URL=postgres://app:secret@127.0.0.1/app?host=/run\n";
         let with_key = format!("{old}\n{KEY}");
-        let spaced = format!("APP_KEY=\"a bcd\"\n{old}");
         for (on_server, known, replaces) in [
             (old.to_owned(), vec![old], true),
             (format!("{old}\n"), vec![old], true),
-            // Either side can have the only key, wherever it stands and however it is quoted.
+            // Either side can have the only key, wherever it stands and however it is written.
             (format!("{KEY}{old}"), vec![old], true),
             (old.to_owned(), vec![with_key.as_str()], true),
             (format!("{KEY}{old}"), vec![with_key.as_str()], true),
@@ -1499,25 +1686,24 @@ mod tests {
                 vec![with_key.as_str()],
                 true,
             ),
-            (new.to_owned(), vec![old, new], true),
-            // Two keys with the same letters, and one that only looks like a pair of quotes.
-            (format!("APP_KEY=\"ab cd\"\n{old}"), vec![spaced.as_str()], false),
-            (format!("APP_KEY=\"a bcd\"\n{old}"), vec![spaced.as_str()], true),
-            (format!("APP_KEY='a bcd'\n{old}"), vec![spaced.as_str()], true),
-            (format!("APP_KEY=\"a bcd\n{old}"), vec![spaced.as_str()], false),
-            (format!("APP_KEY=\"\"\n{old}"), vec![spaced.as_str()], true),
             (
-                format!("APP_KEY=base64:b3RoZXI=\n{old}"),
+                format!("export APP_KEY=base64:c2VydmVyLWtleQ== # production\n{old}"),
                 vec![with_key.as_str()],
-                false,
+                true,
             ),
+            (new.to_owned(), vec![old, new], true),
+            // Names that only look like it are settings as the others.
+            (format!("MY_APP_KEY=a\n{old}"), vec![old], false),
+            (format!("# APP_KEY=a\n{old}"), vec![old], false),
+            (format!("NAME=\"the APP_KEY\"\n{old}"), vec![old], false),
             (old.replace("127.0.0.1", "db.example.com"), vec![old, new], false),
             (format!("{old}\nMAIL_HOST=own"), vec![old], false),
             (format!("{old}\n\n"), vec![old], false),
             (String::new(), vec![old], false),
         ] {
             std::fs::write(&env, &on_server).unwrap();
-            let command = env_replace_command(&server("ubuntu"), &site, new, &known).unwrap();
+            let seen = app_key_lines(&site, &path).await;
+            let command = env_replace_command(&server("ubuntu"), &site, new, &known, &seen).unwrap();
             assert!(!command.script.contains("secret") && !command.script.contains("c2Vydm"));
             let mut running = LocalRunner::new().with_path(&path).run(&command).await.unwrap();
             let mut said = Vec::new();
@@ -1530,16 +1716,55 @@ mod tests {
             if replaces {
                 assert!(now.starts_with(new), "{now}");
             } else {
-                assert_eq!((now, said), (on_server, vec![ENV_NOT_KNOWN.to_owned()]));
+                let not_known = vec![ENV_NOT_KNOWN.to_owned(), ENV_UNCHANGED.to_owned()];
+                assert_eq!((now, said), (on_server, not_known));
             }
             assert!(!shared.join(".env.sokmo-new").exists());
         }
+        // Another key came after the look.
+        std::fs::write(&env, format!("{KEY}{old}")).unwrap();
+        let seen = ["1:APP_KEY=base64:b3RoZXI=".to_owned()];
+        let command = env_replace_command(&server("ubuntu"), &site, new, &[old], &seen).unwrap();
+        let mut running = LocalRunner::new().with_path(&path).run(&command).await.unwrap();
+        assert_eq!(running.next_line().await.unwrap().text, ENV_KEY_MOVED);
+        while running.next_line().await.is_some() {}
+        assert!(!running.wait().await.unwrap().success());
+        assert_eq!(std::fs::read_to_string(&env).unwrap(), format!("{KEY}{old}"));
+
         std::fs::remove_file(&env).unwrap();
-        let command = env_replace_command(&server("ubuntu"), &site, new, &[old]).unwrap();
+        let command = env_replace_command(&server("ubuntu"), &site, new, &[old], &[]).unwrap();
         let mut running = LocalRunner::new().with_path(&path).run(&command).await.unwrap();
         while running.next_line().await.is_some() {}
         assert!(!running.wait().await.unwrap().success() && !env.exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Only what the server says itself counts: the panel lets a permission to replace the key come back for it.
+    #[tokio::test]
+    async fn a_write_that_stops_says_that_nothing_changed_only_when_that_is_so() {
+        // The tool that ends badly, what it does before, whether the server speaks of the old file, and what is there.
+        for (stops, stub, says, stays) in [
+            ("chmod", "exit 1", true, true),
+            // Nobody can tell a rename that did nothing from one that ended badly after it.
+            ("mv", "exit 1", false, true),
+            ("mv", "/bin/mv \"$@\"\nexit 1", false, false),
+            ("mv", "/bin/mv \"$@\"\nkill -9 $PPID", false, false),
+        ] {
+            let (dir, site, env, path) = env_lab(&format!("stops-{stops}"));
+            let old = "APP_NAME=Shop\n";
+            std::fs::write(&env, old).unwrap();
+            write_stub(&dir.join("stub-bin").join(stops), stub);
+            let command = env_write_command(&server("ubuntu"), &site, "APP_NAME=New\n", &[]).unwrap();
+            let mut running = LocalRunner::new().with_path(&path).run(&command).await.unwrap();
+            let mut said = Vec::new();
+            while let Some(line) = running.next_line().await {
+                said.push(line.text);
+            }
+            assert!(!running.wait().await.unwrap().success(), "{stub}");
+            assert_eq!(said.iter().any(|line| line == ENV_UNCHANGED), says, "{stub}: {said:?}");
+            assert_eq!(std::fs::read_to_string(&env).unwrap() == old, stays, "{stub}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     /// A command whose connection broke can go on while the next one already writes.
@@ -1570,8 +1795,8 @@ mod tests {
             };
             wait("chmod", "first-goes-on", "");
             wait("wc", "second-goes-on", "!");
-            let run = |contents: &'static str, arrived: usize| {
-                let mut command = env_write_command(&server("ubuntu"), &site, contents).unwrap();
+            let run = |contents: &'static str, arrived: usize, seen: &[String]| {
+                let mut command = env_write_command(&server("ubuntu"), &site, contents, seen).unwrap();
                 command.stdin.as_mut().unwrap().truncate(arrived);
                 let runner = LocalRunner::new().with_path(&path);
                 tokio::spawn(async move {
@@ -1580,12 +1805,12 @@ mod tests {
                     running.wait().await.unwrap().success()
                 })
             };
-            let first = run(old, old.len());
+            let first = run(old, old.len(), &[]);
             while !dir.join("chmod-1").exists() {
                 assert!(!first.is_finished(), "the first save never got to its file");
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
-            let second = run(new, arrived);
+            let second = run(new, arrived, &["1:APP_KEY=base64:c2VydmVyLWtleQ==".to_owned()]);
             tokio::time::sleep(Duration::from_millis(300)).await;
             std::fs::write(dir.join("first-goes-on"), "").unwrap();
             assert!(first.await.unwrap());

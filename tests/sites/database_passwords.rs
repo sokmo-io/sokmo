@@ -17,7 +17,9 @@ use laravel::db;
 use laravel::model::{create, update};
 use laravel::queue;
 use laravel::testing::prelude::*;
-use sokmo_engine::{ENV_NOT_KNOWN, FakeHealth, FakeHealthChecker, FakeResponse, FakeRunner, RemoteCommand};
+use sokmo_engine::{
+    ENV_KEY_MOVED, ENV_NOT_KNOWN, ENV_UNCHANGED, FakeHealth, FakeHealthChecker, FakeResponse, FakeRunner, RemoteCommand,
+};
 
 const OLD: &str = "OldOldOldOldOldOldOldOldOldOld12";
 const SWITCH: &str = "site.database.password";
@@ -187,9 +189,12 @@ async fn the_app_gets_a_new_password_everywhere_and_nobody_reads_it(app: Applica
         runner.keys(),
         [
             "agent.version",
+            "site.app_key",
+            "site.app_key",
             "site.env",
             "site.command",
             "site.database",
+            "site.app_key",
             "site.env",
             SWITCH,
             "site.status",
@@ -200,9 +205,9 @@ async fn the_app_gets_a_new_password_everywhere_and_nobody_reads_it(app: Applica
     assert_places(&runner, &new);
     let history = runner.history();
     // The old one is set first, to see that the way back works.
-    assert!(stdin(&history[3]).contains(OLD));
+    assert!(stdin(&history[5]).contains(OLD));
     // No other command, and no other connection, between the password and the restart.
-    let switch = &history[5];
+    let switch = &history[8];
     let id = site.id;
     let set = switch.script.find(&format!("db create {id}\n")).unwrap();
     assert!(
@@ -507,7 +512,7 @@ async fn nothing_changes_when_postgresql_refuses_or_the_app_is_down(app: Applica
     agent(&runner, "0.15.0");
     let (second, _) = asked(&app, &owner, &site).await?;
     run(&app, &second).await;
-    assert_eq!(runner.keys(), ["agent.version"]);
+    assert_eq!(runner.keys(), ["agent.version", "site.app_key"]);
     assert_kept(&site, "does not answer with 200 now").await?;
 
     support::FakeRemote::new().refusing(OLD).install(&app);
@@ -547,6 +552,69 @@ async fn a_failure_at_any_step_puts_the_old_password_back(app: Application) -> l
         let error = change(&site).await?.error.unwrap();
         assert!(error.contains("The old password is back") && !error.contains("made-up"));
         app.travel(5.minutes());
+    }
+    Ok(())
+}
+
+/// The look at the start takes the key. After that, only the same one may be there, in whatever form.
+#[laravel::test]
+async fn the_key_line_is_read_as_the_app_reads_it(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    for (line, same) in [("export APP_KEY='kept' # production", true), ("APP_KEY=other1", false)] {
+        let (owner, site) = live().await?;
+        let runner = support::FakeRemote::new().install(&app);
+        agent(&runner, "0.15.0");
+        let looks = AtomicUsize::new(0);
+        runner.on(
+            move |command| command.key == "site.app_key" && (same || looks.fetch_add(1, Ordering::Relaxed) > 1),
+            FakeResponse::ok().stdout(format!("7:{line}")),
+        );
+        takes_it(&runner);
+        let (first, new) = asked(&app, &owner, &site).await?;
+        run(&app, &first).await;
+        if same {
+            assert_places(&runner, &new);
+            assert_eq!(change(&site).await?.state, PasswordChangeState::Done);
+        } else {
+            assert_kept(&site, "The .env on the server has other settings than Sokmo.").await?;
+            assert!(!runner.keys().iter().any(|key| key == SWITCH));
+            assert_eq!(runner.keys().iter().filter(|key| *key == "site.env").count(), 1);
+        }
+    }
+    Ok(())
+}
+
+/// Somebody writes the same key in another form between the look and the write.
+#[laravel::test]
+async fn other_quotes_around_the_key_never_end_the_way_back(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    for settles in [true, false] {
+        let (owner, site) = live().await?;
+        let runner = support::FakeRemote::new().install(&app);
+        agent(&runner, "0.15.0");
+        runner.on_key("site.app_key", FakeResponse::ok().stdout("1:APP_KEY=\"kept\""));
+        // The first two are the look at the start and the new password.
+        let writes = AtomicUsize::new(0);
+        runner.on(
+            move |command| {
+                let nth = command.key == "site.env" && writes.fetch_add(1, Ordering::Relaxed) > 1;
+                nth && (!settles || writes.load(Ordering::Relaxed) == 3)
+            },
+            FakeResponse::exit(7).stderr(ENV_KEY_MOVED).stderr(ENV_UNCHANGED),
+        );
+        at_time(&runner, SWITCH, 1, FakeResponse::exit(1));
+        takes_it(&runner);
+        let (first, _) = asked(&app, &owner, &site).await?;
+        run(&app, &first).await;
+        if settles {
+            assert_places(&runner, OLD);
+            assert_kept(&site, "The old password is back, and the app works with it.").await?;
+        } else {
+            // It is tried again later, so both passwords are still known.
+            let open = change(&site).await?;
+            assert_eq!(open.state, PasswordChangeState::Undoing);
+            assert!(open.password.is_some() && open.finished_at.is_none());
+        }
     }
     Ok(())
 }
@@ -733,7 +801,8 @@ async fn a_change_from_an_older_copy_of_the_panel_leaves_newer_settings_alone(ap
             .find(|command| command.key == "site.env")
             .unwrap();
         let known = if state == PasswordChangeState::Queued { 1 } else { 2 };
-        assert_eq!(env.script.matches(":none|").count(), known, "{state:?}");
+        let hashes = env.script.lines().find(|line| line.ends_with(") ;;")).unwrap();
+        assert_eq!(hashes.split('|').count(), known, "{state:?}");
         assert!(!env.script.contains(OLD) && !env.script.contains(&new));
         assert_kept(&site, "The .env on the server has other settings than Sokmo.").await?;
         let commands = runner.keys().len();

@@ -4,9 +4,10 @@
 use anyhow::{Context, Result, bail, ensure};
 use sokmo_engine::agent::DatabaseIdentity;
 use sokmo_engine::database::DatabaseKind;
+use sokmo_engine::failures::{Ask, read_mysql};
 use sokmo_engine::mysql::{
     Found, columns_sql, connections_sql, create_sql, drop_sql, facts_sql, find_sql, lock_sql, queue_sql, read_facts,
-    read_queue, sizes_sql,
+    read_queue, reasons_sql, sizes_sql,
 };
 use std::net::IpAddr;
 
@@ -112,24 +113,44 @@ pub fn known(host: &impl Host, site: &DatabaseIdentity) -> Result<()> {
     Ok(())
 }
 
-/// The numbers for the page of the site, or its queue.
-pub fn report(host: &impl Host, site: &DatabaseIdentity, queue: bool) -> Result<String> {
+/// What the panel wants to know about the database of a site.
+#[derive(Clone, Copy)]
+pub enum Look {
+    /// Its size and its tables.
+    Facts,
+    /// The jobs in each queue, and the latest failures.
+    Queue,
+    /// The failed jobs, for their reasons.
+    Failures(Ask),
+}
+
+/// The answer in lines that the panel can read. It takes no lock, because a deploy must not wait for it.
+pub fn report(host: &impl Host, site: &DatabaseIdentity, look: Look) -> Result<String> {
     known(host, site)?;
     let run = |user: &str, sql: Result<String, &'static str>| {
         ask_as(host, user, &sql.map_err(anyhow::Error::msg)?, REPORT, &["--raw"])
     };
-    let report = if queue {
-        let columns = run("root", columns_sql(&site.name))?;
-        // What is in the tables is read with the rights of the site.
-        let answer = match queue_sql(site.kind, &site.name, &columns).map_err(anyhow::Error::msg)? {
-            Some(sql) => Some(run(&site.name, Ok(sql))?),
-            None => None,
-        };
-        read_queue(answer.as_deref())
-    } else {
-        read_facts(&run("root", facts_sql(site.kind, &site.name))?)
+    // What is in the tables is read with the rights of the site.
+    let from_tables = |sql: &dyn Fn(&str) -> Result<Option<String>, &'static str>| {
+        let sql = sql(&run("root", columns_sql(&site.name))?).map_err(anyhow::Error::msg)?;
+        sql.map(|sql| run(&site.name, Ok(sql))).transpose()
+    };
+    let report = match look {
+        Look::Facts => read_facts(&run("root", facts_sql(site.kind, &site.name))?),
+        Look::Queue => {
+            let answer = from_tables(&|columns| queue_sql(site.kind, &site.name, columns))?;
+            read_queue(answer.as_deref())
+        }
+        Look::Failures(ask) => {
+            let answer = from_tables(&|columns| reasons_sql(site.kind, &site.name, columns, ask))?;
+            read_mysql(answer.as_deref(), ask)
+                .map(|answer| serde_json::to_string(&answer))
+                .transpose()?
+        }
     };
     let report = report.with_context(|| format!("Unexpected answer of {}", site.kind.name()))?;
+    // A site can go meanwhile, and the next one get its name. The mark goes after the data, and comes before it.
+    known(host, site)?;
     Ok(in_lines(&report))
 }
 

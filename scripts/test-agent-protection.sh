@@ -44,6 +44,7 @@ else
     file() { echo "/etc/caddy/sites/$1.caddy"; }
 fi
 shared=/etc/nginx/sites/-protection.conf
+challenges=/var/lib/sokmo-certificates/www/.well-known/acme-challenge
 list=/etc/nginx/cloudflare.conf # the networks of Cloudflare, once a site is behind it
 
 check() { # <what> <command…>
@@ -222,6 +223,7 @@ clean() {
         fi
         rm -f "/etc/nginx/certificates/prot$number.internal.pem"
     done
+    rm -f "$challenges/sokmo-prot-test"
     # Nothing takes the list in any more, and the checks began on a server without one.
     if [[ -e $work/without-list ]]; then rm -f "$list"; fi
     ip link del sokmo-prot0 2>/dev/null || true
@@ -248,15 +250,32 @@ begin() { # <number of sites>
     for ((number = 1; number <= $1; number++)); do check "site $number answers" wait_for 90 is_up "$number"; done
 }
 
+question() { # the certificate authority asks for a file
+    local page=/.well-known/acme-challenge
+    if [[ $server != nginx ]]; then
+        same "$page/x goes on to the app" "$(visit "$(visitor 1)" prot1 "$page/x" | cut -c1-4)" "app "
+        return
+    fi
+    # Nginx answers it before the app and before Protection, also on port 443.
+    (umask 022 && mkdir -p "$challenges" && echo "a known answer" >"$challenges/sokmo-prot-test")
+    same "Nginx answers the certificate authority" "$(visit "$(visitor 1)" prot1 "$page/sokmo-prot-test")" "a known answer"
+    answers "and says so when there is no such file" "1 404" "$(visitor 1)" prot1 "$page/x"
+    answers "also when its name looks like a scanner's" "1 404" "$(visitor 1)" prot1 "$page/.env"
+    same "without the page of the app or of Protection" \
+        "$(visit "$(visitor 1)" prot1 "$page/x" | grep -cE '^app |This page does not exist')" "0"
+    rm -f "$challenges/sokmo-prot-test"
+}
+
 pages() { # what both web servers can do
     local page
     echo "Pages that only scanners ask for: site 1 is On, site 2 in Watch, site 3 Off"
     for page in /wp-login.php /WP-Admin/ /xmlrpc.php /.env /.env.backup /app/.git/config /phpmyadmin/; do
         answers "$page is refused" "1 404" "$(visitor 1)" prot1 "$page"
     done
-    for page in /wp-login.php-help /environment /blog/wp-login /.well-known/acme-challenge/x; do
+    for page in /wp-login.php-help /environment /blog/wp-login /.well-known/other; do
         same "$page goes on to the app" "$(visit "$(visitor 1)" prot1 "$page" | cut -c1-4)" "app "
     done
+    question
     answers "Watch refuses nobody" "1 200" "$(visitor 1)" prot2 /wp-login.php
     answers "Off refuses nobody" "1 200" "$(visitor 1)" prot3 /wp-login.php
     same "the answer is a plain page" "$(visit "$(visitor 1)" prot1 /.env | grep -c 'This page does not exist')" "1"

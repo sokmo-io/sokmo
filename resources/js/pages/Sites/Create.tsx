@@ -713,6 +713,7 @@ export default function SitesCreate({
                 <EmptyState
                     art="servers"
                     title={has_database_servers ? 'Add an app server' : 'Add a server first'}
+                    guide="connect-server"
                     action={<EmptyStateAction href="/servers/create">Add a server</EmptyStateAction>}
                 >
                     {has_database_servers && 'Database only servers can’t host sites. '}
@@ -732,6 +733,7 @@ export default function SitesCreate({
                 <EmptyState
                     art="sites"
                     title="Deploy from GitHub"
+                    guide="connect-github"
                     action={<EmptyStateAction href={'/github?' + query}>Connect GitHub</EmptyStateAction>}
                 >
                     Give Sokmo access to the repositories you want to deploy.
@@ -807,7 +809,7 @@ export default function SitesCreate({
                             }
                             icon="search"
                         />
-                        <div className="grid gap-4 border-t border-line px-4 pt-4 pb-4 sm:grid-cols-2">
+                        <div className="grid gap-4 border-t border-line px-4 pt-3 pb-4 sm:grid-cols-2">
                             <div className="grid min-w-0 content-start gap-1.5">
                                 <div className="flex min-h-4 items-center justify-between gap-3">
                                     <span className="text-[12.5px] font-medium text-fg">Repository</span>
@@ -1128,7 +1130,7 @@ export default function SitesCreate({
                         <Card as="section" aria-labelledby="site-details-title" className="max-xl:order-2">
                             <CardHeader id="site-details-title" title="Site details" icon="site" />
                             <div className="flex flex-col">
-                                <div className="flex flex-col gap-5 border-t border-line px-4 pt-4 pb-5">
+                                <div className="flex flex-col gap-5 border-t border-line px-4 pt-3 pb-5">
                                     <Field
                                         label="Server"
                                         error={form.errors.server_id}

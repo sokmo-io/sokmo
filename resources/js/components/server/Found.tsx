@@ -39,14 +39,11 @@ export function FoundQuestion({ server }: { server: ServerDetail }) {
 
     return (
         <form onSubmit={submit} aria-busy={form.processing} aria-labelledby={title} className="grid gap-3.5">
-            <div className="grid grid-cols-[24px_minmax(0,1fr)] gap-x-2">
+            <div className="grid grid-cols-[18px_minmax(0,1fr)] gap-x-2.5">
                 <span aria-hidden="true" className="grid h-5 place-items-center text-attention-fg">
                     <Alert size={18} />
                 </span>
-                <h2
-                    id={title}
-                    className="text-[14px] leading-5 font-semibold text-balance text-fg [overflow-wrap:anywhere]"
-                >
+                <h2 id={title} className="text-answer text-balance text-fg [overflow-wrap:anywhere]">
                     {foundTitle(programs)}
                 </h2>
                 <p className="col-start-2 text-ui text-pretty text-fg-muted">
@@ -65,9 +62,9 @@ export function FoundQuestion({ server }: { server: ServerDetail }) {
                         suggested={!safer}
                         mark={
                             database && !blocked ? (
-                                <PartMark part={server.programs?.[0]?.kind ?? 'postgresql'} size={26} />
+                                <PartMark part={server.programs?.[0]?.kind ?? 'postgresql'} size={24} />
                             ) : (
-                                <Icon name={blocked ? 'refresh' : 'settings'} size={22} className="text-fg-2" />
+                                <Icon name={blocked ? 'refresh' : 'settings'} size={20} className="text-fg-2" />
                             )
                         }
                         title={blocked ? 'Check again' : database ? `Add ${adds.join(' and ')}` : 'Set up this server'}
@@ -83,7 +80,7 @@ export function FoundQuestion({ server }: { server: ServerDetail }) {
                         checked={answer === 'another'}
                         onChange={() => setAnswer('another')}
                         suggested={safer}
-                        mark={<Icon name="server" size={22} className="text-fg-2" />}
+                        mark={<Icon name="server" size={20} className="text-fg-2" />}
                         title="Use another server"
                     >
                         This one stays as it is, and leaves Sokmo.
@@ -116,7 +113,7 @@ export function Programs({ programs }: { programs: FoundProgram[] }) {
         <div className="rounded-lg border border-line bg-subtle">
             <ul className="divide-y divide-line">
                 {programs.map((program) => (
-                    <li key={program.name} className="grid grid-cols-[24px_minmax(0,1fr)] gap-x-2.5 px-3 py-2.5">
+                    <li key={program.name} className="grid grid-cols-[18px_minmax(0,1fr)] gap-x-2.5.5 px-3 py-2.5">
                         <span aria-hidden="true" className="grid h-[18px] place-items-center text-fg-2">
                             {program.kind === 'other' || program.name === 'apache2' ? (
                                 <Icon name={program.kind === 'web' ? 'site' : 'terminal'} size={16} />

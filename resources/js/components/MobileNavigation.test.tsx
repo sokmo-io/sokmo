@@ -10,6 +10,7 @@ import { AppSidebar } from './AppSidebar';
 import { CommandPalette, openPalette } from './CommandPalette';
 import { Dialog } from './Dialog';
 import { MobileNavigation } from './MobileNavigation';
+import { editTheme } from '@/hooks/useTheme';
 import { SettingsNav } from './SettingsNav';
 
 const page = vi.hoisted(() => ({
@@ -82,6 +83,20 @@ it.each([
     expect(tabs.querySelector('[href="/sites"]')?.getAttribute('aria-label')).toBe('Sites, 1 site down');
     expect(tabs.querySelector('[href="/servers"]')?.getAttribute('aria-label')).toContain('1 server waiting');
     expect(tabs.querySelectorAll('span.ring-panel')).toHaveLength(2);
+});
+
+it('gives the bar the colours of the menu, and the sheet of More those of the page', () => {
+    const bar = () => document.querySelector('nav')!;
+    act(() => root.render(<MobileNavigation />));
+    expect(bar().className).toContain('bg-panel/95');
+    act(() => editTheme({ menu: '#f3e9d2' }));
+    expect(bar().className).toMatch(/own-colours bg-menu/);
+    expect(bar().className).not.toContain('bg-panel');
+    expect(bar().getAttribute('data-theme')).toBe('light');
+    expect(bar().querySelectorAll('span.ring-menu')).toHaveLength(2);
+    act(() => bar().querySelector('button')!.click());
+    expect(document.querySelector('dialog[open]')!.closest('.own-colours')).toBeNull();
+    act(() => editTheme({ menu: undefined }));
 });
 
 it('wraps keyboard focus inside More and restores it when Escape cancels the native dialog', () => {

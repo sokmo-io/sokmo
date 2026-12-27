@@ -2,6 +2,7 @@ import { Tip } from '@/components/Tip';
 import { ActionBar } from '@/components/ActionBar';
 import { MovesDatabase, PasteEnv } from '@/components/PasteEnv';
 import { AttachStorage } from '@/components/AttachStorage';
+import { BrowserMark, NextBuild } from '@/components/BrowserValues';
 import { usePermissions } from '@/hooks/usePermissions';
 import { HttpCancelledError } from '@inertiajs/core';
 import { http, router, useForm } from '@inertiajs/react';
@@ -28,17 +29,11 @@ import { useRoomy } from '@/hooks/useWide';
 import { useTableSort } from '@/hooks/useTableSort';
 import { sortRows } from '@/lib/sort';
 import { looksLikeEnv } from '@/lib/env';
+import { defaultType } from '@/lib/envSecrets';
 import { checkEnvKey, compact } from '@/lib/validate';
 import type { SiteEnvironmentPageProps } from '@/types/pages';
 
 type KeyType = EnvKey['type'];
-
-function defaultType(key: string, value: string): KeyType {
-    const name = key.toUpperCase();
-    const sensitive = /KEY|SECRET|TOKEN|PASSWORD|PASS|PASSWD|PRIVATE|CREDENTIAL|AUTH|SALT|DSN/;
-    const credentials = name.endsWith('_URL') && /:\/\/[^/?#]*@/.test(value);
-    return sensitive.test(name) || name === 'DATABASE_URL' || name === 'REDIS_URL' || credentials ? 'secret' : 'config';
-}
 
 const columns: Array<Column<EnvKey>> = [
     { key: 'key', label: 'Key', width: 'minmax(0, 1fr)', value: (entry) => entry.key },
@@ -147,13 +142,14 @@ function EnvironmentRow({ siteId, entry, plain, canManage, onEdit }: Environment
                     />
                 )}
                 {entry.key}
+                <BrowserMark entry={entry} />
             </Cell>
             <Cell className="flex @max-[36rem]:row-start-2 @max-[36rem]:self-start">
                 <span
                     title={secret ? 'Secret: can be replaced, not read' : undefined}
                     className="mt-0.5 inline-flex shrink-0 items-center gap-0.5 rounded border border-line bg-subtle px-1 text-[10px] font-medium text-fg-muted"
                 >
-                    {secret && <Lock size={10} />}
+                    {secret && <Lock size={12} />}
                     {secret ? 'Secret' : 'Config'}
                     {secret && <span className="sr-only">: can be replaced, not read</span>}
                 </span>
@@ -214,7 +210,7 @@ function EnvironmentRow({ siteId, entry, plain, canManage, onEdit }: Environment
                                     onClick={(event) => void toggle(event.detail > 0)}
                                 >
                                     <span className="relative block">
-                                        <Eye size={15} />
+                                        <Eye size={16} />
                                         {shown && (
                                             <span className="absolute top-1/2 left-0 h-px w-full rotate-45 bg-current" />
                                         )}
@@ -271,6 +267,7 @@ export function EnvironmentPanel({
     remoteDatabase,
     backedUp = false,
     storage = [],
+    nextBuild = [],
 }: SiteEnvironmentPageProps) {
     const canManage = can_manage === true;
     const { deploy } = usePermissions();
@@ -291,6 +288,11 @@ export function EnvironmentPanel({
     const valueRef = useRef<HTMLTextAreaElement>(null);
     const focusError = useFocusFirstError(formRef, form.errors);
     const [editing, setEditing] = useState<false | 'add' | 'edit'>(false);
+    /** The site has another APP_KEY, so the same dialog asks before that one goes. The answer names the key it is about. */
+    const [replacing, setReplacing] = useState<string | null>(null);
+    /** The site got one more key while the question was open. */
+    const [keyMoved, setKeyMoved] = useState(false);
+    const [keeping, setKeeping] = useState(false);
     const [removing, setRemoving] = useState<string | null>(null);
     /** The text to start with, while the dialog for a whole .env is open. */
     const [pasting, setPasting] = useState<string | null>(null);
@@ -328,6 +330,19 @@ export function EnvironmentPanel({
         );
     }
 
+    function keepKey() {
+        router.post(
+            `/sites/${site.id}/app-key/keep`,
+            {},
+            {
+                preserveScroll: true,
+                onStart: () => setKeeping(true),
+                onError: () => notify('error', 'Couldn’t save that. Try again.'),
+                onFinish: () => setKeeping(false),
+            },
+        );
+    }
+
     function submit(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
         const problems = check(form.data, canKeep);
@@ -337,14 +352,25 @@ export function EnvironmentPanel({
             focusError();
             return;
         }
-        form.transform((data) => ({ ...data, type, restart: restarts && !metadataOnly }));
+        form.transform((data) => ({
+            ...data,
+            type,
+            restart: restarts && !metadataOnly,
+            replace_app_key: replacing,
+        }));
         form.post(`/sites/${site.id}/environment`, {
             preserveScroll: true,
             onSuccess: () => {
                 form.reset();
                 setEditing(false);
+                setReplacing(null);
             },
-            onError: focusError,
+            onError: (errors: Partial<Record<string, string>>) => {
+                const revision = errors.app_key_revision ?? null;
+                setKeyMoved(replacing !== null && revision !== null);
+                setReplacing(revision);
+                if (revision === null) focusError();
+            },
         });
     }
 
@@ -353,14 +379,16 @@ export function EnvironmentPanel({
         form.clearErrors();
         setRemoveError(null);
         setRestartOnSave(live);
+        setReplacing(null);
         form.setData({ key, value: '', type: null });
         setEditing(keys.some((entry) => entry.key === key) ? 'edit' : 'add');
     }
 
-    // After the dialog opened: with a name, only the value is missing.
+    // After the dialog opened: with a name, only the value is missing. A question starts at the way back.
     useEffect(() => {
-        if (editing) (form.data.key ? valueRef : keyRef).current?.focus();
-    }, [editing]);
+        if (replacing) formRef.current?.querySelector<HTMLElement>('[data-back]')?.focus();
+        else if (editing) (form.data.key ? valueRef : keyRef).current?.focus();
+    }, [editing, replacing]);
 
     // A failed deploy hands over here: `?key=<name>` opens the editor, and is dropped once used.
     useEffect(() => {
@@ -373,6 +401,7 @@ export function EnvironmentPanel({
     function closeEditor() {
         if (form.processing) return;
         setEditing(false);
+        setReplacing(null);
         form.reset();
         form.clearErrors();
     }
@@ -453,6 +482,7 @@ export function EnvironmentPanel({
                 <EmptyState
                     art="environment"
                     title="No keys yet"
+                    guide={canManage && 'environment'}
                     action={
                         canManage && (
                             <>
@@ -637,11 +667,41 @@ export function EnvironmentPanel({
                 </Banner>
             )}
 
+            {site.app_key_kept && (
+                <Banner
+                    role="status"
+                    tone="warning"
+                    title="The server has another APP_KEY"
+                    actions={
+                        canManage && (
+                            <>
+                                <Button
+                                    size="sm"
+                                    variant="default"
+                                    onClick={() => edit('APP_KEY')}
+                                    disabled={locked || pending || keeping}
+                                >
+                                    Replace it
+                                </Button>
+                                <Button size="sm" variant="default" onClick={keepKey} loading={keeping}>
+                                    Keep it
+                                </Button>
+                            </>
+                        )
+                    }
+                >
+                    Sokmo kept that key and left out the one that was saved here. The app may need the server’s key to
+                    read what it encrypted.
+                </Banner>
+            )}
+
             {!canManage && (
                 <Banner tone="info" title="Read only">
                     Only owners and admins of this team can add, change or remove keys.
                 </Banner>
             )}
+
+            <NextBuild site={site} keys={keys} changed={nextBuild} />
 
             {inventory}
 
@@ -663,17 +723,69 @@ export function EnvironmentPanel({
                     open={editing !== false}
                     onClose={closeEditor}
                     locked={form.processing || removing !== null}
-                    title={editing === 'edit' ? <span className="font-mono">{form.data.key}</span> : 'Add a key'}
+                    title={
+                        replacing ? (
+                            'Replace APP_KEY?'
+                        ) : editing === 'edit' ? (
+                            <span className="font-mono">{form.data.key}</span>
+                        ) : (
+                            'Add a key'
+                        )
+                    }
                     description={
-                        editing === 'edit'
-                            ? existing?.type === 'secret'
-                                ? 'Secret: enter a new value to replace it.'
-                                : 'Config: enter a new value to replace it.'
-                            : 'Encrypted at rest. The app reads it at its next restart or deploy.'
+                        replacing
+                            ? `${site.domain} has another key already.`
+                            : editing === 'edit'
+                              ? existing?.type === 'secret'
+                                  ? 'Secret: enter a new value to replace it.'
+                                  : 'Config: enter a new value to replace it.'
+                              : 'Encrypted at rest. The app reads it at its next restart or deploy.'
                     }
                 >
                     <form ref={formRef} onSubmit={submit} className="flex flex-col gap-5" noValidate>
-                        <div className="flex flex-col gap-4">
+                        {replacing !== null && (
+                            <>
+                                {keyMoved && (
+                                    <FormAlert
+                                        messages={['The key of this site changed meanwhile. Nothing was saved.']}
+                                    />
+                                )}
+                                <div className="flex flex-col gap-3 text-ui text-fg-2">
+                                    <p>With another key, the app can’t read what it encrypted before:</p>
+                                    <ul className="list-disc space-y-1.5 pl-5">
+                                        <li>Encrypted values in the database, such as saved tokens</li>
+                                        <li>Sessions and cookies, so everybody has to sign in again</li>
+                                    </ul>
+                                    <p>
+                                        Replace it when the site or its database came from somewhere else and you
+                                        entered the key from there. Sokmo can’t bring the old key back.
+                                    </p>
+                                </div>
+                                <ActionBar>
+                                    <Button
+                                        variant="default"
+                                        data-back
+                                        disabled={form.processing}
+                                        onClick={() => {
+                                            form.clearErrors();
+                                            setReplacing(null);
+                                        }}
+                                    >
+                                        Back
+                                    </Button>
+                                    <Button
+                                        type="submit"
+                                        variant="danger"
+                                        disabled={locked}
+                                        loading={form.processing}
+                                        loadingText="Saving"
+                                    >
+                                        {restarts ? 'Replace and restart' : 'Replace the key'}
+                                    </Button>
+                                </ActionBar>
+                            </>
+                        )}
+                        <div className={cn('flex flex-col gap-4', replacing !== null && 'hidden')}>
                             {editing !== 'edit' && (
                                 <Field
                                     label="Key"
@@ -779,7 +891,7 @@ export function EnvironmentPanel({
                             )}
                             <FormAlert messages={[editing === 'edit' ? form.errors.key : null, removeError]} />
                         </div>
-                        <div className="flex flex-wrap items-center gap-2">
+                        <div className={cn('flex flex-wrap items-center gap-2', replacing !== null && 'hidden')}>
                             {editing === 'edit' && (
                                 <ConfirmButton
                                     question={`Remove ${form.data.key}?`}

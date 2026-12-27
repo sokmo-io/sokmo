@@ -284,6 +284,37 @@ impl Goal {
     }
 }
 
+/// Whether the options of an address leave the tables where they are. Those of PostgreSQL can choose another schema, and
+/// those for PHP are settings of the connection, such as a prefix for each table.
+pub(super) fn names_only_the_place(raw: &str, php: bool) -> bool {
+    let Ok(url) = Url::parse(raw) else { return false };
+    url.query_pairs().all(|(key, _)| {
+        // `Goal::of` reads the first ones.
+        let place = if php {
+            ["host", "port", "database", "username", "password"]
+        } else {
+            ["host", "port", "dbname", "user", "password"]
+        };
+        place.contains(&&*key)
+            || key.starts_with("ssl")
+            || key.starts_with("pool_")
+            || matches!(
+                &*key,
+                "application_name"
+                    | "channel_binding"
+                    | "charset"
+                    | "collation"
+                    | "connect_timeout"
+                    | "loc"
+                    | "parseTime"
+                    | "statement-cache-capacity"
+                    | "time-zone"
+                    | "timezone"
+                    | "tls"
+            )
+    })
+}
+
 /// The database that Sokmo made for a site, and backs up.
 pub(super) struct OwnDatabase {
     pub kind: DatabaseKind,

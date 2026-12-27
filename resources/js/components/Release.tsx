@@ -3,6 +3,7 @@ import { deploymentLook, type IconName, type Tone } from '@/lib/status';
 import type { DeploymentStatus } from '@/types/models';
 
 import { Icon } from './Icon';
+import type { IconSize } from './icons';
 
 export type ReleaseState = 'live' | 'shipped' | 'moving' | 'failed' | 'stopped' | 'rolled-back' | 'queued';
 
@@ -58,7 +59,7 @@ export function ReleaseMark({
     className,
 }: {
     state: ReleaseState;
-    size?: number;
+    size?: IconSize;
     className?: string;
 }) {
     const { icon, colour } = marks[state];

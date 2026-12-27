@@ -3,9 +3,10 @@ import { useEffect, useRef } from 'react';
 
 import { backedUpWords } from '@/components/Backups';
 import { StatusPill } from '@/components/Badge';
-import { Card, CardHeader } from '@/components/Card';
+import { Card, CardHeader, CardBody } from '@/components/Card';
 import { Time } from '@/components/Time';
 import { cn } from '@/lib/cn';
+import { firstLine } from '@/lib/commit';
 import { plural } from '@/lib/format';
 import { deploymentLook } from '@/lib/status';
 import type { Project } from '@/types/shared';
@@ -93,7 +94,7 @@ export function LatestDeploys({
                                         title={deployment.message ?? undefined}
                                         className="stretch-link block truncate text-fg"
                                     >
-                                        {deployment.message || 'Commit message unavailable'}
+                                        {firstLine(deployment.message) || 'Commit message unavailable'}
                                     </Link>
                                     <p
                                         title={deployment.site}
@@ -138,7 +139,7 @@ export function ProjectBackups({
                     </Link>
                 }
             />
-            <div className="grid gap-1 px-4 pb-4 text-ui text-fg-muted">
+            <CardBody className="grid gap-1 text-ui text-fg-muted">
                 <p className="text-fg">{backedUpWords(backups)}</p>
                 {backups.unplanned > 0 && <p>{`${plural(backups.unplanned, 'site')} without a schedule.`}</p>}
                 {backups.next_run_at && (
@@ -146,7 +147,7 @@ export function ProjectBackups({
                         <Time at={backups.next_run_at} mode="datetime" prefix="Next " />
                     </p>
                 )}
-            </div>
+            </CardBody>
         </Card>
     );
 }

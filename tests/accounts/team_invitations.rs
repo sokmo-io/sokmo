@@ -847,6 +847,13 @@ async fn an_account_whose_address_nobody_proved_goes_to_the_person_who_does(app:
         })
         .create()
         .await?;
+    let look = serde_json::from_str(include_str!("../fixtures/look.json"))?;
+    let theme = serde_json::from_value(json!([{ "key": "a", "theme": {
+        "name": "Plum", "base": "dark", "page": "#17110c", "card": "#241b14", "accent": "#f07f3c", "cards": "raised"
+    } }]));
+    let theme: Vec<app::support::look::Change> = theme?;
+    let chosen = app::support::look::save(&early, Some(&look), &theme, None).await?;
+    let chosen = chosen.at.unwrap();
     let start_over = json!({ "waiting": waiting(&app, &browser).await });
     let joined = app
         .post("/invitation/replacement")
@@ -864,6 +871,27 @@ async fn an_account_whose_address_nobody_proved_goes_to_the_person_who_does(app:
     assert_eq!(team_role(&user, &team).await?, Some(TeamRole::Deployer));
     app.assert_database_missing("ssh_keys", json!({ "user_id": user.id }))
         .await;
+    // Their theme is gone, with a number that is higher than any before: a browser that has it lets go of it.
+    let now = app.get("/settings/appearance").with_cookies_from(&joined).await;
+    let mut gone: Value = serde_json::from_str(include_str!("../fixtures/look-started-over.json"))?;
+    let at = now.assert_inertia().prop("look").unwrap()["at"].as_i64().unwrap();
+    assert!(at > chosen);
+    (gone["user"], gone["at"]) = (json!(user.id), json!(at));
+    now.assert_inertia()
+        .equals("look", gone.clone())
+        .equals("themes", json!([]))
+        .etc();
+    // A save that began before that comes too late, and one that waited in a browser hears the same.
+    for (look, themes) in [(Some(&look), &[][..]), (None, &theme[..])] {
+        assert!(app::support::look::save(&early, look, themes, None).await.is_err());
+    }
+    assert!(
+        app::support::look::save(&user, Some(&look), &[], Some(chosen))
+            .await?
+            .refused
+    );
+    let now = app.get("/settings/appearance").with_cookies_from(&joined).await;
+    now.assert_inertia().equals("look", gone).etc();
     // The Diary of the team that is joined tells it, not the one from before.
     let teams = AuditLog::query()
         .filter(AuditLog::action.eq("password.update"))

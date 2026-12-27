@@ -1,7 +1,8 @@
+import { tile } from '@/components/Tile';
 import { Link } from '@inertiajs/react';
 import type { CSSProperties, ReactNode } from 'react';
 
-import { Card, CardHeader } from '@/components/Card';
+import { Card, CardHeader, CardBody } from '@/components/Card';
 import { Icon } from '@/components/Icon';
 import { Server, X } from '@/components/icons';
 import { Skeleton } from '@/components/Skeleton';
@@ -108,16 +109,13 @@ function Box({ part, style, inside }: { part: StopPart | { kind: StopKind }; sty
             style={style}
             className={cn(
                 place,
-                'relative grid min-w-0 grid-cols-[32px_minmax(0,1fr)] content-start gap-x-3 rounded-lg border border-line bg-subtle p-3 [grid-column:1]',
+                'relative grid min-w-0 grid-cols-[28px_minmax(0,1fr)] content-start gap-x-3 rounded-lg border border-line bg-subtle p-3 [grid-column:1]',
                 inside && 'mx-3 @min-[56rem]:mx-0',
             )}
         >
             <span
                 aria-hidden="true"
-                className={cn(
-                    'row-span-2 grid size-8 place-items-center self-start rounded-md border @min-[56rem]:row-span-1',
-                    look.tile,
-                )}
+                className={cn(tile.sm, 'row-span-2 self-start border @min-[56rem]:row-span-1', look.tile)}
             >
                 <Icon name={icon} size={16} />
             </span>
@@ -179,8 +177,8 @@ function Line({
             <i
                 aria-hidden="true"
                 className={cn(
-                    // The middle of the icons: 1 px of border, 12 of padding and half of 32.
-                    'absolute top-0 bottom-0 left-7 w-0 border-l-2 @min-[56rem]:top-[calc(50%-1px)] @min-[56rem]:right-0 @min-[56rem]:bottom-auto @min-[56rem]:left-0 @min-[56rem]:w-auto @min-[56rem]:border-t-2 @min-[56rem]:border-l-0',
+                    // The middle of the icons: 1 px of border, 12 of padding and half of 28.
+                    'absolute top-0 bottom-0 left-[26px] w-0 border-l-2 @min-[56rem]:top-[calc(50%-1px)] @min-[56rem]:right-0 @min-[56rem]:bottom-auto @min-[56rem]:left-0 @min-[56rem]:w-auto @min-[56rem]:border-t-2 @min-[56rem]:border-l-0',
                     states[state].line,
                     cut && '@min-[56rem]:border-dashed',
                 )}
@@ -190,7 +188,7 @@ function Line({
                     <span
                         aria-hidden="true"
                         data-cross=""
-                        className="absolute top-[calc(50%-13px)] left-4 grid size-[26px] place-items-center rounded-full border border-danger-line bg-panel text-danger-fg @min-[56rem]:left-[calc(50%-13px)]"
+                        className="absolute top-[calc(50%-13px)] left-3.5 grid size-[26px] place-items-center rounded-full border border-danger-line bg-panel text-danger-fg @min-[56rem]:left-[calc(50%-13px)]"
                     >
                         <span className="grid size-full place-items-center rounded-full bg-danger-muted">
                             <X size={14} />
@@ -282,7 +280,7 @@ export function WhereItStopsCard({
                     )
                 }
             />
-            <div className="px-4 pt-1 pb-4">
+            <CardBody>
                 <div
                     style={{ '--cols': columns } as CSSProperties}
                     className={cn(
@@ -326,7 +324,7 @@ export function WhereItStopsCard({
                 {stops?.silence && (
                     <p className="mt-3 text-[12px] leading-relaxed text-fg-muted">{NOTES[stops.silence]}</p>
                 )}
-            </div>
+            </CardBody>
         </Card>
     );
 }

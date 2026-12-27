@@ -43,7 +43,8 @@ const HISTORY_ROWS: i64 = 6_000;
 /// These keep the same number of rows for each site and server, whatever the age of the account.
 /// `health_checks` has 23,604 here: PostgreSQL may read all of it for each of the four questions of a page.
 const BOUNDED_ROWS: [(&str, i64); 2] = [("health_checks", 100_000), ("server_metrics", 16_000)];
-const QUESTIONS: usize = 65;
+/// One of them is for the theme of the account, which a new document always brings along.
+const QUESTIONS: usize = 66;
 /// PostgreSQL plans a question for its values five times. After that it may use one plan for any values,
 /// and that plan can be much worse.
 const VISITS: usize = 8;

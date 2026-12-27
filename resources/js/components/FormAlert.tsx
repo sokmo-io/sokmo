@@ -1,11 +1,14 @@
 import type { ReactNode } from 'react';
 
+import { tile } from '@/components/Tile';
 import { useRoomy } from '@/hooks/useWide';
 import { cn } from '@/lib/cn';
+import type { GuideName } from '@/lib/guides';
 
 import { Alert, Check, Info } from '@/components/icons';
 import type { GlyphComponent } from '@/components/icons';
 
+import { GuideLink } from './GuideLink';
 import { FoldedNotice } from './Phone';
 
 interface FormAlertProps {
@@ -28,17 +31,14 @@ export function FormAlert({ messages, title, className }: FormAlertProps) {
         <div
             role="alert"
             className={cn(
-                'flex items-start gap-3 rounded-lg border border-danger-line bg-danger-muted px-3 py-2.5 text-fg outline-offset-2',
+                'flex items-start gap-3 rounded-lg border border-danger-line bg-danger-muted px-4 py-2.5 text-fg outline-offset-2',
                 className,
             )}
         >
-            <span
-                aria-hidden="true"
-                className="grid size-6 shrink-0 place-items-center rounded-md bg-danger-muted text-danger-fg light:bg-panel"
-            >
-                <Alert size={14} />
+            <span aria-hidden="true" className={cn(tile.sm, 'bg-danger-muted text-danger-fg light:bg-panel')}>
+                <Alert size={16} />
             </span>
-            <div className="flex min-w-0 flex-col gap-0.5 pt-[3px]">
+            <div className="flex min-w-0 flex-col gap-0.5 pt-[5px]">
                 {title && <p className="text-[12.5px] leading-snug font-semibold">{title}</p>}
                 {shown.map((message) => (
                     <p key={message} className="text-[12.5px] leading-snug [overflow-wrap:anywhere]">
@@ -84,6 +84,7 @@ export function Banner({
     tone = 'info',
     title,
     children,
+    guide,
     actions,
     folded = false,
     className,
@@ -92,6 +93,7 @@ export function Banner({
     tone?: BannerTone;
     title?: ReactNode;
     children?: ReactNode;
+    guide?: GuideName;
     actions?: ReactNode;
     /** On a phone it is one row with the title, and the rest stands in its sheet. */
     folded?: boolean;
@@ -105,6 +107,7 @@ export function Banner({
         return (
             <FoldedNotice look={look} icon={Glyph} role={role} title={title} actions={actions}>
                 {children}
+                {guide && <GuideLink to={guide} className="mt-2 flex" />}
             </FoldedNotice>
         );
     }
@@ -112,17 +115,18 @@ export function Banner({
         <div
             role={role}
             className={cn(
-                'flex flex-wrap items-start gap-x-3 gap-y-2 rounded-lg border px-3 py-2.5 text-[12.5px] text-fg',
+                'flex flex-wrap items-start gap-x-3 gap-y-2 rounded-lg border px-4 py-2.5 text-[12.5px] text-fg',
                 look.box,
                 className,
             )}
         >
-            <span aria-hidden="true" className={cn('grid size-6 shrink-0 place-items-center rounded-md', look.chip)}>
-                <Glyph size={14} />
+            <span aria-hidden="true" className={cn(tile.sm, look.chip)}>
+                <Glyph size={16} />
             </span>
-            <div className="flex min-w-0 flex-[1_1_240px] flex-col gap-0.5 pt-[3px] leading-snug [overflow-wrap:anywhere]">
+            <div className="flex min-w-0 flex-[1_1_240px] flex-col gap-0.5 pt-[5px] leading-snug [overflow-wrap:anywhere]">
                 {title && <p className="font-semibold">{title}</p>}
                 {children && <div className="text-fg">{children}</div>}
+                {guide && <GuideLink to={guide} className="mt-0.5" />}
             </div>
             {actions && (
                 <div className="ml-auto flex flex-wrap items-center justify-end gap-2 max-sm:basis-full max-sm:pl-9">

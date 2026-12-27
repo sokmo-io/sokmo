@@ -70,7 +70,7 @@ function Returned({ disk: { total, free }, bytes }: { disk: BackupDisk; bytes: n
     const used = Math.max(0, total - free - bytes);
     return (
         <>
-            <div aria-hidden="true" className="cell-hollow flex h-3.5 gap-0.5 overflow-hidden rounded-[4px]">
+            <div aria-hidden="true" className="cell-hollow flex h-3.5 gap-0.5 overflow-hidden rounded-sm">
                 <i
                     className="block bg-cell-neutral"
                     style={{ width: `${Math.min(100 - width, percent(used, total))}%` }}
@@ -96,9 +96,9 @@ function Taken({ disk: { total, free }, needed }: { disk: BackupDisk; needed: nu
     return (
         <>
             <div aria-hidden="true" className={cn('flex', over > 0 && 'pt-0.5')}>
-                <div className="cell-hollow relative h-4 rounded-[4px]" style={{ width: `${100 - over}%` }}>
+                <div className="cell-hollow relative h-4 rounded-sm" style={{ width: `${100 - over}%` }}>
                     <i
-                        className="absolute inset-y-0 left-0 block rounded-l-[4px] bg-cell-neutral"
+                        className="absolute inset-y-0 left-0 block rounded-l-sm bg-cell-neutral"
                         style={{ width: `${used}%` }}
                     />
                     <i

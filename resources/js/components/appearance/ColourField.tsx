@@ -51,6 +51,55 @@ export function ColourField({
     );
 }
 
+/** The same in a heading, where there is no room for a label. Its problem goes to whoever has the room. */
+export function ColourInHeading({
+    label,
+    value,
+    describedBy,
+    onChange,
+    onWrong,
+}: {
+    label: string;
+    value: string;
+    describedBy?: string;
+    onChange: (colour: string) => void;
+    onWrong: (wrong: boolean) => void;
+}) {
+    const [typed, setTyped] = useState(value);
+    // Another colour from elsewhere, such as Undo, takes the place of what was typed, and of what was wrong with it.
+    useEffect(() => {
+        setTyped(value);
+        onWrong(false);
+    }, [value, onWrong]);
+    return (
+        <span className="-my-1.5 flex items-center gap-1.5">
+            <input
+                type="color"
+                aria-label={`Pick: ${label}`}
+                value={value}
+                onChange={(event) => (onWrong(false), onChange(event.target.value))}
+                className="h-8 w-9 shrink-0 cursor-pointer rounded-md border border-control-line bg-control p-1 pointer-coarse:h-9"
+            />
+            <input
+                aria-label={label}
+                aria-describedby={describedBy}
+                aria-invalid={!isHex(typed) || undefined}
+                value={typed}
+                maxLength={7}
+                autoComplete="off"
+                spellCheck={false}
+                onChange={(event) => {
+                    const next = event.target.value.trim().toLowerCase();
+                    setTyped(next);
+                    onWrong(!isHex(next));
+                    if (isHex(next)) onChange(next);
+                }}
+                className="h-8 w-[84px] rounded-md border border-control-line bg-control px-2 font-mono text-[12px] text-fg aria-invalid:border-danger-fg pointer-coarse:h-9 max-sm:text-[16px] max-sm:w-[100px]"
+            />
+        </span>
+    );
+}
+
 /** The colour that stands there in the end, beside a few words. */
 export function Became({ colour, children }: { colour: string; children: ReactNode }) {
     return (

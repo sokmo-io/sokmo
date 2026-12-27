@@ -2,12 +2,18 @@ use crate::support;
 
 use app::http::handlers::deployments;
 use app::jobs::RunDeployment;
-use app::models::{AuditLog, Deployment, DeploymentStatus, DeploymentStep, Release, Site, StepStatus, Trigger};
+use app::models::{
+    AuditLog, Deployment, DeploymentStatus, DeploymentStep, Release, Site, SiteStatus, StepStatus, TeamRole, Trigger,
+};
+use std::net::IpAddr;
 use std::sync::Arc;
 
+use app::services::dns::Resolver;
 use app::services::github::GitHub;
+use laravel::model::update;
 use laravel::queue;
 use laravel::testing::prelude::*;
+use sokmo_engine::{Arrival, Network};
 use sokmo_github::FakeHttpClient;
 
 #[laravel::test]
@@ -715,7 +721,7 @@ async fn preview_skips_failed_attempts_and_warns_on_an_explicit_retry(app: Appli
         .await
         .json();
     assert!(retry["rolled_back_at"].is_string());
-    laravel::model::create!(Deployment {
+    let mut failed = laravel::model::create!(Deployment {
         team_id: team.id,
         site_id: site.id,
         release_id: releases[1].id,
@@ -725,6 +731,15 @@ async fn preview_skips_failed_attempts_and_warns_on_an_explicit_retry(app: Appli
     })
     .await?;
     assert_eq!(app.get(&url).acting_as(&user).await.json()["sha"], releases[0].sha);
+
+    // It worked, and only the way of the visitors was broken: nothing speaks against it.
+    laravel::model::update!(failed { cause: Some("domain") }).await?;
+    let again = app.get(&url).acting_as(&user).await.json();
+    assert_eq!(again["sha"], releases[1].sha);
+    assert!(
+        again["failed_at"].is_null() && again["failed_step"].is_null(),
+        "{again}"
+    );
     Ok(())
 }
 
@@ -822,6 +837,8 @@ async fn the_newest_build_is_offered_again_when_none_is_live(app: Application) -
             site.branch
         )
     );
+    // The dialog shows what is missing.
+    assert_eq!(nothing["no_build"], true);
 
     let release = laravel::model::create!(Release {
         site: &site,
@@ -981,5 +998,77 @@ async fn a_site_that_is_not_set_up_offers_no_deploy_and_says_why(app: Applicatio
     }
     app.assert_database_empty("deployments").await;
     queue.assert_nothing_pushed();
+    Ok(())
+}
+
+/// What the DNS says about each name. `None` is a DNS that does not answer.
+struct Says(Option<Vec<IpAddr>>);
+
+#[async_trait::async_trait]
+impl Resolver for Says {
+    async fn addresses(&self, _: &str) -> laravel::Result<Vec<IpAddr>> {
+        self.0
+            .clone()
+            .ok_or_else(|| laravel::Error::msg("the DNS server failed"))
+    }
+}
+
+#[laravel::test]
+async fn only_a_domain_that_surely_leads_away_warns_before_a_deploy(app: Application) -> laravel::Result<()> {
+    let (deployer, team) = support::member(TeamRole::Deployer).await?;
+    let mut site = Site::factory().recycle(&team).create().await?;
+    let here = site.server().first_or_fail().await?.ip_address;
+    let elsewhere = IpAddr::from([198, 51, 100, 7]);
+    let cloudflare = IpAddr::from([104, 16, 0, 1]);
+    let other = IpAddr::from([192, 0, 2, 44]);
+    let own = "shop.example.com";
+    let proxied = "app.example.com";
+    let up = SiteStatus::Up;
+    let new = SiteStatus::Waiting;
+    for (domain, status, says, leads) in [
+        (own, new, Some(vec![]), Some("missing")),
+        (own, new, Some(vec![elsewhere]), Some("elsewhere")),
+        (own, SiteStatus::Down, Some(vec![here, elsewhere]), Some("elsewhere")),
+        (own, new, Some(vec![here]), Some("matches")),
+        (own, new, Some(vec![cloudflare]), None),
+        (own, new, None, None),
+        (own, up, Some(vec![elsewhere]), None),
+        ("shop.203-0-113-10.sslip.io", new, Some(vec![]), None),
+        // A proxy of the team's own stands in front, and its address is right.
+        (proxied, new, Some(vec![elsewhere]), None),
+        (proxied, new, Some(vec![other]), Some("elsewhere")),
+        (proxied, new, Some(vec![]), Some("missing")),
+    ] {
+        let arrival = match domain == proxied {
+            true => Arrival::Proxies(vec![Network::parse("198.51.100.7").unwrap()]),
+            false => Arrival::Direct,
+        };
+        update!(site {
+            domain,
+            status,
+            arrival
+        })
+        .await?;
+        app.swap_as(Arc::new(Says(says.clone())) as Arc<dyn Resolver>);
+        let answer = app
+            .get(format!("/sites/{}/deploy/domain", site.public_id))
+            .acting_as(&deployer)
+            .await;
+        answer.assert_ok();
+        let found = answer.json();
+        assert_eq!(found["status"].as_str(), leads, "{domain} {status:?} {says:?}");
+        if leads.is_some() {
+            assert_eq!(found["name"], domain);
+            assert_eq!(found["records"][0]["value"], here.to_string());
+        } else {
+            assert!(found.is_null(), "{found}");
+        }
+    }
+
+    let (viewer, _) = support::member(TeamRole::Viewer).await?;
+    app.get(format!("/sites/{}/deploy/domain", site.public_id))
+        .acting_as(&viewer)
+        .await
+        .assert_not_found();
     Ok(())
 }

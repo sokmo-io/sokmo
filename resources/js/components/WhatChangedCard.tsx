@@ -1,9 +1,9 @@
 import { Link } from '@inertiajs/react';
 
 import { Card, CardHeader } from '@/components/Card';
+import { ChangeRow } from '@/components/ChangeRow';
 import { Bars } from '@/components/charts';
 import { Icon } from '@/components/Icon';
-import { ChevronRight } from '@/components/icons';
 import { useRoomy } from '@/hooks/useWide';
 import { cn } from '@/lib/cn';
 import { formatTime, plural } from '@/lib/format';
@@ -72,62 +72,6 @@ function Strip({ strip, nearest }: { strip: ChangeStrip; nearest: SiteChange | n
     );
 }
 
-function ChangeRow({
-    change,
-    siteId,
-    since,
-    near,
-}: {
-    change: SiteChange;
-    siteId: string;
-    since: string;
-    near: boolean;
-}) {
-    const href = changeHref(siteId, change);
-    const row = (
-        <>
-            <span
-                aria-hidden="true"
-                className={cn(
-                    'row-span-2 grid size-8 place-items-center self-center rounded-md border sm:row-span-1',
-                    near
-                        ? 'border-attention-line bg-attention-muted text-attention-fg'
-                        : 'border-line bg-raised text-fg-2',
-                )}
-            >
-                <Icon name={changeIcon[change.kind]} size={16} />
-            </span>
-            <span className="nums text-[12px] text-fg-muted sm:text-[12.5px] sm:text-fg-2">
-                {beforeIt(change, since)}
-            </span>
-            <span className="col-start-2 min-w-0 sm:col-start-3">
-                <span className={cn('line-clamp-2 text-ui [overflow-wrap:anywhere]', near && 'font-medium')}>
-                    {change.what}
-                </span>
-                <span className="mt-0.5 line-clamp-2 text-[12px] leading-snug text-fg-muted [overflow-wrap:anywhere]">
-                    {changeDetail(change)}
-                </span>
-            </span>
-            {href && (
-                <ChevronRight
-                    size={14}
-                    aria-hidden="true"
-                    className="col-start-3 row-span-2 row-start-1 shrink-0 self-center text-fg-subtle sm:col-start-4 sm:row-span-1"
-                />
-            )}
-        </>
-    );
-    const grid =
-        'grid grid-cols-[32px_minmax(0,1fr)_14px] items-center gap-x-3 px-4 py-2.5 sm:grid-cols-[32px_128px_minmax(0,1fr)_14px]';
-    return href ? (
-        <Link href={href} className={cn(grid, 'transition-colors duration-[120ms] hover:bg-hover')}>
-            {row}
-        </Link>
-    ) : (
-        <div className={grid}>{row}</div>
-    );
-}
-
 /** What Sokmo knows that changed before the site went down. It says before, never because. */
 export function WhatChangedCard({
     changed,
@@ -158,7 +102,14 @@ export function WhatChangedCard({
                 <ul className="divide-y divide-line-muted border-b border-line-muted">
                     {changes.map((change) => (
                         <li key={`${change.at}${change.what}`}>
-                            <ChangeRow change={change} siteId={siteId} since={since} near={change === nearest} />
+                            <ChangeRow
+                                icon={changeIcon[change.kind]}
+                                when={beforeIt(change, since)}
+                                title={change.what}
+                                under={changeDetail(change)}
+                                near={change === nearest}
+                                href={changeHref(siteId, change)}
+                            />
                         </li>
                     ))}
                 </ul>

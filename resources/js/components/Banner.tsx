@@ -1,11 +1,14 @@
 import type { ReactNode } from 'react';
 
 import { cn } from '@/lib/cn';
+import type { GuideName } from '@/lib/guides';
 
 import { useRoomy } from '@/hooks/useWide';
 
+import { GuideLink } from './GuideLink';
 import { Icon } from './Icon';
 import { FoldedNotice } from './Phone';
+import { tile } from './Tile';
 import type { IconName } from '@/lib/status';
 
 export type BannerTone = 'bad' | 'warn' | 'info' | 'ok';
@@ -45,6 +48,7 @@ export function Banner({
     children,
     detail,
     meta,
+    guide,
     actions,
     wide = false,
     thin = false,
@@ -60,6 +64,7 @@ export function Banner({
     /** A block of its own under the sentences. */
     detail?: ReactNode;
     meta?: ReactNode;
+    guide?: GuideName;
     actions?: ReactNode;
     /** It has much to say: the actions stay below the text until there is room beside it. */
     wide?: boolean;
@@ -88,6 +93,7 @@ export function Banner({
                 {children}
                 {detail}
                 {meta && <p className="num mt-1 text-[12px] text-fg-muted">{meta}</p>}
+                {guide && <GuideLink to={guide} className="mt-2 flex" />}
             </FoldedNotice>
         );
     }
@@ -95,14 +101,14 @@ export function Banner({
         <div
             role={role}
             className={cn(
-                'gap-x-3.5 gap-y-2.5 rounded-lg border py-[11px] pr-3 pl-3.5',
+                'gap-x-3 gap-y-2.5 rounded-lg border py-[11px] px-4',
                 thin ? 'flex flex-wrap items-center' : 'grid grid-cols-[28px_minmax(0,1fr)] items-start',
                 !thin && (wide ? 'xl:flex xl:items-center' : 'sm:flex sm:items-center'),
                 plain ? 'card-face' : look.box,
                 className,
             )}
         >
-            <span aria-hidden="true" className={cn('grid size-7 shrink-0 place-items-center rounded-md', chip)}>
+            <span aria-hidden="true" className={cn(tile.sm, chip)}>
                 <Icon name={icon ?? look.icon} size={16} />
             </span>
             <div className={cn('min-w-0', thin ? 'flex-auto' : 'flex-1')}>
@@ -111,6 +117,7 @@ export function Banner({
                 </p>
                 {detail}
                 {meta && <p className="num mt-0.5 text-[11.5px] [overflow-wrap:anywhere] text-fg-muted">{meta}</p>}
+                {guide && <GuideLink to={guide} className="mt-1 flex" />}
             </div>
             {actions && (
                 <div

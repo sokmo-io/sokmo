@@ -7,7 +7,9 @@ use app::actions::{
 };
 use app::jobs::PushEnvironment;
 use app::models::{AuditLog, DeploymentStatus, Server, SetupStatus, Site, SiteStatus, Trigger, User};
-use laravel::model::update;
+use app::notifications::{Channel, ChannelKind, ChannelSecrets, Delivery, EventType};
+use laravel::http::client;
+use laravel::model::{create, update};
 use laravel::queue;
 use laravel::testing::prelude::*;
 use laravel::time::ToSpan;
@@ -70,15 +72,21 @@ async fn save_and_restart_runs_once_off_request_and_checks_health(app: Applicati
     app.job(support::environment_job(&site).await?).await.assert_succeeded();
     assert_eq!(
         runner.keys(),
-        ["agent.version", "site.env", "site.restart", "site.status"]
+        [
+            "agent.version",
+            "site.app_key",
+            "site.env",
+            "site.restart",
+            "site.status"
+        ]
     );
     let commands = runner.history();
     assert_eq!(
-        commands[1].stdin.as_deref(),
+        commands[2].stdin.as_deref(),
         Some(format!("APP_KEY=kept\nAPI_TOKEN={}\n", support::SECRET).as_bytes())
     );
     assert!(
-        commands[2]
+        commands[3]
             .script
             .ends_with(&format!("unit {} restart environment", site.id))
     );
@@ -120,7 +128,7 @@ async fn plain_save_supersedes_a_queued_restart_and_can_be_applied_later(app: Ap
     app.job(old).await.assert_succeeded();
     assert!(runner.keys().is_empty());
     app.job(support::environment_job(&site).await?).await.assert_succeeded();
-    assert_eq!(runner.keys(), ["site.env"]);
+    assert_eq!(runner.keys(), ["site.app_key", "site.env"]);
     assert!(health.requests().is_empty());
     assert_eq!(Site::find_or_fail(site.id).await?.environment_status(), Some("saved"));
     app.post(format!("{path}/apply"))
@@ -128,8 +136,18 @@ async fn plain_save_supersedes_a_queued_restart_and_can_be_applied_later(app: Ap
         .await
         .assert_redirect();
     app.job(support::environment_job(&site).await?).await.assert_succeeded();
-    assert_eq!(runner.keys(), ["site.env", "site.env", "site.restart", "site.status"]);
-    let restart = &runner.history()[2].script;
+    assert_eq!(
+        runner.keys(),
+        [
+            "site.app_key",
+            "site.env",
+            "site.app_key",
+            "site.env",
+            "site.restart",
+            "site.status"
+        ]
+    );
+    let restart = &runner.history()[4].script;
     for unit in ["web.service", "worker@1.service", "worker@2.service", "scheduler.timer"] {
         assert!(restart.contains(unit));
     }
@@ -154,7 +172,10 @@ async fn failed_health_keeps_the_file_and_release_and_retry_checks_once(app: App
     assert_eq!(failed.current_release_id, site.current_release_id);
     assert!(failed.environment.as_deref().unwrap().contains(support::SECRET));
     assert_eq!(health.requests().len(), 1);
-    assert_eq!(runner.keys(), ["site.env", "site.restart", "site.status"]);
+    assert_eq!(
+        runner.keys(),
+        ["site.app_key", "site.env", "site.restart", "site.status"]
+    );
     app.post(format!("/sites/{}/environment/apply", site.public_id))
         .acting_as(&owner)
         .await
@@ -164,6 +185,62 @@ async fn failed_health_keeps_the_file_and_release_and_retry_checks_once(app: App
     let applied = Site::find_or_fail(site.id).await?;
     assert_eq!(applied.environment_status(), Some("applied"));
     assert_eq!(applied.status, SiteStatus::Up);
+    Ok(())
+}
+
+/// The site says once that it is down. A check after a restart can be the one that says it.
+#[laravel::test]
+async fn a_restart_that_opens_the_alert_looks_at_the_way_too(app: Application) -> laravel::Result<()> {
+    struct Cloudflare;
+    #[async_trait::async_trait]
+    impl app::services::dns::Resolver for Cloudflare {
+        async fn addresses(&self, _: &str) -> laravel::Result<Vec<std::net::IpAddr>> {
+            Ok(vec!["104.16.0.9".parse()?])
+        }
+    }
+    let _queue = queue::fake();
+    support::FakeRemote::new()
+        .with_health(FakeHealthChecker::always(301))
+        .install(&app);
+    app.swap_as(std::sync::Arc::new(Cloudflare) as std::sync::Arc<dyn app::services::dns::Resolver>);
+    let (owner, site) = live().await?;
+    let secrets = ChannelSecrets::Slack {
+        url: "https://hooks.slack.com/services/T0/B0/pager".into(),
+    };
+    let channel = create!(Channel {
+        team_id: site.team_id,
+        kind: ChannelKind::Slack,
+        name: "pager",
+        target: "hooks.slack.com/…",
+        secrets,
+        events: vec![EventType::SiteDown],
+    })
+    .await?;
+    let own = format!("https://{}{}", site.domain, site.health_path);
+    let to_itself = || client::response().status(301).header("location", own.as_str());
+    let _http = client::fake()
+        .with("https://hooks.slack.com/services/T0/B0/*", "ok")
+        .with(&format!("http://{}{}", site.domain, site.health_path), to_itself())
+        .with(
+            &own,
+            client::sequence()
+                .push(to_itself())
+                .push(client::response().status(200)),
+        );
+    for _ in 0..2 {
+        app::actions::health::check_all(&FakeHealthChecker::always(301)).await?;
+    }
+    app.job(save(&app, &owner, &site, true).await?).await.assert_succeeded();
+    let sent = Delivery::query()
+        .filter(Delivery::channel_id.eq(channel.id))
+        .get()
+        .await?;
+    assert_eq!(sent.len(), 1);
+    let text = &sent[0].message.text;
+    assert!(
+        text.contains("The likely cause is one setting at Cloudflare."),
+        "{text}"
+    );
     Ok(())
 }
 
@@ -191,7 +268,10 @@ async fn restart_failure_never_exposes_output_and_blocks_competing_writes(app: A
         .assert_invalid(&["key"]);
     pause.resume.notify_one();
     attempt.await.assert_succeeded();
-    assert_eq!(runner.keys(), ["site.env", "site.restart", "site.status"]);
+    assert_eq!(
+        runner.keys(),
+        ["site.app_key", "site.env", "site.restart", "site.status"]
+    );
     let failed = Site::find_or_fail(site.id).await?;
     assert!(failed.environment.as_deref().unwrap().contains(support::SECRET));
     assert_eq!(failed.environment_status(), Some("failed"));
@@ -265,7 +345,10 @@ async fn an_update_restarts_the_app_after_the_restart_that_runs(app: Application
     };
     let (done, ()) = tokio::join!(app.job(job), other);
     done.assert_succeeded();
-    assert_eq!(runner.keys(), ["site.env", "site.restart", "site.status"]);
+    assert_eq!(
+        runner.keys(),
+        ["site.app_key", "site.env", "site.restart", "site.status"]
+    );
     Ok(())
 }
 

@@ -1,3 +1,4 @@
+import { GuideLink } from '@/components/GuideLink';
 import { Icon } from '@/components/Icon';
 import { cn } from '@/lib/cn';
 import type { ServerRole } from '@/types/models';
@@ -13,8 +14,8 @@ export const roleTitle = (role: ServerRole) => roles[role].title;
 function RoleIcon({ role }: { role: ServerRole }) {
     return (
         <span className="inline-flex items-center gap-0.5">
-            {role !== 'database' && <Icon name="site" size={15} />}
-            {role !== 'app' && <Icon name="database" size={15} />}
+            {role !== 'database' && <Icon name="site" size={16} />}
+            {role !== 'app' && <Icon name="database" size={16} />}
         </span>
     );
 }
@@ -68,6 +69,7 @@ export function RoleChoices({
                     </label>
                 ))}
             </div>
+            <GuideLink to="server-roles" className="mt-2" />
             {error && <p className="mt-1.5 text-ui text-danger-fg">{error}</p>}
         </fieldset>
     );

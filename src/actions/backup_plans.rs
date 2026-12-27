@@ -670,8 +670,12 @@ async fn start_one(site_id: u64) -> laravel::Result<()> {
 
 /// The good backups that hold what the schedule copies, in the `place` where it goes. See [`counts_for`].
 fn good_in(site: &Site, place: Option<u64>) -> db::Builder<Backup> {
+    ended_in(site, place, BackupStatus::Succeeded)
+}
+
+fn ended_in(site: &Site, place: Option<u64>, status: BackupStatus) -> db::Builder<Backup> {
     Backup::query()
-        .filter(Backup::site_id.eq(site.id) & Backup::status.eq(BackupStatus::Succeeded))
+        .filter(Backup::site_id.eq(site.id) & Backup::status.eq(status))
         .filter(Backup::storage_connection_id.eq(place) & Backup::database_kind.eq(&site.database_kind))
 }
 
@@ -694,6 +698,21 @@ pub async fn last_good_of(site: &Site, plan: &BackupPlan, recent: &[Backup]) -> 
         .first()
         .await?;
     Ok(newest.and_then(|backup| backup.started_at))
+}
+
+/// Why a schedule that fails does so: what the newest failed backup in its own place said since then. A good one
+/// somewhere else, which a person made, does not settle that. `None` after the schedule went to another place,
+/// until one fails there.
+pub async fn failing_because(site: &Site, plan: &BackupPlan) -> laravel::Result<Option<String>> {
+    let Some(since) = plan.failing_since else {
+        return Ok(None);
+    };
+    let newest = ended_in(site, plan.storage_connection_id, BackupStatus::Failed)
+        .filter(Backup::finished_at.ge(since))
+        .order_by(Backup::id.desc())
+        .first()
+        .await?;
+    Ok(newest.and_then(|backup| backup.error))
 }
 
 /// Whether the run of `due` needs no backup of its own any more. The one after it is at `next`.

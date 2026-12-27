@@ -30,6 +30,12 @@ server {
     add_header Strict-Transport-Security $sokmo_hsts always;
     add_header Referrer-Policy $sokmo_referrer always;
 
+    # Here too, because a proxy in front can send the certificate authority to HTTPS.
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
     location / {
         js_header_filter sokmo.quiet;
         proxy_pass http://sokmo-plain-example-com;
@@ -308,6 +314,12 @@ server {
     add_header Strict-Transport-Security $sokmo_hsts always;
     add_header Referrer-Policy $sokmo_referrer always;
 
+    # Here too, because a proxy in front can send the certificate authority to HTTPS.
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
     location / {
         js_header_filter sokmo.quiet;
         proxy_pass http://sokmo-aliases-example-com;
@@ -376,6 +388,12 @@ server {
     add_header Strict-Transport-Security $sokmo_hsts always;
     add_header Referrer-Policy $sokmo_referrer always;
 
+    # Here too, because a proxy in front can send the certificate authority to HTTPS.
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
     location / {
         js_header_filter sokmo.quiet;
         proxy_pass http://sokmo-apex-example-com;
@@ -418,10 +436,21 @@ server {
     listen [::]:443 ssl;
     server_name www.apex.example.com;
 
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
     location / {
         js_header_filter sokmo.quiet;
         add_header Cache-Control no-cache;
         return 301 https://apex.example.com$request_uri;
+    }
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
     }
 }
 
@@ -457,6 +486,12 @@ server {
     add_header Strict-Transport-Security $sokmo_hsts always;
     add_header Referrer-Policy $sokmo_referrer always;
 
+    # Here too, because a proxy in front can send the certificate authority to HTTPS.
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
     location / {
         js_header_filter sokmo.quiet;
         proxy_pass http://sokmo-www-main-example-com;
@@ -499,10 +534,21 @@ server {
     listen [::]:443 ssl;
     server_name main.example.com;
 
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
     location / {
         js_header_filter sokmo.quiet;
         add_header Cache-Control no-cache;
         return 301 https://www.main.example.com$request_uri;
+    }
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
     }
 }
 
@@ -538,6 +584,12 @@ server {
     add_header Strict-Transport-Security $sokmo_hsts always;
     add_header Referrer-Policy $sokmo_referrer always;
 
+    # Here too, because a proxy in front can send the certificate authority to HTTPS.
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
     location / {
         js_header_filter sokmo.quiet;
         proxy_pass http://sokmo-moved-example-com;
@@ -580,10 +632,21 @@ server {
     listen [::]:443 ssl;
     server_name old.example.info older.example.info;
 
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
     location / {
         js_header_filter sokmo.quiet;
         add_header Cache-Control no-cache;
         return 301 https://moved.example.com$request_uri;
+    }
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
     }
 }
 
@@ -619,6 +682,12 @@ server {
     add_header Strict-Transport-Security $sokmo_hsts always;
     add_header Referrer-Policy $sokmo_referrer always;
 
+    # Here too, because a proxy in front can send the certificate authority to HTTPS.
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
     location / {
         js_header_filter sokmo.quiet;
         proxy_pass http://sokmo-everything-example-com;
@@ -661,10 +730,21 @@ server {
     listen [::]:443 ssl;
     server_name www.everything.example.com;
 
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
     location / {
         js_header_filter sokmo.quiet;
         add_header Cache-Control no-cache;
         return 301 https://everything.example.com$request_uri;
+    }
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
     }
 }
 
@@ -674,10 +754,21 @@ server {
     listen [::]:443 ssl;
     server_name before.example.info;
 
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
     location / {
         js_header_filter sokmo.quiet;
         add_header Cache-Control no-cache;
         return 301 https://everything.example.com$request_uri;
+    }
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
     }
 }
 
@@ -713,6 +804,12 @@ server {
     add_header Strict-Transport-Security $sokmo_hsts always;
     add_header Referrer-Policy $sokmo_referrer always;
 
+    # Here too, because a proxy in front can send the certificate authority to HTTPS.
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
     location / {
         js_header_filter sokmo.quiet;
         proxy_pass http://sokmo-shop10-203-0-113-10-sslip-io;
@@ -781,6 +878,12 @@ server {
     add_header Strict-Transport-Security $sokmo_hsts always;
     add_header Referrer-Policy $sokmo_referrer always;
 
+    # Here too, because a proxy in front can send the certificate authority to HTTPS.
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
     location / {
         js_header_filter sokmo.quiet;
         proxy_pass http://sokmo-plain-example-net;
@@ -849,6 +952,12 @@ server {
     add_header Strict-Transport-Security $sokmo_hsts always;
     add_header Referrer-Policy $sokmo_referrer always;
 
+    # Here too, because a proxy in front can send the certificate authority to HTTPS.
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
     location / {
         js_header_filter sokmo.quiet;
         proxy_pass http://sokmo-aliases-example-net;
@@ -917,6 +1026,12 @@ server {
     add_header Strict-Transport-Security $sokmo_hsts always;
     add_header Referrer-Policy $sokmo_referrer always;
 
+    # Here too, because a proxy in front can send the certificate authority to HTTPS.
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
     location / {
         js_header_filter sokmo.quiet;
         proxy_pass http://sokmo-apex-example-net;
@@ -959,10 +1074,21 @@ server {
     listen [::]:443 ssl;
     server_name www.apex.example.net;
 
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
     location / {
         js_header_filter sokmo.quiet;
         add_header Cache-Control no-cache;
         return 301 https://apex.example.net$request_uri;
+    }
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
     }
 }
 
@@ -998,6 +1124,12 @@ server {
     add_header Strict-Transport-Security $sokmo_hsts always;
     add_header Referrer-Policy $sokmo_referrer always;
 
+    # Here too, because a proxy in front can send the certificate authority to HTTPS.
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
     location / {
         js_header_filter sokmo.quiet;
         proxy_pass http://sokmo-www-main-example-net;
@@ -1040,10 +1172,21 @@ server {
     listen [::]:443 ssl;
     server_name main.example.net;
 
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
     location / {
         js_header_filter sokmo.quiet;
         add_header Cache-Control no-cache;
         return 301 https://www.main.example.net$request_uri;
+    }
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
     }
 }
 
@@ -1079,6 +1222,12 @@ server {
     add_header Strict-Transport-Security $sokmo_hsts always;
     add_header Referrer-Policy $sokmo_referrer always;
 
+    # Here too, because a proxy in front can send the certificate authority to HTTPS.
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
     location / {
         js_header_filter sokmo.quiet;
         proxy_pass http://sokmo-moved-example-net;
@@ -1121,10 +1270,21 @@ server {
     listen [::]:443 ssl;
     server_name old.example.info older.example.info;
 
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
     location / {
         js_header_filter sokmo.quiet;
         add_header Cache-Control no-cache;
         return 301 https://moved.example.net$request_uri;
+    }
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
     }
 }
 
@@ -1160,6 +1320,12 @@ server {
     add_header Strict-Transport-Security $sokmo_hsts always;
     add_header Referrer-Policy $sokmo_referrer always;
 
+    # Here too, because a proxy in front can send the certificate authority to HTTPS.
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
     location / {
         js_header_filter sokmo.quiet;
         proxy_pass http://sokmo-everything-example-net;
@@ -1202,10 +1368,21 @@ server {
     listen [::]:443 ssl;
     server_name www.everything.example.net;
 
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
     location / {
         js_header_filter sokmo.quiet;
         add_header Cache-Control no-cache;
         return 301 https://everything.example.net$request_uri;
+    }
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
     }
 }
 
@@ -1215,10 +1392,21 @@ server {
     listen [::]:443 ssl;
     server_name before.example.info;
 
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
     location / {
         js_header_filter sokmo.quiet;
         add_header Cache-Control no-cache;
         return 301 https://everything.example.net$request_uri;
+    }
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
     }
 }
 
@@ -1254,6 +1442,12 @@ server {
     add_header Strict-Transport-Security $sokmo_hsts always;
     add_header Referrer-Policy $sokmo_referrer always;
 
+    # Here too, because a proxy in front can send the certificate authority to HTTPS.
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
     location / {
         js_header_filter sokmo.quiet;
         proxy_pass http://sokmo-shop20-203-0-113-10-sslip-io;
@@ -1313,6 +1507,13 @@ server {
     add_header Referrer-Policy $sokmo_referrer always;
     add_header X-Content-Type-Options $sokmo_nosniff always;
     add_header X-Frame-Options $sokmo_frame always;
+
+    # Here too, because a proxy in front can send the certificate authority to HTTPS.
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
 
     # Never served and never run, also when an app lets visitors upload them.
     location ~* \.(php\d?|phps|pht|phtml|phar)(/|$) {
@@ -1428,6 +1629,9 @@ RuntimeDirectoryMode=0700
 # and memory that it does not use is not taken.
 ExecStart=/usr/sbin/php-fpm8.5 -d opcache.memory_consumption=256 -d opcache.max_accelerated_files=20000 --nodaemonize --force-stderr --fpm-config /etc/systemd/system/plain-example-org-web.conf
 ExecReload=/bin/kill -USR2 $MAINPID
+# PHP loses a SIGQUIT that comes at the end of a reload, and systemd sends it once and then waits 30 s. So this asks
+# until PHP is gone, and only while PHP listens to the signal (SigCgt): before that, SIGQUIT breaks off its start.
+ExecStop=-/usr/bin/timeout 12 /usr/bin/dash -c 'while test -e /proc/$MAINPID/status; do if grep -q "^SigCgt.*[4-7c-f]$$" /proc/$MAINPID/status; then kill -QUIT $MAINPID; fi; sleep 0.1; done'
 Restart=always
 RestartSec=5
 RestartSteps=5
@@ -1639,6 +1843,13 @@ server {
     add_header X-Content-Type-Options $sokmo_nosniff always;
     add_header X-Frame-Options $sokmo_frame always;
 
+    # Here too, because a proxy in front can send the certificate authority to HTTPS.
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
+
     # Never served and never run, also when an app lets visitors upload them.
     location ~* \.(php\d?|phps|pht|phtml|phar)(/|$) {
         return 404;
@@ -1750,6 +1961,13 @@ server {
     add_header X-Content-Type-Options $sokmo_nosniff always;
     add_header X-Frame-Options $sokmo_frame always;
 
+    # Here too, because a proxy in front can send the certificate authority to HTTPS.
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
+
     # Never served and never run, also when an app lets visitors upload them.
     location ~* \.(php\d?|phps|pht|phtml|phar)(/|$) {
         return 404;
@@ -1843,10 +2061,21 @@ server {
     listen [::]:443 ssl;
     server_name www.apex.example.org;
 
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
     location / {
         js_header_filter sokmo.quiet;
         add_header Cache-Control no-cache;
         return 301 https://apex.example.org$request_uri;
+    }
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
     }
 }
 
@@ -1873,6 +2102,13 @@ server {
     add_header Referrer-Policy $sokmo_referrer always;
     add_header X-Content-Type-Options $sokmo_nosniff always;
     add_header X-Frame-Options $sokmo_frame always;
+
+    # Here too, because a proxy in front can send the certificate authority to HTTPS.
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
 
     # Never served and never run, also when an app lets visitors upload them.
     location ~* \.(php\d?|phps|pht|phtml|phar)(/|$) {
@@ -1967,10 +2203,21 @@ server {
     listen [::]:443 ssl;
     server_name main.example.org;
 
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
     location / {
         js_header_filter sokmo.quiet;
         add_header Cache-Control no-cache;
         return 301 https://www.main.example.org$request_uri;
+    }
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
     }
 }
 
@@ -1997,6 +2244,13 @@ server {
     add_header Referrer-Policy $sokmo_referrer always;
     add_header X-Content-Type-Options $sokmo_nosniff always;
     add_header X-Frame-Options $sokmo_frame always;
+
+    # Here too, because a proxy in front can send the certificate authority to HTTPS.
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
 
     # Never served and never run, also when an app lets visitors upload them.
     location ~* \.(php\d?|phps|pht|phtml|phar)(/|$) {
@@ -2091,10 +2345,21 @@ server {
     listen [::]:443 ssl;
     server_name old.example.info older.example.info;
 
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
     location / {
         js_header_filter sokmo.quiet;
         add_header Cache-Control no-cache;
         return 301 https://moved.example.org$request_uri;
+    }
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
     }
 }
 
@@ -2121,6 +2386,13 @@ server {
     add_header Referrer-Policy $sokmo_referrer always;
     add_header X-Content-Type-Options $sokmo_nosniff always;
     add_header X-Frame-Options $sokmo_frame always;
+
+    # Here too, because a proxy in front can send the certificate authority to HTTPS.
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
 
     # Never served and never run, also when an app lets visitors upload them.
     location ~* \.(php\d?|phps|pht|phtml|phar)(/|$) {
@@ -2215,10 +2487,21 @@ server {
     listen [::]:443 ssl;
     server_name www.everything.example.org;
 
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
     location / {
         js_header_filter sokmo.quiet;
         add_header Cache-Control no-cache;
         return 301 https://everything.example.org$request_uri;
+    }
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
     }
 }
 
@@ -2228,10 +2511,21 @@ server {
     listen [::]:443 ssl;
     server_name before.example.info;
 
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
     location / {
         js_header_filter sokmo.quiet;
         add_header Cache-Control no-cache;
         return 301 https://everything.example.org$request_uri;
+    }
+    location = /.sokmo-error {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type text/html;
+        return 200 "";
     }
 }
 
@@ -2258,6 +2552,13 @@ server {
     add_header Referrer-Policy $sokmo_referrer always;
     add_header X-Content-Type-Options $sokmo_nosniff always;
     add_header X-Frame-Options $sokmo_frame always;
+
+    # Here too, because a proxy in front can send the certificate authority to HTTPS.
+    location ^~ /.well-known/acme-challenge/ {
+        js_header_filter sokmo.quiet;
+        default_type text/plain;
+        root /var/lib/sokmo-certificates/www;
+    }
 
     # Never served and never run, also when an app lets visitors upload them.
     location ~* \.(php\d?|phps|pht|phtml|phar)(/|$) {

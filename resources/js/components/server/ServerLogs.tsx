@@ -145,7 +145,7 @@ export function ServerLogs({ page, logs }: { page: ServerShowPageProps; logs: Lo
     const isOpen = at?.source === chosen.source && at.process === chosen.process;
     const troubled = problem?.site_id && sites.find(({ id }) => id === problem.site_id);
     return (
-        <div className="flex min-w-0 flex-col gap-3">
+        <div className="flex min-w-0 flex-col gap-3.5">
             <div className="flex min-w-0 flex-col gap-1.5 text-ui">
                 {problem && at && (troubled || !problem.site_id) && (
                     <p className="flex items-baseline gap-2 text-fg">
@@ -197,7 +197,7 @@ export function ServerLogs({ page, logs }: { page: ServerShowPageProps; logs: Lo
                 />
             ) : (
                 source && (
-                    <section aria-label={`${source.label} log`} className="flex w-full min-w-0 flex-col gap-3">
+                    <section aria-label={`${source.label} log`} className="flex w-full min-w-0 flex-col gap-3.5">
                         {logs.agent_needed ? (
                             <>
                                 <div className="flex">{picker}</div>

@@ -418,9 +418,11 @@ async fn the_sites_change_one_after_the_other(app: Application) -> laravel::Resu
         [
             "agent.version",
             "agent.version",
+            "site.app_key",
             ANSWER,
             SIGN_IN,
             "site.command",
+            "site.app_key",
             WRITE,
             USE,
             "site.status",
@@ -921,21 +923,28 @@ async fn diary(app: &Application, world: &World) -> String {
 #[laravel::test(app = support::single_health_attempt)]
 async fn a_look_without_an_answer_waits_and_changes_nothing(app: Application) -> laravel::Result<()> {
     let _queue = queue::fake();
-    for key in [ANSWER, SIGN_IN, "site.command", "site.app_key"] {
+    // The key is read once more right before the write.
+    for (key, nth) in [
+        (ANSWER, 1),
+        (SIGN_IN, 1),
+        ("site.command", 1),
+        ("site.app_key", 1),
+        ("site.app_key", 2),
+    ] {
         let world = world().await?;
         let mut shop = world.site("Shop").await?;
-        if key == "site.app_key" {
+        if (key, nth) == ("site.app_key", 1) {
             let environment = environment(&shop, &network(&shop)).replace("APP_KEY=kept\n", "");
             update!(shop { environment }).await?;
         }
         let runner = support::FakeRemote::new().install(&app);
-        at_time(&runner, key, 1, FakeResponse::exit(255));
+        at_time(&runner, key, nth, FakeResponse::exit(255));
         works(&runner);
         let run = world.tune(&app, "use").await?;
         assert_eq!(
             (run.state, outcome(&run).await?[0].1),
             (TuningState::Running, TunedState::Waiting),
-            "{key}"
+            "{key} {nth}"
         );
         assert_eq!(
             run.error.as_deref(),
@@ -1187,6 +1196,63 @@ async fn a_site_with_other_settings_on_the_server_stays_as_it_is(app: Applicatio
     }
     assert_eq!(saved(&admin).await?, environment(&admin, &network(&admin)));
     assert_free(&admin).await
+}
+
+/// From the `after`th look on, the server gives this answer for the key of the site, and never another one.
+fn key_line_from(runner: &FakeRunner, site: &Site, after: usize, answer: FakeResponse) {
+    let (home, looks) = (site.target().unwrap().base_dir, AtomicUsize::new(0));
+    runner.on(
+        move |command| {
+            command.key == "site.app_key"
+                && command.script.contains(&home)
+                && looks.fetch_add(1, Ordering::Relaxed) + 1 >= after
+        },
+        answer,
+    );
+}
+
+/// Nothing is written yet, so there is no way back that could wait for that line.
+#[laravel::test(app = support::single_health_attempt)]
+async fn a_key_that_nobody_can_read_leaves_the_site_as_it_was(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    for (answer, words) in [
+        (FakeResponse::ok().stdout("4:APP_KEY=abc#note"), "APP_KEY line 4"),
+        (FakeResponse::exit(1), "Check who owns it"),
+    ] {
+        let world = world().await?;
+        let admin = world.site("Admin").await?;
+        let shop = world.site("Shop").await?;
+        let runner = support::FakeRemote::new().install(&app);
+        key_line_from(&runner, &admin, 2, answer);
+        works(&runner);
+        let run = world.tune(&app, "use").await?;
+        let rows = outcome(&run).await?;
+        assert_eq!(states(&rows), [("Admin", TunedState::Left), ("Shop", TunedState::Done)]);
+        assert!(rows[0].2.contains(words), "{}", rows[0].2);
+        assert_eq!(run.state, TuningState::Done);
+        assert_eq!(sent(&runner), [socket(&shop)]);
+        assert_eq!(saved(&admin).await?, environment(&admin, &network(&admin)));
+        assert_free(&admin).await?;
+    }
+    Ok(())
+}
+
+/// Somebody wrote it while the new address was tried. Nobody can wait for that to change.
+#[laravel::test(app = support::single_health_attempt)]
+async fn a_key_that_nobody_can_read_ends_the_way_back(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let world = world().await?;
+    let shop = world.site("Shop").await?;
+    let runner = support::FakeRemote::new().install(&app);
+    let line = FakeResponse::ok().stdout("4:APP_KEY=abc#note");
+    key_line_from(&runner, &shop, 3, line);
+    at_time(&runner, USE, 1, FakeResponse::exit(1));
+    works(&runner);
+    let run = world.tune(&app, "use").await?;
+    let rows = outcome(&run).await?;
+    assert_eq!((run.state, rows[0].1), (TuningState::Stopped, TunedState::Left));
+    assert!(rows[0].2.contains("APP_KEY line 4"), "{}", rows[0].2);
+    assert_free(&shop).await
 }
 
 #[laravel::test(app = support::single_health_attempt)]

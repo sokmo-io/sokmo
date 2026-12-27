@@ -36,6 +36,7 @@ years as on the first day, so every kind of data has a limit, or a reason not to
 | Sign-ins, with IP address and browser | 2 hours after the last use |
 | Remembered browsers, with IP address | 30 days after the sign-in |
 | Invitations, with the email address | The link works for 7 days. The invitation stays until it is accepted or taken back |
+| Links that open an account again | They work for 15 minutes. Only a hash is stored, for a day at most |
 | Access tokens | They work for as long as you chose. A token stays in the list until you remove it |
 | Connected apps | Their keys until they expire. That an app was connected, and by whom, stays |
 | Servers, sites, projects, people, keys | Until somebody removes them |

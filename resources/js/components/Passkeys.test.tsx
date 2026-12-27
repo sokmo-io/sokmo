@@ -154,6 +154,56 @@ it('starts conditional autofill, decodes base64url and replaces autofill with th
     expect(get).toHaveBeenLastCalledWith(expect.objectContaining({ mediation: 'optional' }));
 });
 
+it('asks for no passkey while the link for the first account opens', async () => {
+    const get = supportPasskeys();
+    const post = vi.spyOn(router, 'post').mockImplementation(() => {});
+    history.replaceState(null, '', '/login#setup=first');
+    await act(async () => root.render(<Login />));
+    expect(post).toHaveBeenCalledExactlyOnceWith('/setup/link', { token: 'first' }, expect.anything());
+    expect(location.hash).toBe('');
+    expect(get).not.toHaveBeenCalled();
+
+    // The panel could not be reached: the page is for signing in again.
+    await act(async () => post.mock.lastCall![2]!.onFinish!({ interrupted: false } as never));
+    expect(get).toHaveBeenCalledOnce();
+});
+
+it('opens a link for the first account in a tab that shows the sign-in page already', async () => {
+    const get = supportPasskeys();
+    const post = vi.spyOn(router, 'post').mockImplementation(() => {});
+    history.replaceState(null, '', '/login');
+    await act(async () => root.render(<Login />));
+    expect(post).not.toHaveBeenCalled();
+    const asked = get.mock.calls as unknown as [{ signal: AbortSignal }][];
+    expect(asked[0][0].signal.aborted).toBe(false);
+
+    const open = (token: string) =>
+        act(async () => {
+            history.replaceState(null, '', `/login#setup=${token}`);
+            window.dispatchEvent(new Event('hashchange'));
+        });
+    await open('first');
+    expect(post).toHaveBeenLastCalledWith('/setup/link', { token: 'first' }, expect.anything());
+    expect(location.hash).toBe('');
+    expect(asked[0][0].signal.aborted).toBe(true);
+
+    // A second link takes the place of the first, and still no passkey is asked for.
+    const first = post.mock.lastCall![2]!;
+    await open('second');
+    await act(async () => first.onFinish!({ interrupted: true } as never));
+    expect(post).toHaveBeenLastCalledWith('/setup/link', { token: 'second' }, expect.anything());
+    expect(get).toHaveBeenCalledOnce();
+});
+
+it('sends a link without its token too, so the page can say that it does not work', async () => {
+    const get = supportPasskeys();
+    const post = vi.spyOn(router, 'post').mockImplementation(() => {});
+    history.replaceState(null, '', '/login#setup=');
+    await act(async () => root.render(<Login />));
+    expect(post).toHaveBeenCalledExactlyOnceWith('/setup/link', { token: '' }, expect.anything());
+    expect(get).not.toHaveBeenCalled();
+});
+
 it('shows passkey details and protects the required last factor', () => {
     supportPasskeys();
     act(() =>

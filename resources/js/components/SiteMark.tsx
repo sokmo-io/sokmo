@@ -1,6 +1,8 @@
 import { useState } from 'react';
 
 import { RuntimeMark } from '@/components/icons/Chips';
+import { tile } from '@/components/Tile';
+import { cn } from '@/lib/cn';
 import { kindName } from '@/lib/kinds';
 import type { Runtime } from '@/types/models';
 
@@ -27,8 +29,8 @@ export function SiteMark({ site, size = 16 }: { site: { runtime: Runtime; favico
 /** The site's icon in a tile. */
 export function SiteTile({ site }: { site: { runtime: Runtime; favicon_url?: string } }) {
     return (
-        <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-line bg-sunken">
-            <SiteMark site={site} size={18} />
+        <span className={cn(tile.sm, 'border border-line bg-sunken')}>
+            <SiteMark site={site} size={16} />
         </span>
     );
 }

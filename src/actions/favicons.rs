@@ -6,7 +6,7 @@ use laravel::model::row;
 use laravel::prelude::*;
 use laravel::stream::TryStreamExt;
 use sha2::{Digest, Sha256};
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout};
 use url::Url;
 
 use crate::jobs::FetchFavicon;
@@ -145,7 +145,7 @@ async fn get(host: &PublicHost, url: &Url, body: Body) -> Result<Option<Vec<u8>>
     // The streaming client's own timeout resets for each chunk.
     timeout(TIMEOUT, async {
         let response = host
-            .pin(client::get(url.as_str()))
+            .pin(client::get(url.as_str()), Instant::now() + TIMEOUT)
             .redact_url()
             .header("accept-encoding", "identity")
             .configure_transport(|transport| transport.no_proxy().redirect(reqwest::redirect::Policy::none()))

@@ -14,7 +14,7 @@ use laravel::validation::invalid;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout, timeout_at};
 use url::{Host, Url};
 
 use crate::config::sokmo::Sokmo;
@@ -314,19 +314,20 @@ pub fn proof(domain: &str) -> String {
 }
 
 async fn reaches_panel(http: &public_http::Resolver, scheme: &str, domain: &str, limit: Duration) -> bool {
-    timeout(limit, answers_with_proof(http, scheme, domain, limit))
+    let until = Instant::now() + limit;
+    timeout_at(until, answers_with_proof(http, scheme, domain, until))
         .await
         .ok()
         .flatten()
         .unwrap_or(false)
 }
 
-async fn answers_with_proof(http: &public_http::Resolver, scheme: &str, domain: &str, limit: Duration) -> Option<bool> {
+async fn answers_with_proof(http: &public_http::Resolver, scheme: &str, domain: &str, until: Instant) -> Option<bool> {
     let url = Url::parse(&format!("{scheme}://{domain}{PROOF_PATH}")).ok()?;
     let host = http.resolve(&url).await.ok()?;
     let response = host
-        .pin(client::get(url.as_str()))
-        .timeout(limit)
+        .pin(client::get(url.as_str()), until)
+        .timeout(until.duration_since(Instant::now()))
         .header("accept-encoding", "identity")
         .configure_transport(|transport| transport.no_proxy().redirect(reqwest::redirect::Policy::none()))
         .stream()

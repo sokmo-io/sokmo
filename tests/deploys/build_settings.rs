@@ -604,17 +604,19 @@ async fn a_warning_after_going_live_is_on_the_page_of_the_deploy(app: Applicatio
         status: StepStatus::Failed
     })
     .await?;
-    update!(deployment {
-        status: DeploymentStatus::Succeeded
-    })
-    .await?;
-    let page = props(&app, &user, &format!("/deployments/{}", deployment.public_id)).await;
-    // Another release can be live by the time somebody reads it.
-    assert_eq!(
-        page["warnings"][0],
-        "The command after going live failed. The release went live. The log says why."
-    );
-    assert_eq!(page["deployment"]["status"], "succeeded");
+    // The second went live too, and only its visitors did not reach it.
+    for (status, cause, warned) in [
+        (DeploymentStatus::Succeeded, None, true),
+        (DeploymentStatus::Failed, Some("domain"), true),
+        (DeploymentStatus::Failed, Some("app"), false),
+    ] {
+        update!(deployment { status, cause }).await?;
+        let page = props(&app, &user, &format!("/deployments/{}", deployment.public_id)).await;
+        // Another release can be live by the time somebody reads it.
+        let warning = "The command after going live failed. The release went live. The log says why.";
+        assert_eq!(page["warnings"][0] == warning, warned, "{cause:?}");
+        assert_eq!(page["deployment"]["status"], json!(status));
+    }
     Ok(())
 }
 

@@ -5,6 +5,7 @@ import { Time } from '@/components/Time';
 import { useRoomy } from '@/hooks/useWide';
 import { formatList, plural } from '@/lib/format';
 import { siteTabHref } from '@/lib/siteParts';
+import { withoutWorkers } from '@/lib/queue';
 import type { PublicId } from '@/types/models';
 import type { AppNews as News, PhpLimit } from '@/types/pages';
 
@@ -44,6 +45,8 @@ export function AppNews({ siteId, news, canManage }: { siteId: PublicId; news: N
     const { retry, sending, refused } = useRetry(siteId);
     // On a phone a banner is one row with a few words, and the sentence stands in its sheet.
     const roomy = useRoomy();
+    const unseen = queue && !queue.waits_for_restart && withoutWorkers(queue.driver);
+    const elsewhere = unseen || queue?.waits_for_restart;
     return (
         <>
             {broken && (
@@ -130,16 +133,18 @@ export function AppNews({ siteId, news, canManage }: { siteId: PublicId; news: N
                         <Button
                             size="sm"
                             variant="default"
-                            href={siteTabHref(siteId, queue.sync ? 'environment' : 'queue')}
+                            href={siteTabHref(siteId, elsewhere ? 'environment' : 'queue')}
                         >
-                            {queue.sync ? 'Open environment' : 'Open queue'}
+                            {elsewhere ? 'Open environment' : 'Open queue'}
                         </Button>
                     }
                 >
                     {`Release ${sha} began to use a queue. `}
-                    {queue.sync
-                        ? 'QUEUE_CONNECTION is sync, so its jobs run inside the web requests.'
-                        : `${plural(queue.workers, 'worker')} ${queue.workers === 1 ? 'runs' : 'run'} its jobs.`}
+                    {queue.waits_for_restart
+                        ? 'QUEUE_CONNECTION has changed, and the app uses the new one after a restart or a deploy.'
+                        : unseen
+                          ? `QUEUE_CONNECTION is ${queue.driver}, so its jobs ${unseen}.`
+                          : `${plural(queue.workers, 'worker')} ${queue.workers === 1 ? 'runs' : 'run'} its jobs.`}
                 </Banner>
             )}
         </>

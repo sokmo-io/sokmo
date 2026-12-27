@@ -32,7 +32,7 @@ const parts: Record<SiteTab, { label: string; icon: IconName; about: string; fin
         icon: 'env',
         about: 'The .env file and object storage',
         finds: 'variables secrets keys s3 bucket',
-        asks: ['env_keys', 'env_plain', 'storage_connections'],
+        asks: ['env_keys', 'env_plain', 'env_next_build', 'storage_connections'],
     },
     database: {
         label: 'Database',
@@ -131,7 +131,7 @@ export function siteParts(site: SiteDetail): PlacePart<SiteTab>[] {
     } = site.to_look_at ?? {};
     const problems: Partial<Record<SiteTab, number>> = {
         deployments: Number(deploy),
-        environment: Number(site.environment_status === 'failed'),
+        environment: Number(site.environment_status === 'failed') + Number(site.app_key_kept ?? false),
         backups: Number(backup) + Number(restore_test),
         queue: Number(worker),
         protection: Number(protection),

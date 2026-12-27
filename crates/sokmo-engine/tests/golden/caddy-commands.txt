@@ -213,8 +213,12 @@ kept() {
 
 complete "$folder" || fail "Release $folder was not downloaded completely."
 [ -f shared/.env ] || fail "shared/.env is missing. Save the site'\''s environment before deploying."
+key_given() {
+  lines=$(LC_ALL=C grep -aE '\''^([^#=]*[^A-Za-z0-9_#=])?APP_KEY[^A-Za-z0-9_].*[[:alnum:]]'\'' shared/.env) || return
+  printf '\''%s\n'\'' "$lines" | LC_ALL=C grep -aqvE '\''^[[:space:]]*(export[[:space:]]+)?APP_KEY[[:space:]]*=[[:space:]]*(""|'\''\'\'''\'''\''\'\'''\'')?([[:space:]]+#.*)?[[:space:]]*$'\''
+}
 key_missing=0
-grep -Eq '\''^APP_KEY=.*[[:alnum:]]'\'' shared/.env || key_missing=$?
+key_given || key_missing=$?
 [ "$key_missing" -le 1 ] || fail "Sokmo cannot read shared/.env as the site'\''s user. Check who owns the file."
 mkdir -p shared/storage
 for item in .env storage; do
@@ -244,13 +248,13 @@ setfacl -m u:caddy:x -- "$rel"
 setfacl -R -m u:caddy:rX,d:u:caddy:rx -- "$rel/public"
 exec 9< "$base/shared"
 flock -w 50 9 || { echo '\''Another change of shared/.env is still going. Try again in a minute.'\'' >&2; exit 5; }
-if [ "$key_missing" -eq 1 ] && ! grep -Eq '\''^APP_KEY=.*[[:alnum:]]'\'' shared/.env; then
+if [ "$key_missing" -eq 1 ] && ! key_given; then
   key=base64:$(head -c 32 /dev/urandom | base64)
   case "$key" in
     base64:?*) ;;
     *) fail "key:generate --show did not print a key." ;;
   esac
-  (umask 077; { grep -v '\''^APP_KEY='\'' shared/.env || [ $? -eq 1 ]; printf '\''APP_KEY=%s\n'\'' "$key"; } > shared/.env.sokmo-new)
+  (umask 077; { LC_ALL=C grep -avE '\''^([^#=]*[^A-Za-z0-9_#=])?APP_KEY([^A-Za-z0-9_]|$)'\'' shared/.env || [ $? -eq 1 ]; printf '\''APP_KEY=%s\n'\'' "$key"; } > shared/.env.sokmo-new)
   mv -f shared/.env.sokmo-new shared/.env
   echo "Generated APP_KEY on the server and saved it in shared/.env. It is not shown here."
 fi

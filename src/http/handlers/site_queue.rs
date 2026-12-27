@@ -3,7 +3,7 @@ use laravel::prelude::*;
 use laravel::validation::invalid;
 use serde_json::json;
 
-use crate::actions::site_data;
+use crate::actions::{deployments::SiteBusy, site_data};
 use crate::models::{AuditLog, Site, SitePolicy, User};
 use crate::services::site_data::{JobId, QueueAction};
 
@@ -39,6 +39,10 @@ pub async fn store(
     )
     .await?;
     if let Err(error) = result {
+        if error.is::<site_data::FailuresElsewhere>() || error.is::<SiteBusy>() {
+            let words = error.to_string();
+            invalid!(queue => words);
+        }
         if error.status().as_u16() == 429 {
             invalid!(queue => "Too many queue actions. Try again in a minute.");
         }

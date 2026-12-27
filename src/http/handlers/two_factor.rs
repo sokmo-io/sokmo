@@ -17,7 +17,8 @@ use crate::config::sokmo::Sokmo;
 use crate::http::handlers::remembered_devices;
 use crate::http::handlers::two_factor_challenges::now_seconds;
 use crate::models::{AuditLog, Passkey, User};
-use crate::services::{confirmation, trusted_devices, two_factor};
+use crate::services::{confirmation, trusted_devices, two_factor, wanted_page};
+use crate::support::user_agent;
 
 /// How long a setup waits for its first code.
 const SETUP_FOR_SECONDS: u64 = 15 * 60;
@@ -65,6 +66,9 @@ pub struct Disable {
     pub password: Password,
 }
 
+/// The session value with the person whose second factors went with a new password from the panel's server.
+pub const REMOVED: &str = "second_factor_removed";
+
 #[derive(Serialize)]
 struct TwoFactor {
     enabled: bool,
@@ -89,14 +93,37 @@ struct TwoFactor {
     /// The panel requires it of this user (an owner or admin) and it is not on yet, so the panel
     /// sends them here until it is.
     required: bool,
+    /// The page to go on to: while it is required, and once after it was turned on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next: Option<String>,
+    /// The link of `sokmo-rescue` removed them in this browser, and there is no new one yet.
+    removed: bool,
 }
 
 pub async fn show(
     Authenticated(user): Authenticated<User>,
     session: Session,
     config: Section<Sokmo>,
+    request: Request,
 ) -> laravel::Result<Page> {
     let enabled = user.has_two_factor();
+    let required = config.require_two_factor
+        && !enabled
+        && user
+            .teams()
+            .joined()
+            .find(user.current_team_id)
+            .await?
+            .is_some_and(|membership| membership.join.role.can_manage());
+    let next = if required {
+        Some(wanted_page::wait(&session, user.id))
+    } else {
+        wanted_page::take(&session, user.id).filter(|_| enabled)
+    };
+    if enabled {
+        session.forget(REMOVED);
+    }
+    let removed = session.get::<u64>(REMOVED) == Some(user.id);
     let waiting = Setup::waiting(&session, &user);
     let paused = waiting.is_some() && !confirmation::is_recent(&session);
     let waiting = waiting.filter(|_| !paused);
@@ -116,13 +143,20 @@ pub async fn show(
 
     head::merge(Head::new().title("Security"));
 
+    // One step without the menu, until the second factor is on and its recovery codes are saved.
+    let page = if next.is_some() {
+        "Auth/SecondFactor"
+    } else {
+        "Settings/Security"
+    };
     Ok(inertia::render(
-        "Settings/Security",
+        page,
         props! {
             passkeys => Passkey::for_user(user.id).await?,
             devices => remembered_devices::list(&user, &session).await?,
             two_factor => TwoFactor {
                 enabled,
+                removed,
                 totp: user.has_totp(),
                 must_keep_factor: config.require_two_factor,
                 pending,
@@ -133,15 +167,10 @@ pub async fn show(
                 qr_svg,
                 secret,
                 recovery_codes_left: user.two_factor_recovery_codes.as_deref().map_or(0, Vec::len),
-                required: config.require_two_factor
-                    && !enabled
-                    && user
-                        .teams()
-                        .joined()
-                        .find(user.current_team_id)
-                        .await?
-                        .is_some_and(|membership| membership.join.role.can_manage()),
+                required,
+                next,
             },
+            this_device => user_agent::device_name(request.header("user-agent").unwrap_or_default()),
         },
     ))
 }

@@ -420,12 +420,12 @@ const Need = ({ mark, children }: { mark: ReactNode; children: ReactNode }) => (
 /** Whether the server is new or in Sokmo already: two halves of one bar, in the look of `Segmented`. */
 function Which({ role, here, onChange }: { role: Role; here: boolean; onChange: (here: boolean) => void }) {
     return (
-        <fieldset className="grid grid-cols-2 gap-[3px] rounded-[7px] border border-line bg-sunken p-[3px] max-sm:mx-4 max-sm:mb-3">
+        <fieldset className="grid grid-cols-2 gap-[3px] rounded-inner border border-line bg-sunken p-[3px] max-sm:mx-4 max-sm:mb-3">
             <legend className="sr-only">Which {about[role].title.toLowerCase()}</legend>
             {[false, true].map((value) => (
                 <label
                     key={String(value)}
-                    className="tap-compact flex h-6 min-w-0 cursor-pointer items-center justify-center rounded-[5px] px-1.5 text-[12px] font-medium whitespace-nowrap text-fg-muted hover:text-fg has-checked:bg-raised has-checked:text-fg has-checked:shadow-[inset_0_0_0_1px_var(--color-line-strong)] has-focus-visible:outline-2 has-focus-visible:outline-(--color-ring) max-sm:h-8 pointer-coarse:h-8"
+                    className="tap-compact flex h-6 min-w-0 cursor-pointer items-center justify-center rounded-knob px-1.5 text-[12px] font-medium whitespace-nowrap text-fg-muted hover:text-fg has-checked:bg-raised has-checked:text-fg has-checked:shadow-[inset_0_0_0_1px_var(--color-line-strong)] has-focus-visible:outline-2 has-focus-visible:outline-(--color-ring) max-sm:h-8 pointer-coarse:h-8"
                 >
                     <input
                         type="radio"

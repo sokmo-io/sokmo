@@ -30,11 +30,13 @@ START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY;
 SELECT JSON_OBJECT('queue', queue, 'pending', COUNT(*) - COUNT(reserved_at), 'reserved', COUNT(reserved_at),
     'oldest_seconds', GREATEST(0, UNIX_TIMESTAMP() - MIN(IF(reserved_at IS NULL, created_at, NULL)))) FROM `shop`.`jobs` GROUP BY queue;
 SELECT JSON_OBJECT('queue', queue, 'failed', COUNT(*)) FROM `shop`.`failed_jobs` GROUP BY queue;
-SELECT JSON_OBJECT('job_id', CAST(id AS CHAR), 'queue', queue,
+SELECT JSON_OBJECT('job_id', CAST(id AS CHAR), 'connection', NULL, 'queue', queue,
     'failed_at', DATE_FORMAT(failed_at, '%Y-%m-%dT%H:%i:%s+00:00'), 'error', LEFT(error, 8192),
     'name', LEFT(COALESCE(CASE WHEN OCTET_LENGTH(payload) <= 1048576 AND JSON_VALID(payload) THEN COALESCE(
         IF(JSON_TYPE(JSON_EXTRACT(payload, '$.displayName')) = 'STRING', JSON_UNQUOTE(JSON_EXTRACT(payload, '$.displayName')), NULL),
         IF(JSON_TYPE(JSON_EXTRACT(payload, '$.display_name')) = 'STRING', JSON_UNQUOTE(JSON_EXTRACT(payload, '$.display_name')), NULL),
         IF(JSON_TYPE(JSON_EXTRACT(payload, '$.job')) = 'STRING', JSON_UNQUOTE(JSON_EXTRACT(payload, '$.job')), NULL)) END, 'Unknown job'), 512))
     FROM `shop`.`failed_jobs` ORDER BY failed_at DESC, id DESC LIMIT 50;
+SELECT JSON_OBJECT('origin', JSON_OBJECT('connection', MIN(NULL), 'queue', MIN(queue)))
+    FROM `shop`.`failed_jobs` GROUP BY CAST(NULL AS BINARY), CAST(queue AS BINARY) LIMIT 51;
 COMMIT;

@@ -407,7 +407,7 @@ async fn a_report_from_another_address_waits_for_the_owner(app: Application) -> 
     let answer = send_report(&app, &connect_path(&cloud.body()), "2001:db8::7", &facts).await;
     assert_eq!(
         answer.json(),
-        json!({ "proceed": false, "connected": true, "retryable": false })
+        json!({ "proceed": false, "connected": true, "answer": true, "retryable": false })
     );
     let server = Server::find_or_fail(server.id).await?;
     assert_eq!(server.status, ServerStatus::Waiting);

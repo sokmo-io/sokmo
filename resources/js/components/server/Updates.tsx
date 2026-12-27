@@ -6,7 +6,7 @@ import { Badge } from '@/components/Badge';
 import { Card, CardHeader } from '@/components/Card';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { OlderAgent } from '@/components/ServerUpdates';
-import { StatusChip } from '@/components/SettingsNav';
+import { StatusPill } from '@/components/Badge';
 import { StatusMark } from '@/components/StatusLed';
 import { Time } from '@/components/Time';
 import { visitToast } from '@/components/Toast';
@@ -43,12 +43,14 @@ export function Updates({
     useLivePoll(
         page.tab === 'updates' && !server.switching_agent,
         60_000,
-        ['snapshot', 'updates', 'installs', 'composer'],
+        ['snapshot', 'reading', 'updates', 'installs', 'composer'],
         'pause',
     );
     const stale = m ? isStale(m.captured_at) : false;
     // A source that cannot be read says its own date below.
-    const looked = (!stale && waiting?.state !== 'unknown' && waiting?.looked_at) || m?.captured_at;
+    const looked =
+        waiting?.reason !== 'no_answer' &&
+        ((!stale && waiting?.state !== 'unknown' && waiting?.looked_at) || m?.captured_at);
     const errorBag = usePage().props.errors as Record<string, string | undefined> | undefined;
     const [busy, setBusy] = useState(false);
     /** The last change reports in its toast, so its error is not repeated here. */
@@ -259,7 +261,7 @@ function NightRestart({
             <div className="min-w-0 flex-[1_1_180px]">
                 <p className="flex flex-wrap items-center gap-2 font-medium">
                     Restart the server at night
-                    <StatusChip tone={on ? 'ok' : 'muted'}>{on ? 'On' : 'Off'}</StatusChip>
+                    <StatusPill tone={on ? 'ok' : 'neutral'}>{on ? 'On' : 'Off'}</StatusPill>
                 </p>
                 <p className="mt-1 max-w-[68ch] text-xs text-pretty text-fg-muted">
                     {server.unreachable_since ? (
@@ -278,7 +280,7 @@ function NightRestart({
                     ) : on ? (
                         'At 03:30 server time, only when an update needs it.'
                     ) : (
-                        'Off: restart the server yourself after updates that need it, or let Ubuntu do it at 03:30 server time.'
+                        'Off: you restart the server after updates that need it. Turned on, Ubuntu does it at 03:30 server time.'
                     )}
                 </p>
             </div>

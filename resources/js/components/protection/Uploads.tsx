@@ -113,8 +113,8 @@ export function Uploads({
             mark: watch ? (
                 <Mark of={Eye} className="text-fg-muted" />
             ) : (
-                <span className="grid size-[18px] place-items-center rounded-[5px] bg-fg-subtle text-panel">
-                    <X size={12} strokeWidth={2} />
+                <span className="grid size-[18px] place-items-center rounded-knob bg-fg-subtle text-panel">
+                    <X size={12} />
                 </span>
             ),
         },
@@ -135,8 +135,8 @@ export function Uploads({
             )}
             {shown.sent > 0 && (
                 <div className="@container border-t border-line-muted">
-                    <div className="grid grid-cols-[78px_minmax(0,1fr)] px-3 py-4 @min-[540px]:grid-cols-[148px_minmax(0,1fr)] @min-[540px]:px-4 @min-[540px]:py-[26px]">
-                        <div className="flex min-w-0 flex-col items-center justify-center rounded-[11px] border border-line-strong bg-raised px-1 py-3 text-center">
+                    <div className="grid grid-cols-[78px_minmax(0,1fr)] px-4 py-4 @min-[540px]:grid-cols-[148px_minmax(0,1fr)] @min-[540px]:py-[26px]">
+                        <div className="flex min-w-0 flex-col items-center justify-center rounded-tile border border-line-strong bg-raised px-1 py-3 text-center">
                             <FileStack height={82} className="h-auto w-[62px] @min-[540px]:w-[110px]" />
                             <b className="num mt-3 text-[18px] leading-6 font-semibold tracking-[-0.01em] @min-[540px]:mt-4 @min-[540px]:text-[20px]">
                                 <Count>{shown.sent}</Count>
@@ -203,7 +203,7 @@ function WayRow({ way: { File, count, word, title, about, line, mark } }: { way:
     return (
         <li
             className={cn(
-                'flex min-w-0 items-center gap-2.5 rounded-[11px] border px-2.5 py-2 @min-[540px]:gap-4 @min-[540px]:px-4',
+                'flex min-w-0 items-center gap-2.5 rounded-tile border px-2.5 py-2 @min-[540px]:gap-4 @min-[540px]:px-4',
                 line === 'unsure' ? 'border-attention-line bg-attention-muted' : 'border-line',
             )}
         >
@@ -281,7 +281,7 @@ export function UploadsDialog({
             locked={save.busy}
             title="Uploaded files"
             description={`What Sokmo does with files that visitors send to ${site.name}.`}
-            className="w-[min(560px,calc(100vw-2rem))]"
+            size="lg"
         >
             <UploadsForm protection={protection} save={save} onClose={onClose} />
         </Dialog>
@@ -383,7 +383,7 @@ function Step({
     return (
         <li className={cn('grid grid-cols-[34px_minmax(0,1fr)] gap-x-3.5', joined && 'pb-6')}>
             <span className="relative">
-                <span className="grid size-[34px] place-items-center rounded-lg border border-line-strong bg-raised text-accent-fg">
+                <span className="grid size-9 place-items-center rounded-lg border border-line-strong bg-raised text-accent-fg">
                     <Glyph size={16} aria-hidden="true" />
                 </span>
                 {joined && (

@@ -31,8 +31,7 @@ export function ServerAddress({ ip, className }: { ip: string; className?: strin
         >
             <span className="min-w-0 [overflow-wrap:anywhere] lg:truncate">{ip}</span>
             <Mark
-                size={13}
-                strokeWidth={done ? 2.25 : 1.75}
+                size={14}
                 aria-hidden="true"
                 className={cn(
                     'shrink-0 transition-colors duration-100',
@@ -52,9 +51,9 @@ export function AddressRow({ ip, sshPort }: { ip: string; sshPort?: number | nul
     const command = sshCommand(ip, sshPort);
     const mark = (key: string, Glyph: typeof Copy) =>
         copied === key ? (
-            <Check size={13} strokeWidth={2.25} aria-hidden="true" className="shrink-0 text-success-fg" />
+            <Check size={14} aria-hidden="true" className="shrink-0 text-success-fg" />
         ) : (
-            <Glyph size={13} strokeWidth={1.75} aria-hidden="true" className="shrink-0 text-fg-subtle" />
+            <Glyph size={14} aria-hidden="true" className="shrink-0 text-fg-subtle" />
         );
     return (
         <div className="flex h-9 border-t border-line-muted text-[12px] text-fg-2">

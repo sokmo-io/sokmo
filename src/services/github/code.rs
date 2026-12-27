@@ -27,7 +27,7 @@ impl GitHub {
     }
 
     /// A token that reads the code of the site's repository, and nothing else.
-    async fn code_of(&self, site: &Site) -> laravel::Result<(RepoName, Secret)> {
+    pub(super) async fn code_of(&self, site: &Site) -> laravel::Result<(RepoName, Secret)> {
         let Some(app) = GitHubApp::first_where(GitHubApp::team_id.eq(site.team_id)).await? else {
             return Err(laravel::Error::msg(
                 "This team has no GitHub App yet. Register one on the GitHub page first.",

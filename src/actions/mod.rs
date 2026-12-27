@@ -1,5 +1,7 @@
+pub mod account_rescues;
 pub mod after_restore;
 pub mod agent_updates;
+pub mod app_key_files;
 pub mod app_readings;
 pub mod backup_coverage;
 pub mod backup_keys;
@@ -24,6 +26,7 @@ pub mod deploy_changes;
 pub mod deploy_news;
 pub mod deployments;
 pub mod diary_reasons;
+pub mod domain_way;
 pub mod droplets;
 pub mod environment_imports;
 pub mod environments;

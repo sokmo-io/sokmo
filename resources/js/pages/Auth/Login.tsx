@@ -1,8 +1,9 @@
 import { ActionBar } from '@/components/ActionBar';
 import { router, useForm } from '@inertiajs/react';
-import { useEffect, useRef, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 
 import { Button } from '@/components/Button';
+import { CantSignIn, quietLink } from '@/components/CantSignIn';
 import { Checkbox } from '@/components/Checkbox';
 import { Field, TextInput } from '@/components/Field';
 import { PasswordInput } from '@/components/PasswordInput';
@@ -11,6 +12,7 @@ import { AuthFrame } from '@/components/AuthFrame';
 import { PasskeyButton } from '@/components/PasskeyButton';
 import { useFlash } from '@/hooks/useFlash';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
+import { cn } from '@/lib/cn';
 import type { LoginPageProps } from '@/types/pages';
 
 interface LoginForm {
@@ -19,14 +21,32 @@ interface LoginForm {
     remember: boolean;
 }
 
+/** Empty for a link that was cut off, `null` without one. */
+const setupToken = () =>
+    typeof location === 'undefined' ? null : new URLSearchParams(location.hash.slice(1)).get('setup');
+
 export default function Login({ errors }: LoginPageProps) {
+    // While a setup link opens, the page asks for no passkey: that answer could bring the old session back.
+    const [opening, setOpening] = useState(() => setupToken() !== null);
     useEffect(() => {
-        const token = new URLSearchParams(location.hash.slice(1)).get('setup');
-        if (!token) return;
-        history.replaceState(history.state, '', location.pathname);
-        router.post('/setup/link', { token }, { replace: true });
+        function open() {
+            const token = setupToken();
+            if (token === null) return;
+            history.replaceState(history.state, '', location.pathname);
+            setOpening(true);
+            router.post(
+                '/setup/link',
+                { token },
+                // Another link that opens meanwhile interrupts this one and goes on.
+                { replace: true, onFinish: ({ interrupted }) => setOpening(interrupted) },
+            );
+        }
+        open();
+        window.addEventListener('hashchange', open);
+        return () => window.removeEventListener('hashchange', open);
     }, []);
     const { success } = useFlash();
+    const [locked, setLocked] = useState(false);
 
     const form = useForm<LoginForm>({ email: '', password: '', remember: false });
     const formRef = useRef<HTMLFormElement>(null);
@@ -54,6 +74,13 @@ export default function Login({ errors }: LoginPageProps) {
     const emailError = form.errors.email ?? errors?.email;
     const passwordError = form.errors.password ?? errors?.password;
 
+    if (locked) {
+        return (
+            <AuthFrame>
+                <CantSignIn email={form.data.email} onBack={() => setLocked(false)} />
+            </AuthFrame>
+        );
+    }
     return (
         <AuthFrame>
             <div className="flex flex-col gap-6">
@@ -122,7 +149,16 @@ export default function Login({ errors }: LoginPageProps) {
                         </Button>
                     </ActionBar>
                 </form>
-                <PasskeyButton login remember={form.data.remember} disabled={form.processing} />
+                <div className="flex flex-col gap-3">
+                    <PasskeyButton login remember={form.data.remember} disabled={form.processing || opening} />
+                    <button
+                        type="button"
+                        className={cn(quietLink, '-mb-2 self-center')}
+                        onClick={() => setLocked(true)}
+                    >
+                        Can’t sign in?
+                    </button>
+                </div>
             </div>
         </AuthFrame>
     );

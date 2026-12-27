@@ -17,7 +17,7 @@ This page names every other connection. `tests/panel/outside_hosts.rs` fails whe
 | `getcomposer.org` | A question for the newest version of Composer. It carries the word `sokmo` and nothing about you | Twice a day, and only when a server has built a site | Build your sites with GitHub Actions. A server that built one before is still asked for |
 | Your sites | A page request for the health path, as `sokmo-health`. Never to the panel's own machine | Every minute | It cannot be turned off: it is how Sokmo knows that a site is up |
 | Your sites | A page request for the home page and its icon | Once a day | It cannot be turned off |
-| The domains of your sites and status pages | A DNS question through the panel's own resolver, and a page request | When you add a domain or look at its page. For a status page also every hour | Remove the domain |
+| The domains of your sites and status pages | A DNS question through the panel's own resolver, and a page request | When you add a domain, look at its page or deploy its site. For a status page also every hour | Remove the domain |
 | Your servers | SSH: the work you ask for, and a reading of load, memory and disk every 5 minutes | All the time | Remove the server |
 
 Servers and sites may have an address in a private network, such as `10.0.0.5`. When strangers can sign in to your panel, set
@@ -26,6 +26,9 @@ already keep working. Sites with a private address then count as not reachable.
 
 The pages of the panel load everything from the panel itself: no fonts, scripts, pictures or counters from elsewhere. A
 link to another website, such as a droplet at `cloud.digitalocean.com`, opens only when you press it.
+
+**Read the guide** is such a link too. It opens a page of `sokmo.io/docs` in a new tab, and your browser does not say from
+which panel you come. The panel never looks whether the guide is there.
 
 The same is true for the sources on the [Security](security-checks.md) page: `ubuntu.com`, `github.com`,
 `cheatsheetseries.owasp.org`, `man.openbsd.org`, `www.openssh.org`, `www.postgresql.org`, `dev.mysql.com`,
@@ -87,4 +90,4 @@ and Ubuntu has a few of its own, such as for the time.
 installation and at its end, the installer asks the server's own DNS for the domain of the panel. It does not ask another
 service for the server's address. The panel's server then uses the same package servers and Let's Encrypt as the servers
 above. An update starts only when somebody presses **Update now**. The panel itself never asks `sokmo.io`: it only shows
-the command.
+the command and links to the guides.

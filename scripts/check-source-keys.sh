@@ -12,7 +12,7 @@ trap 'rm -rf "$work"' EXIT
 
 # Fingerprint and end of each primary key. Whoever has subkeys for signing signs with the last of them.
 keys() { # <file>
-    gpg --batch --quiet --trust-model always --homedir "$work" --no-keyring --show-keys --with-colons "$1" | awk -F: '
+    gpg --batch --quiet --trust-model direct --homedir "$work" --no-keyring --show-keys --with-colons "$1" | awk -F: '
         function put() { if (id != "") print id, (signs == "" || (end != "never" && end + 0 < signs + 0) ? end : signs) }
         function later(a, b) { return a == "" || (a != "never" && (b == "never" || b + 0 > a + 0)) ? b : a }
         $1 == "pub" { put(); id = signs = ""; end = $7 == "" ? "never" : $7 }
@@ -32,7 +32,7 @@ check() { # <file> [where its maker has it]
     else
         left=$(((end - $(date +%s)) / 86400))
         echo "$file: $left more days"
-        ((left >= days)) || problem "$file ends in $left days. Bring the next one in an agent release."
+        ((left >= days)) || problem "$file ends in $left days. $next"
     fi
     [[ -n $url ]] || return 0
     if ! curl -fsSL --retry 3 --max-time 30 -o "$work/theirs" "$url" || ! theirs=$(keys "$work/theirs"); then
@@ -43,6 +43,7 @@ check() { # <file> [where its maker has it]
     fi
 }
 
+next="Bring the next one in an agent release."
 agent=crates/sokmo-agent/src
 check "$agent/php/deb.sury.org.asc" https://packages.sury.org/php/apt.gpg
 check "$agent/database/mysql.asc" https://repo.mysql.com/RPM-GPG-KEY-mysql-2025
@@ -50,6 +51,8 @@ check "$agent/database/mariadb.asc" https://mariadb.org/mariadb_release_signing_
 check "$agent/updates/keys/nginx.asc" https://nginx.org/keys/nginx_signing.key
 check "$agent/updates/keys/caddy.asc" https://dl.cloudsmith.io/public/caddy/stable/gpg.key
 check "$agent/updates/keys/postgresql.asc" https://www.postgresql.org/media/keys/ACCC4CF8.asc
-# Our own, so there is no other place to compare it with.
+# Our own, so there is no other place to compare them with.
 check ops/provision/sokmo-archive-keyring.asc
+next="Bring the next one in a panel release, as SECURITY.md says."
+check ops/sokmo-release-key.asc
 [[ $problems -eq 0 ]] || exit 1

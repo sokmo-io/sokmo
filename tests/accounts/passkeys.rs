@@ -31,7 +31,17 @@ struct Device {
 
 impl Device {
     async fn enroll(app: &Application, user: &User) -> Self {
-        let start = app.post(format!("{KEYS}/options")).signed_in_as(user).await;
+        let page = app.get("/settings/security").signed_in_as(user).await;
+        Self::enroll_from(app, user, &page).await.0
+    }
+
+    /// Adds the key in the browser that shows this page.
+    async fn enroll_from(app: &Application, user: &User, page: &TestResponse) -> (Self, TestResponse) {
+        let start = app
+            .post(format!("{KEYS}/options"))
+            .signed_in_as(user)
+            .with_cookies_from(page)
+            .await;
         let mut options = start.assert_ok().json();
         assert_eq!(options["publicKey"]["rp"]["id"], "panel.example.com");
         let handle = options["publicKey"]["user"]["id"].clone();
@@ -48,18 +58,21 @@ impl Device {
             .do_registration(Url::parse(ORIGIN).unwrap(), serde_json::from_value(options).unwrap())
             .unwrap();
         let credential = serde_json::to_string(&made).unwrap();
-        app.post(KEYS)
+        let added = app
+            .post(KEYS)
             .signed_in_as(user)
             .with_cookies_from(&start)
             .form([("name", "Laptop"), ("credential", credential.as_str())])
-            .await
+            .await;
+        added
             .assert_redirect_to("/settings/security")
             .assert_session_missing("passkey.registration");
-        Self {
+        let device = Self {
             key,
             handle,
             id: made.id,
-        }
+        };
+        (device, added)
     }
 
     fn sign(&mut self, start: &TestResponse, origin: &str) -> String {
@@ -452,5 +465,36 @@ async fn passkey_sign_in_can_remember_the_device_and_passkey_changes_forget_it(
         .await
         .assert_redirect_to("/settings/security");
     assert_eq!(RememberedDevice::query().count().await?, 0);
+    Ok(())
+}
+
+#[laravel::test(app = required)]
+async fn the_page_they_came_for_opens_after_the_first_passkey(app: Application) -> laravel::Result<()> {
+    let user = owner().await?;
+    let asked = app
+        .get("/github?organization=acme")
+        .acting_as(&user)
+        .header("accept", "text/html")
+        .await;
+    asked.assert_redirect_to("/settings/security");
+    let (_, added) = Device::enroll_from(&app, &user, &asked).await;
+
+    let user = User::find_or_fail(user.id).await?;
+    let page = app
+        .get("/settings/security")
+        .acting_as(&user)
+        .with_cookies_from(&added)
+        .await;
+    let shown = page.assert_ok().assert_inertia();
+    assert_eq!(shown.page().component, "Auth/SecondFactor");
+    let two_factor = &shown.page().props["two_factor"];
+    assert_eq!(two_factor["required"], json!(false));
+    assert_eq!(two_factor["next"], json!("/github?organization=acme"));
+    assert!(shown.page().flash.contains_key("recovery_codes"));
+    app.get("/github?organization=acme")
+        .acting_as(&user)
+        .with_cookies_from(&page)
+        .await
+        .assert_ok();
     Ok(())
 }

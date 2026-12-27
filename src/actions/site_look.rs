@@ -1,20 +1,24 @@
 //! Where the way from a visitor to the database stops, for a site that is down: what its server says
-//! right now, next to what the panel knows by itself. It says what is, and never names a cause.
+//! right now, next to what the panel knows by itself. It says what is. Only when the way to the server is broken, it
+//! names the likely cause: `domain_way.rs` finds it.
 
 use laravel::cache;
 use laravel::str::Uuid;
 use laravel::time::{Dates, Timestamp, ToSpan};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use sokmo_engine::WebServer;
 use sokmo_engine::agent::{self, SITE_LOOK_AGENT, SOCKET_LOOK_AGENT};
 use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::look::{LoginLook, SiteLook, UnitLook, UnitState};
 
 use super::database_logins;
+use super::domain_way::{Told, Way};
 use super::log_sources::has_agent;
 use crate::models::{HealthCheck, Server, ServerMetric, Site, SiteStatus};
 use crate::notifications::SiteMonitor;
 use crate::services::commands::capture_data;
+use crate::services::dns;
 use crate::services::remote::Remote;
 use crate::support::redact::Redactor;
 
@@ -62,6 +66,9 @@ pub struct Part {
 pub struct Reason {
     pub part: PartKind,
     pub text: String,
+    /// What to do, when it is known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repair: Option<String>,
 }
 
 /// Where a part lives.
@@ -163,10 +170,17 @@ impl WhereItStops {
         };
         let login = look.and_then(|look| look.login);
         let elsewhere = site.database == "none" && login.is_some();
+        let check = check.as_ref().map(|check| (check.status_code, check.checked_at));
+        let answers = look.and_then(|look| look.answer) == Some(200);
+        let way = match check {
+            Some((code, _)) if way_is_in_question(code, answers) => broken_way(site, &server).await?,
+            _ => None,
+        };
         let known = Known {
+            way,
             web_server: server.web_server.engine(),
             health_path: &site.health_path,
-            check: check.as_ref().map(|check| (check.status_code, check.checked_at)),
+            check,
             look,
             database: if site.database == "local" {
                 Database::Here
@@ -229,6 +243,31 @@ fn said(look: &SiteLook, only_a_day: bool) -> Option<AppSaid> {
             .flatten(),
         last: Timestamp::from_second(error.last).ok()?,
     })
+}
+
+/// Whether the last check can have failed on its way to the server. A redirect and Cloudflare's errors about a
+/// certificate say so themselves. Every other answer comes from the app, unless the app is fine.
+fn way_is_in_question(code: i32, app_answers: bool) -> bool {
+    match code {
+        200 => false,
+        301 | 302 | 303 | 307 | 308 | 525 | 526 => true,
+        _ => app_answers,
+    }
+}
+
+/// What is wrong on the way, at most 25 seconds old.
+async fn broken_way(site: &Site, server: &Server) -> laravel::Result<Option<Told>> {
+    // Another address is another question, and a long domain does not fit into a key.
+    let digest = hex::encode(Sha256::digest(format!("{}{}", site.domain, site.health_path)));
+    let key = format!("site:way:{}:{digest}", site.public_id);
+    if let Some(told) = cache::get(&key).await? {
+        return Ok(told);
+    }
+    let dns = laravel::resolve::<dyn dns::Resolver>().await?;
+    let way = Way::look(site, &server.public_addresses(), &*dns).await?;
+    let told = way.map(|way| way.told());
+    cache::put(&key, &told, KEPT_SECONDS.seconds()).await?;
+    Ok(told)
 }
 
 /// The server's answer, at most 25 seconds old. Without one it is not asked again before that either.
@@ -301,6 +340,8 @@ enum Database {
 }
 
 struct Known<'a> {
+    /// What keeps visitors from the server.
+    way: Option<Told>,
     web_server: WebServer,
     health_path: &'a str,
     /// The last check from outside, when it is fresh. `0` is no answer.
@@ -323,7 +364,7 @@ impl Known<'_> {
     fn parts(&self) -> Vec<Part> {
         let mut web_server = self.web_server();
         let mut app = self.app();
-        if app.state == State::Ok && web_server.state == State::Ok {
+        if self.way.is_none() && app.state == State::Ok && web_server.state == State::Ok {
             // The server is fine and a visitor still gets no page, so it stops on the way there.
             match self.code() {
                 Some(0) => (web_server.line, web_server.cut) = (State::Bad, Some("No answer".into())),
@@ -332,6 +373,10 @@ impl Known<'_> {
                 }
                 _ => {}
             }
+        }
+        if let Some(way) = &self.way {
+            (web_server.line, web_server.cut) = (State::Bad, Some(way.cut().into()));
+            (app.line, app.cut) = (State::Ok, None);
         }
         let mut parts = vec![self.visitors(), web_server, app];
         parts.extend(self.database());
@@ -348,6 +393,9 @@ impl Known<'_> {
     }
 
     fn visitors(&self) -> Part {
+        if let Some(way) = &self.way {
+            return part(PartKind::Visitors, State::Unknown, way.visitors());
+        }
         let (state, fact) = match self.code() {
             Some(0) => (State::Unknown, "The last check got no answer"),
             Some(_) => (State::Ok, "The domain and HTTPS work"),
@@ -484,9 +532,22 @@ impl Known<'_> {
         let [_, web_server, app, rest @ ..] = parts else {
             return None;
         };
-        let because = |part, text: String| Some(Reason { part, text });
+        let because = |part, text: String| {
+            Some(Reason {
+                part,
+                text,
+                repair: None,
+            })
+        };
         if web_server.state == State::Bad {
             return because(PartKind::WebServer, format!("{name} does not run on its server."));
+        }
+        if let Some(way) = &self.way {
+            return Some(Reason {
+                part: PartKind::Visitors,
+                text: way.reason(app.state == State::Ok),
+                repair: Some(way.repair.clone()),
+            });
         }
         if web_server.cut.is_some() {
             return because(
