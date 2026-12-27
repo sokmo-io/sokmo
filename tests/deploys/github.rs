@@ -667,6 +667,7 @@ async fn the_page_shows_the_repositories_and_their_sites(app: Application) -> la
             "state": "installed",
             "account": "acme-labs",
             "repositories": [{ "full_name": "acme-labs/docs", "sites": 0 }, { "full_name": "acme-labs/shop", "sites": 3 }],
+            "settings_url": "https://github.com/organizations/acme-labs/settings/installations/77",
             "permissions": { "contents": "read" },
         }),
         "only the sites of this team, by the id of the repository"

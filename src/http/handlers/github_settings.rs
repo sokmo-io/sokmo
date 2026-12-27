@@ -319,20 +319,27 @@ fn url(path: &str) -> String {
 /// The most characters that GitHub allows in the name of an app.
 const LONGEST_NAME: usize = 34;
 
-/// A name for the app that ends at a whole word. Names are unique on GitHub, and an app that was registered before
-/// can still be there, so the next one gets a higher number.
-fn app_name(host: &str, registered: &[String]) -> String {
-    // Room for a number.
-    let most = LONGEST_NAME - 4;
-    // The address that a panel without a domain of its own gets.
-    let host = host.strip_suffix(".sslip.io").unwrap_or(host);
+fn up_to_a_word(host: &str, most: usize) -> String {
     let mut name = format!("Sokmo {host}");
     while name.len() > most {
         let end = name.rfind(['.', '-']).unwrap_or(0);
         // One very long word has no better place.
         name.truncate(if end > "Sokmo ".len() { end } else { most });
     }
-    let name = name.trim_end_matches(['.', '-']);
+    name.trim_end_matches(['.', '-']).to_owned()
+}
+
+/// A name for the app that ends at a whole word. Names are unique on GitHub, and an app that was registered before
+/// can still be there, so the next one gets a higher number.
+fn app_name(host: &str, registered: &[String]) -> String {
+    // The address that a panel without a domain of its own gets.
+    let host = host.strip_suffix(".sslip.io").unwrap_or(host);
+    let whole = up_to_a_word(host, LONGEST_NAME);
+    if !registered.contains(&whole) {
+        return whole;
+    }
+    // Room for a number.
+    let name = &*up_to_a_word(host, LONGEST_NAME - 4);
     let last = registered.iter().filter_map(|other| {
         let rest = other.strip_prefix(name)?;
         if rest.is_empty() {
@@ -374,6 +381,7 @@ mod tests {
         for (host, name) in [
             ("panel.acme.com", "Sokmo panel.acme.com"),
             ("localhost", "Sokmo localhost"),
+            ("internationaltechnologies.io", "Sokmo internationaltechnologies.io"),
             ("panel-203-0-113-10.sslip.io", "Sokmo panel-203-0-113-10"),
             ("panel-203-0-113-100.sslip.io", "Sokmo panel-203-0-113-100"),
             (
@@ -387,7 +395,7 @@ mod tests {
             ),
             (
                 "averyveryveryverylongnamewithoutanyend",
-                "Sokmo averyveryveryverylongnam",
+                "Sokmo averyveryveryverylongnamewit",
             ),
         ] {
             assert_eq!(app_name(host, &[]), name);
@@ -395,7 +403,10 @@ mod tests {
         let names = |all: &[&str]| all.iter().map(|&name| name.to_owned()).collect::<Vec<_>>();
         for (registered, name) in [
             (names(&["Sokmo panel.acme.com"]), "Sokmo panel.acme.com 2"),
-            (names(&["Sokmo panel.acme.com 2"]), "Sokmo panel.acme.com 3"),
+            (
+                names(&["Sokmo panel.acme.com", "Sokmo panel.acme.com 2"]),
+                "Sokmo panel.acme.com 3",
+            ),
             (
                 names(&["Sokmo panel.acme.com 9", "Sokmo panel.acme.com"]),
                 "Sokmo panel.acme.com 10",

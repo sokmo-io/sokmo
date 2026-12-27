@@ -39,7 +39,7 @@ afterEach(() => {
     vi.unstubAllGlobals();
 });
 
-function show(shown: typeof app | null, github?: GitHubConnection) {
+function show(shown: (Omit<typeof app, 'install_url'> & { install_url?: string }) | null, github?: GitHubConnection) {
     act(() =>
         root.render(
             <GitHub
@@ -112,6 +112,7 @@ it('shows one main button for each state', () => {
             { full_name: 'acme-labs/shop', sites: 1 },
             { full_name: 'acme-labs/docs', sites: 0 },
         ],
+        settings_url: 'https://github.com',
         permissions: { contents: 'read' },
     });
     expect(text()).toContain('Sokmo reads 2 repositories of acme-labs.');
@@ -139,6 +140,10 @@ it('changes nothing while GitHub gives no answer', () => {
     expect(text()).not.toMatch(/is connected|deleted/);
     expect(link('Change repositories')).toBeDefined();
     expect(button('Try again')).toBeDefined();
+
+    show({ ...app, installed: false }, { state: 'unknown' });
+    expect(text()).not.toContain('is ready');
+    expect(button('Try again')).toBeDefined();
 });
 
 it('asks before it replaces a working app, however the form is sent', () => {
@@ -154,8 +159,9 @@ it('asks before it replaces a working app, however the form is sent', () => {
 
     let left = false;
     const form = document.querySelector('form')!;
-    form.addEventListener('submit', (event) => (left = !event.defaultPrevented));
-    form.requestSubmit = () => form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    form.requestSubmit = () => {
+        left = form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    };
     const buttons = Array.from(document.querySelectorAll('button')).filter((item) =>
         item.textContent?.includes('Register a new app'),
     );
@@ -167,9 +173,18 @@ it('promises that the app cannot change code only when GitHub says so', () => {
     const promise = 'It cannot change your code.';
     show(null);
     expect(text()).not.toContain(promise);
-    const installed = { state: 'installed' as const, account: 'acme-labs', repositories: [] };
-    show(app, { ...installed, permissions: { contents: 'read' } });
+    const installed = {
+        state: 'installed' as const,
+        account: 'acme-labs',
+        repositories: [],
+        settings_url: 'https://github.com/x',
+    };
+    show(app, { ...installed, permissions: { contents: 'read', actions: 'read' } });
     expect(text()).toContain(promise);
+    show(app, { ...installed, permissions: { metadata: 'read' } });
+    expect(text()).not.toContain(promise);
+    show({ ...app, install_url: undefined }, { ...installed, permissions: {} });
+    expect(link('Choose repositories')?.href).toBe('https://github.com/x');
     show(app, { ...installed, permissions: { contents: 'write', metadata: 'read' } });
     expect(text()).not.toContain(promise);
     show(app);

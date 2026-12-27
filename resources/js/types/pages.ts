@@ -1370,6 +1370,8 @@ export type GitHubConnection =
           /** The person or organization that has the repositories. */
           account: string;
           repositories: Array<{ full_name: string; sites: number }>;
+          /** Where GitHub lets a person choose the repositories. */
+          settings_url: string;
           /** What the account allowed the app, such as `contents` to `read`. */
           permissions: Record<string, string>;
       };

@@ -67,6 +67,7 @@ const connected = (names) => ({
         full_name: `acme-labs/${name}`,
         sites: { shop: 1, 'service-4': 12 }[name] ?? 0,
     })),
+    settings_url: 'https://github.com/organizations/acme-labs/settings/installations/1',
     permissions: { actions: 'read', contents: 'read', metadata: 'read' },
 });
 
@@ -3129,6 +3130,7 @@ export function pages({
         githubPage('github-deleted', { state: 'deleted' }),
         githubPage('github-loading', undefined),
         githubPage('github-no-answer', { state: 'unknown' }),
+        githubPage('github-no-answer-yet', { state: 'unknown' }, { installed: false }),
         githubPage('github-no-repositories', connected([])),
         githubPage('github', connected(['shop', 'docs', 'internal-tools'])),
         githubPage(

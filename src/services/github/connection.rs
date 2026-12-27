@@ -25,6 +25,8 @@ pub enum Connection {
         /// The person or organization that has the repositories.
         account: String,
         repositories: Vec<Repository>,
+        /// Where GitHub lets a person choose the repositories.
+        settings_url: String,
         /// What the account allowed the app. The owner of an app can change that on GitHub.
         permissions: BTreeMap<String, String>,
     },
@@ -67,6 +69,7 @@ impl GitHub {
                     return Ok(Connection::Installed {
                         account,
                         repositories: with_sites(app.team_id, catalog.repositories).await?,
+                        settings_url: catalog.settings_url,
                         permissions: installation.permissions,
                     });
                 }

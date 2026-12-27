@@ -6,7 +6,7 @@ import { ActionBar } from '@/components/ActionBar';
 import { Button } from '@/components/Button';
 import { AnswerHead, Card, CardBody, CardHeader } from '@/components/Card';
 import { Dialog } from '@/components/Dialog';
-import { useFirstRun } from '@/components/FirstRun';
+import { StepButton, stepAction, useFirstRun } from '@/components/FirstRun';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { Registration } from '@/components/github/Registration';
 import { GuideLink } from '@/components/GuideLink';
@@ -84,10 +84,11 @@ export default function GitHubShow({
                     </Banner>
                 )}
                 {app && !deleted ? (
-                    installed ? (
-                        <Connected installUrl={canManage ? app.install_url : null} github={github} />
+                    // Without an answer nobody knows whether the app is ready.
+                    installed || github?.state === 'unknown' ? (
+                        <Connected installUrl={app.install_url} github={github} canManage={canManage} />
                     ) : (
-                        <Install name={app.name} url={canManage ? app.install_url : null} />
+                        <Install name={app.name} url={canManage ? (app.install_url ?? app.html_url) : null} />
                     )
                 ) : (
                     <Card as="section" aria-labelledby="connect-title">
@@ -249,16 +250,26 @@ function Install({ name, url }: { name: string; url?: string | null }) {
     );
 }
 
-function Connected({ installUrl, github }: { installUrl?: string | null; github?: GitHubConnection }) {
+function Connected({
+    installUrl,
+    github,
+    canManage,
+}: {
+    installUrl?: string | null;
+    github?: GitHubConnection;
+    canManage: boolean;
+}) {
     const run = useFirstRun();
     const first = run?.steps.find((step) => step.key === run.next);
-    // A site needs a server first.
-    const server = run && first?.key === 'server' && first.allowed && first.href ? first : null;
+    // Such as a server, which a site needs first, or a first deploy that failed.
+    const next = run && first?.allowed && stepAction(first) && stepCopy(first, run).action ? first : null;
     const found = github?.state === 'installed' ? github : null;
     const silent = github?.state === 'unknown';
     const none = found?.repositories.length === 0;
-    const change = installUrl && (
-        <Button href={installUrl} external icon="github" variant={none ? 'primary' : 'default'}>
+    // Without a name in GitHub's addresses there is no link of our own, but GitHub's page for it is there.
+    const choose = canManage ? (installUrl ?? found?.settings_url) : null;
+    const change = choose && (
+        <Button href={choose} external icon="github" variant={none ? 'primary' : 'default'}>
             {none ? 'Choose repositories' : 'Change repositories'}
         </Button>
     );
@@ -274,10 +285,8 @@ function Connected({ installUrl, github }: { installUrl?: string | null; github?
                 aside={
                     !none &&
                     !silent &&
-                    (server ? (
-                        <Button href={server.href!} icon="server">
-                            {stepCopy(server, run!).action}
-                        </Button>
+                    (next ? (
+                        <StepButton step={next} run={run!} variant="primary" size="md" />
                     ) : (
                         <Button href="/sites/create" icon={Plus}>
                             Create a site
@@ -413,7 +422,9 @@ function Shared({
             ? Object.entries(github.permissions)
             : []
         : (asked?.permissions ?? []);
-    const reads = allowed.length > 0 && allowed.every(([, level]) => level === 'read');
+    const reads =
+        ['contents', 'actions'].every((right) => allowed.some(([name]) => name === right)) &&
+        allowed.every(([, level]) => level === 'read');
     return (
         <Fold
             icon="security"

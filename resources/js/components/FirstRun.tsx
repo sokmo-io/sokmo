@@ -46,14 +46,14 @@ function hide() {
 }
 
 /** What a step's button does, or null when the person can do nothing about it. */
-function stepAction(step: FirstRunStep): { href: string } | { onClick: () => void } | null {
+export function stepAction(step: FirstRunStep): { href: string } | { onClick: () => void } | null {
     const { key, state, id, href, allowed } = step;
     if (state === 'blocked' || (state === 'todo' && !allowed)) return null;
     if (key === 'deploy' && state === 'todo' && id) return { onClick: () => previewDeploy(id) };
     return href ? { href } : null;
 }
 
-function StepButton({
+export function StepButton({
     step,
     run,
     variant,
