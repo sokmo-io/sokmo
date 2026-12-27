@@ -156,6 +156,12 @@ pub enum JobProblem {
     ReleaseIncomplete,
     /// The server has too little free memory for the build. See [`super::JobStatus::build`].
     ServerMemory,
+    /// The server has a Redis or Valkey that Sokmo did not install. Nothing was changed.
+    ForeignRedis,
+    /// See [`super::JobStatus::redis_jobs`]. Nothing was changed.
+    RedisInUse,
+    /// The Redis of the site holds more than the new limit, and it may not throw that away. The old limit stays.
+    RedisTooFull,
     /// It reached [`super::JobLimits::seconds`].
     TimeLimit,
     /// It reached [`super::JobLimits::memory_mib`].
@@ -245,6 +251,19 @@ impl JobProblem {
             }
             Self::FrontendPackagesFailed => "The JavaScript packages could not be installed. The log says why.",
             Self::FrontendFailed => "The frontend could not be built. The log says why.",
+            _ => self.message(),
+        }
+    }
+
+    /// What to tell a person about the Redis of a site.
+    pub fn message_for_redis(self) -> &'static str {
+        match self {
+            Self::ForeignRedis => "The server has a Redis that Sokmo did not install. Nothing was changed.",
+            Self::RedisInUse => "Redis still holds jobs of this site. Let the workers finish them, then try again.",
+            Self::RedisTooFull => "Redis holds more than this limit now. Choose a larger one.",
+            Self::ServerTooSmall => "The server has too little memory for this limit. Nothing was changed.",
+            Self::DiskSpace => "The server does not have enough free disk space for this limit.",
+            Self::NotStarted => "Redis did not start. Its log on the server says why.",
             _ => self.message(),
         }
     }
@@ -383,6 +402,7 @@ impl JobProblem {
             | Self::FrontendFailed => self.message_for_frontend(),
             Self::ReleaseIncomplete => "The build ended, but a part of the release is missing. The log says which.",
             Self::ServerMemory => "The server has too little free memory for this build.",
+            Self::ForeignRedis | Self::RedisInUse | Self::RedisTooFull => self.message_for_redis(),
             Self::TimeLimit => "It took longer than its time limit.",
             Self::MemoryLimit => "It needed more memory than its limit.",
             Self::Interrupted => "It was cut off, for example by a server restart.",

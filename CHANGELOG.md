@@ -2350,6 +2350,22 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 
 ### 0.19.0 — not published
 
+**A site can have a Redis of its own** ([#49](https://github.com/sokmo-io/sokmo/issues/49)). The jobs `set_redis` and
+`remove_redis` do all of it: they install Valkey from Ubuntu, which speaks the language of Redis, with its own service masked before, and give the site a server that only
+its own user can reach, without a port. The same request again changes nothing. When it is full, only the cache goes,
+and jobs stay. `redis status` says how much it holds and how many jobs wait. The panel has no page for it yet.
+
+- A Redis with jobs is not removed. It takes no write between the count of its jobs and its stop, so no job is lost that
+  the app got an answer for.
+- After a job that was killed, Redis has its old limit again and takes writes.
+- Valkey is only installed when all of it comes from Ubuntu's own sources.
+- After an update of Valkey the workers of the site end first, then its Redis starts again, and then the workers.
+- On Ubuntu 24.04 the agent raises the two packages of Valkey itself once a day, only where Sokmo installed them. The
+  automatic updates of Ubuntu leave out where their repairs come.
+- The processes of the PHP sites leave free what the Redis of all sites may need.
+- A server where nobody asked for a Redis has the same files as before, but for the rule that keeps `needrestart` away
+  from it.
+
 - A build on the server can also build a frontend (React, Vue, Svelte). The request names the Node.js version and the
   package manager: npm, pnpm, Yarn or Bun. The agent gets Node.js from nodejs.org, checks its SHA-256, and looks for a newer
   one at most once a day. A version that no build used for 14 days goes. With a lock file it installs exactly what stands

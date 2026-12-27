@@ -820,6 +820,8 @@ fn a_job_never_keeps_or_answers_a_url_a_key_or_data() {
             | JobKind::RemoveCopy
             | JobKind::Build
             | JobKind::SetComposer
+            | JobKind::SetRedis
+            | JobKind::RemoveRedis
             | JobKind::Unknown,
         state: JobState::Running | JobState::Succeeded | JobState::Failed | JobState::Stopped | JobState::Unknown,
         step:
@@ -873,6 +875,8 @@ fn a_job_never_keeps_or_answers_a_url_a_key_or_data() {
         // it as the first line of a file in the release anyway.
         build: _,
         composer: _, // `is_composer_version` lets only three numbers pass
+        redis: _,    // a version of digits and dots, a number, and a path with the name of the site
+        redis_jobs: None | Some(0..=u64::MAX),
     } = status;
 }
 

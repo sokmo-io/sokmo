@@ -266,7 +266,7 @@ setup_needrestart() {
         cat <<'EOF'
 # Managed by Sokmo. Edits are overwritten on the next provision.
 $nrconf{restart} = 'a';
-$nrconf{override_rc}{qr(^[a-z0-9-]+-(web|worker@\d+|scheduler)\.service$)} = 0;
+$nrconf{override_rc}{qr(^[a-z0-9-]+-(web|worker@\d+|scheduler|redis)\.service$)} = 0;
 $nrconf{override_rc}{qr(^sokmo-(worker|maintenance|background)\.service$)} = 0;
 $nrconf{override_rc}{qr(^sokmo-(job|build|refresh)-[0-9a-z-]+\.service$)} = 0;
 # Short work of the agent. Some of it waits for dpkg, and dpkg would wait for its restart.

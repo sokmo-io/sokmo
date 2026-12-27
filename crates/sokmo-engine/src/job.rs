@@ -20,12 +20,16 @@ use crate::known::{self, Unread};
 use crate::php::PhpVersion;
 use crate::php::extensions::ExtensionChoice;
 use crate::php::settings::PhpSettings;
+use crate::redis::RedisReady;
 use crate::restore::{Download, Restored, Space, is_copy_name, plain_url};
 use crate::target::validate_health_path;
 use crate::{RemoteCommand, ValidationError};
 pub use problem::JobProblem;
 
+mod output;
 mod problem;
+
+pub use output::{JobOutput, MAX_OUTPUT_LINE, MAX_OUTPUT_LINES, plain_line, readable_line};
 
 /// The first sokmo-agent that runs jobs. An older one answers "Unknown operation".
 pub const JOB_AGENT: (u64, u64, u64) = (0, 11, 0);
@@ -52,12 +56,6 @@ pub const START_LIMIT: usize = 1024 * 1024;
 /// How old an ID may be when its job starts. It is far shorter than the time a status file is
 /// kept, so an ID whose file is gone can never run again.
 pub const JOB_ID_VALID: Duration = Duration::from_secs(24 * 60 * 60);
-
-/// The most lines of [`JobOutput`]. PHP with its extensions takes about 50.
-pub const MAX_OUTPUT_LINES: usize = 100;
-
-/// The longest line of [`JobOutput`], in characters. All of them are ASCII.
-pub const MAX_OUTPUT_LINE: usize = 160;
 
 /// One piece of work for a server.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -172,6 +170,23 @@ pub enum JobWork {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         newest: Option<String>,
     },
+    /// Give a site a Redis of its own, or give the one it has another limit. Installs the program when it is
+    /// missing. See [`crate::redis`]. Agents before 0.19 refuse it.
+    SetRedis {
+        /// The registered site.
+        site: u64,
+        /// The site's ownership mark, as in [`crate::agent::SiteSpec::owner`].
+        owner: String,
+        /// What it may hold. See [`crate::redis::valid_limit`].
+        limit_mb: u32,
+    },
+    /// Remove the Redis of a site with its data. While it holds jobs, it stays: see [`JobStatus::redis_jobs`].
+    RemoveRedis {
+        /// The registered site.
+        site: u64,
+        /// The site's ownership mark.
+        owner: String,
+    },
 }
 
 /// An upload the panel opened. It lets the server write parts of this one object and nothing else.
@@ -237,17 +252,27 @@ pub enum JobKind {
     Build,
     /// See [`JobWork::SetComposer`].
     SetComposer,
+    /// See [`JobWork::SetRedis`].
+    SetRedis,
+    /// See [`JobWork::RemoveRedis`].
+    RemoveRedis,
     /// A word from a newer agent.
     #[serde(other)]
     Unknown,
 }
 
 impl JobKind {
-    /// Whether it can run apt. Such a job needs the whole system, and a stop waits until dpkg is done.
+    /// Whether it can run apt, or changes units. Such a job needs the whole system, and a stop waits until dpkg is
+    /// done.
     pub fn changes_packages(self) -> bool {
         matches!(
             self,
-            Self::InstallPhp | Self::InstallDatabase | Self::RemovePhp | Self::ChangePhp
+            Self::InstallPhp
+                | Self::InstallDatabase
+                | Self::RemovePhp
+                | Self::ChangePhp
+                | Self::SetRedis
+                | Self::RemoveRedis
         )
     }
 
@@ -271,7 +296,9 @@ impl JobWork {
             | Self::RemovePhp { .. }
             | Self::ChangePhp { .. }
             | Self::Build(_)
-            | Self::SetComposer { .. } => None,
+            | Self::SetComposer { .. }
+            | Self::SetRedis { .. }
+            | Self::RemoveRedis { .. } => None,
         }
     }
 
@@ -289,6 +316,8 @@ impl JobWork {
             Self::RemoveCopy { .. } => JobKind::RemoveCopy,
             Self::Build(_) => JobKind::Build,
             Self::SetComposer { .. } => JobKind::SetComposer,
+            Self::SetRedis { .. } => JobKind::SetRedis,
+            Self::RemoveRedis { .. } => JobKind::RemoveRedis,
         }
     }
 }
@@ -414,6 +443,10 @@ impl JobRequest {
                 (version.is_none() || newest.is_none())
                     && named.into_iter().all(|one| newest_composer([&**one]).is_some())
             }
+            JobWork::SetRedis { site, owner, limit_mb } => {
+                *site > 0 && crate::database::valid_owner(owner) && crate::redis::valid_limit(*limit_mb)
+            }
+            JobWork::RemoveRedis { site, owner } => *site > 0 && crate::database::valid_owner(owner),
         };
         // A limit that is reached while dpkg works leaves apt broken.
         let work = work
@@ -580,101 +613,12 @@ pub struct JobStatus {
     /// After [`JobWork::SetComposer`], also when it failed, and every build that came to Composer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub composer: Option<ComposerVersions>,
-}
-
-/// The last lines a program printed. It never grows beyond [`MAX_OUTPUT_LINES`] short lines, so a
-/// status stays small whatever the program prints.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct JobOutput {
-    /// How many lines came before these and are gone.
-    pub before: u32,
-    /// The lines, the newest last.
-    pub lines: Vec<String>,
-}
-
-impl JobOutput {
-    /// Whether nothing was printed.
-    pub fn is_empty(&self) -> bool {
-        self.before == 0 && self.lines.is_empty()
-    }
-
-    /// Adds a line, without colours and control characters. Returns `false` for an empty line and one
-    /// that is there already: apt says some things once for the download and again for the work.
-    pub fn push(&mut self, line: &str) -> bool {
-        let line = plain_line(line);
-        if line.is_empty() || self.lines.contains(&line) {
-            return false;
-        }
-        if self.lines.len() >= MAX_OUTPUT_LINES {
-            self.lines.remove(0);
-            self.before = self.before.saturating_add(1);
-        }
-        self.lines.push(line);
-        true
-    }
-
-    /// The lines after the first `seen`, and how many there were by now, to ask with the next time.
-    /// The limits hold here too, whatever the server sent.
-    pub fn after(&self, seen: u32) -> (Vec<String>, u32) {
-        let count = u32::try_from(self.lines.len()).unwrap_or(u32::MAX);
-        let skip = usize::try_from(seen.saturating_sub(self.before)).unwrap_or(usize::MAX);
-        let skip = skip.max(self.lines.len().saturating_sub(MAX_OUTPUT_LINES));
-        let lines = self.lines.iter().skip(skip).map(|line| plain_line(line)).collect();
-        (lines, self.before.saturating_add(count).max(seen))
-    }
-}
-
-/// A line as a person reads it: without escape sequences and control characters, in ASCII, so nothing
-/// in it can hide or turn text around, and at most [`MAX_OUTPUT_LINE`] long.
-pub fn plain_line(line: &str) -> String {
-    let mut plain = without_escapes(line, |char| if matches!(char, ' '..='~') { char } else { '?' });
-    // Every character is one byte now.
-    if plain.len() > MAX_OUTPUT_LINE {
-        plain.truncate(MAX_OUTPUT_LINE - 3);
-        plain.push_str("...");
-    }
-    plain
-}
-
-/// The same for the log of a build, which can be in any language: only what hides or turns text around is
-/// replaced, and nothing is cut.
-pub fn readable_line(line: &str) -> String {
-    without_escapes(line, |char| match char {
-        '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' => '?',
-        char => char,
-    })
-}
-
-fn without_escapes(line: &str, keep: impl Fn(char) -> char) -> String {
-    let mut plain = String::new();
-    let mut rest = line.chars();
-    while let Some(char) = rest.next() {
-        match char {
-            '\u{1b}' => match rest.next() {
-                // Colours and moves of the cursor end with a letter or one of a few signs.
-                Some('[') => {
-                    rest.by_ref().find(|char| ('@'..='~').contains(char));
-                }
-                // A title or a link ends with a bell or with `ESC \`.
-                Some(']') => {
-                    let mut before = ' ';
-                    for char in rest.by_ref() {
-                        if char == '\u{7}' || (before == '\u{1b}' && char == '\\') {
-                            break;
-                        }
-                        before = char;
-                    }
-                }
-                _ => {}
-            },
-            '\t' => plain.push(' '),
-            char if char.is_control() => {}
-            char => plain.push(keep(char)),
-        }
-    }
-    plain.truncate(plain.trim_end().len());
-    plain
+    /// After [`JobWork::SetRedis`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redis: Option<RedisReady>,
+    /// With [`JobProblem::RedisInUse`]: how many jobs wait, are for later or are being worked on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redis_jobs: Option<u64>,
 }
 
 /// How many processes of a site run on the PHP version it had before. None of them is wrong: they
@@ -1324,6 +1268,12 @@ mod tests {
                 before: None,
                 chosen: true,
             }),
+            redis: Some(RedisReady {
+                version: "9.0.6".into(),
+                limit_mb: 64,
+                socket: crate::redis::socket("shop"),
+            }),
+            redis_jobs: Some(3),
         };
         for answer in [
             JobAnswer::Job(status),

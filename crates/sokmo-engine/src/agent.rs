@@ -910,7 +910,7 @@ pub const NUMBER_TAKEN: &str = "The server has another site under this number";
 
 /// The commands that change a site and know it only by its number, which comes next, and those that only ask:
 /// [`owner`] and [`site_database_failures`].
-pub const BY_NUMBER: [&str; 13] = [
+pub const BY_NUMBER: [&str; 14] = [
     "unit",
     "site owner",
     "site remove",
@@ -924,6 +924,7 @@ pub const BY_NUMBER: [&str; 13] = [
     "db login",
     "db failures",
     "protection apply",
+    "redis status",
 ];
 
 /// The same command, for the site of this owner only. The agent changes nothing when the number belongs to

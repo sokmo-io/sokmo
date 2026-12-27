@@ -1,0 +1,158 @@
+//! `remove_redis`, and the Redis of a site that goes. The packages stay, with their own service masked.
+
+use std::time::{Duration, Instant};
+
+use anyhow::{Result, ensure};
+use sokmo_engine::SiteTarget;
+use sokmo_engine::job::JobProblem;
+use sokmo_engine::redis;
+
+use super::{Kept, ask, hold, jobs, runs, share_memory, start, tell};
+use crate::SYSTEMCTL;
+use crate::change;
+use crate::host::{self, Host};
+use crate::registry::{self, Record};
+
+/// How long Redis takes no write of the app, while its jobs are counted and it stops. A write waits meanwhile, without
+/// an answer. The pause ends by itself, so an app of an agent that was killed goes on.
+const PAUSE: Duration = Duration::from_secs(60);
+
+/// For a count. Without a number nothing may go.
+const COUNT: Duration = Duration::from_secs(30);
+
+/// Does nothing for a site without a Redis. `left` gets the number of jobs that keep it.
+pub fn remove(host: &impl Host, id: u64, owner: &str, left: &mut Option<u64>) -> Result<()> {
+    remove_within(host, id, owner, left, PAUSE)
+}
+
+pub(super) fn remove_within(
+    host: &impl Host,
+    id: u64,
+    owner: &str,
+    left: &mut Option<u64>,
+    pause: Duration,
+) -> Result<()> {
+    let (own, record, site, kept) = hold(host, id, owner, |_, _| Kept::read(host, id))?;
+    let Some(kept) = kept else { return Ok(()) };
+    let slug = site.slug();
+    // Somebody can have started it again since the mark. It then has a new life, and the mark goes at once: a stop by
+    // hand would otherwise pass for ours.
+    let counted = kept.removing && !runs(host, slug)?;
+    if kept.removing && !counted {
+        serves(host, id, kept)?;
+    }
+    if !counted && !never_was(host, slug)? {
+        close(host, &record, slug, left, pause).map_err(|error| change::or(error, JobProblem::NotStarted))?;
+        // It is empty and down, also when this is cut off and nobody can count again.
+        let mark = Kept { removing: true, ..kept }.save(host, id);
+        if mark.is_err() {
+            serve_again(host, slug, record.uid);
+        }
+        mark?;
+    }
+    {
+        let _all = host::site_locks(host)?;
+        // The wait for the locks can be long enough for a start by hand.
+        if runs(host, slug)? {
+            serves(host, id, kept)?;
+            return Err(JobProblem::RedisInUse.into());
+        }
+        take_away(host, id, &site)?;
+    }
+    drop(own);
+    share_memory(host);
+    Ok(())
+}
+
+/// Takes the mark away.
+fn serves(host: &impl Host, id: u64, kept: Kept) -> Result<()> {
+    Kept {
+        removing: false,
+        ..kept
+    }
+    .save(host, id)
+}
+
+/// Its first job was cut off before the unit. systemd makes the folder of the data at the first start.
+fn never_was(host: &impl Host, slug: &str) -> Result<bool> {
+    Ok(!host.exists(&redis::unit_path(slug))? && !host.exists(&redis::data(slug))?)
+}
+
+/// Stops it for good when it has no jobs. An app that got an `OK` for a job finds it there, or this fails and Redis
+/// goes on. So the count and the stop are in one pause.
+fn close(host: &impl Host, record: &Record, slug: &str, left: &mut Option<u64>, pause: Duration) -> Result<()> {
+    start(host, slug)?;
+    ask(host, slug, record.uid)?;
+    // Most often the answer is here already, and no write has to wait.
+    no_jobs(host, record, slug, left)?;
+    let process = started(host, slug)?;
+    let begun = Instant::now();
+    let closed = (|| {
+        let millis = pause.as_millis().to_string();
+        tell(host, slug, record.uid, &["CLIENT", "PAUSE", &millis, "WRITE"])?;
+        no_jobs(host, record, slug, left)?;
+        host.exec(SYSTEMCTL, &["stop", &redis::unit(slug)])?;
+        ensure!(begun.elapsed() < pause, "Redis took too long to stop");
+        // One that crashed came back without the pause.
+        ensure!(started(host, slug)? == process, "Redis was started again meanwhile");
+        // Otherwise a restart of the server would bring it back after the mark, and nobody counts then.
+        host.exec(SYSTEMCTL, &["disable", &redis::unit(slug)]).map(drop)
+    })();
+    if closed.is_err() {
+        serve_again(host, slug, record.uid);
+    }
+    closed
+}
+
+fn no_jobs(host: &impl Host, record: &Record, slug: &str, left: &mut Option<u64>) -> Result<()> {
+    let count = jobs::count(host, &redis::socket(slug), record.uid, COUNT)?;
+    if count > 0 {
+        *left = Some(count);
+    }
+    ensure!(count == 0, JobProblem::RedisInUse);
+    Ok(())
+}
+
+/// When its process started. systemd remembers it after the end too.
+fn started(host: &impl Host, slug: &str) -> Result<String> {
+    let args = [
+        "show",
+        "--property=ExecMainStartTimestampMonotonic",
+        "--value",
+        &redis::unit(slug),
+    ];
+    let time = host.exec(SYSTEMCTL, &args)?.trim().to_owned();
+    ensure!(
+        !matches!(time.as_str(), "" | "0"),
+        "systemd does not know when Redis started"
+    );
+    Ok(time)
+}
+
+fn serve_again(host: &impl Host, slug: &str, owner: u32) {
+    let again = start(host, slug).and_then(|()| tell(host, slug, owner, &["CLIENT", "UNPAUSE"]));
+    if let Err(error) = again {
+        eprintln!("Redis of {slug} does not serve the app again: {error:#}");
+    }
+}
+
+/// The unit, the settings and the data. The caller has the locks. A site without a Redis costs one look.
+pub fn take_away(host: &impl Host, id: u64, site: &SiteTarget) -> Result<()> {
+    if !host.exists(&registry::redis_path(id))? {
+        return Ok(());
+    }
+    let slug = site.slug();
+    let (unit, path) = (redis::unit(slug), redis::unit_path(slug));
+    if host.exists(&path)? {
+        host.exec(SYSTEMCTL, &["disable", "--now", &unit])?;
+    }
+    host.exec("/usr/bin/rm", &["-rf", "--one-file-system", "--", &redis::data(slug)])?;
+    host.install(&redis::config_path(slug), None)?;
+    host.install(&path, None)?;
+    host.exec(SYSTEMCTL, &["daemon-reload"])?;
+    // 1: systemd has forgotten it already.
+    host.run(SYSTEMCTL, &["reset-failed", &unit], &[], &[0, 1])?;
+    change::will_share(host)?;
+    // Last, because it says that there is something to take away.
+    host.install(&registry::redis_path(id), None)
+}

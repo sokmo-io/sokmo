@@ -116,7 +116,10 @@ pub fn execute(args: &[&str], data: &[u8]) -> Result<()> {
     let updates = Updates::new(&System);
     match args {
         ["status"] => crate::say(&answer(&updates)?),
-        ["look"] => updates.look().and(updates.reload_left()),
+        ["look"] => {
+            let looked = updates.look().and(updates.reload_left());
+            looked.and(crate::redis::raise_if_due(&System))
+        }
         ["refresh"] => updates.refresh(&Changes::new(&System)),
         ["check"] => {
             let changes = Changes::new(&System);
@@ -743,7 +746,10 @@ impl<'a, H: Host> Updates<'a, H> {
                 Some(PhpUnit::Web) => self.host.exec(SYSTEMCTL, &["reload", &name]),
                 // It first finishes its job, which can take minutes.
                 Some(PhpUnit::Worker) => self.host.exec(SYSTEMCTL, &["--no-block", "try-restart", &name]),
-                None => continue,
+                None => match crate::redis::restart(self.host, &name) {
+                    Ok(false) => continue,
+                    restarted => restarted.map(|_| String::new()),
+                },
             };
             let moved = match result {
                 Ok(_) => {
@@ -938,6 +944,9 @@ fn service_kind(unit: &str) -> OldFilesKind {
 /// `run-p812-i3045.service`, or the hook of apt, such as `sokmo-refresh-812.service`. The slug of a site can begin
 /// like this too, and its units end in a word.
 pub fn is_unnamed(unit: &str) -> bool {
+    if unit == crate::redis::RAISE {
+        return true;
+    }
     let refresh = unit
         .strip_prefix("sokmo-refresh-")
         .and_then(|name| name.strip_suffix(".service"));
