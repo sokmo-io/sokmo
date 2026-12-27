@@ -6,12 +6,12 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Error, Result, ensure};
-use serde::{Deserialize, Serialize};
 use sokmo_engine::build::{ComposerVersions, is_composer_version, newest_composer};
 use sokmo_engine::job::JobProblem;
 
 use super::super::now;
 use super::sha256;
+use super::source::{Look, Patience, looks, request};
 use crate::host::{self, Host};
 
 const SOURCE: &str = "https://getcomposer.org";
@@ -19,19 +19,6 @@ const SOURCE: &str = "https://getcomposer.org";
 const LARGEST: &str = "20000000";
 /// The list of versions has about 3 KB. A version of curl may not count an answer that does not say its size.
 const LONGEST_TEXT: u64 = 1024 * 1024;
-
-/// A build is never further behind the newest version than this.
-const LOOK_AFTER: u64 = 24 * 60 * 60;
-/// After a look that failed. Many builds in an hour then lose the time only once.
-const TRY_AFTER: u64 = 60 * 60;
-
-/// How long the requests may take, in seconds.
-struct Patience {
-    tries: &'static str,
-    /// For the list of versions and for the SHA-256, which are both tiny.
-    text: &'static str,
-    program: &'static str,
-}
 
 /// Nothing can go on without this Composer.
 const NEEDED: Patience = Patience {
@@ -46,25 +33,6 @@ const EXTRA: Patience = Patience {
     text: "5",
     program: "20",
 };
-
-/// The last time that a build looked for a newer version.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Look {
-    pub at: u64,
-    pub worked: bool,
-}
-
-/// Whether a build looks now. `damaged`: the version that should build cannot.
-pub fn looks(last: Option<Look>, now: u64, chosen: bool, damaged: bool) -> bool {
-    if chosen && !damaged {
-        return false;
-    }
-    last.is_none_or(|Look { at, worked }| {
-        let pause = if worked { LOOK_AFTER } else { TRY_AFTER };
-        // The clock was set back when the last look is still to come.
-        (worked && damaged) || at > now || now - at >= pause
-    })
-}
 
 /// In the chain of an error: Composer came, and this server could not keep it.
 #[derive(Debug)]
@@ -87,26 +55,6 @@ pub fn problem(error: &Error) -> JobProblem {
 /// For the log of a build, instead of the whole command. What curl itself said is in the journal.
 fn no_answer(_: Error) -> Error {
     Error::msg("getcomposer.org gave no answer that can be used")
-}
-
-fn request(patience: &Patience, seconds: &'static str) -> [&'static str; 15] {
-    [
-        "--disable",
-        "--fail",
-        "--silent",
-        "--show-error",
-        "--location",
-        "--proto",
-        "=https",
-        "--proto-redir",
-        "=https",
-        "--retry",
-        patience.tries,
-        "--connect-timeout",
-        "15",
-        "--max-time",
-        seconds,
-    ]
 }
 
 fn higher(version: String, here: Option<&str>) -> String {

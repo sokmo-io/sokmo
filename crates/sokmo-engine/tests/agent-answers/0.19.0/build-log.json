@@ -1,0 +1,25 @@
+{
+"next":283,
+"more":false,
+"lines":[
+{
+"step":"getting_code",
+"text":"4 files"},
+{
+"step":"installing_packages",
+"text":"Composer 2.11.4, PHP 8.5"},
+{
+"step":"installing_packages",
+"text":"Installing"},
+{
+"step":"preparing_app",
+"text":"$ composer install --no-dev --no-interaction --no-progress --optimize-autoloader"},
+{
+"step":"preparing_app",
+"text":"Discovering"},
+{
+"step":"packing_release",
+"text":"PHP 8.5.14"},
+{
+"step":"packing_release",
+"text":"The release has 0 KB."}]}

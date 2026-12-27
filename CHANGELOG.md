@@ -2348,6 +2348,16 @@ is older than the version it needs and records each update in the Diary.
 
 Each published version is also a [release on GitHub](https://github.com/sokmo-io/sokmo/releases).
 
+### 0.19.0 — not published
+
+- A build on the server can also build a frontend (React, Vue, Svelte). The request names the Node.js version and the
+  package manager: npm, pnpm, Yarn or Bun. The agent gets Node.js from nodejs.org, checks its SHA-256, and looks for a newer
+  one at most once a day. A version that no build used for 14 days goes. With a lock file it installs exactly what stands
+  there, such as with `npm ci`, and the report names that file or says that there is none. Only values whose names begin
+  with `VITE_` reach the build script. The packages that a site downloaded are kept for its next build, up to 1,000 MB.
+  `node_modules` of the app is not in the release, also not one in a folder such as `frontend/`. A build without a frontend
+  is the same as before. The panel does not ask for it yet ([#1082](https://github.com/sokmo-io/sokmo/issues/1082)).
+
 ### 0.18.0 — 2026-12-27
 
 - A security repair. The internal command that gets the code of a build no longer runs as root, and it takes one address

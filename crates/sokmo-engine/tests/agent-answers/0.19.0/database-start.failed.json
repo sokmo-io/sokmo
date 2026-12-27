@@ -1,0 +1,6 @@
+{
+"answers":false,
+"starting":false,
+"log":[
+"2026-12-24T03:38:39.1Z 1 [ERROR] [MY-012574] [InnoDB] Unable to lock ./ibdata1 error: 28",
+"2026-12-24T03:38:39.2Z 1 [ERROR] SET PASSWORD = [hidden]"]}

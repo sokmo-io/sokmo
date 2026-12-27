@@ -100,7 +100,7 @@ fn the_code_comes_without_its_first_folder_and_with_long_names_links_and_modes()
     assert!(fs::symlink_metadata(app.join("public/storage")).is_err());
     let mode = |path: &str| fs::metadata(app.join(path)).unwrap().permissions().mode() & 0o777;
     assert_eq!((mode("bin/run"), mode("artisan")), (0o755, 0o644));
-    assert_eq!(look(&app), Ok(()));
+    assert_eq!(look(&app, false), Ok(()));
 }
 
 #[test]
@@ -197,7 +197,7 @@ fn what_github_leaves_out_or_a_server_cannot_do_is_said_before_the_build() {
     let looked = |pack: Pack| {
         let (result, around) = pack.unpacked();
         result.unwrap();
-        look(&around.path().join("app"))
+        look(&around.path().join("app"), false)
     };
     let package = |text: &str| looked(Pack::default().laravel().file("package.json", text));
     assert_eq!(
@@ -212,6 +212,24 @@ fn what_github_leaves_out_or_a_server_cannot_do_is_said_before_the_build() {
     ] {
         assert_eq!(package(none), Ok(()), "{none}");
     }
+    // A later step builds it. What GitHub leaves out is still missing then.
+    let with_frontend = |pack: Pack| {
+        let (result, around) = pack.unpacked();
+        result.unwrap();
+        look(&around.path().join("app"), true)
+    };
+    let app = || {
+        Pack::default()
+            .laravel()
+            .file("package.json", r#"{"scripts":{"build":"vite build"}}"#)
+    };
+    assert_eq!(with_frontend(app()), Ok(()));
+    let theme = app().file(".gitmodules", "[submodule \"theme\"]\n");
+    assert_eq!(with_frontend(theme), Err(JobProblem::CodeUsesSubmodules));
+    assert_eq!(
+        with_frontend(Pack::default().file("package.json", "{}")),
+        Err(JobProblem::NotLaravel)
+    );
     // As Git reads the names of sections.
     let modules = |text: &str| looked(Pack::default().laravel().file(".gitmodules", text));
     for some in [
@@ -312,5 +330,5 @@ fn an_archive_of_git_is_read_whole() {
     unpack(archive.stdout.as_slice(), &app, LIMITS).unwrap();
     assert_eq!(fs::read_to_string(app.join(&long)).unwrap(), "long");
     assert_eq!(fs::read_link(app.join("link")).unwrap(), Path::new("artisan"));
-    assert_eq!(look(&app), Ok(()));
+    assert_eq!(look(&app, false), Ok(()));
 }

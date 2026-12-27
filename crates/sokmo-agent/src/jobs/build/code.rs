@@ -53,8 +53,8 @@ pub fn problem(code: Option<i32>) -> JobProblem {
         .map_or(JobProblem::CodeFailed, |(_, problem)| *problem)
 }
 
-/// Reads curl's settings with the address from standard input.
-pub fn fetch() -> Result<i32> {
+/// Reads curl's settings with the address from standard input. `frontend`: a later step builds it.
+pub fn fetch(frontend: bool) -> Result<i32> {
     let mut settings = String::new();
     io::stdin().lock().take(8192).read_to_string(&mut settings)?;
     ensure!(only_an_address(&settings), "This is not an address of code");
@@ -74,7 +74,7 @@ pub fn fetch() -> Result<i32> {
     };
     let result = result.and_then(|unpacked| {
         println!("{} files, {} KB", unpacked.files, unpacked.bytes / 1000);
-        look(folder)
+        look(folder, frontend)
     });
     Ok(match result {
         Ok(()) => 0,
@@ -402,7 +402,7 @@ fn has_submodule(text: &str) -> bool {
 }
 
 /// Whether the code can be built here at all.
-pub fn look(folder: &Path) -> Result<(), JobProblem> {
+pub fn look(folder: &Path, frontend: bool) -> Result<(), JobProblem> {
     let modules = fs::read(folder.join(".gitmodules")).unwrap_or_default();
     if has_submodule(&String::from_utf8_lossy(&modules)) {
         return Err(JobProblem::CodeUsesSubmodules);
@@ -412,6 +412,9 @@ pub fn look(folder: &Path) -> Result<(), JobProblem> {
         .any(|file| !folder.join(file).is_file())
     {
         return Err(JobProblem::NotLaravel);
+    }
+    if frontend {
+        return Ok(());
     }
     let package = fs::read(folder.join("package.json")).unwrap_or_default();
     let package: serde_json::Value = serde_json::from_slice(&package).unwrap_or_default();
