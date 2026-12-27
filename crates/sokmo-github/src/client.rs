@@ -547,7 +547,16 @@ impl<C: HttpClient> GitHubClient<C> {
         }
         #[derive(Deserialize)]
         struct Comparison {
-            status: String,
+            status: Position,
+        }
+        // Another word is an answer that nobody understood. It must not read as "not on the branch".
+        #[derive(Deserialize)]
+        #[serde(rename_all = "lowercase")]
+        enum Position {
+            Ahead,
+            Behind,
+            Diverged,
+            Identical,
         }
 
         let mut path = vec!["repos", repo.owner(), repo.name(), "git", "ref", "heads"];
@@ -583,7 +592,10 @@ impl<C: HttpClient> GitHubClient<C> {
             return Ok(false);
         }
         let comparison: Comparison = decode(&expect_status(response, 200)?)?;
-        Ok(matches!(comparison.status.as_str(), "ahead" | "identical"))
+        Ok(match comparison.status {
+            Position::Ahead | Position::Identical => true,
+            Position::Behind | Position::Diverged => false,
+        })
     }
 
     /// One workflow run (`GET /repos/{owner}/{repo}/actions/runs/{run_id}`), to check that a build found through
