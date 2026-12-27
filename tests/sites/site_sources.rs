@@ -561,9 +561,12 @@ async fn connecting_github_returns_to_the_original_server_and_domain(app: Applic
         .unwrap()
         .to_owned();
     let state = link.split_once("?state=").unwrap().1;
+    // The page asks a second time by itself, for what GitHub says.
+    let second = app.get("/github").acting_as(&user).with_cookies_from(&first).await;
+    assert_eq!(second.assert_inertia().page().props["app"]["install_url"], link);
     app.get(format!("/settings/github/installed?installation_id=77&state={state}"))
         .acting_as(&user)
-        .with_cookies_from(&first)
+        .with_cookies_from(&second)
         .await
         .assert_redirect_to(format!("/sites/create?{params}"))
         .assert_session_missing("github.new_site");

@@ -52,6 +52,34 @@ const urgent = { problems: holes, closed_by: 'v19.10.11', gone: false, later: fa
 const longText =
     'The service answered 403 AccessDenied for https://s3.eu-central-003.storage.example.com/acme-logistics';
 
+const githubApp = {
+    name: 'Sokmo panel.acme-labs.example',
+    html_url: 'https://github.com/apps/sokmo-panel-acme-labs-example',
+    install_url: 'https://github.com/apps/sokmo-panel-acme-labs-example/installations/new',
+    installed: true,
+};
+
+/** What GitHub says about an app that reads these repositories. */
+const connected = (names) => ({
+    state: 'installed',
+    account: 'acme-labs',
+    repositories: names.map((name) => ({
+        full_name: `acme-labs/${name}`,
+        sites: { shop: 1, 'service-4': 12 }[name] ?? 0,
+    })),
+    settings_url: 'https://github.com/organizations/acme-labs/settings/installations/1',
+    permissions: { actions: 'read', contents: 'read', metadata: 'read' },
+});
+
+const githubPage = (name, github, app = {}) => ({
+    name,
+    path: '/github',
+    props: {
+        app: { ...githubApp, ...app },
+        github,
+    },
+});
+
 const backupSetup = {
     storage: [
         {
@@ -3097,17 +3125,26 @@ export function pages({
             },
         },
         { name: 'github-none', path: '/github' },
+        { name: 'github-own-account', path: '/github', press: ['My own account'] },
+        githubPage('github-install', { state: 'not_installed' }, { installed: false }),
+        githubPage('github-deleted', { state: 'deleted' }),
+        githubPage('github-loading', undefined),
+        githubPage('github-no-answer', { state: 'unknown' }),
+        githubPage('github-no-answer-yet', { state: 'unknown' }, { installed: false }),
+        githubPage('github-no-repositories', connected([])),
+        githubPage('github', connected(['shop', 'docs', 'internal-tools'])),
+        githubPage(
+            'github-many',
+            connected([
+                'a-repository-with-a-name-that-is-nearly-as-long-as-github-allows-it-to-be-europe-production',
+                ...Array.from({ length: 59 }, (_, index) => `service-${index + 1}`),
+            ]),
+        ),
         {
-            name: 'github',
+            name: 'github-open',
             path: '/github',
-            props: {
-                app: {
-                    name: 'sokmo-acme-logistics-europe-production',
-                    html_url: 'https://github.com/apps/sokmo-acme-logistics-europe-production',
-                    install_url: 'https://github.com/apps/sokmo-acme-logistics-europe-production/installations/new',
-                    installed: true,
-                },
-            },
+            press: ['What GitHub shares with Sokmo', 'Use another account', 'My own account'],
+            props: { app: githubApp, github: connected(['shop', 'docs']) },
         },
         { name: 'agents', path: '/agents', open: ['New token'] },
         {

@@ -1,7 +1,7 @@
 use laravel::{cache, prelude::*};
 use serde::{Deserialize, Serialize};
 use sokmo_engine::php::PhpVersion;
-use sokmo_github::webhook::{Conclusion, WorkflowRun};
+use sokmo_github::webhook::{Account, Conclusion, WorkflowRun};
 use sokmo_github::{AccessibleRepository, AppAuth, GitObject, MOST_TEXT, RepoName, Secret, TokenRequest, TreeEntry};
 
 use super::{GitHub, GitHubApp, NotConnected, RunBuild, github_error, too_slow};
@@ -292,7 +292,12 @@ impl GitHub {
         Ok(token.token)
     }
 
-    async fn catalog(&self, app: &GitHubApp, refresh: bool) -> laravel::Result<Catalog> {
+    pub(super) async fn catalog(
+        &self,
+        app: &GitHubApp,
+        refresh: bool,
+        account: Option<Account>,
+    ) -> laravel::Result<Catalog> {
         let installation = app.installation_id.or_abort(409)?;
         let key = format!("github:repos:{}:{}:{installation}", app.team_id, app.app_id);
         if !refresh && let Some(catalog) = cache::get(&key).await? {
@@ -302,14 +307,15 @@ impl GitHub {
         let repositories = self.client.repositories(&token).await.map_err(unavailable)?;
         let organization = match repositories.first() {
             Some(repo) => repo.organization().map(str::to_owned),
-            None => self
-                .client
-                .installation(&app_auth(app)?, installation)
-                .await
-                .ok()
-                .map(|installation| installation.account)
-                .filter(|account| account.account_type.as_deref() == Some("Organization"))
-                .map(|account| account.login),
+            None => match account {
+                Some(account) => Some(account),
+                None => {
+                    let found = self.client.installation(&app_auth(app)?, installation).await;
+                    found.ok().map(|installation| installation.account)
+                }
+            }
+            .filter(|account| account.account_type.as_deref() == Some("Organization"))
+            .map(|account| account.login),
         };
         let prefix = organization
             .map(|org| format!("/organizations/{org}"))
@@ -326,7 +332,7 @@ impl GitHub {
         let app = GitHubApp::first_where(GitHubApp::team_id.eq(team))
             .await?
             .or_abort(409)?;
-        let mut catalog = self.catalog(&app, refresh).await?;
+        let mut catalog = self.catalog(&app, refresh, None).await?;
         let search = search.trim().to_ascii_lowercase();
         catalog
             .repositories
@@ -341,7 +347,7 @@ impl GitHub {
             .or_abort(409)?;
         // Tokens are narrowed by short name. Check the owner against this installation too.
         if !self
-            .catalog(&app, false)
+            .catalog(&app, false, None)
             .await?
             .repositories
             .iter()

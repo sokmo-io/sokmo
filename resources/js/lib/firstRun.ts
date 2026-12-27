@@ -49,8 +49,8 @@ export function stepCopy({ key, state, started, name = '' }: FirstRunStep, run: 
                     ? { detail: 'Sokmo can reach the repositories you chose.' }
                     : started
                       ? {
-                            detail: 'The app is registered. Now install it on the repositories you deploy.',
-                            action: 'Install the app',
+                            detail: 'The app is ready. Now choose the repositories you deploy.',
+                            action: 'Choose repositories',
                         }
                       : { detail: 'Choose the repositories Sokmo may deploy.', action: 'Connect GitHub' }),
             };
