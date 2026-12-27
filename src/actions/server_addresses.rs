@@ -60,7 +60,7 @@ pub async fn follow(server: &Server, report: &Reboot, remote: &dyn Remote) -> la
                 action: "server.address",
                 target: &current.name,
                 result: "succeeded",
-                meta: Some(json!({ "from": old, "to": second })),
+                meta: Some(json!({ "server": server.public_id, "from": old, "to": second })),
             })
             .await?;
         }

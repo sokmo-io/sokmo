@@ -71,6 +71,7 @@ pub mod server_alerts;
 pub mod server_builds;
 pub mod server_changes;
 pub mod server_composers;
+pub mod server_names;
 pub mod server_pairs;
 pub mod server_removal;
 pub mod server_visitors;

@@ -64,6 +64,7 @@ import { useShownBusy } from '@/hooks/useShownBusy';
 import { useRoomy } from '@/hooks/useWide';
 import { cn } from '@/lib/cn';
 import { plural } from '@/lib/format';
+import { notAPassword } from '@/lib/notAPassword';
 import type {
     ChannelField,
     ChannelLastDelivery,
@@ -1087,6 +1088,7 @@ function DestinationField({
                     autoComplete: 'off',
                     autoCapitalize: 'none',
                     spellCheck: false,
+                    ...notAPassword,
                 };
                 return field === 'bot_token' ? (
                     <PasswordInput what="bot token" {...all} />

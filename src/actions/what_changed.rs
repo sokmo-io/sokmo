@@ -181,6 +181,17 @@ pub(super) async fn entries_of(site: &Site) -> laravel::Result<db::Condition> {
         | (db::raw!("meta->>'site_id' IS NULL") & AuditLog::target.is_in(names_of(site).await?)))
 }
 
+/// Two servers of a team can have one name, so the id decides when the entry holds one.
+fn is_about(entry: &AuditLog, server: &Server) -> bool {
+    let meta = |key: &str| entry.meta.as_ref().and_then(|meta| meta.get(key));
+    let id = meta("server").and_then(Value::as_str);
+    let number = meta("server_id").and_then(Value::as_u64);
+    ON_THE_SERVER.contains(&entry.action.as_str())
+        && server.name == entry.target
+        && id.is_none_or(|id| id == server.public_id.to_string())
+        && number.is_none_or(|number| number == server.id)
+}
+
 async fn diary(site: &Site, servers: &[Server], since: Timestamp) -> laravel::Result<Vec<Change>> {
     let of_the_site = entries_of(site).await?;
     let names: Vec<&str> = servers.iter().map(|server| server.name.as_str()).collect();
@@ -198,6 +209,9 @@ async fn diary(site: &Site, servers: &[Server], since: Timestamp) -> laravel::Re
         .get()
         .await?;
     entries.reverse();
+    entries.retain(|entry| {
+        !ON_THE_SERVER.contains(&entry.action.as_str()) || servers.iter().any(|server| is_about(entry, server))
+    });
     let deployments = deployments(site, &entries).await?;
 
     // What somebody asked for, until the entry that says how it ended.
@@ -222,7 +236,7 @@ async fn diary(site: &Site, servers: &[Server], since: Timestamp) -> laravel::Re
         };
         let server = servers
             .iter()
-            .find(|server| server.name == entry.target && ON_THE_SERVER.contains(&entry.action.as_str()))
+            .find(|server| is_about(entry, server))
             .map(|server| server.public_id);
         changes.extend(change(entry, request, at, since, &deployments).map(|change| Change { server, ..change }));
     }
