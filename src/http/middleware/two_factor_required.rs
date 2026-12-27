@@ -39,6 +39,8 @@ pub async fn require_two_factor(
     if let Some(user) = auth.user().await? {
         wanted_page::remember(&request, user.id)?;
     }
+    // A form there that was refused can come by here on its way back, with the reason.
+    request.session()?.reflash();
     // The security page is one step then, and says why; an error toast would make a normal step
     // look like a failure.
     Ok(Redirect::to("/settings/security").into_response())

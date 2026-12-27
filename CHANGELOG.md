@@ -7,6 +7,9 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**A passkey from LastPass works.** Sokmo takes RSA keys from 2048 to 4096 bits. When a passkey is refused, the page always
+says why ([#1078](https://github.com/sokmo-io/sokmo/issues/1078)).
+
 **"Get told when Sokmo is down" takes the place of "Sign of life".** It is one row below the alert channels. Its dialog shows with
 a picture who warns you then, and says in three steps how to set it up
 ([#1069](https://github.com/sokmo-io/sokmo/issues/1069)).

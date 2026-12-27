@@ -8,12 +8,14 @@ use serde_json::{Value, json};
 use url::Url;
 use webauthn_rs::prelude::{
     Credential, DiscoverableAuthentication, DiscoverableKey, Passkey, PasskeyRegistration, PublicKeyCredential,
-    Webauthn, WebauthnBuilder,
+    Webauthn, WebauthnBuilder, WebauthnError,
 };
 
 use crate::models::{self, User};
 
 pub const INVALID: &str = "That passkey could not be verified. Try again.";
+const NOT_VERIFIED: &str = "Your password manager did not ask for a fingerprint, face, PIN or password. Turn that on in \
+                            its settings, or use an app on your phone.";
 const REGISTRATION: &str = "passkey.registration";
 pub const AUTHENTICATION: &str = "passkey.authentication";
 
@@ -70,11 +72,22 @@ pub async fn register(session: &Session, user_id: u64, response: &str) -> larave
     if user_id != owner {
         invalid!(passkey => INVALID);
     }
-    let Ok(response) = serde_json::from_str(response) else {
-        invalid!(passkey => INVALID);
+    let response = match serde_json::from_str(response) {
+        Ok(response) => response,
+        Err(error) => {
+            tracing::warn!(%error, "a new passkey could not be read");
+            invalid!(passkey => INVALID);
+        }
     };
-    let Ok(key) = relying_party()?.finish_passkey_registration(&response, &state) else {
-        invalid!(passkey => INVALID);
+    let key = match relying_party()?.finish_passkey_registration(&response, &state) {
+        Ok(key) => key,
+        Err(error) => {
+            tracing::warn!(%error, "a new passkey was refused");
+            match error {
+                WebauthnError::UserNotVerified => invalid!(passkey => NOT_VERIFIED),
+                _ => invalid!(passkey => INVALID),
+            }
+        }
     };
     let id = Base64UrlUnpadded::encode_string(key.cred_id());
     Ok((handle, id, serde_json::to_value(key)?))

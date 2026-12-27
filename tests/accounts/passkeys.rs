@@ -1,9 +1,11 @@
 use crate::support::SignsIn as _;
 use app::models::{AuditLog, Passkey, RememberedDevice, TeamRole, User};
+use base64ct::{Base64UrlUnpadded, Encoding};
 use laravel::model::{create, update};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use url::Url;
 use webauthn_authenticator_rs::{WebauthnAuthenticator, softpasskey::SoftPasskey};
 
@@ -496,5 +498,146 @@ async fn the_page_they_came_for_opens_after_the_first_passkey(app: Application) 
         .with_cookies_from(&page)
         .await
         .assert_ok();
+    Ok(())
+}
+
+/// The kind of key that LastPass makes: RSA with 3072 bits.
+struct RsaDevice {
+    folder: tempfile::TempDir,
+    modulus: Vec<u8>,
+}
+
+impl RsaDevice {
+    const ID: [u8; 16] = [7; 16];
+    const PRESENT_AND_VERIFIED: u8 = 0x05;
+
+    fn new() -> Self {
+        let folder = tempfile::tempdir().unwrap();
+        openssl(&folder, &["genrsa", "-out", "key.pem", "3072"]);
+        let modulus = openssl(&folder, &["rsa", "-in", "key.pem", "-noout", "-modulus"]);
+        let modulus = String::from_utf8(modulus).unwrap();
+        let modulus = hex::decode(modulus.trim().trim_start_matches("Modulus=")).unwrap();
+        assert_eq!(modulus.len(), 384);
+        Self { folder, modulus }
+    }
+
+    fn client_data(kind: &str, start: &TestResponse) -> String {
+        let options = start.assert_ok().json();
+        json!({"type": kind, "challenge": options["publicKey"]["challenge"], "origin": ORIGIN}).to_string()
+    }
+
+    fn head(flags: u8) -> Vec<u8> {
+        let mut data = Sha256::digest("panel.example.com").to_vec();
+        data.push(flags);
+        data.extend([0; 4]);
+        data
+    }
+
+    fn register(&self, start: &TestResponse, flags: u8) -> String {
+        let mut data = Self::head(flags | 0x40);
+        data.extend([0; 16]);
+        data.extend([0, 16]);
+        data.extend(Self::ID);
+        // {1: 3, 3: -257, -1: modulus, -2: 65537}
+        data.extend([0xa4, 0x01, 0x03, 0x03, 0x39, 0x01, 0x00, 0x20, 0x59, 0x01, 0x80]);
+        data.extend(&self.modulus);
+        data.extend([0x21, 0x43, 0x01, 0x00, 0x01]);
+        let mut attestation = b"\xa3\x63fmt\x64none\x67attStmt\xa0\x68authData\x59".to_vec();
+        attestation.extend(u16::try_from(data.len()).unwrap().to_be_bytes());
+        attestation.extend(data);
+        let id = Base64UrlUnpadded::encode_string(&Self::ID);
+        json!({
+            "id": id, "rawId": id, "type": "public-key",
+            "response": {
+                "clientDataJSON": Base64UrlUnpadded::encode_string(Self::client_data("webauthn.create", start).as_bytes()),
+                "attestationObject": Base64UrlUnpadded::encode_string(&attestation),
+            },
+        })
+        .to_string()
+    }
+
+    fn sign(&self, start: &TestResponse, handle: &Value) -> String {
+        let client = Self::client_data("webauthn.get", start);
+        let head = Self::head(Self::PRESENT_AND_VERIFIED);
+        let signed = [head.as_slice(), Sha256::digest(&client).as_slice()].concat();
+        std::fs::write(self.folder.path().join("data"), signed).unwrap();
+        let signature = openssl(&self.folder, &["dgst", "-sha256", "-sign", "key.pem", "data"]);
+        let id = Base64UrlUnpadded::encode_string(&Self::ID);
+        json!({
+            "id": id, "rawId": id, "type": "public-key",
+            "response": {
+                "clientDataJSON": Base64UrlUnpadded::encode_string(client.as_bytes()),
+                "authenticatorData": Base64UrlUnpadded::encode_string(&head),
+                "signature": Base64UrlUnpadded::encode_string(&signature),
+                "userHandle": handle,
+            },
+        })
+        .to_string()
+    }
+}
+
+fn openssl(folder: &tempfile::TempDir, args: &[&str]) -> Vec<u8> {
+    let run = std::process::Command::new("openssl")
+        .args(args)
+        .current_dir(folder)
+        .output()
+        .unwrap();
+    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+    run.stdout
+}
+
+#[laravel::test(app = panel)]
+async fn a_passkey_with_a_long_rsa_key_works(app: Application) -> laravel::Result<()> {
+    let user = owner().await?;
+    let device = RsaDevice::new();
+    let start = app.post(format!("{KEYS}/options")).signed_in_as(&user).await;
+    let credential = device.register(&start, RsaDevice::PRESENT_AND_VERIFIED);
+    app.post(KEYS)
+        .signed_in_as(&user)
+        .with_cookies_from(&start)
+        .form([("name", "LastPass"), ("credential", credential.as_str())])
+        .await
+        .assert_redirect_to("/settings/security");
+    assert_eq!(Passkey::query().count().await?, 1);
+
+    let options = app.post(OPTIONS).json(json!({})).await;
+    let answer = device.sign(&options, &start.json()["publicKey"]["user"]["id"]);
+    app.post(LOGIN)
+        .with_cookies_from(&options)
+        .form([("credential", answer.as_str())])
+        .await
+        .assert_authenticated_as(&user);
+    Ok(())
+}
+
+#[laravel::test(app = required)]
+async fn a_refused_passkey_says_why_when_the_browser_names_no_page(app: Application) -> laravel::Result<()> {
+    let user = owner().await?;
+    let start = app.post(format!("{KEYS}/options")).signed_in_as(&user).await;
+    // Made without a fingerprint, face or PIN.
+    let credential = RsaDevice::new().register(&start, 0x01);
+    let refused = app
+        .post(KEYS)
+        .signed_in_as(&user)
+        .with_cookies_from(&start)
+        .form([("name", "LastPass"), ("credential", credential.as_str())])
+        .await;
+    let sent_on = app.get("/").acting_as(&user).with_cookies_from(&refused).await;
+    sent_on.assert_redirect_to("/settings/security");
+    let page = app
+        .get("/settings/security")
+        .acting_as(&user)
+        .with_cookies_from(&sent_on)
+        .await;
+    let shown = page.assert_ok().assert_inertia();
+    let reason = shown.page().props["errors"]["passkey"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    assert!(
+        reason.starts_with("Your password manager did not ask for a fingerprint"),
+        "{reason}"
+    );
+    assert_eq!(Passkey::query().count().await?, 0);
     Ok(())
 }
