@@ -25,6 +25,7 @@ import {
     ownTheme,
     pickedTheme,
     removeTheme,
+    resetLook,
     surpriseMe,
     undoTheme,
     useLook,
@@ -58,7 +59,7 @@ const cornerNames = [
 ] as const;
 
 export default function Appearance({ themes }: { themes: OwnTheme[] }) {
-    const { state, kept, base, theme, trial, canUndo } = useLook();
+    const { state, kept, base, theme, trial, canUndo, canReset } = useLook();
     const [mode, setMode] = useTheme();
     const [importing, setImporting] = useState(false);
     const [exporting, setExporting] = useState<{ theme: Theme; own: boolean } | null>(null);
@@ -78,7 +79,12 @@ export default function Appearance({ themes }: { themes: OwnTheme[] }) {
     const mine = useOwnThemes(themes, kept);
     const names = mine.map((one) => one.name);
     const full = mine.length >= MOST_THEMES;
-    const picked = device ? [state.dark, state.light] : [pick];
+    /** While the panel follows the device, a theme waits for the other half of the day. Only one shows, so only one is
+        chosen, and both say when they show. */
+    const when = (is: (one: typeof pick) => boolean) => {
+        if (!device) return undefined;
+        return is(state.dark) ? 'Night' : is(state.light) ? 'Day' : undefined;
+    };
     const start = (add: () => void) => {
         add();
         setStarted(started + 1);
@@ -127,7 +133,8 @@ export default function Appearance({ themes }: { themes: OwnTheme[] }) {
                     {readyThemes.map(({ id, ...ready }) => (
                         <Tile
                             key={id}
-                            on={picked.some((one) => one.id === id)}
+                            on={pick.id === id}
+                            when={when((one) => one.id === id)}
                             theme={{
                                 ...ready,
                                 accent: state.accent ?? ready.accent,
@@ -184,7 +191,8 @@ export default function Appearance({ themes }: { themes: OwnTheme[] }) {
                             {mine.map((one) => (
                                 <div key={one.key} data-key={one.key} className="relative grid min-w-0">
                                     <Tile
-                                        on={picked.some((now) => now.id === 'own' && now.theme.key === one.key)}
+                                        on={pick.id === 'own' && pick.theme.key === one.key}
+                                        when={when((now) => now.id === 'own' && now.theme.key === one.key)}
                                         theme={one}
                                         own
                                         onClick={() => chooseOwn(one)}
@@ -235,13 +243,29 @@ export default function Appearance({ themes }: { themes: OwnTheme[] }) {
                         label="Follow this device"
                         description={
                             device
-                                ? `${pickedTheme(state, 'light').name} by day, ${pickedTheme(state, 'dark').name} in the dark.`
-                                : 'One theme by day and one in the dark.'
+                                ? `${pickedTheme(state, 'light').name} by day, ${pickedTheme(state, 'dark').name} at night.`
+                                : 'One theme by day and one at night.'
                         }
                         checked={device}
                         onChange={(on) => setMode(on ? 'system' : base)}
                     />
                     <AccountSwitch />
+                    <div className="flex items-center justify-between gap-4 border-t border-line pt-4">
+                        <div className="min-w-0">
+                            <p className="text-[13px] font-medium">Sokmo’s default look</p>
+                            <p className="text-[12.5px] text-fg-muted">Back to Raised. Your own themes stay.</p>
+                        </div>
+                        <Button
+                            size="sm"
+                            variant="default"
+                            // Not `disabled`: the press itself would drop the focus of the keyboard.
+                            aria-disabled={!canReset || undefined}
+                            onClick={() => canReset && resetLook()}
+                            className="aria-disabled:cursor-not-allowed aria-disabled:opacity-45"
+                        >
+                            Reset
+                        </Button>
+                    </div>
                 </div>
             </Card>
             <div className="grid min-w-0 gap-3.5 min-[1400px]:grid-cols-2">
@@ -399,12 +423,14 @@ function Tile({
     theme,
     own,
     badge,
+    when,
     onClick,
 }: {
     on: boolean;
     theme: Theme;
     own?: boolean;
     badge?: boolean;
+    when?: 'Day' | 'Night';
     onClick: () => void;
 }) {
     const When = theme.base === 'dark' ? Moon : Sun;
@@ -419,10 +445,17 @@ function Tile({
                 </span>
                 <span className="sr-only">, {theme.base}</span>
             </Name>
-            {badge && (
+            {(when || badge) && (
                 // On the picture, so that the name keeps its room on a phone.
                 <span className="absolute top-3 right-3 flex rounded-full bg-panel">
-                    <ChoiceBadge mark="suggested" />
+                    {when ? (
+                        <span className="inline-flex h-[18px] items-center gap-1 rounded-full border border-line-strong px-1.5 text-[11px] leading-none font-medium text-fg">
+                            <When size={12} aria-hidden="true" />
+                            {when}
+                        </span>
+                    ) : (
+                        <ChoiceBadge mark="suggested" />
+                    )}
                 </span>
             )}
         </Choice>
