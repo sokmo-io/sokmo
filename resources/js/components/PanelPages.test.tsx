@@ -927,38 +927,39 @@ it('shows how to connect an AI client only to who may do it', () => {
     expect(guide(false)).toBeUndefined();
 });
 
-it('shows how the test went, also when an alert went out right after it, and stops waiting', () => {
+it('shows how the test of this person went, whatever else goes out meanwhile, and stops waiting', () => {
     vi.useFakeTimers();
+    let asked = 0;
     const post = vi
         .spyOn(router, 'post')
-        .mockImplementation((_url, _data, options) =>  options?.onSuccess?.({} as never));
+        .mockImplementation(
+            (_url, _data, options) =>  options?.onSuccess?.({ flash: { test_delivery: asked } } as never),
+        );
     const at = '2026-12-22T01:00:00Z';
-    const sent = (id: number, event: string) => ({
+    const sent = (id: number, event: string, status: 'pending' | 'sent' | 'failed' = 'sent') => ({
         id,
         event,
         channel_id: 1,
         channel_name: 'On call',
         channel_type: 'slack' as const,
         title: event,
-        status: 'sent' as const,
+        status,
         attempts: 1,
         created_at: at,
     });
-    const show = (deliveries: ReturnType<typeof sent>[]) =>
+    const channel = {
+        id: 1,
+        type: 'slack' as const,
+        name: 'On call',
+        target: 'hooks.slack.com',
+        events: ['site_down'],
+        created_at: at,
+    };
+    const show = (deliveries: ReturnType<typeof sent>[], last = deliveries[0]) =>
         act(() =>
             root.render(
                 <Notifications
-                    channels={[
-                        {
-                            id: 1,
-                            type: 'slack',
-                            name: 'On call',
-                            target: 'hooks.slack.com',
-                            events: ['site_down'],
-                            created_at: at,
-                            last_delivery: deliveries[0],
-                        },
-                    ]}
+                    channels={[{ ...channel, last_delivery: last }]}
                     event_types={[]}
                     deliveries={deliveries}
                     channel_types={[]}
@@ -969,19 +970,28 @@ it('shows how the test went, also when an alert went out right after it, and sto
     const card = () => document.querySelector('[aria-live="polite"].flex-col')!.textContent;
     const old = sent(4, 'test');
     show([old]);
+    asked = 6;
     click('Send test');
+    // Somebody else tested the channel a moment before.
+    show([sent(6, 'test', 'pending'), sent(5, 'test'), old]);
     act(() => vi.advanceTimersByTime(1_000));
     expect(card()).toContain('The test is on its way.');
-    show([sent(6, 'site_down'), sent(5, 'test'), old]);
+    show([sent(7, 'site_down'), sent(6, 'test', 'failed'), sent(5, 'test'), old]);
     act(() => vi.advanceTimersByTime(1_000));
-    expect(card()).toMatch(/^Test/);
-    expect(card()).not.toContain('on its way');
+    expect(card()).toMatch(/^Test.*Failed/);
 
-    // Nothing comes: the page stops asking, and the card stops waiting.
+    // The list of the team holds only the newest, and the channel still knows its own last one.
+    show([sent(40, 'site_down')], sent(6, 'test', 'failed'));
+    expect(card()).toMatch(/^Test.*Failed/);
+
+    // The queue stands still: the line says so instead of waiting for an answer.
+    asked = 41;
     click('Send test');
+    show([sent(41, 'test', 'pending')]);
     act(() => vi.advanceTimersByTime(60_000));
     act(() => vi.advanceTimersByTime(1_000));
-    expect(card()).toContain('No word about the test yet.');
+    expect(card()).toMatch(/^Test/);
+    expect(card()).not.toContain('Waiting for');
     post.mockRestore();
     vi.useRealTimers();
 });

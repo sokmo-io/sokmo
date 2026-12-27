@@ -48,6 +48,8 @@ export interface FlashMessages {
     recovery_codes?: string[] | null;
     /** A webhook channel's signing secret, sent once after it is made or rotated. */
     secret?: string | null;
+    /** The delivery of the test message that was just asked for. */
+    test_delivery?: number | null;
     /** The link of an invitation, sent once right after it is made. */
     invitation?: NewInvitation | null;
     /** Servers that share databases with the ones a refused move left behind. */

@@ -13,7 +13,7 @@ other sites, whichever way you came to Settings ([#1017](https://github.com/sokm
 its own result, also when an alert went out right after it, and stops waiting when none comes
 ([#1019](https://github.com/sokmo-io/sokmo/issues/1019)). A temporary address follows the name again after the name was cleared
 ([#1020](https://github.com/sokmo-io/sokmo/issues/1020)). A site that lost its database login is asked to finish its setup
-before a first deploy, on every page ([#1021](https://github.com/sokmo-io/sokmo/issues/1021)).
+before a first deploy ([#1021](https://github.com/sokmo-io/sokmo/issues/1021)).
 
 **Coming back on a new server is safer.** A restore that finds the wrong app key stops, says which lines of the
 recovery file belong into `.env`, and leaves the panel as it was

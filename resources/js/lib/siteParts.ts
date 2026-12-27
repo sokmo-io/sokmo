@@ -116,7 +116,7 @@ function headOf(tab: SiteTab, head: unknown): unknown {
 export function siteTabVisit(tab: SiteTab): Pick<InertiaLinkProps, 'component' | 'only' | 'pageProps'> {
     return {
         component: 'Sites/Show',
-        only: ['tab', 'head', 'site', ...(parts[tab].asks ?? [])],
+        only: ['tab', 'head', 'site', 'database_host', ...(parts[tab].asks ?? [])],
         pageProps: (current: Record<string, unknown>) => ({ ...current, tab, head: headOf(tab, current.head) }),
     };
 }

@@ -659,8 +659,16 @@ async fn a_denied_mcp_call_explains_itself_on_the_audit_page(app: Application) -
     // Only names, scopes, the IP and reasons: never the token itself.
     let keys: Vec<&str> = meta.keys().map(String::as_str).collect();
     assert!(
-        keys.iter()
-            .all(|key| ["token_name", "required_scope", "held_scope", "ip", "step", "reason"].contains(key)),
+        keys.iter().all(|key| [
+            "token_name",
+            "required_scope",
+            "held_scope",
+            "ip",
+            "step",
+            "reason",
+            "words"
+        ]
+        .contains(key)),
         "{keys:?}"
     );
     assert!(!entry.to_string().contains(&token.plain_text));
@@ -938,19 +946,32 @@ async fn the_create_page_shows_the_room_on_each_server(app: Application) -> lara
 async fn a_deploy_in_the_diary_reads_as_it_ended(app: Application) -> laravel::Result<()> {
     let (user, team) = support::owner().await?;
     let words = [
+        ("deploy_site", "succeeded", "started a deploy of shop.example.com."),
+        ("rollback_site", "succeeded", "asked to roll shop.example.com back."),
         ("deploy", "queued", "started a deploy of abc1234 to shop.example.com."),
         ("deploy", "succeeded", "deployed abc1234 to shop.example.com."),
         ("deploy", "failed", "couldn't deploy abc1234 to shop.example.com."),
         (
             "deploy",
             "rolled_back",
-            "saw abc1234 fail its health check on shop.example.com and rolled it back.",
+            "couldn't start abc1234 on shop.example.com and rolled it back.",
         ),
         ("rollback", "queued", "asked to roll shop.example.com back to abc1234."),
         ("rollback", "succeeded", "rolled shop.example.com back to abc1234."),
         ("rollback", "failed", "couldn't roll shop.example.com back to abc1234."),
+        (
+            "deploy",
+            "rolled_back health_check",
+            "saw abc1234 fail its health check on shop.example.com and rolled it back.",
+        ),
+        (
+            "rollback",
+            "failed health_check",
+            "rolled shop.example.com back to abc1234, but it did not pass its health check.",
+        ),
     ];
     for (action, result, _) in words {
+        let (result, step) = result.split_once(' ').unwrap_or((result, ""));
         create!(AuditLog {
             team_id: team.id,
             actor_type: ActorType::User,
@@ -958,7 +979,7 @@ async fn a_deploy_in_the_diary_reads_as_it_ended(app: Application) -> laravel::R
             action,
             target: "shop.example.com",
             result,
-            meta: Some(json!({ "sha": "abc1234" })),
+            meta: Some(json!({ "sha": "abc1234", "step": step })),
         })
         .await?;
     }

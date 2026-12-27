@@ -479,18 +479,13 @@ function ChannelCard({
     const [editing, setEditing] = useState(false);
     const [busy, setBusy] = useState<'test' | 'delete' | 'rotate' | null>(null);
     const [error, setError] = useState<string | null>(null);
-    /** The last delivery's id when a test was asked for; the first test after it is its answer. */
-    const [testFrom, setTestFrom] = useState<number | null | undefined>(undefined);
+    /** The delivery of the test that this person asked for. */
+    const [testId, setTestId] = useState<number | null>(null);
     const typeLabel = types.find((type) => type.value === channel.type)?.label ?? channel.type;
     const last = channel.last_delivery;
     // Another alert can go out right after the test, so the newest delivery is not always the answer.
-    const testAnswer =
-        testFrom === undefined
-            ? undefined
-            : deliveries
-                  .filter((one) => one.channel_id === channel.id && one.event === 'test' && one.id > (testFrom ?? 0))
-                  .at(-1);
-    const testWaiting = useShownBusy(testFrom !== undefined && !testAnswer && watching);
+    const test = testId === null ? undefined : [...deliveries, last].find((one) => one?.id === testId);
+    const testWaiting = useShownBusy(test?.status === 'pending' && watching);
 
     function request(kind: 'test' | 'delete' | 'rotate') {
         const options = {
@@ -504,14 +499,13 @@ function ChannelCard({
             onFinish: () => setBusy(null),
         };
         if (kind === 'test') {
-            const before = last?.id ?? null;
             router.post(
                 `${BASE}/channels/${channel.id}/test`,
                 {},
                 {
                     ...options,
-                    onSuccess: () => {
-                        setTestFrom(before);
+                    onSuccess: (page) => {
+                        setTestId(page.flash.test_delivery ?? null);
                         onTested();
                     },
                 },
@@ -598,12 +592,8 @@ function ChannelCard({
                 <p className="flex min-h-[22px] items-center gap-2 text-[12px] text-info-fg">
                     <Spinner size={14} /> The test is on its way. Waiting for {typeLabel} to answer…
                 </p>
-            ) : testAnswer ? (
-                <DeliveryLine delivery={testAnswer} label={label} prefix="Test" />
-            ) : testFrom !== undefined ? (
-                <p className="text-[12px] text-fg-muted">
-                    No word about the test yet. Look at Recent deliveries in a minute, or send another one.
-                </p>
+            ) : test ? (
+                <DeliveryLine delivery={test} label={label} prefix="Test" />
             ) : last ? (
                 <DeliveryLine delivery={last} label={label} prefix="Last" />
             ) : (
