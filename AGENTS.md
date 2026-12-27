@@ -41,18 +41,68 @@ This is a full-stack Laravel for Rust application with an Inertia + React + Type
 - Look at every new or changed screen with 1, 10 and 400 sites, on a phone and on a desktop. `cargo run -- db:seed fleet` adds a team with 20 servers and 400 sites to a local database; see `docs/responsive.md`. Then run `node scripts/responsive/check.mjs` for the page, also with `--fleet`: nothing may end outside its card, lie on something else or break into two lines for lack of room.
 - Keep tests straightforward and focused on app behavior. Write HTTP feature tests (`app.get`, `app.post`, etc.) with subsystem fakes (`queue::fake`, `mail::fake`, etc.), and test jobs, listeners, and scheduled logic directly in their own test files. Verify changes with real tests rather than throwaway scripts, and do not test framework behavior itself.
 
-## Principles
+## Code practice
 
-SOLID, DRY, KISS and clean code, as far as they make the next change easier and no further. `docs/architecture.md` says where each part of a page and of a request belongs.
+The same in every Sokmo repository. SOLID, DRY, KISS and clean code, as far as they make the next change easier and no further.
 
-- **One responsibility.** A component, a hook, a handler and a function each have one reason to change. No god files and no god components: CI refuses a component over 300 lines, a Rust function over 100 and a file over 1,000. What is larger today stands in `scripts/large-parts.json` and only gets smaller. Split by what a part is responsible for, never to get under a number.
-- **One place for a rule.** Whether a site can have its first deploy is decided in `check_set_up` (`src/actions/deployments.rs`), and everything else asks it. Code that only looks alike may stay apart.
+**How code is written**
+
+- **One responsibility.** A file, a component, a module and a function each have one reason to change. No god files and no god components.
+- **One place for a rule.** One function decides, and everything else asks it. Code that only looks alike may stay apart.
+- **Dependencies go one way.** What decides knows nothing of what shows it or sends it.
+- **Wrong states cannot be written.** Types and enums instead of texts, positions in a list or several flags.
+- **Derive, do not copy.** What follows from other state is calculated, and what one answer needs twice is read once.
+- **An error is never a good answer.** What cannot be read is unknown. One failure does not stop unrelated work.
+- **No layer without a need.** No wrapper, option or abstraction for a later day.
+- **Look first.** Use the part that is there, and name and place a new one like its neighbours.
+
+**How code is changed**
+
+- Every change belongs to an issue, and a pull request has one topic. A bug gets its issue before its repair.
+- A repair comes with a test that fails without it.
+- Before you add to a part that is already large, split it first, in a change of its own. Split by responsibility, never to get under a number.
+- Moving code changes no behaviour. The old tests pass unchanged, and what people see or measure is compared before and after.
+- Run every check of CI before a push and look at its exit code. A warning is a failure.
+- A second reader reviews the change before the merge. Each finding is checked in the code before it is repaired or refused.
+- The documentation and the changelog change together with the code.
+
+**What is tested**
+
+- Tests check what the program does for the person or program that uses it, not how it is built inside.
+- Input from outside is tested with wrong, very large and hostile values. It never causes a crash or a wait without end.
+- A test does not depend on the clock, on the order of tests or on another service. One that fails now and then is a bug with its own issue.
+- No test is removed, skipped or loosened to get a change through. When behaviour goes away, its test goes with it, and the pull request says so.
+
+**What stays safe**
+
+- No password, key, token, customer data, private project or real server address in code, tests, pictures, issues or logs. Examples use `example.com` and the addresses reserved for documentation.
+- Every action checks on the server who may do it. Hiding a button is not a check.
+- Input never becomes part of a command, a query, a path or a page without the safe way that the framework or the language offers.
+- A change gives no program more rights than it needs. A weakness is reported privately, never in an issue.
+- A step that can stop in the middle can run again without harm. What cannot be undone is asked first and says what will be lost.
+- A new dependency needs a reason in the pull request, a licence that fits MIT, and care from its owners. A few lines of our own are often better.
+
+**What people see**
+
+- Every screen has the same look and uses the shared components. It works on a phone and a desktop, with the keyboard, in light and dark, and with long names and long lists.
+- A message says what happened, then one thing to do.
+- Text is plain, exact and true today. A number names its measure and can be checked.
+
+### In this repository
+
+`docs/architecture.md` says where each part of a page and of a request belongs. Examples of the rules above:
+
+- **One responsibility.** CI refuses a component over 300 lines, a Rust function over 100 and a file over 1,000. What is larger today stands in `scripts/large-parts.json` and only gets smaller. Never raise a number there to get past the check.
+- **One place for a rule.** Whether a site can have its first deploy is decided in `check_set_up` (`src/actions/deployments.rs`), and everything else asks it.
 - **Dependencies go one way.** Routes, handlers, actions, then models and services. `crates/sokmo-engine` knows nothing of the panel.
-- **Wrong states cannot be written.** Enums and types, such as `RestoreStatus` in `src/models/backup_restore.rs`, instead of texts, positions in a list or several flags.
-- **Derive, do not copy.** What follows from other state is calculated. The temporary address in `components/new-site/useNewSite.ts` comes from the name and the server; only the choice to use it is saved.
-- **An error is never a good answer.** What cannot be read is unknown: `has_commit` in `crates/sokmo-github/src/client.rs` fails for an answer that nobody knows. One failure does not stop unrelated work: `move_along` in `src/actions/backups.rs` logs it and goes on with the next backup.
+- **Wrong states cannot be written.** `RestoreStatus` in `src/models/backup_restore.rs`.
+- **Derive, do not copy.** The temporary address in `components/new-site/useNewSite.ts` comes from the name and the server; only the choice to use it is saved.
+- **An error is never a good answer.** `has_commit` in `crates/sokmo-github/src/client.rs` fails for an answer that nobody knows. `move_along` in `src/actions/backups.rs` logs a failure and goes on with the next backup.
 - **Small parts that fit together.** A tab, a dialog or a step can be read and tested alone, such as `hooks/useSurface.ts` below every dialog.
-- **No layer without a need.** No repositories, wrappers or options for a later day.
+- **Moving code.** Compare the pages before and after with the same data on a phone and a desktop, and the number of queries.
+- **A change of the database.** A migration that is in a release never changes. A new one takes no long lock, and the version before works with it: an update that fails goes back without reversing the database.
+- **A change on a server.** What the agent or a script in `ops/` does can run twice without harm. The pull request says what it may do as root.
+- **The checks.** `npx vp check` fails on warnings too.
 
 ## Skills
 
