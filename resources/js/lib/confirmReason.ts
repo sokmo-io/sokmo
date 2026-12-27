@@ -6,6 +6,8 @@ export interface Reason {
     text: string;
     /** It changes the ways to sign in, so the question must not offer to set one up. */
     signIn?: true;
+    /** A new passkey is saved after the answer, and the browser asks for that one in the same way. */
+    newPasskey?: true;
 }
 
 type Rule = [method: string, address: RegExp, icon: IconSource, text: string];
@@ -42,6 +44,9 @@ export function confirmReason(method: string, address: string, data?: unknown): 
     if (/^\/sites\/[^/]+\/database\/login$/.test(where)) {
         const copy = (data as { purpose?: string } | undefined)?.purpose === 'copy';
         return { icon: 'database', text: copy ? 'Copy the database login' : 'Show the database password' };
+    }
+    if (where === '/settings/security/passkeys/options') {
+        return { icon: 'token', text: 'Add a passkey', signIn: true, newPasskey: true };
     }
     if (/^\/settings\/(two-factor|security\/passkeys)/.test(where)) {
         return { icon: 'https', text: 'Change how you sign in', signIn: true };

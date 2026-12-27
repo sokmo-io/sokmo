@@ -7,6 +7,9 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**Adding a passkey says that the old one comes first.** "Confirm it's you" names the passkeys that you have, and that the
+new one is saved after it ([#1086](https://github.com/sokmo-io/sokmo/issues/1086)).
+
 **When Sokmo cannot check your sites, it says what that means and what to do.** The line at the top of each page names
 one command, and no longer only parts of the panel ([#1084](https://github.com/sokmo-io/sokmo/issues/1084)).
 

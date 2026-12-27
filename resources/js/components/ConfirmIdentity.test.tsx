@@ -13,7 +13,9 @@ import { Dialog } from './Dialog';
 
 vi.mock('@inertiajs/react', async (original) => ({
     ...(await original<typeof import('@inertiajs/react')>()),
-    usePage: () => ({ props: { auth: { user: { email: 'owner@example.com' } } } }),
+    usePage: () => ({
+        props: { auth: { user: { email: 'owner@example.com' } }, passkeys: [{ name: 'Chrome on macOS' }] },
+    }),
 }));
 
 vi.mock('@/lib/passkeys', async (original) => ({ ...(await original<typeof passkeys>()) }));
@@ -222,6 +224,24 @@ it('offers no passkey in a browser that cannot use one', async () => {
     methods = 'password code passkey';
     await start();
     expect(others()).toEqual(['Use your password']);
+});
+
+it('says that a new passkey comes after one that the account has', async () => {
+    methods = 'password passkey';
+    vi.spyOn(passkeys, 'usePasskeySupport').mockReturnValue(true);
+    vi.spyOn(passkeys, 'getPasskey').mockRejectedValue(new DOMException('', 'NotAllowedError'));
+    await start({ method: 'post', url: '/settings/security/passkeys/options' });
+    expect(dialog().textContent).toContain('You save the new one after this step.');
+    expect(dialog().textContent).toContain('Use a passkey you already have: “Chrome on macOS”.');
+    await act(async () => button('Continue with passkey')!.click());
+    expect(dialog().textContent).toContain('No passkey was used. This step needs one you already have.');
+});
+
+it('asks for no passkey that an account with only a password does not have', async () => {
+    vi.spyOn(passkeys, 'usePasskeySupport').mockReturnValue(true);
+    await start({ method: 'post', url: '/settings/security/passkeys/options' });
+    expect(dialog().textContent).toContain('You save the new one after this step.');
+    expect(dialog().textContent).not.toContain('already have');
 });
 
 it('does not offer to set up a way while one is being set up', async () => {
