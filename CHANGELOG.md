@@ -7,6 +7,9 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**When Sokmo cannot check your sites, it says what that means and what to do.** The line at the top of each page names
+one command, and no longer only parts of the panel ([#1084](https://github.com/sokmo-io/sokmo/issues/1084)).
+
 **Before the first deploy, a site says which settings are done.** The step "Environment" shows what Sokmo filled in, what
 only you know, and a way to paste a `.env`. It is open until the first site of a team is live, and closed
 for later ones ([#992](https://github.com/sokmo-io/sokmo/issues/992)).
