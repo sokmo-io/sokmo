@@ -6,6 +6,25 @@ export function passed(check: Pick<HealthCheck, 'status_code'>) {
     return check.status_code === 200;
 }
 
+/** Checks run every minute. After this many seconds without one, nobody knows how a site is. As in incidents.rs. */
+export const SILENT_AFTER = 5 * 60;
+
+/** A day with less uptime than this, in percent, is not green. As in status_report.rs. */
+export const GREEN_DAY = 99.9;
+
+const HOUR = 3_600_000;
+
+/** The checks of the hour before `at`: the one choice for the figures, the bars and the table. */
+export const inLastHour = (pulse: HealthCheck[], at: string) =>
+    pulse.filter((check) => Date.parse(check.checked_at) >= Date.parse(at) - HOUR);
+
+/** What a check got, as a sentence. Nothing for a good answer. */
+export function answered(code: number | null | undefined): string | undefined {
+    if (code === null || code === undefined || code === 200) return undefined;
+    if (code === 0) return 'It does not answer';
+    return code >= 400 ? `It answers with error ${code}` : `It answers with ${code} instead of 200`;
+}
+
 /** The value at `share` (0 to 1) of an ascending list, between two of them when it falls there. */
 export function quantile(sorted: number[], share: number): number {
     if (sorted.length === 0) return NaN;

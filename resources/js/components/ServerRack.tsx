@@ -197,7 +197,7 @@ export function RackUnit({ site, server, told }: { site: SiteUnit; server?: stri
                 </span>
                 <span className="flex shrink-0 items-center gap-4 max-lg:flex-col max-lg:items-end max-lg:gap-1 max-sm:self-start max-sm:pt-px">
                     <StateWord tone={cellTone[state]} label={label} className={cn(state === 'ok' && 'sm:sr-only')} />
-                    <span className={cn('num w-14 text-right text-[12px] text-fg-2', !measured && 'max-sm:hidden')}>
+                    <span className={cn('num min-w-14 text-right text-[12px] text-fg-2', !measured && 'max-sm:hidden')}>
                         {/* The time of an error says nothing about how fast the site is. */}
                         {measured ? (
                             formatLatency(site.response_ms!)

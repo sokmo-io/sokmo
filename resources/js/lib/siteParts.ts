@@ -17,18 +17,19 @@ interface Part {
     follows?: string[];
 }
 
+/** Its first card says one thing from all of these, so they have to be of one moment. */
+const answersOfNow = ['site', 'pulse', 'outage', 'answers_day'];
+
 const parts: Record<SiteTab, Part> = {
     overview: {
         label: 'Overview',
         icon: 'overview',
         about: 'Health, uptime and the last deploy',
-        asks: ['what_changed', 'php_limit', 'app_news', 'env_keys', 'first_deploy'],
+        asks: ['what_changed', 'php_limit', 'app_news', 'env_keys', 'first_deploy', ...answersOfNow],
         // A deploy can start and end between two of these, so they ask for deploys too.
         follows: [
-            'pulse',
+            ...answersOfNow,
             'uptime_days',
-            'site',
-            'outage',
             'database_stopped',
             'what_changed',
             'where_it_stops',
@@ -36,7 +37,6 @@ const parts: Record<SiteTab, Part> = {
             'app_news',
             'php_limit',
             'fleet',
-            'answers_day',
             'deployments',
             'latest_steps',
             'releases_kept',
@@ -139,7 +139,7 @@ export const changesWhileWorking = [
     'site',
     'deployments',
     'daemons',
-    'pulse',
+    ...answersOfNow,
     'latest_steps',
     'setup_stage',
     'setup_php',
@@ -153,7 +153,6 @@ export const changesWhileWorking = [
     'database_login_change',
     'releases_kept',
     'rollback_target',
-    'outage',
     'what_changed',
     'failed_build',
     'app_news',
