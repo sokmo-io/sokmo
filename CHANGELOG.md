@@ -7,6 +7,8 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**The installer says what its PostgreSQL is for.** It is for Sokmo's own data. Sites can use MySQL, MariaDB or PostgreSQL.
+
 **Adding a passkey says that the old one comes first.** "Confirm it's you" names the passkeys that you have, and that the
 new one is saved after it ([#1086](https://github.com/sokmo-io/sokmo/issues/1086)).
 
