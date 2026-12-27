@@ -406,7 +406,7 @@ Rerunning it upgrades the panel: `.env`, the database and storage are kept. Only
 
 ### Update from the panel
 
-An owner starts it in Settings, About. The panel has no root rights: it sends a version number to a socket, and a root-owned updater does the rest.
+An owner of the first team starts it in Settings, About. The panel has no root rights: it sends a version number to a socket, and a root-owned updater does the rest.
 
 | Part | What it is |
 | --- | --- |
@@ -502,7 +502,7 @@ Two site jobs share one process and one database pool. Different sites can deplo
 
 On a 1 GB panel, keep the two deploy slots and one maintenance slot. The managed server downloads and unpacks the build. The panel keeps up to 128 KiB of log text per step, about 1 MiB for eight steps per deploy, plus the models, temporary buffers and SSH processes. Check `free -h` and `systemctl show -p MemoryCurrent -p MemoryPeak sokmo-worker sokmo-maintenance sokmo-background` during two deploys and a provision before increasing concurrency. Include the web service, PostgreSQL and the OS in the budget.
 
-Every minute, recovery checks deployments older than 90 minutes. A queued run fails only if its `deployments.run` message is gone from the database queue. Reserved and delayed messages count. A running deploy has its own 90 minutes from claim. A release that a server built, and whose deploy is not in the queue, is queued again after a minute. GitHub jobs can wait in the queue without using up attempts. A busy site retries every 30 seconds for up to 480 attempts (about four hours), with a separate limit of three errors.
+Every minute, recovery checks deployments older than 100 minutes. A queued run fails only if its `deployments.run` message is gone from the database queue. Reserved and delayed messages count. A running deploy has its own 100 minutes from claim. A release that a server built, and whose deploy is not in the queue, is queued again after a minute. GitHub jobs can wait in the queue without using up attempts. A busy site retries every 30 seconds for up to 480 attempts (about four hours), with a separate limit of three errors.
 
 After an interrupted deploy or rollback, the run stays failed. The background worker reads the site's `current` link as the site user, and asks again every five minutes for a day while it gets no clear answer. A confirmed release goes back into health polling. If the panel says **Live release unknown**, check where `current` points and verify the running service before deploying again. An HTTP response alone cannot identify the release.
 
@@ -559,7 +559,7 @@ First the release that closes the problem, then the first version that has it, t
 3. Say in the sentence what could happen and to whom, not how to do it: "Anyone with a link could read the log of a deploy." 20 to 200 letters, no names, no numbers of issues.
 4. Run `bash scripts/security-releases.sh marks v0.1.1`. It prints what the release will say, and refuses a line that is not complete. The release workflow does the same before it builds anything.
 5. Merge, and push the tag `v0.1.1` right after it: from the merge on, everybody can read what the problem was.
-6. When the workflow is done, look at the end of `SHA256SUMS` in the release, and press **Check now** in a panel that has the problem. It has to show the red notice.
+6. When the workflow is done, look at the end of `SHA256SUMS` in the release. Its notes begin with "Security fixes" and your sentence; keep that part when you write the notes yourself. Press **Check now** in a panel that has the problem. It has to show the red notice.
 7. Publish the advisory with the same sentence, the versions and the command to update. Panels learn of the release by themselves within three hours.
 
 `SHA256SUMS` may have at most 262,144 bytes, about a thousand marks, because a panel reads no more. The release workflow refuses a longer one.

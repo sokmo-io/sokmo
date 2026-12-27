@@ -243,7 +243,7 @@ Restoring from the panel works for PostgreSQL. A backup of [MySQL or MariaDB](#m
 What a switch means:
 
 - **Newer data is missing.** The site no longer sees what the app saved after the backup. It is still in the old database until you remove that one. When you go back, what the app saved since the switch stays in the restored one.
-- **Migrations.** If you deployed after the backup, deploy again after the switch, so the newer migrations run. The same goes for the way back: if you deployed after the switch, only the restored database had those migrations, so deploy again after going back. Both dialogs say how many deploys there were. After going back, the page keeps saying it until you deployed, or rolled back to a release that does not need them.
+- **Migrations.** If you deployed after the backup, deploy again after the switch, so the newer migrations run. Do that before you remove the old database, because without it you cannot go back. The same goes for the way back: if you deployed after the switch, only the restored database had those migrations, so deploy again after going back. Both dialogs say how many deploys there were. After going back, the page keeps saying it until you deployed, or rolled back to a release that does not need them.
 - **Jobs and sign-ins** in the database are those of the backup. Jobs that waited then run again, such as emails.
 - **Uploaded files** are not in a backup, so they stay as they are now.
 
@@ -308,7 +308,7 @@ A backup of MariaDB ends the same way, and needs MariaDB of the same version (12
 
 ### Put MySQL or MariaDB data back into the app
 
-The steps above leave the restored data in a database of its own. Do not point the app at that one: Sokmo would go on with backups of the old database. Put the data back under the old name instead. Check `shop_restored` first, and keep `restore.sql.gz` until the end. Do this in a `root` shell on the server, with the file in `/root` and the names of your site in place of `shop`:
+The steps above leave the restored data in a database of its own. Do not point the app at that one: Sokmo would go on with backups of the old database. Put the data back under the old name instead. Check `shop_restored` first, and keep `restore.sql.gz` until the end. Do this in a `root` shell on the server, with the file in `/root`. `shop` stands for three names, and they can differ: the Linux user of the site, the site itself (its folder is `/home/shop/shop`), and the database, which is the last part of `DATABASE_URL` in the site's `shared/.env`:
 
 1. Stop the app and save what is there now. Go on only when the last line is `SAVED`.
 
@@ -333,7 +333,7 @@ The steps above leave the restored data in a database of its own. Do not point t
 
 The app keeps its login, its password and its rights, because they belong to the name of the database. What was written after the backup is only in `before-restore.sql.gz`. To go back, do step 2 with that file in place of `restore.sql.gz`. When all is well, delete both files and `shop_restored`.
 
-For MariaDB, use `mariadb-dump` without `--set-gtid-purged=OFF`, and `mariadb`. When the database is on another server than the app, run `artisan` on the server of the app. An app without Laravel has to be stopped in another way.
+For MariaDB, use `mariadb-dump` with `--dump-history` in place of `--set-gtid-purged=OFF`, and `mariadb` in place of `mysql`. Without `--dump-history`, tables that keep their earlier rows lose them. When the database is on another server than the app, run `artisan` on the server of the app. An app without Laravel has to be stopped in another way.
 
 ### Give the app its key
 

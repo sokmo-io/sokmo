@@ -256,6 +256,37 @@ async fn only_this_site_and_its_server_count(app: Application) -> laravel::Resul
 }
 
 #[laravel::test]
+async fn a_change_of_another_server_with_the_same_name_does_not_count(app: Application) -> laravel::Result<()> {
+    app.freeze_second();
+    let shop = Shop::down().await?;
+    let name = shop.server.name.clone();
+    let other = Server::factory().recycle(&shop.team).create().name(&name).await?;
+    for (server, from, minutes) in [(&other, "2001:db8::1", 2), (&shop.server, "2001:db8::2", 5)] {
+        let meta = json!({ "server": server.public_id, "from": from, "to": null });
+        let sokmo = (ActorType::Sokmo, "Sokmo");
+        shop.wrote(
+            sokmo,
+            ("server.address", "succeeded"),
+            &name,
+            shop.before(minutes),
+            meta,
+        )
+        .await?;
+    }
+
+    let restart = ("server.postgres_restart", "succeeded");
+    let meta = json!({ "server_id": other.id });
+    shop.wrote((ActorType::User, "Jo"), restart, &name, shop.before(1), meta)
+        .await?;
+
+    let changed = shop.changed().await?;
+    assert_eq!(changed.changes.len(), 1);
+    assert_eq!(changed.changes[0].server, Some(shop.server.public_id));
+    assert_eq!(changed.changes[0].at, shop.before(5));
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_change_of_the_environment_says_how_the_app_took_it(app: Application) -> laravel::Result<()> {
     app.freeze_second();
     let shop = Shop::down().await?;

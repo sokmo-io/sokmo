@@ -23,6 +23,7 @@ import { useRoomy } from '@/hooks/useWide';
 import { Context, FormLayout } from '@/layouts/FormLayout';
 import { cn } from '@/lib/cn';
 import { formatBytes, formatList, formatNumber, plural, pluralWord } from '@/lib/format';
+import { notAPassword } from '@/lib/notAPassword';
 import { storageOf } from '@/lib/storages';
 import { compact } from '@/lib/validate';
 import type { StorageConnection } from '@/types/models';
@@ -502,6 +503,7 @@ function ConnectionForm({
                     autoComplete: 'off',
                     autoCapitalize: 'none',
                     spellCheck: false,
+                    ...notAPassword,
                     ...props,
                 };
                 return field === 'secret_key' ? <PasswordInput what="secret key" {...all} /> : <TextInput {...all} />;

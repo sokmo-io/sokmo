@@ -1,11 +1,29 @@
 # Changelog
 
 All notable changes to Sokmo. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
-The panel has no stable release yet: `v0.2.0-rc.4` is a candidate for tests, with everything under Unreleased up to
+The panel has no stable release yet: `v0.2.0-rc.5` is a candidate for tests, with everything under Unreleased up to
 its tag. The server agent (`sokmo-agent`, installed as root from apt.sokmo.io) is versioned on its own: every version
 has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refuses an agent version without one.
 
 ## [Unreleased]
+
+**A release says which changes close a security problem.** Its notes on GitHub begin with them, in the same words as the
+red notice in the panel ([#259](https://github.com/sokmo-io/sokmo/issues/259)).
+
+**A page instead of nothing while the panel restarts.** The web server says that Sokmo is not answering yet, tries again every
+5 seconds, and names the command to look with. An installation or an update puts it in place
+([#1062](https://github.com/sokmo-io/sokmo/issues/1062)).
+
+**Small faults from the rehearsal.** The Diary no longer marks a request in amber, and says "asked to" instead of "provisioned".
+Password managers leave the fields for storage keys and tokens alone. "What changed" no longer mixes two servers of one name
+([#1061](https://github.com/sokmo-io/sokmo/issues/1061)).
+
+**A deploy says what really happens.** The live release, deployed again, no longer reads as the first deploy of the site
+([#1056](https://github.com/sokmo-io/sokmo/issues/1056)). The dialog of a PHP site says that Sokmo tries the release first
+([#1057](https://github.com/sokmo-io/sokmo/issues/1057)).
+
+**A server at Google Cloud gets a short name.** Its host name holds the zone and the project. Sokmo now takes only the first
+part, such as `web-1` ([#1059](https://github.com/sokmo-io/sokmo/issues/1059)).
 
 **Every command of the agent is in one table.** [Commands of the agent](docs/agent-commands.md) says who calls each one,
 what it changes and checks on the server, and whether it is safe to send twice. A test compares it with the code

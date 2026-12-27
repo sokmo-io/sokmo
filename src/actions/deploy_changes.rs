@@ -11,7 +11,6 @@ use serde::Serialize;
 use serde_json::Value;
 use sokmo_mcp::{EnvKey, EnvType};
 
-use crate::actions::deployments::DEPLOY_STEPS;
 use crate::actions::{deployments, environments, php_extensions, php_settings, what_changed};
 use crate::models::{
     ActorType, AuditLog, CommitSource, Deployment, DeploymentChange, DeploymentStep, FileCounts, GitHubApp, KeyChange,
@@ -45,7 +44,8 @@ pub async fn note(github: &GitHub, deployment_id: u64) -> laravel::Result<()> {
         .load((Deployment::site, Deployment::release, Deployment::previous_release))
         .await?;
     let until = deployment.finished_at.unwrap_or(deployment.updated_at);
-    let settings = match live_before(&deployment).await? {
+    let live_since = last_live(&deployment).await?.and_then(|last| last.finished_at);
+    let settings = match live_since {
         Some(since) => settings(&deployment.site, since, until).await?,
         None => SettingFacts::default(),
     };
@@ -66,30 +66,40 @@ pub async fn note(github: &GitHub, deployment_id: u64) -> laravel::Result<()> {
     Ok(())
 }
 
-/// When the site last got a release before this deploy.
-async fn live_before(deployment: &Deployment) -> laravel::Result<Option<Timestamp>> {
-    let last = Deployment::query()
+/// The deploy that last put a release live before this one.
+async fn last_live(deployment: &Deployment) -> laravel::Result<Option<Deployment>> {
+    Deployment::query()
         .filter(Deployment::site_id.eq(deployment.site_id) & Deployment::id.lt(deployment.id))
         .filter(Deployment::worked())
         .order_by(Deployment::id.desc())
         .first()
-        .await?;
-    Ok(last.and_then(|last| last.finished_at))
+        .await
 }
 
-/// A deploy fetches a release; a rollback uses one that the server still has.
-pub fn is_rollback(steps: &[DeploymentStep]) -> bool {
-    !steps.is_empty() && !steps.iter().any(|step| step.key == DEPLOY_STEPS[0].0)
+/// Whether an earlier deploy put a release live, or may have done so before it was cut off. A lost worker leaves a
+/// failed step without a duration, and may have switched before it could say so.
+pub async fn something_was_live(deployment: &Deployment) -> laravel::Result<bool> {
+    let switched = db::raw!(
+        "EXISTS (SELECT 1 FROM deployment_steps AS step
+                 WHERE step.deployment_id = deployments.id
+                   AND (step.key = 'switch' AND step.status IN ('running', 'ok', 'failed')
+                        OR step.status = 'failed' AND step.duration_ms IS NULL))"
+    );
+    Deployment::query()
+        .filter(Deployment::site_id.eq(deployment.site_id) & Deployment::id.lt(deployment.id))
+        .filter(Deployment::worked() | switched)
+        .exists()
+        .await
 }
 
 async fn commits(github: &GitHub, deployment: &Deployment) -> laravel::Result<Comparison> {
     let steps = deployment.steps().get().await?;
     let (site, release) = (&deployment.site, &deployment.release);
     let nothing = |source| Ok(Comparison::nothing(source));
-    if is_rollback(&steps) {
+    if deployments::is_rollback(&steps) {
         return nothing(CommitSource::Rollback);
     }
-    let Some(before) = deployment.previous_release.as_ref() else {
+    let Some(before) = deployment.release_before() else {
         return nothing(CommitSource::First);
     };
     if before.sha == release.sha {

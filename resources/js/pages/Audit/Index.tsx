@@ -88,9 +88,6 @@ function resultTone(result: string): Tone {
     if (value === 'rolled_back' || value === 'rolled back') {
         return 'done';
     }
-    if (value === 'queued' || value === 'running') {
-        return 'warn';
-    }
     return 'neutral';
 }
 
@@ -566,7 +563,12 @@ function sentence(entry: AuditEntry): string {
     if (kind === 'failed') {
         return `tried to ${known.tried(target)}${over}.`;
     }
-    return `${known.done(target)}${over}.`;
+    const done = known.done(target);
+    // The entry says what somebody asked for. Another one says how it ended.
+    if (['queued', 'started'].includes(entry.result) && !done.startsWith('asked ')) {
+        return `asked to ${known.tried(target)}${over}.`;
+    }
+    return `${done}${over}.`;
 }
 
 const targetPaths: Record<string, string> = {

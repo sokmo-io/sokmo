@@ -233,6 +233,7 @@ jobs:
                   TAG: ${{ github.ref_name }}
               run: |
                   flags=()
+                  security=$(bash source/scripts/security-releases.sh notes "$TAG")
                   case "$TAG" in *-*) flags+=(--prerelease) ;; esac
                   if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
                       gh release upload "$TAG" dist/sokmo-linux-x86_64.tar.gz \
@@ -242,7 +243,7 @@ jobs:
                       gh release create "$TAG" dist/sokmo-linux-x86_64.tar.gz \
                           dist/sokmo-linux-x86_64.cdx.json dist/SHA256SUMS dist/SHA256SUMS.sig \
                           --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "Sokmo $TAG" \
-                          --generate-notes "${flags[@]}"
+                          --generate-notes --notes "$security" "${flags[@]}"
                   fi
                   # "Latest" is the highest panel version: not a prerelease, an older patch or the agent.
                   newest=$({ echo "$TAG"; gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 \

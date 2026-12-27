@@ -314,7 +314,7 @@ These follow `docs/deployment.md` in laravel-rust 0.5.0 and go.laravel.com 0.4.0
 - Step 2 also checks the PHP version and the extensions the release needs, refuses links that lead out of the site, opens `public/` to the web server, and makes the first `APP_KEY` without the app.
 - Step 3 runs `migrate --force`, `optimize` and `storage:link`, for up to 15, 5 and 5 minutes. The agent runs each as the site's user, in the sandbox of its scheduler. `migrate` never reads a cached configuration: when the live release is deployed again, its cache still has the settings of before. `optimize` then replaces that cache in one move. Compiled views are in the release, not in the shared `storage`.
 - Between step 3 and step 4 the new release has to answer beside the live one (`try_release`, agent 0.16.0 or later). The agent starts a second PHP-FPM on a socket of its own, as the site's user and with the same sandbox, and asks `/up` there until it answers `200` three times in a row. Bad answers may go on for 15 seconds; a good one may take 10 seconds each time. The workers and the scheduler do not run in a trial. A release that fails gets the mark `.sokmo-not-live`, nothing is switched, and there is no rollback. A lost connection or an unreadable answer also stops the deploy, but gives no mark, because a mark lets a later deploy delete the release. The trial does not count, with a line in the log, when the server has less than 90 MB of free memory, when the second PHP-FPM does not start, or when the kernel ends it for its memory. Steps 4 to 9 stay as they are, because only they prove the public address, the workers and the live PHP-FPM.
-- Step 5 restarts the workers. PHP-FPM reads the new release from the next request on, and reloads after step 7 to empty its cache of older ones. If that reload fails, the deploy shows a warning.
+- Step 5 restarts the workers. PHP-FPM reads the new release from the next request on, and reloads after step 7 to empty its cache of older ones. If that reload fails, the deploy shows a warning. If PHP could not start again with the release, the deploy goes back.
 - A rollback runs `optimize` again before it reloads. One that a person starts also repeats the check and tries the release first; when that fails, the live release stays. Saving the environment with a restart does the same: `optimize`, then a reload.
 
 When a deploy is cut off, nobody knows which release is live. The job `deployments.check_live_release` then reads where `current` points and the working folder of the web process and the workers. A part that still runs another release restarts once. If that does not help, `sites.running_release` keeps the folder, the site page says it, and the job looks again every five minutes. On a PHP site only the workers count.
@@ -323,7 +323,7 @@ The web server stops gracefully on `SIGTERM`. `SERVER_SHUTDOWN_TIMEOUT` defaults
 
 ## Panel internals
 
-- **Long operations** are queued jobs. Setting up a server and deploying a site are made of steps, and each step is an SSH command. When the panel stops in the middle, the run does not go on by itself. 100 minutes after its start a deploy is marked as failed, and a person starts it again. A server setup is marked as failed after about three hours, and then offers **Retry**.
+- **Long operations** are queued jobs. Setting up a server and deploying a site are made of steps, and each step is an SSH command. When the panel stops in the middle, the run does not go on by itself. 100 minutes after its start a deploy is marked as failed. Sokmo then asks the server which release is live, and a person starts the deploy again. A server setup is marked as failed after about three hours, and then offers **Retry**.
 - **Live output:** the job reads output as it arrives and saves it in the log of the step. The page asks for it every 2 seconds while the deploy runs.
 - **Logs of sites and servers:** see [Live logs](#live-logs).
 - **Secrets:** SSH keys and `.env` contents are encrypted with the panel's `APP_KEY`.
@@ -344,7 +344,7 @@ A page grew too large when it decided things that have nothing to do with each o
 | Resource | `src/http/resources/`, one module for each subject | Turns a model into what the page may see. When a list needs more than its models, a `list` or `load` beside the struct reads that for all rows in one question |
 | Action | `src/actions/` | Changes something, with its locks and its transaction. A job and a handler call the same one |
 
-The limits of `scripts/check-size.mjs` are a warning, not a goal. Two parts that always change together are one part, and a
+The limits of `scripts/check-size.mjs` and `scripts/check-ways.mjs` are a warning, not a goal. Two parts that always change together are one part, and a
 list of types or a table of rules may be long.
 
 ### Live logs

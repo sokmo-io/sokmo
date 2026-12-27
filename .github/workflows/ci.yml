@@ -76,6 +76,9 @@ jobs:
             - name: Lint
               run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
+            - name: No function gets more complicated
+              run: node scripts/check-ways.mjs rust
+
             - name: Test
               run: cargo test --workspace --locked
 
@@ -131,7 +134,9 @@ jobs:
               run: npm run check
 
             - name: Nothing large grows
-              run: node scripts/check-size.mjs
+              run: |
+                  node scripts/check-size.mjs
+                  node scripts/check-ways.mjs pages
 
             - name: Test pages
               run: npx vp test run

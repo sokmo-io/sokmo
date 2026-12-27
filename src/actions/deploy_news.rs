@@ -9,7 +9,7 @@ use laravel::model::{create, update};
 use laravel::prelude::*;
 use serde_json::json;
 
-use super::deployments::DEPLOY_STEPS;
+use super::deployments;
 use crate::models::{
     ActorType, AuditLog, Deployment, DeploymentStatus, DeploymentStep, Release, Site, SiteStatus, StepStatus,
 };
@@ -64,7 +64,7 @@ pub async fn tell(id: u64, stopped: Option<Stopped>) -> laravel::Result<()> {
         let site = Site::find_or_fail(deployment.site_id).await?;
         let release = Release::find_or_fail(deployment.release_id).await?;
         let steps = deployment.steps().order_by(DeploymentStep::position).get().await?;
-        let is_rollback = !steps.iter().any(|step| step.key == DEPLOY_STEPS[0].0);
+        let is_rollback = deployments::is_rollback(&steps);
         let Stopped { step, reason } = stopped.unwrap_or_else(|| Stopped::read(&steps));
         create!(AuditLog {
             team_id: deployment.team_id,

@@ -1279,6 +1279,7 @@ export interface DeployChanges {
         | 'rollback'
         | 'older'
         | 'rewritten'
+        | 'unsure'
         | 'not_github'
         | 'not_found'
         | 'missing';
@@ -1294,6 +1295,8 @@ export interface DeployChanges {
     migrations: DeployMigrations;
     compare_url: string | null;
     before: { sha: string; message: string; deployment: PublicId | null; live_ms: number | null } | null;
+    /** No release was live before it. Without `before` too, Sokmo does not know which one was. */
+    nothing_before: boolean;
     live: boolean;
     live_from: Timestamp | null;
     live_until: Timestamp | null;

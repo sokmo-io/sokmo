@@ -7,7 +7,7 @@ use laravel::str::Uuid;
 use laravel::time::{Dates, Timestamp};
 use serde::Serialize;
 
-use crate::actions::deploy_changes::Migrations;
+use crate::actions::deploy_changes::{Migrations, something_was_live};
 use crate::models::{
     CommitSource, DeployCommit, Deployment, DeploymentChange, DeploymentStep, FileCounts, KeyFact, PhpFact, Site,
 };
@@ -23,6 +23,8 @@ enum Source {
     Pending,
     /// A deploy from before Sokmo kept the list.
     Unknown,
+    /// Something was live before it, and Sokmo did not know which release.
+    Unsure,
     #[serde(untagged)]
     Known(CommitSource),
 }
@@ -40,6 +42,8 @@ pub struct DeployChanges {
     /// The same comparison on GitHub.
     compare_url: Option<String>,
     before: Option<Before>,
+    /// No release was live before it. Without this and without `before`, Sokmo does not know which one was.
+    nothing_before: bool,
     /// Whether visitors get this release now.
     live: bool,
     live_from: Option<Timestamp>,
@@ -101,7 +105,12 @@ impl DeployChanges {
         let waits = deployment
             .finished_at
             .is_some_and(|at| at.plus(LIST_MINUTES.minutes()) > laravel::now().timestamp());
+        let nothing_before = before.is_none() && !something_was_live(deployment).await?;
         let source = match &noted {
+            Some(noted) if noted.source == CommitSource::First && deployment.was_live => {
+                Source::Known(CommitSource::Same)
+            }
+            Some(noted) if noted.source == CommitSource::First && !nothing_before => Source::Unsure,
             Some(noted) => Source::Known(noted.source),
             None if waits => Source::Pending,
             None => Source::Unknown,
@@ -129,6 +138,7 @@ impl DeployChanges {
             migrations: Migrations::of(steps),
             compare_url,
             before: before.map(|(before, _)| before),
+            nothing_before,
             live,
             live_from: deployment.finished_at,
             live_until,
@@ -171,7 +181,7 @@ async fn next(deployment: &Deployment) -> laravel::Result<Option<Deployment>> {
 
 /// The release from before, and when it went live.
 async fn before(deployment: &Deployment) -> laravel::Result<Option<(Before, Option<Timestamp>)>> {
-    let Some(release) = deployment.previous_release.as_ref() else {
+    let Some(release) = deployment.release_before() else {
         return Ok(None);
     };
     let put_live = Deployment::query()

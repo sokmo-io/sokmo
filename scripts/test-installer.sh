@@ -31,6 +31,11 @@ check_worker worker 'high --concurrency=2' 21900
 check_worker maintenance 'maintenance --concurrency=4' 21900
 check_worker background 'default,background --concurrency=8' 6900
 
+# The page for a panel that is away stands inside the web server's own file.
+[[ $(away_page) == '<!doctype html>'*'Sokmo is not answering yet'*'</html>' && $(away_page) != *[\`\'\$\{\}]* ]]
+grep -Fq "return 200 '$(away_page)';" <(domain=panel.example.com port=8000 nginx_site)
+grep -Fq "respond \`$(away_page)\` {err.status_code}" <(domain=panel.example.com port=8000 caddy_site)
+
 # The updater: its files, and the units that systemd starts for the panel. Needs GNU mv, which macOS lacks.
 if mv --version >/dev/null 2>&1; then
     install() {

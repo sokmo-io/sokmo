@@ -77,7 +77,7 @@ never in an alert. You choose [which alerts](notifications.md) a channel gets.
 | `nginx.org` | Questions for Nginx and its key | The same | Only on servers with Nginx |
 | `packages.sury.org` | Questions for PHP | The same | Only on servers with PHP |
 | Let's Encrypt, at `acme-v02.api.letsencrypt.org` | The domains that need a certificate, and `SOKMO_ACME_EMAIL` if you set it. With Caddy, ZeroSSL gets the same when Let's Encrypt refuses. Certificates are public, so anybody can read the names in them | For each new domain, and to renew | A site with HTTPS needs it |
-| GitHub | The build of your site, from an address that GitHub gives for a short time | Each deploy | It cannot be turned off: it is how a site gets a new release |
+| GitHub | The build of your site, or its code when the server builds it, from an address that GitHub gives for a short time | Each deploy | It cannot be turned off: it is how a site gets a new release |
 | Your backup storage | The backup, locked with the key of your team before it leaves the server. For a restore or a restore test the server gets it back | On your schedule | Turn off the schedule |
 
 The agent opens no other connections, except to a database server of yours that a site uses. Your own apps make theirs,

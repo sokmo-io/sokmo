@@ -49,7 +49,7 @@ curl -fsSL https://sokmo.io/install.sh | sudo bash
 3. The site switches to the new release.
 4. Sokmo requests the health check path (`/up` by default) on the server itself, then at the public address of the site.
 
-If the health check fails, Sokmo restores the previous release, unless the server itself has a problem, such as a full disk. A rollback does not reverse database migrations, so write them to work with the previous release as well.
+If the health check fails, Sokmo restores the previous release, unless the server itself has a problem, such as a full disk, or the new release works and only the way to it is broken, such as a DNS record that leads elsewhere. A rollback does not reverse database migrations, so write them to work with the previous release as well.
 
 ## Limitations
 

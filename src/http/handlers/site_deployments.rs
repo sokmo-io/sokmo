@@ -249,6 +249,7 @@ pub async fn show(
         "repeated": release_id.is_some_and(|id| repeated.contains(&id)),
         "live_id": site.current_release_id,
         "builds_on": if on_server { "server" } else { "github" },
+        "tries_first": deployments::tries_first(&site.server, &site),
         "redeploy": !on_server && release_id.is_some() && release_id == site.current_release_id,
         // A new release, which can differ from the live one: other commands, another PHP.
         "rebuild": on_server && live == Some(&sha),

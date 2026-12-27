@@ -20,6 +20,9 @@ pub struct Deployment {
     pub release_id: u64,
     /// The release the site served before; a failed deploy rolls back to it...
     pub previous_release_id: Option<u64>,
+    /// Its release was live already when it was queued. Then it has no previous release to go back to.
+    #[default]
+    pub was_live: bool,
     pub trigger: Trigger,
     /// The GitHub build that started it, unique per site; empty for a manual or MCP deploy.
     pub github_run_id: Option<u64>,
@@ -95,6 +98,12 @@ impl Deployment {
     /// Its release works and stays live. Only the way of the visitors was broken.
     pub fn out_of_reach(&self) -> bool {
         self.cause.as_deref() == Some(OUT_OF_REACH)
+    }
+
+    /// The release that visitors had before it, if Sokmo knew it.
+    pub fn release_before(&self) -> Option<&Release> {
+        let live = self.was_live.then_some(&*self.release);
+        self.previous_release.as_ref().or(live)
     }
 
     /// Its release worked, whether visitors reached it or not.
