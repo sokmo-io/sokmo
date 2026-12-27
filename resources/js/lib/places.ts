@@ -204,19 +204,24 @@ export interface Place {
     country?: Country;
 }
 
+/** Somebody can type any region, also `constructor`. */
+function own<T>(table: Record<string, T>, key: string): T | undefined {
+    return Object.hasOwn(table, key) ? table[key] : undefined;
+}
+
 /** Where a provider's region is. */
 export function placeOf(provider: string, region: string | null | undefined): Place | null {
     const code = region?.trim().toLowerCase();
     if (!code) return null;
     // A zone is a region with a letter behind it: `eu-central-1a`, `europe-west3-c`.
     const zoneless = code.replace(/(\d)-?[a-z]$/, '$1');
-    const known = regions[provider];
-    const city = known ? (known[code] ?? known[zoneless]) : undefined;
+    const known = own(regions, provider);
+    const city = known ? (own(known, code) ?? own(known, zoneless)) : undefined;
     const found =
         city ??
         code
             .split('-')
-            .map((part) => cities[part.replace(/\d+$/, '')])
+            .map((part) => own(cities, part.replace(/\d+$/, '')))
             .find(Boolean);
     if (!found) return { city: code, name: code };
     const [name, country] = found;

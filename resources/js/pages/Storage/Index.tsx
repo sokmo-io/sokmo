@@ -1,6 +1,6 @@
 import { tile } from '@/components/Tile';
 import { router, useForm } from '@inertiajs/react';
-import { useRef, useState, type ComponentPropsWithRef, type FormEvent } from 'react';
+import { useRef, useState, type ComponentPropsWithRef, type FormEvent, type ReactNode } from 'react';
 
 import { ActionBar } from '@/components/ActionBar';
 import { Button } from '@/components/Button';
@@ -10,20 +10,20 @@ import { EmptyState, EmptyStateAction } from '@/components/EmptyState';
 import { Field, TextInput } from '@/components/Field';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { NextStep } from '@/components/FirstRun';
-import { Icon } from '@/components/Icon';
-import { Pencil, Plus, Trash } from '@/components/icons';
-import { Menu } from '@/components/Menu';
+import { ChevronRight, Plus } from '@/components/icons';
 import { PageHeader } from '@/components/PageHeader';
 import { PasswordInput } from '@/components/PasswordInput';
 import { Fact, Facts, PhoneRow } from '@/components/Phone';
 import { StatusPill } from '@/components/Badge';
+import { StorageMark } from '@/components/StorageMark';
 import { Time } from '@/components/Time';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { useShownBusy } from '@/hooks/useShownBusy';
 import { useRoomy } from '@/hooks/useWide';
 import { Context, FormLayout } from '@/layouts/FormLayout';
 import { cn } from '@/lib/cn';
-import { formatList, formatNumber, plural, pluralWord } from '@/lib/format';
+import { formatBytes, formatList, formatNumber, plural, pluralWord } from '@/lib/format';
+import { storageOf } from '@/lib/storages';
 import { compact } from '@/lib/validate';
 import type { StorageConnection } from '@/types/models';
 import type { StorageIndexPageProps } from '@/types/pages';
@@ -105,13 +105,7 @@ export default function StorageIndex({ connections, can_manage }: StorageIndexPa
                                     )
                                 }
                             />
-                            <ul
-                                className={
-                                    roomy
-                                        ? 'flex flex-col px-2 pb-2'
-                                        : 'divide-y divide-line-muted border-t border-line'
-                                }
-                            >
+                            <ul className="divide-y divide-line-muted border-t border-line">
                                 {connections.map((connection) => (
                                     <ConnectionRow
                                         key={connection.id}
@@ -176,8 +170,10 @@ function ConnectionRow({
                 setBusy(kind);
                 setError(null);
             },
-            onError: (errors: Record<string, string>) =>
-                setError(Object.values(errors)[0] ?? 'That didn’t work. Try again.'),
+            onError: (errors: Record<string, string>) => {
+                setError(Object.values(errors)[0] ?? 'That didn’t work. Try again.');
+                setOpen(true);
+            },
             onFinish: () => {
                 setBusy(null);
                 setRemoving(false);
@@ -185,40 +181,16 @@ function ConnectionRow({
         };
     }
 
-    const mark = (
-        <span
-            aria-hidden="true"
-            className={cn(
-                tile.sm,
-                'border',
-                failed ? 'border-transparent bg-danger-muted text-danger-fg' : 'border-line bg-raised text-fg-2',
-            )}
-        >
-            <Icon name="backup" size={16} />
-        </span>
-    );
-    const chip = (
-        <StatusPill tone={!connection.tested_at ? 'neutral' : failed ? 'bad' : 'ok'}>
-            {!connection.tested_at ? 'Not tested' : failed ? 'Failed' : 'Works'}
-        </StatusPill>
-    );
-    const bucket = connection.bucket + (connection.prefix ? `/${connection.prefix}` : '');
-    const test = (
-        <Button
-            size={roomy ? 'sm' : 'md'}
-            variant={roomy ? 'default' : 'primary'}
-            onClick={() => router.post(`${BASE}/${connection.id}/test`, {}, options('test'))}
-            loading={busy === 'test'}
-            loadingText="Testing"
-            disabled={busy === 'remove'}
-        >
-            Test connection
-        </Button>
-    );
+    // One dialog at a time: a no leads back to the details.
+    function keep() {
+        setRemoving(false);
+        setOpen(true);
+    }
+
     const question = canManage && (
         <Dialog
             open={removing}
-            onClose={() => setRemoving(false)}
+            onClose={keep}
             locked={busy !== null}
             title={`Remove ${connection.name}?`}
             description={
@@ -227,7 +199,7 @@ function ConnectionRow({
                     : 'Files in the bucket stay. Sites that use it keep working, because the keys are in their own .env. To end their access, delete the key at your storage service.'
             }
         >
-            <ActionBar cancel={() => setRemoving(false)} busy={busy !== null} focusCancel>
+            <ActionBar cancel={keep} busy={busy !== null} focusCancel>
                 {connection.backups > 0 ? (
                     <Button href="/backups" variant="primary">
                         Open Backups
@@ -246,135 +218,166 @@ function ConnectionRow({
         </Dialog>
     );
 
-    if (!roomy) {
-        return (
-            <li>
+    const chip = (
+        <StatusPill tone={!connection.tested_at ? 'neutral' : failed ? 'bad' : 'ok'}>
+            {!connection.tested_at ? 'Not tested' : failed ? 'Failed' : 'Works'}
+        </StatusPill>
+    );
+    const bucket = connection.bucket + (connection.prefix ? `/${connection.prefix}` : '');
+    const storage = storageOf(connection.endpoint, connection.region);
+    const service = storage.place ? `${storage.name}, ${storage.place}` : storage.name;
+    const { what, more } = holds(connection);
+    const mark = (
+        <span
+            aria-hidden="true"
+            className={cn(roomy ? tile.lg : tile.md, 'border border-line-strong bg-subtle text-fg-2')}
+        >
+            <StorageMark endpoint={connection.endpoint} size={roomy ? 20 : 18} />
+        </span>
+    );
+    const tested = connection.tested_at && <Time at={connection.tested_at} />;
+
+    return (
+        <li>
+            {roomy ? (
+                <button
+                    type="button"
+                    aria-haspopup="dialog"
+                    onClick={() => setOpen(true)}
+                    className="focus-inset flex w-full cursor-pointer items-center gap-4 px-4 py-4 text-left transition-colors duration-[120ms] hover:bg-hover"
+                >
+                    {mark}
+                    <span className="flex min-w-0 flex-[3_1_0] flex-col gap-0.5">
+                        <span className="text-[13px] leading-5 font-semibold [overflow-wrap:anywhere] text-fg">
+                            {connection.name}
+                        </span>
+                        <span className="text-[12.5px] leading-[18px] [overflow-wrap:anywhere] text-fg-2">
+                            {service}
+                        </span>
+                        <span className="font-mono text-[11px] leading-4 [overflow-wrap:anywhere] text-fg-muted">
+                            {bucket}
+                        </span>
+                    </span>
+                    <span className="flex min-w-0 flex-[2_1_0] flex-col gap-0.5">
+                        <span className="text-[12.5px] leading-[18px] font-medium [overflow-wrap:anywhere] text-fg">
+                            {what}
+                        </span>
+                        <span className="nums text-[11.5px] leading-4 [overflow-wrap:anywhere] text-fg-muted">
+                            {more}
+                        </span>
+                    </span>
+                    <span className="flex w-24 shrink-0 flex-col items-start gap-1 text-[11.5px] leading-4 text-fg-muted">
+                        {chip}
+                        {tested}
+                    </span>
+                    <ChevronRight size={16} aria-hidden="true" className="shrink-0 text-fg-subtle" />
+                </button>
+            ) : (
                 <PhoneRow
                     lead={mark}
                     title={connection.name}
-                    line={bucket}
-                    end={connection.tested_at && <Time at={connection.tested_at} mode="short" />}
-                    lineEnd={chip}
+                    end={chip}
+                    line={what}
+                    lineEnd={connection.tested_at && <Time at={connection.tested_at} mode="short" />}
                     onClick={() => setOpen(true)}
                 />
-                <Dialog
-                    open={open}
-                    onClose={() => setOpen(false)}
-                    title={connection.name}
-                    description={bucket}
-                    closeButton
-                >
-                    <div
-                        aria-live="polite"
-                        aria-busy={busy === 'test' || undefined}
-                        className={cn('flex flex-col gap-3 transition-opacity duration-150', testing && 'opacity-60')}
-                    >
-                        {failed && (
-                            <p className="text-[13px] [overflow-wrap:anywhere] text-danger-fg">
-                                {connection.test_error}
-                            </p>
-                        )}
-                        <Facts>
-                            <Fact name="Last test">
-                                <span className="inline-flex items-center gap-2">
-                                    {connection.tested_at && <Time at={connection.tested_at} />} {chip}
-                                </span>
-                            </Fact>
-                            <Fact name="Endpoint">{connection.endpoint}</Fact>
-                            <Fact name="Region">{connection.region}</Fact>
-                            {connection.key_hint && <Fact name="Key">{connection.key_hint}</Fact>}
-                            {connection.backups > 0 && <Fact name="Backups">{formatNumber(connection.backups)}</Fact>}
-                        </Facts>
-                    </div>
-                    <FormAlert messages={[error]} />
-                    {canManage && (
-                        <div className="flex flex-wrap justify-end gap-2">
-                            <Button variant="danger" disabled={busy !== null} onClick={() => setRemoving(true)}>
-                                Remove
-                            </Button>
-                            <Button
-                                variant="default"
-                                disabled={busy !== null}
-                                onClick={() => {
-                                    setOpen(false);
-                                    onEdit();
-                                }}
-                            >
-                                Edit
-                            </Button>
-                            {test}
-                        </div>
-                    )}
-                </Dialog>
-                {question}
-            </li>
-        );
-    }
-
-    return (
-        <li
-            aria-labelledby={`storage-${connection.id}`}
-            className="ui-lift relative flex flex-col gap-2.5 rounded-md px-2 py-3 hover:bg-hover [&+&]:before:absolute [&+&]:before:inset-x-2 [&+&]:before:top-0 [&+&]:before:h-px [&+&]:before:bg-line"
-        >
-            <div className="flex flex-wrap items-start gap-x-3 gap-y-3">
-                {mark}
-                <div className="flex min-w-0 flex-[1_1_240px] flex-col gap-[3px]">
-                    <h3
-                        id={`storage-${connection.id}`}
-                        className="min-w-0 text-[12.5px] font-semibold [overflow-wrap:anywhere]"
-                    >
-                        {connection.name}
-                    </h3>
-                    <span className="font-mono text-[11px] text-fg-2 [overflow-wrap:anywhere]">{bucket}</span>
-                    <span className="flex flex-wrap gap-x-3 font-mono text-[11px] text-fg-subtle">
-                        <span className="min-w-0 [overflow-wrap:anywhere]">{connection.endpoint}</span>
-                        <span className="min-w-0 [overflow-wrap:anywhere]">{connection.region}</span>
-                        {connection.key_hint && <span>key {connection.key_hint}</span>}
-                        {connection.backups > 0 && <span>{plural(connection.backups, 'backup')}</span>}
-                    </span>
-                </div>
-                {canManage && (
-                    <div className="ml-auto flex items-center justify-end gap-2">
-                        <Menu
-                            label={`More actions for ${connection.name}`}
-                            items={[
-                                { label: 'Edit', icon: Pencil, onSelect: onEdit, disabled: busy !== null },
-                                {
-                                    label: 'Remove',
-                                    icon: Trash,
-                                    onSelect: () => setRemoving(true),
-                                    danger: true,
-                                    disabled: busy !== null,
-                                },
-                            ]}
-                        />
-                        {test}
-                    </div>
-                )}
-            </div>
-
-            {/* The last answer stays until the new one is there; the button says that a test runs. */}
-            <div
-                aria-live="polite"
-                aria-busy={busy === 'test' || undefined}
-                className={cn('flex flex-col gap-1 transition-opacity duration-150 sm:pl-10', testing && 'opacity-60')}
+            )}
+            <Dialog
+                open={open}
+                onClose={() => setOpen(false)}
+                title={connection.name}
+                description={service}
+                closeButton
             >
-                <p className="flex min-h-[22px] flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[11px] text-fg-subtle">
-                    {chip}
-                    {connection.tested_at && <Time at={connection.tested_at} />}
-                </p>
-                {failed && (
-                    <p className="text-[12px] leading-normal text-danger-fg [overflow-wrap:anywhere]">
-                        {connection.test_error}
-                    </p>
+                <div
+                    aria-live="polite"
+                    aria-busy={busy === 'test' || undefined}
+                    className={cn('flex flex-col gap-3 transition-opacity duration-150', testing && 'opacity-60')}
+                >
+                    {failed && (
+                        <p className="text-[13px] [overflow-wrap:anywhere] text-danger-fg">{connection.test_error}</p>
+                    )}
+                    <Facts>
+                        <Fact name="Last test">
+                            <span className="inline-flex items-center gap-2">
+                                {tested} {chip}
+                            </span>
+                        </Fact>
+                        <Fact name="Holds">
+                            {what}
+                            {more && <span className="nums block text-[12px] text-fg-muted">{more}</span>}
+                        </Fact>
+                        <Fact name="Bucket">{bucket}</Fact>
+                        <Fact name="Endpoint">{connection.endpoint}</Fact>
+                        <Fact name="Region">{connection.region}</Fact>
+                        {connection.key_hint && <Fact name="Key">{connection.key_hint}</Fact>}
+                    </Facts>
+                </div>
+                <FormAlert messages={[error]} />
+                {canManage && (
+                    <div className="flex flex-wrap justify-end gap-2">
+                        <Button
+                            variant="danger"
+                            disabled={busy !== null}
+                            onClick={() => {
+                                setOpen(false);
+                                setRemoving(true);
+                            }}
+                        >
+                            Remove
+                        </Button>
+                        <Button
+                            variant="default"
+                            disabled={busy !== null}
+                            onClick={() => {
+                                setOpen(false);
+                                onEdit();
+                            }}
+                        >
+                            Edit
+                        </Button>
+                        <Button
+                            onClick={() => router.post(`${BASE}/${connection.id}/test`, {}, options('test'))}
+                            loading={busy === 'test'}
+                            loadingText="Testing"
+                            disabled={busy === 'remove'}
+                        >
+                            Test connection
+                        </Button>
+                    </div>
                 )}
-            </div>
-
-            <FormAlert messages={[error]} className="sm:ml-10" />
-
+            </Dialog>
             {question}
         </li>
     );
+}
+
+/** What is in a bucket, in one sentence and the facts to it. */
+function holds({ copies, sites, backups }: StorageConnection): { what: string; more: ReactNode } {
+    if (copies.sites > 0 || copies.panel) {
+        const whose = [copies.sites > 0 && plural(copies.sites, 'site'), copies.panel && 'Sokmo'].filter(Boolean);
+        return {
+            what: `Copies of ${whose.join(' and ')}`,
+            more: (
+                <>
+                    {formatBytes(copies.bytes)}
+                    {copies.newest && (
+                        <>
+                            , newest <Time at={copies.newest} mode="near" />
+                        </>
+                    )}
+                </>
+            ),
+        };
+    }
+    if (sites.length > 0) {
+        return {
+            what: `Used by ${plural(sites.length, 'site')}`,
+            more: sites.length > 2 ? `${sites[0]} and ${formatNumber(sites.length - 1)} more` : formatList(sites),
+        };
+    }
+    if (backups > 0) return { what: 'No finished copy', more: `${plural(backups, 'backup')} on the way in or out` };
+    return { what: 'Not used yet', more: 'For backups, or for the files of a site' };
 }
 
 function ConnectionDialog({ editing, onClose }: { editing: StorageConnection | 'new' | null; onClose: () => void }) {

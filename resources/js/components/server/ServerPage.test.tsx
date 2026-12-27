@@ -92,7 +92,7 @@ const backups: ServerBackups = {
     nights: { zone: 'UTC', dates: [], reasons: [] },
     summary: null,
     without_database: 1,
-    storage: [{ id: 'b', name: 'Backups', bucket: 'acme', prefix: null }],
+    storage: [{ id: 'b', name: 'Backups', endpoint: 'https://s3.example.com', bucket: 'acme', prefix: null }],
     backup_key: { public_key: 'age1example', downloaded_at: at },
     can_download_key: true,
     can_plan: true,

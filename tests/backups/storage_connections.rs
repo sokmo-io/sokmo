@@ -11,8 +11,8 @@ use std::time::Duration;
 use crate::support::s3::{ACCESS_KEY, BUCKET, FakeS3, Mode, REGION, SECRET_KEY, connection, local_storage};
 use app::jobs::PushEnvironment;
 use app::models::{
-    AuditLog, Backup, BackupDefault, BackupEvery, BackupPlan, BackupStatus, SetupStatus, Site, StorageConnection,
-    StorageKeys, Team, TeamRole, User,
+    AuditLog, Backup, BackupDefault, BackupEvery, BackupKind, BackupPlan, BackupStatus, BackupTrigger, PanelCopy,
+    SetupStatus, Site, StorageConnection, StorageKeys, Team, TeamRole, User,
 };
 use app::services::object_storage::{self, Place};
 use app::services::public_http::Resolver;
@@ -622,6 +622,11 @@ async fn attaching_writes_every_key_at_once_and_can_restart(app: Application) ->
         "diary.0.text",
         format!("attached the storage connection Backups to {}.", site.domain),
     );
+    app.get(PAGE)
+        .acting_as(&owner)
+        .await
+        .assert_inertia()
+        .equals("connections.0.sites", json!([site.domain]));
     let page = format!("/sites/{}", site.public_id);
     support::assert_page_hides(&app, &owner, &page, &[ACCESS_KEY, SECRET_KEY]).await;
     support::assert_page_hides(&app, &owner, &format!("{page}/environment"), &[ACCESS_KEY, SECRET_KEY])
@@ -852,8 +857,73 @@ async fn backups_do_not_begin_in_storage_whose_key_a_site_has(app: Application) 
     now().await.assert_redirect();
     storage()
         .await
-        .equals("connections.0.sites_with_key", json!(["blog.example.com"]));
+        .equals("connections.0.sites_with_key", json!(["blog.example.com"]))
+        // The key alone does not say that the site uses this bucket.
+        .has_count("connections.0.sites", 0);
     support::assert_page_hides(&world.app, &world.owner, PAGE, &[ACCESS_KEY, SECRET_KEY]).await;
+    Ok(())
+}
+
+/// A row of the Storage page says what its bucket holds.
+#[laravel::test]
+async fn a_bucket_says_what_it_holds(app: Application) -> laravel::Result<()> {
+    app.freeze_second();
+    let world = World::new(app).await?;
+    let holds = async |user: &User| {
+        let page = world.app.get(PAGE).acting_as(user).await.assert_inertia();
+        page.page().props["connections"][0]["copies"].clone()
+    };
+    let nothing = json!({ "sites": 0, "bytes": 0, "newest": null, "panel": false });
+    assert_eq!(holds(&world.owner).await, nothing);
+
+    let now = laravel::now().timestamp();
+    // The site had another main domain at the first copy.
+    let site = Some(world.site.id);
+    for (site_id, domain, bytes, status, age) in [
+        (site, "old.example.com", 4_000, BackupStatus::Succeeded, 9),
+        (site, "shop.example.com", 5_000, BackupStatus::Succeeded, 5),
+        (None, "removed.example.com", 1_000, BackupStatus::Succeeded, 7),
+        (site, "shop.example.com", 70_000, BackupStatus::Failed, 1),
+        (site, "shop.example.com", 70_000, BackupStatus::Expired, 2),
+    ] {
+        create!(Backup {
+            team_id: world.team.id,
+            site_id,
+            storage_connection_id: Some(world.connection.id),
+            kind: BackupKind::Database,
+            site_name: domain,
+            domain: domain,
+            database_name: "shop",
+            actor: "The schedule",
+            status,
+            trigger: BackupTrigger::Schedule,
+            public_key: "age1example",
+            bytes: Some(bytes),
+            started_at: Some(now.minus(age.hours())),
+        })
+        .await?;
+    }
+    create!(PanelCopy {
+        storage_connection_id: Some(world.connection.id),
+        trigger: BackupTrigger::Schedule,
+        actor: "Sokmo",
+        status: BackupStatus::Succeeded,
+        release: "v0.2.0",
+        bytes: Some(500),
+        started_at: Some(now.minus(6.hours())),
+    })
+    .await?;
+    let held = holds(&world.owner).await;
+    assert_eq!(
+        (&held["sites"], &held["bytes"], &held["panel"]),
+        (&json!(2), &json!(10_500), &json!(true))
+    );
+    assert_eq!(held["newest"], json!(now.minus(5.hours())));
+
+    // Another owner has a bucket of their own, and hears nothing of these.
+    let (other, team) = support::owner().await?;
+    connection(&team, "https://s3.example.com").await?;
+    assert_eq!(holds(&other).await, nothing);
     Ok(())
 }
 

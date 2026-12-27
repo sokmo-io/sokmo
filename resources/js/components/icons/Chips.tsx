@@ -20,6 +20,9 @@ import {
     SiContabo,
     SiHostinger,
     SiOvh,
+    SiBackblaze,
+    SiScaleway,
+    SiWasabi,
     SiDigitalocean,
     SiGo,
     SiGooglecloud,
@@ -54,6 +57,10 @@ const providers: Record<string, Brand> = {
     ovh: { name: 'OVHcloud', mark: SiOvh },
     alibaba: { name: 'Alibaba Cloud', mark: SiAlibabacloud },
     aws: { name: 'AWS', mark: Cloud },
+    backblaze: { name: 'Backblaze', mark: SiBackblaze },
+    cloudflare: { name: 'Cloudflare', mark: SiCloudflare },
+    scaleway: { name: 'Scaleway', mark: SiScaleway },
+    wasabi: { name: 'Wasabi', mark: SiWasabi },
     custom: { name: 'Own server', mark: Server },
 };
 const software: Record<string, Brand> = {
@@ -272,12 +279,12 @@ export function ProviderMark({
             focusable="false"
             size={size as IconSize}
             {...(branded ? { color: 'default' } : {})}
-            // OVHcloud's navy and UpCloud's violet disappear on a dark canvas: lift them there only.
+            // OVHcloud's navy and the violet of UpCloud and Scaleway disappear on a dark canvas: lift them there only.
             className={cn(
                 'shrink-0',
                 !branded && 'text-fg-2',
                 provider === 'ovh' && 'dark:brightness-[2.2]',
-                provider === 'upcloud' && 'dark:brightness-[1.8]',
+                (provider === 'upcloud' || provider === 'scaleway') && 'dark:brightness-[1.8]',
                 className,
             )}
         />

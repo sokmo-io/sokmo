@@ -59,7 +59,7 @@ use crate::jobs::SetUpSite;
 use crate::models::{
     AuditLog, Daemon, DaemonKind, Deployment, DeploymentStatus, DeploymentStep, GitHubApp, HealthCheck, KeptDatabase,
     OUT_OF_REACH, PULSE_LENGTH, Project, Runtime, Server, ServerComposer, ServerMetric, ServerPair, ServerStatus,
-    SetupStatus, Site, SiteDatabaseLogin, SitePolicy, SiteStatus, StorageConnection, Team, TeamRole, Trigger, User,
+    SetupStatus, Site, SiteDatabaseLogin, SitePolicy, SiteStatus, StorageOption, Team, TeamRole, Trigger, User,
     VisitorAnswer, short_sha, shown_teams,
 };
 use crate::support::writes::boxed_transaction;
@@ -995,7 +995,7 @@ pub async fn show(
             database_login_change => inertia::lazy(async move || PasswordChange::load(site_id).await),
             storage_connections => inertia::lazy(page.callback(async move |page| {
                 if matches!(tab, SiteTab::Environment) && page.can_manage().await? {
-                    StorageConnection::options(page.site.team_id).await
+                    StorageOption::for_site(page.site.team_id).await
                 } else {
                     Ok(Vec::new())
                 }

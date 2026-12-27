@@ -1510,6 +1510,10 @@ export interface StorageConnection {
     test_error: string | null;
     /** The backups kept there. While there are any, the endpoint and the bucket stay as they are. */
     backups: number;
+    /** The good copies there. `panel` says that Sokmo's own are among them. */
+    copies: { sites: number; bytes: number; newest: Timestamp | null; panel: boolean };
+    /** The domains of the sites with this bucket in their .env. */
+    sites: string[];
     /** The domains of the sites that have the key or the bucket of the backups in their .env. */
     sites_with_key: string[];
 }
@@ -1575,7 +1579,7 @@ export type NightState = 'saved' | 'tested' | 'failed' | 'missed' | 'running' | 
 /** The nightly copy of Sokmo itself. */
 export interface PanelCopyState {
     /** Null until it is turned on, and when its storage was removed. */
-    storage: { id: PublicId; name: string; bucket: string } | null;
+    storage: { id: PublicId; name: string; endpoint: string; bucket: string } | null;
     /** `release` is the version that a new server starts with, such as "v0.2.0". */
     last_good: { at: string; bytes: number | null; release: string } | null;
     /** One is on its way, or waits for its second try. */
@@ -1865,7 +1869,10 @@ export interface BackupKey {
 }
 
 /** A connection as a choice for backups. */
-export type StorageOption = Pick<StorageConnection, 'id' | 'name' | 'bucket' | 'prefix'>;
+export type StorageOption = Pick<StorageConnection, 'id' | 'name' | 'bucket' | 'prefix'> & {
+    /** Only on the Backups page, for the logo of the service. */
+    endpoint?: string;
+};
 
 /** A connection as a site's Environment tab offers it. */
 export type SiteStorage = StorageOption & {

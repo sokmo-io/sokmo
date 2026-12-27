@@ -26,6 +26,20 @@ The test of a connection opens a small upload in parts and throws it away. When 
 
 If your service supports it, also add a rule to the bucket that removes unfinished uploads after a few days. Sokmo removes its own, but it cannot do that when the panel is gone.
 
+## The files in your bucket
+
+The backups of a site are in the folder `sokmo/backups/shop.example.com/` of your bucket, inside the folder of the connection if you gave it one. Each name starts with the time in UTC and ends with `.dump.age` or `.sql.gz.age`. The end, `.age`, means that the file is locked with [age](https://age-encryption.org), a free and open program for encryption. A backup has the data of your app in it, so Sokmo locks it before it leaves the server. Your storage provider, or anybody who gets the file, cannot read it.
+
+It does not open with a double click. Only your key opens it:
+
+| File | Where it is | What it is |
+|---|---|---|
+| `….dump.age`, `….sql.gz.age` | In the bucket | A locked backup |
+| `sokmo-backup-key.txt` | With you | The key for the backups of the team |
+| `sokmo-recovery-file.txt` | With you | The key for the [copies of Sokmo itself](#sokmo-itself), and for the backups of the team |
+
+Keep the two apart: a key in the bucket opens everything beside it. To restore in the panel you need neither file. For a restore without the panel, see [Restore by hand](#restore-by-hand).
+
 ## Turn on a schedule
 
 Sites have no schedule until you turn it on.

@@ -124,7 +124,9 @@ function show(restore: Restore | null, more: Partial<SiteBackups> = {}) {
         can_download_key: true,
         code: 'acme/shop',
         app_key: 'saved',
-        storage: [{ id: 'one', name: 'Offsite', bucket: 'acme-files', prefix: null }],
+        storage: [
+            { id: 'one', name: 'Offsite', endpoint: 'https://s3.example.com', bucket: 'acme-files', prefix: null },
+        ],
         can_start: true,
         can_manage: true,
         ...more,

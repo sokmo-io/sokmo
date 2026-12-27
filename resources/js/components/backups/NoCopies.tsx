@@ -2,7 +2,8 @@ import type { ReactNode } from 'react';
 
 import { Card } from '@/components/Card';
 import { Icon } from '@/components/Icon';
-import { Cloud, Server } from '@/components/icons';
+import { Server } from '@/components/icons';
+import { StorageMark } from '@/components/StorageMark';
 
 import { StateTile } from '@/components/Tile';
 
@@ -37,6 +38,7 @@ export function NoCopies({
     from,
     what,
     to,
+    endpoint,
     toNote,
     lost,
     step,
@@ -47,6 +49,7 @@ export function NoCopies({
     what: string;
     /** The bucket, once there is one. */
     to: string | null;
+    endpoint?: string;
     toNote: string;
     lost: string;
     step: NextStep;
@@ -71,7 +74,7 @@ export function NoCopies({
                     <Place
                         picture={
                             <StateTile state={to === null ? 'todo' : 'plain'} large>
-                                <Icon name={Cloud} size={20} />
+                                <StorageMark endpoint={endpoint} />
                             </StateTile>
                         }
                         name={to ?? 'A safe place outside'}

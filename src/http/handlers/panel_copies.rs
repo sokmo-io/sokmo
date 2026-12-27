@@ -39,6 +39,7 @@ pub struct PanelCopyState {
 struct Place {
     id: Uuid,
     name: String,
+    endpoint: String,
     bucket: String,
 }
 
@@ -125,6 +126,7 @@ impl Place {
         Self {
             id: connection.public_id,
             name: connection.name.clone(),
+            endpoint: connection.endpoint.clone(),
             bucket: connection.bucket.clone(),
         }
     }
