@@ -12,7 +12,7 @@ use laravel::db::{self, Json};
 use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::str::Uuid;
-use laravel::time::Timestamp;
+use laravel::time::{Timestamp, ZonedDateTime};
 use laravel::validation::invalid;
 use serde_json::{Value, json};
 use sokmo_engine::database::DatabaseKind;
@@ -1376,23 +1376,33 @@ pub async fn move_along(resolver: &Resolver) -> laravel::Result<()> {
         .collect();
     for backup in unfinished {
         let backup_id = backup.id;
-        if backup.status != BackupStatus::Queued {
-            if backup.status != BackupStatus::Running || backup.store_after.is_none_or(|at| at <= now.timestamp()) {
-                FollowBackup { backup_id }.dispatch().await?;
-            }
-        } else if backup.site_id.is_none() || backup.server_id.is_none() {
-            let reason = "The site or its server was removed before the backup started.";
-            Box::pin(finish(resolver, backup_id, BackupStatus::Stopped, Some(reason))).await?;
-        } else if backup.trigger == BackupTrigger::Manual
-            && backup.created_at <= now.minus(GIVE_UP_HOURS.hours()).timestamp()
-        {
-            let reason = "It could not start for a day. Check the server, its deploys and its other backups.";
-            Box::pin(finish(resolver, backup_id, BackupStatus::Failed, Some(reason))).await?;
-        } else if backup.start_after.is_none_or(|at| at <= now.timestamp())
-            && !backup.server_id.is_some_and(|server| busy.contains(&server))
-        {
-            StartBackup { backup_id }.dispatch().await?;
+        // One backup's trouble must not keep the others waiting.
+        if let Err(error) = Box::pin(move_one(resolver, &backup, &busy, &now)).await {
+            tracing::error!(backup_id, %error, "could not go on with a backup");
         }
+    }
+    Ok(())
+}
+
+/// `busy` are the servers that worked on a backup when it was read, at `now`.
+async fn move_one(resolver: &Resolver, backup: &Backup, busy: &[u64], now: &ZonedDateTime) -> laravel::Result<()> {
+    let backup_id = backup.id;
+    if backup.status != BackupStatus::Queued {
+        if backup.status != BackupStatus::Running || backup.store_after.is_none_or(|at| at <= now.timestamp()) {
+            FollowBackup { backup_id }.dispatch().await?;
+        }
+    } else if backup.site_id.is_none() || backup.server_id.is_none() {
+        let reason = "The site or its server was removed before the backup started.";
+        Box::pin(finish(resolver, backup_id, BackupStatus::Stopped, Some(reason))).await?;
+    } else if backup.trigger == BackupTrigger::Manual
+        && backup.created_at <= now.minus(GIVE_UP_HOURS.hours()).timestamp()
+    {
+        let reason = "It could not start for a day. Check the server, its deploys and its other backups.";
+        Box::pin(finish(resolver, backup_id, BackupStatus::Failed, Some(reason))).await?;
+    } else if backup.start_after.is_none_or(|at| at <= now.timestamp())
+        && !backup.server_id.is_some_and(|server| busy.contains(&server))
+    {
+        StartBackup { backup_id }.dispatch().await?;
     }
     Ok(())
 }
