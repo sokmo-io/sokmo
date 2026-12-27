@@ -1,6 +1,6 @@
 use super::droplets::{self, Reporter};
 use super::found_programs::{self, FoundProgram};
-use super::{server_addresses, server_pairs};
+use super::{server_addresses, server_names, server_pairs};
 use crate::models::{
     AccessToken, ActorType, AuditLog, ClaimedKey, ConnectToken, Droplet, DropletState, POSTGRES_DEFAULT, Project,
     Provider, Server, ServerPair, ServerRole, ServerStatus, SshKey, Team, TeamRole, User, WebServer, parse_public_key,
@@ -962,8 +962,7 @@ pub(crate) async fn record(
     let tried = second.is_some() && second == server.second_ip_address;
     let port = i32::from(report.port());
     let name = if token.use_hostname {
-        let name = report.hostname.to_ascii_lowercase().replace(['.', '_'], "-");
-        name.trim_start_matches('-').chars().take(64).collect::<String>()
+        server_names::from_host(&report.hostname)
     } else {
         server.name.clone()
     };
