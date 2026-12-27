@@ -18,7 +18,7 @@ interface Part {
 }
 
 /** Its first card says one thing from all of these, so they have to be of one moment. */
-const answersOfNow = ['pulse', 'outage', 'answers_day'];
+const answersOfNow = ['site', 'pulse', 'outage', 'answers_day'];
 
 const parts: Record<SiteTab, Part> = {
     overview: {
@@ -30,7 +30,6 @@ const parts: Record<SiteTab, Part> = {
         follows: [
             ...answersOfNow,
             'uptime_days',
-            'site',
             'database_stopped',
             'what_changed',
             'where_it_stops',

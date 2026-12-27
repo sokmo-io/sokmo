@@ -42,11 +42,12 @@ export function changeFromUsual(now: number | null, usual: number | null, answer
 /** The newest ten minutes of all sites beside their last hour. A point is two minutes, and most need a good answer. */
 const NEWEST = 5;
 const LEAST_POINTS = 3;
-export function changeInHour({ typical, points }: AnswerTimes): AnswerChange | null {
+export function changeInHour({ points }: AnswerTimes): AnswerChange | null {
     const known = (some: typeof points) => some.flatMap((point) => (point.typical === null ? [] : [point.typical]));
     const newest = known(points.slice(-NEWEST));
-    const now = median(newest);
-    if (now === null || typical === null) return null;
+    // Both from the points: the middle of all answers in the hour is another number, even when nothing changed.
+    const [now, usual] = [median(newest), median(known(points))];
+    if (now === null || usual === null) return null;
     if (newest.length < LEAST_POINTS || known(points).length < 3 * NEWEST) return null;
-    return moved(now, typical, (much) => `Now ${much}`, 'As usual');
+    return moved(now, usual, (much) => `Now ${much}`, 'As usual');
 }

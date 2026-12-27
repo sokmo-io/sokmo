@@ -1,6 +1,6 @@
 import { changeFromUsual, usualOf, type AnswerChange } from '@/lib/change';
 import { formatDuration } from '@/lib/format';
-import { answered, passed, quantile, SILENT_AFTER } from '@/lib/health';
+import { answered, inLastHour, passed, quantile, SILENT_AFTER } from '@/lib/health';
 import type { HealthCheck, SiteAnswerTimes, SiteStatus } from '@/types/models';
 
 const MINUTE = 60_000;
@@ -40,7 +40,7 @@ export type AnswersNow = { hour: LastHour; usual: number | null } & (
 );
 
 function lastHour(pulse: HealthCheck[], at: string): LastHour {
-    const checks = pulse.filter((check) => Date.parse(check.checked_at) >= Date.parse(at) - HOUR);
+    const checks = inLastHour(pulse, at);
     const times = checks
         .filter(passed)
         .flatMap(({ response_ms: ms }) => (typeof ms === 'number' ? [ms] : []))
@@ -85,8 +85,9 @@ export function answersNow({
     const newest = pulse.at(-1);
     const last = newest?.checked_at ?? null;
     const known = { hour: lastHour(pulse, day.at), usual: usualOf(day) };
+    // A deploy pauses the checks, and a page can lose its panel.
+    const old = last !== null && silent(last, now);
     if (status === 'down') {
-        const old = last !== null && silent(last, now);
         const words = downWords(old ? null : downSince(pulse), now);
         return { ...known, state: 'down', words, last: old ? last : null, got: answered(newest?.status_code) };
     }
@@ -94,15 +95,16 @@ export function answersNow({
     if (!newest) return { ...known, state: 'none' };
     const { typical, answers } = known.hour;
     // One failed check is not down yet, but it is not "as usual" either.
-    const change = passed(newest) ? changeFromUsual(typical, known.usual, answers) : null;
+    const change = passed(newest) && !old ? changeFromUsual(typical, known.usual, answers) : null;
     return { ...known, state: 'answers', change };
 }
 
 /** "Down for 4 min" */
 export function downWords(since: DownSince | null, now: number): string {
     if (!since) return 'Down';
-    // Rounded as "4 min ago" is, because the banner above the card says that of the same moment.
-    const minutes = Math.round((now - Date.parse(since.at)) / MINUTE);
+    // Rounded as "4 min ago" is, because the banner above the card says that of the same moment. "Over" has to be true.
+    const round = since.over ? Math.floor : Math.round;
+    const minutes = round((now - Date.parse(since.at)) / MINUTE);
     if (minutes < 1) return 'Just went down';
     if (!since.over) return `Down for ${formatDuration(minutes * MINUTE)}`;
     return `Down for over ${formatDuration(minutes < 60 ? minutes * MINUTE : Math.floor(minutes / 60) * HOUR)}`;

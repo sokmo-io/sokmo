@@ -11,7 +11,7 @@ import { usePersistentChoice } from '@/hooks/usePersistentChoice';
 import { announce } from '@/lib/announce';
 import { answersNow } from '@/lib/answersNow';
 import { formatDateTime, formatLatency, formatNumber, formatTime, plural, shortSha } from '@/lib/format';
-import { markDeploys, passed } from '@/lib/health';
+import { inLastHour, markDeploys, passed } from '@/lib/health';
 import { wentLive } from '@/lib/status';
 import type { DeploymentRow, HealthCheck, SiteAnswerTimes, SiteStatus } from '@/types/models';
 
@@ -38,10 +38,14 @@ export function useAnswerRange(day: SiteAnswerTimes) {
     const [saved, save] = usePersistentChoice('sokmo:answer-range', ranges, '1h');
     // On the first day there are only a few hours yet, but the last hour has its checks.
     const [early, setEarly] = useState(() => !drawn(day));
+    // Here and not in the card, because the card has another place while the site is down.
+    const [table, setTable] = useState(false);
     const range: AnswerRange = early && saved === '24h' ? '1h' : saved;
     return {
         range,
         prop: props[range],
+        table,
+        setTable,
         setRange: (next: AnswerRange) => {
             setEarly(false);
             save(next);
@@ -70,7 +74,7 @@ export function AnswerTimes({
     day,
     week,
     month,
-    view: { range, prop, setRange },
+    view: { range, prop, setRange, table, setTable },
 }: {
     path: string;
     status: SiteStatus;
@@ -81,11 +85,10 @@ export function AnswerTimes({
     month?: SiteAnswerTimes;
     view: ReturnType<typeof useAnswerRange>;
 }) {
-    const [table, setTable] = useState(false);
     const kept = { '1h': undefined, '24h': day, '7d': week, '30d': month }[range];
     const { failed, retry } = useOnDemand(prop, range === '1h' || kept !== undefined);
 
-    const checks = lastChecks(pulse, day.at);
+    const checks = inLastHour(pulse, day.at);
     let note: ReactNode;
     let chart: ReactNode;
     if (range === '1h') {
@@ -161,8 +164,6 @@ function Quiet({ children }: { children: ReactNode }) {
 }
 
 const hourBefore = (at: string) => new Date(Date.parse(at) - HOUR).toISOString();
-const lastChecks = (pulse: HealthCheck[], at: string) =>
-    pulse.filter((check) => check.checked_at >= hourBefore(at).slice(0, 19));
 
 function LastHour({
     path,
@@ -181,7 +182,9 @@ function LastHour({
     children: ReactNode;
 }) {
     if (checks.length === 0) return <Quiet>{children}</Quiet>;
-    if (!table) return <CheckBars checks={markDeploys(checks, deployments)} path={path} height={HEIGHT - 6} />;
+    // One that failed before it touched the live release changed nothing for a visitor.
+    const touched = deployments.filter((deploy) => wentLive(deploy) || deploy.status === 'rolled_back');
+    if (!table) return <CheckBars checks={markDeploys(checks, touched)} path={path} height={HEIGHT - 6} />;
     const points: LinePoint[] = checks.map((check) => ({
         t: check.checked_at,
         v: passed(check) ? check.response_ms : null,
@@ -205,8 +208,7 @@ function LastHour({
             from={hourBefore(at)}
             to={at}
             since={checks[0].checked_at}
-            marks={deployments
-                .filter((deploy) => wentLive(deploy) || deploy.status === 'rolled_back')
+            marks={touched
                 .map((deploy) => markOf(deploy.created_at, deploy.sha, 1, deploy.status === 'rolled_back'))
                 .reverse()}
             table={table}

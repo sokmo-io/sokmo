@@ -6,6 +6,7 @@ import {
     changesWhileWorking,
     siteLook,
     siteParts,
+    siteTabAsks,
     siteTabAt,
     siteTabFollows,
     siteTabLabel,
@@ -67,6 +68,7 @@ it('asks for the backups together with whether there is a database', () => {
 it('asks for the checks, the outage and the usual times together, so that they are of one moment', () => {
     const together = expect.arrayContaining(['site', 'pulse', 'outage', 'answers_day']);
     expect(siteTabVisit('overview').only).toEqual(together);
+    expect(siteTabAsks('overview')).toEqual(together);
     expect(siteTabFollows('overview')).toEqual(together);
     expect(changesWhileWorking).toEqual(together);
 });

@@ -15,6 +15,7 @@ beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(406);
     reload = vi.spyOn(router, 'reload').mockImplementation(() => {});
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse(at));
     root = createRoot(document.body.appendChild(document.createElement('div')));
 });
 afterEach(() => {
@@ -169,6 +170,28 @@ it('shows a bar for the first check, and an hour of failures as a table too', ()
     const rows = [...document.querySelectorAll('tbody tr')].map((row) => row.textContent);
     expect(rows).toHaveLength(60);
     expect(rows[0]).toContain('HTTP 503');
+});
+
+it('counts the same checks and names the same deploys in the figures, the bars and the table', () => {
+    const deploy = (sha: string, status: string, minutes: number) =>
+        ({
+            sha,
+            status,
+            created_at: new Date(Date.parse(at) - minutes * 60_000 - 15_000).toISOString(),
+        }) as DeploymentRow;
+    const deployments = [deploy('aaaaaaa1', 'failed', 20), deploy('bbbbbbb2', 'rolled_back', 40)];
+    // The oldest failed in the same second as the edge of the hour, a moment before it.
+    const day = { ...kept(24), at: at.replace('00Z', '00.900Z') };
+    const oldest = { ...pulse[0], checked_at: '2026-12-22T10:30:00.100Z', status_code: 503 };
+    show({ day, deployments, pulse: [oldest, ...pulse.slice(1)] });
+    expect(document.querySelector('[aria-label="58 of 59 checks answered ok"]')).not.toBeNull();
+    expect(text()).toContain('1 of 59');
+    expect(text()).toContain('Ticks mark deploys');
+    // A build that failed never touched what visitors get.
+    show({ day, deployments: deployments.slice(0, 1), pulse });
+    expect(text()).not.toContain('Ticks mark deploys');
+    choose('Table');
+    expect(text()).not.toContain('aaaaaaa');
 });
 
 it('keeps the focus on the range that was pressed, also while a longer one loads', () => {

@@ -59,7 +59,7 @@ describe('a site that is down', () => {
         expect(words(0.4)).toBe('Just went down');
         expect(words(4.4)).toBe(`Down for 4${NBSP}min`);
         expect(words(133)).toBe(`Down for 2${NBSP}h 13${NBSP}min`);
-        expect(words(59, true)).toBe(`Down for over 59${NBSP}min`);
+        expect(words(59.7, true)).toBe(`Down for over 59${NBSP}min`);
         expect(words(61, true)).toBe(`Down for over 1${NBSP}h`);
     });
 });
@@ -72,6 +72,9 @@ it('compares with what is usual only while the newest check is good', () => {
     expect(now('up', back(1))).toMatchObject({ change: null, hour: { answers: 1, whole: false } });
     expect(now('up', back(4))).toMatchObject({ change: null });
     expect(now('up', back(5))).toMatchObject({ change: { words: 'As usual' } });
+    // A deploy that takes long pauses the checks: how it was before is not "now".
+    expect(now('deploying', checks(60), 4)).toMatchObject({ change: { words: 'As usual' } });
+    expect(now('deploying', checks(60), 8)).toMatchObject({ state: 'answers', change: null });
 });
 
 it('knows a site without checks from one that is not checked any more', () => {

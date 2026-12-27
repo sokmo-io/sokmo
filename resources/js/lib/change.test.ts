@@ -60,6 +60,9 @@ it('compares the newest ten minutes of all sites with their hour', () => {
     expect(changeInHour(hour([...calm, null, null, null, 40, 40]))).toBeNull();
     expect(changeInHour(hour([...calm, null, 40, 40, 40, null]))?.way).toBe('same');
     expect(changeInHour(hour([40, 90, 90, 90, 90, 90]))).toBeNull();
+    // The middle of all answers is 40 here, and that of most points 140. The same all the time is no change.
+    const mixed = Array.from({ length: 30 }, (_, i) => (i % 5 < 3 ? 140 : 40));
+    expect(changeInHour(hour(mixed, 40))).toEqual({ way: 'same', words: 'As usual' });
     expect(
         changeInHour(
             hour(
