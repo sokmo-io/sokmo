@@ -77,6 +77,11 @@ sha2.opt-level = 3
 universal-hash.opt-level = 3
 zeroize.opt-level = 3
 
+# Why each copy is there: vendor/README.md.
+[patch.crates-io]
+webauthn-rs-core = { path = "vendor/webauthn-rs-core" }
+
 [workspace]
 members = ["crates/*"]
+exclude = ["vendor"]
 resolver = "3"

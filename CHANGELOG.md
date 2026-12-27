@@ -7,6 +7,9 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**A passkey from LastPass works.** Sokmo takes RSA keys from 2048 to 4096 bits. When a passkey is refused, the page always
+says why ([#1078](https://github.com/sokmo-io/sokmo/issues/1078)).
+
 **A backup or restore goes on about two minutes after the panel is back, when the panel's server lost its power in the
 middle.** Before, that could take 31 minutes at its start and 13 minutes later on. No other backup of that server could
 start until then, and the page gave a wrong reason ([#1074](https://github.com/sokmo-io/sokmo/issues/1074)).

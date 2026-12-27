@@ -194,3 +194,27 @@ async fn only_their_own_page_of_the_panel_is_kept(app: Application) -> laravel::
     assert_eq!(next(&app, &viewer, &page).await.1, json!(null));
     Ok(())
 }
+
+#[laravel::test(app = requiring_two_factor)]
+async fn a_refused_code_says_why_after_a_detour(app: Application) -> laravel::Result<()> {
+    let (user, _) = support::owner().await?;
+    let started = app.post("/settings/two-factor").signed_in_as(&user).await;
+    // Too short to be right by chance. The browser names no page, so it goes back to the first one.
+    let refused = app
+        .post("/settings/two-factor/confirm")
+        .signed_in_as(&user)
+        .with_cookies_from(&started)
+        .form([("code", "12")])
+        .await;
+    refused.assert_redirect_to("/");
+    let sent_on = app.get("/").acting_as(&user).with_cookies_from(&refused).await;
+    sent_on.assert_redirect_to("/settings/security");
+    let page = app
+        .get("/settings/security")
+        .acting_as(&user)
+        .with_cookies_from(&sent_on)
+        .await;
+    let shown = page.assert_ok().assert_inertia();
+    assert!(shown.page().props["errors"]["code"].is_string());
+    Ok(())
+}
