@@ -6,12 +6,43 @@ import type { SiteTab } from '@/types/pages';
 import type { PlacePart } from './placeParts';
 import { lookFor, siteStatus, type IconName, type StatusLook } from './status';
 
-const parts: Record<SiteTab, { label: string; icon: IconName; about: string; finds?: string; asks?: string[] }> = {
+interface Part {
+    label: string;
+    icon: IconName;
+    about: string;
+    finds?: string;
+    /** What it needs when it opens. */
+    asks?: string[];
+    /** What can change while it is open and nobody works on the site. */
+    follows?: string[];
+}
+
+const parts: Record<SiteTab, Part> = {
     overview: {
         label: 'Overview',
         icon: 'overview',
         about: 'Health, uptime and the last deploy',
         asks: ['what_changed', 'php_limit', 'app_news'],
+        // A deploy can start and end between two of these, so they ask for deploys too.
+        follows: [
+            'pulse',
+            'uptime_days',
+            'site',
+            'outage',
+            'database_stopped',
+            'what_changed',
+            'where_it_stops',
+            'failed_build',
+            'app_news',
+            'php_limit',
+            'fleet',
+            'answers_day',
+            'deployments',
+            'latest_steps',
+            'releases_kept',
+            'rollback_target',
+            'daemons',
+        ],
     },
     deployments: {
         label: 'Deployments',
@@ -19,6 +50,7 @@ const parts: Record<SiteTab, { label: string; icon: IconName; about: string; fin
         about: 'Releases, their logs and roll back',
         finds: 'commit build version history',
         asks: ['deployments', 'rollback_target'],
+        follows: ['site', 'deployments', 'releases_kept', 'rollback_target', 'fleet'],
     },
     logs: {
         label: 'Logs',
@@ -68,6 +100,7 @@ const parts: Record<SiteTab, { label: string; icon: IconName; about: string; fin
         about: 'Scanners, and limits for each visitor',
         finds: 'waf firewall rate limit sign-in tries block refuse attack bots',
         asks: ['protection'],
+        follows: ['site', 'protection', 'fleet'],
     },
     settings: {
         label: 'Settings',
@@ -92,6 +125,39 @@ export const siteTabHref = (id: string, tab: SiteTab) => `/sites/${id}${tab === 
 
 /** What the page has to ask for again when a setup has changed the site. */
 export const siteTabAsks = (tab: SiteTab): string[] => parts[tab].asks ?? [];
+
+export const siteTabFollows = (tab: SiteTab): string[] => parts[tab].follows ?? [];
+
+/** What a deploy, a setup or a removal changes, on every tab: also the fleet in the top bar. */
+export const changesWhileWorking = [
+    'env_keys',
+    'domains',
+    'ssh_access',
+    'site',
+    'deployments',
+    'daemons',
+    'pulse',
+    'latest_steps',
+    'setup_stage',
+    'setup_php',
+    'setup_database',
+    'php',
+    'php_values',
+    'php_extensions',
+    'protection',
+    'database_host',
+    'database_choice',
+    'database_login_change',
+    'releases_kept',
+    'rollback_target',
+    'outage',
+    'what_changed',
+    'failed_build',
+    'app_news',
+    'app_output',
+    'php_limit',
+    'fleet',
+];
 
 export const siteTabLabel = (tab: SiteTab) => parts[tab].label;
 

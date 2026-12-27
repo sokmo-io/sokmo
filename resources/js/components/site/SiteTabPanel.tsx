@@ -1,0 +1,175 @@
+import { useMemo } from 'react';
+
+import { AppOutputNotice } from '@/components/logs/AppOutputNotice';
+import { BuildPanel } from '@/components/build/BuildPanel';
+import { Card, CardHeader } from '@/components/Card';
+import { ProtectionPanel } from '@/components/protection/ProtectionPanel';
+import { deployMarks } from '@/lib/logDigest';
+import { USUAL_QUEUE } from '@/lib/queue';
+import type { Readiness } from '@/lib/siteReadiness';
+import { BackupsPanel, NoBackups } from '@/pages/Sites/Backups';
+import { DatabaseFile, DatabasePanel } from '@/pages/Sites/Database';
+import { EnvironmentPanel } from '@/pages/Sites/Environment';
+import { LogsPanel } from '@/pages/Sites/Logs';
+import { PhpPanel } from '@/pages/Sites/Php';
+import { QueuePanel } from '@/pages/Sites/Queue';
+import { SettingsPanel } from '@/pages/Sites/Settings';
+import type { SiteShowPageProps } from '@/types/pages';
+import { Releases } from './Releases';
+
+interface Props {
+    page: SiteShowPageProps;
+    state: Readiness;
+    canManage: boolean;
+    canDeploy: boolean;
+    /** A form on the tab has changes that are not saved. */
+    onDirty: (dirty: boolean) => void;
+    logSource: string;
+    onLogSource: (source: string) => void;
+}
+
+function Logs({
+    page,
+    state,
+    canManage,
+    locked,
+    logSource,
+    onLogSource,
+}: Omit<Props, 'onDirty' | 'canDeploy'> & { locked: boolean }) {
+    const { site, deployments, app_output, live_logs = false } = page;
+    const marks = useMemo(() => deployMarks(deployments), [deployments]);
+    return (
+        <>
+            {app_output && (
+                <AppOutputNotice
+                    key={site.id}
+                    site={site}
+                    output={app_output}
+                    canManage={canManage}
+                    locked={locked || state.deploying || state.environmentPending || state.setupBusy}
+                />
+            )}
+            <LogsPanel
+                key={`log-${site.id}`}
+                siteId={site.id}
+                name={site.name}
+                source={logSource}
+                streams={live_logs}
+                marks={marks}
+                server={site.server_id && `/servers/${site.server_id}`}
+                onSourceChange={onLogSource}
+            />
+        </>
+    );
+}
+
+function Database({ page }: { page: SiteShowPageProps }) {
+    const { site, database_choice } = page;
+    if (database_choice === 'file') return <DatabaseFile baseDir={site.base_dir} />;
+    if (database_choice === 'none') {
+        return (
+            <Card>
+                <CardHeader icon="database" title="No database" description="This site has no managed database." />
+            </Card>
+        );
+    }
+    return (
+        <DatabasePanel
+            site={site}
+            database={page.database}
+            disk={page.database_disk}
+            access={page.ssh_access}
+            host={page.database_host}
+            passwordChange={page.database_login_change}
+            canManage={page.can_manage}
+        />
+    );
+}
+
+function Backups({ page, state }: { page: SiteShowPageProps; state: Readiness }) {
+    const { site, database_choice, backups } = page;
+    if (database_choice !== 'none' && site.database_kind === 'sqlite') return <NoBackups />;
+    return (
+        <BackupsPanel
+            key={site.id}
+            siteId={site.id}
+            siteName={site.name}
+            domain={site.domain}
+            serverName={site.server_name}
+            hasDatabase={database_choice !== 'none'}
+            ready={state.setup === 'ok' || Boolean(site.release_id)}
+            backups={backups}
+        />
+    );
+}
+
+/** The tab of a site that is open. The overview is the page itself. */
+export function SiteTabPanel(props: Props & { rollingBack: boolean }) {
+    const { page, state, canManage, canDeploy, onDirty, rollingBack } = props;
+    const { tab, site, php, daemons } = page;
+    switch (tab) {
+        case 'overview':
+            return null;
+        case 'deployments':
+            return <Releases {...page} state={state} canDeploy={canDeploy} />;
+        case 'logs':
+            return <Logs {...props} locked={rollingBack} />;
+        case 'environment':
+            return (
+                <EnvironmentPanel
+                    remoteDatabase={page.database_choice === 'server'}
+                    backedUp={page.database_choice === 'local' || page.database_choice === 'server'}
+                    site={site}
+                    keys={page.env_keys ?? []}
+                    plain={page.env_plain}
+                    nextBuild={page.env_next_build}
+                    storage={page.storage_connections ?? []}
+                    can_manage={page.can_manage}
+                />
+            );
+        case 'database':
+            return <Database page={page} />;
+        case 'backups':
+            return <Backups page={page} state={state} />;
+        case 'queue':
+            return (
+                <QueuePanel
+                    site={site}
+                    queue={page.queue ?? USUAL_QUEUE}
+                    status={page.queue_status}
+                    canDeploy={canDeploy}
+                    worker={daemons.find((daemon) => daemon.kind === 'worker')}
+                    states={page.worker_states}
+                />
+            );
+        case 'php':
+            return (
+                php && (
+                    <PhpPanel
+                        key={site.id}
+                        site={site}
+                        php={php}
+                        values={page.php_values}
+                        extensions={page.php_extensions}
+                        canManage={canManage}
+                        onDirty={onDirty}
+                    />
+                )
+            );
+        case 'protection':
+            return <ProtectionPanel key={site.id} site={site} protection={page.protection} canManage={canManage} />;
+        case 'build':
+            return (
+                <BuildPanel
+                    key={site.id}
+                    site={site}
+                    build={page.build}
+                    canManage={canManage}
+                    canDeploy={canDeploy}
+                    onDirty={onDirty}
+                />
+            );
+        case 'settings':
+            return <SettingsPanel page={page} state={state} canManage={canManage} onDirty={onDirty} />;
+    }
+}

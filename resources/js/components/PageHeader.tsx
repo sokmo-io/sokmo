@@ -195,7 +195,7 @@ export function PageHeader({
         <header
             className={cn(
                 'flex flex-col gap-2 pb-1',
-                compact && !description && !actions && !menu && 'max-lg:sr-only',
+                compact && !description && !actions && !menu && !pages && 'max-lg:sr-only',
                 className,
             )}
         >
