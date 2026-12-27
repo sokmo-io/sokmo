@@ -3114,6 +3114,8 @@ export function pages({
                         key_hint: 'X7QP',
                         tested_at: before,
                         test_error: longText,
+                        copies: { sites: 400, bytes: 2_147_483_648_000, newest: before, panel: true },
+                        sites: [],
                         sites_with_key: [
                             'customer-support.europe.acme-logistics.example.com',
                             'shop.europe.acme-logistics.example.com',

@@ -360,6 +360,11 @@ impl SiteStorage {
             .collect())
     }
 
+    /// Its `.env` names this bucket. The key alone says little: one key can open many buckets.
+    pub fn uses(&self, connection: &StorageConnection) -> bool {
+        self.now.bucket(&connection.endpoint, &connection.bucket)
+    }
+
     pub fn reaches(&self, connection: &StorageConnection) -> bool {
         self.all.key(&connection.keys) || self.all.bucket(&connection.endpoint, &connection.bucket)
     }

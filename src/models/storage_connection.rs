@@ -68,10 +68,25 @@ pub struct StorageOption {
     pub key: u64,
     pub id: Uuid,
     pub name: String,
+    /// Only on the Backups page, for the logo of the service. The pages of a site do without it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
     pub bucket: String,
     pub prefix: Option<String>,
     /// It reaches the team's backups, so no site gets it.
     pub for_backups: bool,
+}
+
+impl StorageOption {
+    pub async fn for_site(team_id: u64) -> laravel::Result<Vec<Self>> {
+        let options = StorageConnection::options(team_id).await?.into_iter();
+        Ok(options
+            .map(|option| Self {
+                endpoint: None,
+                ..option
+            })
+            .collect())
+    }
 }
 
 impl StorageConnection {
@@ -90,6 +105,7 @@ impl StorageConnection {
                 key: connection.id,
                 id: connection.public_id,
                 name: connection.name,
+                endpoint: Some(connection.endpoint),
                 bucket: connection.bucket,
                 prefix: connection.prefix,
             })

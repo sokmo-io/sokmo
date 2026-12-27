@@ -23,8 +23,8 @@ vi.mock('@inertiajs/react', async (original) => ({
     }),
 }));
 
-const one = { id: 'one', name: 'Offsite', bucket: 'acme-files', prefix: null };
-const two = { id: 'two', name: 'Second', bucket: 'acme-more', prefix: null };
+const one = { id: 'one', name: 'Offsite', endpoint: 'https://s3.example.com', bucket: 'acme-files', prefix: null };
+const two = { id: 'two', name: 'Second', endpoint: 'https://s3.example.com', bucket: 'acme-more', prefix: null };
 const props: BackupsIndexPageProps = {
     view: 'history',
     sites: [],
@@ -44,7 +44,7 @@ const props: BackupsIndexPageProps = {
 };
 const ago = (days: number) => new Date(Date.now() - days * 86_400_000 - 60_000).toISOString();
 const well: PanelCopyState = {
-    storage: { id: 'one', name: 'Offsite', bucket: 'acme-files' },
+    storage: { id: 'one', name: 'Offsite', endpoint: 'https://s3.example.com', bucket: 'acme-files' },
     last_good: { at: ago(0), bytes: 84_000_000, release: 'v0.2.0' },
     active: false,
     problem: null,

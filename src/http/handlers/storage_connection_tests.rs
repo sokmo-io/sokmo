@@ -21,10 +21,7 @@ pub async fn store(
             "success",
             format!("{name} works. Sokmo can write, read and delete there."),
         )?,
-        Some(Err(_)) => inertia::flash(
-            "error",
-            format!("The test of {name} failed. The reason is in the list."),
-        )?,
+        Some(Err(_)) => inertia::flash("error", format!("The test of {name} failed. Open it to see why."))?,
         None => inertia::flash("error", format!("{name} changed during the test. Test it again."))?,
     }
 

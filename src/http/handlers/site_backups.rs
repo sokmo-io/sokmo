@@ -14,7 +14,7 @@ use crate::actions::{backup_plans, backup_retention, backups, environments, rest
 use crate::http::resources::{BackupRow, METRICS_FRESH_SECONDS, RestoreState};
 use crate::models::{
     Backup, BackupEvery, BackupPlan, BackupRestore, BackupStatus, LeftoverReason, RestoreLeftover, Server, Site,
-    SitePolicy, StorageConnection, StorageOption, TeamRole, User,
+    SitePolicy, StorageOption, TeamRole, User,
 };
 
 const SHOWN: u64 = 100;
@@ -151,7 +151,7 @@ impl SiteBackups {
             .first()
             .await?;
         let last_good_at = good.as_ref().and_then(|backup| backup.started_at);
-        let mut storage = StorageConnection::options(site.team_id).await?;
+        let mut storage = StorageOption::for_site(site.team_id).await?;
         let used = recent
             .iter()
             .find_map(|backup| backup.storage_connection.as_ref())
