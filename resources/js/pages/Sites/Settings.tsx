@@ -3,7 +3,7 @@ import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 
 import { ActionBar } from '@/components/ActionBar';
 import { Button } from '@/components/Button';
-import { Card, CardBody, CardHeader } from '@/components/Card';
+import { Card, CardHeader } from '@/components/Card';
 import { Field, TextInput } from '@/components/Field';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { SettingRow } from '@/components/PhoneRows';

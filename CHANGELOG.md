@@ -15,6 +15,11 @@ its own result, also when an alert went out right after it, and stops waiting wh
 ([#1020](https://github.com/sokmo-io/sokmo/issues/1020)). A site that lost its database login is asked to finish its setup
 before a first deploy ([#1021](https://github.com/sokmo-io/sokmo/issues/1021)).
 
+**Large parts of the code only get smaller.** Every pull request is measured: a new component over 300 lines, a Rust
+function over 100 or a file over 1,000 is refused, and what is larger today keeps its size
+([#1026](https://github.com/sokmo-io/sokmo/issues/1026)). The tests of the pages run there too; until now they ran only
+on the computer of the person who made the change.
+
 **One failure no longer holds up the others.** A backup, a restore or a new site that Sokmo cannot go on with is written
 to the log, and the ones after it have their turn ([#1014](https://github.com/sokmo-io/sokmo/issues/1014)). The alert about failed
 backups gives the reason of the schedule, also when a backup to another storage failed after it
