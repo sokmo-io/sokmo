@@ -6,6 +6,7 @@ list=$(mktemp)
 trap 'rm -f "$list"' EXIT
 
 marks() { bash scripts/security-releases.sh marks "$1" "$list" 2>/dev/null; }
+notes() { bash scripts/security-releases.sh notes "$1" "$list" 2>/dev/null; }
 refuses() {
     local why=$1 tag=$2 said
     printf '%s\n' "$3" >"$list"
@@ -21,6 +22,11 @@ printf '# A comment\n\nv0.1.1 since v0.1.0: %s\nv0.10.0 since v0.9.0: %s' "$hole
 [[ $(marks v0.10.0) == "# Security v0.1.1 since v0.1.0: $hole
 # Security v0.10.0 since v0.9.0: $hole" ]]
 [[ $(marks v0.10.0-rc.1) == "$(marks v0.10.0)" ]]
+[[ $(notes v0.10.0) == "## Security fixes
+
+- $hole This is in every version from v0.9.0 on, until this one." ]]
+# Only the release that closes a problem names it.
+[[ -z $(notes v0.10.1) && -z $(notes v0.10.0-rc.1) ]]
 bash scripts/security-releases.sh check "$list"
 echo '# Nothing yet' >"$list"
 [[ -z $(marks v0.1.0) ]]

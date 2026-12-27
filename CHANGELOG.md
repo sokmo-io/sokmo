@@ -7,6 +7,9 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**A release says which changes close a security problem.** Its notes on GitHub begin with them, in the same words as the
+red notice in the panel ([#259](https://github.com/sokmo-io/sokmo/issues/259)).
+
 **A page instead of nothing while the panel restarts.** The web server says that Sokmo is not answering yet, tries again every
 5 seconds, and names the command to look with. An installation or an update puts it in place
 ([#1062](https://github.com/sokmo-io/sokmo/issues/1062)).

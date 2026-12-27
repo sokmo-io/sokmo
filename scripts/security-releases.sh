@@ -3,6 +3,7 @@
 #
 #   security-releases.sh check           stops when a line of the list is not complete
 #   security-releases.sh marks <tag>     the same, then prints the marks for the release <tag>
+#   security-releases.sh notes <tag>     what the notes of the release <tag> say about them, if it closes any
 #   security-releases.sh fits <file>     stops when a panel would not read this SHA256SUMS
 #
 # The list is security-releases.txt, or the file named last. The panel reads the marks in
@@ -14,14 +15,14 @@ fail() { echo "::error::security-releases.txt: $1" >&2; exit 1; }
 what=${1:-} tag=''
 case $what in
     check) shift ;;
-    marks) tag=${2:?Name the tag of the release.}; shift 2 ;;
+    marks | notes) tag=${2:?Name the tag of the release.}; shift 2 ;;
     fits)
         # MAX_SIGNED_BYTES in src/actions/panel_updates.rs
         bytes=$(wc -c <"${2:?Name the file.}")
         ((bytes <= 262144)) || fail "SHA256SUMS has $((bytes)) bytes, and panels read at most 262144."
         exit 0
         ;;
-    *) echo "Usage: $0 check | marks <tag> [list] | fits <file>" >&2; exit 2 ;;
+    *) echo "Usage: $0 check | marks <tag> [list] | notes <tag> [list] | fits <file>" >&2; exit 2 ;;
 esac
 list=${1:-$(dirname "$0")/security-releases.txt}
 [[ -r $list ]] || fail "cannot read $list."
@@ -35,7 +36,7 @@ line_form="^($version) since ($version): (.*)$"
 # Whether version $1 comes before $2.
 before() { [[ $1 != "$2" && $(printf '%s\n' "$1" "$2" | sort -V | head -n 1) == "$1" ]]; }
 
-marks=''
+marks='' notes=''
 while IFS= read -r line || [[ -n $line ]]; do
     [[ -n $line && $line != '#'* ]] || continue
     [[ $line =~ $line_form ]] || fail "'$line' is not complete. Write: v0.1.1 since v0.1.0: One plain sentence."
@@ -48,7 +49,13 @@ while IFS= read -r line || [[ -n $line ]]; do
     if [[ -n $tag ]] && before "${tag%%-*}" "$fixed"; then
         fail "$fixed comes after $tag. Raise the version in Cargo.toml, or correct the line."
     fi
-    [[ $fixed != "$tag" ]] || echo "::notice::$tag is a security release, for panels since $since: $about" >&2
+    if [[ $fixed == "$tag" ]]; then
+        echo "::notice::$tag is a security release, for panels since $since: $about" >&2
+        notes+="- $about This is in every version from $since on, until this one."$'\n'
+    fi
     marks+="# Security $line"$'\n'
 done <"$list"
-[[ $what == check ]] || printf '%s' "$marks"
+case $what in
+    marks) printf '%s' "$marks" ;;
+    notes) [[ -z $notes ]] || printf '## Security fixes\n\n%s\n' "$notes" ;;
+esac
