@@ -2,6 +2,7 @@ import {
     SiBun,
     SiCloudflare,
     SiComposer,
+    SiDiscord,
     SiInertia,
     SiLaravel,
     SiLivewire,
@@ -13,6 +14,7 @@ import {
     SiReact,
     SiSqlite,
     SiSvelte,
+    SiTelegram,
     SiVuedotjs,
     SiYarn,
     SiAkamai,
@@ -37,7 +39,7 @@ import {
 import { cn } from '@/lib/cn';
 import type { IconSize } from './glyph';
 import { Activity, Bolt, Cloud, Database, Scheduler, Server, Terminal, Worker } from './index';
-import { CaddyLogo, PostgresqlLogo } from './Logos';
+import { CaddyLogo, PostgresqlLogo, SlackLogo } from './Logos';
 
 interface Brand {
     name: string;
@@ -87,6 +89,9 @@ const software: Record<string, Brand> = {
     mariadb: { name: 'MariaDB', mark: SiMariadb },
     sqlite: { name: 'SQLite', mark: SiSqlite },
     redis: { name: 'Redis', mark: SiRedis },
+    slack: { name: 'Slack', mark: SlackLogo },
+    discord: { name: 'Discord', mark: SiDiscord },
+    telegram: { name: 'Telegram', mark: SiTelegram },
     // These have no logo in the package, so they get a plain icon.
     sqlserver: { name: 'SQL Server', mark: Database },
     queue: { name: 'Queue', mark: Worker },
@@ -196,11 +201,13 @@ export function RuntimeChip({
     );
 }
 
-/** Marks that have their own colour wherever they stand. Caddy and PostgreSQL bring theirs. */
+/** Marks that have their own colour wherever they stand. Caddy, PostgreSQL and Slack bring theirs. */
 const ownColour: Record<string, string> = {
     ubuntu: 'text-[#e95420]',
     nginx: 'text-[#009639]',
     cloudflare: 'text-[#f38020]',
+    discord: 'text-[#5865f2] dark:text-[#7984f5]',
+    telegram: 'text-[#1b87bf] dark:text-[#26a5e4]',
 };
 
 /** A product's mark alone, for lists that print the name themselves. Decorative. */

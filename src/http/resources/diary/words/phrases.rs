@@ -90,13 +90,13 @@ const PHRASES: &[(&str, &str, &str)] = &[
     ),
     (
         "panel.heartbeat.remove",
-        "turned off the sign of life to",
-        "turn off the sign of life to",
+        "stopped the call every minute to",
+        "stop the call every minute to",
     ),
     (
         "panel.heartbeat.set",
-        "set the sign of life to",
-        "set the sign of life to",
+        "set up a call every minute to",
+        "set up a call every minute to",
     ),
     ("queue_status", "checked the queue on", "check the queue on"),
     ("restart_daemon", "restarted a process of", "restart a process of"),

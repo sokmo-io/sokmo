@@ -43,7 +43,7 @@
         "resources/js/pages/Audit/Index.tsx": 1300,
         "resources/js/pages/Audit/Index.tsx > AuditIndex": 360,
         "resources/js/pages/Deployments/Show.tsx > DeploymentsShow": 530,
-        "resources/js/pages/Notifications/Index.tsx": 1500,
+        "resources/js/pages/Notifications/Index.tsx": 1400,
         "resources/js/pages/Sites/Environment.tsx > EnvironmentPanel": 680,
         "resources/js/pages/Sites/Queue.tsx > QueuePanel": 320,
         "src/actions/backup_plans.rs > configure": 190,

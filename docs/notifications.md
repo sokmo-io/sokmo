@@ -94,10 +94,16 @@ Turn on **Step in when nobody reacts** for a second channel, such as another per
 the chosen time after the first alert and nobody reacted, that channel gets one message, and one more when it is over. It
 is never repeated. A channel that should only step in can have every event unticked.
 
-## Sign of life
+## When Sokmo is down
 
-When the panel's own server is down, Sokmo cannot warn you. So it can call an address of your choice every minute. Use a
-service that expects regular calls and warns you when they stop. It must run somewhere else than the panel.
+Sokmo watches your sites. When its own server is down, your sites go on, but nobody watches them and you get no alerts.
+Another service can watch Sokmo: Sokmo calls it every minute, and it sends you a message when the calls stop. It must
+run somewhere else than the panel.
+
+1. Create a check at a service such as [Healthchecks.io](https://healthchecks.io). It has a free plan.
+2. Set its Period and Grace Time to 5 minutes.
+3. Under **Notifications**, choose **Set up** beside **Who warns you when Sokmo is down?**, and paste the address that the
+   service gives you, such as `https://hc-ping.com/your-check`.
 
 - Only the panel's owner sees and changes it.
 - Sokmo sends a plain `GET`. Any 2xx answer is fine; redirects are not followed.

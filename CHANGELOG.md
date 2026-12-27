@@ -7,6 +7,13 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**"Who warns you when Sokmo is down?" takes the place of "Sign of life".** It is one row below the alert channels. Its dialog shows with
+a picture who warns you then, and says in three steps how to set it up
+([#1069](https://github.com/sokmo-io/sokmo/issues/1069)).
+
+**Slack, Discord and Telegram have their own colours** where alert channels are shown
+([#1070](https://github.com/sokmo-io/sokmo/issues/1070)).
+
 **A release says which changes close a security problem.** Its notes on GitHub begin with them, in the same words as the
 red notice in the panel ([#259](https://github.com/sokmo-io/sokmo/issues/259)).
 

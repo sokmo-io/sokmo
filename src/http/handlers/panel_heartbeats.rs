@@ -46,6 +46,6 @@ pub async fn destroy(Authenticated(user): Authenticated<User>) -> laravel::Resul
     if let Some(host) = host {
         AuditLog::user(&user, "panel.heartbeat.remove", &host, "succeeded", None).await?;
     }
-    inertia::flash("success", "Sokmo sends no sign of life anymore.")?;
+    inertia::flash("success", "Sokmo no longer calls that address.")?;
     Ok(redirect!(notification_settings::show))
 }
