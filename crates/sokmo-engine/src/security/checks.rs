@@ -66,7 +66,7 @@ const fn source(name: &'static str, url: &'static str) -> Source {
 }
 
 const CIS: Source = source(
-    "CIS Benchmark for Ubuntu 24.04",
+    "CIS Benchmark for Ubuntu",
     "https://github.com/ComplianceAsCode/content/blob/master/controls/cis_ubuntu2404.yml",
 );
 const UBUNTU_USERS: Source = source(

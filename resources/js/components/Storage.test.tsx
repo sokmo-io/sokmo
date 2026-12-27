@@ -119,6 +119,11 @@ it('edits without the saved keys, and asks for them on a new connection', () => 
     expect(field('Access key').value).toBe('');
     expect(field('Secret key').value).toBe('');
     expect(field('Secret key').type).toBe('password');
+    for (const label of ['Region', 'Access key', 'Secret key']) {
+        for (const mark of ['data-1p-ignore', 'data-bwignore', 'data-lpignore', 'data-form-type']) {
+            expect(field(label).hasAttribute(mark)).toBe(true);
+        }
+    }
     act(() => document.querySelector<HTMLButtonElement>('[aria-label="Show secret key"]')!.click());
     expect(field('Secret key').type).toBe('text');
     expect(field('Secret key').autocomplete).toBe('new-password');
