@@ -11,10 +11,12 @@ pub async fn store(Authenticated(user): Authenticated<User>, channel: Channel) -
     user.authorize(ChannelPolicy::update, &channel).await?;
 
     let message = notifications::test_message(&channel.name);
-    notifications::deliver(&channel, EventType::Test, &message).await?;
+    let delivery = notifications::deliver(&channel, EventType::Test, &message).await?;
 
     AuditLog::user(&user, "notification_channel.test", &channel.name, "succeeded", None).await?;
 
+    // The page follows this one, whatever else goes out meanwhile.
+    inertia::flash("test_delivery", delivery.id)?;
     if channel.kind == ChannelKind::Email && !mail_is_set_up() {
         inertia::flash(
             "error",
