@@ -49,9 +49,10 @@ const add = (licence, text, part) => {
 const about = ['about', 'generate', '--locked', '--fail', '--format', 'json', '--config', join(root, 'about.toml')];
 const { licenses } = JSON.parse(run('cargo', [...about, '--manifest-path', join(root, folder, 'Cargo.toml')]));
 for (const { id, text, source_path: found, used_by: users } of licenses) {
-    // The crates of this repository have no source.
-    for (const { crate } of users.filter((user) => user.crate.source)) {
-        const name = `${crate.name} ${crate.version}`;
+    // The crates of this repository have no source. Those in vendor/ are from others, with a change of ours.
+    const changed = (crate) => dirname(dirname(crate.manifest_path)) === join(root, 'vendor');
+    for (const { crate } of users.filter((user) => user.crate.source || changed(user.crate))) {
+        const name = `${crate.name} ${crate.version}${changed(crate) ? ', changed by Sokmo' : ''}`;
         // Without a file of its own, a crate gets the standard text, which names nobody.
         const people = crate.authors?.map((author) => author.replace(/\s*<.*>/, '')).join(', ');
         const authors = people || crate.repository || 'see crates.io';
@@ -92,7 +93,8 @@ const sections = [...texts]
 const intro = `Sokmo contains the parts below. Thank you to everybody who made them.
 Each text follows the names of the parts that use it.
 The source of each crate is on https://crates.io, the source of each npm package on https://www.npmjs.com.
-Sokmo uses them unchanged.
+Sokmo uses them unchanged, except those with "changed by Sokmo". The source of these, with a list of the changes, is in
+the folder vendor of https://github.com/sokmo-io/sokmo.
 `;
 writeFileSync(out, `${intro}\n${sections.join('\n')}`);
 console.log(

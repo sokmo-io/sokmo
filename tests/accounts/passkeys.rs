@@ -610,10 +610,18 @@ async fn a_passkey_with_a_long_rsa_key_works(app: Application) -> laravel::Resul
     Ok(())
 }
 
-#[laravel::test(app = required)]
+#[laravel::test(app = panel)]
 async fn a_refused_passkey_says_why_when_the_browser_names_no_page(app: Application) -> laravel::Result<()> {
-    let user = owner().await?;
-    let start = app.post(format!("{KEYS}/options")).signed_in_as(&user).await;
+    let mut user = owner().await?;
+    enable_totp(&mut user).await?;
+    // Loaded last, in another tab.
+    let overview = app.get("/").signed_in_as(&user).await;
+    overview.assert_ok();
+    let start = app
+        .post(format!("{KEYS}/options"))
+        .signed_in_as(&user)
+        .with_cookies_from(&overview)
+        .await;
     // Made without a fingerprint, face or PIN.
     let credential = RsaDevice::new().register(&start, 0x01);
     let refused = app
@@ -622,12 +630,11 @@ async fn a_refused_passkey_says_why_when_the_browser_names_no_page(app: Applicat
         .with_cookies_from(&start)
         .form([("name", "LastPass"), ("credential", credential.as_str())])
         .await;
-    let sent_on = app.get("/").acting_as(&user).with_cookies_from(&refused).await;
-    sent_on.assert_redirect_to("/settings/security");
+    refused.assert_redirect_to("/settings/security");
     let page = app
         .get("/settings/security")
         .acting_as(&user)
-        .with_cookies_from(&sent_on)
+        .with_cookies_from(&refused)
         .await;
     let shown = page.assert_ok().assert_inertia();
     let reason = shown.page().props["errors"]["passkey"]
@@ -635,7 +642,7 @@ async fn a_refused_passkey_says_why_when_the_browser_names_no_page(app: Applicat
         .unwrap_or_default()
         .to_owned();
     assert!(
-        reason.starts_with("Your password manager did not ask for a fingerprint"),
+        reason.starts_with("This passkey does not confirm that it is you."),
         "{reason}"
     );
     assert_eq!(Passkey::query().count().await?, 0);

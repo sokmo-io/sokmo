@@ -38,6 +38,8 @@ pub async fn store(
     session: Session,
     Valid(input): Valid<Registration>,
 ) -> laravel::Result<Response> {
+    // Without a `Referer` a refusal would go back to the page that was loaded last, which does not show it.
+    session.put("_previous.url", route!(two_factor::show)?);
     let (handle, id, key) = passkeys::register(&session, user.id, &input.credential).await?;
     let user = save(&user, handle, input.name, id, key).await?;
     inertia::flash("success", "Passkey added.")?;

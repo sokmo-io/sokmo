@@ -8,8 +8,8 @@ import ts from 'typescript';
 import { compare, byName } from './large-parts.mjs';
 
 export const LIMITS = { file: 1000, component: 300, function: 100 };
-/** Tests, migrations, and lists of types, which may be long. */
-const NOT_MEASURED = /(^|\/)tests(\/|\.rs$)|\.test\.|^database\/|^resources\/js\/types\//;
+/** Tests, migrations, lists of types, which may be long, and the libraries of others. */
+const NOT_MEASURED = /(^|\/)tests(\/|\.rs$)|\.test\.|^(database|vendor)\/|^resources\/js\/types\//;
 
 /** The named functions and components at the top of a page file, with their lines. */
 export function pageParts(text, file) {

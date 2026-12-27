@@ -14,8 +14,8 @@ use webauthn_rs::prelude::{
 use crate::models::{self, User};
 
 pub const INVALID: &str = "That passkey could not be verified. Try again.";
-const NOT_VERIFIED: &str = "Your password manager did not ask for a fingerprint, face, PIN or password. Turn that on in \
-                            its settings, or use an app on your phone.";
+const NOT_VERIFIED: &str = "This passkey does not confirm that it is you. Use one that asks for a fingerprint, face, PIN \
+                            or password, or use an app on your phone.";
 const REGISTRATION: &str = "passkey.registration";
 pub const AUTHENTICATION: &str = "passkey.authentication";
 
@@ -74,8 +74,9 @@ pub async fn register(session: &Session, user_id: u64, response: &str) -> larave
     }
     let response = match serde_json::from_str(response) {
         Ok(response) => response,
-        Err(error) => {
-            tracing::warn!(%error, "a new passkey could not be read");
+        Err::<_, serde_json::Error>(error) => {
+            // Its own words can repeat what was sent.
+            tracing::warn!(kind = ?error.classify(), column = error.column(), "a new passkey could not be read");
             invalid!(passkey => INVALID);
         }
     };
