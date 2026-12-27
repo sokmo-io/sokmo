@@ -130,6 +130,15 @@ jobs:
             - name: Lint and format
               run: npm run check
 
+            - name: Nothing large grows
+              run: node scripts/check-size.mjs
+
+            - name: Test pages
+              run: npx vp test run
+              env:
+                  # The Laravel plugin of Vite takes the tests for a dev server.
+                  LARAVEL_BYPASS_ENV_CHECK: 1
+
             - name: Build assets
               run: npm run build
 
