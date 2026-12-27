@@ -138,6 +138,10 @@ it('names a near night, and says how long a part of the data is', () => {
     expect(formatNear(at(22, 1), now)).toBe('yesterday 01:13');
     expect(formatNear(at(24, 1), now)).toBe('tonight 01:13');
     expect(formatNear(at(12, 1), now)).toBe('12 Dec 01:13');
+    // The page still has the time of a minute ago.
+    const night = (minute: number) => new Date(2026, 11, 23, 1, minute);
+    expect(formatNear(night(43).toISOString(), night(42))).toBe('this morning 01:43');
+    expect(formatNear(night(50).toISOString(), night(42))).toBe('tonight 01:50');
     expect(formatSpan(28 * 3_600_000)).toBe('1 day 4\u00a0h');
     expect(formatSpan(149 * 60_000)).toBe('2\u00a0h 29\u00a0min');
 });

@@ -288,7 +288,7 @@ it('starts one backup at a time, in the bucket that was chosen', () => {
         ),
     );
     expect(button('Back up now')!.disabled).toBe(true);
-    expect(text()).toContain('A deploy or another backup on the same server goes first.');
+    expect(text()).toContain('A deploy of this site or another backup on the server can go first.');
 });
 
 it('asks nothing when there is one place to send a copy to', () => {
