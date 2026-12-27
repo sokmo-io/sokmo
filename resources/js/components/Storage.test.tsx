@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { http, router } from '@inertiajs/react';
+import { router } from '@inertiajs/react';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
@@ -110,7 +110,8 @@ it('asks before it removes one, in place of the details', () => {
 });
 
 it('edits without the saved keys, and asks for them on a new connection', () => {
-    const request = vi.spyOn(http.getClient(), 'request');
+    vi.spyOn(router, 'put').mockImplementation(() => {});
+    const post = vi.spyOn(router, 'post').mockImplementation(() => {});
     act(() => root.render(<Storage connections={[backups]} can_manage />));
     openDetails();
     act(() => button('Edit')!.click());
@@ -128,7 +129,7 @@ it('edits without the saved keys, and asks for them on a new connection', () => 
     act(() => button('Connect a bucket')!.click());
     act(() => button('Connect and test')!.click());
     expect(document.body.textContent).toContain('Enter the secret key.');
-    expect(request).not.toHaveBeenCalled();
+    expect(post).not.toHaveBeenCalled();
 });
 
 it('keeps the form with the reason at its field, and can save anyway', () => {
