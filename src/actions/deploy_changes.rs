@@ -192,7 +192,7 @@ pub async fn after_the_build(site: &Site) -> laravel::Result<Vec<EnvKey>> {
         .filter(AuditLog::action.eq("env.update") & AuditLog::created_at.gt(built))
         // Only an entry of a change has the kinds. A result of the worker and a restart have none. Without a limit: a
         // key that somebody changes often must not push out one that was removed.
-        .filter(db::raw!("meta->>'kinds' ~ {for_the_browser}"))
+        .filter(db::raw!("concat(meta->>'kinds', meta->>'types') ~ {for_the_browser}"))
         .order_by(AuditLog::created_at)
         .order_by(AuditLog::id)
         .pluck(AuditLog::meta)
@@ -207,8 +207,17 @@ pub async fn after_the_build(site: &Site) -> laravel::Result<Vec<EnvKey>> {
                 changed.insert(name, what);
             }
         }
-        let secrets = meta["removed_secrets"].as_array().into_iter().flatten();
-        were_secret.extend(secrets.filter_map(Value::as_str).map(str::to_owned));
+        let names = |list: &str| {
+            let names = meta[list].as_array().into_iter().flatten();
+            names.filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>()
+        };
+        were_secret.extend(names("removed_secrets"));
+        // A build of the server takes no Secret, so another type is another JavaScript.
+        for name in names("types") {
+            if here && name.starts_with(FOR_THE_BROWSER) {
+                changed.entry(name).or_insert(KeyChange::Changed);
+            }
+        }
     }
     let through = made_of
         .iter()

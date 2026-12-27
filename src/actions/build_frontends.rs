@@ -17,7 +17,7 @@ use super::build_memory::memory_limit;
 use super::server_builds::{self, BUILD_STEPS, build_steps, builds_here};
 use crate::models::{
     AskedNode, BuildState, BuildTrouble, Deployment, DeploymentStep, FoundFrontend, FrontendChoice, Release, Site,
-    SiteBuild, StepStatus, TroubleCode,
+    SiteBuild, StepStatus, Trigger, TroubleCode,
 };
 use crate::services::github::GitHub;
 use crate::services::recognise::node::{Wanted, node_for};
@@ -216,8 +216,7 @@ pub async fn found(site: &Site) -> laravel::Result<Option<FoundFrontend>> {
 }
 
 /// Saves what the code of a build says, before it is sent. The site and its build are locked. Until now the steps and
-/// the memory could only follow the commit before. `said` is `None` when GitHub did not answer: a build that was sent
-/// before keeps its answer from then, because its commit is the same.
+/// the memory could only follow the commit before. `said` is `None` when GitHub never answered for this commit.
 pub(super) async fn learn(
     site: &mut Site,
     build: &mut SiteBuild,
@@ -230,8 +229,7 @@ pub(super) async fn learn(
             frontend: Some(Json(found.clone()))
         })
         .await?;
-        // An old release can come from a branch that the site no longer follows.
-        if release.branch.as_ref().is_none_or(|branch| *branch == site.branch) {
+        if is_newest(site, deployment, release).await? {
             update!(site {
                 frontend_found: Some(Json(found.clone()))
             })
@@ -244,6 +242,28 @@ pub(super) async fn learn(
         memory_mib: memory_limit(site, frontend).await?
     })
     .await
+}
+
+/// Whether the pages of the site can follow this commit. Somebody can build an older one again, also one of a branch that
+/// the site no longer follows. A push is always the newest.
+async fn is_newest(site: &Site, deployment: &Deployment, release: &Release) -> laravel::Result<bool> {
+    if release.branch.as_ref().is_some_and(|branch| *branch != site.branch) {
+        return Ok(false);
+    }
+    if deployment.trigger == Trigger::Push {
+        return Ok(true);
+    }
+    let known = || {
+        let of_the_branch = Release::branch.eq(site.branch.as_str()) & Release::outdated.eq(false);
+        site.releases().filter(of_the_branch)
+    };
+    // Each build has a release of its own, so the first one says when the commit came.
+    let first = known()
+        .filter(Release::sha.eq(release.sha.as_str()))
+        .order_by(Release::id);
+    let came = first.value(Release::id).await?.unwrap_or(release.id);
+    let newer = known().filter(Release::sha.ne(release.sha.as_str()) & Release::id.gt(came));
+    Ok(!newer.exists().await?)
 }
 
 /// The frontend that this build makes, as far as its own commit says it.
@@ -271,6 +291,16 @@ pub(super) async fn request(
     Ok(Some(plan.request(values.given)))
 }
 
+/// The server did not take the build, so nothing ran and what [`request`] wrote in its log is no longer true: a newer
+/// commit can take its place. The next request writes it again.
+pub(super) async fn take_back(deployment_id: u64) -> laravel::Result<()> {
+    let steps = DeploymentStep::query()
+        .filter(DeploymentStep::deployment_id.eq(deployment_id))
+        .filter(DeploymentStep::key.is_in(FRONTEND_STEPS.map(|(key, _)| key)));
+    update!(steps { output: "" }).await?;
+    Ok(())
+}
+
 /// When the server began with the build that made the JavaScript of this release. `None` when no build of it did: then
 /// the files are the ones of the commit.
 pub async fn made_at(release_id: u64) -> laravel::Result<Option<Timestamp>> {
@@ -295,6 +325,18 @@ pub async fn made_at(release_id: u64) -> laravel::Result<Option<Timestamp>> {
 fn chosen(deployment: &Deployment) -> FrontendChoice {
     let own = deployment.build_commands.as_ref();
     own.map(|own| own.frontend.clone()).unwrap_or_default()
+}
+
+/// The file that named the Node.js of this build. `None` when somebody chose it, or no file asks for one that Sokmo knows.
+pub fn node_file(build: &SiteBuild, deployment: &Deployment) -> Option<String> {
+    let (found, choice) = (made_by(build)?, chosen(deployment));
+    let plan = Plan::new(found, &choice);
+    let follows_it = plan.chosen_node().is_none() && plan.asked_node().is_some();
+    found
+        .node
+        .as_ref()
+        .filter(|_| follows_it)
+        .map(|asked| asked.file.clone())
 }
 
 /// The log of a build says it when the app has no lock file, because a person who begins does not know what is missing.

@@ -580,6 +580,8 @@ export interface DeploymentBuild {
         said?: string;
     } | null;
     offer: BuildOffer | null;
+    /** The file that asks for a Node.js version that does not exist. Null when somebody chose the version. */
+    node_file?: string | null;
 }
 
 export type BuildCommandKey = 'install' | 'before_live' | 'after_live';

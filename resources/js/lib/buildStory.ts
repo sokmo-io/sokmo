@@ -35,18 +35,34 @@ export interface Repair {
     again?: boolean;
 }
 
+/** `file` asks for the version that does not exist, so Automatic would take the same one again. */
+function nodeVersionText(file: string | null | undefined, canManage: boolean): string {
+    if (file) {
+        const choose = canManage
+            ? 'choose a version in the build settings and build again'
+            : 'ask an owner or admin of the team to choose one';
+        return `${file} asks for it. Correct it there and push, or ${choose}.`;
+    }
+    return canManage
+        ? 'Automatic takes the newest one that fits your code. Save it, then build again.'
+        : 'An owner or admin of the team can do this.';
+}
+
 /** The problems of a frontend that one step puts right. */
 function frontendRepair(
     said: string | undefined,
-    { server, canDeploy, canManage }: { server: string; canDeploy: boolean; canManage: boolean },
+    {
+        server,
+        file,
+        canDeploy,
+        canManage,
+    }: { server: string; file?: string | null; canDeploy: boolean; canManage: boolean },
 ): Repair | null {
     switch (said) {
         case 'node_version':
             return {
-                title: 'Choose another Node.js version',
-                text: canManage
-                    ? 'Automatic takes the newest one that fits your code. Save it, then build again.'
-                    : 'An owner or admin of the team can do this.',
+                title: file ? 'Correct the Node.js version' : 'Choose another Node.js version',
+                text: nodeVersionText(file, canManage),
                 does: canManage
                     ? { kind: 'settings', label: 'Open the build settings', tab: 'build' }
                     : { kind: 'log' },
@@ -137,7 +153,7 @@ export function buildRepair({
             does: canManage ? { kind: 'settings', label: 'Open the build settings', tab: 'build' } : null,
         };
     }
-    const known = frontendRepair(problem?.said, { server, canDeploy, canManage });
+    const known = frontendRepair(problem?.said, { server, file: build.node_file, canDeploy, canManage });
     if (known) return known;
     if (problem?.code === 'php') {
         return {

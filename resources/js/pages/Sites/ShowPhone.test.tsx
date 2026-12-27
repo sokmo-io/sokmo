@@ -216,6 +216,35 @@ it('asks for the values that wait for a build again when another release is live
     expect(mock.reload).not.toHaveBeenCalled();
 });
 
+it('asks for what the build leaves out together with the keys, while the first build of a frontend runs', () => {
+    vi.useFakeTimers();
+    try {
+        const long = `VITE_${'L'.repeat(100)}`;
+        const before = {
+            tab: 'environment',
+            env_keys: [{ key: long, type: 'config' }],
+            env_left_out: {},
+            deployments: [{ id: 'd1', status: 'running', release_id: 1 }],
+        } as unknown as Partial<SiteShowPageProps>;
+        show({ ...before, site: { ...site, builds_on: 'server', builds_frontend: false } });
+        mock.reload.mockClear();
+        act(() => void vi.advanceTimersByTime(3000));
+        expect(mock.reload).toHaveBeenCalledOnce();
+        // The server answers with exactly these, so nothing old stays beside something new.
+        const { only } = mock.reload.mock.calls[0]![0] as { only: string[] };
+        const now: Partial<SiteShowPageProps> = {
+            site: { ...site, builds_on: 'server', builds_frontend: true },
+            env_left_out: { [long]: 'name' },
+        };
+        const asked = Object.fromEntries(Object.entries(now).filter(([key]) => only.includes(key)));
+        show({ ...before, ...asked });
+        expect(document.body.textContent).toContain('Not in the build: use at most 100 letters');
+        expect(document.body.textContent).not.toContain('every visitor can read it');
+    } finally {
+        vi.useRealTimers();
+    }
+});
+
 it('has everything about a domain in its sheet', () => {
     show();
     press('old.example.com');

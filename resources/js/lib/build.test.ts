@@ -284,6 +284,21 @@ describe('a build without a release', () => {
         expect(said('frontend_failed', 'command')).toMatchObject({ does: { kind: 'log' }, again: true });
     });
 
+    it('names the file that asks for a version of Node.js that does not exist', () => {
+        const said = { ...problem('node'), said: 'node_version' };
+        const from = repair({ problem: said, node_file: '.nvmrc' });
+        expect(from).toMatchObject({
+            title: 'Correct the Node.js version',
+            text: '.nvmrc asks for it. Correct it there and push, or choose a version in the build settings and build again.',
+            does: { kind: 'settings', label: 'Open the build settings', tab: 'build' },
+        });
+        const reader = repair({ problem: said, node_file: 'package.json' }, false);
+        expect(reader.text).toBe(
+            'package.json asks for it. Correct it there and push, or ask an owner or admin of the team to choose one.',
+        );
+        expect(repair({ problem: said }).text).toContain('Automatic takes the newest one');
+    });
+
     it('gives more memory with one press, and says when it comes from the disk', () => {
         const more = repair({
             problem: problem('memory'),

@@ -133,6 +133,8 @@ export const siteTabFollows = (tab: SiteTab): string[] => parts[tab].follows ?? 
 /** What a deploy, a setup or a removal changes, on every tab: also the fleet in the top bar. */
 export const changesWhileWorking = [
     'env_keys',
+    // Says which of these keys the build does not take, and the first commit with a frontend changes that.
+    'env_left_out',
     'first_deploy',
     'domains',
     'ssh_access',

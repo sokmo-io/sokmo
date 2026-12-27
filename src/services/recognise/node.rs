@@ -41,7 +41,7 @@ pub const NODE: &str = NODE_LINES[0].version;
 const NAMES: [(&str, &str); 4] = [("krypton", "24"), ("jod", "22"), ("iron", "20"), ("hydrogen", "18")];
 
 /// No range that people write is longer.
-const LONGEST: usize = 128;
+pub const LONGEST: usize = 128;
 /// What a range can name beside [`NODE_LINES`]. Even ones got long-term support, so they come first.
 const OTHER_MAJORS: std::ops::RangeInclusive<u32> = 4..=60;
 
@@ -169,6 +169,8 @@ mod tests {
             ("24.1.0 - 24.8.1", "24.1.0", None),
             (">24.11.3 <24.13", "24.12.0", None),
             ("~24.11 || ~22.3", "24.11.0", None),
+            // The range names its last release itself.
+            (">24.11.0 <=24.11.1", "24.11.1", None),
             (">=999", "999.0.0", None),
             // The older major version is in it as a whole.
             ("<=24.8", "22", None),
@@ -208,6 +210,8 @@ mod tests {
             "!=22",
             ">=24 <22",
             ">24.11.3 <24.12",
+            // Nothing in it is named: 24.11.4 is outside.
+            ">24.11.0 <=24.11.4 <24.11.3",
             "24.0.0-rc.1",
             ">999",
             "<4",

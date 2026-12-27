@@ -2,7 +2,8 @@
 //! what the page says about them.
 
 use app::models::{
-    BuildState, Deployment, DeploymentStatus, DeploymentStep, FoundFrontend, Release, Site, SiteBuild, StepStatus, User,
+    AuditLog, BuildState, Deployment, DeploymentStatus, DeploymentStep, FoundFrontend, Release, Site, SiteBuild,
+    StepStatus, User,
 };
 use laravel::db::Json;
 use laravel::model::{create, update};
@@ -205,5 +206,38 @@ async fn what_is_not_in_the_build_is_named_in_its_log_and_on_the_page(app: Appli
     // Without a build of its own, nobody here knows it.
     has_a_frontend(&mut site, false).await?;
     assert_eq!(page(&app, &user, &site).await["env_left_out"], json!({}));
+    Ok(())
+}
+
+/// The text stays the same, and still the next build has another JavaScript.
+#[laravel::test]
+async fn a_value_with_another_type_waits_for_the_next_build(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (user, team) = team().await?;
+    for (made_here, waits) in [(true, json!(["VITE_APP_NAME"])), (false, json!([]))] {
+        let mut site = shop(&team).await?;
+        update!(site {
+            environment: "VITE_APP_NAME=Shop\nVITE_SAME=1\nOTHER=1\n",
+            environment_config_keys: vec!["VITE_SAME".to_owned()],
+        })
+        .await?;
+        has_a_frontend(&mut site, made_here).await?;
+        built(&site, made_here).await?;
+        for (key, value) in [("VITE_APP_NAME", "Shop"), ("VITE_SAME", "1"), ("OTHER", "1")] {
+            app.post(format!("/sites/{}/environment", site.public_id))
+                .signed_in_as(&user)
+                .json(json!({ "key": key, "value": value, "type": "config" }))
+                .await
+                .assert_redirect();
+        }
+        let site = Site::find_or_fail(site.id).await?;
+        assert!(site.environment_config_keys.contains(&"VITE_APP_NAME".to_owned()));
+        assert_eq!(waiting(&app, &user, &site).await, waits, "{made_here}");
+        // Nobody wrote another value, so the deploy does not list one.
+        let entries = AuditLog::query().filter(AuditLog::target.eq(site.domain.as_str()));
+        for meta in entries.pluck(AuditLog::meta).await?.into_iter().flatten() {
+            assert_eq!(meta["kinds"], json!({}), "{meta}");
+        }
+    }
     Ok(())
 }

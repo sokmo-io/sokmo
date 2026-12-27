@@ -98,6 +98,13 @@ describe('where a value comes from', () => {
             '.nvmrc asks for lts/argon. Sokmo found no version for it, so it takes the newest long-term one, now 26.',
         );
         expect(nodeNote(odd, { ...nothing, node: '22' })).toBe('You chose it');
+        // Too long, or not the text of a version: the panel keeps none of it.
+        const unread = app({
+            node: { choice: null, automatic: '26', asked: { text: '', file: '.nvmrc' }, unmet: true, lines: [] },
+        });
+        expect(automaticNode(unread)).toBe(
+            'Sokmo cannot read the version in .nvmrc, so it takes the newest long-term one, now 26.',
+        );
     });
 });
 

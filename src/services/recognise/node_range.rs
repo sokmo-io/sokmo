@@ -13,6 +13,8 @@ pub struct Span {
     pub high: Version,
     /// The range names `low` itself, so it is a release and not only a border.
     named: bool,
+    /// The range names the last release that it has, as in `<=24.11.1`.
+    last: Option<Version>,
 }
 
 impl Span {
@@ -20,6 +22,7 @@ impl Span {
         low: [0; 3],
         high: END,
         named: false,
+        last: None,
     };
 
     fn from(low: Version, named: bool) -> Self {
@@ -36,11 +39,8 @@ impl Span {
 
     fn and(self, other: Self) -> Self {
         let (low, named) = (self.low, self.named).max((other.low, other.named));
-        Self {
-            low,
-            named,
-            high: self.high.min(other.high),
-        }
+        let (high, last) = (self.high, self.last).min((other.high, other.last));
+        Self { low, high, named, last }
     }
 
     /// The oldest release that is surely there and in it. Only a border that no release has to have gives none: then it
@@ -48,7 +48,8 @@ impl Span {
     pub fn oldest(self) -> Option<Version> {
         let [major, minor, _] = self.low;
         let first = if self.named { self.low } else { [major, minor + 1, 0] };
-        (first < self.high && self.low != [0; 3]).then_some(first)
+        let first = (first < self.high && self.low != [0; 3]).then_some(first);
+        first.or(self.last.filter(|last| *last >= self.low))
     }
 }
 
@@ -118,7 +119,10 @@ fn compared(sign: &str, version: &Partial) -> Option<Span> {
         ">" => Some(Span::from(after, version.patch.is_none())),
         "<" => Some(Span::until(low)),
         "<=" if version.early => Some(Span::until(low)),
-        "<=" => Some(Span::until(after)),
+        "<=" => Some(Span {
+            last: version.patch.map(|_| low),
+            ..Span::until(after)
+        }),
         "~" | "~>" => up_to(version.minor.map_or(after, |minor| [major, minor + 1, 0])),
         "^" => up_to(match version.minor {
             Some(minor) if major == 0 => [0, minor + 1, 0],

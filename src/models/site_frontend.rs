@@ -16,7 +16,8 @@ pub struct FoundFrontend {
     pub locks: Vec<String>,
 }
 
-/// The Node.js that a file asks for, in its own words, such as `>=22`.
+/// The Node.js that a file asks for, in its own words, such as `>=22`. The words are empty when they are too long or
+/// have signs that no version has.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AskedNode {
     pub text: String,

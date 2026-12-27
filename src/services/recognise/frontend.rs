@@ -4,7 +4,7 @@ use sokmo_engine::build::frontend::is_manager_version;
 use tokio::time::timeout;
 
 use super::read::{Found, Repository, TIME, names};
-use super::{Certainty, Files, LOCKS, PACKAGE, library_of, node, package_manager};
+use super::{Certainty, Files, LOCKS, PACKAGE, library_of, node, node_words, package_manager};
 use crate::models::{AskedNode, FoundFrontend, NamedManager};
 
 /// The files that say which Node.js an app wants, beside `package.json`.
@@ -52,13 +52,23 @@ pub(super) fn found(files: &Files) -> Option<FoundFrontend> {
         .filter(|version| is_manager_version(version))
         .map(str::to_owned);
     let node = node(files, Some(&package));
+    // Without its words when nobody can read them: that is not the same as an app that asks for nothing.
+    let unread = || {
+        node_words(files, Some(&package))
+            .next()
+            .map(|(file, _)| (String::new(), file.to_owned()))
+    };
     Some(FoundFrontend {
         // An empty one builds nothing. The agent has the same rule.
         builds: package["scripts"]["build"]
             .as_str()
             .is_some_and(|script| !script.trim().is_empty()),
         library: library_of(&package),
-        node: node.value.zip(node.file).map(|(text, file)| AskedNode { text, file }),
+        node: node
+            .value
+            .zip(node.file)
+            .or_else(unread)
+            .map(|(text, file)| AskedNode { text, file }),
         manager: manager
             .value
             .zip(manager.file)
@@ -79,6 +89,7 @@ mod tests {
 
     use super::*;
     use crate::services::recognise::Library;
+    use crate::services::recognise::node::node_for;
     use crate::services::recognise::read::Entry;
 
     fn app(texts: &[(&str, &str)]) -> Option<FoundFrontend> {
@@ -105,6 +116,30 @@ mod tests {
             (manager.name, manager.file.as_str()),
             (PackageManager::Npm, "package-lock.json")
         );
+    }
+
+    #[test]
+    fn a_version_that_nobody_can_read_is_not_the_same_as_none() {
+        let asked = |range: &str, more: &[(&str, &str)]| {
+            let package = serde_json::json!({ "scripts": { "build": "x" }, "engines": { "node": range } }).to_string();
+            let texts = [&[("package.json", package.as_str())], more].concat();
+            app(&texts).unwrap().node
+        };
+        let long = "^12.22.0 || ^14.17.0 || ^16.13.0 || ^18.12.0 || ^20.9.0 || ^22.11.0 || ^24.11.0";
+        let node = node_for(&asked(long, &[]).unwrap().text).unwrap();
+        assert_eq!((node.version.as_str(), node.least.as_deref()), ("24", Some("24.11.0")));
+
+        // The page and the log say then that Sokmo found no version for it. None of its words are kept.
+        let longer = [long; 3].join(" || ");
+        for hostile in [longer.as_str(), "24; $(id)"] {
+            let node = asked(hostile, &[]).unwrap();
+            assert_eq!((node.text.as_str(), node.file.as_str()), ("", "package.json"));
+            assert_eq!(node_for(&node.text), None);
+            // Another file can say it.
+            assert_eq!(asked(hostile, &[(".node-version", "22")]).unwrap().text, "22");
+            assert_eq!(asked("22", &[(".nvmrc", hostile)]).unwrap().text, "22");
+        }
+        assert_eq!(asked(" ", &[(".nvmrc", "\n")]), None);
     }
 
     #[test]
