@@ -1743,3 +1743,118 @@ async fn only_owners_and_admins_restore_and_the_page_says_where_it_stands(app: A
         .assert_status(423);
     Ok(())
 }
+
+/// A worker takes the switch after four minutes and is lost. That gives the switch no more time.
+#[laravel::test(app = local_storage)]
+async fn taking_a_switch_does_not_move_its_deadline(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Restores::new(app)).await?;
+    let ready = Box::pin(it.ready()).await?;
+    Box::pin(it.switch(&ready, &it.world.site.name)).await.assert_redirect();
+    it.world.app.travel(4.minutes());
+    let mut taken = it.latest().await?;
+    update!(taken {
+        claimed_at: Some(laravel::now().timestamp())
+    })
+    .await?;
+    it.world.app.travel(2.minutes());
+
+    Box::pin(restores::move_along()).await?;
+    let restore = it.latest().await?;
+    assert_eq!((restore.status, restore.switch_asked_at), (RestoreStatus::Ready, None));
+    assert!(restore.error.unwrap().contains("could not start this in time"));
+    Ok(())
+}
+
+/// The five minutes end while the worker prepares the server.
+#[laravel::test(app = local_storage)]
+async fn a_switch_that_is_prepared_for_too_long_is_not_sent(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Restores::new(app)).await?;
+    let ready = Box::pin(it.ready()).await?;
+    Box::pin(it.switch(&ready, &it.world.site.name)).await.assert_redirect();
+    let connection = laravel::db::default_connection()?;
+    connection
+        .query(
+            "CREATE FUNCTION take_long() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+                NEW.switch_asked_at = NEW.switch_asked_at - interval '6 minutes'; RETURN NEW;
+             END $$",
+        )
+        .statement()
+        .await?;
+    connection
+        .query(
+            "CREATE TRIGGER take_long BEFORE UPDATE ON backup_restores FOR EACH ROW
+             WHEN (OLD.claimed_at IS NULL AND NEW.claimed_at IS NOT NULL) EXECUTE FUNCTION take_long()",
+        )
+        .statement()
+        .await?;
+
+    let runner = server(AGENT);
+    let (restore, more) = Box::pin(it.advance(&runner)).await?;
+    assert_eq!((more, restore.job_id), (false, None));
+    assert!(sent_job(&runner).is_none(), "nothing was sent");
+    Box::pin(restores::move_along()).await?;
+    assert_eq!(it.latest().await?.status, RestoreStatus::Ready);
+    Ok(())
+}
+
+#[laravel::test(app = local_storage)]
+async fn a_restore_that_cannot_go_on_does_not_hold_up_the_next(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Restores::new(app)).await?;
+    // The sites of both are gone.
+    let gone = async || {
+        update!(BackupRestore::query() {
+            site_id: None::<u64>
+        })
+        .await
+    };
+    let broken = Box::pin(it.ready()).await?;
+    gone().await?;
+    let next = Box::pin(it.requested()).await?;
+    gone().await?;
+    assert_ne!(broken.id, next.id);
+    refuses_changes("backup_restores", "id", broken.id).await?;
+
+    Box::pin(restores::move_along()).await?;
+    assert_eq!(
+        BackupRestore::find_or_fail(broken.id).await?.status,
+        RestoreStatus::Ready
+    );
+    assert_eq!(
+        BackupRestore::find_or_fail(next.id).await?.status,
+        RestoreStatus::Removed
+    );
+    Ok(())
+}
+
+/// The first worker is still preparing when its switch is called off, and a person asks again.
+#[laravel::test(app = local_storage)]
+async fn an_old_worker_does_not_send_a_later_switch(app: Application) -> laravel::Result<()> {
+    let it = Box::pin(Restores::new(app)).await?;
+    let ready = Box::pin(it.ready()).await?;
+    Box::pin(it.switch(&ready, &it.world.site.name)).await.assert_redirect();
+    let connection = laravel::db::default_connection()?;
+    connection
+        .query(
+            "CREATE FUNCTION asked_again() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+                UPDATE backup_restores SET switch_asked_at = switch_asked_at + interval '1 second', kept_name = 'later'
+                WHERE id = NEW.id; RETURN NULL;
+             END $$",
+        )
+        .statement()
+        .await?;
+    connection
+        .query(
+            "CREATE TRIGGER asked_again AFTER UPDATE ON backup_restores FOR EACH ROW
+             WHEN (OLD.claimed_at IS NULL AND NEW.claimed_at IS NOT NULL) EXECUTE FUNCTION asked_again()",
+        )
+        .statement()
+        .await?;
+
+    let runner = server(AGENT);
+    let (restore, more) = Box::pin(it.advance(&runner)).await?;
+    assert_eq!((more, restore.job_id), (false, None));
+    assert_eq!(restore.status, RestoreStatus::Switching);
+    assert_eq!(restore.kept_name.as_deref(), Some("later"));
+    assert!(sent_job(&runner).is_none(), "nothing was sent");
+    Ok(())
+}

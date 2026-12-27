@@ -171,6 +171,21 @@ pub async fn reads_work_again(table: &str) -> laravel::Result<bool> {
     Ok(failed)
 }
 
+/// The panel's database refuses every change of the rows in `table` whose `column` is `id`.
+pub async fn refuses_changes(table: &str, column: &str, id: u64) -> laravel::Result<()> {
+    statement(
+        "CREATE FUNCTION refuse_it() RETURNS trigger LANGUAGE plpgsql AS
+         $$ BEGIN RAISE EXCEPTION 'this row cannot change'; END $$"
+            .to_owned(),
+    )
+    .await?;
+    statement(format!(
+        "CREATE TRIGGER refuse_it BEFORE INSERT OR UPDATE ON {table} FOR EACH ROW
+         WHEN (NEW.{column} = {id}) EXECUTE FUNCTION refuse_it()"
+    ))
+    .await
+}
+
 async fn statement(sql: String) -> laravel::Result<()> {
     let sql: &'static str = sql.leak();
     laravel::db::default_connection()?.query(sql).statement().await?;

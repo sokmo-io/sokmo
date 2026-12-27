@@ -1845,3 +1845,45 @@ async fn a_database_on_its_own_server_is_known_by_its_address(app: Application) 
     }
     Ok(())
 }
+
+#[laravel::test(app = local_storage)]
+async fn a_new_site_that_cannot_be_planned_does_not_hold_up_the_next(app: Application) -> laravel::Result<()> {
+    let world = World::ready(app).await?;
+    new_sites(&world, "daily", true).await.assert_redirect();
+    world.app.travel(1.minute());
+    let broken = site(&world.team).await?;
+    let next = site(&world.team).await?;
+    refuses_changes("backup_plans", "site_id", broken.id).await?;
+
+    backup_plans::start_due().await?;
+    let planned = BackupPlan::query().pluck(BackupPlan::site_id).await?;
+    assert_eq!(planned, [next.id]);
+    Ok(())
+}
+
+/// A copy that a person sends elsewhere fails too, before the team hears of the schedule.
+#[laravel::test(app = local_storage)]
+async fn the_alert_gives_the_reason_of_the_schedule(app: Application) -> laravel::Result<()> {
+    let mut world = planned(app).await?;
+    channel(&world, "pager", vec![EventType::BackupFailed]).await?;
+    bad_night(&world).await?;
+    let reason = world.latest().await?.error.expect("a reason");
+    chosen_elsewhere(&mut world).await?;
+    let own = world.request().await?;
+    let other = fail_with(&world, &own, "upload_refused")
+        .await?
+        .error
+        .expect("a reason");
+    assert_ne!(reason, other);
+
+    backup_plans::tell().await?;
+    let sent = Delivery::query().first_or_fail().await?;
+    let sent = serde_json::to_string(&sent)?;
+    assert!(sent.contains(&reason), "{sent}");
+    assert!(!sent.contains(&other), "{sent}");
+    // The page that a message about several sites leads to.
+    let page = world.app.get("/backups").acting_as(&world.owner).await;
+    let sites = page.assert_ok().assert_inertia().page().props["sites"].to_string();
+    assert!(sites.contains(&reason) && !sites.contains(&other), "{sites}");
+    Ok(())
+}

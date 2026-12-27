@@ -7,6 +7,13 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**One failure no longer holds up the others.** A backup, a restore or a new site that Sokmo cannot go on with is written
+to the log, and the ones after it have their turn ([#1014](https://github.com/sokmo-io/sokmo/issues/1014)). The alert about failed
+backups gives the reason of the schedule, also when a backup to another storage failed after it
+([#1016](https://github.com/sokmo-io/sokmo/issues/1016)). A switch to a restored database is called off five minutes after
+it was confirmed, however long the preparation took ([#1013](https://github.com/sokmo-io/sokmo/issues/1013)). Changed
+settings of a site are in the Diary also when the queue is down ([#1015](https://github.com/sokmo-io/sokmo/issues/1015)).
+
 **Coming back on a new server is safer.** A restore that finds the wrong app key stops, says which lines of the
 recovery file belong into `.env`, and leaves the panel as it was
 ([#1006](https://github.com/sokmo-io/sokmo/issues/1006)). Afterwards Sokmo makes a new copy of itself at once, and
