@@ -169,3 +169,16 @@ it('names the next step when there are no deploys', () => {
     show({ sites: [] });
     expect(document.querySelector('a[href="/sites/create"]')).toBeNull();
 });
+
+it('shows the first line of a commit message and keeps the whole one as the tooltip', () => {
+    const message = 'Merge the new checkout\n\n* Read the rate of the country';
+    show({ active: [deploy('a', 'running', { message })], deployments: [deploy('b', 'succeeded', { message })] });
+    const links = [...document.querySelectorAll('a[href^="/deployments/"]')].filter((link) =>
+        link.textContent!.includes('Merge the new checkout'),
+    );
+    expect(links.length).toBeGreaterThan(1);
+    for (const link of links) {
+        expect(link.textContent).toBe('Merge the new checkout');
+        expect(link.getAttribute('title')).toBe(message);
+    }
+});

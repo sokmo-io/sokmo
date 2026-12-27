@@ -4,6 +4,7 @@ import { Time } from '@/components/Time';
 import { Tooltip } from '@/components/Tooltip';
 import { useScrub } from '@/components/charts/Scrub';
 import { cn } from '@/lib/cn';
+import { firstLine } from '@/lib/commit';
 import { formatDuration, formatNumber, shortSha } from '@/lib/format';
 import { wentLive, type Tone } from '@/lib/status';
 import type { DeploymentRow } from '@/types/models';
@@ -204,7 +205,7 @@ export function ReleaseTrack({
                             <b className="font-medium">{looks[hover].word}</b>
                             <span className="ml-auto pl-3 font-mono text-fg-muted">{shortSha(about.sha)}</span>
                         </span>
-                        <span className="mt-1 line-clamp-2 block text-fg-2">{about.message}</span>
+                        <span className="mt-1 line-clamp-2 block text-fg-2">{firstLine(about.message)}</span>
                         <span className="mt-1 block text-fg-muted">
                             {about.duration_ms ? `${formatDuration(about.duration_ms)} · ` : ''}
                             <Time at={about.created_at} mode="short" />
