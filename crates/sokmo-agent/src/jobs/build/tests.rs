@@ -1,14 +1,21 @@
 use std::collections::{BTreeMap, VecDeque};
+use std::fs::Permissions;
+use std::time::SystemTime;
 
 use sokmo_engine::Runtime;
 use sokmo_engine::agent::SiteSpec;
-use sokmo_engine::build::ComposerVersions;
-use sokmo_engine::job::{JobRequest, JobState, JobWork};
+use sokmo_engine::build::{ComposerVersions, INSTALL};
+use sokmo_engine::job::{JobRequest, JobState, JobStep, JobWork};
 
 use super::super::{Jobs, Lane};
+use super::kept::keep_newest;
+use super::sandbox::{Sandbox, Step};
 use super::*;
 use crate::host::Room;
 use crate::listen::{self, Hear};
+
+mod frontend;
+mod node;
 
 const ID: &str = "019b4d3c-7a00-7c3e-9b1a-0123456789ab";
 const GIB: u64 = 1024 * MIB;
@@ -51,6 +58,7 @@ struct Machine {
     stuck: Cell<bool>,
     /// How saving the versions of Composer goes wrong, and the file of the job at that moment.
     save: Cell<Save>,
+    nodejs: node::Site,
     told: RefCell<Vec<u8>>,
 }
 
@@ -108,6 +116,7 @@ impl Machine {
             leaves: Cell::default(),
             stuck: Cell::default(),
             save: Cell::new(Save::Works),
+            nodejs: node::Site::default(),
             told: RefCell::default(),
         }
     }
@@ -134,6 +143,7 @@ impl Machine {
             sign_in: None,
             install: None,
             used_mib: None,
+            frontend: None,
         };
         edit(&mut work);
         let request = JobRequest {
@@ -147,6 +157,11 @@ impl Machine {
     fn build(&self, edit: impl FnOnce(&mut BuildWork)) -> JobStatus {
         let (request, work) = self.request(edit);
         // As `start` does, before the unit.
+        for folder in ["node", "frontend"] {
+            if work.frontend.is_some() && !self.dir.path().join(folder).exists() {
+                fs::create_dir(self.dir.path().join(folder)).unwrap();
+            }
+        }
         keep(self, self.dir.path(), &work).unwrap();
         let jobs = self.jobs();
         let mut status = super::super::restore::tests::status(ID);
@@ -205,6 +220,10 @@ impl Host for Machine {
             coming: BTreeMap::new(),
         };
         Ok(self.sites.borrow().iter().map(record).collect())
+    }
+
+    fn exists(&self, path: &str) -> Result<bool> {
+        Ok(path == "/usr/bin/xz" && self.nodejs.xz.get())
     }
 
     fn save(&self, path: &str, data: &[u8]) -> Result<()> {
@@ -294,6 +313,11 @@ impl Host for Machine {
             (SYSTEMCTL, "is-system-running") => if self.stops.get() { "stopping" } else { "running" }.into(),
             (SYSTEMCTL, "stop") if self.stuck.get() => anyhow::bail!("Failed to stop"),
             (SYSTEMCTL, _) | ("/usr/sbin/nft" | "/usr/bin/chown", _) => String::new(),
+            ("/usr/bin/curl", _) if args.last().unwrap().starts_with("https://nodejs.org/") => {
+                self.nodejs.answer(args, allowed)?
+            }
+            ("/usr/bin/tar", _) => node::really(program, args)?,
+            ("/usr/bin/sync", _) => String::new(),
             ("/usr/bin/curl", _) => {
                 let address = args.last().unwrap();
                 let look = fs::read(self.dir.path().join("composer/look.json"));
@@ -589,7 +613,7 @@ fn a_site_that_has_the_name_already_keeps_it_and_this_server_does_not_build() {
     machine.mark.replace(None);
     for named in [("sokmo-build", Some("shop")), ("shop", Some("sokmo-build"))] {
         machine.named.set(named);
-        let error = prepare(&machine, machine.dir.path()).unwrap_err().to_string();
+        let error = prepare(&machine, machine.dir.path(), false).unwrap_err().to_string();
         assert!(
             error.starts_with("A site on this server has the name sokmo-build"),
             "{error}"
@@ -916,6 +940,7 @@ fn a_disk_that_gets_short_ends_the_step_and_not_a_database() {
         sign_in: None,
         install: None,
         used_mib: None,
+        frontend: None,
     };
     let request = JobRequest {
         id: ID.into(),
@@ -1074,7 +1099,7 @@ fn installed(machine: &Machine, list: &ComposerVersions, ago: i64, worked: bool)
     let folder = machine.dir.path().join("composer");
     fs::write(folder.join("versions.json"), serde_json::to_vec(list).unwrap()).unwrap();
     let at = super::super::now().as_secs().checked_add_signed(-ago).unwrap();
-    let look = composer::Look { at, worked };
+    let look = source::Look { at, worked };
     fs::write(folder.join("look.json"), serde_json::to_vec(&look).unwrap()).unwrap();
 }
 
@@ -1134,12 +1159,12 @@ fn a_build_looks_for_a_newer_composer_once_a_day_and_after_a_failure_once_an_hou
     const NOW: u64 = 1_800_000_000;
     const HOUR: u64 = 60 * 60;
     let ago = |seconds: u64, worked| {
-        Some(composer::Look {
+        Some(source::Look {
             at: NOW - seconds,
             worked,
         })
     };
-    let later = |worked| Some(composer::Look { at: NOW + 1, worked });
+    let later = |worked| Some(source::Look { at: NOW + 1, worked });
     for (last, by_itself, damaged, chosen_and_damaged) in [
         (None, true, true, true),
         (ago(0, true), false, true, true),
@@ -1153,10 +1178,10 @@ fn a_build_looks_for_a_newer_composer_once_a_day_and_after_a_failure_once_an_hou
         (later(false), true, true, true),
         (ago(NOW, true), true, true, true),
     ] {
-        assert_eq!(composer::looks(last, NOW, false, false), by_itself, "{last:?}");
-        assert_eq!(composer::looks(last, NOW, false, true), damaged, "{last:?}");
-        assert_eq!(composer::looks(last, NOW, true, true), chosen_and_damaged, "{last:?}");
-        assert!(!composer::looks(last, NOW, true, false), "{last:?}");
+        assert_eq!(source::looks(last, NOW, false, false), by_itself, "{last:?}");
+        assert_eq!(source::looks(last, NOW, false, true), damaged, "{last:?}");
+        assert_eq!(source::looks(last, NOW, true, true), chosen_and_damaged, "{last:?}");
+        assert!(!source::looks(last, NOW, true, false), "{last:?}");
     }
 }
 
@@ -1248,7 +1273,7 @@ fn a_look_that_is_cut_off_counts_as_one_that_failed() {
     let machine = Machine::new();
     installed(&machine, &versions("2.10.1", None), DAY, true);
     ready(&machine);
-    let worked = |look: &[u8]| serde_json::from_slice::<composer::Look>(look).unwrap().worked;
+    let worked = |look: &[u8]| serde_json::from_slice::<source::Look>(look).unwrap().worked;
     assert!(!worked(&machine.look.borrow()));
     assert!(worked(
         &fs::read(machine.dir.path().join("composer/look.json")).unwrap()
@@ -1616,6 +1641,7 @@ fn a_site_that_is_not_here_is_never_built() {
         sign_in: None,
         install: None,
         used_mib: None,
+        frontend: None,
     };
     assert!(known(&machine, &work(7, "owner-7")).is_ok());
     assert!(known(&machine, &work(7, "owner-8")).is_err() && known(&machine, &work(8, "owner-7")).is_err());

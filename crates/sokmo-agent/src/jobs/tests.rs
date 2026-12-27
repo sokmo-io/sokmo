@@ -507,6 +507,7 @@ fn a_build_has_its_own_lane_and_its_unit_may_write_only_there() {
             sign_in: Some(r#"{"http-basic":{"a.example":{"username":"a","password":"planted"}}}"#.into()),
             install: Some("planted".into()),
             used_mib: None,
+            frontend: None,
         }),
         limits: JobLimits::BUILD,
     };
@@ -840,6 +841,8 @@ fn a_job_never_keeps_or_answers_a_url_a_key_or_data() {
             | JobStep::GettingCode
             | JobStep::InstallingPackages
             | JobStep::PreparingApp
+            | JobStep::InstallingFrontend
+            | JobStep::BuildingFrontend
             | JobStep::PackingRelease
             | JobStep::GettingComposer
             | JobStep::Unknown,
@@ -866,7 +869,7 @@ fn a_job_never_keeps_or_answers_a_url_a_key_or_data() {
         // Only a PHP job fills it, with lines of apt that `php::said` knows by their shape, at most 100
         // short ones. Without them a person looks at one sentence for a minute.
         output: _,
-        // Numbers, a SHA-256 of the agent, and two versions. The one of PHP comes from the build, which says
+        // Numbers, a SHA-256 of the agent, and three versions. The one of PHP comes from the build, which says
         // it as the first line of a file in the release anyway.
         build: _,
         composer: _, // `is_composer_version` lets only three numbers pass

@@ -6,23 +6,20 @@
 //!
 //! Folders in `/var/lib/sokmo/builds`: `jobs` with the status and the log of each build, `work/<build>`
 //! while one runs, `packages/<site>` with what Composer keeps, `ready/<build>` until the deploy took the
-//! release, and `composer`.
+//! release, and `composer`. For apps with a frontend also `node` with each version of Node.js, and
+//! `frontend/<site>` with what the package manager keeps.
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeSet;
-use std::fs::{self, File, OpenOptions, Permissions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Read};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
-use sokmo_engine::build::{
-    BuildReport, BuildWork, BuiltRelease, ComposerVersions, INSTALL, KEPT_PACKAGES, StepTime, secrets,
-};
-use sokmo_engine::job::{JobLimits, JobProblem, JobStatus, JobStep};
-use sokmo_engine::laravel_php::MAX_MISSING;
+use sokmo_engine::build::{BuildWork, ComposerVersions, secrets};
+use sokmo_engine::job::{JobLimits, JobProblem, JobStatus};
 use sokmo_engine::php::PhpVersion;
 use sokmo_engine::php::extensions;
 use sokmo_engine::restore::Space;
@@ -31,14 +28,21 @@ use crate::SYSTEMCTL;
 use crate::host::{self, Host, Room, private_dir};
 use crate::registry::Record;
 use composer::Composer;
+pub use kept::{forget, keep, tidy};
 use log::Log;
+use node::Node;
+use running::Running;
 pub use sandbox::USER;
-use sandbox::{Sandbox, Step};
 
 pub mod code;
 mod composer;
+mod frontend;
+mod kept;
 pub mod log;
+mod node;
+mod running;
 pub(super) mod sandbox;
+mod source;
 
 const SYSTEMD_RUN: &str = "/usr/bin/systemd-run";
 /// Without a `-`, which would put it into `sokmo.slice` with the sites: there it would share their part of the
@@ -67,6 +71,13 @@ const MEMORY_RESERVE: u32 = 100;
 const LEAST_REAL: u32 = 64;
 /// What the first build of a site needs at least.
 const FIRST_BUILD: u32 = 200;
+/// The same with a frontend: Node.js unpacked and packed, `node_modules`, the package manager and what it
+/// keeps. The first build of the React kit takes 630 MB of all this with npm and 970 MB with Yarn 4. Yarn 1
+/// takes 2.4 GB, and the look at the disk while a step runs is there for that.
+const FRONTEND_DISK: u64 = 1000 * MIB;
+const FRONTEND_FILES: u64 = 60_000;
+/// The starter kit for React does not build with 400 MiB.
+const FIRST_FRONTEND: u32 = 500;
 /// The deploy takes a release at once. One that nobody took goes with the next build after this.
 const READY: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -110,12 +121,14 @@ pub fn known(host: &impl Host, work: &BuildWork) -> Result<()> {
 }
 
 /// Makes what a build needs outside its unit, where only [`DIR`] can be written.
-pub fn prepare(host: &impl Host, root: &Path) -> Result<()> {
+/// `frontend`: Node.js and the packages for it need their folders too.
+pub fn prepare(host: &impl Host, root: &Path, frontend: bool) -> Result<()> {
     {
         let _lock = host::configure_lock(host)?;
         sandbox::make_user(host)?;
     }
-    for folder in ["work", "packages", "ready", "composer"] {
+    let more: &[_] = if frontend { &["node", "frontend"] } else { &[] };
+    for folder in ["work", "packages", "ready", "composer"].iter().chain(more) {
         private_dir(root.join(folder).to_str().context("Bad path")?)?;
     }
     // Left by a build whose end nobody saw, such as before a restart of the server.
@@ -139,41 +152,6 @@ pub fn clean(host: &impl Host, root: &Path) -> Result<()> {
         remove_folder(&work)?;
     }
     Ok(())
-}
-
-/// Keeps the packages of each site within their limit, and removes those of a site that is gone.
-pub fn tidy(host: &impl Host, root: &Path) -> Result<()> {
-    let packages = list(&root.join("packages"))?;
-    // After the list: a folder comes only while its site is registered.
-    let sites = host.records().ok().map(|records| {
-        let sites = records.iter().map(|record| record.site.id.to_string());
-        sites.collect::<BTreeSet<_>>()
-    });
-    for kept in packages {
-        let site = kept.file_name().and_then(|name| name.to_str()).unwrap_or_default();
-        if sites.as_ref().is_some_and(|sites| !sites.contains(site)) {
-            remove_folder(&kept)?;
-        } else {
-            keep_newest(&kept, u64::from(KEPT_PACKAGES) * MIB)?;
-        }
-    }
-    Ok(())
-}
-
-/// Makes the folder for the packages of a site. Its removal takes the same lock, so none comes back after it.
-pub fn keep(host: &impl Host, root: &Path, work: &BuildWork) -> Result<()> {
-    let _lock = host::configure_lock(host)?;
-    known(host, work)?;
-    let kept = root.join("packages").join(work.site.to_string());
-    if !kept.is_dir() {
-        fs::create_dir(&kept)?;
-    }
-    give(host, &kept, sandbox::USER)
-}
-
-/// With the site goes what it kept.
-pub fn forget(root: &Path, site: u64) -> Result<()> {
-    remove_folder(&root.join("packages").join(site.to_string()))
 }
 
 /// Gives the packed release to the deploy.
@@ -245,69 +223,6 @@ fn sha256(path: &Path) -> Result<String> {
         }
     }
     Ok(sum.finalize().iter().map(|byte| format!("{byte:02x}")).collect())
-}
-
-/// Composer looks at a file it uses, so the oldest look is the least needed. A copy of a repository is one
-/// thing: without a part of it, it is broken.
-fn keep_newest(folder: &Path, most: u64) -> Result<()> {
-    let mut kept = Vec::new();
-    let mut open = vec![folder.to_owned()];
-    while let Some(folder) = open.pop() {
-        let whole = folder.file_name().is_some_and(|name| name == "vcs");
-        for entry in there(fs::read_dir(&folder))?.into_iter().flatten() {
-            let entry = entry?;
-            let Some(about) = there(entry.metadata())? else {
-                continue;
-            };
-            if about.is_dir() && !whole {
-                open.push(entry.path());
-                continue;
-            }
-            let (size, used) = if about.is_dir() {
-                size_and_use(&entry.path())?
-            } else {
-                (about.len(), last_use(&about)?)
-            };
-            kept.push((used, size, entry.path(), about.is_dir()));
-        }
-    }
-    kept.sort_by_key(|(used, ..)| std::cmp::Reverse::<SystemTime>(*used));
-    let mut total = 0;
-    for (_, size, path, is_folder) in kept {
-        total += size;
-        if total > most {
-            if is_folder {
-                remove_folder(&path)?;
-            } else {
-                there(fs::remove_file(path))?;
-            }
-        }
-    }
-    Ok(())
-}
-
-fn last_use(about: &fs::Metadata) -> Result<SystemTime> {
-    Ok(about.accessed()?.max(about.modified()?))
-}
-
-/// Only its files say when a folder was used: to list it, as this does, counts as a look at the folder itself.
-fn size_and_use(folder: &Path) -> Result<(u64, SystemTime)> {
-    let (mut size, mut used) = (0, SystemTime::UNIX_EPOCH);
-    for entry in there(fs::read_dir(folder))?.into_iter().flatten() {
-        let entry = entry?;
-        // The entry itself, not what a link leads to.
-        let Some(about) = there(entry.metadata())? else {
-            continue;
-        };
-        let (more, when) = if about.is_dir() {
-            size_and_use(&entry.path())?
-        } else {
-            (about.len(), last_use(&about)?)
-        };
-        size += more;
-        used = used.max(when);
-    }
-    Ok((size, used))
 }
 
 /// Whether the kernel ended a part of the build. `true` in it: because the build reached its own limit, and
@@ -426,7 +341,12 @@ impl<H: Host> Build<'_, H> {
     pub fn run(&self, status: &mut JobStatus, work: &BuildWork) -> Result<Option<JobProblem>> {
         let mut secrets = work.sign_in.as_deref().map(secrets).unwrap_or_default();
         // The shell repeats a line that it cannot read.
-        let own = work.install.iter().flat_map(|command| command.lines());
+        let frontend = work
+            .frontend
+            .iter()
+            .flat_map(|frontend| [&frontend.install, &frontend.build]);
+        let own = frontend.flatten().chain(&work.install);
+        let own = own.flat_map(|command| command.lines());
         secrets.extend(own.map(|line| line.trim().to_owned()).filter(|line| line.len() >= 6));
         // A line can begin like another one, and what is left of the longer one would stay readable.
         secrets.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
@@ -474,6 +394,14 @@ impl<H: Host> Build<'_, H> {
         composer(self.host, self.root)
     }
 
+    fn node<'n>(&'n self, short: &'n dyn Fn(u64) -> Result<bool>) -> Node<'n, H> {
+        Node {
+            host: self.host,
+            folder: self.root.join("node"),
+            short,
+        }
+    }
+
     fn work(&self) -> PathBuf {
         self.root.join("work").join(self.id)
     }
@@ -511,292 +439,36 @@ impl<H: Host> Build<'_, H> {
     }
 }
 
-struct Running<'a, 'b, H> {
-    build: &'a Build<'b, H>,
-    status: &'a mut JobStatus,
-    log: RefCell<Log>,
+/// What a build has to find on the server before it begins.
+struct Needs {
+    disk: u64,
+    files: u64,
+    /// When no build of the site says how much it used, in MiB.
+    memory: u32,
 }
 
-/// What a step said, as far as the reason for its end needs it.
-struct Ended {
-    code: Option<i32>,
-    said: String,
+fn needs(work: &BuildWork) -> Needs {
+    let (disk, files, memory) = match work.frontend {
+        Some(_) => (FRONTEND_DISK, FRONTEND_FILES, FIRST_FRONTEND),
+        None => (0, 0, FIRST_BUILD),
+    };
+    Needs {
+        disk: DISK_NEEDED + disk,
+        files: FILES_NEEDED + files,
+        memory,
+    }
 }
 
-impl<H: Host> Running<'_, '_, H> {
-    fn all(&mut self, work: &BuildWork) -> Result<Option<JobProblem>> {
-        let (host, root) = (self.build.host, self.build.root);
-        let Some(php) = self.build.php(work)? else {
-            return Ok(Some(JobProblem::SiteChanged));
-        };
-
-        // Nothing is touched before the server has room for all of it.
-        let room = host.room(&root.to_string_lossy())?;
-        let reserve = (room.size / 10).clamp(DISK_RESERVE.0, DISK_RESERVE.1);
-        if let Some(short) = short(&room, reserve + DISK_NEEDED, FILES_NEEDED) {
-            return Ok(Some(self.disk(short)));
-        }
-        let (memory, swap) = self.build.memory()?;
-        // A smaller limit than the last build used can be what somebody wants to try.
-        let needed = work.used_mib.unwrap_or(FIRST_BUILD).min(self.build.limits.memory_mib);
-        let report = self.status.build.get_or_insert_default();
-        if memory + swap < needed {
-            report.free_mib = Some(memory + swap);
-            report.needed_mib = Some(needed);
-            return Ok(Some(JobProblem::ServerMemory));
-        }
-
-        let kept = root.join("packages").join(work.site.to_string());
-        if !kept.is_dir() {
-            // It was there at the start, and goes with the site.
-            return Ok(Some(JobProblem::SiteChanged));
-        }
-        let uid = sandbox::user(host)?;
-        let folder = self.build.work();
-        fs::create_dir(&folder)?;
-        fs::create_dir(folder.join("bin"))?;
-        for part in ["app", "out"] {
-            let part = folder.join(part);
-            fs::create_dir(&part)?;
-            give(host, &part, sandbox::USER)?;
-        }
-        std::os::unix::fs::symlink(format!("/usr/bin/php{}", php.version), folder.join("bin/php"))?;
-        std::os::unix::fs::symlink(COMPOSER, folder.join("bin/composer"))?;
-
-        let sandbox = Sandbox::open(
-            host,
-            uid,
-            self.build.unit.clone(),
-            (memory, swap),
-            self.build.limits.file_mib,
-        )?;
-        let watch = Watch {
-            host,
-            folder: root.to_string_lossy().into_owned(),
-            reserve,
-            peak: Cell::new(0),
-            short: Cell::new(None),
-        };
-        let problem = self.steps(work, &php, &sandbox, &watch, &folder, &kept)?;
-        if let Some(short) = watch.short.get() {
-            return Ok(Some(self.disk(short)));
-        }
-        if problem.is_some()
-            && let Some(own_limit) = out_of_memory(host)?
-        {
-            let limit = self.build.limits.memory_mib;
-            if own_limit && memory + swap >= limit {
-                self.report().peak_mib = limit;
-                return Ok(Some(JobProblem::MemoryLimit));
-            }
-            // It had less than its limit, because the server had no more to give.
-            let report = self.report();
-            report.free_mib = Some(memory + swap);
-            report.needed_mib = Some(limit);
-            return Ok(Some(JobProblem::ServerMemory));
-        }
-        Ok(problem)
+/// Makes this folder when it is missing, and gives it to the user of builds.
+fn make_for_builds(host: &impl Host, folder: &Path) -> Result<()> {
+    if !folder.is_dir() {
+        fs::create_dir(folder)?;
     }
+    give(host, folder, sandbox::USER)
+}
 
-    fn steps(
-        &mut self,
-        work: &BuildWork,
-        php: &Php,
-        sandbox: &Sandbox,
-        watch: &Watch<'_, H>,
-        folder: &Path,
-        kept: &Path,
-    ) -> Result<Option<JobProblem>> {
-        let path = |inside: &Path| inside.to_string_lossy().into_owned();
-        let app = || (path(&folder.join("app")), APP);
-
-        self.begin(JobStep::GettingCode)?;
-        let fetch = Step {
-            write: vec![app()],
-            folder: APP,
-            command: ["/usr/sbin/sokmo-agent", "build", "fetch"].map(String::from).to_vec(),
-            ..Step::default()
-        };
-        let settings = code::settings(&work.code);
-        let ended = self.step(&fetch, sandbox, watch, settings.as_bytes())?;
-        if ended.code != Some(0) {
-            return Ok(Some(code::problem(ended.code)));
-        }
-
-        self.begin(JobStep::InstallingPackages)?;
-        let ready = self.build.composer().ready(&mut |line| self.log.borrow_mut().say(line));
-        let (version, versions) = match ready {
-            Ok(ready) => ready,
-            Err(error) => {
-                self.log.borrow_mut().say(&format!("{error:#}"));
-                return Ok(Some(composer::problem(&error)));
-            }
-        };
-        let line = format!("Composer {version}, PHP {}", php.version);
-        self.log.borrow_mut().say(&line);
-        let program = path(&self.build.composer().program(&version));
-        self.report().composer = Some(version);
-        self.status.composer = Some(versions);
-        // A build that is cut off from now on still says it. With a full disk, the next step names the reason.
-        let _ = self.build.jobs.write(self.status);
-        let tools = |shell: &[&str], write: Vec<(String, &'static str)>| {
-            let mut step = Step {
-                write,
-                read: vec![
-                    (path(&folder.join("bin")), BIN.into()),
-                    (program.clone(), COMPOSER.into()),
-                ],
-                environment: [
-                    format!("PATH={BIN}:/usr/bin:/bin"),
-                    "HOME=/tmp/home".into(),
-                    "COMPOSER_HOME=/tmp/composer".into(),
-                    format!("COMPOSER_CACHE_DIR={KEPT}"),
-                    "COMPOSER_MEMORY_LIMIT=-1".into(),
-                    // Composer wraps its errors at the width of the terminal.
-                    "COLUMNS=2000".into(),
-                    "LC_ALL=C.UTF-8".into(),
-                ]
-                .to_vec(),
-                folder: APP,
-                command: shell.iter().map(|part| (*part).to_owned()).collect(),
-            };
-            step.php(php.version, php.extensions.as_deref());
-            step
-        };
-        let download = tools(&["/bin/sh", "-c", DOWNLOAD], vec![app(), (path(kept), KEPT)]);
-        let sign_in = format!("{}\n", work.sign_in.as_deref().unwrap_or_default());
-        let ended = self.step(&download, sandbox, watch, sign_in.as_bytes())?;
-        if ended.code != Some(0) {
-            self.status.missing = missing(&ended.said);
-            return Ok(Some(composer_problem(&ended, &self.status.missing)));
-        }
-
-        self.begin(JobStep::PreparingApp)?;
-        let own = work.install.as_deref().unwrap_or(INSTALL);
-        // More people read the log than may read the command, and it can hold a password.
-        let line = match work.install {
-            Some(_) => "Running your install command".to_owned(),
-            None => format!("$ {INSTALL}"),
-        };
-        self.log.borrow_mut().say(&line);
-        let mut prepare = tools(&["/bin/bash", "-e", "-o", "pipefail", "-c", COMMAND], vec![app()]);
-        // Only the packages themselves, and nobody can change them for the next build. The rest that Composer
-        // keeps can hold an address of a private repository.
-        let files = kept.join("files");
-        if fs::symlink_metadata(&files).is_ok_and(|about| about.is_dir()) {
-            prepare.read.push((path(&files), format!("{KEPT}/files")));
-        }
-        prepare.environment.push("COMPOSER_CACHE_READ_ONLY=1".into());
-        if self.step(&prepare, sandbox, watch, own.as_bytes())?.code != Some(0) {
-            return Ok(Some(JobProblem::BuildCommandFailed));
-        }
-
-        self.begin(JobStep::PackingRelease)?;
-        let pack = tools(
-            &["/bin/bash", "-o", "pipefail", "-c", PACK],
-            vec![app(), (path(&folder.join("out")), OUT)],
-        );
-        let ended = self.step(&pack, sandbox, watch, &[])?;
-        if ended.code != Some(0) {
-            return Ok(Some(JobProblem::ReleaseIncomplete));
-        }
-        let version = ended.said.lines().last().and_then(|line| line.strip_prefix("PHP "));
-        self.report().php = version.map(|version| version.chars().take(20).collect());
-        // Nothing of the build runs any more, so nobody can swap the file or write to it.
-        sandbox::stop(self.build.host)?;
-        let release = self.release(&folder.join("out").join(RELEASE))?;
-        let line = format!("The release has {} KB.", release.bytes / 1000);
-        self.log.borrow_mut().say(&line);
-        // The deploy copies it before it unpacks it. The code is still here, about as large as it is then.
-        if !watch.is_short(release.bytes)? {
-            self.report().release = Some(release);
-        }
-        Ok(None)
-    }
-
-    fn disk(&mut self, short: Short) -> JobProblem {
-        match short {
-            Short::Bytes(space) => {
-                self.status.space = Some(space);
-                JobProblem::DiskSpace
-            }
-            Short::Files { needed, free } => {
-                let line = format!("The disk can take {free} more files, and a build needs {needed}.");
-                self.log.borrow_mut().say(&line);
-                JobProblem::DiskFiles
-            }
-        }
-    }
-
-    fn release(&self, made: &Path) -> Result<BuiltRelease> {
-        let ready = self.build.root.join("ready").join(self.build.id);
-        remove_folder(&ready)?;
-        fs::create_dir(&ready)?;
-        let file = plain_file(made)?;
-        give(self.build.host, made, "root")?;
-        file.set_permissions(Permissions::from_mode(0o600))?;
-        file.sync_all()?;
-        // On the same disk, so it takes no room for a second time.
-        let ready = ready.join(RELEASE);
-        fs::rename(made, &ready)?;
-        Ok(BuiltRelease {
-            sha256: sha256(&ready)?,
-            bytes: file.metadata()?.len(),
-        })
-    }
-
-    fn report(&mut self) -> &mut BuildReport {
-        self.status.build.get_or_insert_default()
-    }
-
-    fn begin(&mut self, step: JobStep) -> Result<()> {
-        self.status.step = step;
-        self.log.borrow_mut().step(step);
-        self.build.jobs.write(self.status)
-    }
-
-    fn step(&mut self, step: &Step, sandbox: &Sandbox, watch: &Watch<'_, H>, input: &[u8]) -> Result<Ended> {
-        if watch.is_short(0)? {
-            return Ok(Ended {
-                code: None,
-                said: String::new(),
-            });
-        }
-        let begun = Instant::now();
-        let said = RefCell::new(String::new());
-        let hear = |line: Option<&str>| match line {
-            Some(line) => {
-                self.log.borrow_mut().say(line);
-                let mut said = said.borrow_mut();
-                // The reasons that are known stand at the end, and all of them fit.
-                if said.len() > 256 * 1024 {
-                    let middle = said.len() / 2;
-                    let cut = (middle..said.len()).find(|at| said.is_char_boundary(*at)).unwrap_or(0);
-                    said.drain(..cut);
-                }
-                said.push_str(line);
-                said.push('\n');
-            }
-            None => watch.look(),
-        };
-        let code = step.run(self.build.host, sandbox, input, &hear)?;
-        let current = self.status.step;
-        let ms = u64::try_from(begun.elapsed().as_millis()).unwrap_or(u64::MAX);
-        let peak = u32::try_from(watch.peak.get().div_ceil(MIB)).unwrap_or(u32::MAX);
-        let report = self.report();
-        report.peak_mib = report.peak_mib.max(peak);
-        report.steps.push(StepTime { step: current, ms });
-        // Also a step that ended well is the last one then. A full disk takes no status before the clean-up.
-        let short = watch.is_short(0)?;
-        let written = self.build.jobs.write(self.status);
-        if !short {
-            written?;
-        }
-        Ok(Ended {
-            code: code.filter(|_| !short),
-            said: said.into_inner(),
-        })
-    }
+fn text_of(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
 }
 
 fn give(host: &impl Host, path: &Path, user: &str) -> Result<()> {
@@ -804,52 +476,6 @@ fn give(host: &impl Host, path: &Path, user: &str) -> Result<()> {
     let owner = format!("{user}:{user}");
     host.exec("/usr/bin/chown", &["--no-dereference", &owner, "--", text])?;
     Ok(())
-}
-
-/// The extensions that Composer asks for, in its own words: "requires PHP extension ext-gmp * but it is
-/// missing from your system", or "requires ext-gmp * -> it is missing from your system".
-fn missing(said: &str) -> Vec<String> {
-    let mut names: Vec<String> = Vec::new();
-    for line in said.lines().filter(|line| line.contains("missing from your system")) {
-        let Some((_, rest)) = line.split_once(" ext-") else {
-            continue;
-        };
-        let name: String = rest
-            .chars()
-            .take_while(|char| char.is_ascii_lowercase() || char.is_ascii_digit() || matches!(char, '_' | '-'))
-            .collect();
-        if (1..=32).contains(&name.len()) && !names.contains(&name) && names.len() < MAX_MISSING {
-            names.push(name);
-        }
-    }
-    names
-}
-
-/// Only what Composer says in so many words. Everything else is for a person who reads the log.
-fn composer_problem(ended: &Ended, missing: &[String]) -> JobProblem {
-    let says = |words: &[&str]| words.iter().any(|words| ended.said.contains(words));
-    if !missing.is_empty() {
-        JobProblem::MissingExtensions
-    } else if ended.code == Some(4) || says(&["is not present in the lock file", "does not satisfy your constraint"]) {
-        JobProblem::LockMismatch
-    } else if says(&["your php version ("]) {
-        JobProblem::PackagesNeedOtherPhp
-    } else if says(&[
-        "Missing or incorrect username / password combination",
-        "Could not authenticate against",
-        "(HTTP 401)",
-        "(HTTP 403)",
-        "HTTP/2 401",
-        "HTTP/2 403",
-        "HTTP/1.1 401",
-        "HTTP/1.1 403",
-    ]) {
-        JobProblem::PackageSignIn
-    } else if says(&["curl error ", "Could not resolve host"]) {
-        JobProblem::PackagesUnreachable
-    } else {
-        JobProblem::ComposerFailed
-    }
 }
 
 #[cfg(test)]

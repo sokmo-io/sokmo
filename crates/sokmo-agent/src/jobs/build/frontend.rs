@@ -1,0 +1,247 @@
+//! The two steps of a build that make the frontend: the JavaScript packages, and the build script.
+//!
+//! Scripts of packages run while they are installed. Composer has a step without them because it may read a
+//! secret. Here no secret is there, and the build script runs the same code a moment later.
+
+use std::path::Path;
+
+use anyhow::Result;
+use sokmo_engine::build::{Frontend, PackageManager};
+use sokmo_engine::job::{JobProblem, JobStep};
+
+use super::running::{Ended, Place, Running, Tools};
+use super::sandbox::Step;
+use super::{BIN, text_of};
+use crate::host::Host;
+
+const NODE: &str = "/var/build/node";
+/// The package manager, when Node.js does not bring it. It is new in each build and never in the release.
+const MANAGER: &str = "/var/build/manager";
+const KEPT: &str = "/var/build/frontend";
+
+/// How the installing script says that it did not come to the packages.
+const NO_MANAGER: i32 = 90;
+
+/// Gets the package manager and installs the packages. Its arguments: the package, the command with a lock file
+/// and the one without, the same three for a newer Yarn, then the names of lock files. The command that somebody
+/// wrote comes on standard input, and a subshell gives it an exit code of its own.
+const INSTALL: &str = r#"own=$(cat)
+package=$1 exact=$2 free=$3
+if grep -qs '^__metadata:' yarn.lock; then package=$4 exact=$5 free=$6; fi
+shift 6
+command=$free
+for lock; do if [ -f "$lock" ]; then command=$exact; fi; done
+if [ -n "$package" ]; then
+    echo "Getting $package"
+    (cd / && exec npm install --global --prefix /var/build/manager --allow-scripts=pnpm,bun --loglevel=error "$package") || exit 90
+    hash -r
+fi
+name=${command%% *}
+version=$(cd / && "$name" --version) || exit 90
+echo "$name $version"
+if [ "$name" = yarn ] && [ "${version%%.*}" = 1 ]; then export YARN_CACHE_FOLDER=/var/build/frontend/classic; fi
+if [ -n "$own" ]; then command=$own; else echo "$ $command"; fi
+(set -e; eval "$command") </dev/null
+[ $? = 0 ] || exit 1"#;
+
+/// Reads the values, each with a zero byte behind it and one more after the last, then the command.
+const BUILD: &str = r#"while IFS= read -r -d '' value && [ -n "$value" ]; do export "$value"; done
+own=$(cat); eval "$own" </dev/null"#;
+
+impl<H: Host> Running<'_, '_, H> {
+    /// `None`: the frontend is in `public/build`.
+    pub(super) fn frontend(
+        &mut self,
+        frontend: &Frontend,
+        place: &Place<'_, H>,
+        tools: &Tools<'_>,
+    ) -> Result<Option<JobProblem>> {
+        self.begin(JobStep::InstallingFrontend)?;
+        let version = {
+            let short = |more| place.watch.is_short(more);
+            let node = self.build.node(&short);
+            node.ready(&frontend.node, &mut |line| self.log.borrow_mut().say(line))
+        };
+        let version = match version {
+            Ok(version) => version,
+            Err(error) => {
+                self.log.borrow_mut().say(&format!("{error:#}"));
+                return Ok(Some(super::node::problem(&error)));
+            }
+        };
+        self.log.borrow_mut().say(&format!("Node.js {version}"));
+        let program = self.build.node(&|_| Ok(false)).program(&version);
+        self.report().node = Some(version);
+
+        let manager = place.folder.join("manager");
+        super::make_for_builds(self.build.host, &manager)?;
+        let kept = super::kept::frontend(self.build.root, place.site, frontend.manager);
+        let folders = [(text_of(&manager), MANAGER), (text_of(&kept), KEPT)];
+
+        if frontend.install.is_some() {
+            self.log
+                .borrow_mut()
+                .say("Running your install command for the frontend");
+        }
+        let mut install = tools.step(&install_command(frontend), vec![place.app()]);
+        with_node(&mut install, &program, frontend.manager);
+        install.write.extend(folders.clone());
+        let own = frontend.install.as_deref().unwrap_or_default();
+        let ended = self.step(&install, place.sandbox, place.watch, own.as_bytes())?;
+        if ended.code != Some(0) {
+            return Ok(Some(install_problem(&ended)));
+        }
+
+        self.begin(JobStep::BuildingFrontend)?;
+        // More people read the log than may read the command.
+        let line = match frontend.build {
+            Some(_) => "Running your build command".to_owned(),
+            None => format!("$ {}", frontend.manager.build()),
+        };
+        self.log.borrow_mut().say(&line);
+        let mut build = tools.step(&build_command(), vec![place.app()]);
+        with_node(&mut build, &program, frontend.manager);
+        // The code of the app changes nothing that the next build uses.
+        build
+            .read
+            .extend(folders.map(|(outside, inside)| (outside, inside.to_owned())));
+        let ended = self.step(&build, place.sandbox, place.watch, input(frontend).as_bytes())?;
+        Ok((ended.code != Some(0)).then(|| build_problem(&ended)))
+    }
+}
+
+pub(super) fn build_command() -> [String; 6] {
+    ["/bin/bash", "-e", "-o", "pipefail", "-c", BUILD].map(String::from)
+}
+
+/// With what [`INSTALL`] reads. A `yarn.lock` says itself which Yarn made it, and nobody outside the step
+/// reads it.
+pub(super) fn install_command(frontend: &Frontend) -> Vec<String> {
+    let manager = frontend.manager;
+    let version = frontend.manager_version.as_deref();
+    let three = |version: Option<&str>, package: Option<String>| {
+        [
+            package.unwrap_or_default(),
+            manager.install(version, true).to_owned(),
+            manager.install(version, false).to_owned(),
+        ]
+    };
+    let newer = match (manager, version) {
+        (PackageManager::Yarn, None) => three(Some("4"), manager.package(Some("4"))),
+        _ => three(version, manager.package(version)),
+    };
+    let locks = manager.lock_files().iter().map(|file| (*file).to_owned());
+    ["/bin/bash", "-o", "pipefail", "-c", INSTALL, "bash"]
+        .map(String::from)
+        .into_iter()
+        .chain(three(version, manager.package(version)))
+        .chain(newer)
+        .chain(locks)
+        .collect()
+}
+
+/// What [`BUILD`] reads.
+pub(super) fn input(frontend: &Frontend) -> String {
+    let values = frontend.values.iter();
+    let mut input: String = values.map(|(name, value)| format!("{name}={value}\0")).collect();
+    input.push('\0');
+    input.push_str(frontend.build.as_deref().unwrap_or(frontend.manager.build()));
+    input
+}
+
+fn with_node(step: &mut Step, program: &Path, manager: PackageManager) {
+    step.read.push((text_of(program), NODE.to_owned()));
+    step.environment.retain(|value| !value.starts_with("PATH="));
+    step.environment.extend([
+        format!("PATH={MANAGER}/bin:{NODE}/bin:{BIN}:/usr/bin:/bin"),
+        "CI=true".into(),
+        format!("npm_config_cache={KEPT}"),
+        // The log of npm would say everything twice, and in the second step it could not write one.
+        "npm_config_logs_max=0".into(),
+        "npm_config_update_notifier=false".into(),
+        "npm_config_fund=false".into(),
+        "npm_config_audit=false".into(),
+        format!("YARN_GLOBAL_FOLDER={KEPT}/yarn"),
+        "YARN_ENABLE_TELEMETRY=0".into(),
+        // Each of its workers takes memory of its own. With the usual number, Yarn 4 does not end in 1 GB.
+        "YARN_TASK_POOL_CONCURRENCY=2".into(),
+        "YARN_NETWORK_CONCURRENCY=10".into(),
+        format!("BUN_INSTALL_CACHE_DIR={KEPT}/bun"),
+    ]);
+    if manager == PackageManager::Pnpm {
+        // It reads the first one up to version 10, and the second one from 11 on. npm warns about the first.
+        let names = ["npm_config_store_dir", "pnpm_config_store_dir"];
+        step.environment
+            .extend(names.map(|name| format!("{name}={KEPT}/store")));
+    }
+}
+
+/// Only what the programs say in so many words. Everything else is for a person who reads the log.
+fn install_problem(ended: &Ended) -> JobProblem {
+    let says = |words: &[&str]| words.iter().any(|words| ended.said.contains(words));
+    if let Some(problem) = node_problem(ended) {
+        problem
+    } else if says(&[
+        // npm and Bun
+        "can only install packages when your package.json and package-lock.json",
+        "lockfile had changes, but lockfile is frozen",
+        // pnpm
+        "ERR_PNPM_OUTDATED_LOCKFILE",
+        // Yarn 1, and newer ones
+        "Your lockfile needs to be updated",
+        "YN0028",
+    ]) {
+        JobProblem::FrontendLockMismatch
+    } else if says(&[
+        "npm error code E401",
+        "npm error code E403",
+        "npm ERR! code E401",
+        "npm ERR! code E403",
+        "ERR_PNPM_FETCH_401",
+        "ERR_PNPM_FETCH_403",
+        "YN0041",
+        "Response Code: 401",
+        "Response Code: 403",
+        "returned a 401",
+        "returned a 403",
+    ]) || ended.said.lines().any(refused_by_bun)
+    {
+        JobProblem::FrontendSignIn
+    } else if says(&[
+        "ENOTFOUND",
+        "EAI_AGAIN",
+        "ECONNREFUSED",
+        "ECONNRESET",
+        "ETIMEDOUT",
+        "dns error",
+        "DNSResolveFailed",
+        "ConnectionRefused",
+    ]) {
+        JobProblem::PackagesUnreachable
+    } else if ended.code == Some(NO_MANAGER) {
+        JobProblem::PackageManagerFailed
+    } else {
+        JobProblem::FrontendPackagesFailed
+    }
+}
+
+/// "error: GET https://… - 401"
+fn refused_by_bun(line: &str) -> bool {
+    line.starts_with("error: GET http") && (line.ends_with(" - 401") || line.ends_with(" - 403"))
+}
+
+fn build_problem(ended: &Ended) -> JobProblem {
+    node_problem(ended).unwrap_or(JobProblem::FrontendFailed)
+}
+
+/// What Node.js itself says in both steps.
+fn node_problem(ended: &Ended) -> Option<JobProblem> {
+    if ended.said.contains("libatomic.so.1: cannot open shared object file") {
+        Some(JobProblem::NodeLibrary)
+    } else if ended.said.contains("JavaScript heap out of memory") {
+        // It takes a part of the limit for itself and ends before the kernel ends it.
+        Some(JobProblem::MemoryLimit)
+    } else {
+        None
+    }
+}

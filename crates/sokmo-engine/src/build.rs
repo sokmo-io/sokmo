@@ -15,6 +15,10 @@ use crate::agent::HELPER;
 use crate::job::{JobStep, START_LIMIT, job_id_time};
 use crate::{RemoteCommand, ValidationError};
 
+pub mod frontend;
+
+pub use frontend::{Frontend, NODE_AGENT, PackageManager};
+
 /// The first sokmo-agent that builds. An older one answers "Unknown operation".
 pub const BUILD_AGENT: (u64, u64, u64) = (0, 17, 0);
 
@@ -60,6 +64,9 @@ pub struct BuildWork {
     /// How much memory the last build of the site used, in MiB. With less than this, the build does not begin.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub used_mib: Option<u32>,
+    /// The frontend, when the app has one. Only an agent from [`NODE_AGENT`] on takes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frontend: Option<Frontend>,
 }
 
 impl BuildWork {
@@ -69,6 +76,7 @@ impl BuildWork {
             && is_code_address(&self.code)
             && self.sign_in.as_deref().is_none_or(is_sign_in)
             && self.install.as_deref().is_none_or(is_command)
+            && self.frontend.as_ref().is_none_or(Frontend::valid)
     }
 }
 
@@ -164,6 +172,9 @@ pub struct BuildReport {
     /// The Composer that built.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub composer: Option<String>,
+    /// The Node.js that built the frontend, such as `24.11.1`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
     /// The steps that ended, in their order.
     pub steps: Vec<StepTime>,
     /// The most memory it used at once, in MiB. It is looked at a few times in a second.
@@ -255,7 +266,8 @@ fn about(id: &str, verb: &str, more: &str, seconds: u64) -> Result<RemoteCommand
     })
 }
 
-const _: () = assert!(MAX_COMMAND + MAX_SIGN_IN + 8192 < START_LIMIT);
+// JSON writes some characters with six bytes.
+const _: () = assert!(6 * (3 * MAX_COMMAND + MAX_SIGN_IN + frontend::MAX_VALUES_SIZE) + 8192 < START_LIMIT);
 
 #[cfg(test)]
 mod tests {
@@ -272,6 +284,7 @@ mod tests {
             sign_in: None,
             install: None,
             used_mib: None,
+            frontend: None,
         }
     }
 

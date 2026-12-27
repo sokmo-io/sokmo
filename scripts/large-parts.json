@@ -2,7 +2,6 @@
     "lines": {
         "crates/sokmo-agent/src/change.rs": 1300,
         "crates/sokmo-agent/src/jobs.rs": 1200,
-        "crates/sokmo-agent/src/jobs/build.rs > Running::steps": 120,
         "crates/sokmo-agent/src/main.rs": 1900,
         "crates/sokmo-agent/src/main.rs > apply": 140,
         "crates/sokmo-agent/src/main.rs > main": 380,
@@ -16,8 +15,7 @@
         "crates/sokmo-engine/src/deploy.rs > Scripts::download": 170,
         "crates/sokmo-engine/src/deploy.rs > run_deploy": 260,
         "crates/sokmo-engine/src/deploy.rs > run_rollback": 130,
-        "crates/sokmo-engine/src/job.rs": 1100,
-        "crates/sokmo-engine/src/job.rs > JobProblem::message": 140,
+        "crates/sokmo-engine/src/job/problem.rs > JobProblem::message": 140,
         "crates/sokmo-engine/src/security/rules.rs": 1400,
         "crates/sokmo-engine/src/security/rules.rs > ports": 110,
         "crates/sokmo-engine/src/site.rs > SitePlan::new": 190,
