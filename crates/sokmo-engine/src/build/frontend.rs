@@ -145,6 +145,10 @@ fn modern(yarn: Option<&str>) -> bool {
 pub struct Frontend {
     /// A major version of Node.js such as `26`, or an exact one such as `24.11.1`.
     pub node: String,
+    /// The oldest release that will do, beside a major version: the code asks for `^24.11`, and the server can still
+    /// have 24.3. Absent, every release of it will.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_from: Option<String>,
     /// What installs the packages.
     pub manager: PackageManager,
     /// The exact version of it from `packageManager` in `package.json`, without the part after a `+`.
@@ -164,6 +168,10 @@ pub struct Frontend {
 impl Frontend {
     pub(super) fn valid(&self) -> bool {
         is_node_choice(&self.node)
+            && self
+                .node_from
+                .as_deref()
+                .is_none_or(|from| is_release_of(&self.node, from))
             && self.manager_version.as_deref().is_none_or(is_manager_version)
             && self.install.as_deref().is_none_or(is_command)
             && self.build.as_deref().is_none_or(is_command)
@@ -180,6 +188,11 @@ pub fn is_node_version(text: &str) -> bool {
 /// Whether `text` can be [`Frontend::node`].
 pub fn is_node_choice(text: &str) -> bool {
     is_number(text) || is_node_version(text)
+}
+
+/// Whether `version` is an exact version of this major version.
+fn is_release_of(major: &str, version: &str) -> bool {
+    is_node_version(version) && version.split('.').next() == Some(major)
 }
 
 fn is_number(text: &str) -> bool {

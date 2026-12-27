@@ -130,7 +130,7 @@ fn decide(
 }
 
 pub async fn save(user: &User, site: &Site, changes: Changes) -> laravel::Result<Site> {
-    let mut read = None;
+    let (mut read, mut asked) = (None, None);
     if changes.builds_on == Some(BuildsOn::Server) && site.builds_on != BuildsOn::Server && site.runtime == Runtime::Php
     {
         let app = laravel::resolve::<GitHub>().await?.for_a_server(site).await;
@@ -138,6 +138,7 @@ pub async fn save(user: &User, site: &Site, changes: Changes) -> laravel::Result
             invalid!(build => reason);
         }
         read = app.frontend;
+        asked = Some((site.branch.clone(), site.repository.clone()));
     }
     let memory = Memory::of(site.server_id).await?;
     // In a box, because each layer around the change would have room for a whole site on its stack.
@@ -146,6 +147,12 @@ pub async fn save(user: &User, site: &Site, changes: Changes) -> laravel::Result
         let mut site = Site::query().lock_for_update().find_or_fail(site.id).await?;
         if site.runtime != Runtime::Php {
             invalid!(build => ONLY_PHP);
+        }
+        // The answer was about the code from before.
+        if asked
+            .is_some_and(|(branch, repository)| (branch, repository) != (site.branch.clone(), site.repository.clone()))
+        {
+            invalid!(build => "The branch of this site changed just now, so nothing was saved. Save again.");
         }
         let found = read.or_else(|| site.frontend_found.as_deref().cloned());
         let from = site.builds_on;

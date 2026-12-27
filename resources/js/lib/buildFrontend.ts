@@ -43,14 +43,15 @@ export function managerOf(frontend: FoundFrontend, draft: FrontendDraft) {
     return frontend.managers.find((one) => one.name === name) ?? frontend.managers[0];
 }
 
-/** What Sokmo fills in is no choice, also when somebody types it. */
-function settled(frontend: FoundFrontend, draft: FrontendDraft): FrontendDraft {
+/** What Sokmo fills in is no choice, also when somebody types it. A saved command that nobody touched stays. */
+function settled(frontend: FoundFrontend, draft: FrontendDraft, before: FrontendDraft): FrontendDraft {
     const usual = managerOf(frontend, draft);
-    const own = (text: string | null, suggestion: string) => {
-        const typed = text?.trim();
-        return typed && typed !== suggestion ? typed : null;
+    const own = (command: 'install' | 'build') => {
+        if (draft[command] === before[command]) return before[command];
+        const typed = draft[command]?.trim();
+        return typed && typed !== usual[command] ? typed : null;
     };
-    return { ...draft, install: own(draft.install, usual.install), build: own(draft.build, usual.build) };
+    return { ...draft, install: own('install'), build: own('build') };
 }
 
 /** Only what is different goes to the panel. */
@@ -58,7 +59,7 @@ export function frontendChanges(frontend: SiteFrontend | null | undefined, draft
     const known = found(frontend);
     if (!known) return {};
     const before = savedFrontend(known);
-    const now = settled(known, draft);
+    const now = settled(known, draft, before);
     return Object.fromEntries(
         names.filter((name) => now[name] !== before[name]).map((name) => [fields[name], now[name]]),
     );
@@ -92,7 +93,10 @@ export function withManager(
 /** Where the Node.js version comes from. */
 export function nodeNote({ node }: FoundFrontend, draft: FrontendDraft): string {
     if (draft.node) return 'You chose it';
-    return node.asked ? `From ${node.asked.file}` : 'Newest long-term version';
+    if (!node.asked) return 'Newest long-term version';
+    return node.unmet
+        ? `Newest long-term version, because ${node.asked.file} asks for none that Sokmo knows`
+        : `From ${node.asked.file}`;
 }
 
 export function managerNote({ manager }: FoundFrontend, draft: FrontendDraft): string {
@@ -101,10 +105,15 @@ export function managerNote({ manager }: FoundFrontend, draft: FrontendDraft): s
 }
 
 /** What "Automatic" means for this code. */
-export function automaticNode({ node: { asked, automatic } }: FoundFrontend): string {
+export function automaticNode({ node: { asked, automatic, unmet } }: FoundFrontend): string {
     if (!asked) return `Your code names no version, so it takes the newest long-term one, now ${automatic}.`;
-    const same = asked.text.replace(/^v/, '') === automatic;
-    return `Follows your code: ${asked.file} asks for ${asked.text}${same ? '' : `, so it takes ${automatic}`}.`;
+    const asks = `${asked.file} asks for ${asked.text}`;
+    if (unmet) return `${asks}. Sokmo found no version for it, so it takes the newest long-term one, now ${automatic}.`;
+    if (asked.text.replace(/^v/, '') === automatic) return `Follows your code: ${asks}.`;
+    // For a range, a version with three numbers is one that is surely in it.
+    return automatic.includes('.')
+        ? `Follows your code: ${asks}, so it takes exactly ${automatic}. Newer ones may not be in it.`
+        : `Follows your code: ${asks}, so it takes ${automatic}.`;
 }
 
 export function automaticManager({ manager: { file } }: FoundFrontend, name: string): string {

@@ -1,12 +1,15 @@
 //! What the loader of a `.env` file makes of its lines.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+use sokmo_engine::build::frontend::MAX_VALUES_SIZE;
 
 use crate::actions::environments::unquote;
 use crate::models::environment_key;
 
-/// What a value with `${KEY}` in it may become. A value itself has at most 4,096 letters.
-const MAX_EXPANDED: usize = 8 * 1024;
+/// What a value with `${KEY}` in it may become: as much as all values of one build of a frontend. A value itself has at
+/// most 4,096 letters.
+const MAX_EXPANDED: usize = MAX_VALUES_SIZE;
 
 /// How a value names another key.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -17,16 +20,46 @@ pub enum Names {
     Both,
 }
 
-/// Every key with the value that Laravel for PHP reads. The last line of a key counts, and `${KEY}` is the value from
-/// above. A name that is not there stays as it is written.
-pub fn read(environment: &str) -> HashMap<String, String> {
-    let mut known = HashMap::new();
+/// What the lines above say about a key.
+pub enum Above<'a> {
+    Value(&'a str),
+    TooLong,
+}
+
+/// The last line of a key.
+pub struct Line {
+    /// `None` when it is longer than anything takes.
+    pub value: Option<String>,
+    /// The keys that its value changes with, also through another one. A name that nobody has counts too.
+    pub made_of: BTreeSet<String>,
+}
+
+/// Every key as Laravel for PHP reads it. The last line of a key counts, and `${KEY}` is the value from above. A name
+/// that is not there stays as it is written.
+pub fn read(environment: &str) -> HashMap<String, Line> {
+    let all: HashSet<&str> = environment.lines().filter_map(environment_key).collect();
+    let mut known: HashMap<String, Line> = HashMap::new();
     for line in environment.lines() {
         let Some((key, (_, raw))) = environment_key(line).zip(line.split_once('=')) else {
             continue;
         };
-        let read = Reading::of(raw.trim(), &known, Names::InBraces);
-        known.insert(key.to_owned(), read.expanded.unwrap_or(read.literal));
+        let above = |name: &str| {
+            let line = known.get(name)?;
+            Some(line.value.as_deref().map_or(Above::TooLong, Above::Value))
+        };
+        let read = Reading::of(raw.trim(), above, Names::InBraces);
+        let mut made_of = BTreeSet::new();
+        for name in read.names {
+            match known.get(&name) {
+                Some(line) => made_of.extend(line.made_of.iter().cloned()),
+                // It stands further down, so its value never gets here.
+                None if all.contains(name.as_str()) => continue,
+                None => {}
+            }
+            made_of.insert(name);
+        }
+        let value = (!read.too_long).then(|| read.expanded.unwrap_or(read.literal));
+        known.insert(key.to_owned(), Line { value, made_of });
     }
     known
 }
@@ -39,10 +72,15 @@ pub struct Reading {
     pub expanded: Option<String>,
     /// It is made of other keys and nothing else.
     pub only_refers: bool,
+    /// With the values of the keys that it names, it has more than [`MAX_EXPANDED`]. Then `expanded` is `None`.
+    pub too_long: bool,
+    /// The keys that it names, also the ones that are not there.
+    names: Vec<String>,
 }
 
 impl Reading {
-    pub fn of(raw: &str, known: &HashMap<String, String>, names: Names) -> Self {
+    /// `above` knows the keys of the lines before.
+    pub fn of<'a>(raw: &str, above: impl Fn(&str) -> Option<Above<'a>>, names: Names) -> Self {
         let quote = raw.chars().next().filter(|first| matches!(first, '"' | '\'' | '`'));
         let end = quote.and_then(|quote| {
             let mut escaped = false;
@@ -60,6 +98,8 @@ impl Reading {
                     literal: raw[1..end].to_owned(),
                     expanded: None,
                     only_refers: false,
+                    too_long: false,
+                    names: Vec::new(),
                 };
             }
             _ => {
@@ -67,20 +107,37 @@ impl Reading {
                 (text.to_owned(), text)
             }
         };
-        let (expanded, only_refers) = expand(text, end.is_some(), known, names).unzip();
+        let Expansion {
+            value,
+            refers,
+            own,
+            too_long,
+            names,
+        } = expand(text, end.is_some(), above, names);
         Self {
             literal,
-            expanded,
-            only_refers: only_refers.unwrap_or_default(),
+            expanded: (refers && !too_long).then_some(value),
+            only_refers: refers && !own && !too_long,
+            too_long,
+            names,
         }
     }
 }
 
-/// `text` with the values of the keys it names, and whether that is all there is.
-/// `None` when it names no key from above.
-fn expand(text: &str, escapes: bool, known: &HashMap<String, String>, names: Names) -> Option<(String, bool)> {
-    let mut value = String::new();
-    let (mut refers, mut own) = (false, false);
+#[derive(Default)]
+struct Expansion {
+    value: String,
+    /// It names a key from above.
+    refers: bool,
+    /// It has something beside the keys that it names.
+    own: bool,
+    too_long: bool,
+    names: Vec<String>,
+}
+
+/// `text` with the values of the keys it names.
+fn expand<'a>(text: &str, escapes: bool, above: impl Fn(&str) -> Option<Above<'a>>, names: Names) -> Expansion {
+    let mut made = Expansion::default();
     let mut rest = text;
     while let Some(letter) = rest.chars().next() {
         let after = &rest[letter.len_utf8()..];
@@ -93,27 +150,32 @@ fn expand(text: &str, escapes: bool, known: &HashMap<String, String>, names: Nam
                     after.split_at(after.find(|c| !part(c)).unwrap_or(after.len()))
                 }
             };
-            if let Some(found) = known.get(name) {
-                if value.len() + found.len() > MAX_EXPANDED {
-                    return None;
+            if !name.is_empty() {
+                made.names.push(name.to_owned());
+            }
+            if let Some(found) = above(name) {
+                made.refers = true;
+                match found {
+                    Above::Value(value) if made.value.len() + value.len() <= MAX_EXPANDED => made.value.push_str(value),
+                    // The rest is still read for the keys that it names.
+                    _ => made.too_long = true,
                 }
-                value.push_str(found);
-                refers = true;
                 rest = next;
                 continue;
             }
         }
-        own = true;
+        made.own = true;
         if letter == '\\' && escapes {
             let escaped = after.chars().next().map_or(0, char::len_utf8);
-            value.push_str(&unquote(&format!("\"{letter}{}\"", &after[..escaped])));
+            made.value
+                .push_str(&unquote(&format!("\"{letter}{}\"", &after[..escaped])));
             rest = &after[escaped..];
         } else {
-            value.push(letter);
+            made.value.push(letter);
             rest = after;
         }
     }
-    refers.then_some((value, !own))
+    made
 }
 
 #[cfg(test)]
@@ -140,7 +202,7 @@ mod tests {
             ("VITE_EMPTY", ""),
             ("VITE_OPEN", "${APP_NAME"),
         ] {
-            assert_eq!(known.get(key).map(String::as_str), Some(value), "{key}");
+            assert_eq!(known[key].value.as_deref(), Some(value), "{key}");
         }
         assert!(!known.contains_key("VITE_OFF"));
     }
@@ -151,6 +213,31 @@ mod tests {
         for step in 1..40 {
             text.push_str(&format!("A{step}=${{A{0}}}${{A{0}}}\n", step - 1));
         }
-        assert!(read(&text).values().all(|value| value.len() <= MAX_EXPANDED));
+        text.push_str("LAST=\"now ${A39}\"\n");
+        let known = read(&text);
+        // 4,000 letters, twice as many in each line.
+        for (key, letters) in [
+            ("A1", Some(8000)),
+            ("A3", Some(32_000)),
+            ("A4", None),
+            ("A39", None),
+            ("LAST", None),
+        ] {
+            assert_eq!(known[key].value.as_ref().map(String::len), letters, "{key}");
+        }
+    }
+
+    #[test]
+    fn a_value_is_made_of_every_key_that_changes_it() {
+        let known = read(
+            "SHORT=Shop\nAPP_NAME=\"My ${SHORT}\"\nVITE_BOTH=\"${APP_NAME} ${OLD}\"\nVITE_RAW='${SHORT}'\n\
+             VITE_LATER=${BELOW}\nBELOW=x\nVITE_ESCAPED=\"\\${SHORT}\"",
+        );
+        let of = |key: &str| known[key].made_of.iter().map(String::as_str).collect::<Vec<_>>();
+        // Somebody can have removed the last one just now.
+        assert_eq!(of("VITE_BOTH"), ["APP_NAME", "OLD", "SHORT"]);
+        for alone in ["SHORT", "VITE_RAW", "VITE_LATER", "VITE_ESCAPED"] {
+            assert!(of(alone).is_empty(), "{alone}");
+        }
     }
 }

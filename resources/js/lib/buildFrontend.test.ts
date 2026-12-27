@@ -71,6 +71,33 @@ describe('where a value comes from', () => {
         });
         expect(automaticNode(exact)).toBe('Follows your code: .nvmrc asks for v24.');
         expect(automaticNode(app())).toContain('newest long-term one, now 26.');
+        const narrow = app({
+            node: { choice: null, automatic: '24.11.0', asked: { text: '~24.11', file: '.nvmrc' }, lines: [] },
+        });
+        expect(automaticNode(narrow)).toBe(
+            'Follows your code: .nvmrc asks for ~24.11, so it takes exactly 24.11.0. Newer ones may not be in it.',
+        );
+        const same = app({
+            node: { choice: null, automatic: '24.11.1', asked: { text: 'v24.11.1', file: '.nvmrc' }, lines: [] },
+        });
+        expect(automaticNode(same)).toBe('Follows your code: .nvmrc asks for v24.11.1.');
+    });
+
+    it('does not say that the code asks for a version when it does not', () => {
+        const odd = app({
+            node: {
+                choice: null,
+                automatic: '26',
+                asked: { text: 'lts/argon', file: '.nvmrc' },
+                unmet: true,
+                lines: [],
+            },
+        });
+        expect(nodeNote(odd, nothing)).toBe('Newest long-term version, because .nvmrc asks for none that Sokmo knows');
+        expect(automaticNode(odd)).toBe(
+            '.nvmrc asks for lts/argon. Sokmo found no version for it, so it takes the newest long-term one, now 26.',
+        );
+        expect(nodeNote(odd, { ...nothing, node: '22' })).toBe('You chose it');
     });
 });
 
@@ -86,6 +113,10 @@ describe('the changes', () => {
             package_manager: 'pnpm',
             frontend_build: 'make js',
         });
+        // The code got a lock file after somebody wrote this, and nobody touched it here.
+        const now_usual = app({ install: { value: 'npm ci', custom: true } });
+        expect(frontendChanges(now_usual, savedFrontend(now_usual))).toEqual({});
+        expect(frontendChanges(now_usual, { ...savedFrontend(now_usual), node: '24' })).toEqual({ node: '24' });
         // Typed in full, it still is the suggestion.
         expect(frontendChanges(app(), { ...nothing, install: 'npm ci', build: 'npm run build' })).toEqual({});
         expect(frontendChanges({ state: 'unread' }, { ...nothing, node: '24' })).toEqual({});

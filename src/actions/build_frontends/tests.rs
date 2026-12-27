@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use super::*;
 use crate::models::{AskedNode, NamedManager};
 
@@ -97,37 +95,37 @@ fn the_two_steps_stand_between_the_app_and_the_packing() {
 }
 
 #[test]
-fn a_secret_stays_out_and_the_log_says_only_its_name() {
-    let known: HashMap<String, String> = [
-        ("VITE_APP_NAME", "Shop"),
-        ("VITE_API_TOKEN", "not-for-visitors"),
-        ("DB_PASSWORD", "hidden"),
-        ("NODE_OPTIONS", "--require=/tmp/x.js"),
-    ]
-    .map(|(key, value)| (key.to_owned(), value.to_owned()))
-    .into();
-    let values = BrowserValues::of(&known, &["VITE_APP_NAME".to_owned()]);
-    assert_eq!(
-        values.given.into_iter().collect::<Vec<_>>(),
-        [("VITE_APP_NAME".to_owned(), "Shop".to_owned())]
-    );
-    assert_eq!(values.secret, ["VITE_API_TOKEN"]);
-}
+fn the_log_says_when_the_version_is_not_plainly_the_one_in_the_code() {
+    let mut found = found(&[]);
+    let mut about = |text: &str, choice: Option<&str>| {
+        found.node = Some(AskedNode {
+            text: text.to_owned(),
+            file: ".nvmrc".to_owned(),
+        });
+        let choice = FrontendChoice {
+            node: choice.map(str::to_owned),
+            ..FrontendChoice::default()
+        };
+        let plan = Plan::new(&found, &choice);
+        let request = plan.request(BTreeMap::new());
+        (request.node, request.node_from, plan.about_node(), plan.no_such_node())
+    };
+    for plain in ["24", "v24.11.1", ">=22", "lts/*"] {
+        assert_eq!(about(plain, None).2, None, "{plain}");
+    }
+    let (node, from, said, unmet) = about("~24.11", None);
+    assert_eq!((node.as_str(), from, unmet), ("24.11.0", None, false));
+    assert!(said.unwrap().contains(".nvmrc") && !about("~24.11", None).2.unwrap().contains("~24.11"));
 
-#[test]
-fn a_build_gets_no_more_values_than_the_server_takes() {
-    let names: Vec<String> = (0..MAX_VALUES + 3).map(|at| format!("VITE_KEY_{at:03}")).collect();
-    let known = names.iter().map(|name| (name.clone(), "1".to_owned())).collect();
-    let values = BrowserValues::of(&known, &names);
-    assert_eq!((values.given.len(), values.beyond.len()), (MAX_VALUES, 3));
-    assert!(sokmo_engine::build::frontend::are_values(&values.given));
+    // The words of a stranger are not in the log.
+    let (node, _, said, unmet) = about("24\n$(id)", None);
+    assert_eq!((node.as_str(), unmet), ("26", true));
+    let said = said.unwrap();
+    assert!(said.contains("found no version") && !said.contains("id)"), "{said}");
 
-    let known = [("VITE_BIG".to_owned(), "x".repeat(MAX_VALUES_SIZE))].into();
-    let values = BrowserValues::of(&known, &["VITE_BIG".to_owned()]);
-    assert!(values.given.is_empty());
-    assert!(
-        values
-            .left_out()
-            .is_some_and(|text| text.contains("VITE_BIG") && !text.contains("xxx"))
-    );
+    // An older release of the version, kept on the server, does not do.
+    let (node, from, said, _) = about("^24.11", None);
+    assert_eq!((node.as_str(), from.as_deref(), said), ("24", Some("24.11.0"), None));
+    let (node, from, said, _) = about("^24.11", Some("22"));
+    assert_eq!((node.as_str(), from, said), ("22", None, None));
 }

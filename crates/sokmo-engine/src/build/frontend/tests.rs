@@ -12,6 +12,7 @@ const ALL: [PackageManager; 4] = [
 fn frontend() -> Frontend {
     Frontend {
         node: "26".into(),
+        node_from: None,
         manager: PackageManager::Npm,
         manager_version: None,
         install: None,
@@ -60,7 +61,8 @@ fn a_frontend_says_only_what_somebody_chose() {
         r#"{"node":"26","manager":"npm"}"#
     );
     let all = Frontend {
-        node: "24.11.1".into(),
+        node: "24".into(),
+        node_from: Some("24.11.1".into()),
         manager: PackageManager::Pnpm,
         manager_version: Some("10.4.1".into()),
         install: Some("pnpm install --ignore-scripts".into()),
@@ -91,6 +93,10 @@ fn its_secrets_travel_on_stdin_and_a_wrong_part_never_leaves() {
         (|frontend| frontend.node = "latest".into()) as fn(&mut Frontend),
         |frontend| frontend.node = "24.x".into(),
         |frontend| frontend.node = "../24.1.1".into(),
+        |frontend| frontend.node_from = Some("26".into()),
+        |frontend| frontend.node_from = Some("24.11.1".into()),
+        |frontend| frontend.node_from = Some("26.1.0 --x".into()),
+        |frontend| (frontend.node, frontend.node_from) = ("26.1.0".into(), Some("26.1.0".into())),
         |frontend| frontend.manager_version = Some("latest".into()),
         |frontend| frontend.manager_version = Some("11.6.0 --registry=x".into()),
         |frontend| frontend.install = Some(" ".into()),

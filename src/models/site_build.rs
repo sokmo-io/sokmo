@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use sokmo_engine::job::JobProblem;
 
-use crate::models::{Deployment, FrontendChoice, Site};
+use crate::models::{Deployment, FoundFrontend, FrontendChoice, Site};
 
 /// Where the releases of a site are made.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Enum)]
@@ -117,6 +117,9 @@ pub struct SiteBuild {
     #[default]
     pub state: BuildState,
     pub memory_mib: i32,
+    /// What the code of its commit says about the frontend. `None` until the build is sent, and when GitHub did not say
+    /// it: then nobody knows, and what another commit had is no answer.
+    pub frontend: Option<Json<FoundFrontend>>,
     /// The most it used at once.
     pub peak_mib: Option<i32>,
     pub problem: Option<Json<BuildTrouble>>,

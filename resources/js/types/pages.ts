@@ -26,6 +26,7 @@ import type {
     DiskOutlook,
     BeforeFirstDeploy,
     EnvKey,
+    LeftOut,
     EventTypeOption,
     FailedBuild,
     FleetCountsProp,
@@ -1026,6 +1027,8 @@ export interface SiteShowPageProps {
     env_plain?: PlainSettings;
     /** The keys for the browser that changed after the live release was built. A removed one has its type from before. */
     env_next_build?: EnvKey[];
+    /** The keys for the browser that a build on the server does not take, with the reason. */
+    env_left_out?: Record<string, LeftOut>;
     /** The team's buckets, for the Environment tab; empty for people who can't change settings. */
     storage_connections?: SiteStorage[];
     /** The Backups tab, loaded when it opens; null for a site without a database. */
@@ -1259,6 +1262,8 @@ export interface SiteEnvironmentPageProps {
     storage?: SiteStorage[];
     /** The keys for the browser that changed after the live release was built. */
     nextBuild?: EnvKey[];
+    /** The ones that a build on the server does not take, with the reason. */
+    leftOut?: Record<string, LeftOut>;
     /** Owners and admins change settings; when false, owner/admin-only actions are hidden. */
     can_manage: boolean;
 }

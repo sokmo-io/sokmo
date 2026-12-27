@@ -3,7 +3,6 @@
 use sokmo_engine::build::frontend::FRONTEND_MEMORY;
 use sokmo_engine::build::{LEAST_MEMORY, MEMORY};
 
-use super::build_frontends;
 use crate::models::{BuildState, Server, ServerMetric, Site, SiteBuild};
 
 const MIB: i64 = 1024 * 1024;
@@ -81,10 +80,10 @@ impl Memory {
     }
 }
 
-/// What a build of the site may use now.
-pub async fn memory_limit(site: &Site) -> laravel::Result<u32> {
+/// What a build of the site may use now, as the row of the build has it.
+pub async fn memory_limit(site: &Site, frontend: bool) -> laravel::Result<i32> {
     let memory = Memory::of(site.server_id).await?;
-    Ok(memory.limit(site.build_memory_mib, build_frontends::has_one(site)))
+    Ok(memory.limit(site.build_memory_mib, frontend).try_into()?)
 }
 
 /// The most memory that the last build of the site used, when it went well.

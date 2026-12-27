@@ -82,20 +82,6 @@ pub fn cannot_build(server: &Server, frontend: bool) -> Option<String> {
     })
 }
 
-/// When the server began with the build that made this release.
-pub async fn sent_at(release_id: u64) -> laravel::Result<Option<Timestamp>> {
-    let deployments = Deployment::query()
-        .filter(Deployment::release_id.eq(release_id))
-        .pluck(Deployment::id)
-        .await?;
-    let build = SiteBuild::query()
-        .filter(SiteBuild::deployment_id.is_in(deployments) & SiteBuild::state.eq(BuildState::Built))
-        .order_by(SiteBuild::id.desc())
-        .first()
-        .await?;
-    Ok(build.and_then(|build| build.sent_at))
-}
-
 // A push arrives.
 
 /// A push to a branch, as GitHub told it.
@@ -408,7 +394,8 @@ async fn replace(
     })
     .await?;
     update!(build {
-        memory_mib: i32::try_from(memory_limit(site).await?)?
+        memory_mib: memory_limit(site, build_frontends::has_one(site)).await?,
+        frontend: None::<Json<FoundFrontend>>,
     })
     .await?;
     // Nothing was ever made of it.
@@ -562,13 +549,15 @@ async fn place(server: &Server, mut site: Site, want: Want<'_>) -> laravel::Resu
         actor: want.actor.name(),
     })
     .await?;
-    build_frontends::place_steps(&deployment, build_frontends::has_one(&site)).await?;
+    // The commit before had one, or not. This one says it when the build is sent.
+    let frontend = build_frontends::has_one(&site);
+    build_frontends::place_steps(&deployment, frontend).await?;
     deployments::add_steps(server, &site, &deployment).await?;
     let build = create!(SiteBuild {
         deployment_id: deployment.id,
         site_id: site.id,
         server_id: server.id,
-        memory_mib: i32::try_from(memory_limit(&site).await?)?,
+        memory_mib: memory_limit(&site, frontend).await?,
     })
     .await?;
     deployments::record_queued(&site, &release, &deployment, want.actor, "deploy", false).await?;
@@ -797,16 +786,16 @@ async fn code_for(
 ) -> Result<CodeToBuild, (TroubleCode, String)> {
     let old_agent = |text| (TroubleCode::Server, text);
     let no_code = |error| (TroubleCode::Code, format!("GitHub did not give the code. {error}"));
-    agent_for_it(connection, server, build_frontends::has_one(site))
-        .await
-        .map_err(old_agent)?;
+    // What the site had before says nothing about this commit.
+    agent_for_it(connection, server, false).await.map_err(old_agent)?;
     let code = github.code_to_build(site, sha).await.map_err(no_code)?;
     if !code.builds_a_frontend() || cannot_build(server, true).is_none() {
         return Ok(code);
     }
-    // The first commit with a frontend. A new agent can take longer than the link lives.
+    // A new agent can take longer than the link lives. What the commit says does not change.
     agent_for_it(connection, server, true).await.map_err(old_agent)?;
-    github.code_to_build(site, sha).await.map_err(no_code)
+    let link = github.link_to(site, sha).await.map_err(no_code)?;
+    Ok(CodeToBuild { link, ..code })
 }
 
 /// The inner error is how the build ended, and what it has to be for that. Nothing runs on the server then.
@@ -832,7 +821,7 @@ async fn send(
         Ok(code) => code,
         Err((code, text)) => return not_sent(code, text),
     };
-    let Some((job, site, memory_mib)) = claim(build, release.id, code.frontend.as_ref()).await? else {
+    let Some((job, site, build)) = claim(build, &release, code.frontend.as_ref()).await? else {
         return Ok(Ok(Next::Ask));
     };
     let request = jobs::build(
@@ -840,9 +829,9 @@ async fn send(
         &site,
         deployment.build_commands.as_deref(),
         code.link.expose(),
-        memory_mib.try_into().unwrap_or(MEMORY),
+        build.memory_mib.try_into().unwrap_or(MEMORY),
         last_peak(site.id).await?.and_then(|peak| peak.try_into().ok()),
-        build_frontends::request(&site, deployment).await?,
+        build_frontends::request(&site, &build, deployment).await?,
     );
     let failed = |code, text: String| Ok(Err((Of::Job(job), End::failed(code, text))));
     let refused = |error: laravel::Error| {
@@ -868,12 +857,12 @@ async fn send(
     };
     match jobs::start(&connection, &request).await {
         Ok(JobAnswer::Job(_)) => Ok(Ok(Next::Ask)),
-        Ok(JobAnswer::Busy { .. }) => wait_again(build, job).await,
+        Ok(JobAnswer::Busy { .. }) => wait_again(&build, job).await,
         Ok(JobAnswer::Unknown) => refused(laravel::Error::msg("Try again.")),
         // The connection can break after the server took the job. Asking it tells.
         Err(error) => match jobs::build_status(&connection, &job.to_string()).await {
             Ok(JobAnswer::Unknown) if matches!(error.downcast_ref(), Some(JobProblem::SiteBusy)) => {
-                wait_again(build, job).await
+                wait_again(&build, job).await
             }
             Ok(JobAnswer::Unknown) if jobs::said_no(&error) => refused(error),
             // Also when it does not know the job yet: it writes that down only after its preparations.
@@ -885,13 +874,13 @@ async fn send(
 
 /// Takes the build for this worker. Its job is saved before it is sent: after a lost connection, the ID is
 /// how the panel finds it. `None` when it is no longer this build's turn, or its commit has a successor. Returns the site
-/// and the memory too, because a push that took its place can have changed them, and what the code says about its
+/// and the build too, because a push that took its place can have changed them, and what the code says about its
 /// frontend. The server's row is locked, as for a change of Composer: only one of the two can begin.
 async fn claim(
     build: &SiteBuild,
-    release_id: u64,
+    release: &Release,
     frontend: Option<&FoundFrontend>,
-) -> laravel::Result<Option<(Uuid, Site, i32)>> {
+) -> laravel::Result<Option<(Uuid, Site, Box<SiteBuild>)>> {
     let job: Uuid = laravel::str::uuid7();
     let mine = || SiteBuild::query().filter(SiteBuild::id.eq(build.id) & SiteBuild::job_id.eq(job));
     let claimed = db::transaction(async |_| {
@@ -899,7 +888,7 @@ async fn claim(
         let mut site = Site::query().lock_for_update().find_or_fail(build.site_id).await?;
         let mut deployment = Deployment::find_or_fail(build.deployment_id).await?;
         let overtaken = site.next_push.is_some() && of_a_push(&deployment);
-        if deployment.release_id != release_id || overtaken || site.removing() || !its_turn(build).await? {
+        if deployment.release_id != release.id || overtaken || site.removing() || !its_turn(build).await? {
             return Ok(None);
         }
         let now = laravel::now().timestamp();
@@ -922,10 +911,16 @@ async fn claim(
             started_at: Some(now),
         })
         .await?;
-        if let Some(found) = frontend {
-            Box::pin(build_frontends::learn(&mut site, build.id, &deployment, found)).await?;
-        }
-        Ok(Some((job, site, SiteBuild::find_or_fail(build.id).await?.memory_mib)))
+        let mut build = Box::new(SiteBuild::find_or_fail(build.id).await?);
+        Box::pin(build_frontends::learn(
+            &mut site,
+            &mut build,
+            &deployment,
+            release,
+            frontend,
+        ))
+        .await?;
+        Ok(Some((job, site, build)))
     })
     .await;
     match claimed {
@@ -1069,7 +1064,7 @@ async fn note(
     }
     let ended = Box::pin(settle(build.id, Of::Job(job), end)).await?;
     if ended {
-        build_frontends::tell_of_no_lock_file(&build, site, status.build.as_ref()).await?;
+        build_frontends::tell_of_no_lock_file(&build, status.build.as_ref()).await?;
     }
     if ended && !told {
         let at = step_key(status.step).filter(|_| status.state != JobState::Succeeded);

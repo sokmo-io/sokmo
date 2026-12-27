@@ -622,6 +622,9 @@ export interface OwnCommand {
     custom: boolean;
 }
 
+/** Why a build on the server does not take a value for the browser. */
+export type LeftOut = 'secret' | 'name' | 'size';
+
 /** What builds the JavaScript of a site on its server. `unread`: GitHub did not say whether there is any. */
 export type SiteFrontend =
     | { state: 'unread' }
@@ -634,6 +637,8 @@ export type SiteFrontend =
               automatic: string;
               /** What the code asks for, in its own words. */
               asked: { text: string; file: string } | null;
+              /** No version is what the code asks for. */
+              unmet?: boolean;
               /** The versions to choose from, with the day of their last fixes. */
               lines: { version: string; until: string }[];
           };

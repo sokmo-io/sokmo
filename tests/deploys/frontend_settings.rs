@@ -1,6 +1,6 @@
 //! What a person and an agent can choose for the frontend of a site, and who may.
 
-use app::models::{AccessToken, AuditLog, BuildsOn, Site, TeamRole, TokenScope};
+use app::models::{AccessToken, AuditLog, BuildCommands, BuildsOn, Site, TeamRole, TokenScope};
 use laravel::model::update;
 use laravel::queue;
 use laravel::testing::prelude::*;
@@ -252,5 +252,36 @@ async fn another_branch_is_read_again(app: Application) -> laravel::Result<()> {
     let moved = Site::find_or_fail(site.id).await?;
     assert_eq!(moved.branch, "next");
     assert!(moved.frontend_found.is_none());
+    Ok(())
+}
+
+/// Sokmo's own command can become the one that somebody wrote, once the code has a lock file.
+#[laravel::test]
+async fn a_command_that_was_not_sent_stays(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (user, team) = team().await?;
+    let mut site = with_npm(&app, &team).await?;
+    let own = json!({ "install": "npm ci", "build": "npm run build" });
+    update!(site {
+        build_commands: Some(BuildCommands {
+            frontend: serde_json::from_value(own)?,
+            ..BuildCommands::default()
+        })
+    })
+    .await?;
+    let saved = async || -> laravel::Result<_> {
+        let site = Site::find_or_fail(site.id).await?;
+        let own = site.build_commands.as_ref().map(|own| own.frontend.clone());
+        Ok(own.map(|own| (own.install, own.build)))
+    };
+    let both = Some((Some("npm ci".to_owned()), Some("npm run build".to_owned())));
+    for other in [json!({ "memory_mib": 900 }), json!({ "node": "24" })] {
+        save(&app, &user, &site, other).await.assert_redirect();
+        assert_eq!(saved().await?, both);
+    }
+    // The one that is sent follows the code from now on, and the other one still stays.
+    let sent = json!({ "frontend_install": "npm ci" });
+    save(&app, &user, &site, sent).await.assert_redirect();
+    assert_eq!(saved().await?, Some((None, Some("npm run build".to_owned()))));
     Ok(())
 }

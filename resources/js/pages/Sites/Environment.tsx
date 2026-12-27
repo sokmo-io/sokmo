@@ -14,7 +14,7 @@ import { Dialog } from '@/components/Dialog';
 import { notify } from '@/components/Toast';
 import { cn } from '@/lib/cn';
 import { currentQuestion } from '@/lib/confirmIdentity';
-import type { EnvKey } from '@/types/models';
+import type { EnvKey, LeftOut } from '@/types/models';
 import { ConfirmButton, CopyButton } from '@/components/Actions';
 import { CheckboxCard } from '@/components/Checkbox';
 import { Button } from '@/components/Button';
@@ -50,10 +50,12 @@ interface EnvironmentRowProps {
     canManage: boolean;
     /** The server of the site makes its JavaScript, with these values. */
     builtHere: boolean;
+    /** Why its builds do not take this one. */
+    leftOut?: LeftOut;
     onEdit: () => void;
 }
 
-function EnvironmentRow({ siteId, entry, plain, canManage, builtHere, onEdit }: EnvironmentRowProps) {
+function EnvironmentRow({ siteId, entry, plain, canManage, builtHere, leftOut, onEdit }: EnvironmentRowProps) {
     const [revealed, setValue] = useState<string | null>(null);
     const [pending, setPending] = useState(false);
     const [animate, setAnimate] = useState(false);
@@ -144,7 +146,7 @@ function EnvironmentRow({ siteId, entry, plain, canManage, builtHere, onEdit }: 
                     />
                 )}
                 {entry.key}
-                <BrowserMark entry={entry} builtHere={builtHere} />
+                <BrowserMark entry={entry} builtHere={builtHere} leftOut={leftOut} />
             </Cell>
             <Cell className="flex @max-[36rem]:row-start-2 @max-[36rem]:self-start">
                 <span
@@ -275,6 +277,7 @@ export function EnvironmentPanel({
     backedUp = false,
     storage = [],
     nextBuild = [],
+    leftOut,
 }: SiteEnvironmentPageProps) {
     const canManage = can_manage === true;
     const { deploy } = usePermissions();
@@ -555,6 +558,7 @@ export function EnvironmentPanel({
                                 plain={plain?.values[entry.key]}
                                 canManage={canManage}
                                 builtHere={Boolean(site.builds_frontend)}
+                                leftOut={leftOut?.[entry.key]}
                                 onEdit={() => edit(entry.key)}
                             />
                         ))}
@@ -710,7 +714,7 @@ export function EnvironmentPanel({
                 </Banner>
             )}
 
-            <NextBuild site={site} keys={keys} changed={nextBuild} canDeploy={canManage} />
+            <NextBuild site={site} keys={keys} changed={nextBuild} leftOut={leftOut} canDeploy={canManage} />
 
             {inventory}
 

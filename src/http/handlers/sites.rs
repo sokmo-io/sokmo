@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::OnceCell;
 
+use crate::actions::browser_values;
 use crate::actions::database_answers::SiteDatabaseStopped;
 use crate::actions::database_programs::{NewProgram, Refusals, guest_refusals};
 use crate::actions::environments::PlainSettings;
@@ -1045,6 +1046,7 @@ pub async fn show(
                 }
             })),
             env_keys => inertia::lazy(page.callback(async |page| crate::actions::environments::keys(&page.site))),
+            env_left_out => inertia::lazy(page.callback(async |page| browser_values::left_out(&page.site))),
             database => inertia::optional(page.callback(async move |page| {
                 Ok::<_, laravel::Error>(Seen::of(site_data::database(page.with_server().await?, refresh).await))
             })),

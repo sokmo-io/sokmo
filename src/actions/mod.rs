@@ -10,6 +10,7 @@ pub mod backup_retention;
 pub mod backup_seals;
 pub mod backups;
 pub mod baseline;
+pub mod browser_values;
 pub mod build_frontends;
 pub mod build_memory;
 pub mod build_settings;

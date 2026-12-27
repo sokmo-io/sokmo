@@ -7,31 +7,42 @@ import { previewDeploy } from '@/components/deploy/DeployDialog';
 import { Banner } from '@/components/FormAlert';
 import { maybePrivate, soundsSecret } from '@/lib/envSecrets';
 import { formatNumber } from '@/lib/format';
-import type { EnvKey, SiteDetail } from '@/types/models';
+import type { EnvKey, LeftOut, SiteDetail } from '@/types/models';
 
 /** Vite writes the values of these keys into the JavaScript at the build. */
 const isForBrowser = (name: string) => name.startsWith('VITE_');
 
+const notInTheBuild: Record<LeftOut, string> = {
+    secret: 'Secret, so it is not in the build',
+    name: 'Not in the build: use at most 100 letters, digits and _ in its name',
+    size: 'Not in the build: it takes 100 values with 32 KB in all',
+};
+
+interface MarkProps {
+    entry: EnvKey;
+    /** The server of the site makes its JavaScript, with these values. */
+    builtHere?: boolean;
+    /** Why the server does not take this one. */
+    leftOut?: LeftOut;
+}
+
 /** Under the name of a key in the list. */
-export function BrowserMark({ entry: { key, type }, builtHere = false }: { entry: EnvKey; builtHere?: boolean }) {
+export function BrowserMark({ entry: { key, type }, builtHere = false, leftOut }: MarkProps) {
     if (!isForBrowser(key)) return null;
     const secret = maybePrivate(key, type);
-    if (builtHere)
+    if (builtHere) {
+        const why = leftOut ?? (type === 'secret' ? 'secret' : undefined);
         return (
             <span className="mt-0.5 block font-sans">
-                <Badge
-                    tone={secret && type !== 'secret' ? 'warn' : 'neutral'}
-                    className="text-[11px] whitespace-normal"
-                >
-                    {type === 'secret'
-                        ? 'Secret, so it is not in the build'
-                        : 'In the build, every visitor can read it'}
+                <Badge tone={secret && !why ? 'warn' : 'neutral'} className="text-[11px] whitespace-normal!">
+                    {why ? notInTheBuild[why] : 'In the build, every visitor can read it'}
                 </Badge>
             </span>
         );
+    }
     return (
         <span className="mt-0.5 block font-sans">
-            <Badge tone={secret ? 'warn' : 'neutral'} className="text-[11px] whitespace-normal">
+            <Badge tone={secret ? 'warn' : 'neutral'} className="text-[11px] whitespace-normal!">
                 {secret
                     ? 'Everybody can read it if it is in a build'
                     : soundsSecret(key)
@@ -127,16 +138,18 @@ interface NextBuildProps {
     keys: EnvKey[];
     /** The keys that changed after the live release was built. A removed one has the type from before. */
     changed: EnvKey[];
+    /** The keys that a build on the server does not take. The list says why. */
+    leftOut?: Record<string, LeftOut>;
     /** Whether the reader can start a new build. */
     canDeploy?: boolean;
 }
 
 /** A restart does not bring these values to the browser. Says what does, for the way this site is built. */
-export function NextBuild({ site, keys, changed: all, canDeploy = false }: NextBuildProps) {
+export function NextBuild({ site, keys, changed: all, leftOut = {}, canDeploy = false }: NextBuildProps) {
     const types = new Map(keys.map(({ key, type }) => [key, type]));
     // The mark warns about a private key that is still here. It has no place in a build file either.
     const isPrivate = ({ key, type }: EnvKey) => maybePrivate(key, types.get(key) ?? type);
-    const changed = all.filter((entry) => !isPrivate(entry)).map(({ key }) => key);
+    const changed = all.filter((entry) => !isPrivate(entry) && !(entry.key in leftOut)).map(({ key }) => key);
     const kept = changed.filter((name) => types.has(name));
     const removed = changed.filter((name) => !types.has(name));
     const exposed = all.filter((entry) => !types.has(entry.key) && isPrivate(entry)).map(({ key }) => key);

@@ -1,26 +1,26 @@
 //! The frontend of a site that its server builds: which Node.js and which package manager make it, with which
 //! commands and values. The code says it, and a person can choose something else.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use laravel::db::Json;
 use laravel::model::{create, update};
 use laravel::prelude::*;
+use laravel::time::Timestamp;
 use laravel::{cache, resolve};
-use sokmo_engine::build::frontend::{MAX_VALUES, MAX_VALUES_SIZE, is_node_choice, is_value_name};
+use sokmo_engine::build::frontend::{is_node_choice, is_node_version};
 use sokmo_engine::build::{BUILD_AGENT, BuildReport, Frontend, NODE_AGENT, PackageManager};
 use sokmo_engine::job::JobProblem;
-use sokmo_mcp::EnvType;
 
+use super::browser_values::BrowserValues;
 use super::build_memory::memory_limit;
-use super::environments;
 use super::server_builds::{self, BUILD_STEPS, build_steps, builds_here};
 use crate::models::{
-    BuildTrouble, Deployment, DeploymentStep, FoundFrontend, FrontendChoice, Site, SiteBuild, TroubleCode,
+    AskedNode, BuildState, BuildTrouble, Deployment, DeploymentStep, FoundFrontend, FrontendChoice, Release, Site,
+    SiteBuild, StepStatus, TroubleCode,
 };
 use crate::services::github::GitHub;
-use crate::services::recognise::node::{NODE, node_for};
-use crate::support::dotenv;
+use crate::services::recognise::node::{Wanted, node_for};
 
 /// Between the preparation of the app and the packing, and only for a build that has them.
 pub const FRONTEND_STEPS: [(&str, &str); 2] = [
@@ -46,7 +46,8 @@ pub fn steps(frontend: bool) -> Vec<(&'static str, &'static str)> {
     steps
 }
 
-/// Whether a build of the site makes a frontend, as far as Sokmo knows.
+/// Whether the site has a frontend, as far as Sokmo knows. A commit can be the first one with it or without it, so what
+/// a build does follows from the build itself.
 pub fn has_one(site: &Site) -> bool {
     site.frontend_found.as_ref().is_some_and(|found| found.builds)
 }
@@ -68,14 +69,48 @@ impl<'a> Plan<'a> {
     }
 
     /// What the code asks for, or the newest version with long-term support.
-    pub fn automatic_node(&self) -> String {
-        let asked = self.found.node.as_ref();
-        asked.map_or_else(|| NODE.to_owned(), |asked| node_for(&asked.text))
+    pub fn automatic_node(&self) -> Wanted {
+        self.asked_node().unwrap_or_else(Wanted::newest)
+    }
+
+    fn asked_node(&self) -> Option<Wanted> {
+        node_for(&self.found.node.as_ref()?.text)
+    }
+
+    /// The code asks for something, and no version is that.
+    pub fn no_such_node(&self) -> bool {
+        self.found.node.is_some() && self.asked_node().is_none()
+    }
+
+    fn chosen_node(&self) -> Option<&str> {
+        self.choice.node.as_deref().filter(|chosen| is_node_choice(chosen))
     }
 
     pub fn node(&self) -> String {
-        let chosen = self.choice.node.clone().filter(|chosen| is_node_choice(chosen));
-        chosen.unwrap_or_else(|| self.automatic_node())
+        let chosen = self.chosen_node().map(str::to_owned);
+        chosen.unwrap_or_else(|| self.automatic_node().version)
+    }
+
+    /// For the log, when the version is not plainly the one that the code names.
+    fn about_node(&self) -> Option<String> {
+        if self.chosen_node().is_some() {
+            return None;
+        }
+        let AskedNode { text, file } = self.found.node.as_ref()?;
+        let Some(Wanted { version, .. }) = self.asked_node() else {
+            return Some(format!(
+                "Sokmo found no version of Node.js for what {file} asks for, so this build uses {}, the newest \
+                 long-term one. You can choose another one in the build settings of the site.",
+                Wanted::newest().version
+            ));
+        };
+        let same = text.trim().trim_start_matches(['v', 'V', '=']) == version;
+        (is_node_version(&version) && !same).then(|| {
+            format!(
+                "{file} asks for a part of the versions of Node.js, so this build uses exactly {version}: newer ones may \
+                 not be in it."
+            )
+        })
     }
 
     pub fn automatic_manager(&self) -> PackageManager {
@@ -106,68 +141,16 @@ impl<'a> Plan<'a> {
     /// The request to the agent. It fills in the commands that nobody wrote.
     pub fn request(&self, values: BTreeMap<String, String>) -> Frontend {
         let manager = self.manager();
+        let from = self.chosen_node().map_or_else(|| self.automatic_node().least, |_| None);
         Frontend {
             node: self.node(),
+            node_from: from,
             manager,
             manager_version: self.version_of(manager).map(str::to_owned),
             install: self.choice.install.clone(),
             build: self.choice.build.clone(),
             values,
         }
-    }
-}
-
-/// The values of the site's environment that go into the frontend.
-#[derive(Default)]
-struct BrowserValues {
-    given: BTreeMap<String, String>,
-    /// Marked Secret. Everybody who opens the site could read it.
-    secret: Vec<String>,
-    /// More than one build takes.
-    beyond: Vec<String>,
-}
-
-impl BrowserValues {
-    /// `config` has the names that are no secret.
-    fn of(environment: &HashMap<String, String>, config: &[String]) -> Self {
-        let mut names: Vec<&String> = environment.keys().filter(|name| is_value_name(name)).collect();
-        names.sort_unstable();
-        let mut values = Self::default();
-        let mut size = 0;
-        for name in names {
-            let value = environment[name].replace('\0', "");
-            let more = size + name.len() + value.len();
-            if environments::metadata(name.clone(), config).kind == EnvType::Secret {
-                values.secret.push(name.clone());
-            } else if values.given.len() == MAX_VALUES || more > MAX_VALUES_SIZE {
-                values.beyond.push(name.clone());
-            } else {
-                size = more;
-                values.given.insert(name.clone(), value);
-            }
-        }
-        values
-    }
-
-    /// Which of them are not in the build, for its log. Never a value.
-    fn left_out(&self) -> Option<String> {
-        let mut said = Vec::new();
-        if !self.secret.is_empty() {
-            said.push(format!(
-                "Not in this build, because the Environment page has it as Secret: {}. Save it as Config there if every \
-                 visitor may read it.",
-                environments::diary_keys(&self.secret)
-            ));
-        }
-        if !self.beyond.is_empty() {
-            said.push(format!(
-                "Not in this build, because one build takes at most {MAX_VALUES} values with {} KB: {}. Remove some \
-                 VITE_ values on the Environment page.",
-                MAX_VALUES_SIZE / 1024,
-                environments::diary_keys(&self.beyond)
-            ));
-        }
-        (!said.is_empty()).then(|| said.join("\n"))
     }
 }
 
@@ -217,6 +200,7 @@ pub async fn found(site: &Site) -> laravel::Result<Option<FoundFrontend>> {
             // A build or another branch can have been faster.
             let unread = Site::query()
                 .filter(Site::id.eq(site.id) & Site::branch.eq(site.branch.as_str()))
+                .filter(Site::repository.eq(site.repository.as_str()))
                 .filter(Site::frontend_found.is_null());
             update!(unread {
                 frontend_found: Some(Json(found.clone()))
@@ -232,36 +216,79 @@ pub async fn found(site: &Site) -> laravel::Result<Option<FoundFrontend>> {
 }
 
 /// Saves what the code of a build says, before it is sent. The site and its build are locked. Until now the steps and
-/// the memory could only follow the commit before.
+/// the memory could only follow the commit before. `said` is `None` when GitHub did not answer: a build that was sent
+/// before keeps its answer from then, because its commit is the same.
 pub(super) async fn learn(
     site: &mut Site,
-    build_id: u64,
+    build: &mut SiteBuild,
     deployment: &Deployment,
-    found: &FoundFrontend,
+    release: &Release,
+    said: Option<&FoundFrontend>,
 ) -> laravel::Result<()> {
-    place_steps(deployment, found.builds).await?;
-    update!(site {
-        frontend_found: Some(Json(found.clone()))
-    })
-    .await?;
-    update!(SiteBuild::query().filter(SiteBuild::id.eq(build_id)) {
-        memory_mib: i32::try_from(memory_limit(site).await?)?
+    if let Some(found) = said {
+        update!(build {
+            frontend: Some(Json(found.clone()))
+        })
+        .await?;
+        // An old release can come from a branch that the site no longer follows.
+        if release.branch.as_ref().is_none_or(|branch| *branch == site.branch) {
+            update!(site {
+                frontend_found: Some(Json(found.clone()))
+            })
+            .await?;
+        }
+    }
+    let frontend = made_by(build).is_some();
+    place_steps(deployment, frontend).await?;
+    update!(build {
+        memory_mib: memory_limit(site, frontend).await?
     })
     .await
-    .map(|_| ())
+}
+
+/// The frontend that this build makes, as far as its own commit says it.
+pub fn made_by(build: &SiteBuild) -> Option<&FoundFrontend> {
+    build.frontend.as_deref().filter(|found| found.builds)
 }
 
 /// What the agent gets for the frontend, as the site and its deploy have it now. `None` for an app without one, and
 /// while nobody could read the code: then the agent says whether it needs one.
-pub(super) async fn request(site: &Site, deployment: &Deployment) -> laravel::Result<Option<Frontend>> {
-    let Some(found) = site.frontend_found.as_ref().filter(|found| found.builds) else {
+pub(super) async fn request(
+    site: &Site,
+    build: &SiteBuild,
+    deployment: &Deployment,
+) -> laravel::Result<Option<Frontend>> {
+    let Some(found) = made_by(build) else {
         return Ok(None);
     };
-    let values = BrowserValues::of(&dotenv::read(&environments::whole(site)), &site.environment_config_keys);
-    if let Some(said) = values.left_out() {
-        server_builds::say_in(deployment.id, FRONTEND_STEPS[1].0, &said).await?;
+    let (values, choice) = (BrowserValues::of(site), chosen(deployment));
+    let plan = Plan::new(found, &choice);
+    for ((key, _), said) in FRONTEND_STEPS.iter().zip([plan.about_node(), values.said()]) {
+        if let Some(said) = said {
+            server_builds::say_in(deployment.id, key, &said).await?;
+        }
     }
-    Ok(Some(Plan::new(found, &chosen(deployment)).request(values.given)))
+    Ok(Some(plan.request(values.given)))
+}
+
+/// When the server began with the build that made the JavaScript of this release. `None` when no build of it did: then
+/// the files are the ones of the commit.
+pub async fn made_at(release_id: u64) -> laravel::Result<Option<Timestamp>> {
+    let deployments = Deployment::query()
+        .filter(Deployment::release_id.eq(release_id))
+        .pluck(Deployment::id)
+        .await?;
+    let with_it = DeploymentStep::query()
+        .filter(DeploymentStep::deployment_id.is_in(deployments))
+        .filter(DeploymentStep::key.eq(FRONTEND_STEPS[1].0) & DeploymentStep::status.eq(StepStatus::Ok))
+        .pluck(DeploymentStep::deployment_id)
+        .await?;
+    let build = SiteBuild::query()
+        .filter(SiteBuild::deployment_id.is_in(with_it) & SiteBuild::state.eq(BuildState::Built))
+        .order_by(SiteBuild::id.desc())
+        .first()
+        .await?;
+    Ok(build.and_then(|build| build.sent_at))
 }
 
 /// What somebody had chosen when the deploy began.
@@ -271,13 +298,8 @@ fn chosen(deployment: &Deployment) -> FrontendChoice {
 }
 
 /// The log of a build says it when the app has no lock file, because a person who begins does not know what is missing.
-pub(super) async fn tell_of_no_lock_file(
-    build: &SiteBuild,
-    site: &Site,
-    report: Option<&BuildReport>,
-) -> laravel::Result<()> {
-    let found = site.frontend_found.as_ref();
-    let Some(found) = found.filter(|_| report.is_some_and(BuildReport::has_no_lock_file)) else {
+pub(super) async fn tell_of_no_lock_file(build: &SiteBuild, report: Option<&BuildReport>) -> laravel::Result<()> {
+    let Some(found) = made_by(build).filter(|_| report.is_some_and(BuildReport::has_no_lock_file)) else {
         return Ok(());
     };
     let deployment = Deployment::find_or_fail(build.deployment_id).await?;

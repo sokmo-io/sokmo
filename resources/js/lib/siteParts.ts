@@ -66,7 +66,7 @@ const parts: Record<SiteTab, Part> = {
         icon: 'env',
         about: 'The .env file and object storage',
         finds: 'variables secrets keys s3 bucket',
-        asks: ['env_keys', 'env_plain', 'env_next_build', 'storage_connections'],
+        asks: ['env_keys', 'env_plain', 'env_next_build', 'env_left_out', 'storage_connections'],
     },
     database: {
         label: 'Database',

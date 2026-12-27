@@ -6,5 +6,10 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
         .alter("sites", |table| {
             table.jsonb("frontend_found").nullable();
         })
+        .await?;
+    tx.schema()
+        .alter("site_builds", |table| {
+            table.jsonb("frontend").nullable();
+        })
         .await
 }

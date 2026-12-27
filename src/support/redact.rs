@@ -14,7 +14,7 @@ use std::ops::Range;
 
 use crate::actions::environments::unquote;
 use crate::models::{Deployment, Site};
-use crate::support::dotenv::{Names, Reading};
+use crate::support::dotenv::{Above, Names, Reading};
 
 const REDACTED: &str = "[redacted]";
 
@@ -172,7 +172,8 @@ impl Found {
             let raw = value.trim();
             let database = key == "DATABASE_URL";
             let hidden = database || !(PLAIN_KEYS.contains(&key) || config.iter().any(|name| name == key));
-            let read = Reading::of(raw, &self.known, Names::Both);
+            let above = |name: &str| self.known.get(name).map(|value| Above::Value(value));
+            let read = Reading::of(raw, above, Names::Both);
             // With nothing of its own, the other key decides whether it is a secret.
             let expanded = read.expanded.iter().filter(|_| !read.only_refers);
             let mut values = vec![unquote(raw), raw.trim_matches('"').to_owned(), read.literal.clone()];

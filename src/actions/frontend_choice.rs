@@ -39,13 +39,17 @@ impl FrontendChanges {
                 Err(reason) => invalid!(frontend_build => reason),
             },
         };
-        // What Sokmo fills in is no choice: it follows the code from now on.
+        // What Sokmo fills in is no choice: it follows the code from now on. One that nobody sent stays as it is.
         if let Some(found) = found {
             let plan = Plan::new(found, &choice);
             let manager = plan.manager();
             let (install, build) = (plan.install_with(manager), manager.build());
-            choice.install = choice.install.filter(|own| own != install);
-            choice.build = choice.build.filter(|own| own != build);
+            choice.install = choice
+                .install
+                .filter(|own| own != install || self.install.present().is_none());
+            choice.build = choice
+                .build
+                .filter(|own| own != build || self.build.present().is_none());
         }
         Ok(choice)
     }

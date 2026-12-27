@@ -129,16 +129,16 @@ impl<H: Host> Node<'_, H> {
         versions.into_iter().find(|version| self.good(version))
     }
 
-    /// The version that builds: exactly `wanted`, or the newest of the major version `wanted`. `say` writes in
-    /// the log.
-    pub fn ready(&self, wanted: &str, say: &mut dyn FnMut(&str)) -> Result<String> {
+    /// The version that builds: exactly `wanted`, or the newest of the major version `wanted`, which is `least` or
+    /// newer. `say` writes in the log.
+    pub fn ready(&self, wanted: &str, least: Option<&str>, say: &mut dyn FnMut(&str)) -> Result<String> {
         let version = if is_node_version(wanted) {
             if !self.good(wanted) {
-                self.needed(wanted, say)?;
+                self.needed(wanted, None, say)?;
             }
             wanted.to_owned()
         } else {
-            self.newest(wanted, say)?
+            self.newest(wanted, least, say)?
         };
         // Without it, the version goes a little too early and comes again.
         let _ = self.used(&version);
@@ -146,17 +146,19 @@ impl<H: Host> Node<'_, H> {
     }
 
     /// Gets a version that the build cannot do without.
-    fn needed(&self, wanted: &str, say: &mut dyn FnMut(&str)) -> Result<String> {
+    fn needed(&self, wanted: &str, least: Option<&str>, say: &mut dyn FnMut(&str)) -> Result<String> {
         let new = self.published(wanted, &NEEDED)?;
+        ensure!(reaches(&new.version, least), Reason::NoSuchVersion);
         // The build then ends with the reason that the disk gives.
         ensure!(!self.watch.is_short(ROOM)?, Reason::NotSaved);
         self.get(&new, &NEEDED, say)?;
         Ok(new.version)
     }
 
-    fn newest(&self, major: &str, say: &mut dyn FnMut(&str)) -> Result<String> {
-        let Some(old) = self.here(major) else {
-            let version = self.needed(major, say)?;
+    fn newest(&self, major: &str, least: Option<&str>, say: &mut dyn FnMut(&str)) -> Result<String> {
+        // One that is too old for this app is not used, also when nodejs.org is silent.
+        let Some(old) = self.here(major).filter(|old| reaches(old, least)) else {
+            let version = self.needed(major, least, say)?;
             let _ = self.looked(major, true);
             return Ok(version);
         };
@@ -386,6 +388,10 @@ fn processor() -> Result<&'static str> {
 
 fn major_of(version: &str) -> &str {
     version.split('.').next().unwrap_or_default()
+}
+
+fn reaches(version: &str, least: Option<&str>) -> bool {
+    least.is_none_or(|least| numbers(version) >= numbers(least))
 }
 
 fn numbers(version: &str) -> Vec<u32> {

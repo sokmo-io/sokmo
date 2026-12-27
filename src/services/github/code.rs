@@ -25,7 +25,11 @@ impl GitHub {
         let (repo, token) = self.code_of(site).await?;
         let link = self.client.archive_url(&token, &repo, sha).await;
         let link = link.map_err(github_error)?;
-        let frontend = self.frontend_at(&token, &repo, sha).await;
+        let mut frontend = self.frontend_at(&token, &repo, sha).await;
+        if frontend.is_err() {
+            // Without it, a build of an app with a frontend ends early.
+            frontend = self.frontend_at(&token, &repo, sha).await;
+        }
         if let Err(error) = &frontend {
             tracing::warn!(site_id = site.id, %error, "could not read how the frontend is built");
         }
@@ -33,6 +37,13 @@ impl GitHub {
             link,
             frontend: frontend.ok(),
         })
+    }
+
+    /// Only the address of the code, once more.
+    pub async fn link_to(&self, site: &Site, sha: &str) -> laravel::Result<Secret> {
+        let (repo, token) = self.code_of(site).await?;
+        let link = self.client.archive_url(&token, &repo, sha).await;
+        link.map_err(github_error)
     }
 
     /// What builds the frontend on the branch of the site.

@@ -3,7 +3,7 @@ use sokmo_engine::build::PackageManager;
 
 use crate::services::recognise::Library;
 
-/// What the code of a site says about its frontend. Without it, nobody could read that yet.
+/// What the code of one commit says about its frontend. Without it, nobody could read that yet.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FoundFrontend {

@@ -33,6 +33,8 @@ struct Node {
     choice: Option<String>,
     automatic: String,
     asked: Option<AskedNode>,
+    /// No version is what the code asks for.
+    unmet: bool,
     lines: &'static [NodeLine],
 }
 
@@ -82,8 +84,9 @@ impl SiteFrontend {
                 library: found.library,
                 node: Node {
                     choice: choice.node.clone(),
-                    automatic: plan.automatic_node(),
+                    automatic: plan.automatic_node().version,
                     asked: found.node.clone(),
+                    unmet: plan.no_such_node(),
                     lines: &NODE_LINES,
                 },
                 manager: Manager {

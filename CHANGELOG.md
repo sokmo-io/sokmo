@@ -2379,7 +2379,8 @@ and jobs stay. `redis status` says how much it holds and how many jobs wait. The
   there, such as with `npm ci`, and the report names that file or says that there is none. Only values whose names begin
   with `VITE_` reach the build script. The packages that a site downloaded are kept for its next build, up to 1,000 MB.
   `node_modules` of the app is not in the release, also not one in a folder such as `frontend/`. A build without a frontend
-  is the same as before. The panel does not ask for it yet ([#1082](https://github.com/sokmo-io/sokmo/issues/1082)).
+  is the same as before. The request can also name the oldest release of a major version that will do (`node_from`), and
+  then no older one is used that is still on the server ([#1082](https://github.com/sokmo-io/sokmo/issues/1082)).
 
 ### 0.18.0 — 2026-12-27
 

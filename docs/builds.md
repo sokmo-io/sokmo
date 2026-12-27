@@ -81,7 +81,10 @@ You choose nothing. Sokmo reads your code for each build, and **Settings → Bui
 | Build | The `build` script in `package.json` | There is no frontend to build |
 
 Your code can also ask for a range, such as `>=22`. Then the build takes the newest long-term version that fits, and the page
-says so. **Change** lets you choose Node.js 26, 24 or 22 and npm, pnpm, Yarn or Bun yourself. Sokmo takes each small update of
+says so. For a narrow range, such as `~24.11`, it takes one release that is surely in it: `24.11.0`. When Sokmo finds no
+version for what your code asks, it takes the newest long-term one, and the page and the log of the build say that.
+
+**Change** lets you choose Node.js 26, 24 or 22 and npm, pnpm, Yarn or Bun yourself. Sokmo takes each small update of
 the version, with fixes for its security. An exact version in your code, such as `24.11.1`, stays exactly that.
 
 Only owners and admins change these. The live site changes only when the next build works.
@@ -119,8 +122,10 @@ only with the next build. Everybody who opens the site can read a value that is 
 
 **When the server builds the frontend,** it gets these keys from the site's **Environment** by itself, and no others. Change
 the value there and press **Deploy**. `VITE_APP_NAME="${APP_NAME}"` works as in your `.env`: the value of `APP_NAME` is
-filled in. A key that is marked **Secret** stays out, and the log of the build names it. At most 100 keys with 32 KB go
-along.
+filled in. So a change of `APP_NAME` needs a new build too, and the page tells you.
+
+A key that is marked **Secret** stays out. At most 100 keys with 32 KB go along, and a name can have 100 letters, digits
+and underscores. The page and the log of the build say which key stays out and why.
 
 **When GitHub Actions builds the frontend,** it does not see the site's **Environment**: put the value into the build file
 on GitHub, at the step that builds the JavaScript. In a file from Sokmo it is **Build frontend**.

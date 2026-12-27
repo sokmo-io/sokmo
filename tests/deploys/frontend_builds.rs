@@ -40,13 +40,13 @@ pub fn holds(http: &FakeHttpClient, names: &[&str], package: Option<&str>, nvmrc
     http.respond(200, json!({ "data": { "repository": repository } }).to_string());
 }
 
-fn agent(version: &str) -> (&'static str, FakeResponse) {
+pub fn agent(version: &str) -> (&'static str, FakeResponse) {
     let said = format!("sokmo-agent {version} protocol 1 configured");
     ("agent.version", FakeResponse::ok().stdout(said))
 }
 
 /// A server that takes a frontend, and answers `more` before anything else.
-fn takes<const N: usize>(runner: &FakeRunner, more: [(&'static str, FakeResponse); N]) {
+pub fn takes<const N: usize>(runner: &FakeRunner, more: [(&'static str, FakeResponse); N]) {
     now(runner, []);
     runner.forget_answers();
     for (key, response) in more.into_iter().chain([
@@ -62,25 +62,25 @@ fn takes<const N: usize>(runner: &FakeRunner, more: [(&'static str, FakeResponse
     }
 }
 
-fn sent(remote: &FakeRemote) -> (JobRequest, String) {
+pub fn sent(remote: &FakeRemote) -> (JobRequest, String) {
     let ran = remote.runner.history();
     let start = ran.iter().rev().find(|ran| ran.key == "build.start").unwrap();
     let text = String::from_utf8(start.stdin.clone().unwrap()).unwrap();
     (serde_json::from_str(&text).unwrap(), text)
 }
 
-fn work(request: &JobRequest) -> &BuildWork {
+pub fn work(request: &JobRequest) -> &BuildWork {
     match &request.work {
         JobWork::Build(work) => work,
         _ => panic!("not a build"),
     }
 }
 
-fn frontend(request: &JobRequest) -> &Frontend {
+pub fn frontend(request: &JobRequest) -> &Frontend {
     work(request).frontend.as_ref().expect("a frontend")
 }
 
-async fn keys(build: &SiteBuild) -> laravel::Result<Vec<String>> {
+pub async fn keys(build: &SiteBuild) -> laravel::Result<Vec<String>> {
     let steps = deploy_of(build).await?.steps().order_by(DeploymentStep::position);
     let steps = steps.filter(DeploymentStep::position.le(0)).get().await?;
     Ok(steps.into_iter().map(|step| step.key).collect())
@@ -254,6 +254,10 @@ async fn a_version_from_a_stranger_never_reaches_the_server_as_it_is(app: Applic
         ("$(id)", "26"),
         ("999999999999999999999999", "26"),
         (">=22 <25", "24"),
+        ("<=24", "24"),
+        ("~24.11", "24.11.0"),
+        (">=22.0.0 <22.1.0", "22.0.0"),
+        (">=999", "999.0.0"),
         ("lts/jod", "22"),
         ("v24.11.1", "24.11.1"),
     ] {
@@ -513,6 +517,6 @@ async fn a_small_server_says_it_before_the_build(app: Application) -> laravel::R
     assert_eq!(page["too_small"], Value::Null);
     assert_eq!(page["memory"]["suggested_mib"], 1024);
     let release = Release::find_or_fail(site.current_release_id.unwrap()).await?;
-    assert_eq!(server_builds::sent_at(release.id).await?, None);
+    assert_eq!(build_frontends::made_at(release.id).await?, None);
     Ok(())
 }
