@@ -30,6 +30,8 @@ jobs:
               with:
                   command: check advisories bans sources
                   arguments: --all-features --locked
+                  # The one it brings is too old to read .cargo/config.toml.
+                  rust-version: stable
 
             - uses: actions/setup-node@v7
               if: always()
