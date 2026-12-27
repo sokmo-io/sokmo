@@ -55,6 +55,23 @@ impl Resolver {
     }
 
     pub async fn resolve(&self, url: &Url) -> Result<PublicHost, ResolveError> {
+        self.resolve_where(url, |_, ip| is_public_ip(ip)).await
+    }
+
+    /// For the storage of a team. A cloud can lead its own storage through its private network.
+    pub async fn resolve_storage(&self, url: &Url) -> Result<PublicHost, ResolveError> {
+        let secure = url.scheme() == "https";
+        self.resolve_where(url, |name, ip| {
+            is_public_ip(ip) || secure && is_cloud_storage(name) && is_private_storage(ip)
+        })
+        .await
+    }
+
+    async fn resolve_where(
+        &self,
+        url: &Url,
+        allowed: impl Fn(&str, IpAddr) -> bool,
+    ) -> Result<PublicHost, ResolveError> {
         let name = match url.host() {
             Some(Host::Ipv4(ip)) if is_public_ip(ip.into()) => return Ok(PublicHost(None)),
             Some(Host::Ipv6(ip)) if is_public_ip(ip.into()) => return Ok(PublicHost(None)),
@@ -67,7 +84,7 @@ impl Resolver {
             return Err(ResolveError::Unresolved(name.to_owned()));
         }
         // Also one that is not tried later.
-        if addresses.iter().any(|address| !is_public_ip(address.ip())) {
+        if addresses.iter().any(|address| !allowed(name, address.ip())) {
             return Err(ResolveError::Blocked);
         }
         Ok(PublicHost(Some((name.to_owned(), first_few(addresses)))))
@@ -231,6 +248,17 @@ pub fn gives_credentials(ip: IpAddr) -> bool {
             ),
         },
     }
+}
+
+/// DigitalOcean answers a droplet that asks for a Space of its region with a private address. Only DigitalOcean can
+/// have a certificate for these names, so nothing else in that network gets a request.
+fn is_cloud_storage(name: &str) -> bool {
+    let name = name.trim_end_matches('.').to_ascii_lowercase();
+    name.ends_with(".digitaloceanspaces.com")
+}
+
+fn is_private_storage(ip: IpAddr) -> bool {
+    matches!(ip, IpAddr::V4(v4) if v4.is_private()) && !gives_credentials(ip)
 }
 
 fn is_unique_local(ip: IpAddr) -> bool {
@@ -466,6 +494,51 @@ mod tests {
             }
         }
         assert!(matches!(resolve(&[]).await, Err(ResolveError::Unresolved(_))));
+    }
+
+    #[tokio::test]
+    async fn only_the_storage_of_a_known_cloud_may_have_a_private_address() {
+        let ask = async |url: &str, ips: &[&str]| {
+            let resolver = Resolver::fake(ips.iter().map(|ip| ip.parse().unwrap()).collect());
+            let url = Url::parse(url).unwrap();
+            // Everything else that asks for a public address keeps the strict rule.
+            let strict = resolver.resolve(&url).await.is_ok();
+            (resolver.resolve_storage(&url).await.is_ok(), strict)
+        };
+        for name in [
+            "sgp1.digitaloceanspaces.com",
+            "acme.sgp1.digitaloceanspaces.com",
+            "SGP1.DigitalOceanSpaces.com.",
+        ] {
+            let url = format!("https://{name}");
+            assert_eq!(ask(&url, &["10.130.255.254"]).await, (true, false), "{name}");
+            assert_eq!(
+                ask(&url, &["203.0.113.7", "10.130.255.254"]).await,
+                (true, false),
+                "{name}"
+            );
+            assert_eq!(ask(&url, &["203.0.113.7"]).await, (true, true), "{name}");
+            for ip in [
+                "127.0.0.1",
+                "169.254.169.254",
+                "100.100.100.200",
+                "0.0.0.0",
+                "::1",
+                "fd00::1",
+                "::ffff:127.0.0.1",
+            ] {
+                assert_eq!(ask(&url, &["10.130.255.254", ip]).await, (false, false), "{name} {ip}");
+            }
+        }
+        for url in [
+            "http://sgp1.digitaloceanspaces.com",
+            "https://digitaloceanspaces.com.example.com",
+            "https://evildigitaloceanspaces.com",
+            "https://s3.example.com",
+            "https://10.130.255.254",
+        ] {
+            assert_eq!(ask(url, &["10.130.255.254"]).await, (false, false), "{url}");
+        }
     }
 
     #[test]

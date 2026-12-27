@@ -21,6 +21,10 @@ save the recovery codes, and go on to the page they asked for
 Telegram channel have the same eye button as a password: it shows what you just pasted, never a saved one
 ([#994](https://github.com/sokmo-io/sokmo/issues/994)).
 
+**DigitalOcean Spaces work on a droplet.** DigitalOcean can give a droplet a private address for the Spaces of its
+region, and the panel refused it as an address inside the network. It now accepts one for Spaces alone, over HTTPS. All
+other private addresses stay refused ([#995](https://github.com/sokmo-io/sokmo/issues/995)).
+
 **Appearance shows one chosen theme, and has a way back.** While the panel follows your device, only the theme that shows
 now is chosen, and the two that take turns are marked "Day" and "Night". Reset brings back the look Sokmo starts with.
 Your own themes stay, and Undo takes it back ([#985](https://github.com/sokmo-io/sokmo/issues/985)).
