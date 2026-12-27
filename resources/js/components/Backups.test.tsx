@@ -451,6 +451,7 @@ it('never calls a copy safe that nobody opened, and says that MySQL comes back b
     expect(document.querySelector('#safety-title')!.textContent).toBe('Your database is backed up');
     act(() => button('Restore by hand')!.click());
     expect(dialog()!.textContent).toContain('Restore by hand');
+    expect(dialog()!.querySelector('a[href$="#put-the-data-back-into-your-app"]')).not.toBeNull();
 });
 
 it('does not offer a backup before there is a key and a bucket', () => {

@@ -12,7 +12,15 @@ use sha2::{Digest, Sha256};
 use super::{backup_keys, panel_copies, panel_updates};
 use crate::models::{AuditLog, BackupKey, PanelCopyPlan, StorageConnection, User};
 
-pub const NAME: &str = "sokmo-recovery-file.txt";
+/// Which panel it brings back, and from which day it is: somebody can have the files of several panels.
+fn name(url: &str, day: &str) -> String {
+    let address = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let host = address.split('/').next().unwrap_or_default().to_ascii_lowercase();
+    let host = host.replace(|one: char| !one.is_ascii_alphanumeric() && one != '.', "-");
+    // A file system takes 255 bytes, and only ASCII is left here.
+    let host = &host[..host.len().min(200)];
+    format!("sokmo-recovery-file-{}-{day}.txt", host.trim_matches(['-', '.']))
+}
 
 /// Why the file that the owner has does not bring this panel back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -74,6 +82,7 @@ pub fn outdated(plan: &PanelCopyPlan, connection: &StorageConnection) -> Option<
 
 /// The file, and the receipt that [`saved`] wants.
 pub struct File {
+    pub name: String,
     pub content: String,
     pub receipt: String,
 }
@@ -106,9 +115,14 @@ pub async fn download(user: &User) -> laravel::Result<File> {
             None,
         )
         .await?;
+        let name = name(
+            &laravel::config().app.url,
+            &laravel::now().strftime("%Y%m%d").to_string(),
+        );
         Ok(File {
-            content: text(&plan, &connection, &team_key.public_key, &team_key.private_key)?,
+            content: text(&name, &plan, &connection, &team_key.public_key, &team_key.private_key)?,
             receipt: Marks::of(&plan, &connection).receipt(&team_key),
+            name,
         })
     })
     .await
@@ -135,6 +149,7 @@ pub async fn saved(receipt: &str) -> laravel::Result<()> {
 }
 
 fn text(
+    name: &str,
     plan: &PanelCopyPlan,
     connection: &StorageConnection,
     team_public_key: &str,
@@ -190,7 +205,7 @@ fn text(
 #      copy=${{file%.*.age}}
 #      apt-get install -y age
 #      install -d -m 700 /var/backups/sokmo
-#      age --decrypt -i /root/{NAME} -o /var/backups/sokmo/$copy /root/$file
+#      age --decrypt -i /root/{name} -o /var/backups/sokmo/$copy /root/$file
 #    If age reports an error, the copy is damaged. Take the one before it, and begin again with step 2.
 #
 # 5. Open /home/sokmo-panel/panel/shared/.env. Remove each line there that begins with APP_KEY, APP_CIPHER or
@@ -205,7 +220,7 @@ fn text(
 #    runs on, but Sokmo does not know it: connect it again.
 #
 # 8. Remove this file, the copy and the opened copy from the new server:
-#      rm /root/{NAME} /root/$file /var/backups/sokmo/$copy
+#      rm /root/{name} /root/$file /var/backups/sokmo/$copy
 #
 #
 # THE KEYS
@@ -225,4 +240,26 @@ fn one_line(text: &str) -> String {
     text.chars()
         .map(|one| if one.is_control() { ' ' } else { one })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::name;
+
+    #[test]
+    fn the_name_says_which_panel_and_day() {
+        assert!(name(&format!("https://{}com", "a-long-label.".repeat(18)), "20261227").len() < 255);
+        for (url, expected) in [
+            ("https://panel.example.com", "panel.example.com"),
+            ("https://Panel.example.com/", "panel.example.com"),
+            ("http://127.0.0.1:8000/x", "127.0.0.1-8000"),
+            ("http://[::1]:8000", "1--8000"),
+            ("https://../a b;$(x)", ""),
+        ] {
+            assert_eq!(
+                name(url, "20261227"),
+                format!("sokmo-recovery-file-{expected}-20261227.txt")
+            );
+        }
+    }
 }

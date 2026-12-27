@@ -15,14 +15,15 @@ use app::jobs::{CheckLiveRelease, SetUpSite};
 use app::models::{
     AuditLog, BackupRestore, BackupStatus, BackupTrigger, BuildState, Deployment, DeploymentStatus, DeploymentStep,
     DomainChangeState, DomainRole, Droplet, DropletState, GitHubDelivery, NextPush, OwedNotice, PairState, PanelCopy,
-    PanelUpdate, PanelUpdateStatus, PasswordChangeState, PendingBuild, PhpChangeState, PhpLeftover, ProgramState,
-    ProtectionMode, ProvisionStep, Release, RestorePurpose, RestoreStatus, Server, ServerChange, ServerComposer,
-    ServerDatabase, ServerPair, ServerStatus, ServerTuning, ServerTuningSite, SetupStatus, Site, SiteBuild,
-    SiteDomainChange, SitePasswordChange, SitePhpChange, SiteStatus, StepStatus, Trigger, TunedState, TuningDirection,
-    TuningState, VisitorAnswer, VisitorChoice, VisitorQuestion,
+    PanelCopyPlan, PanelUpdate, PanelUpdateStatus, PasswordChangeState, PendingBuild, PhpChangeState, PhpLeftover,
+    ProgramState, ProtectionMode, ProvisionStep, Release, RestorePurpose, RestoreStatus, Server, ServerChange,
+    ServerComposer, ServerDatabase, ServerPair, ServerStatus, ServerTuning, ServerTuningSite, SetupStatus, Site,
+    SiteBuild, SiteDomainChange, SitePasswordChange, SitePhpChange, SiteStatus, StepStatus, Trigger, TunedState,
+    TuningDirection, TuningState, VisitorAnswer, VisitorChoice, VisitorQuestion,
 };
 use app::notifications::{Channel, ChannelKind, ChannelSecrets, Delivery, EventType, Message, Notice, Severity};
 use app::services::remote::Remote as _;
+use laravel::crypt::Encrypter;
 use laravel::db::Json;
 use laravel::model::{create, update};
 use laravel::testing::TestCommandResult;
@@ -478,7 +479,6 @@ async fn nothing_that_was_unfinished_goes_on(app: Application) -> laravel::Resul
     }
     for line in [
         "restores: 5",
-        "copies of the panel: 1",
         "tunings of a server: 1",
         "domain changes: 2",
         "PHP changes: 4",
@@ -575,6 +575,148 @@ async fn nothing_that_was_unfinished_goes_on(app: Application) -> laravel::Resul
     // The database promises no order.
     let with_details = lines.iter().filter(|line| line.meta.is_some()).count();
     assert_eq!((lines.len(), with_details), (2, 1));
+    Ok(())
+}
+
+/// Every copy of the panel has itself in it, still on its way. So that is no news, and the next one starts at once.
+#[laravel::test(app = local_storage)]
+async fn a_panel_that_came_back_makes_a_new_copy_of_itself(app: Application) -> laravel::Result<()> {
+    let world = World::ready(app).await?;
+    let copy = create!(PanelCopy {
+        storage_connection_id: Some(world.connection.id),
+        trigger: BackupTrigger::Schedule,
+        actor: "The schedule",
+        status: BackupStatus::Running,
+        release: "v0.2.0",
+    })
+    .await?;
+    let tomorrow = laravel::now().plus(20.hours()).timestamp();
+    create!(PanelCopyPlan {
+        storage_connection_id: Some(world.connection.id),
+        public_key: "age1of",
+        private_key: "AGE-SECRET-KEY-OF".to_owned(),
+        time_zone: "UTC",
+        // The first copy was made long ago, and it is the one that came back.
+        turned_on_at: laravel::now().minus(9.days()),
+        turned_on_by: "Ada",
+        next_run_at: tomorrow,
+    })
+    .await?;
+
+    let told = after_restore(&world.app).await;
+    assert_eq!(told.output().trim(), "", "nobody has to look at a server for it");
+    let copy = PanelCopy::find_or_fail(copy.id).await?;
+    assert_eq!(copy.status, BackupStatus::Failed);
+    // Until the schedule starts it, the page waits for it and shows no failure.
+    let page = world.app.get("/backups").acting_as(&world.owner).await;
+    let shown = json!(page.assert_inertia().page().props)["panel_copy"].clone();
+    assert_eq!((&shown["active"], &shown["problem"]), (&json!(true), &json!(null)));
+    assert!(copy.error.unwrap().ends_with("A new copy starts by itself."));
+
+    panel_copies::move_along().await?;
+    let new = PanelCopy::active().first_or_fail().await?;
+    let page = world.app.get("/backups").acting_as(&world.owner).await;
+    let shown = json!(page.assert_inertia().page().props)["panel_copy"].clone();
+    assert_eq!((&shown["active"], &shown["problem"]), (&json!(true), &json!(null)));
+    assert_eq!((new.trigger, new.attempt), (BackupTrigger::Schedule, 1));
+    let plan = PanelCopyPlan::current().await?.unwrap();
+    assert!(plan.next_run_at > laravel::now().timestamp());
+    Ok(())
+}
+
+/// Somebody who comes back on a new server and forgets the old keys.
+#[laravel::test(app = local_storage)]
+async fn a_copy_whose_secrets_do_not_open_is_refused(app: Application) -> laravel::Result<()> {
+    let world = World::ready(app).await?;
+    unfinished(&world).await?;
+    let other = Encrypter::new([7; 32], laravel::config().app.cipher)?.encrypt_string("of another panel")?;
+    let other = other.as_str();
+    laravel::db::query!("UPDATE storage_connections SET keys = {other}")
+        .update()
+        .await?;
+    laravel::db::query!("UPDATE servers SET ssh_private_key = {other}, agent_private_key = {other}")
+        .update()
+        .await?;
+    laravel::db::query!("UPDATE backup_keys SET private_key = {other}")
+        .update()
+        .await?;
+    laravel::db::query!("UPDATE users SET two_factor_secret = NULL")
+        .update()
+        .await?;
+    laravel::db::query!("UPDATE sites SET environment = NULL")
+        .update()
+        .await?;
+    laravel::db::query!("UPDATE digitalocean_accounts SET token = {other}")
+        .update()
+        .await?;
+
+    let told = world.app.command("sokmo:after-restore").await;
+    told.assert_failed();
+    let running = PanelCopy::query().filter(PanelCopy::status.eq(BackupStatus::Running));
+    assert_eq!(running.count().await?, 1, "nothing was changed");
+
+    // One damaged secret is no reason to stay away.
+    let own = laravel::crypt::encrypt_string("of this panel")?;
+    let own = own.as_str();
+    laravel::db::query!("UPDATE servers SET ssh_private_key = {own} WHERE id = (SELECT min(id) FROM servers)")
+        .update()
+        .await?;
+    after_restore(&world.app).await;
+
+    // But the next copy of the panel needs its own key, which an earlier app key can have locked.
+    create!(PanelCopyPlan {
+        storage_connection_id: Some(world.connection.id),
+        public_key: "age1of",
+        private_key: "AGE-SECRET-KEY-OF".to_owned(),
+        time_zone: "UTC",
+        turned_on_at: laravel::now(),
+        turned_on_by: "Ada",
+        next_run_at: laravel::now(),
+    })
+    .await?;
+    world.app.command("sokmo:after-restore").await.assert_failed();
+    laravel::db::query!("UPDATE storage_connections SET keys = {own}")
+        .update()
+        .await?;
+    // So does its recovery file, which has the backup key of the first team.
+    world.app.command("sokmo:after-restore").await.assert_failed();
+    laravel::db::query!("UPDATE backup_keys SET private_key = {own}")
+        .update()
+        .await?;
+    after_restore(&world.app).await;
+    Ok(())
+}
+
+/// Each of these can be the only secret of a panel that has no server yet.
+#[laravel::test(app = local_storage)]
+async fn one_secret_is_enough_to_know_the_wrong_key(app: Application) -> laravel::Result<()> {
+    let world = World::ready(app).await?;
+    let other = Encrypter::new([7; 32], laravel::config().app.cipher)?.encrypt_string("of another panel")?;
+    let (other, team) = (other.as_str(), world.team.id);
+    laravel::db::query!("TRUNCATE storage_connections, backup_keys, servers CASCADE")
+        .statement()
+        .await?;
+    laravel::db::query!("UPDATE users SET two_factor_secret = NULL")
+        .update()
+        .await?;
+    after_restore(&world.app).await;
+
+    laravel::db::query!(
+        "INSERT INTO notification_channels (team_id, name, kind, target, events, secrets)
+         VALUES ({team}, 'x', 'slack', 'x', '[]', {other})"
+    )
+    .statement()
+    .await?;
+    world.app.command("sokmo:after-restore").await.assert_failed();
+    laravel::db::query!("DELETE FROM notification_channels")
+        .delete()
+        .await?;
+    after_restore(&world.app).await;
+
+    laravel::db::query!("UPDATE panel_heartbeats SET url = {other}")
+        .update()
+        .await?;
+    world.app.command("sokmo:after-restore").await.assert_failed();
     Ok(())
 }
 

@@ -9,7 +9,7 @@ use crate::models::User;
 pub async fn store(Authenticated(user): Authenticated<User>) -> laravel::Result<Response> {
     panel_updates::authorize(&user).await?;
     let file = Box::pin(recovery_file::download(&user)).await?;
-    let file = json!({ "name": recovery_file::NAME, "content": file.content, "receipt": file.receipt });
+    let file = json!({ "name": file.name, "content": file.content, "receipt": file.receipt });
     Ok(Json(file).with_header("cache-control", "no-store"))
 }
 

@@ -99,7 +99,18 @@ async fn answer(world: &World) -> serde_json::Value {
         .await;
     response.assert_ok().assert_header("cache-control", "no-store");
     let body = response.json();
-    assert_eq!(body["name"], "sokmo-recovery-file.txt");
+    let name = body["name"].as_str().unwrap();
+    assert!(
+        name.starts_with("sokmo-recovery-file-") && name.ends_with(".txt"),
+        "{name}"
+    );
+    // The steps in the file use the name that it has.
+    let content = body["content"].as_str().unwrap();
+    assert_eq!(
+        content.matches("sokmo-recovery-file").count(),
+        content.matches(name).count()
+    );
+    assert!(content.contains(&format!("/root/{name}")));
     body
 }
 

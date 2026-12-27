@@ -6,9 +6,10 @@
 # rotated once (by Caddy) and not also by logrotate. Safe to rerun.
 #
 # Input:  SOKMO_ACME_EMAIL  optional; the contact address for Let's Encrypt
+#         SOKMO_ACME_NO_EMAIL optional; when set, a saved address goes away
 #         SOKMO_TLS_ASK     optional; on the panel's server, the URL that says for which other
 #                           names Caddy may get a certificate. Kept when it is not given
-# Run as root: ssh root@<ip> "SOKMO_ACME_EMAIL=you@example.com bash -s" < 07-caddy.sh
+# Run as root: ssh root@<ip> "SOKMO_ACME_EMAIL=<your address> bash -s" < 07-caddy.sh
 # Exit codes: 0 ok · 1 unexpected failure · 2 bad input or server not supported
 #             3 check failed (a Caddyfile that was replaced is restored)
 set -Eeuo pipefail
@@ -58,11 +59,33 @@ email=${SOKMO_ACME_EMAIL:-}
 if [[ -z $email && -f $caddyfile ]] && grep -qF "$marker" "$caddyfile"; then
     email=$(awk '$1 == "email" { print $2; exit }' "$caddyfile")
 fi
+# An address from an example is refused by Let's Encrypt, and then no site would
+# get a certificate.
+is_nobodys() {
+    local host=${1##*@}
+    host=${host,,}
+    [[ .${host%.} =~ \.(example\.(com|net|org)|example|test|invalid|localhost)$ ]]
+}
+if [[ -n ${SOKMO_ACME_NO_EMAIL:-} ]]; then
+    email=
+elif is_nobodys "$email"; then
+    info "Going on without $email: Let's Encrypt refuses an example address"
+    email=
+fi
 # No spaces, quotes or braces: the address goes into the Caddyfile as one token.
 # shellcheck disable=SC2016 # the backtick is a literal character here
 email_re='^[^[:space:]@{}"`]+@[^[:space:]@{}"`]+\.[^[:space:]@{}"`]+$'
 if [[ -n $email && ! $email =~ $email_re ]]; then
     fail 2 "SOKMO_ACME_EMAIL is not an email address: $email"
+fi
+# A slip such as name@domain.con: Caddy would ask with it again and again, at both authorities that it knows.
+# Only a clear answer counts, so a resolver that is away takes nothing out.
+if [[ -n $email ]]; then
+    answer=$(LC_ALL=C timeout 10 resolvectl --legend=no -t SOA query "${email##*.}." 2>&1) || true
+    if [[ $answer == *'not found' ]]; then
+        info "Going on without $email: no address ends with .${email##*.}"
+        email=
+    fi
 fi
 
 ask=${SOKMO_TLS_ASK:-}

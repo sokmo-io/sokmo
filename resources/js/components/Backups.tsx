@@ -15,6 +15,7 @@ import { CheckboxCard } from '@/components/Checkbox';
 import { CommandBox } from '@/components/CommandBox';
 import { Dialog } from '@/components/Dialog';
 import { FormAlert } from '@/components/FormAlert';
+import { GuideLink } from '@/components/GuideLink';
 import { ChevronRight } from '@/components/icons';
 import { partName } from '@/components/icons/Chips';
 import { FoldedCard } from '@/components/Phone';
@@ -837,12 +838,31 @@ function RestoreDialog({ backup, onClose }: { backup: Backup | null; onClose: ()
                         another name in both places and run it again.
                     </p>
                 </li>
-                <li>
-                    <p>
-                        Look at your newest records to check it. Then delete{' '}
-                        <code className="font-mono text-[11px] text-fg">{steps.file}</code>: it is not encrypted.
-                    </p>
-                </li>
+                {shown?.program === 'postgresql' ? (
+                    <li>
+                        <p>
+                            Look at your newest records to check it. Then delete{' '}
+                            <code className="font-mono text-[11px] text-fg">{steps.file}</code>: it is not encrypted.
+                        </p>
+                    </li>
+                ) : (
+                    <>
+                        <li>
+                            <p>Look at your newest records to check it.</p>
+                        </li>
+                        <li>
+                            <p>
+                                Put the data back under the name of the old database. If the app used the new one, Sokmo
+                                would go on with backups of the old one.
+                            </p>
+                            <GuideLink to="data-back" />
+                            <p>
+                                Delete <code className="font-mono text-[11px] text-fg">{steps.file}</code> after that:
+                                it is not encrypted.
+                            </p>
+                        </li>
+                    </>
+                )}
             </ol>
         </Dialog>
     );
