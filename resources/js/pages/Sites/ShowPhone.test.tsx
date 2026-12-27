@@ -167,6 +167,16 @@ it('saves only what the person changed, also when somebody else saved in the mea
 });
 
 it.each([
+    ['somebody who can only look', { can_deploy: false, can_manage: false }],
+    ['a site before its first deploy', { site: { ...site, release_id: null, release_sha: null } as never }],
+])('keeps the menu of the pages in sight for %s', (_, more) => {
+    show({ tab: 'logs', ...more });
+    const pages = document.querySelector('[aria-label="Pages and actions"]')!;
+    expect(pages.textContent).toContain('Logs');
+    expect(pages.closest('.max-lg\\:sr-only')).toBeNull();
+});
+
+it.each([
     ['overview', ['pulse', 'site', 'deployments', 'latest_steps', 'releases_kept', 'rollback_target', 'daemons']],
     ['deployments', ['site', 'deployments', 'releases_kept', 'rollback_target', 'fleet']],
 ] as const)('asks every minute for deploys on the %s tab, all in one answer', (tab, parts) => {
