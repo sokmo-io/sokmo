@@ -35,8 +35,12 @@ pub(super) fn remove_within(
     let (own, record, site, kept) = hold(host, id, owner, |_, _| Kept::read(host, id))?;
     let Some(kept) = kept else { return Ok(()) };
     let slug = site.slug();
-    // Somebody can have started it again since the mark.
+    // Somebody can have started it again since the mark. It then has a new life, and the mark goes at once: a stop by
+    // hand would otherwise pass for ours.
     let counted = kept.removing && !runs(host, slug)?;
+    if kept.removing && !counted {
+        serves(host, id, kept)?;
+    }
     if !counted && !never_was(host, slug)? {
         close(host, &record, slug, left, pause).map_err(|error| change::or(error, JobProblem::NotStarted))?;
         // It is empty and down, also when this is cut off and nobody can count again.
@@ -48,11 +52,25 @@ pub(super) fn remove_within(
     }
     {
         let _all = host::site_locks(host)?;
+        // The wait for the locks can be long enough for a start by hand.
+        if runs(host, slug)? {
+            serves(host, id, kept)?;
+            return Err(JobProblem::RedisInUse.into());
+        }
         take_away(host, id, &site)?;
     }
     drop(own);
     share_memory(host);
     Ok(())
+}
+
+/// Takes the mark away.
+fn serves(host: &impl Host, id: u64, kept: Kept) -> Result<()> {
+    Kept {
+        removing: false,
+        ..kept
+    }
+    .save(host, id)
 }
 
 /// Its first job was cut off before the unit. systemd makes the folder of the data at the first start.

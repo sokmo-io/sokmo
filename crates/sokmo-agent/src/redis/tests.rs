@@ -54,6 +54,8 @@ struct Server {
     /// Redis crashes when it should stop, and systemd starts it again before that.
     crashes: Cell<bool>,
     stop_takes: Cell<Duration>,
+    /// Somebody starts Redis as soon as its removal is marked.
+    started_by_hand: Cell<bool>,
     shuts_down: Cell<bool>,
     /// How often a Redis started.
     starts: Cell<u32>,
@@ -93,6 +95,7 @@ impl Server {
             app: Cell::new(None),
             crashes: Cell::new(false),
             stop_takes: Cell::new(Duration::ZERO),
+            started_by_hand: Cell::new(false),
             shuts_down: Cell::new(false),
             starts: Cell::new(0),
             silent: Cell::new(""),
@@ -455,6 +458,9 @@ impl Host for Server {
         match content {
             Some(text) => self.put(path, text),
             None => drop(self.files.borrow_mut().remove(path)),
+        }
+        if content.is_some_and(|text| text.contains("removing")) && self.started_by_hand.take() {
+            self.start(&self.unit(1))?;
         }
         Ok(())
     }
@@ -1013,9 +1019,26 @@ fn a_redis_that_somebody_started_again_is_counted_again() {
     server.start(&server.unit(1)).unwrap();
     server.app.set(Some(0));
     assert_eq!(server.remove(1).1, Some(1));
+    assert_eq!(server.status(1).jobs, Some(1));
+    // Stopped by hand it still has the job, and the mark of before says nothing about that.
+    server.live.borrow_mut().clear();
+    let (result, left) = server.remove(1);
+    assert_eq!((problem(result), left), (JobProblem::RedisInUse, Some(1)));
     // Another limit keeps it too.
     server.set(1, 128).unwrap();
     assert_eq!(server.status(1).jobs, Some(1));
+}
+
+#[test]
+fn a_redis_that_somebody_starts_after_the_count_stays() {
+    let server = Server::new();
+    server.set(1, 64).unwrap();
+    server.started_by_hand.set(true);
+    assert_eq!(problem(server.remove(1).0), JobProblem::RedisInUse);
+    assert!(server.file(&redis::data(&server.slug(1))).is_some());
+    assert!(server.status(1).running);
+    server.remove(1).0.unwrap();
+    assert_eq!(server.file(&redis::data(&server.slug(1))), None);
 }
 
 #[test]
