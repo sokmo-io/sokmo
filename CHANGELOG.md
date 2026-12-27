@@ -7,6 +7,11 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**The second factor is one clear step.** An owner or admin without one no longer lands on a settings page where every
+menu item leads back to it. They see one page with two ways, Touch ID or a passkey first and an app on the phone second,
+save the recovery codes, and go on to the page they asked for
+([#984](https://github.com/sokmo-io/sokmo/issues/984)).
+
 **Appearance shows one chosen theme, and has a way back.** While the panel follows your device, only the theme that shows
 now is chosen, and the two that take turns are marked "Day" and "Night". Reset brings back the look Sokmo starts with.
 Your own themes stay, and Undo takes it back ([#985](https://github.com/sokmo-io/sokmo/issues/985)).

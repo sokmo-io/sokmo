@@ -5,6 +5,7 @@ use laravel::prelude::*;
 
 use crate::config::sokmo::Sokmo;
 use crate::models::User;
+use crate::services::wanted_page;
 
 /// Where an owner or admin without two-factor sign-in may still go: the page that turns it on,
 /// its form posts, the dialog those ask for, an invitation to another team, a link that opens an account again,
@@ -35,8 +36,11 @@ pub async fn require_two_factor(
         return Ok(next.run(request).await);
     }
 
-    // The security page says why in a banner; an error toast would make a normal step look like a
-    // failure.
+    if let Some(user) = auth.user().await? {
+        wanted_page::remember(&request, user.id)?;
+    }
+    // The security page is one step then, and says why; an error toast would make a normal step
+    // look like a failure.
     Ok(Redirect::to("/settings/security").into_response())
 }
 

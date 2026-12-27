@@ -1803,6 +1803,32 @@ export function pages({
             component: 'Auth/TwoFactorChallenge',
             props: { has_totp: true, has_passkey: true, has_recovery: true },
         },
+        ...[
+            ['second-factor', { enabled: false, pending: false, required: true }],
+            [
+                'second-factor-app',
+                {
+                    enabled: false,
+                    pending: true,
+                    required: true,
+                    setup_seconds_left: 900,
+                    secret: 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP',
+                    otpauth_url: 'otpauth://totp/Sokmo',
+                    qr_svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><path d="M0 0h1v1H0z"/></svg>',
+                },
+            ],
+        ].map(([name, state]) => ({
+            name,
+            path: '/login',
+            guest: true,
+            component: 'Auth/SecondFactor',
+            props: {
+                passkeys: [],
+                devices: [],
+                this_device: 'Chrome on macOS',
+                two_factor: { recovery_codes_left: 0, next: '/github', ...state },
+            },
+        })),
         { name: 'rescue-over', path: '/rescue', guest: true },
         ...[false, true].map((second_factor) => ({
             name: second_factor ? 'rescue-second-factor' : 'rescue',
