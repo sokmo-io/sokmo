@@ -4,6 +4,7 @@ import { StatusPill } from '@/components/Badge';
 import { Card, CardHeader } from '@/components/Card';
 import { StepTimeline } from '@/components/deploy/StepTimeline';
 import { StepIcon } from '@/components/Steps';
+import { Time } from '@/components/Time';
 import { useRoomy } from '@/hooks/useWide';
 import { cn } from '@/lib/cn';
 import { formatDuration, plural, shortSha } from '@/lib/format';
@@ -50,9 +51,11 @@ export function LastDeploy({ deployment, steps }: { deployment: DeploymentRow; s
                 title="Last deploy"
                 icon="deploy"
                 description={
-                    <span className="font-mono text-[11.5px]">
-                        {shortSha(deployment.sha)} · {byWhom(deployment.trigger, deployment.actor)}
-                    </span>
+                    <>
+                        <Time at={deployment.created_at} className="text-fg-2" />,{' '}
+                        {byWhom(deployment.trigger, deployment.actor)},{' '}
+                        <code className="font-mono text-[11.5px]">{shortSha(deployment.sha)}</code>
+                    </>
                 }
                 actions={<StatusPill tone={look.tone}>{look.label}</StatusPill>}
             />

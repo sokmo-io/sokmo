@@ -231,7 +231,6 @@ export default function SitesShow(page: SiteShowPageProps) {
                         state={state}
                         setup={setup}
                         restart={restart}
-                        liveDeploy={liveDeploy}
                         answerView={answerView}
                         errors={pageErrors}
                         canManage={canManage}

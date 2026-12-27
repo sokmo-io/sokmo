@@ -2,7 +2,16 @@ import { expect, it } from 'vite-plus/test';
 
 import type { SiteDetail } from '@/types/models';
 
-import { siteLook, siteParts, siteTabAt, siteTabLabel, siteTabVisit } from './siteParts';
+import {
+    changesWhileWorking,
+    siteLook,
+    siteParts,
+    siteTabAsks,
+    siteTabAt,
+    siteTabFollows,
+    siteTabLabel,
+    siteTabVisit,
+} from './siteParts';
 
 const site = { id: 'shop', name: 'shop', status: 'up' } as SiteDetail;
 const marks = (more: Partial<SiteDetail>) =>
@@ -54,6 +63,14 @@ it('marks a part only when somebody has to look at it', () => {
 
 it('asks for the backups together with whether there is a database', () => {
     expect(siteTabVisit('backups').only).toEqual(expect.arrayContaining(['backups', 'database_choice']));
+});
+
+it('asks for the checks, the outage and the usual times together, so that they are of one moment', () => {
+    const together = expect.arrayContaining(['site', 'pulse', 'outage', 'answers_day']);
+    expect(siteTabVisit('overview').only).toEqual(together);
+    expect(siteTabAsks('overview')).toEqual(together);
+    expect(siteTabFollows('overview')).toEqual(together);
+    expect(changesWhileWorking).toEqual(together);
 });
 
 it('opens a part at once with the title that the server will give it', () => {

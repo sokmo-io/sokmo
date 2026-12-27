@@ -210,7 +210,6 @@
         "resources/js/lib/findings.ts > findings": 40,
         "resources/js/lib/firstRun.ts > stepCopy": 35,
         "resources/js/lib/newSiteDatabase.ts > databaseFor": 35,
-        "resources/js/lib/overview.ts > overviewLine": 35,
         "resources/js/lib/projectMap.ts > saysOf": 25,
         "resources/js/lib/security.ts > saySecurity": 25,
         "resources/js/lib/serverState.ts > serverAnswer": 40,

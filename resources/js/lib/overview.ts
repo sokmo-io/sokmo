@@ -1,5 +1,6 @@
 import { stoppedOn } from '@/lib/databasePrograms';
 import { formatDiskUse, formatLatency, formatNumber, formatPercent, plural, pluralWord } from '@/lib/format';
+import { answered, SILENT_AFTER } from '@/lib/health';
 import { provisionLabels } from '@/lib/status';
 import type {
     MapServer,
@@ -12,9 +13,6 @@ import type {
 
 /** The worst first, as the bar and the marks have them. */
 export const siteStates: OverviewSiteState[] = ['down', 'slow', 'deploying', 'unchecked', 'waiting', 'up'];
-
-/** Checks run every minute. After this long without one, nobody knows how the sites are. */
-const SILENT_AFTER = 5 * 60;
 
 export const totalOf = (states: SiteStates) => siteStates.reduce((sum, state) => sum + states[state], 0);
 
@@ -69,16 +67,14 @@ export interface OverviewLine {
     href: string;
     /** The link leads to a list. */
     several?: boolean;
+    /** The kind of thing that needs a look. */
+    kind: 'site' | 'server' | 'database';
 }
+
+type Words = Omit<OverviewLine, 'kind'>;
 
 const named = (names: string[], total: number) =>
     names.join(', ') + (total > names.length ? ` and ${formatNumber(total - names.length)} more` : '');
-
-const answered = (code: number | null) => {
-    if (code === null || code === 200) return undefined;
-    if (code === 0) return 'It does not answer';
-    return code >= 400 ? `It answers with error ${code}` : `It answers with ${code} instead of 200`;
-};
 
 const manyServers = {
     unreachable: (servers: number) => `${formatNumber(servers)} servers do not answer`,
@@ -125,8 +121,11 @@ function sitesOn(server: { id: string; name: string }, status: string, inProject
     return list === all ? `/servers/${server.id}/sites?status=${status}` : list;
 }
 
-/** What needs a person, one line each. `inProject` keeps the project of the page in a link to a list. */
-export function overviewLine(trouble: OverviewTrouble, inProject: (path: string) => string): OverviewLine {
+type SiteTrouble = Extract<OverviewTrouble, { kind: 'after_deploy' | 'same_answer' | 'sites' | 'site' | 'slow' }>;
+type ServerTrouble = Exclude<OverviewTrouble, SiteTrouble>;
+
+/** What is wrong with one site, or with several. */
+function siteWords(trouble: SiteTrouble, inProject: (path: string) => string): Words {
     switch (trouble.kind) {
         case 'after_deploy':
             return {
@@ -183,6 +182,35 @@ export function overviewLine(trouble: OverviewTrouble, inProject: (path: string)
                 detail: `On ${server}`,
             };
         }
+        case 'slow': {
+            const [first] = trouble.slowest;
+            if (trouble.sites === 1 && first) {
+                return {
+                    key: 'slow',
+                    tone: 'warn',
+                    title: `${first.name} is slow`,
+                    detail: `It answers in ${formatLatency(first.response_ms)}`,
+                    href: `/sites/${first.id}`,
+                };
+            }
+            return {
+                key: 'slow',
+                tone: 'warn',
+                title: `${plural(trouble.sites, 'site')} are slow`,
+                detail: named(
+                    trouble.slowest.map(({ name, response_ms: ms }) => `${name} ${formatLatency(ms)}`),
+                    trouble.sites,
+                ),
+                href: inProject('/sites?status=slow'),
+                several: true,
+            };
+        }
+    }
+}
+
+/** What is wrong with a server, or with the database on it. */
+function serverWords(trouble: ServerTrouble, inProject: (path: string) => string): Words {
+    switch (trouble.kind) {
         case 'unreachable': {
             const { sites, down } = trouble;
             return {
@@ -246,29 +274,6 @@ export function overviewLine(trouble: OverviewTrouble, inProject: (path: string)
                 href: inProject(`/servers?status=${trouble.problem}`),
                 several: true,
             };
-        case 'slow': {
-            const [first] = trouble.slowest;
-            if (trouble.sites === 1 && first) {
-                return {
-                    key: 'slow',
-                    tone: 'warn',
-                    title: `${first.name} is slow`,
-                    detail: `It answers in ${formatLatency(first.response_ms)}`,
-                    href: `/sites/${first.id}`,
-                };
-            }
-            return {
-                key: 'slow',
-                tone: 'warn',
-                title: `${plural(trouble.sites, 'site')} are slow`,
-                detail: named(
-                    trouble.slowest.map(({ name, response_ms: ms }) => `${name} ${formatLatency(ms)}`),
-                    trouble.sites,
-                ),
-                href: inProject('/sites?status=slow'),
-                several: true,
-            };
-        }
         case 'restart':
             return trouble.server_id
                 ? {
@@ -287,6 +292,16 @@ export function overviewLine(trouble: OverviewTrouble, inProject: (path: string)
                       several: true,
                   };
     }
+}
+
+const isOfSite = (trouble: OverviewTrouble): trouble is SiteTrouble =>
+    ['after_deploy', 'same_answer', 'sites', 'site', 'slow'].includes(trouble.kind);
+
+/** What needs a person, one line each. `inProject` keeps the project of the page in a link to a list. */
+export function overviewLine(trouble: OverviewTrouble, inProject: (path: string) => string): OverviewLine {
+    if (isOfSite(trouble)) return { ...siteWords(trouble, inProject), kind: 'site' };
+    const ofDatabase = trouble.kind === 'database' || (trouble.kind === 'servers' && trouble.problem === 'database');
+    return { ...serverWords(trouble, inProject), kind: ofDatabase ? 'database' : 'server' };
 }
 
 /** The part of each state in a bar. */
