@@ -7,6 +7,9 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**An answer of GitHub that Sokmo does not know is an error.** Until now it read as "the branch does not have this
+commit" ([#1036](https://github.com/sokmo-io/sokmo/issues/1036)).
+
 **Coming back on a new server is safer.** A restore that finds the wrong app key stops, says which lines of the
 recovery file belong into `.env`, and leaves the panel as it was
 ([#1006](https://github.com/sokmo-io/sokmo/issues/1006)). Afterwards Sokmo makes a new copy of itself at once, and
