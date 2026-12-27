@@ -453,9 +453,13 @@ fn log(deployment: &Deployment, steps: &[DeploymentStep]) -> Vec<LogLine> {
         // The step at which somebody stopped the build has a log like any other.
         let stopped = deployment.build_stopped && step.started_at.is_some();
         if step.status == StepStatus::Skipped && !stopped {
-            push(start, format!("{}: skipped", step.label), LogKind::Warn);
-            // A trial that the server could not run began, and says why it was left out.
             let stayed = matches!(deployment.cause.as_deref(), Some("server" | OUT_OF_REACH));
+            // The step is saved a moment before the deploy ends, so a deploy that still runs counts too.
+            let went_well = !deployment.went_wrong() && steps.iter().all(|step| step.status != StepStatus::Failed);
+            let not_needed = step.key == "rollback" && went_well && !stayed;
+            let kind = if not_needed { LogKind::Info } else { LogKind::Warn };
+            push(start, format!("{}: skipped", step.label), kind);
+            // A trial that the server could not run began, and says why it was left out.
             if (step.key == "rollback" && stayed) || step.started_at.is_some() {
                 push(start, step.output.trim().to_owned(), LogKind::Warn);
             }
