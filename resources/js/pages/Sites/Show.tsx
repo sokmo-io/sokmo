@@ -1,3 +1,4 @@
+import { firstLine } from '@/lib/commit';
 import { markDeploys, passed as ok, type ChartCheck } from '@/lib/health';
 import { FormLayout, Context } from '@/layouts/FormLayout';
 import { ActionBar } from '@/components/ActionBar';
@@ -1692,7 +1693,7 @@ function ReleaseLineage({
                                     )}
                                     title={deployment.message}
                                 >
-                                    {deployment.message}
+                                    {firstLine(deployment.message) || 'Commit message unavailable'}
                                 </Link>
                                 <small className="block font-mono text-[11px] text-fg-subtle max-sm:hidden">
                                     {byWhom(deployment.trigger, deployment.actor)}

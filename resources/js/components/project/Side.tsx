@@ -6,6 +6,7 @@ import { StatusPill } from '@/components/Badge';
 import { Card, CardHeader, CardBody } from '@/components/Card';
 import { Time } from '@/components/Time';
 import { cn } from '@/lib/cn';
+import { firstLine } from '@/lib/commit';
 import { plural } from '@/lib/format';
 import { deploymentLook } from '@/lib/status';
 import type { Project } from '@/types/shared';
@@ -93,7 +94,7 @@ export function LatestDeploys({
                                         title={deployment.message ?? undefined}
                                         className="stretch-link block truncate text-fg"
                                     >
-                                        {deployment.message || 'Commit message unavailable'}
+                                        {firstLine(deployment.message) || 'Commit message unavailable'}
                                     </Link>
                                     <p
                                         title={deployment.site}

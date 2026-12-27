@@ -12,6 +12,10 @@ shows the one step that is next. When GitHub is connected, you see the repositor
 site. An app that was deleted or removed on GitHub is noticed when you open the page, and a new app gets a name that is
 not cut in the middle ([#987](https://github.com/sokmo-io/sokmo/issues/987)).
 
+**A deploy is named by the first line of its commit.** The page of a running or failed deploy and the lists of deploys no
+longer run the whole commit message together. The full message is the tooltip
+([#991](https://github.com/sokmo-io/sokmo/issues/991)).
+
 **The second factor is one clear step.** An owner or admin without one no longer lands on a settings page where every
 menu item leads back to it. They see one page with two ways, Touch ID or a passkey first and an app on the phone second,
 save the recovery codes, and go on to the page they asked for
