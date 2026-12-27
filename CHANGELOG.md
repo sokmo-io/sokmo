@@ -7,7 +7,7 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
-**"Who warns you when Sokmo is down?" takes the place of "Sign of life".** It is one row below the alert channels. Its dialog shows with
+**"Get told when Sokmo is down" takes the place of "Sign of life".** It is one row below the alert channels. Its dialog shows with
 a picture who warns you then, and says in three steps how to set it up
 ([#1069](https://github.com/sokmo-io/sokmo/issues/1069)).
 

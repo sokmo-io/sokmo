@@ -97,13 +97,16 @@ is never repeated. A channel that should only step in can have every event untic
 ## When Sokmo is down
 
 Sokmo watches your sites. When its own server is down, your sites go on, but nobody watches them and you get no alerts.
-Another service can watch Sokmo: Sokmo calls it every minute, and it sends you a message when the calls stop. It must
-run somewhere else than the panel.
+So Sokmo can ping another service every minute. When the pings stop, that service warns you. It must run somewhere else
+than the panel.
 
 1. Create a check at a service such as [Healthchecks.io](https://healthchecks.io). It has a free plan.
 2. Set its Period and Grace Time to 5 minutes.
-3. Under **Notifications**, choose **Set up** beside **Who warns you when Sokmo is down?**, and paste the address that the
-   service gives you, such as `https://hc-ping.com/your-check`.
+3. Under **Notifications**, choose **Set up** beside **Get told when Sokmo is down**, and paste the check's ping URL, such as `https://hc-ping.com/your-check`.
+
+An uptime monitor works the other way round: it opens the domain of your panel from outside, and needs nothing in Sokmo.
+It notices when the pages do not open. The pings also stop when Sokmo no longer checks your sites, and they work for a
+panel that cannot be opened from the internet. You can use both.
 
 - Only the panel's owner sees and changes it.
 - Sokmo sends a plain `GET`. Any 2xx answer is fine; redirects are not followed.
@@ -111,4 +114,6 @@ run somewhere else than the panel.
 - Private and local addresses are refused, as for webhooks. `SOKMO_NOTIFY_ALLOW_PRIVATE_URLS=true` allows both.
 - A failing address shows on the page. The log gets one line when it starts to fail and one when it works again.
 
-The calls come from the scheduler, so they also stop when the scheduler or the panel's database is down.
+The pings come from the scheduler, so they also stop when the scheduler or the panel's database is down. They go on when
+only the pages of the panel do not open. Send yourself a test message at the service: Sokmo cannot see whether its
+warnings reach you.

@@ -32,9 +32,9 @@ pub async fn update(
     match PanelHeartbeat::current().await?.last_error {
         None => inertia::flash(
             "success",
-            format!("{host} answered. Sokmo calls it every minute from now on."),
+            format!("{host} answered. Sokmo pings it every minute from now on."),
         )?,
-        Some(reason) => inertia::flash("error", format!("Saved, but the first call failed: {reason}"))?,
+        Some(reason) => inertia::flash("error", format!("Saved, but the first ping failed: {reason}"))?,
     }
     Ok(redirect!(notification_settings::show))
 }
@@ -46,6 +46,6 @@ pub async fn destroy(Authenticated(user): Authenticated<User>) -> laravel::Resul
     if let Some(host) = host {
         AuditLog::user(&user, "panel.heartbeat.remove", &host, "succeeded", None).await?;
     }
-    inertia::flash("success", "Sokmo no longer calls that address.")?;
+    inertia::flash("success", "Sokmo no longer pings that address.")?;
     Ok(redirect!(notification_settings::show))
 }

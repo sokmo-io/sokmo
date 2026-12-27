@@ -58,11 +58,11 @@ const press = (label: string) =>
 
 it('is one row until somebody sets it up, and then says how', () => {
     show(off);
-    expect(box.textContent).toContain('Who warns you when Sokmo is down?');
+    expect(box.textContent).toContain('Get told when Sokmo is down');
     expect(box.querySelector('input')).toBeNull();
     press('Set up');
     expect(box.querySelectorAll('form li')).toHaveLength(3);
-    expect(box.querySelector('a')!.href).toBe('https://healthchecks.io/');
+    expect(box.querySelector<HTMLAnchorElement>('form a')!.href).toBe('https://healthchecks.io/');
     press('Turn on');
     expect(put).not.toHaveBeenCalled();
     expect(box.textContent).toContain('Paste the full address');
@@ -75,8 +75,11 @@ it('says how the calls go', () => {
     expect(box.textContent).toContain('Works');
     show({ ...off, host: 'hc-ping.com', last_ok_at: at, failing_since: at, error: 'It answered 404.' });
     expect(box.textContent).toContain('Failing');
+    expect(box.textContent).toContain('does not accept the pings since');
     expect(box.textContent).toContain('It answered 404.');
     expect([...box.querySelectorAll('button')].map((button) => button.textContent)).toEqual(['Turn off', 'Change']);
+    press('Change');
+    expect(box.textContent).toContain('The new address replaces hc-ping.com. Pause the old check');
 });
 
 it('gives only brands their own colours', () => {

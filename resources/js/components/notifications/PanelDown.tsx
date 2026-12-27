@@ -1,54 +1,66 @@
 import { router, useForm } from '@inertiajs/react';
-import { useState, type FormEvent, type ReactNode } from 'react';
+import { useState, type FormEvent } from 'react';
 
 import { ActionBar } from '@/components/ActionBar';
 import { StatusPill } from '@/components/Badge';
 import { Button } from '@/components/Button';
-import { Card } from '@/components/Card';
+import { Card, CardHeader } from '@/components/Card';
 import { Dialog } from '@/components/Dialog';
 import { Field, TextInput } from '@/components/Field';
-import type { IconSource } from '@/components/Icon';
-import { ArrowRight, Bell, ExternalLink, Pulse, Server } from '@/components/icons';
+import { ArrowRight, Bell, ExternalLink, Pulse, Server, X } from '@/components/icons';
 import { IconTile } from '@/components/Tile';
 import { Time } from '@/components/Time';
+import { cn } from '@/lib/cn';
 import type { Heartbeat } from '@/types/models';
 
 const URL = '/notifications/sign-of-life';
-const TITLE = 'Who warns you when Sokmo is down?';
+const TITLE = 'Get told when Sokmo is down';
 
-function Place({ icon, name, children }: { icon: IconSource; name: string; children: ReactNode }) {
+/** The way between two tiles, with what goes over it. */
+function Way({ says, tone }: { says: string; tone: 'call' | 'none' | 'alert' }) {
+    const ink = { call: 'text-success-fg', none: 'text-fg-muted', alert: 'text-danger-fg' }[tone];
     return (
-        <li className="flex min-w-0 flex-1 flex-col items-center gap-2 text-center">
-            <IconTile icon={icon} size="lg" />
-            <span className="flex min-w-0 flex-col">
-                <span className="text-[12.5px] leading-[18px] font-medium">{name}</span>
-                <span className="text-[12px] leading-4 text-fg-muted">{children}</span>
+        <span className={cn('flex min-w-0 flex-1 flex-col items-center gap-0.5 text-[12px] leading-4', ink)}>
+            {says}
+            <span aria-hidden="true" className="flex w-full items-center">
+                <i className={cn('h-0 flex-1 border-t border-current', tone === 'none' && 'border-dashed')} />
+                {tone === 'none' ? <X size={12} /> : <ArrowRight size={12} className="-ml-2" />}
+                {tone === 'none' && <i className="h-0 flex-1 border-t border-dashed border-current" />}
+            </span>
+            {/* The line stands at the middle of the tiles. */}
+            <span aria-hidden="true" className="h-3" />
+        </span>
+    );
+}
+
+function Case({ when, up }: { when: string; up: boolean }) {
+    return (
+        <li className="flex flex-col gap-2">
+            <span className="text-[12.5px] leading-[18px] font-medium">{when}</span>
+            <span className="flex items-center gap-2">
+                <IconTile icon={Server} tone={up ? 'ok' : 'bad'} />
+                <Way says={up ? 'ping' : 'no ping'} tone={up ? 'call' : 'none'} />
+                <IconTile icon={Pulse} />
+                <Way says={up ? 'quiet' : 'warns you'} tone={up ? 'none' : 'alert'} />
+                <IconTile icon={Bell} tone={up ? 'plain' : 'bad'} />
             </span>
         </li>
     );
 }
 
-const Arrow = () => (
-    <li aria-hidden="true" className="mt-3.5 shrink-0 text-fg-subtle">
-        <ArrowRight size={16} />
-    </li>
-);
-
-/** Who warns whom: the panel cannot say that its own server is gone. */
+/** What the other service does while the panel runs, and when it does not. */
 const Picture = () => (
-    <ol className="flex gap-1 rounded-lg border border-line bg-raised/40 px-2 py-3.5 sm:gap-2 sm:px-4">
-        <Place icon={Server} name="Sokmo">
-            says “I’m up” every minute
-        </Place>
-        <Arrow />
-        <Place icon={Pulse} name="Another service">
-            notices when Sokmo goes quiet
-        </Place>
-        <Arrow />
-        <Place icon={Bell} name="You">
-            get its message
-        </Place>
-    </ol>
+    <div className="flex flex-col gap-3 rounded-lg border border-line bg-raised/40 px-3 py-3.5 sm:px-4">
+        <ol className="flex flex-col gap-3.5">
+            <Case when="Every minute" up />
+            <Case when="Sokmo’s server is down" up={false} />
+        </ol>
+        <p aria-hidden="true" className="flex justify-between text-[12px] leading-4 text-fg-muted">
+            <span>Sokmo</span>
+            <span>The other service</span>
+            <span>You</span>
+        </p>
+    </div>
 );
 
 /** The address the panel calls every minute, so somebody else notices when the panel itself is gone. */
@@ -83,69 +95,72 @@ export function PanelDown({ heartbeat }: { heartbeat: Heartbeat }) {
     }
 
     return (
-        <Card
-            as="section"
-            aria-labelledby="panel-down-title"
-            className="flex flex-wrap items-center gap-x-3 gap-y-3 px-4 py-3.5"
-        >
-            <IconTile icon={Pulse} />
-            <div className="flex min-w-0 flex-[1_1_240px] flex-col gap-0.5">
-                <h2 id="panel-down-title" className="flex flex-wrap items-center gap-2 text-title">
-                    {TITLE}
+        <>
+            <Card as="section" aria-labelledby="panel-down-title">
+                <CardHeader
+                    id="panel-down-title"
+                    title={TITLE}
+                    icon={Pulse}
+                    under={
+                        !heartbeat.host ? (
+                            'Optional. Sokmo pings another service, and it warns you when the pings stop.'
+                        ) : (
+                            <>
+                                <span className="font-mono text-[12px] text-fg-2">{heartbeat.host}</span>{' '}
+                                {heartbeat.failing_since ? (
+                                    <>
+                                        does not accept the pings since <Time at={heartbeat.failing_since} />.{' '}
+                                        {heartbeat.error}
+                                    </>
+                                ) : heartbeat.last_ok_at ? (
+                                    <>
+                                        answered the last ping <Time at={heartbeat.last_ok_at} />.
+                                    </>
+                                ) : (
+                                    'gets its first ping within a minute.'
+                                )}
+                            </>
+                        )
+                    }
+                    actions={
+                        <>
+                            {heartbeat.host && (
+                                <Button size="sm" variant="default" onClick={() => setAsking(true)}>
+                                    Turn off
+                                </Button>
+                            )}
+                            <Button size="sm" variant="default" onClick={() => setEditing(true)}>
+                                {heartbeat.host ? 'Change' : 'Set up'}
+                            </Button>
+                        </>
+                    }
+                >
                     {heartbeat.host && (
                         <StatusPill tone={heartbeat.failing_since ? 'bad' : heartbeat.last_ok_at ? 'ok' : 'info'}>
                             {heartbeat.failing_since ? 'Failing' : heartbeat.last_ok_at ? 'Works' : 'Waiting'}
                         </StatusPill>
                     )}
-                </h2>
-                <p className="text-[12.5px] leading-[18px] text-fg-muted">
-                    {!heartbeat.host ? (
-                        'Optional. Sokmo watches your sites, and another service can watch Sokmo.'
-                    ) : (
-                        <>
-                            <span className="font-mono text-[12px] [overflow-wrap:anywhere] text-fg-2">
-                                {heartbeat.host}
-                            </span>{' '}
-                            {heartbeat.failing_since ? (
-                                <>
-                                    has not answered since <Time at={heartbeat.failing_since} />. {heartbeat.error}
-                                </>
-                            ) : heartbeat.last_ok_at ? (
-                                <>
-                                    warns you. Last call <Time at={heartbeat.last_ok_at} />.
-                                </>
-                            ) : (
-                                'gets its first call within a minute.'
-                            )}
-                        </>
-                    )}
-                </p>
-            </div>
-            <div className="ml-auto flex gap-2">
-                {heartbeat.host && (
-                    <Button size="sm" variant="default" onClick={() => setAsking(true)}>
-                        Turn off
-                    </Button>
-                )}
-                <Button size="sm" variant="default" onClick={() => setEditing(true)}>
-                    {heartbeat.host ? 'Change' : 'Set up'}
-                </Button>
-            </div>
-
+                </CardHeader>
+            </Card>
             <Dialog
                 open={editing}
                 onClose={close}
                 locked={form.processing}
                 closeButton
+                guide="sokmo-down"
                 size="lg"
                 title={TITLE}
-                description="Sokmo watches your sites, but nobody watches Sokmo. Another service can."
+                description={
+                    heartbeat.host
+                        ? `The new address replaces ${heartbeat.host}. Pause the old check there, or it warns you.`
+                        : 'Sokmo pings another service every minute. When the pings stop, that service warns you.'
+                }
             >
                 <Picture />
                 <form onSubmit={save} noValidate className="flex flex-col gap-4">
                     <ol className="flex list-decimal flex-col gap-1.5 pl-5 text-[12.5px] leading-[18px] text-fg-2 marker:text-fg-subtle">
                         <li>
-                            Create a check at a service like{' '}
+                            Create a free account and a check at{' '}
                             <a
                                 href="https://healthchecks.io"
                                 target="_blank"
@@ -156,15 +171,15 @@ export function PanelDown({ heartbeat }: { heartbeat: Heartbeat }) {
                                 <ExternalLink size={12} aria-hidden="true" />
                                 <span className="sr-only">(opens in a new tab)</span>
                             </a>
-                            . It has a free plan.
+                            , or at a service like it.
                         </li>
                         <li>
-                            Set its <strong className="font-medium text-fg">Period</strong> and{' '}
+                            Set the check’s <strong className="font-medium text-fg">Period</strong> and{' '}
                             <strong className="font-medium text-fg">Grace Time</strong> to 5 minutes.
                         </li>
-                        <li>Copy the address it gives you, and paste it here.</li>
+                        <li>Copy its ping URL and paste it here, so Sokmo knows where to ping.</li>
                     </ol>
-                    <Field label="Address from the service" error={form.errors.url}>
+                    <Field label="Ping URL" error={form.errors.url}>
                         {({ id, describedBy, invalid }) => (
                             <TextInput
                                 id={id}
@@ -187,7 +202,7 @@ export function PanelDown({ heartbeat }: { heartbeat: Heartbeat }) {
                         )}
                     </Field>
                     <ActionBar>
-                        <Button type="submit" loading={form.processing} loadingText="Calling it">
+                        <Button type="submit" loading={form.processing} loadingText="Sending a ping">
                             {heartbeat.host ? 'Save' : 'Turn on'}
                         </Button>
                     </ActionBar>
@@ -198,7 +213,7 @@ export function PanelDown({ heartbeat }: { heartbeat: Heartbeat }) {
                 onClose={() => setAsking(false)}
                 locked={busy}
                 title="Turn this off?"
-                description={`Sokmo stops calling ${heartbeat.host ?? 'the address'}. Pause the check there too, or it warns you.`}
+                description={`Sokmo stops pinging ${heartbeat.host ?? 'the address'}. Pause the check there too, or it warns you.`}
             >
                 <ActionBar cancel={() => setAsking(false)} busy={busy} focusCancel>
                     <Button variant="destructive" loading={busy} loadingText="Turning off" onClick={turnOff}>
@@ -206,6 +221,6 @@ export function PanelDown({ heartbeat }: { heartbeat: Heartbeat }) {
                     </Button>
                 </ActionBar>
             </Dialog>
-        </Card>
+        </>
     );
 }
