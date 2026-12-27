@@ -149,6 +149,7 @@ thread_local! {
 pub fn frontend(node: &str) -> Frontend {
     Frontend {
         node: node.into(),
+        node_from: None,
         manager: PackageManager::Npm,
         manager_version: None,
         install: None,
@@ -171,6 +172,17 @@ impl Machine {
     pub fn with_node(&self, node: &str) -> JobStatus {
         self.steps.replace(WITH.into());
         self.build(|work| work.frontend = Some(frontend(node)))
+    }
+
+    /// The code asks for a range that begins with `least`.
+    fn with_node_from(&self, node: &str, least: &str) -> JobStatus {
+        self.steps.replace(WITH.into());
+        self.build(|work| {
+            work.frontend = Some(Frontend {
+                node_from: Some(least.into()),
+                ..frontend(node)
+            });
+        })
     }
 
     fn asked(&self) -> Vec<String> {
@@ -263,6 +275,31 @@ fn a_build_looks_for_a_newer_one_once_a_day_and_says_what_changed() {
     machine.nodejs.versions.replace(vec!["24.11.1"]);
     machine.looked("24", DAY, true);
     assert_eq!(used(&machine.with_node("24")), Some("24.24.0"));
+}
+
+/// The app asks for `^24.12`, and the server still has 24.11.1 from another build.
+#[test]
+fn a_version_that_is_too_old_for_the_app_is_not_used() {
+    let machine = Machine::new();
+    machine.nodejs.versions.replace(vec!["24.11.1"]);
+    machine.with_node("24");
+    machine.asked();
+
+    // Neither when nodejs.org has no newer one, nor when it is silent.
+    let status = machine.with_node_from("24", "24.12.0");
+    assert_eq!(status.problem, Some(JobProblem::NodeVersion), "{:?}", machine.log());
+    machine.nodejs.silent.set(true);
+    let status = machine.with_node_from("24", "24.12.0");
+    assert_eq!(status.problem, Some(JobProblem::NodeSource));
+    machine.nodejs.silent.set(false);
+
+    // The last look was a moment ago, and this build needs one all the same.
+    machine.nodejs.versions.replace(vec!["24.11.1", "24.24.0"]);
+    machine.looked("24", 60, true);
+    assert_eq!(used(&machine.with_node_from("24", "24.12.0")), Some("24.24.0"));
+    machine.asked();
+    assert_eq!(used(&machine.with_node_from("24", "24.24.0")), Some("24.24.0"));
+    assert!(machine.asked().is_empty());
 }
 
 #[test]

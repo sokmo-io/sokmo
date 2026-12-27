@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import { buildFileLines } from '@/components/BrowserValues';
 import { defaultType, maybePrivate } from '@/lib/envSecrets';
+import type { LeftOut } from '@/types/models';
 import { EnvironmentPanel } from '@/pages/Sites/Environment';
 import goFile from '../../../ops/github-actions/deploy-go.yml?raw';
 import phpFile from '../../../ops/github-actions/deploy-php.yml?raw';
@@ -43,7 +44,7 @@ afterEach(() => {
 });
 
 type Names = Array<string | { key: string; type: 'config' | 'secret' }>;
-function show(site: object, names: Names, changed: Names = []) {
+function show(site: object, names: Names, changed: Names = [], leftOut?: Record<string, LeftOut>) {
     // The type that the editor gives a new key.
     const typed = (list: Names) =>
         list.map((entry) => (typeof entry === 'string' ? { key: entry, type: defaultType(entry, '') } : entry));
@@ -54,6 +55,7 @@ function show(site: object, names: Names, changed: Names = []) {
                 site={{ ...base, runtime: 'php', ...site }}
                 keys={keys}
                 nextBuild={typed(changed)}
+                leftOut={leftOut}
                 can_manage
             />,
         ),
@@ -95,6 +97,32 @@ describe('a value that waits for the next build', () => {
         expect(link()).toBe('https://github.com/acme/shop/tree/feature/new%20shop/.github/workflows');
         const rust = show({ runtime: 'rust' }, ['VITE_API_URL'], ['VITE_API_URL']);
         expect(rust).toContain('The build at GitHub does not see this page.');
+    });
+
+    it('asks for a new build when the server makes the JavaScript', () => {
+        const here = { builds_on: 'server', builds_frontend: true };
+        const text = show(here, ['VITE_API_URL', 'VITE_API_TOKEN'], ['VITE_API_URL']);
+        expect(text).toContain('A new build brings the change to the browser.');
+        expect(text).toContain('Every visitor can read a value that begins with VITE_.');
+        expect(text).toContain('In the build, every visitor can read it');
+        expect(text).toContain('Secret, so it is not in the build');
+        expect(text).not.toContain('builds no JavaScript');
+        const deploy = vi.fn();
+        window.addEventListener('sokmo:preview-deploy', deploy, { once: true });
+        act(() => [...document.querySelectorAll('button')].find((one) => one.textContent === 'Deploy')!.click());
+        expect(deploy).toHaveBeenCalledOnce();
+    });
+
+    it('says why the server leaves a value out, and never that visitors can read it', () => {
+        const here = { builds_on: 'server', builds_frontend: true };
+        const long = `VITE_${'L'.repeat(100)}`;
+        const left = { VITE_ENDLESS: 'size', [long]: 'name' } as const;
+        const text = show(here, ['VITE_ENDLESS', long], ['VITE_ENDLESS'], left);
+        expect(text).toContain('Not in the build: it takes 100 values with 32 KB in all');
+        expect(text).toContain('Not in the build: use at most 100 letters, digits and _ in its name');
+        expect(text).not.toContain('In the build, every visitor can read it');
+        // No build brings it to the browser.
+        expect(text).not.toContain('after the live build');
     });
 
     it('sends nobody to GitHub when the server builds', () => {

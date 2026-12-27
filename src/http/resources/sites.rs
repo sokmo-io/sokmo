@@ -9,7 +9,9 @@ use laravel::time::Timestamp;
 use serde::Serialize;
 
 use super::deployments::{note, release_sha};
+use crate::actions::build_frontends::has_one;
 use crate::actions::health::Unchecked;
+use crate::actions::server_builds::builds_here;
 use crate::actions::site_protection;
 use crate::models::{
     BuildsOn, Deployment, DeploymentStatus, GitHubApp, HealthCheck, OUT_OF_REACH, Project, ProtectionMode, Provider,
@@ -162,6 +164,8 @@ pub struct SiteDetail {
     /// The questions that it answers for visitors without a site.
     pub default_for: Vec<VisitorQuestion>,
     pub builds_on: BuildsOn,
+    /// Its server builds the frontend too, with the values for the browser that the site has then.
+    pub builds_frontend: bool,
 }
 
 /// What somebody has to look at, by the part of the site's page that has it. Its menu marks those.
@@ -294,6 +298,7 @@ impl From<&Site> for SiteDetail {
             to_look_at: SiteToLookAt::default(),
             default_for: Vec::new(),
             builds_on: site.builds_on,
+            builds_frontend: builds_here(site) && has_one(site),
         }
     }
 }

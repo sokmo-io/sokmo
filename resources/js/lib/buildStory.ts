@@ -35,6 +35,40 @@ export interface Repair {
     again?: boolean;
 }
 
+/** The problems of a frontend that one step puts right. */
+function frontendRepair(
+    said: string | undefined,
+    { server, canDeploy, canManage }: { server: string; canDeploy: boolean; canManage: boolean },
+): Repair | null {
+    switch (said) {
+        case 'node_version':
+            return {
+                title: 'Choose another Node.js version',
+                text: canManage
+                    ? 'Automatic takes the newest one that fits your code. Save it, then build again.'
+                    : 'An owner or admin of the team can do this.',
+                does: canManage
+                    ? { kind: 'settings', label: 'Open the build settings', tab: 'build' }
+                    : { kind: 'log' },
+                again: canDeploy,
+            };
+        case 'node_library':
+            return {
+                title: `Install one package on ${server}`,
+                text: 'Run apt install libatomic1 there as root. Then build again.',
+                does: canDeploy ? { kind: 'build', label: 'Build again', loading: 'Starting', body: {} } : null,
+            };
+        case 'frontend_lock_mismatch':
+            return {
+                title: 'Push a new lock file',
+                text: 'Run npm install on your computer, or the same with your package manager. Commit the lock file and push: the next build starts by itself.',
+                does: { kind: 'log' },
+            };
+        default:
+            return null;
+    }
+}
+
 /** What to do about a build that made no release. */
 export function buildRepair({
     build,
@@ -103,6 +137,8 @@ export function buildRepair({
             does: canManage ? { kind: 'settings', label: 'Open the build settings', tab: 'build' } : null,
         };
     }
+    const known = frontendRepair(problem?.said, { server, canDeploy, canManage });
+    if (known) return known;
     if (problem?.code === 'php') {
         return {
             title: 'Choose a PHP version that fits',

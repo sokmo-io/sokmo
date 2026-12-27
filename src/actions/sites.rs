@@ -732,7 +732,7 @@ async fn save(user: &User, team_id: u64, input: NewSite) -> laravel::Result<(Sit
         }
         let builds_on = input.builds_on.unwrap_or_default();
         if builds_on == BuildsOn::Server
-            && let Some(reason) = build_settings::refusal(&server, input.runtime)
+            && let Some(reason) = build_settings::refusal(&server, input.runtime, false)
         {
             invalid!(builds_on => reason);
         }

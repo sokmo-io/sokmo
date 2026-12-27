@@ -11,7 +11,9 @@ use serde::Serialize;
 use serde_json::Value;
 use sokmo_mcp::{EnvKey, EnvType};
 
-use crate::actions::{deployments, environments, php_extensions, php_settings, what_changed};
+use crate::actions::{
+    browser_values, build_frontends, deployments, environments, php_extensions, php_settings, what_changed,
+};
 use crate::models::{
     ActorType, AuditLog, CommitSource, Deployment, DeploymentChange, DeploymentStep, FileCounts, GitHubApp, KeyChange,
     KeyFact, PhpChangeState, PhpFact, Release, SettingFacts, Site, SitePhpChange, StepStatus,
@@ -164,21 +166,33 @@ const FOR_THE_BROWSER: &str = "VITE_";
 pub async fn after_the_build(site: &Site) -> laravel::Result<Vec<EnvKey>> {
     // Two of them when nobody knows which is live. The older one says more.
     let mut built: Option<Timestamp> = None;
+    let mut here = false;
     for release in deployments::perhaps_live(site).await? {
-        let made = javascript_made(site, &release).await?;
+        let (made, by_the_server) = javascript_made(site, &release).await?;
         built = Some(built.map_or(made, |before| before.min(made)));
+        here |= by_the_server;
     }
     let Some(built) = built else {
         return Ok(Vec::new());
     };
-    let for_the_browser = format!("\"{FOR_THE_BROWSER}");
+    // Only a build of the server fills in the other keys.
+    let made_of = if here {
+        browser_values::made_of(site)
+    } else {
+        BTreeMap::new()
+    };
+    let others: BTreeSet<&String> = made_of.values().flatten().collect();
+    // Letters, digits and underscores alone mean themselves in a pattern.
+    let plain = |name: &&&String| name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    let others = others.iter().filter(plain).map(|name| format!("|{name}\""));
+    let for_the_browser = format!("\"({FOR_THE_BROWSER}{})", others.collect::<String>());
     let entries = AuditLog::query()
         .filter(AuditLog::team_id.eq(site.team_id))
         .filter(what_changed::entries_of(site).await?)
         .filter(AuditLog::action.eq("env.update") & AuditLog::created_at.gt(built))
         // Only an entry of a change has the kinds. A result of the worker and a restart have none. Without a limit: a
         // key that somebody changes often must not push out one that was removed.
-        .filter(db::raw!("strpos(meta->>'kinds', {for_the_browser}) > 0"))
+        .filter(db::raw!("meta->>'kinds' ~ {for_the_browser}"))
         .order_by(AuditLog::created_at)
         .order_by(AuditLog::id)
         .pluck(AuditLog::meta)
@@ -187,7 +201,7 @@ pub async fn after_the_build(site: &Site) -> laravel::Result<Vec<EnvKey>> {
     let mut were_secret = BTreeSet::new();
     for meta in entries.into_iter().flatten() {
         for (name, what) in named(&meta) {
-            if name.starts_with(FOR_THE_BROWSER)
+            if (name.starts_with(FOR_THE_BROWSER) || made_of.values().any(|others| others.contains(&name)))
                 && let Some(what) = together(changed.remove(&name), what)
             {
                 changed.insert(name, what);
@@ -196,11 +210,18 @@ pub async fn after_the_build(site: &Site) -> laravel::Result<Vec<EnvKey>> {
         let secrets = meta["removed_secrets"].as_array().into_iter().flatten();
         were_secret.extend(secrets.filter_map(Value::as_str).map(str::to_owned));
     }
-    let here = environments::keys(site);
-    Ok(changed
-        .into_keys()
+    let through = made_of
+        .iter()
+        .filter(|(_, others)| others.iter().any(|name| changed.contains_key(name)))
+        .map(|(name, _)| name.clone());
+    let names: BTreeSet<String> = through
+        .chain(changed.keys().filter(|name| name.starts_with(FOR_THE_BROWSER)).cloned())
+        .collect();
+    let now = environments::keys(site);
+    Ok(names
+        .into_iter()
         .map(|key| {
-            let kind = match here.iter().find(|entry| entry.key == key) {
+            let kind = match now.iter().find(|entry| entry.key == key) {
                 Some(entry) => entry.kind,
                 None if were_secret.contains(&key) => EnvType::Secret,
                 None => EnvType::Config,
@@ -211,10 +232,14 @@ pub async fn after_the_build(site: &Site) -> laravel::Result<Vec<EnvKey>> {
 }
 
 /// When the JavaScript of a release was made, or a little later. GitHub can have built it long before Sokmo made the
-/// release. A server builds none and takes the files of the commit, which are as old as Sokmo's first release of it.
-async fn javascript_made(site: &Site, release: &Release) -> laravel::Result<Timestamp> {
+/// release. A server that builds no frontend takes the files of the commit, which are as old as Sokmo's first release of
+/// it. One that does has read the values when it began, and then the second answer is true.
+async fn javascript_made(site: &Site, release: &Release) -> laravel::Result<(Timestamp, bool)> {
     if !release.built_here {
-        return Ok(release.built_at.unwrap_or(release.created_at));
+        return Ok((release.built_at.unwrap_or(release.created_at), false));
+    }
+    if let Some(sent) = build_frontends::made_at(release.id).await? {
+        return Ok((sent, true));
     }
     let first: Option<Timestamp> = site
         .releases()
@@ -222,7 +247,7 @@ async fn javascript_made(site: &Site, release: &Release) -> laravel::Result<Time
         .order_by(Release::created_at)
         .value(Release::created_at)
         .await?;
-    Ok(first.unwrap_or(release.created_at))
+    Ok((first.unwrap_or(release.created_at), false))
 }
 
 /// The keys that the server got, from the Diary's entries with the oldest first. The entry of a person

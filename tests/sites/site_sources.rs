@@ -250,7 +250,7 @@ fn file(text: &str) -> serde_json::Value {
     json!({"__typename":"Blob","text":text,"isTruncated":false})
 }
 
-/// A server has no Node.js for a build, and it says so before somebody chooses it.
+/// Also what builds its frontend there, before somebody chooses the server.
 #[laravel::test]
 async fn a_repository_says_whether_its_server_can_build_it(app: Application) -> laravel::Result<()> {
     let (user, team) = support::owner().await?;
@@ -268,10 +268,13 @@ async fn a_repository_says_whether_its_server_can_build_it(app: Application) -> 
         .respond(404, "");
     assert_eq!(source("").await, json!({ "possible": true, "reason": null }));
 
-    for (package, possible) in [
-        (r#"{"scripts":{"build":"vite build"}}"#, false),
+    for (package, frontend) in [
+        (
+            r#"{"scripts":{"build":"vite build"},"dependencies":{"react":"^19.0"},"engines":{"node":"24.x"}}"#,
+            json!({ "library": "react", "node": "24", "manager": "npm" }),
+        ),
         // Only for the editor: nothing has to be built.
-        (r#"{"devDependencies":{"prettier":"^3.0"}}"#, true),
+        (r#"{"devDependencies":{"prettier":"^3.0"}}"#, serde_json::Value::Null),
     ] {
         http.respond(201, TOKEN)
             .respond(200, names(&[("file", "composer.json"), ("file", "package.json")]))
@@ -279,9 +282,8 @@ async fn a_repository_says_whether_its_server_can_build_it(app: Application) -> 
             .respond(200, package)
             .respond(404, "");
         let said = source("").await;
-        assert_eq!(said["possible"], possible, "{package}: {said}");
-        let reason = said["reason"].as_str().unwrap_or_default();
-        assert_eq!(reason.contains("Node.js"), !possible, "{said}");
+        assert_eq!(said["possible"], true, "{package}: {said}");
+        assert_eq!(said["frontend"], frontend, "{package}: {said}");
     }
 
     http.respond(201, TOKEN)

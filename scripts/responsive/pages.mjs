@@ -313,13 +313,14 @@ function browserValues(site) {
     const names = ['VITE_API_URL', 'VITE_MAPS_KEY', 'VITE_STRIPE_SECRET', long];
     const many = [...names, ...Array.from({ length: 26 }, (_, at) => `VITE_VALUE_${at + 1}`)];
     const typed = (key) => ({ key, type: /SECRET/.test(key) ? 'secret' : 'config' });
-    const state = (name, changed, more = {}, kept = changed) => ({
+    const state = (name, changed, more = {}, kept = changed, leftOut = {}) => ({
         name: `browser-values-${name}`,
         path: `/sites/${site}/environment`,
         props: {
             can_manage: true,
             env_keys: ['APP_NAME', ...kept].map(typed),
             env_next_build: changed.map(typed),
+            env_left_out: leftOut,
             site: { runtime: 'php', builds_on: 'github', environment_status: 'applied', ...more },
         },
     });
@@ -327,6 +328,12 @@ function browserValues(site) {
         state('php', names.slice(0, 1)),
         state('rust', names, { runtime: 'rust' }),
         state('server', [long], { builds_on: 'server' }),
+        state('built-here', names, { builds_on: 'server', builds_frontend: true }),
+        state('left-out', names.slice(0, 1), { builds_on: 'server', builds_frontend: true }, names, {
+            VITE_MAPS_KEY: 'size',
+            VITE_STRIPE_SECRET: 'secret',
+            [long]: 'name',
+        }),
         state('30', many),
         // One is still there, one was taken out, and so was a secret.
         state('removed', ['VITE_API_URL', 'VITE_OLD_ADDRESS', 'VITE_STRIPE_SECRET'], {}, ['VITE_API_URL']),

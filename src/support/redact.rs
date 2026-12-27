@@ -14,6 +14,7 @@ use std::ops::Range;
 
 use crate::actions::environments::unquote;
 use crate::models::{Deployment, Site};
+use crate::support::dotenv::{Above, Names, Reading};
 
 const REDACTED: &str = "[redacted]";
 
@@ -49,9 +50,6 @@ pub struct Redactor {
     secrets: Vec<String>,
 }
 
-/// What a value with `${KEY}` in it may become. A value itself has at most 4,096 letters.
-const MAX_EXPANDED: usize = 8 * 1024;
-
 /// All forms of all secrets together. A `.env` of 100 KB stays far below it, and one that does not is
 /// still hidden as it is written.
 const MAX_FORMS: usize = 4 * 1024 * 1024;
@@ -68,7 +66,13 @@ impl Redactor {
     pub fn for_deploy(site: &Site, deployment: &Deployment) -> Self {
         let mut found = Found::of(site);
         if let Some(own) = &deployment.build_commands {
-            let own = [&own.install, &own.before_live, &own.after_live];
+            let own = [
+                &own.install,
+                &own.before_live,
+                &own.after_live,
+                &own.frontend.install,
+                &own.frontend.build,
+            ];
             let lines = own.into_iter().flatten().flat_map(|command| command.lines());
             found.secrets.extend(lines.map(|line| line.trim().to_owned()));
         }
@@ -168,7 +172,8 @@ impl Found {
             let raw = value.trim();
             let database = key == "DATABASE_URL";
             let hidden = database || !(PLAIN_KEYS.contains(&key) || config.iter().any(|name| name == key));
-            let read = Reading::of(raw, &self.known);
+            let above = |name: &str| self.known.get(name).map(|value| Above::Value(value));
+            let read = Reading::of(raw, above, Names::Both);
             // With nothing of its own, the other key decides whether it is a secret.
             let expanded = read.expanded.iter().filter(|_| !read.only_refers);
             let mut values = vec![unquote(raw), raw.trim_matches('"').to_owned(), read.literal.clone()];
@@ -221,90 +226,6 @@ impl Found {
         secrets.append(&mut forms);
         Redactor::hiding(secrets)
     }
-}
-
-/// What a loader of `.env` makes of the text after the `=`.
-struct Reading {
-    /// Without its quotes and without a comment behind it.
-    literal: String,
-    /// With the values of the keys that it names, when it names one.
-    expanded: Option<String>,
-    /// It is made of other keys and nothing else.
-    only_refers: bool,
-}
-
-impl Reading {
-    fn of(raw: &str, known: &HashMap<String, String>) -> Self {
-        let quote = raw.chars().next().filter(|first| matches!(first, '"' | '\'' | '`'));
-        let end = quote.and_then(|quote| {
-            let mut escaped = false;
-            raw.char_indices().skip(1).find_map(|(at, letter)| {
-                let ends = letter == quote && !escaped;
-                escaped = quote == '"' && letter == '\\' && !escaped;
-                ends.then_some(at)
-            })
-        });
-        let (literal, text) = match (quote, end) {
-            (Some('"'), Some(end)) => (unquote(&raw[..=end]), &raw[1..end]),
-            // Everything in these stays as it is.
-            (Some(_), Some(end)) => {
-                return Self {
-                    literal: raw[1..end].to_owned(),
-                    expanded: None,
-                    only_refers: false,
-                };
-            }
-            _ => {
-                let text = raw.split_once(" #").map_or(raw, |(value, _)| value.trim_end());
-                (text.to_owned(), text)
-            }
-        };
-        let (expanded, only_refers) = expand(text, end.is_some(), known).unzip();
-        Self {
-            literal,
-            expanded,
-            only_refers: only_refers.unwrap_or_default(),
-        }
-    }
-}
-
-/// `text` with the values of the keys it names as `${KEY}` or `$KEY`, and whether that is all there is.
-/// `None` when it names no key from above.
-fn expand(text: &str, escapes: bool, known: &HashMap<String, String>) -> Option<(String, bool)> {
-    let mut value = String::new();
-    let (mut refers, mut own) = (false, false);
-    let mut rest = text;
-    while let Some(letter) = rest.chars().next() {
-        let after = &rest[letter.len_utf8()..];
-        if letter == '$' {
-            let (name, next) = match after.strip_prefix('{').and_then(|inner| inner.split_once('}')) {
-                Some(found) => found,
-                None => {
-                    let part = |c: char| c.is_ascii_alphanumeric() || c == '_';
-                    after.split_at(after.find(|c| !part(c)).unwrap_or(after.len()))
-                }
-            };
-            if let Some(found) = known.get(name) {
-                if value.len() + found.len() > MAX_EXPANDED {
-                    return None;
-                }
-                value.push_str(found);
-                refers = true;
-                rest = next;
-                continue;
-            }
-        }
-        own = true;
-        if letter == '\\' && escapes {
-            let escaped = after.chars().next().map_or(0, char::len_utf8);
-            value.push_str(&unquote(&format!("\"{letter}{}\"", &after[..escaped])));
-            rest = &after[escaped..];
-        } else {
-            value.push(letter);
-            rest = after;
-        }
-    }
-    refers.then_some((value, !own))
 }
 
 /// The values that people can read in the panel.

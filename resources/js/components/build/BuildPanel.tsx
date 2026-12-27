@@ -2,28 +2,25 @@ import { Link, router } from '@inertiajs/react';
 import { useEffect, useState } from 'react';
 
 import { Button } from '@/components/Button';
-import { Card, CardHeader, CardBody } from '@/components/Card';
+import { Card } from '@/components/Card';
 import { FormAlert } from '@/components/FormAlert';
-import { GitHub, Info } from '@/components/icons';
 import { HowThisWorks } from '@/components/PhoneRows';
-import { BuildOfBranch, useBranchAnswer, type BranchBuild } from '@/components/SiteRuns';
+import { useBranchAnswer, type BranchBuild } from '@/components/SiteRuns';
 import { Skeleton } from '@/components/Skeleton';
 import { StatusMark } from '@/components/StatusLed';
 import { visitToast } from '@/components/Toast';
 import { buildChanges, buildSummary, keptDraft, savedDraft } from '@/lib/buildSettings';
 import { cn } from '@/lib/cn';
-import { firstLine } from '@/lib/commit';
-import { plural, shortSha } from '@/lib/format';
+import { plural } from '@/lib/format';
 import type { BuildsOn, SiteBuild, SiteDetail } from '@/types/models';
 
 import { BuildCommands } from './BuildCommands';
+import { BuildFrontend } from './BuildFrontend';
 import { BuildMemory } from './BuildMemory';
-import { BuildPlaces } from './BuildPlaces';
+import { BuildPlace } from './BuildPlace';
 import { BuildSwitch } from './BuildSwitch';
 import { BuildWay } from './BuildWay';
 import { LastBuilds } from './LastBuilds';
-
-const note = 'flex items-start gap-2.5 border-t border-line px-4 py-3 text-[12.5px] leading-[18px] text-fg-muted';
 
 /** How the last build went. It stands under the title of the page. */
 export function BuildSummary({ site, build }: { site: SiteDetail; build?: SiteBuild | null }) {
@@ -131,9 +128,6 @@ function Loaded({
     }
 
     const locked = !canManage || saving;
-    // Without an answer about the repository, neither is suggested.
-    const fits = file.data?.server_build;
-    const suggested = build.refusal || fits?.reason ? 'github' : fits?.possible ? 'server' : undefined;
     return (
         <>
             {!canManage && canDeploy && (
@@ -143,60 +137,16 @@ function Loaded({
             <FormAlert messages={[errors.build, errors.memory_mib]} />
             <div className="grid grid-cols-1 gap-3.5 xl:grid-cols-[minmax(0,1fr)_340px]">
                 <div className="flex min-w-0 flex-col gap-3.5">
-                    <Card as="section" aria-labelledby="build-place-title">
-                        <CardHeader id="build-place-title" title="Where it is built" icon="rocket" />
-                        <CardBody>
-                            <BuildPlaces
-                                value={build.builds_on}
-                                onChange={(place) => {
-                                    setAsked(place);
-                                    setAsks(true);
-                                }}
-                                suggested={suggested}
-                                refused={build.refusal !== null}
-                                hasFile={file.data?.workflow === true}
-                                locked={locked}
-                                labelledBy="build-place-title"
-                                describedBy={build.refusal ? 'build-refusal' : undefined}
-                            />
-                        </CardBody>
-                        {build.refusal && (
-                            <p id="build-refusal" className={cn(note, here && 'text-fg-2')}>
-                                {here ? (
-                                    <span className="grid h-[18px] w-4 shrink-0 place-items-center">
-                                        <StatusMark tone="warn" />
-                                    </span>
-                                ) : (
-                                    <Info size={16} aria-hidden="true" className="mt-px shrink-0" />
-                                )}
-                                <span className="min-w-0 text-pretty [overflow-wrap:anywhere]">{build.refusal}</span>
-                            </p>
-                        )}
-                        {!here && file.data && !file.data.builds_branch && (
-                            <div className="border-t border-line p-4 text-[12.5px]">
-                                <BuildOfBranch site={site} branch={site.branch ?? ''} build={file.data} />
-                            </div>
-                        )}
-                        {build.waiting_push && (
-                            <div className={note}>
-                                <GitHub size={16} aria-hidden="true" className="mt-px shrink-0" />
-                                <p className="max-w-xl min-w-0 flex-1">
-                                    <span
-                                        title={build.waiting_push.message}
-                                        className="line-clamp-2 [overflow-wrap:anywhere] text-fg-2"
-                                    >
-                                        {firstLine(build.waiting_push.message)}
-                                    </span>
-                                    <span className="block text-pretty">
-                                        <span className="font-mono">{shortSha(build.waiting_push.sha)}</span>{' '}
-                                        {build.waiting_push.unsure_since
-                                            ? 'waits. Sokmo asks GitHub which commit is the newest before it builds.'
-                                            : 'is next. It builds when the build that runs now has ended.'}
-                                    </span>
-                                </p>
-                            </div>
-                        )}
-                    </Card>
+                    <BuildPlace
+                        site={site}
+                        build={build}
+                        file={file.data}
+                        locked={locked}
+                        onChange={(place) => {
+                            setAsked(place);
+                            setAsks(true);
+                        }}
+                    />
                     <BuildCommands
                         site={site}
                         build={build}
@@ -219,6 +169,15 @@ function Loaded({
                     )}
                 </div>
             </div>
+            {here && build.frontend && (
+                <BuildFrontend
+                    frontend={build.frontend}
+                    draft={draft.frontend}
+                    onChange={(frontend) => setDraft({ ...draft, frontend })}
+                    errors={errors}
+                    locked={locked}
+                />
+            )}
             {build.last.length > 0 && <LastBuilds builds={build.last} />}
             {here && (
                 <HowThisWorks>

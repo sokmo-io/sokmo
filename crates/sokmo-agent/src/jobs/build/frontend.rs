@@ -59,7 +59,9 @@ impl<H: Host> Running<'_, '_, H> {
         self.begin(JobStep::InstallingFrontend)?;
         let begun = Instant::now();
         let node = self.build.node(place.watch);
-        let version = node.ready(&frontend.node, &mut |line| self.log.borrow_mut().say(line));
+        let version = node.ready(&frontend.node, frontend.node_from.as_deref(), &mut |line| {
+            self.log.borrow_mut().say(line)
+        });
         let version = match version {
             Ok(version) => version,
             Err(error) => {

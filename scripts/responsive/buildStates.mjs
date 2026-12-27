@@ -1,6 +1,7 @@
 /* Builds on the server of a site: the choice for a new site, and a deploy in each way a build can go. */
 
 import { full } from './deployChanges.mjs';
+import { createPages, frontendFailures, frontendSteps, settingsPages } from './frontendStates.mjs';
 
 const ago = (seconds) => new Date(Date.now() - seconds * 1000).toISOString();
 const longServer = 'acme-logistics-eu-central-production-app-server-01';
@@ -33,7 +34,7 @@ export function buildCreatePages(chosen, project, server) {
             source: {
                 server_build: {
                     possible: false,
-                    reason: 'This app has a build script in package.json, and a server cannot run Node.js for it yet.',
+                    reason: 'For now, a server can only build an app at the top of its repository.',
                 },
             },
         }),
@@ -61,6 +62,7 @@ export function buildCreatePages(chosen, project, server) {
             repo: `acme-logistics-europe/${longSite}`,
             from: { name: longServer },
         }),
+        ...createPages(page, longServer),
     ];
 }
 
@@ -80,13 +82,16 @@ const order = [
     ['health_check', 'Check the site is up', 600],
     ['rollback', 'Roll back if anything failed', null],
 ];
+const withFrontend = order.toSpliced(3, 0, ...frontendSteps);
+
+const stepsOf = (key) => (frontendSteps.some(([one]) => one === key) ? withFrontend : order);
 
 /** The steps up to `key`, which has `status`. */
 const stepsTo =
-    (key, status, took = 6000, typical = true) =>
+    (key, status, took = 6000, typical = true, all = stepsOf(key)) =>
     () => {
         // Few sites have a command of their own.
-        const steps = order.filter(([one]) => one !== 'before_live' || key === one);
+        const steps = all.filter(([one]) => one !== 'before_live' || key === one);
         const at = steps.findIndex(([one]) => one === key);
         return steps.map(([one, label, ms], n) => ({
             position: n + 1,
@@ -196,9 +201,9 @@ const failures = {
     node: [
         problem(
             'node',
-            'This app builds its frontend with Node.js. A server cannot do that yet, so build with GitHub Actions.',
+            'This app builds its frontend with Node.js, and Sokmo could not read that from GitHub before the build. Deploy again.',
         ),
-        { kind: 'github' },
+        again,
         'build_code',
     ],
     app: [problem('app', 'The code is not a Laravel app with its files at the top.'), null, 'build_code'],
@@ -227,6 +232,7 @@ const failures = {
         'build_packages',
         'running',
     ],
+    ...frontendFailures(problem, again),
 };
 
 export function buildDeployPages(id) {
@@ -261,6 +267,7 @@ export function buildDeployPages(id) {
             running_sha: null,
             repeated_releases: [],
             server_name: 'fra-app-1',
+            builds_on: 'server',
             ...more.site,
         },
         deployment: {
@@ -299,9 +306,14 @@ export function buildDeployPages(id) {
     const going = (name, build, steps, more = {}) =>
         page(name, { can_stop: true, ...build }, steps, { ...more, deployment: { ...running, ...more.deployment } });
     const failed = Object.entries(failures).map(([name, [why, offer, step = 'build_packages', status = 'failed']]) =>
-        page(name, { state: 'failed', problem: why, offer }, stepsTo(step, status), {
-            log: log([step, 'err', why.text]),
-        }),
+        page(
+            name,
+            { state: 'failed', problem: why, offer, ...(stepsOf(step) === withFrontend && { memory_mib: 1024 }) },
+            stepsTo(step, status),
+            {
+                log: log([step, 'err', why.text]),
+            },
+        ),
     );
     const queued = { deployment: { status: 'queued', started_at: null, duration_ms: null }, log: [] };
     const tried = {
@@ -311,6 +323,13 @@ export function buildDeployPages(id) {
     };
     return [
         going('running', {}, stepsTo('build_packages', 'running')),
+        going('frontend-packages', { memory_mib: 1024 }, stepsTo('build_node', 'running')),
+        going('frontend', { memory_mib: 1024 }, stepsTo('build_frontend', 'running')),
+        going(
+            'frontend-switched',
+            { state: 'built', can_stop: false, memory_mib: 1024 },
+            stepsTo('health_check', 'running', 300, true, withFrontend),
+        ),
         going('running-first-time', {}, stepsTo('build_packages', 'running', 6000, false)),
         going('nothing-live', {}, stepsTo('build_packages', 'running', 6000, false), {
             site: { release_sha: null, release_id: null, status: 'pending' },
@@ -407,6 +426,9 @@ const settings = {
     commands: { install: command(installs, installs), before_live: command(), after_live: command() },
     has_composer_auth: false,
     memory: { limit_mib: 600, suggested_mib: 600, custom: false, peak_mib: 340, free_mib: 1300 },
+    frontend: null,
+    frontend_refusal: null,
+    too_small: null,
     waiting_push: null,
     tries_first: true,
     composer: { version: '2.9.3', installs_first: false },
@@ -502,9 +524,8 @@ export function buildSettingsPages(id) {
             },
             { answers: found() },
         ),
-        page('refused', {
-            refusal: 'This app has a build script in package.json, and a server cannot run Node.js for it yet.',
-        }),
+        page('refused', { refusal: 'For now, a server can only build an app at the top of its repository.' }),
+        ...settingsPages(page, { settings, custom, long, longServer }),
         page('viewer', custom, { props: { can_manage: false, can_deploy: false } }),
         page('to-github', {}, { press: ['GitHub Actions'] }),
         page(

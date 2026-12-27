@@ -1,16 +1,60 @@
 use sokmo_github::{RepoName, Secret, TokenRequest};
 
-use super::{GitHub, GitHubApp, github_error};
-use crate::models::{NextPush, Site};
+use super::{GitHub, GitHubApp, github_error, too_slow};
+use crate::models::{FoundFrontend, NextPush, Site};
+use crate::services::recognise::TIME;
+
+/// The code of one commit, for a build.
+pub struct CodeToBuild {
+    /// The signed address of it. It ends after five minutes, so ask for it right before the download, and never save
+    /// or log it.
+    pub link: Secret,
+    /// What builds its frontend. `None` when GitHub did not say it.
+    pub frontend: Option<FoundFrontend>,
+}
+
+impl CodeToBuild {
+    pub fn builds_a_frontend(&self) -> bool {
+        self.frontend.as_ref().is_some_and(|found| found.builds)
+    }
+}
 
 impl GitHub {
-    /// The signed address of the code of one commit. It ends after five minutes, so ask for it right before
-    /// the download, and never save or log it.
-    ///
     /// The error is written for the deploy log.
-    pub async fn archive_url(&self, site: &Site, sha: &str) -> laravel::Result<Secret> {
+    pub async fn code_to_build(&self, site: &Site, sha: &str) -> laravel::Result<CodeToBuild> {
         let (repo, token) = self.code_of(site).await?;
-        self.client.archive_url(&token, &repo, sha).await.map_err(github_error)
+        let link = self.client.archive_url(&token, &repo, sha).await;
+        let link = link.map_err(github_error)?;
+        let mut frontend = self.frontend_at(&token, &repo, sha).await;
+        if frontend.is_err() {
+            // Without it, a build of an app with a frontend ends early.
+            frontend = self.frontend_at(&token, &repo, sha).await;
+        }
+        if let Err(error) = &frontend {
+            tracing::warn!(site_id = site.id, %error, "could not read how the frontend is built");
+        }
+        Ok(CodeToBuild {
+            link,
+            frontend: frontend.ok(),
+        })
+    }
+
+    /// Only the address of the code, once more.
+    pub async fn link_to(&self, site: &Site, sha: &str) -> laravel::Result<Secret> {
+        let (repo, token) = self.code_of(site).await?;
+        let link = self.client.archive_url(&token, &repo, sha).await;
+        link.map_err(github_error)
+    }
+
+    /// What builds the frontend on the branch of the site.
+    pub async fn frontend_of(&self, site: &Site) -> laravel::Result<FoundFrontend> {
+        let read = async {
+            let (repo, token) = self.code_of(site).await?;
+            self.frontend_at(&token, &repo, &site.branch).await
+        };
+        tokio::time::timeout(TIME, read)
+            .await
+            .unwrap_or_else(|_| Err(too_slow()))
     }
 
     /// The newest commit of the site's branch. `None` when GitHub has no such branch.

@@ -551,7 +551,8 @@ async fn the_new_site_page_says_which_servers_are_ready(app: Application) -> lar
         servers,
         json!([
             { "site_users": [], "users_refusal": "Sokmo still works over root on a-ready. Switch it on its server page first.", "taken_names": [], "taken_slugs": [], "project_id": project.public_id, "id": ready.public_id, "ip_address":ready.ip_address, "name": "a-ready", "status": "ready", "role": "app_database", "web_server": "caddy", "private_ip_address": null, "sites": 0, "unreachable": false, "read_at": null, "room": null, "php_versions": [],
-              "build_problem": "a-ready needs sokmo-agent 0.17.0 to build. Update it on the server page.", "composer": null, "php_problem": "Laravel PHP sites need the Sokmo agent, and a-ready still works over root. Switch it on its server page first.",
+              "build_problem": "a-ready needs sokmo-agent 0.17.0 to build. Update it on the server page.",
+              "frontend_refusal": "a-ready needs sokmo-agent 0.19.0 to build an app with a frontend. Update it on the server page.", "composer": null, "php_problem": "Laravel PHP sites need the Sokmo agent, and a-ready still works over root. Switch it on its server page first.",
               "databases": {
                 "programs": [{ "kind": "postgresql", "version": "18", "state": "ready", "until": "2030-11-14", "sites": [], "used_by": 0 }],
                 "memory": null,
@@ -565,7 +566,8 @@ async fn the_new_site_page_says_which_servers_are_ready(app: Application) -> lar
                 "mariadb": "MariaDB needs the Sokmo agent, and a-ready still works over root. Switch it on its server page first."
               } },
             { "site_users": [], "users_refusal": "Sokmo still works over root on b-new. Switch it on its server page first.", "taken_names": [], "taken_slugs": [], "project_id": project.public_id, "id": pending.public_id,"ip_address":pending.ip_address, "name": "b-new", "status": "provisioning", "role": "app_database", "web_server": "caddy", "private_ip_address": null, "sites": 0, "unreachable": false, "read_at": null, "room": null, "php_versions": [],
-              "build_problem": "b-new needs sokmo-agent 0.17.0 to build. Update it on the server page.", "composer": null,
+              "build_problem": "b-new needs sokmo-agent 0.17.0 to build. Update it on the server page.",
+              "frontend_refusal": "b-new needs sokmo-agent 0.19.0 to build an app with a frontend. Update it on the server page.", "composer": null,
               "databases": {
                 "programs": [{ "kind": "postgresql", "version": "18", "state": "ready", "until": "2030-11-14", "sites": [], "used_by": 0 }],
                 "memory": null,

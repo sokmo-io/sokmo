@@ -467,22 +467,49 @@ async fn an_agent_that_names_no_place_hears_where_the_app_can_be_built(app: Appl
         .respond(200, include_str!("../../ops/github-actions/deploy-php.yml"));
     let refused = agent.refusal("create_site", chosen).await;
     assert!(refused.contains("only build an app at the top"), "{refused}");
-    // It needs Node.js, also when the agent leaves out nothing.
+    // Its frontend needs a newer agent, also when the caller leaves out nothing.
     let files = json!([
         {"type":"file","name":"composer.json","size":90}, {"type":"file","name":"package.json","size":90}
     ]);
-    agent
-        .http
-        .respond(201, TOKEN)
-        .respond(200, files.to_string())
-        .respond(200, LARAVEL_13)
-        .respond(200, r#"{"scripts":{"build":"vite build"}}"#)
-        .respond(404, "");
+    let holds_a_frontend = || {
+        agent
+            .http
+            .respond(201, TOKEN)
+            .respond(200, files.to_string())
+            .respond(200, LARAVEL_13)
+            .respond(200, r#"{"scripts":{"build":"vite build"}}"#)
+            .respond(404, "");
+    };
+    holds_a_frontend();
     let mut node = whole("three");
     node["builds_on"] = json!("server");
-    let refused = agent.refusal("create_site", node).await;
-    assert!(refused.contains("Node.js"), "{refused}");
+    let refused = agent.refusal("create_site", node.clone()).await;
+    assert!(
+        refused.contains("needs sokmo-agent 0.19.0 to build an app with a frontend"),
+        "{refused}"
+    );
     assert_eq!(Site::query().count().await?, 1);
+    update!(server {
+        agent_version: Some("0.19.0")
+    })
+    .await?;
+    holds_a_frontend();
+    agent.answer("create_site", node).await;
+    // Without a word about it, a server with too little memory is not suggested.
+    let mut small = whole("four");
+    small["server_id"] = json!(server.id);
+    create!(ServerMetric {
+        server_id: server.id,
+        mem_total_bytes: Some(1024 * 1024 * 1024),
+        captured_at: laravel::now(),
+    })
+    .await?;
+    holds_a_frontend();
+    agent.answer("create_site", small).await;
+    for (name, builds_on) in [("three", BuildsOn::Server), ("four", BuildsOn::Github)] {
+        let made = Site::first_where(Site::name.eq(name)).await?.or_abort(404)?;
+        assert_eq!(made.builds_on, builds_on, "{name}");
+    }
     Ok(())
 }
 

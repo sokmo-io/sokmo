@@ -123,6 +123,7 @@ export function SiteTabPanel(props: Props & { rollingBack: boolean }) {
                     keys={page.env_keys ?? []}
                     plain={page.env_plain}
                     nextBuild={page.env_next_build}
+                    leftOut={page.env_left_out}
                     storage={page.storage_connections ?? []}
                     can_manage={page.can_manage}
                 />

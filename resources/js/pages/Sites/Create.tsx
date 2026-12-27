@@ -38,6 +38,8 @@ function NewSiteForm({ site, page }: { site: NewSite; page: SiteCreatePageProps 
                         onChange={(place) => site.set('builds_on', place)}
                         suggested={site.suggestedBuild}
                         refusal={site.refusal}
+                        warning={site.buildWarning}
+                        frontend={source.data?.server_build?.frontend}
                         hasFile={source.data?.workflow === true}
                         buildsBranch={source.data?.builds_branch}
                         branch={form.data.branch}

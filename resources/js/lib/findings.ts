@@ -114,6 +114,13 @@ export interface Project {
     unread: string[];
 }
 
+/** Whether the server of a site can build the app, and what builds its frontend there. */
+export interface ServerBuild {
+    possible: boolean;
+    reason: string | null;
+    frontend?: { library: 'react' | 'vue' | 'svelte' | null; node: string; manager: PackageManager } | null;
+}
+
 export interface Detection {
     runtime: Runtime | null;
     binary: string | null;
@@ -132,7 +139,7 @@ export interface Detection {
     /** Without a workflow: the one to add. Several when Sokmo could not read what the app is. */
     build_files?: BuildFile[];
     /** Whether its own server can build this app, and why not. */
-    server_build?: { possible: boolean; reason: string | null };
+    server_build?: ServerBuild;
 }
 
 export interface Finding {

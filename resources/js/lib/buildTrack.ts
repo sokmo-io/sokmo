@@ -15,13 +15,25 @@ export interface Station {
     typical: number | null;
 }
 
-const parts = [
-    { name: 'Code', keys: ['build_code'] },
-    { name: 'Packages', keys: ['build_packages'] },
-    { name: 'Prepare', keys: ['build_prepare', 'build_pack', 'download', 'link_shared'] },
+const code = { name: 'Code', keys: ['build_code'] };
+const live = [
     { name: 'Database', keys: ['migrate', 'before_live'] },
     { name: 'Try it', keys: ['try_release'] },
     { name: 'Live', keys: ['switch', 'restart', 'schedule_interrupt', 'health_check', 'after_live'] },
+];
+const usual = [
+    code,
+    { name: 'Packages', keys: ['build_packages'] },
+    { name: 'Prepare', keys: ['build_prepare', 'build_pack', 'download', 'link_shared'] },
+    ...live,
+];
+/** For an app with a frontend. Its part comes in the middle of what is `Prepare` for the others. */
+const withFrontend = [
+    code,
+    { name: 'Packages', keys: ['build_packages', 'build_prepare'] },
+    { name: 'Frontend', keys: ['build_node', 'build_frontend'] },
+    { name: 'Prepare', keys: ['build_pack', 'download', 'link_shared'] },
+    ...live,
 ];
 
 const time = (value: string | null | undefined) => {
@@ -42,7 +54,8 @@ function stateOf(steps: DeploymentStep[], live: boolean, stopped: boolean): Stat
 }
 
 /** The steps of a deploy that its own server builds, as the stations of its track. */
-export function stations(steps: DeploymentStep[], live: boolean, stopped = false): Station[] {
+export function stations(steps: DeploymentStep[], isLive: boolean, stopped = false): Station[] {
+    const parts = steps.some(({ key }) => key === 'build_frontend') ? withFrontend : usual;
     const grouped = parts.map(() => [] as DeploymentStep[]);
     let at = 0;
     for (const step of steps) {
@@ -57,17 +70,17 @@ export function stations(steps: DeploymentStep[], live: boolean, stopped = false
         // Without steps yet, the usual ones are to come.
         if (own.length === 0 && steps.length > 0 && name !== 'Live') return [];
         const running = own.find(({ status }) => status === 'running');
-        const usual = own.map(({ typical_duration_ms }) => typical_duration_ms);
+        const typical = own.map(({ typical_duration_ms }) => typical_duration_ms);
         return [
             {
                 name,
-                state: stateOf(own, live, stopped),
+                state: stateOf(own, isLive, stopped),
                 steps: own,
                 ms: own.reduce((sum, { duration_ms }) => sum + (duration_ms ?? 0), 0),
                 since: time(running?.started_at),
                 typical:
-                    own.length > 0 && usual.every((ms) => ms != null)
-                        ? usual.reduce<number>((a, b) => a + b!, 0)
+                    own.length > 0 && typical.every((ms) => ms != null)
+                        ? typical.reduce<number>((a, b) => a + b!, 0)
                         : null,
             },
         ];

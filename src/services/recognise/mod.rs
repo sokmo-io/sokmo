@@ -6,6 +6,9 @@
 
 pub mod apps;
 mod constraint;
+mod frontend;
+pub mod node;
+mod node_range;
 mod other;
 mod php;
 mod read;
@@ -14,12 +17,16 @@ mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sokmo_engine::build::PackageManager;
 use sokmo_engine::php::Day;
 use sokmo_engine::protection::Check;
 
+use crate::models::FoundFrontend;
+
 pub use apps::Apps;
+pub use frontend::read_frontend;
 use other::other_app;
 pub use php::{BUILT_IN, Php, Reason, accepted};
 pub use read::{Entry, Found, Repository, TIME, read, read_again};
@@ -133,7 +140,7 @@ pub enum Pages {
     Views,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Library {
     React,
@@ -145,15 +152,6 @@ pub enum Library {
 pub struct Frontend {
     pub pages: Pages,
     pub library: Option<Library>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PackageManager {
-    Npm,
-    Pnpm,
-    Yarn,
-    Bun,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -174,17 +172,6 @@ pub enum Feature {
     Horizon,
     Octane,
     Reverb,
-}
-
-/// What a build of the frontend has to know about `package.json`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Assets {
-    /// The package manager has its lock file.
-    pub locked: bool,
-    /// The file names the package manager and its version.
-    pub named: bool,
-    /// It has a script `build`.
-    pub builds: bool,
 }
 
 /// Something the app runs next to its web pages.
@@ -226,9 +213,9 @@ pub struct Project {
     pub frontend: Answer<Frontend>,
     pub package_manager: Answer<PackageManager>,
     pub node: Answer<String>,
-    /// `None` without a `package.json` that can be read. Only a build file has a use for it.
+    /// What a build of the frontend has to know. `None` when there is a `package.json` that nobody can read.
     #[serde(skip)]
-    pub assets: Option<Assets>,
+    pub assets: Option<FoundFrontend>,
     pub database: Answer<Database>,
     pub running: Vec<Running>,
     /// Pages that it has itself, although mostly scanners ask for them. Only [`read_again`] looks for them.
@@ -244,7 +231,7 @@ pub struct Project {
 impl Project {
     /// Whether there is something to build with a package manager. An unread `package.json` counts.
     pub fn builds_a_frontend(&self) -> bool {
-        self.package_manager.value.is_some() && self.assets.is_none_or(|assets| assets.builds)
+        self.package_manager.value.is_some() && self.assets.as_ref().is_none_or(|assets| assets.builds)
     }
 }
 
@@ -375,17 +362,7 @@ pub fn recognise(files: &Files, today: Day) -> Project {
     }
     project.package_manager = package_manager(files, package.as_ref());
     project.node = node(files, package.as_ref());
-    project.assets = package
-        .as_ref()
-        .zip(project.package_manager.value)
-        .map(|(json, manager)| Assets {
-            locked: LOCKS.iter().any(|(file, of)| *of == manager && files.has(file)),
-            named: json["packageManager"].is_string() && project.package_manager.file.as_deref() == Some(PACKAGE),
-            // An empty one builds nothing. The agent has the same rule.
-            builds: json["scripts"]["build"]
-                .as_str()
-                .is_some_and(|script| !script.trim().is_empty()),
-        });
+    project.assets = frontend::found(files);
     if project.database.value.is_none() {
         project.database = likely_database(files);
     }

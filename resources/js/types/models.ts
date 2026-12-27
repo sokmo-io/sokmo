@@ -4,6 +4,8 @@
  * detail the page can show when it is there.
  */
 
+import type { PackageManager } from '@/lib/findings';
+
 import type { ServerMemory } from './pages';
 
 export type Id = number;
@@ -511,6 +513,10 @@ export interface ServerOption {
     php_versions?: string[];
     /** Why it cannot build an app now. */
     build_problem?: string | null;
+    /** The same for an app with a frontend, which needs a newer agent. */
+    frontend_refusal?: string | null;
+    /** It can build a frontend, and has too little memory for it. */
+    too_small?: string | null;
     composer?: BuildComposer | null;
 }
 
@@ -570,6 +576,8 @@ export interface DeploymentBuild {
         missing: string[];
         needed_mib: number | null;
         free_mib: number | null;
+        /** The words of the agent for it, where `code` alone does not say what helps. */
+        said?: string;
     } | null;
     offer: BuildOffer | null;
 }
@@ -589,14 +597,72 @@ export interface LastBuild {
     at: Timestamp;
     total_ms: number | null;
     peak_mib: number | null;
-    steps: Partial<Record<'build_code' | 'build_packages' | 'build_prepare' | 'build_pack', number | null>>;
+    steps: Partial<
+        Record<
+            'build_code' | 'build_packages' | 'build_prepare' | 'build_node' | 'build_frontend' | 'build_pack',
+            number | null
+        >
+    >;
 }
+
+/** What a package manager does with the code of a site. */
+export interface ManagerCommands {
+    name: PackageManager;
+    /** Its lock file in this code. */
+    lock: string | null;
+    /** The lock file that it would write. */
+    writes: string;
+    install: string;
+    build: string;
+}
+
+/** A command that somebody wrote. `value` is only for who may change it. */
+export interface OwnCommand {
+    value: string | null;
+    custom: boolean;
+}
+
+/** Why a build on the server does not take a value for the browser. */
+export type LeftOut = 'secret' | 'name' | 'size';
+
+/** What builds the JavaScript of a site on its server. `unread`: GitHub did not say whether there is any. */
+export type SiteFrontend =
+    | { state: 'unread' }
+    | {
+          state: 'found';
+          library: 'react' | 'vue' | 'svelte' | null;
+          node: {
+              choice: string | null;
+              /** The version without a choice. */
+              automatic: string;
+              /** What the code asks for, in its own words. */
+              asked: { text: string; file: string } | null;
+              /** No version is what the code asks for. */
+              unmet?: boolean;
+              /** The versions to choose from, with the day of their last fixes. */
+              lines: { version: string; until: string }[];
+          };
+          manager: {
+              choice: PackageManager | null;
+              automatic: PackageManager;
+              /** The file that names it. */
+              file: string | null;
+          };
+          managers: ManagerCommands[];
+          install: OwnCommand;
+          build: OwnCommand;
+      };
 
 /** Where a site is built and how. */
 export interface SiteBuild {
     builds_on: BuildsOn;
     /** Why its server cannot build it. */
     refusal: string | null;
+    /** Nothing for an app without one, and while nobody read the code. */
+    frontend: SiteFrontend | null;
+    /** The two that count only for an app with a frontend: its server cannot, or it has little memory for it. */
+    frontend_refusal: string | null;
+    too_small: string | null;
     commands: Record<BuildCommandKey, BuildCommand>;
     /** A sign-in for private packages is there. The panel never sends it. */
     has_composer_auth: boolean;
@@ -855,6 +921,8 @@ export interface FreeSpace {
 export interface SiteDetail {
     /** Where it is built. Missing for GitHub Actions. */
     builds_on?: BuildsOn;
+    /** Its server builds the JavaScript too, with the values of its environment for the browser. */
+    builds_frontend?: boolean;
     /** For whom it answers besides its own visitors: people at the IP address, or at a domain without a site. */
     default_for?: ('address' | 'domain')[];
     /** The program of its database, wherever that is. */

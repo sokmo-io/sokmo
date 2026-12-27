@@ -4,6 +4,7 @@
 mod backups;
 mod deployments;
 mod diary;
+mod frontend;
 mod metrics;
 mod projects;
 mod servers;
@@ -13,6 +14,7 @@ pub use backups::*;
 pub use deployments::release_sha;
 pub(crate) use diary::is_about_a_site;
 pub use diary::{AuditDetail, AuditTarget, DiaryEntry};
+pub use frontend::SiteFrontend;
 pub use metrics::*;
 pub use projects::ProjectRef;
 pub use servers::{HostedSite, ServerCard};

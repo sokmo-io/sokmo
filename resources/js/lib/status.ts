@@ -296,6 +296,8 @@ const stepNames: Record<string, string> = {
     build_code: 'Code',
     build_packages: 'Packages',
     build_prepare: 'Prepare',
+    build_node: 'JavaScript',
+    build_frontend: 'Frontend',
     build_pack: 'Pack',
     download: 'Download',
     link_shared: 'Link',

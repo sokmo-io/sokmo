@@ -6,7 +6,7 @@ use laravel::validation::invalid;
 use serde_json::{Value, json};
 
 use crate::actions::server_builds;
-use crate::models::{AuditLog, NextPush, Site, SitePolicy, User};
+use crate::models::{AuditLog, FoundFrontend, NextPush, Site, SitePolicy, User};
 use crate::services::github::GitHub;
 use crate::support::writes::boxed_transaction;
 
@@ -64,6 +64,8 @@ pub async fn update(
                 // A push to the old branch that still waits for the server.
                 next_push: None::<db::Json<NextPush>>,
                 builds_since: laravel::now(),
+                // The code of the new one can say something else.
+                frontend_found: None::<db::Json<FoundFrontend>>,
             })
             .await?;
             let meta = json!({ "from": old, "to": input.branch });

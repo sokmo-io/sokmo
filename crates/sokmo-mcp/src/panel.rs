@@ -15,6 +15,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::scope::Scope;
 
+mod builds;
+
+pub use builds::{Build, BuildFrontend, BuildsOn, ChosenManager, LastBuild, SetBuild};
+
 /// Who is calling: the team and token behind a verified Bearer token.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Caller {
@@ -1190,74 +1194,6 @@ pub struct Protection {
     pub needs_agent: Option<String>,
     /// A person has to look at it in the panel.
     pub needs_a_look: bool,
-}
-
-/// Where the releases of a site are made.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum BuildsOn {
-    /// GitHub Actions, with a workflow file in the repository.
-    Github,
-    /// The site's own server. Only for Laravel PHP, and it needs no workflow file.
-    Server,
-}
-
-/// Change where a site is built. What is left out stays as it is.
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct SetBuild {
-    /// Site from list_sites.
-    pub site_id: i64,
-    /// `github` or `server`. A build on the server runs the app's own code and that of its packages there, so ask
-    /// the person first.
-    pub builds_on: Option<BuildsOn>,
-    /// The most memory that a build may use, in MiB, from 400 to 4096 and never more than the server has.
-    pub memory_mib: Option<u32>,
-}
-
-/// Where a site is built. The next build uses it.
-#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
-pub struct Build {
-    /// The setting.
-    pub builds_on: BuildsOn,
-    /// Why its server cannot build it now, to tell the person.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub server_needs: Option<String>,
-    /// The most memory that a build on the server may use.
-    pub memory_mib: u32,
-    /// Somebody chose that number. Otherwise it is Sokmo's suggestion.
-    pub memory_chosen: bool,
-    /// Which commands somebody wrote: `install`, `before_live` or `after_live`. They are read and changed only in
-    /// the panel.
-    pub own_commands: Vec<String>,
-    /// Whether the site has a sign-in for private packages. It is never shown.
-    pub has_sign_in: bool,
-    /// A push that waits for its build.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub next_sha: Option<String>,
-    /// The last build on the server. Absent before the first one.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub last: Option<LastBuild>,
-}
-
-/// One build on the server of the site.
-#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
-pub struct LastBuild {
-    /// Its deploy, for deploy_log.
-    pub deployment_id: i64,
-    /// The commit.
-    pub sha: String,
-    /// `waiting`, `running`, `built` (the deploy goes on with it), `failed` or `stopped` by a person.
-    pub state: String,
-    /// A server runs one build at a time, and another one comes first.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub waits_for_another_build: bool,
-    /// Why it failed.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub problem: Option<String>,
-    /// The most memory it used at once.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub peak_mib: Option<i32>,
 }
 
 /// A database program on a server.

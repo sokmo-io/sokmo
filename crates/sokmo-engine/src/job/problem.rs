@@ -228,7 +228,8 @@ impl JobProblem {
     fn message_for_frontend(self) -> &'static str {
         match self {
             Self::NeedsNode => {
-                "This app builds its frontend with Node.js. A server cannot do that yet, so build with GitHub Actions."
+                "This app builds its frontend with Node.js, and Sokmo could not read that from GitHub before the \
+                 build. Deploy again."
             }
             Self::NodeVersion => "This version of Node.js does not exist. Choose another one for this site.",
             Self::NodeSource => "The server could not get Node.js from nodejs.org. Check its network, then try again.",

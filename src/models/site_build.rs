@@ -5,7 +5,9 @@ use laravel::str::Uuid;
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::models::{Deployment, Site};
+use sokmo_engine::job::JobProblem;
+
+use crate::models::{Deployment, FoundFrontend, FrontendChoice, Site};
 
 /// Where the releases of a site are made.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Enum)]
@@ -26,6 +28,9 @@ pub struct BuildCommands {
     /// At the site, after the migrations. There is no suggestion for it.
     pub before_live: Option<String>,
     pub after_live: Option<String>,
+    /// What builds the frontend. Its commands belong to this row too, because they can hold a password.
+    #[serde(skip_serializing_if = "FrontendChoice::is_empty")]
+    pub frontend: FrontendChoice,
 }
 
 impl BuildCommands {
@@ -73,6 +78,9 @@ pub struct BuildTrouble {
     pub needed_mib: Option<u32>,
     #[serde(default)]
     pub free_mib: Option<u32>,
+    /// In the words of the agent, where `code` alone does not say what helps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said: Option<JobProblem>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,6 +117,9 @@ pub struct SiteBuild {
     #[default]
     pub state: BuildState,
     pub memory_mib: i32,
+    /// What the code of its commit says about the frontend. `None` until the build is sent, and when GitHub did not say
+    /// it: then nobody knows, and what another commit had is no answer.
+    pub frontend: Option<Json<FoundFrontend>>,
     /// The most it used at once.
     pub peak_mib: Option<i32>,
     pub problem: Option<Json<BuildTrouble>>,

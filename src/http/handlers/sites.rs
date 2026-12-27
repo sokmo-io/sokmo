@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::OnceCell;
 
+use crate::actions::browser_values;
 use crate::actions::database_answers::SiteDatabaseStopped;
 use crate::actions::database_programs::{NewProgram, Refusals, guest_refusals};
 use crate::actions::environments::PlainSettings;
@@ -32,8 +33,8 @@ pub use crate::actions::sites::NewSite;
 use crate::actions::sites::{check_hostnames, check_name, check_port};
 use crate::actions::what_changed::WhatChanged;
 use crate::actions::{
-    app_readings, deploy_changes, failed_builds, php_versions, projects, restores, server_builds, server_composers,
-    site_data, site_protection, sites, status_pages,
+    app_readings, build_memory, deploy_changes, failed_builds, php_versions, projects, restores, server_builds,
+    server_composers, site_data, site_protection, sites, status_pages,
 };
 use crate::http::answers::{AnswerTimes, Range};
 use crate::http::changes::Changes;
@@ -219,6 +220,12 @@ struct ServerOption {
     /// Why it cannot build an app now.
     #[serde(skip_serializing_if = "Option::is_none")]
     build_problem: Option<String>,
+    /// The same for an app with a frontend, which needs a newer agent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    frontend_refusal: Option<String>,
+    /// It can build a frontend, and has too little memory for it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    too_small: Option<String>,
     composer: Option<BuildComposer>,
 }
 
@@ -608,12 +615,14 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
         let reading = server.latest_metric.as_ref();
         let fresh =
             reading.filter(|metric| !unreachable && metric.captured_at.diff_in_seconds(&now) <= METRICS_FRESH_SECONDS);
-        let build_problem = server_builds::cannot_build(&server);
+        let build_problem = server_builds::cannot_build(&server, false);
         let composer = composers.iter().find(|composer| composer.server_id == server.id);
         servers.push(ServerOption {
             composer: build_problem
                 .is_none()
                 .then(|| BuildComposer::of(composer, newest_composer.as_deref())),
+            frontend_refusal: server_builds::cannot_build(&server, true),
+            too_small: build_memory::too_small(&server, reading.map(build_memory::Memory::read).unwrap_or_default()),
             build_problem,
             databases,
             guest_refusals: guest_refusals(&server),
@@ -1037,6 +1046,7 @@ pub async fn show(
                 }
             })),
             env_keys => inertia::lazy(page.callback(async |page| crate::actions::environments::keys(&page.site))),
+            env_left_out => inertia::lazy(page.callback(async |page| browser_values::left_out(&page.site))),
             database => inertia::optional(page.callback(async move |page| {
                 Ok::<_, laravel::Error>(Seen::of(site_data::database(page.with_server().await?, refresh).await))
             })),

@@ -17,9 +17,9 @@ use sokmo_engine::{Arrival, SiteTarget, ValidationError, Workers};
 
 use crate::actions::site_arrival::BehindOf;
 use crate::models::{
-    BuildCommands, BuildsOn, Daemon, Deployment, FaviconVersion, HealthCheck, LiveCode, NextPush, Project,
-    ProtectionAlert, ProtectionMode, ProtectionNeed, ProtectionSettings, RefusesSince, Release, Server, SiteDatabase,
-    SiteFavicon, Team, TeamRole, User, team_access,
+    BuildCommands, BuildsOn, Daemon, Deployment, FaviconVersion, FoundFrontend, HealthCheck, LiveCode, NextPush,
+    Project, ProtectionAlert, ProtectionMode, ProtectionNeed, ProtectionSettings, RefusesSince, Release, Server,
+    SiteDatabase, SiteFavicon, Team, TeamRole, User, team_access,
 };
 use crate::support::app_key;
 
@@ -97,6 +97,9 @@ pub struct Site {
     pub builds_on: BuildsOn,
     #[serde(skip)]
     pub build_commands: Option<Encrypted<BuildCommands>>,
+    /// What builds its frontend, as the code said it when Sokmo last read it. Nothing means that nobody could.
+    #[serde(skip)]
+    pub frontend_found: Option<Json<FoundFrontend>>,
     /// How much memory a build on the server may use. Nothing means Sokmo's suggestion.
     #[serde(skip)]
     pub build_memory_mib: Option<i32>,

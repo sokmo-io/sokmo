@@ -7,6 +7,13 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**A Laravel app with a React, Vue or Svelte frontend builds on its own server.** Such an app no longer needs GitHub
+Actions. Sokmo reads the Node.js version and the package manager from your code, and takes Node.js 26 and npm when it
+finds nothing. You can change both, and the two commands, in **Settings → Build**. The deploy page shows the two new
+steps with their times, and a failed build says the one thing to do. Values that begin with `VITE_` go into the build,
+and the Environment page says which ones every visitor can read. The server needs sokmo-agent 0.19.0 and 1 GB of
+memory for a build ([#1082](https://github.com/sokmo-io/sokmo/issues/1082)).
+
 **The page of a site says first how it is.** Its first card has the typical answer time of the last hour, whether that
 is as usual, and a bar for each check. When the site is down, it says for how long and what the check got. The words
 p50 and p95 are gone. On Overview, "Needs a look" shows whether it is a site, a server or a database, and "Answer
@@ -2378,7 +2385,8 @@ and jobs stay. `redis status` says how much it holds and how many jobs wait. The
   there, such as with `npm ci`, and the report names that file or says that there is none. Only values whose names begin
   with `VITE_` reach the build script. The packages that a site downloaded are kept for its next build, up to 1,000 MB.
   `node_modules` of the app is not in the release, also not one in a folder such as `frontend/`. A build without a frontend
-  is the same as before. The panel does not ask for it yet ([#1082](https://github.com/sokmo-io/sokmo/issues/1082)).
+  is the same as before. The request can also name the oldest release of a major version that will do (`node_from`), and
+  then no older one is used that is still on the server ([#1082](https://github.com/sokmo-io/sokmo/issues/1082)).
 
 ### 0.18.0 — 2026-12-27
 

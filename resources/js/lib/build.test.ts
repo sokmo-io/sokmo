@@ -11,7 +11,7 @@ import type {
     SiteDetail,
 } from '@/types/models';
 
-import { buildRefusal, suggestedPlace } from './build';
+import { buildRefusal, buildWarning, suggestedPlace } from './build';
 import {
     authProblem,
     buildChanges,
@@ -54,6 +54,21 @@ describe('a new site', () => {
         expect(suggestedPlace(app({ workflow: null }), server)).toBe('github');
         expect(suggestedPlace(app({}), { build_problem: 'Too old.' } as ServerOption)).toBe('github');
         expect(suggestedPlace(undefined, server)).toBe('github');
+    });
+
+    it('asks for more of the server only when the app has a frontend', () => {
+        const frontend = { library: 'react', node: '26', manager: 'npm' };
+        const withOne = app({ server_build: { possible: true, reason: null, frontend } });
+        const old = { build_problem: null, frontend_refusal: 'Needs 0.19.0.' } as ServerOption;
+        expect(buildRefusal(app({}), old)).toBeNull();
+        expect(buildRefusal(withOne, old)).toBe('Needs 0.19.0.');
+        const small = { build_problem: null, too_small: 'Needs 1 GB.' } as ServerOption;
+        expect(buildRefusal(withOne, small)).toBeNull();
+        expect(buildWarning(app({}), small)).toBeNull();
+        expect(buildWarning(withOne, small)).toBe('Needs 1 GB.');
+        expect(suggestedPlace(app({}), small)).toBe('server');
+        expect(suggestedPlace(withOne, small)).toBe('github');
+        expect(suggestedPlace(withOne, server)).toBe('server');
     });
 
     it('says the reason of the app before the one of the server', () => {
@@ -112,6 +127,26 @@ describe('the track of a deploy', () => {
         const keys = (name: string) => list.find((one) => one.name === name)!.steps.map(({ key }) => key);
         expect(keys('Database')).toEqual(['migrate', 'before_live']);
         expect(keys('Live')).toEqual(['switch', 'after_live']);
+    });
+
+    it('shows the frontend of an app that has one, between its packages and the rest', () => {
+        const node = [
+            step('build_node', 'ok', { duration_ms: 9000 }),
+            step('build_frontend', 'running', { started_at: at }),
+        ];
+        const all = stations(steps.toSpliced(3, 0, ...node), true);
+        expect(all.map(({ name }) => name)).toEqual([
+            'Code',
+            'Packages',
+            'Frontend',
+            'Prepare',
+            'Database',
+            'Try it',
+            'Live',
+        ]);
+        expect(all[2]).toMatchObject({ state: 'running', ms: 9000 });
+        expect(all[1].steps.map(({ key }) => key)).toEqual(['build_packages', 'build_prepare']);
+        expect(all[3].steps.map(({ key }) => key)).toEqual(['build_pack']);
     });
 
     it('leaves out the try when the agent cannot do it', () => {
@@ -238,6 +273,17 @@ describe('a build without a release', () => {
         expect(buildAgainWith(offer)).toEqual(body);
     });
 
+    it('says the one step for a problem of the frontend', () => {
+        const said = (words: string, code: BuildProblemCode) => repair({ problem: { ...problem(code), said: words } });
+        expect(said('frontend_lock_mismatch', 'lock')).toMatchObject({ title: 'Push a new lock file' });
+        expect(said('node_version', 'node')).toMatchObject({
+            title: 'Choose another Node.js version',
+            does: { kind: 'settings', tab: 'build' },
+        });
+        expect(said('node_library', 'node').text).toContain('apt install libatomic1');
+        expect(said('frontend_failed', 'command')).toMatchObject({ does: { kind: 'log' }, again: true });
+    });
+
     it('gives more memory with one press, and says when it comes from the disk', () => {
         const more = repair({
             problem: problem('memory'),
@@ -329,6 +375,9 @@ const last = (more: Partial<LastBuild> = {}): LastBuild => ({
 const settings = (more: Partial<SiteBuild> = {}): SiteBuild => ({
     builds_on: 'server',
     refusal: null,
+    frontend: null,
+    frontend_refusal: null,
+    too_small: null,
     commands: {
         install: { value: 'composer install', suggestion: 'composer install', custom: false },
         before_live: { value: null, suggestion: null, custom: false },
@@ -352,6 +401,7 @@ describe('the build settings', () => {
             buildChanges(saved, {
                 memory: 800,
                 commands: { install: ' composer dump-autoload ', before_live: '  ', after_live: '' },
+                frontend: draft.frontend,
             }),
         ).toEqual({ install: 'composer dump-autoload', after_live: null, memory_mib: 800 });
         const custom = settings({ memory: { ...saved.memory, limit_mib: 1200, custom: true } });
@@ -437,6 +487,8 @@ describe('the build settings', () => {
 
     it('splits a build into its packages and the rest', () => {
         expect(buildParts(last())).toEqual({ packages: 8000, other: 4000 });
+        // The packages of both languages.
+        expect(buildParts(last({ steps: { build_packages: 4000, build_node: 6000 } })).packages).toBe(10_000);
         expect(buildParts(last({ total_ms: null, steps: {} }))).toEqual({ packages: 0, other: 0 });
     });
 });

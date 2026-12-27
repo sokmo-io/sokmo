@@ -2,12 +2,16 @@
 
 use laravel::prelude::*;
 use laravel::validation::Sometimes;
-use sokmo_mcp::{Build, BuildsOn as On, LastBuild, SetBuild};
+use sokmo_engine::build::PackageManager;
+use sokmo_mcp::{Build, BuildFrontend, BuildsOn as On, ChosenManager, LastBuild, SetBuild};
 
 use super::{Result, internal, refused, signed};
+use crate::actions::build_frontends::{self, Plan};
+use crate::actions::build_memory::{self, Memory};
 use crate::actions::build_settings::{self, Changes};
+use crate::actions::frontend_choice::FrontendChanges;
 use crate::actions::server_builds;
-use crate::models::{BuildState, BuildsOn, Deployment, Site, SiteBuild, User};
+use crate::models::{BuildState, BuildsOn, Deployment, FoundFrontend, FrontendChoice, Site, SiteBuild, User};
 
 pub(super) const fn builds_on(on: On) -> BuildsOn {
     match on {
@@ -32,14 +36,21 @@ pub(super) async fn of(site: &Site) -> Result<Build> {
         .unwrap_or_default();
     let own_commands = [
         ("install", own.install.is_some()),
+        ("frontend_install", own.frontend.install.is_some()),
+        ("frontend_build", own.frontend.build.is_some()),
         ("before_live", own.before_live.is_some()),
         ("after_live", own.after_live.is_some()),
     ];
+    let found = build_frontends::found(site).await.map_err(internal)?;
+    let found = found.as_ref().filter(|found| found.builds);
+    let memory = Memory::of(site.server_id).await.map_err(internal)?;
+    let refusal = build_settings::refusal(&site.server, site.runtime, found.is_some());
     Ok(Build {
         builds_on: told(site.builds_on),
-        server_needs: build_settings::refusal(&site.server, site.runtime),
-        memory_mib: server_builds::memory_limit(site).await.map_err(internal)?,
+        server_needs: refusal.or_else(|| found.and_then(|_| build_memory::too_small(&site.server, memory))),
+        memory_mib: memory.limit(site.build_memory_mib, found.is_some()),
         memory_chosen: site.build_memory_mib.is_some(),
+        frontend: found.map(|found| frontend(found, &own.frontend)),
         own_commands: own_commands
             .into_iter()
             .filter(|(_, own)| *own)
@@ -49,6 +60,17 @@ pub(super) async fn of(site: &Site) -> Result<Build> {
         next_sha: site.next_push.as_ref().map(|push| push.sha.clone()),
         last: last(site).await.map_err(internal)?,
     })
+}
+
+fn frontend(found: &FoundFrontend, choice: &FrontendChoice) -> BuildFrontend {
+    let plan = Plan::new(found, choice);
+    BuildFrontend {
+        node_version: plan.node(),
+        node_chosen: choice.node.is_some(),
+        package_manager: plan.manager().name().to_owned(),
+        package_manager_chosen: choice.manager.is_some(),
+        has_lock_file: found.lock_of(plan.manager()).is_some(),
+    }
 }
 
 async fn last(site: &Site) -> laravel::Result<Option<LastBuild>> {
@@ -79,12 +101,34 @@ async fn last(site: &Site) -> laravel::Result<Option<LastBuild>> {
     }))
 }
 
+/// `None` follows the code.
+const fn manager_of(chosen: ChosenManager) -> Option<PackageManager> {
+    match chosen {
+        ChosenManager::Automatic => None,
+        ChosenManager::Npm => Some(PackageManager::Npm),
+        ChosenManager::Pnpm => Some(PackageManager::Pnpm),
+        ChosenManager::Yarn => Some(PackageManager::Yarn),
+        ChosenManager::Bun => Some(PackageManager::Bun),
+    }
+}
+
 pub(super) async fn set(user: &User, site: &Site, input: SetBuild) -> Result<Build> {
     let changes = Changes {
         builds_on: input.builds_on.map(builds_on),
         memory_mib: match input.memory_mib {
             Some(memory) => Sometimes::Present(Some(memory)),
             None => Sometimes::Missing,
+        },
+        frontend: FrontendChanges {
+            node: match input.node_version {
+                Some(version) => Sometimes::Present(Some(version).filter(|version| version != "automatic")),
+                None => Sometimes::Missing,
+            },
+            manager: match input.package_manager {
+                Some(manager) => Sometimes::Present(manager_of(manager)),
+                None => Sometimes::Missing,
+            },
+            ..FrontendChanges::default()
         },
         ..Changes::default()
     };

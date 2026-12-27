@@ -5,7 +5,7 @@ import { temporaryAddress, type Repository } from '@/components/SiteSource';
 import type { SiteSettingsValue } from '@/components/SiteSettingsFields';
 import { checkUserName, suggestUser } from '@/components/SiteUser';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
-import { buildRefusal, suggestedPlace } from '@/lib/build';
+import { buildRefusal, buildWarning, suggestedPlace } from '@/lib/build';
 import { anyPhp, atAGlance, changedWithBranch, findings, healthPath, lookedFor } from '@/lib/findings';
 import {
     binaryFromRepository,
@@ -314,6 +314,7 @@ export function useNewSite(props: SiteCreatePageProps) {
         builds_on,
         onServer,
         refusal,
+        buildWarning: buildWarning(source.data, server),
         suggestedBuild,
         database_servers,
         host,
