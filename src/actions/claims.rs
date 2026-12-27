@@ -19,6 +19,7 @@ const SIGN_TAKES_AT_MOST: Duration = Duration::from_secs(5);
 
 /// Without a sign for so long, a worker is gone. It may miss some of them while the database is slow.
 const LOST_AFTER_SECONDS: i64 = 90;
+const LOST_AFTER: Duration = Duration::from_secs(LOST_AFTER_SECONDS.unsigned_abs());
 
 /// Before this, a worker that took something is gone.
 pub(super) fn lost() -> Timestamp {
@@ -57,23 +58,28 @@ pub(super) trait Claim {
     fn renew(&mut self) -> impl Future<Output = laravel::Result<bool>> + Send;
 }
 
-/// Does `work` and renews `claim` meanwhile. Returns nothing when another worker took over.
+/// Does `work` and renews `claim` meanwhile. Returns nothing when another worker took over, or could do so before the
+/// next sign because the database does not answer.
 pub(super) async fn hold<T>(claim: &mut impl Claim, work: impl Future<Output = T>) -> Option<T> {
     let mut work = pin!(work);
-    let mut next = Instant::now() + ALIVE_EVERY;
+    let mut known = Instant::now();
+    let mut next = known + ALIVE_EVERY;
     loop {
         tokio::select! {
             // A worker that was held up asks first whether it may go on.
             biased;
             () = sleep_until(next) => {
+                let asked = Instant::now();
                 match timeout(SIGN_TAKES_AT_MOST, claim.renew()).await {
-                    Ok(Ok(true)) => {}
+                    Ok(Ok(true)) => known = asked,
                     Ok(Ok(false)) => return None,
-                    // The next sign finds out whether the claim is too old by then.
                     Ok(Err(error)) => tracing::warn!(%error, "could not say that a worker is still there"),
                     Err(_) => tracing::warn!("could not say in time that a worker is still there"),
                 }
                 next = Instant::now() + ALIVE_EVERY;
+                if next >= known + LOST_AFTER {
+                    return None;
+                }
             }
             done = &mut work => return Some(done),
         }
@@ -142,9 +148,11 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_database_that_does_not_answer_stops_no_work() {
+    async fn a_database_that_is_away_stops_work_only_before_another_worker_can_take_over() {
         let mut away = Fake(0, || Err(laravel::Error::msg("away")));
-        assert_eq!(hold(&mut away, work(110)).await, Some("done"));
-        assert_eq!(hold(&mut Silent, work(110)).await, Some("done"));
+        assert_eq!(hold(&mut away, work(70)).await, Some("done"));
+        assert_eq!(hold(&mut away, work(90)).await, None);
+        assert_eq!(hold(&mut Silent, work(60)).await, Some("done"));
+        assert_eq!(hold(&mut Silent, work(90)).await, None);
     }
 }

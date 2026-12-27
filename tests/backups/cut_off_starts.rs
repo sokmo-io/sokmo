@@ -88,8 +88,9 @@ async fn a_worker_that_was_held_up_for_too_long_stops(app: Application) -> larav
         pause.started.notified().await;
         world.app.travel(100.seconds());
     };
-    let (started, ()) = tokio::join!(Box::pin(backups::start(&slow, &resolver, backup.id)), meanwhile);
-    assert!(!started?);
+    let both = async { tokio::join!(Box::pin(backups::start(&slow, &resolver, backup.id)), meanwhile).0 };
+    let started = tokio::time::timeout(std::time::Duration::from_secs(40), both).await;
+    assert!(!started.expect("the worker goes on")?);
     assert_eq!(world.latest().await?.status, BackupStatus::Queued);
     assert!(world.start(&backup).await?.1, "the next worker starts it");
     Ok(())
