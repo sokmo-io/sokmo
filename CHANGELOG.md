@@ -7,6 +7,9 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**A release says which changes close a security problem.** Its notes on GitHub begin with them, in the same words as the
+red notice in the panel ([#259](https://github.com/sokmo-io/sokmo/issues/259)).
+
 **A deploy says what really happens.** The live release, deployed again, no longer reads as the first deploy of the site
 ([#1056](https://github.com/sokmo-io/sokmo/issues/1056)). The dialog of a PHP site says that Sokmo tries the release first
 ([#1057](https://github.com/sokmo-io/sokmo/issues/1057)).

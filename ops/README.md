@@ -559,7 +559,7 @@ First the release that closes the problem, then the first version that has it, t
 3. Say in the sentence what could happen and to whom, not how to do it: "Anyone with a link could read the log of a deploy." 20 to 200 letters, no names, no numbers of issues.
 4. Run `bash scripts/security-releases.sh marks v0.1.1`. It prints what the release will say, and refuses a line that is not complete. The release workflow does the same before it builds anything.
 5. Merge, and push the tag `v0.1.1` right after it: from the merge on, everybody can read what the problem was.
-6. When the workflow is done, look at the end of `SHA256SUMS` in the release, and press **Check now** in a panel that has the problem. It has to show the red notice.
+6. When the workflow is done, look at the end of `SHA256SUMS` in the release. Its notes begin with "Security fixes" and your sentence; keep that part when you write the notes yourself. Press **Check now** in a panel that has the problem. It has to show the red notice.
 7. Publish the advisory with the same sentence, the versions and the command to update. Panels learn of the release by themselves within three hours.
 
 `SHA256SUMS` may have at most 262,144 bytes, about a thousand marks, because a panel reads no more. The release workflow refuses a longer one.
