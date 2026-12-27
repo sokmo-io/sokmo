@@ -5,11 +5,11 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
+import { compare, byName } from './large-parts.mjs';
 
 export const LIMITS = { file: 1000, component: 300, function: 100 };
 /** Tests, migrations, and lists of types, which may be long. */
 const NOT_MEASURED = /(^|\/)tests(\/|\.rs$)|\.test\.|^database\/|^resources\/js\/types\//;
-const LIST = fileURLToPath(new URL('large-parts.json', import.meta.url));
 
 /** The named functions and components at the top of a page file, with their lines. */
 export function pageParts(text, file) {
@@ -70,45 +70,14 @@ export function largeParts(file, text) {
         });
 }
 
-/** What is wrong with the parts of now, next to the list. */
-export function problems(now, listed) {
-    const grown = Object.entries(now).flatMap(([part, lines]) => {
-        if (!(part in listed)) return [`${part} has ${lines} lines. Split it by what it is responsible for.`];
-        return lines > listed[part]
-            ? [`${part} grew from ${listed[part]} to ${lines} lines. Take something out of it.`]
-            : [];
-    });
-    const shorter = Object.keys(listed).filter((part) => !(part in now) || now[part] < listed[part]);
-    return { grown, shorter };
-}
-
 function measure() {
     const files = execFileSync('git', ['ls-files', '*.rs', 'resources/js/*.ts', 'resources/js/*.tsx'], {
         encoding: 'utf8',
     });
     const wanted = files.split('\n').filter((file) => file && !NOT_MEASURED.test(file));
-    const parts = wanted.flatMap((file) => largeParts(file, fs.readFileSync(file, 'utf8')));
-    // A method that two traits give one type counts as the longer one.
-    return parts.reduce((all, [part, lines]) => ({ ...all, [part]: Math.max(lines, all[part] ?? 0) }), {});
+    return byName(wanted.flatMap((file) => largeParts(file, fs.readFileSync(file, 'utf8'))));
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-    const now = measure();
-    const listed = JSON.parse(fs.readFileSync(LIST, 'utf8'));
-    const { grown, shorter } = problems(now, listed);
-    if (process.argv.includes('--write') && grown.length === 0) {
-        const sorted = Object.fromEntries(
-            Object.keys(now)
-                .toSorted()
-                .map((part) => [part, now[part]]),
-        );
-        fs.writeFileSync(LIST, `${JSON.stringify(sorted, null, 4)}\n`);
-        console.log(`${Object.keys(now).length} large parts are on the list.`);
-    } else if (grown.length + shorter.length > 0) {
-        grown.forEach((one) => console.error(one));
-        shorter.forEach((part) => console.error(`${part} got shorter. Run: node scripts/check-size.mjs --write`));
-        process.exitCode = 1;
-    } else {
-        console.log(`Nothing is over its limit. ${Object.keys(now).length} large parts are left to split.`);
-    }
+    compare('lines', measure(), { unit: 'lines', advice: 'Split it by what it is responsible for.' });
 }

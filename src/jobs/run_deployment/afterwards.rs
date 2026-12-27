@@ -63,28 +63,33 @@ impl Run {
 
         // Also after a failed one: a PHP version that the app does not accept can be the reason.
         if self.is_rollback {
-            if let Err(error) = actions::site_protection::read_code(&self.site).await {
-                tracing::warn!(site_id, %error, "could not queue the reading of the live release");
-            }
+            let reading = actions::site_protection::read_code(&self.site).await;
+            log_failure(site_id, reading, "could not queue the reading of the live release");
         } else {
             let reading = ReadRelease {
                 site: self.site.clone(),
                 release: self.release,
             };
-            if let Err(error) = reading.dispatch().await {
-                tracing::warn!(site_id, %error, "could not queue the reading of the release");
-            }
+            log_failure(
+                site_id,
+                reading.dispatch().await,
+                "could not queue the reading of the release",
+            );
         }
         if ending.works() {
             let deployment_id = self.deployment.id;
-            if let Err(error) = (NoteDeployChanges { deployment_id }).dispatch().await {
-                tracing::warn!(site_id, %error, "could not queue the list of what is new in the deploy");
-            }
+            let noting = NoteDeployChanges { deployment_id }.dispatch().await;
+            log_failure(site_id, noting, "could not queue the list of what is new in the deploy");
         }
-        if ending.status == DeploymentStatus::Succeeded
-            && let Err(error) = (FetchFavicon { site: self.site }).dispatch().await
-        {
-            tracing::warn!(site_id, %error, "could not queue the site favicon");
+        if ending.status == DeploymentStatus::Succeeded {
+            let fetching = FetchFavicon { site: self.site }.dispatch().await;
+            log_failure(site_id, fetching, "could not queue the site favicon");
         }
+    }
+}
+
+fn log_failure<T>(site_id: u64, result: laravel::Result<T>, what: &str) {
+    if let Err(error) = result {
+        tracing::warn!(site_id, %error, "{what}");
     }
 }

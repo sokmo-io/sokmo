@@ -1,5 +1,5 @@
 import { expect, it } from 'vite-plus/test';
-import { largeParts, pageParts, problems, rustParts } from './check-size.mjs';
+import { largeParts, pageParts, rustParts } from './check-size.mjs';
 
 const lines = (count, line) => Array(count).fill(line).join('\n');
 
@@ -51,16 +51,4 @@ it('counts code and not the tests between it', () => {
     expect(largeParts('src/a.rs', tests + code + tests)).toEqual([['src/a.rs > work', 130]]);
     expect(largeParts('src/a.rs', lines(1001, '// …'))).toEqual([['src/a.rs', 1100]]);
     expect(largeParts('src/a.rs', lines(1000, '// …'))).toEqual([]);
-});
-
-it('refuses a new large part and one that grew, and asks for a shorter list', () => {
-    const listed = { 'a.rs > old': 200, 'b.tsx > Page': 400 };
-    expect(problems(listed, listed)).toEqual({ grown: [], shorter: [] });
-    expect(problems({ ...listed, 'c.rs > made': 110 }, listed).grown).toEqual([
-        'c.rs > made has 110 lines. Split it by what it is responsible for.',
-    ]);
-    expect(problems({ ...listed, 'a.rs > old': 210 }, listed).grown).toEqual([
-        'a.rs > old grew from 200 to 210 lines. Take something out of it.',
-    ]);
-    expect(problems({ 'b.tsx > Page': 390 }, listed)).toEqual({ grown: [], shorter: ['a.rs > old', 'b.tsx > Page'] });
 });
