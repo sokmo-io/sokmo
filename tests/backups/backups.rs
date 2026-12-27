@@ -542,7 +542,7 @@ async fn a_key_that_may_not_finish_a_backup_ends_it_within_minutes(app: Applicat
     let (failed, more) = world.follow(&backup, done()).await?;
     assert!(!more && failed.status == BackupStatus::Failed);
     let reason = failed.error.unwrap();
-    assert!(reason.contains("the right ListMultipartUploadParts"), "{reason}");
+    assert!(reason.contains("That needs ListMultipartUploadParts"), "{reason}");
     assert!(world.s3.is_empty());
     Ok(())
 }

@@ -368,7 +368,7 @@ async fn a_copy_that_is_not_whole_is_never_one(app: Application) -> laravel::Res
         (
             WHOLE.to_owned(),
             Mode::Refuses("PUT", 403, "AccessDenied"),
-            "right PutObject",
+            "That needs PutObject",
         ),
         (WHOLE.to_owned(), Mode::Ignores(&["PUT"]), "Could not connect"),
         (WHOLE.to_owned(), Mode::FailsParts(4), "has a problem right now"),
@@ -378,7 +378,7 @@ async fn a_copy_that_is_not_whole_is_never_one(app: Application) -> laravel::Res
         (
             WHOLE.to_owned(),
             Mode::RefusesParts(403, "AccessDenied"),
-            "right ListMultipartUploadParts",
+            "That needs ListMultipartUploadParts",
         ),
     ];
     for (script, mode, reason) in cases {

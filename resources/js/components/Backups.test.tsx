@@ -1352,7 +1352,8 @@ it.each<[string, Partial<SiteBackups>, string, string, string[]]>([
 
 it('says in plain words that the bucket refused a copy, and leaves other errors as they are', () => {
     const card = () => document.querySelector('[aria-labelledby="safety-title"]')!.textContent;
-    const reason = 'The key may not write to acme-files. Give it the right PutObject.';
+    const reason =
+        'The key may not write to acme-files. That needs PutObject. Let the key read, write, list and delete there.';
     showTab({ ...good, nights: weekOf('failed', { reason }) });
     expect(card()).toContain('The bucket refused the copy. Test its connection in Storage, then back up again.');
     expect(card()).toContain(reason);
@@ -1440,10 +1441,10 @@ it('names the bucket before it sends the first copy there', () => {
 });
 
 const rights = [
-    'The key may not write to acme-files. Give it the right PutObject.',
-    'The key may not read from acme-files. Give it the right GetObject.',
-    'The key may not list the uploads in acme-files. Give it the right ListMultipartUploadParts.',
-    'The key may not delete from acme-files. Give it the right AbortMultipartUpload.',
+    'The key may not write to acme-files. That needs PutObject. Let the key read, write, list and delete there.',
+    'The key may not read from acme-files. That needs GetObject. Let the key read, write, list and delete there.',
+    'The key may not list the uploads in acme-files. That needs ListMultipartUploadParts. Let the key read, write, list and delete there.',
+    'The key may not delete from acme-files. That needs AbortMultipartUpload. Let the key read, write, list and delete there.',
 ];
 
 /** Which places on the way of the open copy have a sign: a tick, or a cross where it stopped. */

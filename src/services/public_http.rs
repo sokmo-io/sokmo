@@ -252,7 +252,7 @@ pub fn gives_credentials(ip: IpAddr) -> bool {
 
 /// DigitalOcean answers a droplet that asks for a Space of its region with a private address. Only DigitalOcean can
 /// have a certificate for these names, so nothing else in that network gets a request.
-fn is_cloud_storage(name: &str) -> bool {
+pub(crate) fn is_cloud_storage(name: &str) -> bool {
     let name = name.trim_end_matches('.').to_ascii_lowercase();
     name.ends_with(".digitaloceanspaces.com")
 }
