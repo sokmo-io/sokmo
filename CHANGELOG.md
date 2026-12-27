@@ -12,6 +12,10 @@ menu item leads back to it. They see one page with two ways, Touch ID or a passk
 save the recovery codes, and go on to the page they asked for
 ([#984](https://github.com/sokmo-io/sokmo/issues/984)).
 
+**Appearance shows one chosen theme, and has a way back.** While the panel follows your device, only the theme that shows
+now is chosen, and the two that take turns are marked "Day" and "Night". Reset brings back the look Sokmo starts with.
+Your own themes stay, and Undo takes it back ([#985](https://github.com/sokmo-io/sokmo/issues/985)).
+
 **The first day with Sokmo is clearer.** Overview shows a server that needs a look, such as a full disk, also while the
 first steps are still there. The bars of an open server page follow each reading, and a new server says that it has not
 looked for updates yet instead of blaming apt ([#982](https://github.com/sokmo-io/sokmo/issues/982)).
