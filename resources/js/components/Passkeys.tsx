@@ -3,6 +3,7 @@ import { useForm } from '@inertiajs/react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 
 import { ActionBar } from '@/components/ActionBar';
+import { StatusPill } from '@/components/Badge';
 import { Button } from '@/components/Button';
 import { Card, CardHeader, CardBody } from '@/components/Card';
 import { Dialog } from '@/components/Dialog';
@@ -32,15 +33,16 @@ export function Passkeys({ keys, keepLast }: { keys: SavedPasskey[]; keepLast: b
     return (
         <Card as="section" aria-labelledby="passkeys-title">
             <CardHeader id="passkeys-title" title="Passkeys" icon="token" description={`${keys.length} of 10`}>
-                {keys.length > 0 && <span className="ml-auto text-xs text-success-fg">Two-factor sign-in on</span>}
+                {keys.length > 0 && <StatusPill tone="ok">Two-factor sign-in on</StatusPill>}
             </CardHeader>
             <CardBody className="flex flex-col gap-3 text-[12.5px]">
                 <p className="leading-relaxed text-fg-muted">
                     Use your fingerprint, face or device PIN to sign in without a password. A passkey also works as a
                     second step after your password.
+                    {keys.length > 1 && ' One of them is enough. Your browser decides which one it asks for first.'}
                 </p>
                 {keys.length > 0 && (
-                    <ul className="divide-y divide-line border-y border-line max-sm:-mx-4">
+                    <ul className="-mx-4 divide-y divide-line border-y border-line">
                         {keys.map((key) =>
                             !roomy ? (
                                 <li key={key.id}>
@@ -86,7 +88,10 @@ export function Passkeys({ keys, keepLast }: { keys: SavedPasskey[]; keepLast: b
                                     </SheetRow>
                                 </li>
                             ) : (
-                                <li key={key.id} className="flex flex-wrap items-center justify-between gap-2 py-3">
+                                <li
+                                    key={key.id}
+                                    className="flex flex-wrap items-center justify-between gap-2 px-4 py-3"
+                                >
                                     <div className="min-w-0">
                                         <p className="font-medium [overflow-wrap:anywhere]">{key.name}</p>
                                         <p className="mt-0.5 text-xs text-fg-muted">
@@ -229,7 +234,14 @@ function PasskeyDialog({ open, action, onClose }: { open: boolean; action: Actio
                         )}
                     </Field>
                 ) : (
-                    <Field label="Passkey name" error={form.errors.name}>
+                    <Field
+                        label="Passkey name"
+                        error={form.errors.name}
+                        hint={
+                            action.mode === 'add' &&
+                            'Your browser then asks where to save it: this device, a password manager, a phone or a security key.'
+                        }
+                    >
                         {({ id, describedBy, invalid }) => (
                             <TextInput
                                 id={id}

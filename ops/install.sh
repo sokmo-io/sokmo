@@ -603,6 +603,10 @@ ask() {
         ask_web_server "$(saved web_server "$answers")"
         gap
     fi
+    if [[ ! -L $app_dir/current ]]; then
+        note '' "Sokmo keeps its own data in PostgreSQL and looks after it. Your sites can use MySQL, MariaDB or PostgreSQL."
+        gap
+    fi
     yes_or_no "Install Sokmo ${version#v} now?" y || stopped_early
     asked=1
     trap - INT TERM HUP

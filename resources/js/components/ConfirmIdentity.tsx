@@ -14,6 +14,7 @@ import { answer, confirmWith, currentQuestion, subscribe, type Proof } from '@/l
 import type { Reason } from '@/lib/confirmReason';
 import { initials } from '@/lib/format';
 import { getPasskey, passkeyError, usePasskeySupport } from '@/lib/passkeys';
+import type { SavedPasskey } from '@/types/pages';
 
 type Method = 'passkey' | 'code' | 'password';
 
@@ -51,7 +52,7 @@ export function ConfirmIdentity() {
         <Dialog
             open={question !== null}
             onClose={() => question && answer(question.id, false)}
-            title={<Title last={!last?.reason.signIn} />}
+            title={<Title last={!last?.reason.signIn} first={last?.reason.newPasskey} />}
             description="Sokmo won’t ask again for 15 minutes."
             closeButton
             size="md"
@@ -65,16 +66,19 @@ export function ConfirmIdentity() {
 
 /** From another dialog this is the end of what was asked there, marked as in the removal of a site. A new passkey still
  * has its own step after this one. */
-function Title({ last }: { last: boolean }) {
+function Title({ last, first = false }: { last: boolean; first?: boolean }) {
     const next = useNextStep();
     return (
         <span className="flex items-center justify-between gap-3">
             Confirm it’s you
-            {next && last && (
+            {next && (last || first) && (
                 <span className="flex shrink-0 gap-1">
-                    <span className="sr-only">, the last step</span>
+                    <span className="sr-only">{first ? ', step 1 of 2' : ', the last step'}</span>
                     <i aria-hidden="true" className="h-[3px] w-6 rounded-[2px] bg-accent-fg" />
-                    <i aria-hidden="true" className="h-[3px] w-6 rounded-[2px] bg-accent-fg" />
+                    <i
+                        aria-hidden="true"
+                        className={cn('h-[3px] w-6 rounded-[2px]', first ? 'bg-line-strong' : 'bg-accent-fg')}
+                    />
                 </span>
             )}
         </span>
@@ -82,7 +86,7 @@ function Title({ last }: { last: boolean }) {
 }
 
 function ConfirmForm({ id, methods, reason, also }: { id: number; methods: string[]; reason: Reason; also: string[] }) {
-    const { auth } = usePage().props;
+    const { auth, passkeys } = usePage<{ passkeys?: SavedPasskey[] }>().props;
     const supported = usePasskeySupport();
     const ways = WAYS.filter((way) => methods.includes(way.method) && (way.method !== 'passkey' || supported));
     const [method, setMethod] = useState<Method>(() => {
@@ -132,7 +136,11 @@ function ConfirmForm({ id, methods, reason, also }: { id: number; methods: strin
         } catch (problem) {
             if (controller.signal.aborted) return;
             setBusy(false);
-            setError(passkeyError(problem));
+            setError(
+                reason.newPasskey && (problem as Error).name !== 'Error'
+                    ? 'No passkey was used. Try one you already have, or choose another way.'
+                    : passkeyError(problem),
+            );
         }
     }
 
@@ -190,10 +198,12 @@ function ConfirmForm({ id, methods, reason, also }: { id: number; methods: strin
                             >
                                 <Fingerprint size={20} />
                             </span>
-                            <p className="text-[12.5px] leading-[18px] text-pretty text-fg-2">
+                            <p className="min-w-0 text-[12.5px] leading-[18px] text-pretty text-fg-2 [overflow-wrap:anywhere]">
                                 {busy
                                     ? 'Answer the question of your device.'
-                                    : 'Use your fingerprint, your face or the PIN of your device.'}
+                                    : reason.newPasskey
+                                      ? `Use a passkey you already have${known(passkeys)}.`
+                                      : 'Use your fingerprint, your face or the PIN of your device.'}
                             </p>
                         </div>
                         {error && (
@@ -275,6 +285,12 @@ function ConfirmForm({ id, methods, reason, also }: { id: number; methods: strin
     );
 }
 
+/** Where to look for it, by the names that the person gave. */
+function known(passkeys: SavedPasskey[] = []) {
+    const names = passkeys.map(({ name }) => `“${name}”`);
+    return names.length > 0 && names.length < 4 ? `: ${names.join(' or ')}` : '';
+}
+
 /** The person on one side, what they asked for on the other, and the lock between them. */
 function Picture({
     name,
@@ -317,6 +333,9 @@ function Picture({
                 {[reason.text, ...also].map((text) => (
                     <p key={text}>{text}</p>
                 ))}
+                {reason.newPasskey && (
+                    <p className="text-[12.5px] font-normal text-fg-muted">You save the new one after this step.</p>
+                )}
             </div>
         </div>
     );

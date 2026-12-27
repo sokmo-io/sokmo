@@ -218,6 +218,11 @@ it('shows passkey details and protects the required last factor', () => {
     expect(button('Remove')?.disabled).toBe(true);
     expect(button('Rename')?.disabled).toBe(false);
     expect(button('Add a passkey')).toBeDefined();
+    expect(document.body.textContent).not.toContain('One of them is enough.');
+    const two = [1, 2].map((id) => ({ id, name: `Key ${id}`, created_at: '2026-12-20T12:00:00Z', last_used_at: null }));
+    act(() => root.render(<Passkeys keepLast keys={two} />));
+    expect(document.body.textContent).toContain('One of them is enough.');
+    expect(button('Remove')?.disabled).toBe(false);
 });
 
 it('uses native creation options and submits the named credential from the browser', async () => {
