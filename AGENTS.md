@@ -49,7 +49,7 @@ SOLID, DRY, KISS and clean code, as far as they make the next change easier and 
 - **One place for a rule.** Whether a site can have its first deploy is decided in `check_set_up` (`src/actions/deployments.rs`), and everything else asks it. Code that only looks alike may stay apart.
 - **Dependencies go one way.** Routes, handlers, actions, then models and services. `crates/sokmo-engine` knows nothing of the panel.
 - **Wrong states cannot be written.** Enums and types, such as `RestoreStatus` in `src/models/backup_restore.rs`, instead of texts, positions in a list or several flags.
-- **Derive, do not copy.** What follows from other state is calculated. The temporary address in `pages/Sites/Create.tsx` comes from the name and the server; only the choice to use it is saved.
+- **Derive, do not copy.** What follows from other state is calculated. The temporary address in `components/new-site/useNewSite.ts` comes from the name and the server; only the choice to use it is saved.
 - **An error is never a good answer.** What cannot be read is unknown: `has_commit` in `crates/sokmo-github/src/client.rs` fails for an answer that nobody knows. One failure does not stop unrelated work: `move_along` in `src/actions/backups.rs` logs it and goes on with the next backup.
 - **Small parts that fit together.** A tab, a dialog or a step can be read and tested alone, such as `hooks/useSurface.ts` below every dialog.
 - **No layer without a need.** No repositories, wrappers or options for a later day.
