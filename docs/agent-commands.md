@@ -50,12 +50,12 @@ The agent does not know which of these called. "Called by" says who does it in o
 | `site look <id> <path> <since>` | Panel | Nothing. It asks the app for the page and tries its database login. A PHP site that sleeps stays asleep | The path, the site and its account, not its files. No lock | Safe |
 | `site answer <id> <path>` | Panel, after a deploy or a change restarted the app | Nothing itself. The question can start the PHP of a site that sleeps | The same as `site look` | Safe |
 | `site owner <id>` | Panel, before a removal | Nothing, it only compares | `--owner` is required | Safe |
-| `site keys <id>` | Panel | The root-owned key file of the account, its shell and its SSH rule. When a key goes, it ends the sessions of the account and removes its crontab | A registered site. The version of the list, at most 50 keys and the form of each | Safe. A list older than the one here is left out without an error |
+| `site keys <id>` | Panel | The root-owned key file of the account, its shell and its SSH rule. When a key or a right goes from the account, it ends its sessions and removes its crontab. A key that another site of the same account still has stays | A registered site. The version of the list, at most 50 keys and the form of each | Safe. A list older than the one here is left out without an error |
 | `site pg-ca <id>`, `site database-ca <id>` | Panel | The certificate authority of the database in the site's `shared` folder, written as the site's user | A registered site. One certificate of at most 8 KiB that is an authority | Safe |
 | `site release <id> <folder> <task>` | Panel, in a deploy | What the task does, as the site's user in its sandbox | A registered PHP site. A task from a fixed list. The name of the folder. That no other task of the site runs. The main locks go before it runs | Runs again. A migration that ran has nothing left to do |
 | `site command <id> <folder>` | Panel, in a deploy | What the command does that somebody wrote for the site, as the site's user in its sandbox, for at most 10 minutes | The same, and the form of the text | **Not safe by itself.** It runs again, and only its author knows what that does |
 | `site try <id> <folder> <path>` | Panel, in a deploy | Starts a second PHP beside the live one, asks it for a page and ends it | A registered PHP site, the folder, the path and the free memory. Keeps the lock of the site | Safe, a new trial |
-| `site remove <id> [--drop-database]` | Panel | Units, web server file, keys, protection and folder of the site, and the account of its last site. Closes the database. `--drop-database` deletes it with its copies | A registered site, but files may be missing. With the option, the list of copies that a person agreed to, before anything stops and again before the delete. Another copy ends it | Safe. It goes on where it was cut off. Without the site it changes nothing and ends well |
+| `site remove <id> [--drop-database]` | Panel | Units, web server file, keys, protection and folder of the site, and the account of its last site. Closes a database on this server. `--drop-database` deletes it with its copies. For a database on another server the panel sends `revoke` there | A registered site, but files may be missing. With the option, the list of copies that a person agreed to, before anything stops and again before the delete. Another copy ends it | Safe. It goes on where it was cut off. Without the site it changes nothing and ends well |
 
 ## Units and journals of a site
 
@@ -66,7 +66,7 @@ The agent does not know which of these called. "Called by" says who does it in o
 | `unit <id> restart <part>` | Panel | Restarts them. `environment` is all that reads `.env`: PHP then only reloads its web part | The same | Restarts again. A worker first finishes its job |
 | `unit <id> reload <part>` | Panel, in a deploy | Reloads PHP. The only part is `web`, of a PHP site | The same | Reloads again. Requests go on |
 | `unit <id> is-active <part>` | Panel | Nothing, it reads | A registered site | Safe |
-| `journal <id> <kind> <lines> [json [<cursor>]]` | Panel | Nothing, it reads. A kind is `web`, `worker` or `scheduler` | A registered site. Only lines of its UID and units, and none from before the site. At most 2000 lines. The form of the cursor | Safe |
+| `journal <id> <kind> <lines> [json [<cursor>]]` | Panel | Nothing, it reads. A kind is `web`, `worker` or `scheduler` | A registered site. Only lines of its UID and units, and none from before the site when the agent knows when it began. At most 2000 lines. The form of the cursor | Safe |
 | `journal <id> <kind> <lines> follow [<cursor>]` | Panel | Nothing, it reads until the panel goes, at most 30 minutes | The same. The locks go before it waits | Safe, a second reader |
 
 ## Web server and protection
@@ -106,11 +106,11 @@ The JSON on standard input names one operation. Those for a site compare its nam
 | `revoke` | Panel | Closes the way in and the login. With `drop_database` it deletes the database and its copies | The mark. For a delete, the list of copies that a person agreed to, before anything closes | Safe. Without a grant it changes nothing and ends well |
 | `open` | Panel | Opens the port of a database program for one address, for 10 minutes. The program may restart when nobody uses it | Both addresses, that this server has its own one, that ufw is on, and that the program is here | Safe. The 10 minutes begin again |
 | `close` | Panel | Closes that port | Keeps the rule when a site comes the same way | Safe, no change |
-| `prove` | Panel | Opens one port for one private address, hands over a word there, and closes it. Waits up to 20 seconds | Two private addresses, a port from a fixed range, a word of 32 letters and digits, and that ufw is on | It waits again, and fails when nobody fetches the word |
-| `status` | Panel | Nothing, it reads, as the site's role | An active grant, before and after. No lock | Safe |
-| `failures` | Panel | Nothing, it reads the failed jobs, as the site's role | The same | Safe |
+| `prove` | Panel | Opens one port for one private address, hands over a word there, and closes it. Waits up to 20 seconds. When it is cut off, `db expire` closes the port after 10 minutes | Two private addresses, a port from a fixed range, a word of 32 letters and digits, and that ufw is on | It waits again, and fails when nobody fetches the word |
+| `status` | Panel | Nothing that stays. PostgreSQL gets a login with the rights of the site for the time of the question, valid for one minute. MySQL and MariaDB are read as root, but for the tables of the app | An active grant, before and after. No lock | Safe |
+| `failures` | Panel | The same, for the failed jobs | The same | Safe |
 | `add_login` | Panel | A login for a person or a tool, in PostgreSQL only, and its line in `pg_hba.conf` | An active grant, and the same as `db login <id> add`. When the line fails, the login goes again | **Refused.** The name exists already, and the login stays as it is |
-| `remove_login` | Panel | Removes that login and its line | A grant, and the mark on the login | Safe. Nothing is left to do |
+| `remove_login` | Panel | Removes that login and its line | A grant, and the mark on the login | Safe. When the first one was cut off, a line without a login can stay until the next change |
 
 ## Database programs
 
@@ -129,9 +129,9 @@ The JSON on standard input names one operation. Those for a site compare its nam
 |---|---|---|---|---|
 | `updates status` | Panel | Counts what waits again when packages changed, and saves the number. Installs nothing | No input. Keeps the old number while a look is at work | Safe |
 | `updates look` | `sokmo-updates.timer`, every 3 hours, and `configure` | Reads every package source, renews keys of sources that Sokmo set up, saves the result, and reloads PHP sites that an earlier refresh left | Waits for apt's daily work. A lock of its own | Safe |
-| `updates refresh` | The hook of apt, after each run of dpkg | Reloads PHP sites and restarts PHP workers that use replaced files. Counts what waits | Waits until dpkg is done. A lock of its own | Safe. Only what still uses old files moves |
+| `updates refresh` | The hook of apt, after each run of dpkg | Reloads PHP sites and restarts PHP workers that use replaced files or started while packages were installed. Counts what waits | Waits until dpkg is done. A lock of its own | Safe. Only what can still use old files moves |
 | `updates check` | `sokmo-changes.timer`, every 15 minutes | Saves what changed on the server since the last calm state | Waits until dpkg is done. A lock of its own | Safe |
-| `updates restart` | Panel | Like `updates refresh`, and also restarts services with replaced files. Never a database program | Refused while dpkg works, or while a refresh holds the lock for more than 20 seconds | Safe. Only what still uses old files moves |
+| `updates restart` | Panel | Like `updates refresh`, and also restarts services with replaced files. Never a database program | Refused while dpkg works, or while a refresh holds the lock for more than 20 seconds | Safe. Only what can still use old files moves |
 | `php status` | Panel | Nothing, it reads | No input. No lock | Safe |
 | `php usage` | Panel | The same count as `php count`, then it answers | A lock of its own | Safe. A request counts once |
 | `php count` | `sokmo-php-usage.timer`, every 5 minutes | Counts requests and refused requests, empties those logs, and gives PHP sites their share of the memory when one had to wait | Locks of its own. Leaves out a site that is busy | Safe |
