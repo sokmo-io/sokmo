@@ -2,8 +2,10 @@ import { useId, type ReactNode } from 'react';
 
 import { Card, CardHeader, CardBody } from '@/components/Card';
 import { ValidationMessage } from '@/components/Field';
-import { GitHub, Globe, Package, Server } from '@/components/icons';
-import { PartMark } from '@/components/icons/Chips';
+import { GitHub, Globe, Monitor, Package, Server } from '@/components/icons';
+import { PartMark, partName } from '@/components/icons/Chips';
+import { StatusMark } from '@/components/StatusLed';
+import type { ServerBuild } from '@/lib/findings';
 import type { BuildComposer, BuildsOn } from '@/types/models';
 
 import { BuildPlaces } from './BuildPlaces';
@@ -14,6 +16,8 @@ export function NewSiteBuild({
     onChange,
     suggested,
     refusal,
+    warning = null,
+    frontend,
     hasFile,
     buildsBranch,
     branch,
@@ -27,6 +31,10 @@ export function NewSiteBuild({
     suggested: BuildsOn;
     /** Why the server cannot build it. */
     refusal: string | null;
+    /** It can, and this is to know before. */
+    warning?: string | null;
+    /** What builds the JavaScript of the app there. */
+    frontend?: ServerBuild['frontend'];
     hasFile: boolean;
     /** Whether a push to the branch starts that file. Nothing when Sokmo cannot tell. */
     buildsBranch?: boolean | null;
@@ -37,6 +45,7 @@ export function NewSiteBuild({
     className?: string;
 }) {
     const id = useId();
+    const said = refusal ?? warning;
     return (
         <Card as="section" aria-labelledby={`${id}-title`} className={className}>
             <CardHeader id={`${id}-title`} title="Where it is built" icon="rocket" />
@@ -48,21 +57,28 @@ export function NewSiteBuild({
                     refused={refusal !== null}
                     hasFile={hasFile}
                     labelledBy={`${id}-title`}
-                    describedBy={error ? `${id}-error` : refusal ? `${id}-refusal` : undefined}
+                    describedBy={error ? `${id}-error` : said ? `${id}-refusal` : undefined}
                     invalid={Boolean(error)}
                 />
                 {error && <ValidationMessage id={`${id}-error`}>{error}</ValidationMessage>}
-                {value === 'server' && <AfterEachPush />}
+                {value === 'server' && <AfterEachPush frontend={Boolean(frontend)} />}
             </CardBody>
-            {refusal && (
+            {said && (
                 <p
                     id={`${id}-refusal`}
                     className="flex items-start gap-2.5 border-t border-line px-4 py-3 text-[12.5px] leading-[18px] text-fg-muted"
                 >
-                    <Server size={16} aria-hidden="true" className="mt-px shrink-0" />
-                    <span className="min-w-0 text-pretty [overflow-wrap:anywhere]">{refusal}</span>
+                    {warning ? (
+                        <span className="grid h-[18px] w-4 shrink-0 place-items-center">
+                            <StatusMark tone="warn" />
+                        </span>
+                    ) : (
+                        <Server size={16} aria-hidden="true" className="mt-px shrink-0" />
+                    )}
+                    <span className="min-w-0 text-pretty [overflow-wrap:anywhere]">{said}</span>
                 </p>
             )}
+            {value === 'server' && frontend && <FoundFrontend {...frontend} />}
             {value === 'server' && composer?.installs_first && (
                 <Fact icon={<PartMark part="composer" size={24} />} title="Composer">
                     New on {server}. Sokmo installs it with this site.
@@ -70,17 +86,27 @@ export function NewSiteBuild({
             )}
             {value === 'github' && !refusal && (
                 <Fact icon={<GitHub size={18} />} title={`GitHub builds, ${server} only gets the result`}>
-                    {!hasFile
-                        ? 'Sokmo wrote the build file for this app. Add it to your repository once.'
-                        : buildsBranch
-                          ? `Each push to ${branch} builds there, and Sokmo puts the result live.`
-                          : buildsBranch === false
-                            ? `Your build file does not build ${branch} yet. Add the branch to it.`
-                            : `Check that your build file builds ${branch}. Sokmo could not tell.`}
+                    {fileSays(hasFile, buildsBranch, branch)}
                 </Fact>
             )}
         </Card>
     );
+}
+
+function FoundFrontend({ library, manager, node }: NonNullable<ServerBuild['frontend']>) {
+    const parts = [library, manager].flatMap((part) => (part ? [partName(part)] : []));
+    return (
+        <Fact icon={<PartMark part={library ?? 'node'} size={20} />} title="Frontend">
+            Found: {[...parts, `Node.js ${node}`].join(', ')}
+        </Fact>
+    );
+}
+
+function fileSays(hasFile: boolean, buildsBranch: boolean | null | undefined, branch: string): string {
+    if (!hasFile) return 'Sokmo wrote the build file for this app. Add it to your repository once.';
+    if (buildsBranch) return `Each push to ${branch} builds there, and Sokmo puts the result live.`;
+    if (buildsBranch === false) return `Your build file does not build ${branch} yet. Add the branch to it.`;
+    return `Check that your build file builds ${branch}. Sokmo could not tell.`;
 }
 
 function Fact({ icon, title, children }: { icon: ReactNode; title: string; children: ReactNode }) {
@@ -104,17 +130,16 @@ function Fact({ icon, title, children }: { icon: ReactNode; title: string; child
     );
 }
 
-const stations = [
-    { name: 'Code', mark: GitHub },
-    { name: 'Packages', mark: Package },
-    { name: 'Live', mark: Globe },
-];
+const code = { name: 'Code', mark: GitHub };
+const packages = { name: 'Packages', mark: Package };
+const live = { name: 'Live', mark: Globe };
 
-function AfterEachPush() {
+function AfterEachPush({ frontend }: { frontend: boolean }) {
+    const stations = frontend ? [code, packages, { name: 'Frontend', mark: Monitor }, live] : [code, packages, live];
     return (
         <div className="rounded-lg border border-line bg-inset p-3 motion-safe:animate-fade-in">
             <p className="text-[12.5px] leading-[18px] text-fg-muted">After each push</p>
-            <ol className="mt-3 grid grid-cols-3">
+            <ol className="mt-3 grid auto-cols-fr grid-flow-col">
                 {stations.map(({ name, mark: Mark }) => (
                     <li
                         key={name}

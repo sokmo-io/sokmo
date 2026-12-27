@@ -4,11 +4,14 @@
 //! from the crate's `FakeHttpClient`, so the code below runs unchanged in tests.
 
 mod code;
+pub use code::CodeToBuild;
 pub mod compare;
 mod connection;
 pub use connection::Connection;
 mod discovery;
-pub use discovery::{BUILD_FILE, Catalog, Detection, FirstBuild, ONLY_THE_TOP};
+pub use discovery::{BUILD_FILE, Catalog, Detection, FirstBuild};
+mod on_a_server;
+pub use on_a_server::{ForAServer, ONLY_THE_TOP, ServerBuild};
 mod repositories;
 pub use repositories::{Repository, RepositoryLost};
 

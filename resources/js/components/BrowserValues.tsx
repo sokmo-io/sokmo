@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import { CopyButton } from '@/components/Actions';
 import { Badge } from '@/components/Badge';
 import { Button } from '@/components/Button';
+import { previewDeploy } from '@/components/deploy/DeployDialog';
 import { Banner } from '@/components/FormAlert';
 import { maybePrivate, soundsSecret } from '@/lib/envSecrets';
 import { formatNumber } from '@/lib/format';
@@ -12,9 +13,22 @@ import type { EnvKey, SiteDetail } from '@/types/models';
 const isForBrowser = (name: string) => name.startsWith('VITE_');
 
 /** Under the name of a key in the list. */
-export function BrowserMark({ entry: { key, type } }: { entry: EnvKey }) {
+export function BrowserMark({ entry: { key, type }, builtHere = false }: { entry: EnvKey; builtHere?: boolean }) {
     if (!isForBrowser(key)) return null;
     const secret = maybePrivate(key, type);
+    if (builtHere)
+        return (
+            <span className="mt-0.5 block font-sans">
+                <Badge
+                    tone={secret && type !== 'secret' ? 'warn' : 'neutral'}
+                    className="text-[11px] whitespace-normal"
+                >
+                    {type === 'secret'
+                        ? 'Secret, so it is not in the build'
+                        : 'In the build, every visitor can read it'}
+                </Badge>
+            </span>
+        );
     return (
         <span className="mt-0.5 block font-sans">
             <Badge tone={secret ? 'warn' : 'neutral'} className="text-[11px] whitespace-normal">
@@ -54,15 +68,71 @@ export function buildFileLines(names: string[]): string {
 const workflowsOnGitHub = (repository: string, branch: string) =>
     `https://github.com/${repository}/tree/${branch.split('/').map(encodeURIComponent).join('/')}/.github/workflows`;
 
+/** Who writes the values into the JavaScript: this server, GitHub, or a person who pushes the built files. */
+type Builder = 'here' | 'github' | 'person';
+
+function builderOf(site: SiteDetail): Builder {
+    if (site.builds_frontend) return 'here';
+    return site.builds_on === 'server' ? 'person' : 'github';
+}
+
+const leaveOut: Record<Builder, (them: string) => string> = {
+    here: () => 'Deploy again.',
+    github: (them) => `Take ${them} out of the build file and deploy again.`,
+    person: (them) => `Build the JavaScript without ${them} and deploy again.`,
+};
+
+interface Changed {
+    changed: string[];
+    /** Of these, the ones that are still in the environment, and the others. */
+    kept: string[];
+    removed: string[];
+}
+
+function WhatToDo({ builder, changed, kept, removed }: Changed & { builder: Builder }) {
+    const one = changed.length === 1;
+    if (builder === 'here')
+        return (
+            <p className="prose-width">
+                The JavaScript has the values from the build. A new build brings {one ? 'the change' : 'the changes'} to
+                the browser. Every visitor can read a value that begins with <Code>VITE_</Code>.
+            </p>
+        );
+    if (builder === 'person')
+        return (
+            <p className="prose-width">
+                This server builds no JavaScript. Change {one ? 'it' : <Names of={changed} />} where you run{' '}
+                <Code>npm run build</Code>, and push the new files.
+            </p>
+        );
+    return (
+        <p className="prose-width">
+            The build at GitHub does not see this page.{' '}
+            {kept.length > 0 && (
+                <>
+                    Put {one ? 'it' : <Names of={kept} />} into the build file, at the step that builds the
+                    JavaScript.{' '}
+                </>
+            )}
+            {removed.length > 0 && <>Take {one ? 'it' : <Names of={removed} />} out of the build file. </>}
+            {one
+                ? `The next build ${kept.length > 0 ? 'brings it to' : 'takes it out of'} the browser.`
+                : 'The next build brings the change to the browser.'}
+        </p>
+    );
+}
+
 interface NextBuildProps {
     site: SiteDetail;
     keys: EnvKey[];
     /** The keys that changed after the live release was built. A removed one has the type from before. */
     changed: EnvKey[];
+    /** Whether the reader can start a new build. */
+    canDeploy?: boolean;
 }
 
 /** A restart does not bring these values to the browser. Says what does, for the way this site is built. */
-export function NextBuild({ site, keys, changed: all }: NextBuildProps) {
+export function NextBuild({ site, keys, changed: all, canDeploy = false }: NextBuildProps) {
     const types = new Map(keys.map(({ key, type }) => [key, type]));
     // The mark warns about a private key that is still here. It has no place in a build file either.
     const isPrivate = ({ key, type }: EnvKey) => maybePrivate(key, types.get(key) ?? type);
@@ -72,8 +142,8 @@ export function NextBuild({ site, keys, changed: all }: NextBuildProps) {
     const exposed = all.filter((entry) => !types.has(entry.key) && isPrivate(entry)).map(({ key }) => key);
     const one = changed.length === 1;
     const them = exposed.length === 1 ? 'it' : 'them';
-    const onServer = site.builds_on === 'server';
-    const github = !onServer && site.repository && (
+    const builder = builderOf(site);
+    const github = builder === 'github' && site.repository && (
         <Button
             external
             newTab
@@ -82,6 +152,11 @@ export function NextBuild({ site, keys, changed: all }: NextBuildProps) {
             href={workflowsOnGitHub(site.repository, site.branch ?? 'main')}
         >
             Open GitHub
+        </Button>
+    );
+    const deploy = canDeploy && builder === 'here' && (
+        <Button size="sm" variant="default" onClick={() => previewDeploy(site.id)}>
+            Deploy
         </Button>
     );
     return (
@@ -94,12 +169,11 @@ export function NextBuild({ site, keys, changed: all }: NextBuildProps) {
                             <Names of={exposed} /> can still be in the live JavaScript
                         </>
                     }
-                    actions={changed.length === 0 && github}
+                    actions={changed.length === 0 && (deploy || github)}
                 >
                     <p className="prose-width">
-                        {onServer ? `Build the JavaScript without ${them}` : `Take ${them} out of the build file`} and
-                        deploy again. Visitors may have read {them}, so make {them === 'it' ? 'a new one' : 'new ones'}{' '}
-                        where you got {them}.
+                        {leaveOut[builder](them)} Visitors may have read {them}, so make{' '}
+                        {them === 'it' ? 'a new one' : 'new ones'} where you got {them}.
                     </p>
                 </Banner>
             )}
@@ -115,38 +189,18 @@ export function NextBuild({ site, keys, changed: all }: NextBuildProps) {
                         )
                     }
                     actions={
-                        github && (
+                        deploy ||
+                        (github && (
                             <>
                                 {kept.length > 0 && (
                                     <CopyButton size="sm" label="Copy the lines" value={buildFileLines(kept)} />
                                 )}
                                 {github}
                             </>
-                        )
+                        ))
                     }
                 >
-                    {onServer ? (
-                        <p className="prose-width">
-                            This server builds no JavaScript. Change {one ? 'it' : <Names of={changed} />} where you run{' '}
-                            <Code>npm run build</Code>, and push the new files.
-                        </p>
-                    ) : (
-                        <p className="prose-width">
-                            The build at GitHub does not see this page.{' '}
-                            {kept.length > 0 && (
-                                <>
-                                    Put {one ? 'it' : <Names of={kept} />} into the build file, at the step that builds
-                                    the JavaScript.{' '}
-                                </>
-                            )}
-                            {removed.length > 0 && (
-                                <>Take {one ? 'it' : <Names of={removed} />} out of the build file. </>
-                            )}
-                            {one
-                                ? `The next build ${kept.length > 0 ? 'brings it to' : 'takes it out of'} the browser.`
-                                : 'The next build brings the change to the browser.'}
-                        </p>
-                    )}
+                    <WhatToDo builder={builder} changed={changed} kept={kept} removed={removed} />
                 </Banner>
             )}
         </>

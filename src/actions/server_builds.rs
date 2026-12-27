@@ -15,20 +15,22 @@ use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::str::Uuid;
 use laravel::time::Timestamp;
-use sokmo_engine::build::{BUILD_AGENT, BuildReport, LEAST_MEMORY, LogLine, MEMORY};
+use sokmo_engine::build::{BuildReport, LogLine, MEMORY};
 use sokmo_engine::job::{JobAnswer, JobProblem, JobState, JobStatus, JobStep};
 use sokmo_engine::php::extensions::{Extension, ExtensionKind};
 
+use super::build_frontends::{self, FRONTEND_STEPS};
+use super::build_memory::{last_peak, memory_limit};
 use super::deploy_news::{self, Stopped};
 use super::deployments::{self, Actor, NotSetUp, SiteBusy};
 use super::php_versions::{self, News};
 use super::{agent_updates, log_sources};
 use crate::jobs::{BuildSite, ChangeComposer, RunDeployment};
 use crate::models::{
-    AuditLog, BuildState, BuildTrouble, BuildsOn, Deployment, DeploymentStatus, DeploymentStep, NextPush, Release,
-    Runtime, Server, ServerComposer, ServerMetric, Site, SiteBuild, StepStatus, Trigger, TroubleCode, User,
+    AuditLog, BuildState, BuildTrouble, BuildsOn, Deployment, DeploymentStatus, DeploymentStep, FoundFrontend,
+    NextPush, Release, Runtime, Server, ServerComposer, Site, SiteBuild, StepStatus, Trigger, TroubleCode, User,
 };
-use crate::services::github::GitHub;
+use crate::services::github::{CodeToBuild, GitHub};
 use crate::services::jobs::{self, Next};
 use crate::services::remote::{Connection, Remote};
 use crate::support::redact::Redactor;
@@ -42,7 +44,6 @@ pub const BUILD_STEPS: [(&str, &str); 4] = [
     ("build_pack", "Check and pack"),
 ];
 
-const MIB: i64 = 1024 * 1024;
 /// How long a server may be busy with something else before a build no longer waits for it.
 pub(super) const WAIT_MINUTES: i64 = 120;
 /// How far the clocks of GitHub and of the panel may be apart.
@@ -62,72 +63,37 @@ pub fn builds_here(site: &Site) -> bool {
     site.builds_on == BuildsOn::Server && site.runtime == Runtime::Php
 }
 
-/// Why this server cannot build now.
-pub fn cannot_build(server: &Server) -> Option<String> {
+/// Why this server cannot build now. An app with a frontend needs a newer agent than the others.
+pub fn cannot_build(server: &Server, frontend: bool) -> Option<String> {
     if let Some(newer) = server.newer_agent() {
         return Some(newer);
     }
-    let (major, minor, patch) = BUILD_AGENT;
-    (!log_sources::has_agent(server, BUILD_AGENT)).then(|| {
+    let needed @ (major, minor, patch) = build_frontends::agent_for(frontend);
+    (!log_sources::has_agent(server, needed)).then(|| {
+        let what = if frontend {
+            "build an app with a frontend"
+        } else {
+            "build"
+        };
         format!(
-            "{} needs sokmo-agent {major}.{minor}.{patch} to build. Update it on the server page.",
+            "{} needs sokmo-agent {major}.{minor}.{patch} to {what}. Update it on the server page.",
             server.name
         )
     })
 }
 
-/// What a server has, in MiB.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Memory {
-    pub total: Option<u32>,
-    pub free: Option<u32>,
-    pub swap: Option<u32>,
-}
-
-impl Memory {
-    pub async fn of(server_id: u64) -> laravel::Result<Self> {
-        let reading = ServerMetric::query()
-            .filter(ServerMetric::server_id.eq(server_id) & ServerMetric::mem_total_bytes.is_not_null())
-            .order_by(ServerMetric::captured_at.desc())
-            .first()
-            .await?;
-        let mib = |bytes: Option<i64>| bytes.and_then(|bytes| u32::try_from(bytes / MIB).ok());
-        Ok(reading.map_or_else(Self::default, |reading| Self {
-            total: mib(reading.mem_total_bytes),
-            free: mib(reading.mem_available_bytes),
-            swap: mib(reading.swap_total_bytes),
-        }))
-    }
-
-    /// Never more than the server has, with room for its sites beside it.
-    pub fn suggested(self) -> u32 {
-        let most = self.total.map_or(MEMORY, |total| total / 5 * 3);
-        MEMORY.min(most).max(LEAST_MEMORY)
-    }
-
-    /// The most a person may choose.
-    pub fn most(self) -> u32 {
-        let all = self.total.unwrap_or(4096).saturating_add(self.swap.unwrap_or_default());
-        all.clamp(LEAST_MEMORY, 4096)
-    }
-}
-
-/// What a build of the site may use now.
-pub async fn memory_limit(site: &Site) -> laravel::Result<u32> {
-    match site.build_memory_mib.and_then(|chosen| u32::try_from(chosen).ok()) {
-        Some(chosen) => Ok(chosen),
-        None => Ok(Memory::of(site.server_id).await?.suggested()),
-    }
-}
-
-/// The most memory that the last build of the site used, when it went well.
-pub async fn last_peak(site_id: u64) -> laravel::Result<Option<i32>> {
-    Ok(SiteBuild::query()
-        .filter(SiteBuild::site_id.eq(site_id) & SiteBuild::state.eq(BuildState::Built))
+/// When the server began with the build that made this release.
+pub async fn sent_at(release_id: u64) -> laravel::Result<Option<Timestamp>> {
+    let deployments = Deployment::query()
+        .filter(Deployment::release_id.eq(release_id))
+        .pluck(Deployment::id)
+        .await?;
+    let build = SiteBuild::query()
+        .filter(SiteBuild::deployment_id.is_in(deployments) & SiteBuild::state.eq(BuildState::Built))
         .order_by(SiteBuild::id.desc())
         .first()
-        .await?
-        .and_then(|build| build.peak_mib))
+        .await?;
+    Ok(build.and_then(|build| build.sent_at))
 }
 
 // A push arrives.
@@ -596,16 +562,7 @@ async fn place(server: &Server, mut site: Site, want: Want<'_>) -> laravel::Resu
         actor: want.actor.name(),
     })
     .await?;
-    let first = 1 - i16::try_from(BUILD_STEPS.len())?;
-    for (position, (key, label)) in (first..).zip(BUILD_STEPS) {
-        create!(deployment.steps() {
-            position,
-            key,
-            label,
-            command: "",
-        })
-        .await?;
-    }
+    build_frontends::place_steps(&deployment, build_frontends::has_one(&site)).await?;
     deployments::add_steps(server, &site, &deployment).await?;
     let build = create!(SiteBuild {
         deployment_id: deployment.id,
@@ -718,13 +675,14 @@ impl End {
     }
 }
 
-fn trouble(code: TroubleCode, text: impl Into<String>) -> BuildTrouble {
+pub(super) fn trouble(code: TroubleCode, text: impl Into<String>) -> BuildTrouble {
     BuildTrouble {
         code,
         text: text.into(),
         missing: Vec::new(),
         needed_mib: None,
         free_mib: None,
+        said: None,
     }
 }
 
@@ -813,6 +771,44 @@ pub(super) fn no_agent_answer(server: &Server) -> String {
     )
 }
 
+/// Updates the agent when it is too old for the build. The inner error is what a person reads.
+async fn agent_for_it(connection: &Connection, server: &mut Server, frontend: bool) -> Result<(), String> {
+    let needed = build_frontends::agent_for(frontend);
+    match Box::pin(agent_updates::keep_current_now(connection, server, needed)).await {
+        Ok(Some(has)) if has >= needed => Ok(()),
+        Ok(_) => Err(cannot_build(server, frontend)
+            .unwrap_or_else(|| format!("{} did not say which agent it has. Try again.", server.name))),
+        // Every later build of the server waits behind this one.
+        Err(error) => {
+            tracing::warn!(server_id = server.id, %error, "could not check the agent for a build");
+            Err(no_agent_answer(server))
+        }
+    }
+}
+
+/// The code of a commit, for a server whose agent can build it. The link ends after five minutes, so nothing slow comes
+/// after it. It is never saved and never logged.
+async fn code_for(
+    connection: &Connection,
+    github: &GitHub,
+    site: &Site,
+    server: &mut Server,
+    sha: &str,
+) -> Result<CodeToBuild, (TroubleCode, String)> {
+    let old_agent = |text| (TroubleCode::Server, text);
+    let no_code = |error| (TroubleCode::Code, format!("GitHub did not give the code. {error}"));
+    agent_for_it(connection, server, build_frontends::has_one(site))
+        .await
+        .map_err(old_agent)?;
+    let code = github.code_to_build(site, sha).await.map_err(no_code)?;
+    if !code.builds_a_frontend() || cannot_build(server, true).is_none() {
+        return Ok(code);
+    }
+    // The first commit with a frontend. A new agent can take longer than the link lives.
+    agent_for_it(connection, server, true).await.map_err(old_agent)?;
+    github.code_to_build(site, sha).await.map_err(no_code)
+}
+
 /// The inner error is how the build ended, and what it has to be for that. Nothing runs on the server then.
 async fn send(
     remote: &dyn Remote,
@@ -832,37 +828,21 @@ async fn send(
             return not_sent(TroubleCode::Server, text);
         }
     };
-    let has = match Box::pin(agent_updates::keep_current_now(&connection, &mut server, BUILD_AGENT)).await {
-        Ok(has) => has,
-        // Every later build of the server waits behind this one.
-        Err(error) => {
-            tracing::warn!(build_id = build.id, %error, "could not check the agent for a build");
-            return not_sent(TroubleCode::Server, no_agent_answer(&server));
-        }
-    };
-    if has.is_none_or(|has| has < BUILD_AGENT) {
-        let text = cannot_build(&server)
-            .unwrap_or_else(|| format!("{} did not say which agent it has. Try again.", server.name));
-        return not_sent(TroubleCode::Server, text);
-    }
-    // The link ends after five minutes, so nothing slow comes after it. It is never saved and never logged.
-    let code = match github.archive_url(site, &release.sha).await {
+    let code = match Box::pin(code_for(&connection, github, site, &mut server, &release.sha)).await {
         Ok(code) => code,
-        Err(error) => {
-            let text = format!("GitHub did not give the code. {error}");
-            return not_sent(TroubleCode::Code, text);
-        }
+        Err((code, text)) => return not_sent(code, text),
     };
-    let Some((job, memory_mib)) = claim(build, release.id).await? else {
+    let Some((job, site, memory_mib)) = claim(build, release.id, code.frontend.as_ref()).await? else {
         return Ok(Ok(Next::Ask));
     };
     let request = jobs::build(
         &job.to_string(),
-        site,
+        &site,
         deployment.build_commands.as_deref(),
-        code.expose(),
+        code.link.expose(),
         memory_mib.try_into().unwrap_or(MEMORY),
         last_peak(site.id).await?.and_then(|peak| peak.try_into().ok()),
+        build_frontends::request(&site, deployment).await?,
     );
     let failed = |code, text: String| Ok(Err((Of::Job(job), End::failed(code, text))));
     let refused = |error: laravel::Error| {
@@ -904,15 +884,19 @@ async fn send(
 }
 
 /// Takes the build for this worker. Its job is saved before it is sent: after a lost connection, the ID is
-/// how the panel finds it. `None` when it is no longer this build's turn, or its commit has a successor. Returns the
-/// memory too, because a push that took its place can have changed it. The server's row is locked, as for a change of
-/// Composer: only one of the two can begin.
-async fn claim(build: &SiteBuild, release_id: u64) -> laravel::Result<Option<(Uuid, i32)>> {
+/// how the panel finds it. `None` when it is no longer this build's turn, or its commit has a successor. Returns the site
+/// and the memory too, because a push that took its place can have changed them, and what the code says about its
+/// frontend. The server's row is locked, as for a change of Composer: only one of the two can begin.
+async fn claim(
+    build: &SiteBuild,
+    release_id: u64,
+    frontend: Option<&FoundFrontend>,
+) -> laravel::Result<Option<(Uuid, Site, i32)>> {
     let job: Uuid = laravel::str::uuid7();
     let mine = || SiteBuild::query().filter(SiteBuild::id.eq(build.id) & SiteBuild::job_id.eq(job));
     let claimed = db::transaction(async |_| {
         Server::query().lock_for_update().find_or_fail(build.server_id).await?;
-        let site = Site::query().lock_for_update().find_or_fail(build.site_id).await?;
+        let mut site = Site::query().lock_for_update().find_or_fail(build.site_id).await?;
         let mut deployment = Deployment::find_or_fail(build.deployment_id).await?;
         let overtaken = site.next_push.is_some() && of_a_push(&deployment);
         if deployment.release_id != release_id || overtaken || site.removing() || !its_turn(build).await? {
@@ -938,7 +922,10 @@ async fn claim(build: &SiteBuild, release_id: u64) -> laravel::Result<Option<(Uu
             started_at: Some(now),
         })
         .await?;
-        Ok(Some((job, SiteBuild::find_or_fail(build.id).await?.memory_mib)))
+        if let Some(found) = frontend {
+            Box::pin(build_frontends::learn(&mut site, build.id, &deployment, found)).await?;
+        }
+        Ok(Some((job, site, SiteBuild::find_or_fail(build.id).await?.memory_mib)))
     })
     .await;
     match claimed {
@@ -1081,6 +1068,9 @@ async fn note(
         told = true;
     }
     let ended = Box::pin(settle(build.id, Of::Job(job), end)).await?;
+    if ended {
+        build_frontends::tell_of_no_lock_file(&build, site, status.build.as_ref()).await?;
+    }
     if ended && !told {
         let at = step_key(status.step).filter(|_| status.state != JobState::Succeeded);
         let last = at.unwrap_or(BUILD_STEPS[3].0);
@@ -1128,7 +1118,7 @@ async fn add_lines(build: &SiteBuild, job: Uuid, from: i64, next: i64, lines: &[
         if update!(read { log_next: next }).await? == 0 {
             return Ok(false);
         }
-        for (key, _) in BUILD_STEPS {
+        for (key, _) in BUILD_STEPS.into_iter().chain(FRONTEND_STEPS) {
             let text: String = lines
                 .iter()
                 .filter(|line| step_key(line.step) == Some(key))
@@ -1142,6 +1132,15 @@ async fn add_lines(build: &SiteBuild, job: Uuid, from: i64, next: i64, lines: &[
         Ok(true)
     })
     .await
+}
+
+/// Adds a line to one step, when it does not have it yet.
+pub(super) async fn say_in(deployment_id: u64, key: &str, line: &str) -> laravel::Result<()> {
+    let steps = build_steps(deployment_id).await?;
+    match steps.iter().find(|step| step.key == key) {
+        Some(step) if !step.output.contains(line) => add_output(deployment_id, key, &format!("{line}\n")).await,
+        _ => Ok(()),
+    }
 }
 
 async fn add_output(deployment_id: u64, key: &str, text: &str) -> laravel::Result<()> {
@@ -1171,6 +1170,8 @@ fn step_key(step: JobStep) -> Option<&'static str> {
         JobStep::Starting | JobStep::GettingCode => "build_code",
         JobStep::InstallingPackages | JobStep::GettingComposer => "build_packages",
         JobStep::PreparingApp => "build_prepare",
+        JobStep::InstallingFrontend => "build_node",
+        JobStep::BuildingFrontend => "build_frontend",
         JobStep::PackingRelease => "build_pack",
         _ => return None,
     })
@@ -1236,7 +1237,7 @@ async fn note_progress(build: &SiteBuild, job: Uuid, status: &JobStatus) -> lara
     .await
 }
 
-async fn build_steps(deployment_id: u64) -> laravel::Result<Vec<DeploymentStep>> {
+pub(super) async fn build_steps(deployment_id: u64) -> laravel::Result<Vec<DeploymentStep>> {
     DeploymentStep::query()
         .filter(DeploymentStep::deployment_id.eq(deployment_id) & DeploymentStep::position.le(0))
         .order_by(DeploymentStep::position)
@@ -1281,6 +1282,9 @@ fn explain(status: &JobStatus, build: &SiteBuild, site: &Site, server: &Server) 
             "The build ended, and the server did not say why.",
         );
     };
+    if let Some(trouble) = build_frontends::trouble(problem, report) {
+        return trouble;
+    }
     let (code, text) = match problem {
         JobProblem::MemoryLimit => (
             TroubleCode::Memory,
@@ -1353,7 +1357,6 @@ fn explain(status: &JobStatus, build: &SiteBuild, site: &Site, server: &Server) 
             "composer.lock does not fit composer.json. Run composer update on your computer and push both files."
                 .to_owned(),
         ),
-        JobProblem::NeedsNode => (TroubleCode::Node, problem.message_for_build().to_owned()),
         JobProblem::NotLaravel => (
             TroubleCode::App,
             "The code is not a Laravel app with its files at the top.".to_owned(),

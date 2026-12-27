@@ -4,13 +4,16 @@ use laravel::prelude::*;
 use laravel::str::Uuid;
 use laravel::validation::{InvalidInput, invalid};
 use serde::Serialize;
+use sokmo_engine::build::frontend::FRONTEND_MEMORY;
+use sokmo_engine::job::JobProblem;
 use sokmo_engine::php::extensions::Extension;
 
-use crate::actions::build_settings;
+use crate::actions::build_memory::Memory;
 use crate::actions::deployments::{Actor, NotSetUp, ReleaseChanged, SiteBusy};
 use crate::actions::php_extensions::Ask;
 use crate::actions::php_versions;
-use crate::actions::server_builds::{self, Help, Memory};
+use crate::actions::server_builds::{self, Help};
+use crate::actions::{build_frontends, build_settings};
 use crate::http::handlers::deployments;
 use crate::models::{
     BuildState, BuildTrouble, Deployment, DeploymentPolicy, Release, Server, Site, SiteBuild, SitePolicy, Trigger,
@@ -182,10 +185,26 @@ impl DeploymentBuild {
 }
 
 fn offer(trouble: &BuildTrouble, had: i32, site: &Site, memory: Memory) -> Option<Offer> {
+    match trouble.said {
+        Some(JobProblem::NeedsNode) => return Some(Offer::Again),
+        // The sign-in of the site is for Composer.
+        Some(JobProblem::FrontendSignIn) => return Some(Offer::Github),
+        // The text says what to change first.
+        Some(JobProblem::NodeVersion | JobProblem::NodeLibrary) => return None,
+        _ => {}
+    }
     Some(match trouble.code {
         TroubleCode::Memory => {
             let had = u32::try_from(had).unwrap_or_default();
-            let more = (had * 2).min(memory.most());
+            // Twice as much is more than most servers have, when it was 1 GB.
+            let more = if had < FRONTEND_MEMORY && build_frontends::has_one(site) {
+                FRONTEND_MEMORY
+            } else if had >= FRONTEND_MEMORY {
+                had / 2 * 3
+            } else {
+                had * 2
+            };
+            let more = more.min(memory.most());
             if more <= had {
                 return Some(Offer::Github);
             }

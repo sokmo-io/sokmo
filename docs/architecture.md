@@ -22,7 +22,7 @@
             └─▶ webhook to Sokmo ─▶ deploy job
 ```
 
-A Laravel PHP site without Node.js can be built on its own server instead. The push then starts a job of the agent there, and
+A Laravel PHP site, also one with a JavaScript frontend, can be built on its own server instead. The push then starts a job of the agent there, and
 the deploy takes the release that it packed: [decision 0036](decisions/0036-builds-on-the-server.md).
 
 ## Server access

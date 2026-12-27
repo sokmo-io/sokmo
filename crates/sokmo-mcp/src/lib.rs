@@ -41,18 +41,19 @@ pub use audit::{AuditEntry, AuditError, AuditOutcome, AuditSink};
 pub use auth::{TokenVerifier, VerifyError};
 pub use http::{McpBody, McpConfig, McpService};
 pub use panel::{
-    AppCommand, AppLog, AppPhp, ApplyTuning, Arrival, ArrivalWay, BackupState, Backups, BranchList, Build, BuildState,
-    BuildWorkflow, BuildsOn, Caller, ChangedBefore, CommandResult, ConnectCommand, Daemon, DaemonKind, DaemonRestarted,
-    DatabaseChoice, DatabaseKindChoice, DatabaseQueued, DeployLog, Deployment, DeploymentStarted, DeploymentStatus,
-    DeploymentStep, DnsRecord, DnsStatus, EnvKey, EnvList, EnvSaved, EnvType, EnvValue, FailedJob, FailedStore,
-    FailureKind, FolderApp, Found, HealthCheck, InstalledProgram, JobOrigin, JobRetried, LastBuild, MAX_APP_LOG_LINES,
-    MeasurementStatus, Member, MemberList, MemberRole, MetricPoint, MetricsSnapshot, MetricsWindow, NewServer, NewSite,
-    PanelApi, PanelError, Protection, ProtectionFiles, ProtectionLimit, ProtectionMode, Provider, QueueCounts,
-    QueueDriver, QueueState, QueueStatus, Release, Repository, RepositoryApp, RepositoryList, Runtime,
-    SecurityAccepted, SecurityThing, Server, ServerDatabase, ServerInstall, ServerList, ServerMetrics, ServerSecurity,
-    ServerStatus, ServerTuning, SetArrival, SetBuild, SetEnv, SetProtection, SetVisitors, Site, SiteChange,
-    SiteCreated, SiteList, SiteSetup, SiteState, SiteStatus, StepStatus, StoppedDatabase, StopsAt, Trigger, TunedSite,
-    TuningChoice, TuningRun, VisitorAnswer, VisitorChoice, VisitorQuestion, Visitors, WebServer, WrongDnsRecord,
+    AppCommand, AppLog, AppPhp, ApplyTuning, Arrival, ArrivalWay, BackupState, Backups, BranchList, Build,
+    BuildFrontend, BuildState, BuildWorkflow, BuildsOn, Caller, ChangedBefore, ChosenManager, CommandResult,
+    ConnectCommand, Daemon, DaemonKind, DaemonRestarted, DatabaseChoice, DatabaseKindChoice, DatabaseQueued, DeployLog,
+    Deployment, DeploymentStarted, DeploymentStatus, DeploymentStep, DnsRecord, DnsStatus, EnvKey, EnvList, EnvSaved,
+    EnvType, EnvValue, FailedJob, FailedStore, FailureKind, FolderApp, Found, HealthCheck, InstalledProgram, JobOrigin,
+    JobRetried, LastBuild, MAX_APP_LOG_LINES, MeasurementStatus, Member, MemberList, MemberRole, MetricPoint,
+    MetricsSnapshot, MetricsWindow, NewServer, NewSite, PanelApi, PanelError, Protection, ProtectionFiles,
+    ProtectionLimit, ProtectionMode, Provider, QueueCounts, QueueDriver, QueueState, QueueStatus, Release, Repository,
+    RepositoryApp, RepositoryList, Runtime, SecurityAccepted, SecurityThing, Server, ServerDatabase, ServerInstall,
+    ServerList, ServerMetrics, ServerSecurity, ServerStatus, ServerTuning, SetArrival, SetBuild, SetEnv, SetProtection,
+    SetVisitors, Site, SiteChange, SiteCreated, SiteList, SiteSetup, SiteState, SiteStatus, StepStatus,
+    StoppedDatabase, StopsAt, Trigger, TunedSite, TuningChoice, TuningRun, VisitorAnswer, VisitorChoice,
+    VisitorQuestion, Visitors, WebServer, WrongDnsRecord,
 };
 pub use scope::{ParseScopeError, Scope, authorize};
 pub use server::{FORBIDDEN, SokmoMcp};

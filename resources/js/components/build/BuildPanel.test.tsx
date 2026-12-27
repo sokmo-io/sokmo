@@ -34,6 +34,9 @@ const none = { value: null, suggestion: null, custom: false };
 const build: SiteBuild = {
     builds_on: 'server',
     refusal: null,
+    frontend: null,
+    frontend_refusal: null,
+    too_small: null,
     commands: {
         install: { value: 'composer install', suggestion: 'composer install', custom: false },
         before_live: none,
@@ -118,6 +121,27 @@ it('saves only what changed, all in one', async () => {
     expect(fields()[1].value).toBe('');
     expect(text()).not.toContain('It is too long.');
     expect(onDirty).toHaveBeenLastCalledWith(false);
+});
+
+it('says before the switch that a server cannot build a frontend, or has little memory for it', async () => {
+    const small = 'This app needs 1 GB of memory to build. fra-app-1 has 1 GB in all, and your sites use a part of it.';
+    const old = 'fra-app-1 needs sokmo-agent 0.19.0 to build an app with a frontend.';
+    const github = { builds_on: 'github' as const, frontend_refusal: old, too_small: small };
+    await show(github);
+    expect(text()).not.toContain('needs sokmo-agent');
+    expect(radio('server').disabled).toBe(false);
+    // The branch says that the app has one, although no build read it yet.
+    const frontend = { library: 'react', node: '26', manager: 'npm' };
+    panelJson.mockResolvedValue({ workflow: true, server_build: { possible: true, reason: null, frontend } });
+    act(() => root.unmount());
+    root = createRoot(document.body.appendChild(document.createElement('div')));
+    await show(github);
+    expect(text()).toContain(old);
+    expect(radio('server').disabled).toBe(true);
+    // Too little memory is a warning. A person may know better.
+    await show({ ...github, frontend_refusal: null });
+    expect(text()).toContain(small);
+    expect(radio('server').disabled).toBe(false);
 });
 
 it('says what a failed command leaves live', async () => {

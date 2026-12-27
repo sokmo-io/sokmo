@@ -202,6 +202,7 @@ async fn deploys(closed: &mut Closed) -> laravel::Result<()> {
         missing: Vec::new(),
         needed_mib: None,
         free_mib: None,
+        said: None,
     };
     update!(SiteBuild::query().filter(SiteBuild::state.is_in(BuildState::OPEN)) {
         state: BuildState::Failed,

@@ -65,7 +65,7 @@ pub async fn newest() -> Option<String> {
 pub async fn change(user: &User, server: &Server, wanted: Wanted<'_>) -> laravel::Result<()> {
     db::transaction(async |_| {
         let server = Server::query().lock_for_update().find_or_fail(server.id).await?;
-        if let Some(reason) = php_versions::away(&server).or_else(|| server_builds::cannot_build(&server)) {
+        if let Some(reason) = php_versions::away(&server).or_else(|| server_builds::cannot_build(&server, false)) {
             invalid!(composer => reason);
         }
         let Some(mut row) = of(server.id).await? else {
@@ -242,7 +242,7 @@ async fn send(remote: &dyn Remote, row: &ServerComposer, mut server: Server) -> 
         }
     };
     if has.is_none_or(|has| has < BUILD_AGENT) {
-        let reason = server_builds::cannot_build(&server)
+        let reason = server_builds::cannot_build(&server, false)
             .unwrap_or_else(|| format!("{} did not say which agent it has. Try again.", server.name));
         return Ok(Err((None, reason)));
     }

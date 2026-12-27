@@ -9,6 +9,7 @@ use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::protection::Check;
 use sokmo_engine::{DomainTrouble, ProvisionOutcome};
 
+use crate::actions::build_frontends::FRONTEND_STEPS;
 use crate::actions::deployments::{AFTER_LIVE, BEFORE_LIVE, DEPLOY_STEPS, ROLLBACK_STEPS, TRY_NEW};
 use crate::actions::domain_way::Told;
 use crate::actions::panel_updates;
@@ -1234,6 +1235,7 @@ fn step_label(key: &str) -> String {
         .chain(DEPLOY_STEPS.iter())
         .chain(ROLLBACK_STEPS.iter())
         .chain(BUILD_STEPS.iter())
+        .chain(FRONTEND_STEPS.iter())
         .chain([&TRY_NEW, &BEFORE_LIVE, &AFTER_LIVE])
         .find(|(step, _)| *step == key)
         .map(|(_, label)| (*label).to_owned())

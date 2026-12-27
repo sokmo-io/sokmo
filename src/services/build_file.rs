@@ -6,7 +6,9 @@
 use sokmo_engine::php::PhpVersion;
 
 use crate::models::Runtime;
-use crate::services::recognise::{PackageManager, Project};
+use sokmo_engine::build::PackageManager;
+
+use crate::services::recognise::Project;
 
 const PHP: &str = include_str!("../../ops/github-actions/deploy-php.yml");
 const RUST: &str = include_str!("../../ops/github-actions/deploy-rust.yml");
@@ -172,9 +174,16 @@ fn no_frontend(file: &mut Lines, runtime: Runtime) {
 }
 
 fn frontend(file: &mut Lines, project: &Project) {
-    let locked = project.assets.as_ref().is_none_or(|assets| assets.locked);
-    let named = project.assets.as_ref().is_some_and(|assets| assets.named);
     let manager = project.package_manager.value.unwrap_or(PackageManager::Npm);
+    let locked = project
+        .assets
+        .as_ref()
+        .is_none_or(|assets| assets.lock_of(manager).is_some());
+    let named = project
+        .assets
+        .as_ref()
+        .and_then(|assets| assets.manager.as_ref())
+        .is_some_and(|manager| manager.file == "package.json");
     let (before, cache, install) = match (manager, locked) {
         (PackageManager::Npm, true) => (String::new(), Some("npm"), "npm ci"),
         (PackageManager::Npm, false) => (String::new(), None, "npm install"),
@@ -239,12 +248,7 @@ fn frontend(file: &mut Lines, project: &Project) {
     );
     file.swap(INSTALL, &format!("                  {install}\n"));
     if manager != PackageManager::Npm {
-        let program = match manager {
-            PackageManager::Npm => "npm",
-            PackageManager::Pnpm => "pnpm",
-            PackageManager::Yarn => "yarn",
-            PackageManager::Bun => "bun",
-        };
+        let program = manager.name();
         file.swap(RUN, &format!("{program} run \"$NPM_BUILD_SCRIPT\""));
         file.swap(
             "Did npm run build write it?",

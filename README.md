@@ -22,7 +22,7 @@ Applications run as systemd services behind Nginx or Caddy, without containers. 
 ## Features
 
 - **Servers:** setup of existing servers and new DigitalOcean droplets, with key-only SSH, a firewall and fail2ban
-- **Deployments:** [builds on your own server](docs/builds.md) for Laravel (PHP) without a frontend build, or with GitHub Actions, health checks and automatic rollback
+- **Deployments:** [builds on your own server](docs/builds.md) for Laravel (PHP), also with a React, Vue or Svelte frontend, or with GitHub Actions, health checks and automatic rollback
 - **Sites:** logs, environment variables, queue workers, scheduled tasks, PHP settings and SSH access
 - **Databases:** PostgreSQL, MySQL or MariaDB, on the application server or a separate database server
 - **[Backups](docs/backups.md):** encryption on the server, storage in your own S3-compatible bucket and weekly restore tests

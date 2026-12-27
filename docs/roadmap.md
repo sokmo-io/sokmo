@@ -22,7 +22,7 @@
 - Work that keeps running on the server when the panel is away ([#172](https://github.com/sokmo-io/sokmo/issues/172))
 - Monitoring: CPU, memory and disk, plus `/up` alerts
 - MySQL and MariaDB beside PostgreSQL ([#50](https://github.com/sokmo-io/sokmo/issues/50))
-- Builds of Laravel PHP apps on their own server, without a workflow file (the first part of [#39](https://github.com/sokmo-io/sokmo/issues/39))
+- Builds of Laravel PHP apps on their own server, without a workflow file, also with a React, Vue or Svelte frontend ([#39](https://github.com/sokmo-io/sokmo/issues/39), [#1082](https://github.com/sokmo-io/sokmo/issues/1082))
 - When a site is down: what changed before it ([#457](https://github.com/sokmo-io/sokmo/issues/457)), and what is in each deploy ([#458](https://github.com/sokmo-io/sokmo/issues/458))
 - What visitors see at the IP address of a server, or at a domain without a site (the first part of [#459](https://github.com/sokmo-io/sokmo/issues/459))
 - Site logs as one live stream, instead of asking the server every few seconds ([#294](https://github.com/sokmo-io/sokmo/issues/294))
@@ -40,7 +40,6 @@
 - Redis for the queue, cache and sessions of apps that use it, such as those with Horizon ([#49](https://github.com/sokmo-io/sokmo/issues/49))
 - Uploaded files in the backups, not only the database ([#265](https://github.com/sokmo-io/sokmo/issues/265))
 - Bring an existing app in step by step ([#454](https://github.com/sokmo-io/sokmo/issues/454)), from any Git address with a deploy key and a Webhook URL ([#287](https://github.com/sokmo-io/sokmo/issues/287))
-- Builds on the server for apps with a frontend build ([#39](https://github.com/sokmo-io/sokmo/issues/39))
 - An address with HTTPS for each site before its real domain points at the server ([#41](https://github.com/sokmo-io/sokmo/issues/41))
 - Move a site to another server ([#455](https://github.com/sokmo-io/sokmo/issues/455))
 - A plain answer when something breaks: which service stopped ([#253](https://github.com/sokmo-io/sokmo/issues/253)), and what uses the memory and the disk ([#211](https://github.com/sokmo-io/sokmo/issues/211))

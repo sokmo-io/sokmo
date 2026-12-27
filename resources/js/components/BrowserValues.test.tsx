@@ -97,6 +97,20 @@ describe('a value that waits for the next build', () => {
         expect(rust).toContain('The build at GitHub does not see this page.');
     });
 
+    it('asks for a new build when the server makes the JavaScript', () => {
+        const here = { builds_on: 'server', builds_frontend: true };
+        const text = show(here, ['VITE_API_URL', 'VITE_API_TOKEN'], ['VITE_API_URL']);
+        expect(text).toContain('A new build brings the change to the browser.');
+        expect(text).toContain('Every visitor can read a value that begins with VITE_.');
+        expect(text).toContain('In the build, every visitor can read it');
+        expect(text).toContain('Secret, so it is not in the build');
+        expect(text).not.toContain('builds no JavaScript');
+        const deploy = vi.fn();
+        window.addEventListener('sokmo:preview-deploy', deploy, { once: true });
+        act(() => [...document.querySelectorAll('button')].find((one) => one.textContent === 'Deploy')!.click());
+        expect(deploy).toHaveBeenCalledOnce();
+    });
+
     it('sends nobody to GitHub when the server builds', () => {
         const text = show({ builds_on: 'server' }, ['VITE_API_URL'], ['VITE_API_URL']);
         expect(text).toContain('builds no JavaScript');

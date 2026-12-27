@@ -5,14 +5,18 @@ use laravel::inertia;
 use laravel::prelude::*;
 use laravel::str::Uuid;
 use laravel::time::Timestamp;
-use laravel::validation::Sometimes;
+use laravel::validation::{Sometimes, invalid};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use sokmo_engine::build::INSTALL;
 
+use crate::actions::build_frontends::{FRONTEND_STEPS, MANAGERS};
+use crate::actions::build_memory::{self, Memory};
 use crate::actions::build_settings::{self, Changes};
-use crate::actions::server_builds::{self, Memory};
-use crate::actions::{deployments, server_composers};
+use crate::actions::frontend_choice::FrontendChanges;
+use crate::actions::server_builds;
+use crate::actions::{build_frontends, deployments, server_composers};
+use crate::http::resources::SiteFrontend;
 use crate::models::{BuildsOn, NextPush, Runtime, Server, ServerComposer, Site, SitePolicy, User, short_sha};
 
 #[laravel::input]
@@ -29,6 +33,14 @@ pub struct NewBuildSettings {
     pub after_live: Sometimes<Option<String>>,
     #[validate(max_length(32768))]
     pub composer_auth: Sometimes<Option<String>>,
+    #[validate(max_length(8))]
+    pub node: Sometimes<Option<String>>,
+    #[validate(max_length(8))]
+    pub package_manager: Sometimes<Option<String>>,
+    #[validate(max_length(8192))]
+    pub frontend_install: Sometimes<Option<String>>,
+    #[validate(max_length(8192))]
+    pub frontend_build: Sometimes<Option<String>>,
 }
 
 pub async fn update(
@@ -38,6 +50,14 @@ pub async fn update(
 ) -> laravel::Result<Redirect> {
     let before = site.builds_on;
     let waited = site.next_push.is_some();
+    let manager = match input.package_manager.present() {
+        None => Sometimes::Missing,
+        Some(None) => Sometimes::Present(None),
+        Some(Some(name)) => match MANAGERS.into_iter().find(|manager| manager.name() == name) {
+            Some(manager) => Sometimes::Present(Some(manager)),
+            None => invalid!(package_manager => "Choose npm, pnpm, Yarn or Bun."),
+        },
+    };
     let changes = Changes {
         builds_on: input.builds_on,
         memory_mib: input.memory_mib,
@@ -45,6 +65,12 @@ pub async fn update(
         before_live: input.before_live,
         after_live: input.after_live,
         composer_auth: input.composer_auth,
+        frontend: FrontendChanges {
+            node: input.node,
+            manager,
+            install: input.frontend_install,
+            build: input.frontend_build,
+        },
     };
     let site = Box::pin(build_settings::save(&user, &site, changes)).await?;
     let message = match site.builds_on {
@@ -84,6 +110,12 @@ pub struct SiteBuildSettings {
     builds_on: BuildsOn,
     refusal: Option<String>,
     commands: Commands,
+    /// `None` for an app without one, and while GitHub Actions builds it.
+    frontend: Option<SiteFrontend>,
+    /// Why this server cannot build an app with a frontend, for a site whose app nobody read yet.
+    frontend_refusal: Option<String>,
+    /// It can, and has too little memory for it.
+    too_small: Option<String>,
     /// The sign-in itself never leaves the panel.
     has_composer_auth: bool,
     memory: BuildMemory,
@@ -140,6 +172,12 @@ struct LastBuild {
     steps: Map<String, Value>,
 }
 
+impl LastBuild {
+    fn made_a_frontend(&self) -> bool {
+        self.steps.contains_key(FRONTEND_STEPS[1].0)
+    }
+}
+
 #[derive(db::FromRow)]
 struct LastRow {
     deployment_id: Uuid,
@@ -168,7 +206,9 @@ impl SiteBuildSettings {
             .map(|own| (**own).clone())
             .unwrap_or_default();
         let memory = Memory::of(server.id).await?;
-        let refusal = build_settings::refusal(server, site.runtime);
+        let found = build_frontends::found(site).await?;
+        let has_frontend = found.as_ref().is_some_and(|found| found.builds);
+        let refusal = build_settings::refusal(server, site.runtime, has_frontend);
         let composer = match &refusal {
             Some(_) => None,
             None => Some(BuildComposer::of(
@@ -176,20 +216,27 @@ impl SiteBuildSettings {
                 server_composers::newest().await.as_deref(),
             )),
         };
+        let last = last_builds(site.id).await?;
+        // A build that went well knows more than a rule.
+        let worked = last.iter().any(LastBuild::made_a_frontend);
         Ok(Some(Self {
             builds_on: site.builds_on,
             refusal,
+            frontend_refusal: server_builds::cannot_build(server, true),
+            too_small: build_memory::too_small(server, memory).filter(|_| !worked),
             commands: Commands {
                 install: Command::of(own.install, Some(INSTALL), can_manage),
                 before_live: Command::of(own.before_live, None, can_manage),
                 after_live: Command::of(own.after_live, None, can_manage),
             },
+            frontend: SiteFrontend::of(found.as_ref(), &own.frontend, can_manage)
+                .filter(|_| found.is_some() || server_builds::builds_here(site)),
             has_composer_auth: site.composer_auth.is_some(),
             memory: BuildMemory {
-                limit_mib: server_builds::memory_limit(site).await?,
-                suggested_mib: memory.suggested(),
+                limit_mib: memory.limit(site.build_memory_mib, has_frontend),
+                suggested_mib: memory.suggested(has_frontend),
                 custom: site.build_memory_mib.is_some(),
-                peak_mib: server_builds::last_peak(site.id).await?,
+                peak_mib: build_memory::last_peak(site.id).await?,
                 free_mib: memory.free,
             },
             waiting_push: site.next_push.as_ref().map(|push| NextPush {
@@ -199,7 +246,7 @@ impl SiteBuildSettings {
             }),
             tries_first: deployments::tries_first(server, site),
             composer,
-            last: last_builds(site.id).await?,
+            last,
         }))
     }
 }

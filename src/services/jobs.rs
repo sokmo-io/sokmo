@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use laravel::time::{Dates, Timestamp, ToSpan};
-use sokmo_engine::build::{self, BuildWork, LogPart};
+use sokmo_engine::build::{self, BuildWork, Frontend, LogPart};
 use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::job::{self, JOB_AGENT, JobAnswer, JobLimits, JobProblem, JobRequest, JobWork, Upload};
 use sokmo_engine::known::Unread;
@@ -186,7 +186,7 @@ pub fn change_php(
 }
 
 /// The job that builds a release of the site from the code at this address, which ends after a few minutes.
-/// `used_mib` is what the last build needed.
+/// `used_mib` is what the last build needed. Without a `frontend` the server installs no Node.js.
 pub fn build(
     id: &str,
     site: &Site,
@@ -194,6 +194,7 @@ pub fn build(
     code: &str,
     memory_mib: u32,
     used_mib: Option<u32>,
+    frontend: Option<Frontend>,
 ) -> JobRequest {
     JobRequest {
         id: id.to_owned(),
@@ -204,7 +205,7 @@ pub fn build(
             sign_in: site.composer_auth.as_deref().cloned(),
             install: commands.and_then(|commands| commands.install.clone()),
             used_mib,
-            frontend: None,
+            frontend,
         }),
         limits: JobLimits {
             memory_mib,

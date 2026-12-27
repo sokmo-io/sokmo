@@ -23,7 +23,7 @@ use crate::server_builds::{
 };
 use crate::support::SignsIn as _;
 
-async fn someone(team: &Team, role: TeamRole) -> laravel::Result<User> {
+pub async fn someone(team: &Team, role: TeamRole) -> laravel::Result<User> {
     let mut user = User::factory().create().await?;
     user.teams().attach((team, joined!(Membership { role }))).await?;
     update!(user {
@@ -33,7 +33,7 @@ async fn someone(team: &Team, role: TeamRole) -> laravel::Result<User> {
     Ok(user)
 }
 
-async fn save(app: &Application, user: &User, site: &Site, body: Value) -> TestResponse {
+pub async fn save(app: &Application, user: &User, site: &Site, body: Value) -> TestResponse {
     app.put(format!("/sites/{}/build", site.public_id))
         .acting_as(user)
         .json(body)
@@ -621,7 +621,7 @@ async fn a_warning_after_going_live_is_on_the_page_of_the_deploy(app: Applicatio
 }
 
 /// An agent's call, and what it got.
-async fn call(app: &Application, token: &str, tool: &str, arguments: Value) -> Value {
+pub async fn call(app: &Application, token: &str, tool: &str, arguments: Value) -> Value {
     let call = json!({
         "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": tool, "arguments": arguments }
     });
@@ -699,6 +699,28 @@ async fn an_agent_reads_and_sets_the_build_and_starts_one(app: Application) -> l
     Ok(())
 }
 
+/// GitHub answers for a Laravel app with these scripts in its `package.json`.
+fn holds(app: &Application, site: &Site, scripts: Value, lock: u64) {
+    let (_, http) = github(app);
+    let token = r#"{"token":"ghs_test","expires_at":"2026-12-25T12:00:00Z"}"#;
+    http.always("/access_tokens", 201, token);
+    let repository = json!({
+        "full_name": site.repository, "private": true, "default_branch": "main",
+        "pushed_at": "2026-12-19T00:00:00Z", "owner": { "type": "Organization" },
+    });
+    let catalog = json!({ "total_count": 1, "repositories": [repository] });
+    http.always("/installation/repositories", 200, catalog.to_string());
+    // The last rule that fits wins.
+    let files = [("composer.json", 90), ("package.json", 90), ("composer.lock", lock)]
+        .map(|(name, size)| json!({ "type": "file", "name": name, "size": size }));
+    http.always("/contents", 200, json!(files).to_string());
+    http.always("/contents/.github", 404, "");
+    let composer = json!({ "require": { "php": "^8.3", "laravel/framework": "^13.0" } });
+    http.always("/contents/composer.json", 200, composer.to_string());
+    http.always("/contents/composer.lock", 200, "{}");
+    http.always("/contents/package.json", 200, json!({ "scripts": scripts }).to_string());
+}
+
 /// What a new site may not choose, a site that is there may not either.
 #[laravel::test]
 async fn a_site_moves_to_its_server_only_when_that_can_build_it(app: Application) -> laravel::Result<()> {
@@ -710,50 +732,34 @@ async fn a_site_moves_to_its_server_only_when_that_can_build_it(app: Application
     })
     .await?;
     let admin = AccessToken::issue(&user, "agent", TokenScope::Admin).await?.plain_text;
-    let holds = |scripts: Value, lock: u64| {
-        let (_, http) = github(&app);
-        let token = r#"{"token":"ghs_test","expires_at":"2026-12-25T12:00:00Z"}"#;
-        http.always("/access_tokens", 201, token);
-        let repository = json!({
-            "full_name": site.repository, "private": true, "default_branch": "main",
-            "pushed_at": "2026-12-19T00:00:00Z", "owner": { "type": "Organization" },
-        });
-        let catalog = json!({ "total_count": 1, "repositories": [repository] });
-        http.always("/installation/repositories", 200, catalog.to_string());
-        // The last rule that fits wins.
-        let files = [("composer.json", 90), ("package.json", 90), ("composer.lock", lock)]
-            .map(|(name, size)| json!({ "type": "file", "name": name, "size": size }));
-        http.always("/contents", 200, json!(files).to_string());
-        http.always("/contents/.github", 404, "");
-        let composer = json!({ "require": { "php": "^8.3", "laravel/framework": "^13.0" } });
-        http.always("/contents/composer.json", 200, composer.to_string());
-        http.always("/contents/composer.lock", 200, "{}");
-        http.always("/contents/package.json", 200, json!({ "scripts": scripts }).to_string());
-    };
     let branch = format!("/sites/{}/branch?branch={}", site.public_id, site.branch);
     let known = async || app.get(&branch).acting_as(&user).await.json()["server_build"]["possible"].clone();
 
     // Its lock file is too large to read, and has nothing to do with it.
-    holds(json!({ "build": "vite build" }), 2_000_000);
-    assert_eq!(known().await, false);
+    holds(&app, &site, json!({ "build": "vite build" }), 2_000_000);
+    assert_eq!(known().await, true);
+    // Its frontend needs a newer agent than the app itself.
     let refused = save(&app, &user, &site, json!({ "builds_on": "server" })).await;
     let said = refused.json()["errors"]["build"][0]
         .as_str()
         .unwrap_or_default()
         .to_owned();
-    assert!(said.contains("Node.js"), "{said}");
+    assert!(
+        said.contains("needs sokmo-agent 0.19.0 to build an app with a frontend"),
+        "{said}"
+    );
     let wish = json!({ "site_id": site.id, "builds_on": "server" });
     let told = call(&app, &admin, "set_build", wish.clone()).await;
     assert!(
         told["content"][0]["text"]
             .as_str()
             .unwrap_or_default()
-            .contains("Node.js"),
+            .contains("0.19.0"),
         "{told}"
     );
     assert_eq!(Site::find_or_fail(site.id).await?.builds_on, BuildsOn::Github);
 
-    holds(json!({ "lint": "eslint", "build": " " }), 90);
+    holds(&app, &site, json!({ "lint": "eslint", "build": " " }), 90);
     assert_eq!(known().await, true);
     let told = call(&app, &admin, "set_build", wish).await;
     assert_eq!(told["structuredContent"]["builds_on"], "server", "{told}");
@@ -770,6 +776,27 @@ async fn a_site_moves_to_its_server_only_when_that_can_build_it(app: Application
         .await
         .assert_redirect();
     assert_eq!(Site::find_or_fail(site.id).await?.builds_on, BuildsOn::Server);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_site_with_a_frontend_moves_to_a_server_with_the_new_agent(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (user, team) = team().await?;
+    let mut site = shop(&team).await?;
+    update!(site {
+        builds_on: BuildsOn::Github
+    })
+    .await?;
+    on_agent(site.server_id, "0.19.0").await?;
+    holds(&app, &site, json!({ "build": "vite build" }), 90);
+    save(&app, &user, &site, json!({ "builds_on": "server" }))
+        .await
+        .assert_redirect();
+    let moved = Site::find_or_fail(site.id).await?;
+    assert_eq!(moved.builds_on, BuildsOn::Server);
+    // The page has it from the same answer.
+    assert!(moved.frontend_found.as_ref().unwrap().builds);
     Ok(())
 }
 

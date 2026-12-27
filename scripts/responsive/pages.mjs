@@ -327,6 +327,7 @@ function browserValues(site) {
         state('php', names.slice(0, 1)),
         state('rust', names, { runtime: 'rust' }),
         state('server', [long], { builds_on: 'server' }),
+        state('built-here', names, { builds_on: 'server', builds_frontend: true }),
         state('30', many),
         // One is still there, one was taken out, and so was a secret.
         state('removed', ['VITE_API_URL', 'VITE_OLD_ADDRESS', 'VITE_STRIPE_SECRET'], {}, ['VITE_API_URL']),

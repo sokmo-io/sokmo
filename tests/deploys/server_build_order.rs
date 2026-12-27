@@ -36,6 +36,7 @@ fn commands(before_live: &str) -> Option<BuildCommands> {
         install: Some(format!("{before_live} --install")),
         before_live: Some(before_live.to_owned()),
         after_live: None,
+        ..BuildCommands::default()
     })
 }
 
@@ -747,7 +748,7 @@ async fn a_push_counts_for_the_repository_with_the_number_of_the_site(app: Appli
     ] });
     http.respond(201, token.to_string());
     http.redirect(302, "https://codeload.example/x");
-    hub.archive_url(&site, FIRST).await?;
+    hub.code_to_build(&site, FIRST).await?;
     let requests = http.requests();
     let asked: Value = serde_json::from_slice(requests[0].body.as_ref().unwrap())?;
     assert_eq!(

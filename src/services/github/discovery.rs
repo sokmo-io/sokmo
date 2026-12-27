@@ -4,10 +4,10 @@ use sokmo_engine::php::PhpVersion;
 use sokmo_github::webhook::{Account, Conclusion, WorkflowRun};
 use sokmo_github::{AccessibleRepository, AppAuth, GitObject, MOST_TEXT, RepoName, Secret, TokenRequest, TreeEntry};
 
-use super::{GitHub, GitHubApp, NotConnected, RunBuild, github_error, too_slow};
+use super::{ForAServer, GitHub, GitHubApp, NotConnected, RunBuild, ServerBuild, github_error, too_slow};
 use crate::actions::failed_builds::FailedRun;
 use crate::actions::php_versions::today;
-use crate::models::{Release, Runtime, Site};
+use crate::models::{FoundFrontend, Release, Runtime, Site};
 use crate::services::build_file::{Build, build_file, program_of};
 use crate::services::recognise::{
     self, Answer, Apps, COMPOSER, COMPOSER_LOCK, EXAMPLE, Entry, Files, Found, Kind, Php, Project, Repository,
@@ -57,42 +57,6 @@ pub struct FirstBuild {
     pub run: Option<WorkflowRun>,
     /// What that run made, when it ended well.
     pub build: RunBuild,
-}
-
-#[derive(Default, Serialize)]
-pub struct ServerBuild {
-    pub possible: bool,
-    /// Why not.
-    pub reason: Option<&'static str>,
-}
-
-pub const ONLY_THE_TOP: &str = "For now, a server can only build an app at the top of its repository.";
-
-impl ServerBuild {
-    fn of(source: &Branch<'_>, detected: &Detection) -> Self {
-        let laravel = detected.runtime == Some(Runtime::Php);
-        let reason = match &detected.project {
-            None => "Sokmo could not read the repository.",
-            _ if !laravel => "Only a Laravel PHP app can be built on its server.",
-            _ if !source.folder.is_empty() => ONLY_THE_TOP,
-            Some(project) if project.unread.iter().any(|file| file == "package.json") => {
-                "Sokmo could not read package.json, so it does not know whether the app needs Node.js."
-            }
-            Some(project) if project.builds_a_frontend() => {
-                "This app has a build script in package.json, and a server cannot run Node.js for it yet."
-            }
-            Some(_) => {
-                return Self {
-                    possible: true,
-                    reason: None,
-                };
-            }
-        };
-        Self {
-            possible: false,
-            reason: Some(reason),
-        }
-    }
 }
 
 #[derive(Serialize)]
@@ -395,7 +359,7 @@ impl GitHub {
         };
         let (detected, workflow) = tokio::join!(read, self.workflow_in_time(&token, &repo, branch));
         let mut detected = detected.with(workflow);
-        detected.server_build = ServerBuild::of(&source, &detected);
+        detected.server_build = ServerBuild::of(source.folder.is_empty(), &detected);
         // Sokmo cannot build from a folder yet.
         Ok(if source.folder.is_empty() {
             detected.with_build_files(name, branch)
@@ -510,17 +474,39 @@ impl GitHub {
         };
         let read = recognise::read(&source).await;
         let mut found = read.map(|files| detect(&files)).unwrap_or_default();
-        found.server_build = ServerBuild::of(&source, &found);
+        found.server_build = ServerBuild::of(source.folder.is_empty(), &found);
         found
     }
 
-    /// Why the app of a site cannot be built on a server, as far as GitHub answers in time.
-    pub async fn server_refusal(&self, site: &Site) -> Option<&'static str> {
+    /// What a build of a site on a server would find, as far as GitHub answers in time.
+    pub async fn for_a_server(&self, site: &Site) -> ForAServer {
         let read = async {
             let (repo, token) = self.source(site.team_id, &site.repository).await.ok()?;
-            self.top(&token, &repo, &site.branch).await.server_refusal()
+            let found = self.top(&token, &repo, &site.branch).await;
+            Some(ForAServer {
+                refusal: found.server_refusal(),
+                frontend: found.project.and_then(|project| project.assets),
+            })
         };
-        tokio::time::timeout(recognise::TIME * 2, read).await.ok()?
+        let read = tokio::time::timeout(recognise::TIME * 2, read).await;
+        read.ok().flatten().unwrap_or_default()
+    }
+
+    /// What builds the frontend at a branch or a commit.
+    pub(super) async fn frontend_at(
+        &self,
+        token: &Secret,
+        repo: &RepoName,
+        reference: &str,
+    ) -> laravel::Result<FoundFrontend> {
+        let source = Branch {
+            github: self,
+            token,
+            repo,
+            branch: reference,
+            folder: Vec::new(),
+        };
+        recognise::read_frontend(&source).await
     }
 
     /// The names in the example file on the branch of a site that only a person knows. `None` without a file to

@@ -12,12 +12,21 @@ export const TRUST =
 export function buildRefusal(detection: Detection | undefined, server: ServerOption | undefined): string | null {
     const app = detection?.server_build;
     if (app && !app.possible) return app.reason ?? 'This app cannot build on its server yet.';
-    return server?.build_problem ?? null;
+    return server?.build_problem ?? (app?.frontend && server?.frontend_refusal) ?? null;
+}
+
+/** What to know before a build of its frontend on this server. A person can still choose the server. */
+export function buildWarning(detection: Detection | undefined, server: ServerOption | undefined): string | null {
+    if (buildRefusal(detection, server) || !detection?.server_build?.frontend) return null;
+    return server?.too_small ?? null;
 }
 
 /** A repository with a build file goes on with it. */
 export function suggestedPlace(detection: Detection | undefined, server: ServerOption | undefined): BuildsOn {
-    return detection?.server_build?.possible && detection.workflow === false && !buildRefusal(detection, server)
+    return detection?.server_build?.possible &&
+        detection.workflow === false &&
+        !buildRefusal(detection, server) &&
+        !buildWarning(detection, server)
         ? 'server'
         : 'github';
 }

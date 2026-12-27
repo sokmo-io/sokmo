@@ -12,6 +12,7 @@ import { OpenRow, PlainRow } from '@/components/PhoneRows';
 import { Picker } from '@/components/Picker';
 import { useRoomy } from '@/hooks/useWide';
 import { newFileOnGitHub } from '@/lib/buildFile';
+import type { ServerBuild } from '@/lib/findings';
 import { panelJson } from '@/lib/panelHttp';
 import { siteTabHref } from '@/lib/siteParts';
 import { checkPath } from '@/lib/validate';
@@ -27,7 +28,7 @@ export interface BranchBuild {
     /** Without a workflow: the one to add, written for the app on that branch. */
     build_file?: string | null;
     /** Whether a server can build the app. Nothing when Sokmo did not read it. */
-    server_build?: { possible: boolean; reason: string | null } | null;
+    server_build?: ServerBuild | null;
 }
 
 /** Which branch a site deploys and where Sokmo looks whether it is healthy. */

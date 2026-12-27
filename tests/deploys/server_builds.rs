@@ -738,7 +738,7 @@ async fn a_failed_build_says_why_and_what_to_press(app: Application) -> laravel:
             json!({ "problem": "needs_node" }),
             "getting_code",
             "node",
-            json!({ "kind": "github" }),
+            json!({ "kind": "again" }),
         ),
         (
             json!({ "problem": "lock_mismatch" }),

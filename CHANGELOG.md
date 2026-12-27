@@ -7,6 +7,13 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**A Laravel app with a React, Vue or Svelte frontend builds on its own server.** Such an app no longer needs GitHub
+Actions. Sokmo reads the Node.js version and the package manager from your code, and takes Node.js 26 and npm when it
+finds nothing. You can change both, and the two commands, in **Settings → Build**. The deploy page shows the two new
+steps with their times, and a failed build says the one thing to do. Values that begin with `VITE_` go into the build,
+and the Environment page says which ones every visitor can read. The server needs sokmo-agent 0.19.0 and 1 GB of
+memory for a build ([#1082](https://github.com/sokmo-io/sokmo/issues/1082)).
+
 **The installer says what its PostgreSQL is for.** It is for Sokmo's own data. Sites can use MySQL, MariaDB or PostgreSQL.
 
 **Adding a passkey says that the old one comes first.** "Confirm it's you" names the passkeys that you have, and that the

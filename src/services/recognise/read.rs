@@ -178,7 +178,7 @@ pub async fn read_again(repository: &impl Repository) -> laravel::Result<Files> 
 }
 
 /// A folder ends with `/`.
-fn names(entries: Vec<Entry>) -> Vec<String> {
+pub(super) fn names(entries: Vec<Entry>) -> Vec<String> {
     let names = entries.into_iter().map(|entry| {
         let end = if entry.folder { "/" } else { "" };
         entry.name + end

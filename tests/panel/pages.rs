@@ -363,6 +363,7 @@ async fn the_sites_pages_list_and_show_sites(app: Application) -> laravel::Resul
                 // The demo server still works over root.
                 .has("php_problem")
                 .has("build_problem")
+                .has("frontend_refusal")
                 .equals("composer", serde_json::Value::Null)
                 .has("users_refusal")
                 .has("taken_names")
@@ -394,6 +395,7 @@ async fn the_sites_pages_list_and_show_sites(app: Application) -> laravel::Resul
                 .equals("branch", "main")
                 .equals("runtime", "rust")
                 .equals("builds_on", "github")
+                .equals("builds_frontend", false)
                 .equals("binary_name", "shop")
                 .equals("port", 8001)
                 .equals("health_path", "/up")

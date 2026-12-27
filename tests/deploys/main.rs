@@ -12,6 +12,8 @@ mod deployments_index;
 mod expire_drafts;
 mod failed_builds;
 mod first_builds;
+mod frontend_builds;
+mod frontend_settings;
 mod github;
 mod missed_builds;
 mod next_build;

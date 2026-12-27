@@ -48,10 +48,12 @@ interface EnvironmentRowProps {
     /** The value of a setting that needs no hiding. */
     plain?: string;
     canManage: boolean;
+    /** The server of the site makes its JavaScript, with these values. */
+    builtHere: boolean;
     onEdit: () => void;
 }
 
-function EnvironmentRow({ siteId, entry, plain, canManage, onEdit }: EnvironmentRowProps) {
+function EnvironmentRow({ siteId, entry, plain, canManage, builtHere, onEdit }: EnvironmentRowProps) {
     const [revealed, setValue] = useState<string | null>(null);
     const [pending, setPending] = useState(false);
     const [animate, setAnimate] = useState(false);
@@ -142,7 +144,7 @@ function EnvironmentRow({ siteId, entry, plain, canManage, onEdit }: Environment
                     />
                 )}
                 {entry.key}
-                <BrowserMark entry={entry} />
+                <BrowserMark entry={entry} builtHere={builtHere} />
             </Cell>
             <Cell className="flex @max-[36rem]:row-start-2 @max-[36rem]:self-start">
                 <span
@@ -552,6 +554,7 @@ export function EnvironmentPanel({
                                 entry={entry}
                                 plain={plain?.values[entry.key]}
                                 canManage={canManage}
+                                builtHere={Boolean(site.builds_frontend)}
                                 onEdit={() => edit(entry.key)}
                             />
                         ))}
@@ -707,7 +710,7 @@ export function EnvironmentPanel({
                 </Banner>
             )}
 
-            <NextBuild site={site} keys={keys} changed={nextBuild} />
+            <NextBuild site={site} keys={keys} changed={nextBuild} canDeploy={canManage} />
 
             {inventory}
 

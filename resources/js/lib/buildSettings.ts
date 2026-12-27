@@ -1,9 +1,17 @@
+import type { ServerBuild } from '@/lib/findings';
 import { formatDuration } from '@/lib/format';
-import type { BuildCommand, BuildCommandKey, LastBuild, SiteBuild, SiteDetail } from '@/types/models';
+import type { BuildCommand, BuildCommandKey, BuildsOn, LastBuild, SiteBuild, SiteDetail } from '@/types/models';
 
 import { formatMib } from './build';
+import {
+    frontendChanges,
+    keptFrontend,
+    savedFrontend,
+    type FrontendChanges,
+    type FrontendDraft,
+} from './buildFrontend';
 
-export const memorySteps = [400, 500, 600, 700, 800, 900, 1000, 1200, 1500, 2000, 2500, 3000, 4096];
+export const memorySteps = [400, 500, 600, 700, 800, 900, 1024, 1200, 1536, 2048, 2560, 3072, 4096];
 
 export const commandWords: Record<BuildCommandKey, { name: string; about: string }> = {
     install: { name: 'PHP packages', about: 'From composer.lock.' },
@@ -15,13 +23,15 @@ export const commandWords: Record<BuildCommandKey, { name: string; about: string
 export interface BuildDraft {
     memory: number;
     commands: Record<BuildCommandKey, string>;
+    frontend: FrontendDraft;
 }
 
 const keys = Object.keys(commandWords) as BuildCommandKey[];
 
-export const savedDraft = ({ memory, commands }: SiteBuild): BuildDraft => ({
+export const savedDraft = ({ memory, commands, frontend }: SiteBuild): BuildDraft => ({
     memory: memory.limit_mib,
     commands: Object.fromEntries(keys.map((key) => [key, commands[key].value ?? ''])) as BuildDraft['commands'],
+    frontend: savedFrontend(frontend),
 });
 
 /** Without a text of its own, a command goes back to what Sokmo suggests. */
@@ -34,21 +44,31 @@ const wanted = (text: string, { suggestion }: BuildCommand) => {
 export function keptDraft(draft: BuildDraft, before: SiteBuild, now: SiteBuild): BuildDraft {
     const saved = savedDraft(now);
     if (now.builds_on === before.builds_on && draft.memory !== before.memory.limit_mib) saved.memory = draft.memory;
-    for (const key of Object.keys(buildChanges(before, draft)) as (BuildCommandKey | 'memory_mib')[]) {
-        if (key === 'memory_mib' || (key === 'install' && now.builds_on !== before.builds_on)) continue;
+    if (now.builds_on === before.builds_on)
+        saved.frontend = keptFrontend(draft.frontend, before.frontend, now.frontend);
+    for (const key of Object.keys(commandChanges(before, draft)) as BuildCommandKey[]) {
+        if (key === 'install' && now.builds_on !== before.builds_on) continue;
         saved.commands[key] = draft.commands[key];
     }
     return saved;
 }
 
-/** Only what is different goes to the panel. */
-export function buildChanges(build: SiteBuild, draft: BuildDraft) {
-    const { memory, commands } = build;
-    const changes: Partial<Record<BuildCommandKey, string | null>> & { memory_mib?: number | null } = {};
+function commandChanges({ commands }: SiteBuild, draft: BuildDraft) {
+    const changes: Partial<Record<BuildCommandKey, string | null>> = {};
     for (const key of keys) {
         const next = wanted(draft.commands[key], commands[key]);
         if (next !== wanted(commands[key].value ?? '', commands[key])) changes[key] = next;
     }
+    return changes;
+}
+
+/** Only what is different goes to the panel. */
+export function buildChanges(build: SiteBuild, draft: BuildDraft) {
+    const { memory, frontend } = build;
+    const changes: ReturnType<typeof commandChanges> & FrontendChanges & { memory_mib?: number | null } = {
+        ...commandChanges(build, draft),
+        ...frontendChanges(frontend, draft.frontend),
+    };
     if (draft.memory !== memory.limit_mib)
         changes.memory_mib = draft.memory === memory.suggested_mib ? null : draft.memory;
     return changes;
@@ -145,10 +165,20 @@ export function authProblem(text: string): string | null {
 
 /** The two parts of a bar in the chart of the last builds. */
 export function buildParts({ steps, total_ms }: LastBuild): { packages: number; other: number } {
-    const packages = steps.build_packages ?? 0;
+    const packages = (steps.build_packages ?? 0) + (steps.build_node ?? 0);
     const known = Object.values(steps).reduce<number>((sum, ms) => sum + (ms ?? 0), 0);
     return { packages, other: Math.max(0, Math.max(total_ms ?? 0, known) - packages) };
 }
 
 export const memoryUsed = ({ memory }: SiteBuild) =>
     memory.peak_mib === null ? 'No build was measured yet.' : `The last one used ${formatMib(memory.peak_mib)}`;
+
+/** What speaks against a build on the server, and the place to suggest. */
+export function placeAdvice(build: SiteBuild, fits?: ServerBuild | null) {
+    const frontend = build.frontend?.state === 'found' || Boolean(fits?.frontend);
+    const refusal = build.refusal ?? (frontend ? build.frontend_refusal : null);
+    const said = refusal ?? (frontend ? build.too_small : null);
+    // Without an answer about the repository, neither is suggested.
+    const suggested: BuildsOn | undefined = said || fits?.reason ? 'github' : fits?.possible ? 'server' : undefined;
+    return { refused: refusal !== null, said, suggested };
+}

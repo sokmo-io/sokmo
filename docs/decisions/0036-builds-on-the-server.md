@@ -2,9 +2,9 @@
 
 2026-12-25. For [#39](https://github.com/sokmo-io/sokmo/issues/39), the first step.
 
-**Decision.** A Laravel PHP app whose frontend needs no build can be built on the server where it runs. The panel gives the agent a link to the code of one commit. The agent makes the same `release.tar.gz` as the workflow file does, and the deploy goes on from there as before. Rust and Go apps, and apps with a build script in `package.json`, stay with GitHub Actions.
+**Decision.** A Laravel PHP app can be built on the server where it runs, since 2026-12-28 also with a frontend that has to be built ([#1082](https://github.com/sokmo-io/sokmo/issues/1082)). The panel gives the agent a link to the code of one commit. The agent makes the same `release.tar.gz` as the workflow file does, and the deploy goes on from there as before. Rust and Go apps stay with GitHub Actions.
 
-**Why.** The workflow file is the step where a new user needs the most help, and for such an app it does little: it installs PHP packages. The server has the right PHP version and the extensions already. This changes [0005](README.md) only for these apps. A compiler for Rust or a frontend build can need more memory than the server has.
+**Why.** The workflow file is the step where a new user needs the most help, and for such an app it does little: it installs PHP packages. The server has the right PHP version and the extensions already. This changes [0005](README.md) only for these apps. A compiler for Rust can need more memory than the server has. A frontend needs 1 GB, and a server that is too small says so before the build.
 
 ## The same release
 
@@ -28,7 +28,7 @@ Code of the app and of its packages runs in steps 3 and 4. It must not reach wha
 - **Network.** Composer needs GitHub and the package sources, whose addresses change, so the internet stays open. This server, private networks and the metadata address of clouds are closed, in the firewall and in the unit. The server's own resolver answers names on port 53 and nothing else there. A build cannot open a port, because it could take that of a site that restarts. A list of system calls does that: `SocketBindDeny=` needs a part of systemd that Ubuntu 24.04 leaves out.
 - **Root reads nothing from a build but one file.** It takes `release.tar.gz` when no process of the build is left, never through a link. The file moves, because a copy could use up the room that stays free for sites.
 
-- **Nothing of the site's environment.** The request for a build has no value of it. When a server can build a frontend one day, that step alone gets the keys that begin with `VITE_`, because everybody can read those in the browser anyway. Every other key stays out of the build and its log ([#860](https://github.com/sokmo-io/sokmo/issues/860)). Until then the Environment page says where the value has to change.
+- **Nothing of the site's environment.** The one exception are the keys that begin with `VITE_`, for the build script of a frontend alone, because everybody can read those in the browser anyway. One that is marked Secret stays out too, and the log names it. Every other key stays out of the build and its log ([#860](https://github.com/sokmo-io/sokmo/issues/860)). An app without a frontend gets none.
 
 **What this does not stop.** A bad package can send the code of its own app to the internet, and it can change the release that then goes live. That is so in GitHub Actions too. One build runs at a time, so two builds never share the user at the same moment. The kernel is shared, as for all sites on a server.
 
@@ -94,10 +94,13 @@ The agent has its own, from getcomposer.org, checked against the published SHA-2
 
 ## The frontend
 
-For [#1082](https://github.com/sokmo-io/sokmo/issues/1082). The agent can build a frontend from version 0.19.0 on, when the request has a part for it. Without that part everything is as before. The panel does not send it yet.
+For [#1082](https://github.com/sokmo-io/sokmo/issues/1082). The agent can build a frontend from version 0.19.0 on, when the request has a part for it. Without that part everything is as before.
 
 - **Two more steps** after "Prepare" and before "Pack": the JavaScript packages, and the build script. They come this late because `npm run build` of a starter kit runs `php artisan`, so it needs PHP and `vendor`.
-- **The panel chooses.** It reads the repository and a person can change what it found. It sends a major version of Node.js, or an exact one, and the package manager with the version from `packageManager`. The agent takes the newest version of a major one. The commands are filled in: the exact one when the lock file is there (`npm ci`), and `npm install` without it.
+- **The panel reads each commit.** It asks GitHub for the names at the top, `package.json`, `.nvmrc` and `.node-version` in one request, at the commit that is built. What it found is saved with the site, for its page and for the steps of the next deploy. When GitHub does not say it, the build takes what was saved. Without that it sends no frontend, and the agent ends a build that needs one with words for that.
+- **Nothing in the repository is trusted.** A version of Node.js becomes one of the lines that Sokmo knows, or an exact `24.11.1`. A version of a package manager is three numbers. Everything else counts as not said.
+- **The newer agent only for a frontend.** An app without one sends the same request as before and needs no newer agent. When a commit is the first with a frontend, the agent is updated first and the link to the code is asked for again, because it lives five minutes.
+- **The panel chooses.** A person can change what it found. It sends a major version of Node.js, or an exact one, and the package manager with the version from `packageManager`. The agent takes the newest version of a major one. The commands are filled in: the exact one when the lock file is there (`npm ci`), and `npm install` without it.
 - **Node.js** comes from nodejs.org, checked against the published SHA-256, into a folder of the agent for each version. It is kept up to date with the rules of Composer below: one look a day for each major version, and a build goes on with what is here when nobody answers. A version counts only when a file beside its folder says so, and that file comes last. So a cut leaves nothing that is half. Each build compares the program and npm with it, and gets the version again when one is damaged. A newer version for which the disk has no room waits, and the build goes on with the one here. After 14 days without a build a version goes.
 - **Its signature is not checked.** The people who release Node.js sign the list, each with a key of their own, and those keys change. The agent would have to bring and renew that list of keys. HTTPS and the SHA-256 are what Composer has too.
 - **pnpm, Yarn and Bun** come from the registry of npm in exactly the version that the repository names, installed by the npm of Node.js into the folder of the build. Corepack is not in Node.js since version 25. Without a version it is the newest of a major one that we tried. None of it is in the release.

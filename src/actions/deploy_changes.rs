@@ -11,7 +11,9 @@ use serde::Serialize;
 use serde_json::Value;
 use sokmo_mcp::{EnvKey, EnvType};
 
-use crate::actions::{deployments, environments, php_extensions, php_settings, what_changed};
+use crate::actions::{
+    build_frontends, deployments, environments, php_extensions, php_settings, server_builds, what_changed,
+};
 use crate::models::{
     ActorType, AuditLog, CommitSource, Deployment, DeploymentChange, DeploymentStep, FileCounts, GitHubApp, KeyChange,
     KeyFact, PhpChangeState, PhpFact, Release, SettingFacts, Site, SitePhpChange, StepStatus,
@@ -211,10 +213,16 @@ pub async fn after_the_build(site: &Site) -> laravel::Result<Vec<EnvKey>> {
 }
 
 /// When the JavaScript of a release was made, or a little later. GitHub can have built it long before Sokmo made the
-/// release. A server builds none and takes the files of the commit, which are as old as Sokmo's first release of it.
+/// release. A server that builds no frontend takes the files of the commit, which are as old as Sokmo's first release of
+/// it. One that does has read the values when it began.
 async fn javascript_made(site: &Site, release: &Release) -> laravel::Result<Timestamp> {
     if !release.built_here {
         return Ok(release.built_at.unwrap_or(release.created_at));
+    }
+    if build_frontends::has_one(site)
+        && let Some(sent) = server_builds::sent_at(release.id).await?
+    {
+        return Ok(sent);
     }
     let first: Option<Timestamp> = site
         .releases()

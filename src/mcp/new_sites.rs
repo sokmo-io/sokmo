@@ -10,6 +10,8 @@ use sokmo_mcp::{
 };
 
 use super::{Result, id, internal, lookup_error, signed, team, team_server};
+use crate::actions::build_memory::Memory;
+use crate::actions::build_memory::too_small;
 use crate::actions::php_versions::cannot_host;
 use crate::actions::server_builds::cannot_build;
 use crate::actions::sites::usual_database;
@@ -167,6 +169,21 @@ impl App {
                 ours.join(", ")
             )
         })
+    }
+
+    /// Its build needs Node.js.
+    fn has_a_frontend(&self) -> bool {
+        self.found.server_build.frontend.is_some()
+    }
+
+    /// Why this server is not the one to build it.
+    async fn wants_another(&self, server: &Server) -> Result<Option<String>> {
+        let old = cannot_build(server, self.has_a_frontend());
+        if old.is_some() || !self.has_a_frontend() {
+            return Ok(old);
+        }
+        let memory = Memory::of(server.id).await.map_err(internal)?;
+        Ok(too_small(server, memory))
     }
 
     /// Why there can be no site. `None` also when a file could not be read, because a person may know more.
@@ -675,13 +692,18 @@ pub(super) async fn fill_in(caller: &Caller, site: &sokmo_mcp::NewSite) -> Resul
         given.unwrap_or_else(|| choice_of(usual_database(runtime)))
     });
     let builds_on = match (site.builds_on, &app) {
+        (Some(sokmo_mcp::BuildsOn::Server), Some(app))
+            if let Some(reason) = cannot_build(&server, app.has_a_frontend()) =>
+        {
+            return Err(PanelError::InvalidInput(reason));
+        }
         (Some(chosen), _) => super::builds::builds_on(chosen),
         // As the form suggests it.
         (None, Some(app))
             if runtime == Runtime::Php
                 && app.found.workflow == Some(false)
                 && app.found.server_build.possible
-                && cannot_build(&server).is_none() =>
+                && app.wants_another(&server).await?.is_none() =>
         {
             BuildsOn::Server
         }
