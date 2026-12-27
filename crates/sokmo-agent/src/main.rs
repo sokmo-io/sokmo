@@ -2,6 +2,8 @@ mod certificates;
 mod change;
 mod changes;
 mod cloudflare;
+#[cfg(test)]
+mod command_table;
 mod copies;
 mod database;
 mod fastcgi;

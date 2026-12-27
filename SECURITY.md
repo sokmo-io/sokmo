@@ -15,6 +15,11 @@ Never send a copy of a database or raw logs: the few lines that matter are enoug
 We reply within a few days, keep you updated while we fix it, and credit you in the advisory unless you
 ask us not to.
 
+## Before you look for weak points
+
+[Who trusts whom](docs/trust.md) shows the parts, what each may do and what belongs to a review. The
+[commands of the agent](docs/agent-commands.md) are everything that the panel can ask of root.
+
 ## Supported versions
 
 Sokmo is in early development. Fixes go into the latest panel release and the latest `sokmo-agent`
