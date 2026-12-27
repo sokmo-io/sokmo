@@ -112,6 +112,11 @@ pub fn unloaded(id: u64) -> String {
     format!("{DIR}/{id}.unloaded")
 }
 
+/// The Redis of the site, when it has one. See [`crate::redis`].
+pub fn redis_path(id: u64) -> String {
+    format!("{DIR}/{id}.redis")
+}
+
 /// Until when a deploy may be between two of its commands, in seconds since 1970.
 pub fn deploying(id: u64) -> String {
     format!("{DIR}/{id}.deploying")
@@ -301,7 +306,9 @@ pub fn render(host: &impl Host, site: &SiteTarget) -> Result<SiteFiles> {
         Some(_) => {
             let others = host.records()?;
             let others = others.iter().filter(|r| r.site.php.is_some() && r.site.id != site.id);
-            Some(PhpRoom::beside(Tuning::memory(host)?, crate::database::other(host)?).pool(others.count() as u64 + 1))
+            let (other, redis) = (crate::database::other(host)?, crate::redis::kept_free(host)?);
+            let room = PhpRoom::beside_redis(Tuning::memory(host)?, other, redis);
+            Some(room.pool(others.count() as u64 + 1))
         }
         None => None,
     };

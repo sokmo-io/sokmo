@@ -1,0 +1,59 @@
+# Managed by Sokmo: the Redis of {{domain}}. Edits are overwritten when the site changes.
+[Unit]
+Description={{domain}} Redis (Sokmo)
+# When the server stops, the app and its workers end first. A stop goes the other way round than a start.
+Before={{before}}
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+User={{user}}
+Group={{user}}
+ExecStart=/usr/bin/valkey-server {{config}} --supervised systemd --daemonize no
+RuntimeDirectory={{site}}-redis
+RuntimeDirectoryMode=0700
+StateDirectory={{state}}
+StateDirectoryMode=0700
+Restart=always
+RestartSec=1
+# It reads all data again before it answers.
+TimeoutStartSec=300
+TimeoutStopSec=60
+SyslogIdentifier={{site}}-redis
+Slice=sokmo-sites.slice
+# While it writes its file anew, it can hold its data twice.
+MemoryMax={{memory_max}}M
+OOMScoreAdjust=200
+LimitNOFILE=65536
+
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+PrivateUsers=yes
+ProtectProc=invisible
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+MemoryDenyWriteExecute=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+NoExecPaths=/
+# A folder and never the program itself: after an update nobody could see that the old file still runs.
+ExecPaths=/usr
+
+[Install]
+WantedBy=multi-user.target

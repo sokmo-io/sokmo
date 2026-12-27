@@ -1270,7 +1270,7 @@ impl<'a, H: Host> Change<'a, H> {
     }
 }
 
-fn or(error: anyhow::Error, problem: JobProblem) -> anyhow::Error {
+pub fn or(error: anyhow::Error, problem: JobProblem) -> anyhow::Error {
     if error.is::<JobProblem>() {
         error
     } else {

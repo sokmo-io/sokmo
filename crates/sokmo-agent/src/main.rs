@@ -20,6 +20,7 @@ mod openings;
 mod php;
 mod proof;
 mod protection;
+mod redis;
 mod registry;
 mod release;
 mod remote_db;
@@ -249,6 +250,7 @@ fn main() -> Result<()> {
         // No site has a part in these, so a deploy must not wait for them.
         ["log", rest @ ..] => return logs::execute(&System, rest, &data),
         ["database", rest @ ..] => return database::execute(rest, &data),
+        ["redis", rest @ ..] if data.is_empty() => return redis::execute(&System, rest, owner),
         // A worker also ends while another command holds the locks.
         ["worker", rest @ ..] if data.is_empty() => return worker::execute(&System, rest),
         ["configure"] if data.is_empty() => return system::configure(),
@@ -1566,6 +1568,7 @@ fn remove_services(
         let workers = site.worker_units();
         systemctl(host, &["disable", "--now"], &workers)?;
     }
+    redis::take_away(host, site.id, site)?;
     // Before the site's file, or the web server would refuse what is left.
     visitors::forget(host, records, registry::panel_port()?, site.id)?;
     if host.exists(&files.site.path)? {

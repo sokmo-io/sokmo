@@ -535,6 +535,8 @@ pub fn status(id: &str) -> JobStatus {
         output: JobOutput::default(),
         build: None,
         composer: None,
+        redis: None,
+        redis_jobs: None,
     }
 }
 

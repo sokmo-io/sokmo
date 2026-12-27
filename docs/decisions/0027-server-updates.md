@@ -2,6 +2,8 @@
 
 2026-12-22. Proposed, for [#222](https://github.com/sokmo-io/sokmo/issues/222) and [#223](https://github.com/sokmo-io/sokmo/issues/223).
 
+**One exception since:** on Ubuntu 24.04 the agent raises the two packages of Valkey itself, see [0040](0040-redis-of-a-site.md).
+
 **Decision.** Automatic updates stay on. Each server says what it has, what waits and which sites still run old files, and Sokmo never shows "up to date" without a fresh answer. "Update now" is a run over many servers: one first, then a quarter at a time. It does what the server would do by itself at night, checks every site, and halts at the first site that was up and is now down. The way back exists for PHP only.
 
 How we know something is marked: **M** measured (today, or in [0026](0026-php-sites.md)), **D** documented or in the source code of others, **C** read in our code or calculated, **A** assumption, to be tested (section 11).

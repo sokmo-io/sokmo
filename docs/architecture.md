@@ -196,9 +196,22 @@ Agent 0.17.0 installs MariaDB 12.3 or 11.8 from deb.mariadb.org, on amd64 and ar
 - **Backups.** `mariadb-dump --dump-history` also writes the old rows of tables with system versioning. A test reads the dump with `mariadb --sandbox`, which starts no program and reads no file. A backup of one program is never read by the other.
 - **AppArmor.** The maker's package has no profile. Ubuntu's own package on 26.04 has one, `mariadbd`, and the kernel keeps it after that package is gone. The maker's MariaDB cannot start with it, so the agent takes it out of the kernel before an installation. When its file `/etc/apparmor.d/mariadbd` is still there, the agent changes nothing and names it: a person moves it away and tries again.
 
+## Redis of a site
+
+Agent 0.19.0 gives a site a Redis of its own ([#49](https://github.com/sokmo-io/sokmo/issues/49), [decision 0040](decisions/0040-redis-of-a-site.md)). The code is in `crates/sokmo-agent/src/redis.rs` with the folder beside it, and in `crates/sokmo-engine/src/redis.rs`. The panel has no page for it yet.
+
+- **Files.** `/etc/sokmo-redis/<site>.conf`, `/etc/systemd/system/<site>-redis.service`, `/var/lib/sokmo-redis/<site>` with the data, and `/run/<site>-redis/redis.sock`. What the site has stands in `/var/lib/sokmo/sites/<id>.redis`, which is written first and removed last. `/var/lib/sokmo/redis-packages` says that Sokmo installed the packages.
+- **The package's own service** would open a port without a password. It is masked before the package comes.
+- **Order.** The unit of Redis names the units of the app in `Before=`, so the files of the site say nothing of it. When the server stops, the workers end first and Redis last.
+- **Another limit** needs no restart. For a larger one the kernel's limit grows first. For a smaller one Redis first throws away what it may.
+- **Jobs.** The names of the keys begin with a word of the app. So the agent looks for lists and sorted sets with `queues:` in their name, as Laravel makes them, in every database.
+- **Whoever answers.** The user of the site can put another program at the socket. The agent takes only a socket of that user, and an answer has an end in time and in size.
+- **Memory.** What the Redis of all sites may need comes off the share of the PHP sites (`PhpRoom::beside_redis`). Without one, nobody counts.
+- **After an update** of Valkey or a library that it uses, `updates refresh` asks systemd to restart the workers of the site and Redis last. Then Redis waits until the workers ended, and they wait until it is back. The unit lets systemd mount a folder and not the program, because a replaced program that is a mount of its own cannot be seen.
+
 ## Updates on a server
 
-Agent 0.13.0 says which updates wait and what still runs replaced files ([decision 0027](decisions/0027-server-updates.md)). It installs nothing itself: unattended-upgrades does. The code is in `crates/sokmo-agent/src/updates.rs` and `src/actions/updates.rs`.
+Agent 0.13.0 says which updates wait and what still runs replaced files ([decision 0027](decisions/0027-server-updates.md)). It installs nothing itself: unattended-upgrades does. The one exception is [Valkey on Ubuntu 24.04](decisions/0040-redis-of-a-site.md#updates-on-ubuntu-2404). The code is in `crates/sokmo-agent/src/updates.rs` and `src/actions/updates.rs`.
 
 - **Look.** `sokmo-updates.timer` runs `updates look` every 3 hours, at a random minute that stays the same on one server. It reads each file with package sources by itself, so a broken one cannot hide behind the others, and writes the result to `/var/lib/sokmo/updates.json`.
 - **Beside apt.** A look holds the lock of apt's own daily work, and waits up to 10 minutes for it and for the other locks of apt. After that the source is "busy", and its last good time stays.

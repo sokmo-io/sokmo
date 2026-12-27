@@ -34,6 +34,7 @@ use crate::change::{self, Change, Chosen, Told, Wanted};
 use crate::database;
 use crate::host::{self, Host, System, private_dir};
 use crate::php::{self, Php, extensions};
+use crate::redis;
 use crate::remote_db::query;
 use crate::system::postgres_config::version;
 
@@ -223,6 +224,8 @@ impl<H: Host> Jobs<'_, H> {
             output: JobOutput::default(),
             build: None,
             composer: None,
+            redis: None,
+            redis_jobs: None,
         };
         self.write(&mut status)?;
         if self.launch(&request, data).is_err() {
@@ -283,10 +286,11 @@ impl<H: Host> Jobs<'_, H> {
         ensure!(status.state == JobState::Running, "The job has ended");
         status.step = match request.work {
             JobWork::MeasureDump { .. } | JobWork::BackUp { .. } => JobStep::Dumping,
-            JobWork::InstallPhp { .. } | JobWork::InstallDatabase { .. } | JobWork::ChangePhp { .. } => {
-                JobStep::Installing
-            }
-            JobWork::RemovePhp { .. } => JobStep::Removing,
+            JobWork::InstallPhp { .. }
+            | JobWork::InstallDatabase { .. }
+            | JobWork::ChangePhp { .. }
+            | JobWork::SetRedis { .. } => JobStep::Installing,
+            JobWork::RemovePhp { .. } | JobWork::RemoveRedis { .. } => JobStep::Removing,
             JobWork::RestoreDatabase { .. } => JobStep::ReadingBackup,
             JobWork::SwitchDatabase { .. } => JobStep::SwitchingDatabase,
             JobWork::RemoveCopy { .. } => JobStep::RemovingDatabase,
@@ -355,6 +359,10 @@ impl<H: Host> Jobs<'_, H> {
                 self.build(&request)
                     .set_composer(&mut status, version.as_deref(), newest.as_deref())?
             }
+            JobWork::SetRedis { site, owner, limit_mb } => self.set_redis(&mut status, *site, owner, *limit_mb)?,
+            JobWork::RemoveRedis { site, owner } => {
+                problem(redis::remove(self.host, *site, owner, &mut status.redis_jobs))?
+            }
         };
         let problem = self.cause(&status, problem)?;
         let state = if problem.is_some() {
@@ -363,6 +371,17 @@ impl<H: Host> Jobs<'_, H> {
             JobState::Succeeded
         };
         self.end(&mut status, state, problem)
+    }
+
+    fn set_redis(&self, status: &mut JobStatus, site: u64, owner: &str, limit_mb: u32) -> Result<Option<JobProblem>> {
+        let wanted = redis::Wanted { site, owner, limit_mb };
+        let (mut ready, mut space) = (None, None);
+        let problem = self.packages(status, |php| {
+            ready = Some(redis::set(self.host, php, &wanted, &mut space)?);
+            Ok(())
+        })?;
+        (status.redis, status.space) = (ready, space);
+        Ok(problem)
     }
 
     /// The folder with everything of builds.
@@ -593,8 +612,10 @@ impl<H: Host> Jobs<'_, H> {
             return Ok(Some(JobProblem::MemoryLimit));
         }
         // At a shutdown, systemd ends such a job before PostgreSQL, but not before MySQL or MariaDB.
-        let hurt = status.kind == JobKind::ChangePhp
-            || status.database != DatabaseKind::Postgresql
+        let hurt = matches!(
+            status.kind,
+            JobKind::ChangePhp | JobKind::SetRedis | JobKind::RemoveRedis
+        ) || status.database != DatabaseKind::Postgresql
             || self.lane == Lane::Builds;
         if problem.is_some() && hurt && change::server_stops(self.host) {
             return Ok(Some(JobProblem::Interrupted));
@@ -701,6 +722,9 @@ impl<H: Host> Jobs<'_, H> {
                 return build::keep(self.host, self.root(), work);
             }
             JobWork::SetComposer { .. } => return build::prepare(self.host, self.root()),
+            JobWork::SetRedis { site, owner, .. } | JobWork::RemoveRedis { site, owner } => {
+                return redis::check(self.host, *site, owner);
+            }
         };
         self.known(database)
     }

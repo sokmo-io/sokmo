@@ -19,6 +19,7 @@ use crate::listen::{self, Hear};
 use crate::look;
 use crate::proof;
 use crate::protection;
+use crate::redis::client::{self, Reply};
 use crate::registry::{self, Record};
 use crate::usage;
 
@@ -178,6 +179,11 @@ pub trait Host {
     /// What a site's PHP-FPM says about itself, as JSON.
     fn fpm_status(&self, socket: &str, owner: u32, limit: Duration) -> Result<String> {
         fastcgi::fpm_status(socket, owner, limit)
+    }
+
+    /// What the Redis of a site answers to these commands, on one connection. See [`client::ask`].
+    fn redis(&self, socket: &str, owner: u32, commands: &[&[&str]], limit: Duration) -> Result<Vec<Reply>> {
+        client::ask(socket, owner, commands, limit)
     }
 
     /// See [`usage::file_size`].

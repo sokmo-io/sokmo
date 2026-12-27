@@ -81,17 +81,21 @@ pub fn fpm_status(socket: &str, owner: u32, limit: Duration) -> Result<String> {
 
 fn get(socket: &str, owner: Option<u32>, params: &[(&str, &str)], limit: Duration) -> Result<Vec<u8>> {
     let give_up = Instant::now() + limit;
+    ask(open(socket, owner, limit)?, params, give_up)
+}
+
+/// Connects to a socket that `owner` must own. See [`status`].
+pub fn open(socket: &str, owner: Option<u32>, limit: Duration) -> Result<UnixStream> {
     // Connecting has no time limit of its own, and waits while the server's queue is full. A thread
     // that still waits ends with the process.
     let (sender, connected) = mpsc::channel();
     let path = socket.to_owned();
     thread::spawn(move || sender.send(connect(&path, owner)));
-    let stream = connected
+    connected
         .recv_timeout(limit)
         .map_err(anyhow::Error::from)
         .flatten()
-        .with_context(|| format!("No answer on {socket}"))?;
-    ask(stream, params, give_up)
+        .with_context(|| format!("No answer on {socket}"))
 }
 
 /// A site could put a link to another program's socket there, between any check and the connection.
@@ -176,7 +180,7 @@ fn fill(stream: &mut UnixStream, mut part: &mut [u8], give_up: Instant) -> Resul
     Ok(())
 }
 
-fn left(give_up: Instant) -> Result<Duration> {
+pub fn left(give_up: Instant) -> Result<Duration> {
     let left = give_up.saturating_duration_since(Instant::now());
     ensure!(!left.is_zero(), "No answer in time");
     Ok(left)

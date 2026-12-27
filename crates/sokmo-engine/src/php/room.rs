@@ -138,13 +138,19 @@ impl PhpRoom {
 
     /// [`PhpRoom::new`] on a server that has MySQL or MariaDB.
     pub fn beside(memory: u64, other: Option<DatabaseKind>) -> Self {
+        Self::beside_redis(memory, other, 0)
+    }
+
+    /// [`PhpRoom::beside`] on a server that keeps `redis` free for the Redis of its sites. See
+    /// [`crate::redis::kept_free`].
+    pub fn beside_redis(memory: u64, other: Option<DatabaseKind>, redis: u64) -> Self {
         // The kernel keeps a part of the memory, so a 4 GB server reports less.
         let processes = match (memory + 512) / 1024 {
             0..=1 => 4,
             2..=3 => 8,
             _ => 16,
         };
-        let (room, _) = sites_memory_beside(memory, other);
+        let room = sites_memory_beside(memory, other).0.saturating_sub(redis);
         Self {
             processes,
             ready: room / 2 / (SITE + PROCESS * u64::from(processes)),
@@ -201,6 +207,18 @@ mod tests {
             assert_eq!(sites_memory_beside(memory, None), sites_memory(memory));
         }
         assert!((512..70_000).all(|memory| database_cache(memory, false) <= 2 * database_cache(memory, true)));
+    }
+
+    #[test]
+    fn redis_takes_its_part_from_the_php_sites_only() {
+        let kept = crate::redis::kept_free(256);
+        for (memory, ready, sites) in [(1963, 3, 11), (3915, 6, 32), (7937, 16, 75)] {
+            let room = PhpRoom::beside_redis(memory, None, kept);
+            assert_eq!((room.ready, room.sites), (ready, sites), "{memory}");
+            assert_eq!(PhpRoom::beside_redis(memory, None, 0), PhpRoom::new(memory));
+        }
+        // More than there is leaves sites that start with a visitor.
+        assert!(!PhpRoom::beside_redis(957, None, 5000).pool(1).ready);
     }
 
     #[test]
