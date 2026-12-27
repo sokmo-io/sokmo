@@ -932,8 +932,8 @@ it('shows how the test of this person went, whatever else goes out meanwhile, an
     let asked = 0;
     const post = vi
         .spyOn(router, 'post')
-        .mockImplementation(
-            (_url, _data, options) =>  options?.onSuccess?.({ flash: { test_delivery: asked } } as never),
+        .mockImplementation((_url, _data, options) =>
+            options?.onSuccess?.({ flash: { test_delivery: asked } } as never),
         );
     const at = '2026-12-22T01:00:00Z';
     const sent = (id: number, event: string, status: 'pending' | 'sent' | 'failed' = 'sent') => ({
