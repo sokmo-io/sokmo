@@ -926,3 +926,62 @@ it('shows how to connect an AI client only to who may do it', () => {
     expect(guide(true)).toBe(guideHref('ai-clients'));
     expect(guide(false)).toBeUndefined();
 });
+
+it('shows how the test went, also when an alert went out right after it, and stops waiting', () => {
+    vi.useFakeTimers();
+    const post = vi
+        .spyOn(router, 'post')
+        .mockImplementation((_url, _data, options) =>  options?.onSuccess?.({} as never));
+    const at = '2026-12-22T01:00:00Z';
+    const sent = (id: number, event: string) => ({
+        id,
+        event,
+        channel_id: 1,
+        channel_name: 'On call',
+        channel_type: 'slack' as const,
+        title: event,
+        status: 'sent' as const,
+        attempts: 1,
+        created_at: at,
+    });
+    const show = (deliveries: ReturnType<typeof sent>[]) =>
+        act(() =>
+            root.render(
+                <Notifications
+                    channels={[
+                        {
+                            id: 1,
+                            type: 'slack',
+                            name: 'On call',
+                            target: 'hooks.slack.com',
+                            events: ['site_down'],
+                            created_at: at,
+                            last_delivery: deliveries[0],
+                        },
+                    ]}
+                    event_types={[]}
+                    deliveries={deliveries}
+                    channel_types={[]}
+                    can_manage
+                />,
+            ),
+        );
+    const card = () => document.querySelector('[aria-live="polite"].flex-col')!.textContent;
+    const old = sent(4, 'test');
+    show([old]);
+    click('Send test');
+    act(() => vi.advanceTimersByTime(1_000));
+    expect(card()).toContain('The test is on its way.');
+    show([sent(6, 'site_down'), sent(5, 'test'), old]);
+    act(() => vi.advanceTimersByTime(1_000));
+    expect(card()).toMatch(/^Test/);
+    expect(card()).not.toContain('on its way');
+
+    // Nothing comes: the page stops asking, and the card stops waiting.
+    click('Send test');
+    act(() => vi.advanceTimersByTime(60_000));
+    act(() => vi.advanceTimersByTime(1_000));
+    expect(card()).toContain('No word about the test yet.');
+    post.mockRestore();
+    vi.useRealTimers();
+});

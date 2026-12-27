@@ -189,6 +189,10 @@ it('keeps the temporary address in step with the name, until a person types thei
     expect(field('Web address').value).toBe('shop.203-0-113-8.sslip.io');
     type('Name', 'Shop two');
     expect(field('Web address').value).toBe('shop-two.203-0-113-8.sslip.io');
+    type('Name', '');
+    expect(field('Web address').value).toBe('');
+    type('Name', 'Shop four');
+    expect(field('Web address').value).toBe('shop-four.203-0-113-8.sslip.io');
     type('Web address', 'shop.example.com');
     type('Name', 'shop-three');
     expect(field('Web address').value).toBe('shop.example.com');

@@ -932,3 +932,40 @@ async fn the_create_page_shows_the_room_on_each_server(app: Application) -> lara
 
     Ok(())
 }
+
+/// The page says what the entry says, not only its badge.
+#[laravel::test]
+async fn a_deploy_in_the_diary_reads_as_it_ended(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let words = [
+        ("deploy", "queued", "started a deploy of abc1234 to shop.example.com."),
+        ("deploy", "succeeded", "deployed abc1234 to shop.example.com."),
+        ("deploy", "failed", "couldn't deploy abc1234 to shop.example.com."),
+        (
+            "deploy",
+            "rolled_back",
+            "saw abc1234 fail its health check on shop.example.com and rolled it back.",
+        ),
+        ("rollback", "queued", "asked to roll shop.example.com back to abc1234."),
+        ("rollback", "succeeded", "rolled shop.example.com back to abc1234."),
+        ("rollback", "failed", "couldn't roll shop.example.com back to abc1234."),
+    ];
+    for (action, result, _) in words {
+        create!(AuditLog {
+            team_id: team.id,
+            actor_type: ActorType::User,
+            actor_name: &user.name,
+            action,
+            target: "shop.example.com",
+            result,
+            meta: Some(json!({ "sha": "abc1234" })),
+        })
+        .await?;
+    }
+    let response = app.get("/audit").acting_as(&user).await;
+    let entries = prop(&response, "entries");
+    for (index, (.., text)) in words.iter().rev().enumerate() {
+        assert_eq!(entries[index]["meta"]["words"], json!(text));
+    }
+    Ok(())
+}

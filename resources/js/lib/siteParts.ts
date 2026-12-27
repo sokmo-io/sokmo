@@ -74,7 +74,8 @@ const parts: Record<SiteTab, { label: string; icon: IconName; about: string; fin
         icon: 'settings',
         about: 'Domains, branch, SSH access, delete',
         finds: 'https certificate alias health check port branch user keys remove',
-        asks: ['domains', 'ssh_access'],
+        // The dialog that removes the site names the last two.
+        asks: ['domains', 'ssh_access', 'database_copy', 'instead_sites'],
     },
     // A page of the settings, so it has an address and no place in the menu.
     build: {

@@ -76,6 +76,7 @@ it('asks for what the server sends only with the part that shows it', () => {
     expect(siteTabVisit('overview').only).toEqual(expect.arrayContaining(['what_changed', 'php_limit', 'app_news']));
     expect(siteTabVisit('php').only).toEqual(expect.arrayContaining(['php_values', 'php_extensions']));
     expect(siteTabVisit('backups').only).toContain('backups');
+    expect(siteTabVisit('settings').only).toEqual(expect.arrayContaining(['database_copy', 'instead_sites']));
     expect(siteTabVisit('environment').only).toContain('storage_connections');
 });
 

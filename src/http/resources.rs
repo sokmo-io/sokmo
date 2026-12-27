@@ -1841,7 +1841,9 @@ impl AuditDetail {
         let person = meta.filter(|_| entry.action.starts_with("site.database_login."));
         let words = matches!(
             entry.action.as_str(),
-            "site.arrival"
+            "deploy"
+                | "rollback"
+                | "site.arrival"
                 | "set_arrival"
                 | "site.database_way"
                 | "site.build"

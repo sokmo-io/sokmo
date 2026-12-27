@@ -7,6 +7,14 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**The pages say what is true.** The Diary no longer reads "deployed" for a deploy that waits or was rolled back
+([#1018](https://github.com/sokmo-io/sokmo/issues/1018)). The dialog that removes a site names the restored database and the
+other sites, whichever way you came to Settings ([#1017](https://github.com/sokmo-io/sokmo/issues/1017)). A test message shows
+its own result, also when an alert went out right after it, and stops waiting when none comes
+([#1019](https://github.com/sokmo-io/sokmo/issues/1019)). A temporary address follows the name again after the name was cleared
+([#1020](https://github.com/sokmo-io/sokmo/issues/1020)). A site that lost its database login is asked to finish its setup
+before a first deploy, on every page ([#1021](https://github.com/sokmo-io/sokmo/issues/1021)).
+
 **Coming back on a new server is safer.** A restore that finds the wrong app key stops, says which lines of the
 recovery file belong into `.env`, and leaves the panel as it was
 ([#1006](https://github.com/sokmo-io/sokmo/issues/1006)). Afterwards Sokmo makes a new copy of itself at once, and

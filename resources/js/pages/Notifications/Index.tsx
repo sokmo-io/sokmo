@@ -416,6 +416,8 @@ export default function NotificationsIndex({
                                         label={label}
                                         canManage={can_manage}
                                         mailReady={mail_ready}
+                                        deliveries={deliveries}
+                                        watching={watching}
                                         onTested={watch}
                                     />
                                 ))}
@@ -454,22 +456,41 @@ interface ChannelCardProps {
     label: (event: string) => string;
     canManage: boolean;
     mailReady: boolean;
+    deliveries: NotificationDelivery[];
+    /** The page still asks how a test went. */
+    watching: boolean;
     onTested: () => void;
 }
 
-function ChannelCard({ channel, eventTypes, types, label, canManage, mailReady, onTested }: ChannelCardProps) {
+function ChannelCard({
+    channel,
+    eventTypes,
+    types,
+    label,
+    canManage,
+    mailReady,
+    deliveries,
+    watching,
+    onTested,
+}: ChannelCardProps) {
     const unreached = channel.type === 'email' && !mailReady;
     const roomy = useRoomy();
     const [open, setOpen] = useState(false);
     const [editing, setEditing] = useState(false);
     const [busy, setBusy] = useState<'test' | 'delete' | 'rotate' | null>(null);
     const [error, setError] = useState<string | null>(null);
-    /** The last delivery's id when a test was asked for; a newer test delivery is its answer. */
+    /** The last delivery's id when a test was asked for; the first test after it is its answer. */
     const [testFrom, setTestFrom] = useState<number | null | undefined>(undefined);
     const typeLabel = types.find((type) => type.value === channel.type)?.label ?? channel.type;
     const last = channel.last_delivery;
-    const testAnswer = testFrom !== undefined && last && last.event === 'test' && last.id !== testFrom ? last : null;
-    const testWaiting = useShownBusy(testFrom !== undefined && !testAnswer);
+    // Another alert can go out right after the test, so the newest delivery is not always the answer.
+    const testAnswer =
+        testFrom === undefined
+            ? undefined
+            : deliveries
+                  .filter((one) => one.channel_id === channel.id && one.event === 'test' && one.id > (testFrom ?? 0))
+                  .at(-1);
+    const testWaiting = useShownBusy(testFrom !== undefined && !testAnswer && watching);
 
     function request(kind: 'test' | 'delete' | 'rotate') {
         const options = {
@@ -579,6 +600,10 @@ function ChannelCard({ channel, eventTypes, types, label, canManage, mailReady, 
                 </p>
             ) : testAnswer ? (
                 <DeliveryLine delivery={testAnswer} label={label} prefix="Test" />
+            ) : testFrom !== undefined ? (
+                <p className="text-[12px] text-fg-muted">
+                    No word about the test yet. Look at Recent deliveries in a minute, or send another one.
+                </p>
             ) : last ? (
                 <DeliveryLine delivery={last} label={label} prefix="Last" />
             ) : (
