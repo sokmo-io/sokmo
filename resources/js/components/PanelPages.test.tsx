@@ -974,10 +974,10 @@ it('shows how the test of this person went, whatever else goes out meanwhile, an
     click('Send test');
     // Somebody else tested the channel a moment before.
     show([sent(6, 'test', 'pending'), sent(5, 'test'), old]);
-    act(() => vi.advanceTimersByTime(1_000));
+    act(() => void vi.advanceTimersByTime(1_000));
     expect(card()).toContain('The test is on its way.');
     show([sent(7, 'site_down'), sent(6, 'test', 'failed'), sent(5, 'test'), old]);
-    act(() => vi.advanceTimersByTime(1_000));
+    act(() => void vi.advanceTimersByTime(1_000));
     expect(card()).toMatch(/^Test.*Failed/);
 
     // The list of the team holds only the newest, and the channel still knows its own last one.
@@ -988,8 +988,8 @@ it('shows how the test of this person went, whatever else goes out meanwhile, an
     asked = 41;
     click('Send test');
     show([sent(41, 'test', 'pending')]);
-    act(() => vi.advanceTimersByTime(60_000));
-    act(() => vi.advanceTimersByTime(1_000));
+    act(() => void vi.advanceTimersByTime(60_000));
+    act(() => void vi.advanceTimersByTime(1_000));
     expect(card()).toMatch(/^Test/);
     expect(card()).not.toContain('Waiting for');
     post.mockRestore();

@@ -1057,3 +1057,30 @@ async fn race_for_alias(first: TestRequest, second: TestRequest) -> laravel::Res
     );
     Ok(())
 }
+
+#[laravel::test(app = support::unavailable_queue)]
+async fn settings_that_were_saved_are_in_the_diary_when_the_queue_is_down(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let mut site = Site::factory().recycle(&team).create().await?;
+    update!(site {
+        setup_status: SetupStatus::Ok
+    })
+    .await?;
+    app.put(format!("/sites/{}", site.public_id))
+        .acting_as(&user)
+        .json(json!({ "aliases": ["shop.example.net"] }))
+        .await;
+
+    let site = Site::find_or_fail(site.id).await?;
+    assert_eq!(site.aliases.0, ["shop.example.net"]);
+    assert!(
+        site.setup_waiting_at.is_some(),
+        "the next look brings them to the server"
+    );
+    let entries = AuditLog::query()
+        .filter(AuditLog::action.eq("site.update"))
+        .count()
+        .await?;
+    assert_eq!(entries, 1);
+    Ok(())
+}
