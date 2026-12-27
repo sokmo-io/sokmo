@@ -68,6 +68,9 @@ pub struct BackupRestore {
     /// When this test last made way for other work. It has as long to start again from then on.
     #[serde(skip)]
     pub made_way_at: Option<Timestamp>,
+    /// When a person asked for the switch that waits or runs. Empty for all other work.
+    #[serde(skip)]
+    pub switch_asked_at: Option<Timestamp>,
     /// A worker is sending the job since then.
     pub claimed_at: Option<Timestamp>,
     /// When the current job was sent.

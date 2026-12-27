@@ -279,7 +279,10 @@ impl SiteCoverage {
                 active.status AS active, old.public_id AS old_server_id, old.name AS old_server,
                 COALESCE(old.switching_agent, false) AS old_server_switching,
                 CASE WHEN plans.failing_since IS NOT NULL THEN (
-                    SELECT error FROM backups WHERE site_id = sites.id AND status = 'failed' ORDER BY id DESC LIMIT 1
+                    SELECT error FROM backups WHERE site_id = sites.id AND status = 'failed'
+                        AND storage_connection_id = plans.storage_connection_id
+                        AND database_kind = sites.database_kind AND finished_at >= plans.failing_since
+                    ORDER BY id DESC LIMIT 1
                 ) END AS reason,
                 CASE WHEN plans.test_failing_since IS NOT NULL AND plans.every <> 'off' THEN (
                     SELECT error FROM backup_restores WHERE site_id = sites.id AND purpose <> 'keep' AND status = 'failed'

@@ -1261,6 +1261,20 @@ pub async fn update(
         if reconfigure {
             update!(site { port, ..&input }).await?;
             sites::changes_wait(&mut site).await?;
+            AuditLog::user(
+                &user,
+                "site.update",
+                &site.domain,
+                "succeeded",
+                Some(json!({
+                    "port": site.port,
+                    "aliases": site.aliases,
+                    "www_redirect": site.www_redirect,
+                    "workers": site.workers,
+                    "queues": site.queues,
+                })),
+            )
+            .await?;
         } else if let Some(name) = input.name.present().filter(|name| **name != old_name) {
             update!(site { name }).await?;
         }
@@ -1293,20 +1307,6 @@ pub async fn update(
         SetUpSite { site: site.clone() }.dispatch().await?;
     }
 
-    AuditLog::user(
-        &user,
-        "site.update",
-        &site.domain,
-        "succeeded",
-        Some(json!({
-            "port": site.port,
-            "aliases": site.aliases,
-            "www_redirect": site.www_redirect,
-            "workers": site.workers,
-            "queues": site.queues,
-        })),
-    )
-    .await?;
     if started {
         inertia::flash(
             "started",
