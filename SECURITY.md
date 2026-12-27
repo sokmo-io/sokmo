@@ -30,7 +30,7 @@ package on apt.sokmo.io; please update to them. [Which versions get fixes](docs/
 If a browser with access to your panel is lost or stolen, open **Settings → Security** on another
 one, choose **Sign out everywhere**, then change your password. Changing the password alone also
 ends every other session and forgets every remembered device. Access tokens and connected apps are
-separate: revoke those on the Agents page.
+separate: revoke those under **Connections → AI clients**.
 
 [How sessions, remembered devices and confirmations work](docs/architecture.md#sign-in-and-sessions).
 
