@@ -83,6 +83,9 @@ The panel itself brings `public/licences.txt`: the licence text of every part, a
 to it. For the agent it is `sokmo-agent-licences.txt` in the release.
 A release is not made when a part has no text, or a licence that is not on our [list](../about.toml).
 
+Every pull request, and the code every day, is compared with the public lists of known weaknesses in Rust crates and npm
+packages. A version that its author withdrew, or a crate from an unknown source, is refused too ([rules](../deny.toml)).
+
 The checksum of the list is in the release's signed `SHA256SUMS`.
 [How to check a download](../SECURITY.md#panel-release-signatures).
 
