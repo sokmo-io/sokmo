@@ -7,6 +7,9 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**One page says who trusts whom.** [Who trusts whom](docs/trust.md) draws the parts of a panel you host yourself, what each
+may do on your servers, and what somebody has who gets one of them ([#733](https://github.com/sokmo-io/sokmo/issues/733)).
+
 **Known weaknesses in what Sokmo is built with are found by themselves.** Every pull request, and the code every day, is
 compared with the public lists for Rust crates and npm packages ([#1045](https://github.com/sokmo-io/sokmo/issues/1045)).
 
