@@ -1,6 +1,8 @@
 //! The settings that Sokmo gives an app without being asked.
 
-use super::environments;
+use url::Url;
+
+use super::{databases, environments};
 use crate::models::{Runtime, Site};
 
 /// The `.env` every new site starts with (`ops/templates/README.md`). Keys the owner already set
@@ -48,10 +50,10 @@ pub fn values(site: &Site, database_url: Option<&str>) -> Vec<(&'static str, Str
 
 /// The keys that still have the value from Sokmo. One that a person changed is not among them.
 pub async fn kept(site: &Site) -> laravel::Result<Vec<&'static str>> {
-    let environment = environments::contents(site);
+    let value = |key: &str| environments::last_value(environments::contents(site), key).flatten();
     let mut filled: Vec<_> = values(site, None)
         .into_iter()
-        .filter(|(key, value)| environments::last_value(environment, key).flatten().as_ref() == Some(value))
+        .filter(|(key, written)| value(key).as_ref() == Some(written))
         .map(|(key, _)| key)
         .collect();
     if !site.uses_program() {
@@ -60,11 +62,17 @@ pub async fn kept(site: &Site) -> laravel::Result<Vec<&'static str>> {
     let Some(own) = environments::own_database(site).await? else {
         return Ok(filled);
     };
+    // Another login leads to the same database too, and is not the one from Sokmo.
+    let login = |key: &str| {
+        let url = Url::parse(&value(key)?).ok()?;
+        Some(url.username() == own.name && databases::made_here(url.password()?))
+    };
     let php = site.runtime == Runtime::Php;
+    let environment = environments::contents(site);
     filled.extend(
         ["DATABASE_URL", "DB_URL"]
             .into_iter()
-            .filter(|key| own.is_in(environment, key, php) == Some(true)),
+            .filter(|key| own.is_in(environment, key, php) == Some(true) && login(key) == Some(true)),
     );
     Ok(filled)
 }

@@ -8,7 +8,7 @@ import type { BeforeFirstDeploy, SiteDetail } from '@/types/models';
 
 type Line = [name: string, more: string];
 
-/** Open for the first site of a team. Later it waits behind its name, for whoever wants to look again. */
+/** Open until something of the team is live. Later it waits behind its name, for whoever wants to look again. */
 export function FilledIn({
     site,
     before,
@@ -39,10 +39,13 @@ export function FilledIn({
                 <div id={id} className="mt-1.5 max-w-2xl overflow-hidden rounded-lg border border-line">
                     <div className="grid divide-line sm:grid-cols-2 sm:divide-x max-sm:divide-y">
                         <Side title="Sokmo did this" mark={Check} lines={done(site, before)} />
-                        <Side title="You add, if your app uses it" mark={Plus} lines={yours(keys)} />
+                        <Side title="You add, if your app uses it" mark={Plus} lines={yours(keys, before.app_key)} />
                     </div>
                     <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line px-3 py-2">
-                        <p>Not sure? Deploy first. You can add a key later.</p>
+                        <p className="min-w-0 flex-[1_1_16rem] text-pretty">
+                            New app and not sure? Deploy first, and add a key later. Sokmo does not look at empty names
+                            like APP_ or MAIL_ in .env.example.
+                        </p>
                         {canManage && (
                             <Button size="sm" variant="default" href={`${siteTabHref(site.id, 'environment')}?paste=1`}>
                                 Paste a .env
@@ -56,7 +59,7 @@ export function FilledIn({
 }
 
 /** Only what still has the value from Sokmo. */
-function done(site: SiteDetail, { filled, app_key }: BeforeFirstDeploy): Line[] {
+function done(site: SiteDetail, { filled, app_key, in_database }: BeforeFirstDeploy): Line[] {
     const has = (key: string) => filled.includes(key);
     const file = site.database_kind === 'sqlite';
     const lines: Array<Line | false> = [
@@ -65,11 +68,8 @@ function done(site: SiteDetail, { filled, app_key }: BeforeFirstDeploy): Line[] 
             file ? 'a file on the server' : 'address, user, password',
         ],
         has('APP_URL') && ['Web address', has('APP_DEBUG') ? 'and debug is off' : site.domain],
-        has('CACHE_STORE') &&
-            has('QUEUE_CONNECTION') &&
-            has('SESSION_DRIVER') &&
-            cacheAndQueue(has('DATABASE_URL') || file),
-        ['App key', app_key ? 'the one you added' : 'comes with the first deploy'],
+        has('CACHE_STORE') && has('QUEUE_CONNECTION') && has('SESSION_DRIVER') && cacheAndQueue(in_database),
+        ['App key', app_key ? 'the one you added' : 'a new one comes with the first deploy'],
     ];
     return lines.filter((line) => line !== false);
 }
@@ -78,13 +78,15 @@ const cacheAndQueue = (database: boolean): Line =>
     database ? ['Cache and queue', 'in the database'] : ['Cache and sessions', 'in files'];
 
 /** The usual ones, without those that are there already. */
-function yours(keys: string[]): Line[] {
+function yours(keys: string[], appKey: boolean): Line[] {
     const usual: Array<[start: string, ...Line]> = [
         ['MAIL_', 'Mail', 'or no email goes out'],
         ['STRIPE_', 'Payments', 'like STRIPE_SECRET'],
         ['GOOGLE_', 'Google sign-in', 'like GOOGLE_CLIENT_SECRET'],
     ];
-    return usual.filter(([start]) => !keys.some((key) => key.startsWith(start))).map(([, name, more]) => [name, more]);
+    const old: Line[] = appKey ? [] : [['The old APP_KEY', 'before the first deploy, if you move an app here']];
+    const left = usual.filter(([start]) => !keys.some((key) => key.startsWith(start)));
+    return [...old, ...left.map(([, name, more]): Line => [name, more])];
 }
 
 function Side({ title, mark: Mark, lines }: { title: string; mark: GlyphComponent; lines: Line[] }) {

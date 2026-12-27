@@ -8,8 +8,8 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 ## [Unreleased]
 
 **Before the first deploy, a site says which settings are done.** The step "Environment" shows what Sokmo filled in, what
-only you know, and a way to paste a `.env`. It is open for the first site of a team and closed for later ones
-([#992](https://github.com/sokmo-io/sokmo/issues/992)).
+only you know, and a way to paste a `.env`. It is open until the first site of a team is live, and closed
+for later ones ([#992](https://github.com/sokmo-io/sokmo/issues/992)).
 
 **The log of a good deploy has no warning any more.** It counted the rollback that was not needed
 ([#1081](https://github.com/sokmo-io/sokmo/issues/1081)).

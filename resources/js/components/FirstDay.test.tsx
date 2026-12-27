@@ -116,7 +116,7 @@ describe('what the example file asks for', () => {
 
     describe('beside what Sokmo filled in', () => {
         const filled = ['APP_URL', 'APP_DEBUG', 'CACHE_STORE', 'QUEUE_CONNECTION', 'SESSION_DRIVER', 'DATABASE_URL'];
-        const before = { filled, app_key: false, first_site: true };
+        const before = { filled, app_key: false, in_database: true, first_site: true };
         const opener = () => button('What is filled in?');
 
         it('is done when the file asks for nothing else, and only then', async () => {
@@ -143,7 +143,8 @@ describe('what the example file asks for', () => {
             expect(text()).toContain('Database, address, user, password');
             expect(text()).toContain('Web address, and debug is off');
             expect(text()).toContain('Cache and queue, in the database');
-            expect(text()).toContain('App key, comes with the first deploy');
+            expect(text()).toContain('App key, a new one comes with the first deploy');
+            expect(text()).toContain('The old APP_KEY, before the first deploy, if you move an app here');
             expect(links()).toEqual(['/sites/shop/environment?paste=1']);
 
             await seen(list({ id: 'second' }, { before: { ...before, first_site: false } }));
@@ -154,12 +155,32 @@ describe('what the example file asks for', () => {
 
         it('claims nothing that a person changed, and asks for nothing that is there', async () => {
             answer({ names: [], more: 0 });
-            const changed = { filled: ['APP_URL'], app_key: true, first_site: true };
+            const changed = { ...before, filled: ['APP_URL'], app_key: true };
             await seen(list({}, { before: changed, keys: ['APP_URL', 'APP_DEBUG', 'MAIL_HOST'] }));
             expect(text()).not.toMatch(/Database,|debug is off|Cache and/);
             expect(text()).toContain('App key, the one you added');
+            expect(text()).not.toContain('The old APP_KEY');
             expect(text()).not.toContain('Mail,');
             expect(text()).toContain('Payments, like STRIPE_SECRET');
+        });
+
+        it('says where the cache is, also with another database address, and without a database', async () => {
+            answer({ names: [], more: 0 });
+            const own = filled.filter((key) => key !== 'DATABASE_URL');
+            await seen(list({}, { before: { ...before, filled: own } }));
+            expect(text()).not.toContain('Database, address');
+            expect(text()).toContain('Cache and queue, in the database');
+            await seen(list({}, { before: { ...before, filled: own, in_database: false } }));
+            expect(text()).toContain('Cache and sessions, in files');
+        });
+
+        it('is not done while the server lacks the last change', async () => {
+            answer({ names: [], more: 0 });
+            await seen(list({ environment_status: 'failed' }, { before }));
+            expect(text()).toContain('Environment: Failed');
+            expect(text()).toContain('The last change did not reach the server.');
+            await seen(list({ environment_status: 'pending' }, { before }));
+            expect(text()).toContain('Environment: To do');
         });
 
         it('offers no way to paste to people who only look', async () => {

@@ -28,6 +28,20 @@ async fn only_the_values_from_sokmo_are_called_filled_in(app: Application) -> la
     assert_eq!(seen["filled"], json!(all));
     assert_eq!(seen["app_key"], json!(false));
     assert_eq!(seen["first_site"], json!(true));
+    assert_eq!(seen["in_database"], json!(true));
+
+    // The login from Sokmo counts, and another one for the same database does not.
+    let name = site.database_name();
+    for (login, ours) in [("a1".repeat(16), true), ("typed-by-hand".to_owned(), false)] {
+        let address = format!("DATABASE_URL=postgres://{name}:{login}@127.0.0.1:5432/{name}\n");
+        update!(site {
+            environment: format!("{environment}{address}")
+        })
+        .await?;
+        let seen = first_deploy(&app, &user, &site).await;
+        let known = seen["filled"].as_array().unwrap().contains(&json!("DATABASE_URL"));
+        assert_eq!(known, ours, "{login}");
+    }
 
     let changed = environment.replace("APP_DEBUG=false", "APP_DEBUG=true") + "APP_KEY=base64:a2V5\n";
     update!(site { environment: changed }).await?;

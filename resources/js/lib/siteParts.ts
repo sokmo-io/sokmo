@@ -22,7 +22,7 @@ const parts: Record<SiteTab, Part> = {
         label: 'Overview',
         icon: 'overview',
         about: 'Health, uptime and the last deploy',
-        asks: ['what_changed', 'php_limit', 'app_news'],
+        asks: ['what_changed', 'php_limit', 'app_news', 'env_keys', 'first_deploy'],
         // A deploy can start and end between two of these, so they ask for deploys too.
         follows: [
             'pulse',
@@ -42,6 +42,8 @@ const parts: Record<SiteTab, Part> = {
             'releases_kept',
             'rollback_target',
             'daemons',
+            'env_keys',
+            'first_deploy',
         ],
     },
     deployments: {

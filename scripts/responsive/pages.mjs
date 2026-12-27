@@ -300,7 +300,7 @@ function firstDeploys(site) {
         props: {
             can_manage: true,
             deployments: [],
-            first_deploy: { filled, app_key: false, first_site: name !== 'none-later' },
+            first_deploy: { filled, app_key: false, in_database: true, first_site: name !== 'none-later' },
             site: { release_id: null, release_sha: null, setup_status: 'ok' },
         },
         answers: { '/environment/asked': asked },

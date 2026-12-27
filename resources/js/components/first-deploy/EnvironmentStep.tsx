@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { Button } from '@/components/Button';
 import { Plus } from '@/components/icons';
 import { useLookup } from '@/components/SiteSource';
+import type { StepState } from '@/components/Steps';
 import { formatNumber, plural } from '@/lib/format';
 import { siteTabHref } from '@/lib/siteParts';
 import type { BeforeFirstDeploy, SiteDetail } from '@/types/models';
@@ -26,7 +27,7 @@ export function EnvironmentStep({ site, keys, before, canManage, onEnvironment }
     const filled = before?.filled.length ?? 0;
     return (
         <Step
-            state={filled > 0 && asked.names?.length === 0 ? 'ok' : 'pending'}
+            state={stateOf(site, filled > 0 && asked.names?.length === 0)}
             title="Environment"
             action={
                 canManage && (
@@ -36,6 +37,8 @@ export function EnvironmentStep({ site, keys, before, canManage, onEnvironment }
                 )
             }
         >
+            {site.environment_status === 'failed' &&
+                'The last change did not reach the server. Open the environment to try again. '}
             {filled > 0
                 ? `Sokmo filled in ${plural(filled, 'key')} for you. `
                 : keys.length > 0 && `${plural(keys.length, 'key')} set. `}
@@ -43,6 +46,12 @@ export function EnvironmentStep({ site, keys, before, canManage, onEnvironment }
             {before && filled > 0 && <FilledIn site={site} before={before} keys={keys} canManage={canManage} />}
         </Step>
     );
+}
+
+/** A change that the server does not have yet is not done. */
+function stateOf(site: SiteDetail, nothingLeft: boolean): StepState {
+    if (site.environment_status === 'failed') return 'failed';
+    return nothingLeft && site.environment_status !== 'pending' ? 'ok' : 'pending';
 }
 
 /** What `.env.example` has without a value and the site does not have. No names without such a file. */

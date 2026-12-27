@@ -11,6 +11,8 @@ pub struct BeforeFirstDeploy {
     filled: Vec<&'static str>,
     /// The app has a key of its own. Without one the first deploy makes it.
     app_key: bool,
+    /// The cache, the queue and the sessions that Sokmo chose are in the site's database.
+    in_database: bool,
     /// Nothing of this team is live yet, so somebody sees these steps for the first time.
     first_site: bool,
 }
@@ -28,6 +30,7 @@ impl BeforeFirstDeploy {
         Ok(Some(Self {
             filled: baseline::kept(site).await?,
             app_key: environments::has_app_key(site),
+            in_database: site.database != "none",
             first_site: !live,
         }))
     }

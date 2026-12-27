@@ -279,6 +279,11 @@ fn own_at(address: IpAddr, site: &Site) -> OwnDatabase {
     }
 }
 
+/// As Sokmo makes the password of a site's database.
+pub(super) fn made_here(password: &str) -> bool {
+    password.len() == 32 && password.bytes().all(|byte| byte.is_ascii_alphanumeric())
+}
+
 /// The password that Sokmo gave this login before, from the address that the app reads. A new one would leave an
 /// address that somebody wrote in another key with the old one.
 fn password_before(server: &Server, site: &Site) -> Option<String> {
@@ -286,10 +291,7 @@ fn password_before(server: &Server, site: &Site) -> Option<String> {
     let php = site.runtime == Runtime::Php;
     let environment = super::environments::contents(site);
     let value = |key| super::environments::last_value(environment, key).flatten();
-    let ours = |user: &str, password: &str| {
-        let made = password.len() == 32 && password.bytes().all(|byte| byte.is_ascii_alphanumeric());
-        (made && user == own.name).then(|| password.to_owned())
-    };
+    let ours = |user: &str, password: &str| (user == own.name && made_here(password)).then(|| password.to_owned());
     let in_address = |key| {
         let url = url::Url::parse(&value(key)?).ok()?;
         ours(url.username(), url.password()?).filter(|_| own.is_in(environment, key, php) == Some(true))

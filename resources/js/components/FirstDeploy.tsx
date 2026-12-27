@@ -118,7 +118,7 @@ export function FirstDeploy({ site, keys, before, canManage, canDeploy, onEnviro
                     }
                 >
                     {ready
-                        ? `Press it once. After that, each push to ${site.branch ?? 'your branch'} goes live by itself.`
+                        ? `Press it once. After that, a push to ${site.branch ?? 'your branch'} goes live by itself.`
                         : 'Possible once the setup is done.'}
                 </Step>
             </ol>

@@ -1391,6 +1391,8 @@ export interface BeforeFirstDeploy {
     filled: string[];
     /** The app has a key of its own. Without one the first deploy makes it. */
     app_key: boolean;
+    /** The cache, the queue and the sessions that Sokmo chose are in the site's database. */
+    in_database: boolean;
     /** Nothing of this team is live yet. */
     first_site: boolean;
 }
