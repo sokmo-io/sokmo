@@ -26,7 +26,7 @@ use super::databases::not_yet;
 use super::{
     agent_updates, backup_plans,
     backup_seals::{self, File},
-    backups, database_copies, database_people, database_programs, deployments, php_versions, restore_leftovers,
+    backups, claims, database_copies, database_people, database_programs, deployments, php_versions, restore_leftovers,
     restore_tests, site_data, storage,
 };
 use crate::jobs::MoveRestore;
@@ -308,20 +308,12 @@ fn at_work(server_id: u64, except: Option<u64>) -> db::Builder<BackupRestore> {
             (BackupRestore::job_id.is_not_null()
                 & BackupRestore::sent_at.gt(ago(WORKS_AT_MOST_HOURS.hours()))
                 & BackupRestore::unsure_since.is_null())
-                | BackupRestore::claimed_at.gt(lost()),
+                | BackupRestore::claimed_at.gt(claims::lost()),
         )
 }
 
 pub(super) fn ago(time: Span) -> Timestamp {
     laravel::now().minus(time).timestamp()
-}
-
-/// Before this, a worker that took a restore is gone.
-fn lost() -> Timestamp {
-    laravel::now()
-        .minus(MoveRestore::TIMEOUT_MINUTES.minutes())
-        .minus(1.minute())
-        .timestamp()
 }
 
 /// The site uses the restored database from now on, and its own one stays under another name.
@@ -806,12 +798,48 @@ pub async fn advance(remote: &dyn Remote, resolver: &Resolver, id: u64) -> larav
             return Ok(false);
         }
     };
-    match Box::pin(send(remote, resolver, &mut restore)).await {
+    let mut mine = Mine {
+        id,
+        times: claims::Times::new(restore.claimed_at),
+    };
+    let work = Box::pin(send(remote, resolver, &mut restore));
+    let Some(sent) = claims::hold(&mut mine, work).await else {
+        tracing::warn!(restore_id = id, "another worker took over a step of a restore");
+        return Ok(false);
+    };
+    match sent {
         Ok(sent) => Ok(sent && restore_tests::watched(&restore).await?),
         Err(reason) => {
             Box::pin(settle(&restore, End::Failed(reason))).await?;
             Ok(false)
         }
+    }
+}
+
+/// The claim of the worker that makes this step.
+struct Mine {
+    id: u64,
+    times: claims::Times,
+}
+
+impl claims::Claim for Mine {
+    async fn renew(&mut self) -> laravel::Result<bool> {
+        if self.times.too_old() {
+            return Ok(false);
+        }
+        let now = Some(claims::time());
+        let waiting = BackupRestore::query().filter(BackupRestore::id.eq(self.id) & BackupRestore::job_id.is_null());
+        let known = BackupRestore::claimed_at.eq(self.times.at) | BackupRestore::claimed_at.eq(self.times.sent);
+        self.times.sent = now;
+        let renewed = update!(waiting.clone().filter(known) {
+            claimed_at: now
+        })
+        .await?;
+        if won(renewed, waiting.clone().filter(BackupRestore::claimed_at.eq(now))).await? {
+            self.times.at = now;
+            return Ok(true);
+        }
+        Ok(!waiting.filter(BackupRestore::claimed_at.is_not_null()).exists().await?)
     }
 }
 
@@ -829,7 +857,7 @@ async fn claim(id: u64) -> laravel::Result<Claim> {
         let Some((server, site, mut restore)) = Box::pin(locked(id)).await? else {
             return Ok(Claim::Waits);
         };
-        let taken = restore.claimed_at.is_some_and(|at| at > lost());
+        let taken = restore.claimed_at.is_some_and(|at| at > claims::lost());
         if taken || restore.job_id.is_some() || !RestoreStatus::MOVING.contains(&restore.status) {
             return Ok(Claim::Waits);
         }
@@ -860,7 +888,7 @@ async fn claim(id: u64) -> laravel::Result<Claim> {
             });
         }
         update!(restore {
-            claimed_at: Some(laravel::now().timestamp())
+            claimed_at: Some(claims::time())
         })
         .await?;
         Ok(Claim::Taken(Box::new(restore)))

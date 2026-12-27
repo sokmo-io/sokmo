@@ -1,9 +1,8 @@
-use laravel::cache;
 use laravel::container::Inject;
 use laravel::queue::{Attempt, Queueable, job};
 use laravel::time::ToSpan;
 
-use crate::actions::backups;
+use crate::actions::{backups, claims};
 use crate::services::{public_http::Resolver, remote::Remote};
 
 /// Asks about a running backup, or removes what an ended one left in storage.
@@ -40,12 +39,8 @@ impl FollowBackup {
         attempt: &Attempt,
     ) -> laravel::Result<()> {
         // One that waited long for a worker outlives `unique_for`, and meets the one of a later minute.
-        let only = cache::lock(
-            &format!("backup:{}:follow", self.backup_id),
-            (Self::TIMEOUT_MINUTES + 1).minutes(),
-        )?;
-        only.get(async || self.look(&*remote, &resolver, attempt).await).await?;
-        Ok(())
+        let name = format!("backup:{}:follow", self.backup_id);
+        claims::alone(&name, self.look(&*remote, &resolver, attempt)).await
     }
 }
 
