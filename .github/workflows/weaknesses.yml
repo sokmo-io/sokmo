@@ -1,0 +1,41 @@
+# Compares what Sokmo is built with to the public lists of known weaknesses. A weakness can become known for a package
+# that nobody changed, so this runs for every pull request and every day, not only when a dependency changes.
+name: Known weaknesses
+
+on:
+    pull_request:
+    schedule:
+        - cron: '20 3 * * *'
+    workflow_dispatch:
+
+permissions:
+    contents: read
+
+concurrency:
+    group: weaknesses-${{ github.ref }}
+    cancel-in-progress: true
+
+jobs:
+    weaknesses:
+        name: Known weaknesses
+        runs-on: ubuntu-24.04
+        timeout-minutes: 10
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  persist-credentials: false
+
+            - name: Rust crates
+              uses: EmbarkStudios/cargo-deny-action@v2
+              with:
+                  command: check advisories bans sources
+                  arguments: --all-features --locked
+
+            - uses: actions/setup-node@v7
+              if: always()
+              with:
+                  node-version: 24
+
+            - name: npm packages
+              if: always()
+              run: npm audit
