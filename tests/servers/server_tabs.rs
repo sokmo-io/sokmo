@@ -7,6 +7,7 @@ use crate::support;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use app::http::resources::{MetricsSnapshot, ServerMetrics};
 use app::models::{
     Deployment, DeploymentStatus, HealthCheck, Server, ServerMetric, ServerStatus, Site, SiteDatabase, SiteStatus,
     Team, TeamRole, User,
@@ -357,5 +358,22 @@ async fn a_tab_runs_the_same_queries_for_3_sites_as_for_30(app: Application) -> 
         }
         assert_eq!(counts[0], counts[1], "{tab} asks more for more sites");
     }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_measurement_saved_while_the_page_loads_waits_for_the_next_answer(_app: Application) -> laravel::Result<()> {
+    let (_, team) = support::owner().await?;
+    let server = settled(&team).await?;
+    reading(&server, 2, 40 * GB).await?;
+    reading(&server, 1, 40 * GB).await?;
+    let latest = MetricsSnapshot::latest(server.id).await?.expect("a measurement");
+    let at = latest.captured_at;
+    reading(&server, 0, 44 * GB).await?;
+
+    let metrics = ServerMetrics::with(latest, server.id).await?;
+    let shown: Vec<_> = metrics.series.iter().map(|point| point.captured_at).collect();
+    assert_eq!(shown.len(), 2);
+    assert_eq!(shown.last(), Some(&at));
     Ok(())
 }

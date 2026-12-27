@@ -54,6 +54,7 @@ The same in every Sokmo repository. SOLID, DRY, KISS and clean code, as far as t
 - **Derive, do not copy.** What follows from other state is calculated, and what one answer needs twice is read once.
 - **An error is never a good answer.** What cannot be read is unknown. One failure does not stop unrelated work.
 - **No layer without a need.** No wrapper, option or abstraction for a later day.
+- **Few ways through one part.** When a function has many branches, its decisions move into small functions with a name. A plain table of cases may be long.
 - **Look first.** Use the part that is there, and name and place a new one like its neighbours.
 
 **How code is changed**
@@ -63,6 +64,7 @@ The same in every Sokmo repository. SOLID, DRY, KISS and clean code, as far as t
 - Before you add to a part that is already large, split it first, in a change of its own. Split by responsibility, never to get under a number.
 - Moving code changes no behaviour. The old tests pass unchanged, and what people see or measure is compared before and after.
 - Run every check of CI before a push and look at its exit code. A warning is a failure.
+- An exception from a check says why, beside it, and is as narrow as it can be. A rule that is off for everything says why too.
 - A second reader reviews the change before the merge. Each finding is checked in the code before it is repaired or refused.
 - The documentation and the changelog change together with the code.
 
@@ -96,12 +98,13 @@ The same in every Sokmo repository. SOLID, DRY, KISS and clean code, as far as t
 - **One place for a rule.** Whether a site can have its first deploy is decided in `check_set_up` (`src/actions/deployments.rs`), and everything else asks it.
 - **Dependencies go one way.** Routes, handlers, actions, then models and services. `crates/sokmo-engine` knows nothing of the panel.
 - **Wrong states cannot be written.** `RestoreStatus` in `src/models/backup_restore.rs`.
-- **Derive, do not copy.** The temporary address in `pages/Sites/Create.tsx` comes from the name and the server; only the choice to use it is saved.
+- **Derive, do not copy.** The temporary address in `components/new-site/useNewSite.ts` comes from the name and the server; only the choice to use it is saved.
 - **An error is never a good answer.** `has_commit` in `crates/sokmo-github/src/client.rs` fails for an answer that nobody knows. `move_along` in `src/actions/backups.rs` logs a failure and goes on with the next backup.
 - **Small parts that fit together.** A tab, a dialog or a step can be read and tested alone, such as `hooks/useSurface.ts` below every dialog.
 - **Moving code.** Compare the pages before and after with the same data on a phone and a desktop, and the number of queries.
 - **A change of the database.** A migration that is in a release never changes. A new one takes no long lock, and the version before works with it: an update that fails goes back without reversing the database.
 - **A change on a server.** What the agent or a script in `ops/` does can run twice without harm. The pull request says what it may do as root.
+- **A new dependency.** CI refuses one with a known weakness, one that its author withdrew or one from an unknown source (`deny.toml`), and a licence that is not in `about.toml`.
 - **The checks.** `npx vp check` fails on warnings too.
 
 ## Skills

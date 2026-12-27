@@ -11,6 +11,9 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 what it changes and checks on the server, and whether it is safe to send twice. A test compares it with the code
 ([#733](https://github.com/sokmo-io/sokmo/issues/733)).
 
+**Known weaknesses in what Sokmo is built with are found by themselves.** Every pull request, and the code every day, is
+compared with the public lists for Rust crates and npm packages ([#1045](https://github.com/sokmo-io/sokmo/issues/1045)).
+
 **An answer of GitHub that Sokmo does not know is an error.** Until now it read as "the branch does not have this
 commit" ([#1036](https://github.com/sokmo-io/sokmo/issues/1036)).
 
