@@ -43,6 +43,8 @@ Caddy tuning preserves other global options and warns about custom `servers` blo
 
 The server owns the reboot policy and PostgreSQL restart state. The panel caches both from version checks. Owners and admins can opt in to unattended reboots at 03:30 server time or confirm a pending PostgreSQL restart. Turning reboots off needs no confirm: the toast’s Undo turns them on again. The panel records each result in the diary. Configure validates and reloads the running cluster. It can restart PostgreSQL automatically when the registry is empty. With registered sites, startup settings wait for manual confirmation or the next server restart.
 
+See [the commands of the agent](agent-commands.md) for each of its commands: what it changes, what it checks and whether it is safe to send twice.
+
 See [agent enrollment and recovery](../ops/README.md#agent-enrollment-and-recovery) for the bootstrap trust model and upgrade checks.
 
 ## What an answer of the agent may change

@@ -7,6 +7,7 @@ These pages describe how Sokmo works inside and what it does on your servers. Th
 | Page | What it covers |
 |---|---|
 | [Architecture](architecture.md) | The panel, the agent, the servers and a deploy |
+| [Commands of the agent](agent-commands.md) | Each command of the agent: who calls it, what it changes and checks, and whether it is safe to send twice |
 | [Server scripts](../ops/README.md) | Every script and template that runs on a server |
 | [Checking the layout](responsive.md) | Finding layout problems on phones, tablets and zoomed pages |
 | [Decisions](decisions/) | The design decisions so far, and why |
@@ -27,6 +28,7 @@ These pages describe how Sokmo works inside and what it does on your servers. Th
 | Page | What it covers |
 |---|---|
 | [Backups](backups.md) | Backing up databases on a schedule, what gets deleted, the key that opens a backup, and restoring by hand |
+| [Who trusts whom](trust.md) | The parts of a panel you host yourself, what each may do, and what somebody has who gets one of them |
 | [What your panel sends out](connections.md) | Every connection to the outside, why it is made and how to turn it off |
 | [What your panel keeps](data.md) | How long each kind of data stays, and what is left after a site or a person is removed |
 
