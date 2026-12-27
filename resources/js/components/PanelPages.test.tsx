@@ -263,6 +263,22 @@ it('names the backups that do not open in the Diary', () => {
     expect(document.body.textContent).toContain('Backupsshop.example.com of 3 Dec 2026 02:00 UTC, and 2 more');
 });
 
+it('says in the diary what was asked for, without the colour of a warning', () => {
+    const asked = {
+        id: 1,
+        actor_type: 'user' as const,
+        actor_name: 'Alex',
+        action: 'server.provision',
+        target: 'web-1',
+        created_at: '2026-12-25T10:00:00Z',
+        result: 'queued',
+        meta: null,
+    };
+    act(() => root.render(<Audit entries={[asked]} activity={[]} next_page={null} />));
+    expect(document.body.textContent).toContain('asked to provision web-1.');
+    expect(document.querySelector('[class*="attention"]')).toBeNull();
+});
+
 it('shows the request ID beside a server error', () => {
     act(() => root.render(<ErrorPage error={{ status: 500, message: 'Server error' }} request_id="req-123" />));
     expect(document.body.textContent).toContain('Error 500');

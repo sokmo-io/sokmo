@@ -2,6 +2,7 @@ import { useForm } from '@inertiajs/react';
 import { useRef, type FormEvent } from 'react';
 
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
+import { notAPassword } from '@/lib/notAPassword';
 
 import { ActionBar } from './ActionBar';
 import { Button } from './Button';
@@ -85,6 +86,7 @@ export function DigitalOceanToken({
                     <PasswordInput
                         id={id}
                         what="token"
+                        {...notAPassword}
                         data-autofocus
                         mono
                         name="api_token"

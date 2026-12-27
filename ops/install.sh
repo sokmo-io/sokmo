@@ -1648,6 +1648,23 @@ save_settings() {
     sync "${settings%/*}"
 }
 
+# What the web server shows while the panel does not answer. It has no braces, dollar signs, backticks or
+# straight single quotes: Caddy or Nginx would read them as their own.
+away_page() {
+    local muted='color:light-dark(#57606a,#9aa4b2)'
+    printf '%s' '<!doctype html><html lang="en"><head><meta charset="utf-8">' \
+        '<meta name="viewport" content="width=device-width"><meta name="robots" content="noindex">' \
+        '<meta name="color-scheme" content="light dark"><meta http-equiv="refresh" content="5">' \
+        '<title>Sokmo is not answering yet</title></head>' \
+        '<body style="margin:0;min-height:100vh;display:grid;place-items:center;' \
+        'background:light-dark(#f6f8fa,#07090c);font:15px/1.6 system-ui,sans-serif">' \
+        '<main style="max-width:26rem;padding:24px"><h1 style="margin:0 0 8px;font-size:20px;line-height:1.3">' \
+        'Sokmo is not answering yet</h1><p style="margin:0 0 12px;'"$muted"'">It may be starting again after an ' \
+        'update. This page tries again every 5 seconds. Your sites run without the panel.</p>' \
+        '<p style="margin:0;'"$muted"'">Still here after two minutes? Run this on its server:<br>' \
+        '<code style="font-size:13px">sudo systemctl status sokmo-web</code></p></main></body></html>'
+}
+
 caddy_site() {
     cat <<EOF
 # Managed by the Sokmo installer: the panel itself.
@@ -1662,6 +1679,14 @@ $domain {
 		?Strict-Transport-Security "max-age=31536000"
 		?Referrer-Policy "strict-origin-when-cross-origin"
 		-Server
+	}
+	handle_errors 502 503 504 {
+		header Content-Type "text/html; charset=utf-8"
+		header Cache-Control no-store
+		header Strict-Transport-Security "max-age=31536000"
+		header Referrer-Policy "strict-origin-when-cross-origin"
+		header -Server
+		respond \`$(away_page)\` {err.status_code}
 	}
 }
 
@@ -1728,6 +1753,19 @@ server {
     location / {
         js_header_filter sokmo.quiet;
         proxy_pass http://sokmo-panel;
+        # A list here replaces the one in nginx.conf.
+        error_page 400 403 404 405 408 411 412 413 414 415 416 421 429 494 495 496 497 500 501 503 505 507
+            /.sokmo-error;
+        error_page 502 504 /.sokmo-away;
+    }
+    location = /.sokmo-away {
+        internal;
+        js_header_filter sokmo.quiet;
+        default_type "text/html; charset=utf-8";
+        add_header Cache-Control no-store always;
+        add_header Strict-Transport-Security \$sokmo_hsts always;
+        add_header Referrer-Policy \$sokmo_referrer always;
+        return 200 '$(away_page)';
     }
     location = /.sokmo-error {
         internal;

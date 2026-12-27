@@ -283,8 +283,8 @@ async fn a_measurement_finds_the_second_address_and_tries_it_about_once_a_day(ap
     assert_eq!(
         address_entries().await?,
         [
-            Some(serde_json::json!({ "from": "2001:db8::10", "to": "2001:db8::20" })),
-            Some(serde_json::json!({ "from": "2001:db8::20", "to": null })),
+            Some(serde_json::json!({ "server": server.public_id, "from": "2001:db8::10", "to": "2001:db8::20" })),
+            Some(serde_json::json!({ "server": server.public_id, "from": "2001:db8::20", "to": null })),
         ]
     );
     app.get("/audit")
