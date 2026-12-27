@@ -815,6 +815,55 @@ async fn deploy_steps_have_times_and_a_typical_duration(app: Application) -> lar
 }
 
 #[laravel::test]
+async fn only_a_deploy_that_went_wrong_has_warnings_for_its_skipped_steps(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let (site, _) = support::site_with_releases(&team, 1).await?;
+    for (status, cause, health, kinds) in [
+        (DeploymentStatus::Succeeded, None, StepStatus::Ok, ["warn", "info"]),
+        (DeploymentStatus::Running, None, StepStatus::Ok, ["warn", "info"]),
+        (DeploymentStatus::Running, None, StepStatus::Failed, ["warn", "warn"]),
+        (
+            DeploymentStatus::Succeeded,
+            Some("domain"),
+            StepStatus::Ok,
+            ["warn", "warn"],
+        ),
+        (DeploymentStatus::Failed, None, StepStatus::Ok, ["warn", "warn"]),
+    ] {
+        let mut deployment = Deployment::factory()
+            .recycle(&team)
+            .for_(Deployment::site, &site)
+            .create()
+            .status(status)
+            .started_at(laravel::now())
+            .await?;
+        update!(deployment {
+            cause: cause.map(str::to_owned)
+        })
+        .await?;
+        for (position, key, step) in [
+            (1, "try", StepStatus::Skipped),
+            (2, "health_check", health),
+            (3, "rollback", StepStatus::Skipped),
+        ] {
+            create!(deployment.steps() { position, key, label: key, command: "", status: step, output: "" }).await?;
+        }
+        let page = app
+            .get(format!("/deployments/{}", deployment.public_id))
+            .acting_as(&user)
+            .await;
+        let log = prop(&page, "log").as_array().cloned().unwrap_or_default();
+        let found: Vec<_> = log
+            .iter()
+            .filter(|line| line["msg"].as_str().is_some_and(|msg| msg.ends_with(": skipped")))
+            .map(|line| line["kind"].as_str().unwrap_or_default())
+            .collect();
+        assert_eq!(found, kinds, "{status:?} {cause:?} {health:?}");
+    }
+    Ok(())
+}
+
+#[laravel::test]
 async fn diary_pages_search_and_activity_include_entries_beyond_the_latest_two_hundred(
     app: Application,
 ) -> laravel::Result<()> {

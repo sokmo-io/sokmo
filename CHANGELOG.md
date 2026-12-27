@@ -1,11 +1,14 @@
 # Changelog
 
 All notable changes to Sokmo. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
-The panel has no stable release yet: `v0.2.0-rc.7` is a candidate for tests, with everything under Unreleased up to
+The panel has no stable release yet: `v0.2.0-rc.8` is a candidate for tests, with everything under Unreleased up to
 its tag. The server agent (`sokmo-agent`, installed as root from apt.sokmo.io) is versioned on its own: every version
 has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refuses an agent version without one.
 
 ## [Unreleased]
+
+**The log of a good deploy has no warning any more.** It counted the rollback that was not needed
+([#1081](https://github.com/sokmo-io/sokmo/issues/1081)).
 
 **A passkey from LastPass works.** Sokmo takes RSA keys from 2048 to 4096 bits. When a passkey is refused, the page always
 says why ([#1078](https://github.com/sokmo-io/sokmo/issues/1078)).
