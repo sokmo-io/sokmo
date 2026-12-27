@@ -339,7 +339,7 @@ A page grew too large when it decided things that have nothing to do with each o
 | Rule | `resources/js/lib/` | A plain function without React, with a table of cases as its test |
 | Handler | `src/http/handlers/` | Asks who may do it, calls the action, answers |
 | Loader | A function beside the handler of its page | Reads what one tab or one card shows, so that a page loads only what it needs |
-| Resource | `src/http/resources.rs`, one module for each subject once it is split | Turns a model into what the page may see. What still asks the database there moves to the loaders ([#1030](https://github.com/sokmo-io/sokmo/issues/1030)) |
+| Resource | `src/http/resources/`, one module for each subject | Turns a model into what the page may see. When a list needs more than its models, a `list` or `load` beside the struct reads that for all rows in one question |
 | Action | `src/actions/` | Changes something, with its locks and its transaction. A job and a handler call the same one |
 
 The limits of `scripts/check-size.mjs` are a warning, not a goal. Two parts that always change together are one part, and a
