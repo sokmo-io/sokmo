@@ -159,7 +159,9 @@ export function ReleasePath({ deployment, changes }: { deployment: DeploymentDet
                 ) : (
                     <div className="grid content-center gap-1 rounded-lg border border-dashed border-line-strong px-3.5 py-3">
                         <p className="text-meta text-fg-muted">Before</p>
-                        <p className="text-ui leading-[18px] font-semibold text-fg">Nothing was live</p>
+                        <p className="text-ui leading-[18px] font-semibold text-fg">
+                            {changes.nothing_before ? 'Nothing was live' : 'Not known'}
+                        </p>
                     </div>
                 )}
                 <div className="relative flex items-center max-md:py-3 max-md:pl-[46px] md:justify-center md:px-4">

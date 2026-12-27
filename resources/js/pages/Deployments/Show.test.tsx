@@ -134,6 +134,26 @@ it('opens the log at a step of the build, which comes before the first one', () 
     window.location.hash = '';
 });
 
+it.each([
+    [true, 'Sokmo tries the release first, if the server has room for that.'],
+    [false, 'Sokmo switches releases before checking health.'],
+])('says whether a release is tried before visitors get it: %s', async (tries_first, sentence) => {
+    panelJson.mockResolvedValue({
+        name: 'shop',
+        branch: 'main',
+        server: 'fra-app-1',
+        sha: '4c1f9aa'.padEnd(40, '0'),
+        live_sha: '4c1f9aa'.padEnd(40, '0'),
+        message: 'Live',
+        redeploy: true,
+        builds_on: 'github',
+        tries_first,
+    });
+    act(() => root.render(<DeployDialog />));
+    await act(async () => previewDeploy('shop'));
+    expect(text()).toContain(`This redeploys the live release. ${sentence}`);
+});
+
 it('says when the live commit is built again', async () => {
     panelJson.mockResolvedValue({
         name: 'shop',
@@ -145,11 +165,15 @@ it('says when the live commit is built again', async () => {
         redeploy: false,
         rebuild: true,
         builds_on: 'server',
+        tries_first: true,
     });
     act(() => root.render(<DeployDialog />));
     await act(async () => previewDeploy('shop'));
     expect(text()).toContain('This builds the live commit again, into a new release.');
     expect(text()).not.toContain('redeploys the live release');
+    expect(text()).toContain(
+        'fra-app-1 builds it first. Visitors stay on the live release until then. Then Sokmo tries the release, if the server has room for that.',
+    );
     const buttons = [...document.querySelectorAll('button')];
     act(() => buttons.find((button) => button.textContent?.startsWith('Deploy'))!.click());
     // The panel refuses it when the site is built somewhere else by now.

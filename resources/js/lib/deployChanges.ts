@@ -37,6 +37,11 @@ export const noList: Record<DeployChanges['source'], { title: string; why: strin
         why: 'Nothing was live before it, so everything is new.',
         chip: 'Everything is new',
     },
+    unsure: {
+        title: 'There is no list of commits',
+        why: 'Sokmo was not sure which release was live before this deploy.',
+        chip: 'No list of commits',
+    },
     same: {
         title: 'The same commit as before',
         why: 'It was deployed again, so no code is new.',
