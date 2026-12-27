@@ -327,6 +327,24 @@ The web server stops gracefully on `SIGTERM`. `SERVER_SHUTDOWN_TIMEOUT` defaults
 - **Secrets:** SSH keys and `.env` contents are encrypted with the panel's `APP_KEY`.
 - **The `APP_KEY` of a site:** the first deploy makes it on the server, and it comes to the panel after that deploy, also when the deploy failed. Before each write of the whole `.env`, the job reads the server's key. The write then compares it once more under the lock of `shared/.env`, as a hash, and looks again when it is another one by now. A key that nobody chose to replace wins over the one in the panel, because the app may have encrypted something with it. The three loaders (PHP, Rust and Go) do not agree about every line, so one that is not certain, or two different keys, stops the write, and the text names the line. The rest is written, no job stops for it, and `sites.app_key_kept_at` makes the Environment page ask until somebody keeps or replaces it. No answer from the server means that this write does not happen. A key that the panel knows is replaced only with `replace_app_key`. That is the `sites.app_key_revision` which came with the question: a random id, another one with each change of the key, so an answer counts only for the key that the question was about. `sites.app_key_replaces` then keeps the hash of that key. A write takes it out of the row before it goes out, and puts it back only when the server says that `.env` is as it was. After an answer that got lost, or a rename that ended badly, the page asks again. The first `.env` of a setup leaves out a key that waits for its write, and after a restore of the panel no such permission is left. A read that began before the panel got something newer about the key changes nothing, and is done again. A change of the database password and the server settings read the key in the same way. When the server settings cannot tell the key before they write, that site stays as it was and the next one has its turn.
 
+### Where a part belongs
+
+A page grew too large when it decided things that have nothing to do with each other. So each part has its place:
+
+| Part | Where | What it does |
+|---|---|---|
+| Page | `resources/js/pages/` | Chooses what stands on the page and gives each part its props |
+| Tab, card or dialog | `resources/js/components/<subject>/` | One of them for each file, with the state that only it needs |
+| Hook | `resources/js/hooks/`, or beside its component when nobody else uses it | One thing over time: a poll, a draft, a stream |
+| Rule | `resources/js/lib/` | A plain function without React, with a table of cases as its test |
+| Handler | `src/http/handlers/` | Asks who may do it, calls the action, answers |
+| Loader | A function beside the handler of its page | Reads what one tab or one card shows, so that a page loads only what it needs |
+| Resource | `src/http/resources.rs`, one module for each subject once it is split | Turns a model into what the page may see. What still asks the database there moves to the loaders ([#1030](https://github.com/sokmo-io/sokmo/issues/1030)) |
+| Action | `src/actions/` | Changes something, with its locks and its transaction. A job and a handler call the same one |
+
+The limits of `scripts/check-size.mjs` are a warning, not a goal. Two parts that always change together are one part, and a
+list of types or a table of rules may be long.
+
 ### Live logs
 
 `GET /sites/{site}/logs/stream` sends a site's log as server-sent events. It needs sokmo-agent 0.15.0; with an older agent the page reads `GET /sites/{site}/logs` every 3 seconds.

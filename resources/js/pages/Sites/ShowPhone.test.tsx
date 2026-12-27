@@ -243,3 +243,14 @@ it('opens a failed job with its error and what can be done', () => {
     press('Retry', sheet()!);
     expect(mock.post.mock.calls[0]!.slice(0, 2)).toEqual(['/sites/shop/queue', { action: 'retry', job_id: '83' }]);
 });
+
+it('offers the first deploy only when the server would take it', () => {
+    const first = (more: Partial<SiteShowPageProps>) => {
+        show({ tab: 'deployments', site: { ...site, release_id: null, release_sha: null } as SiteDetail, ...more });
+        return document.querySelector('main, body')!.textContent!;
+    };
+    expect(first({})).toContain('Deploy the latest build from main.');
+    // A removal that stopped closed the login of the database.
+    const host = { needs_setup: true } as SiteShowPageProps['database_host'];
+    expect(first({ database_host: host })).toContain('Finish site setup before the first deploy.');
+});

@@ -346,7 +346,9 @@ export default function SitesCreate({
         workers: 1,
         queues: [],
     });
-    const { repository, branch, server_id, domain } = form.data;
+    const { repository, branch, server_id } = form.data;
+    /** The address follows the name and the server until a person types another one. */
+    const [onTemporary, setOnTemporary] = useState(false);
     const branches = useLookup<{ branches: string[] }>(
         repository ? 'branches?' + new URLSearchParams({ repository }) : null,
     );
@@ -399,6 +401,11 @@ export default function SitesCreate({
             ? checkUserName(form.data.user_name, server?.taken_names ?? [], reserved_names)
             : undefined;
     const temporary = ip && name ? temporaryAddress(name, ip) : null;
+    const domain = onTemporary ? (temporary ?? '') : form.data.domain;
+    function setAddress(next: string) {
+        setOnTemporary(next !== '' && next === temporary);
+        set('domain', next);
+    }
     // Back to the server that this was opened from.
     const from = fromServer ?? fromHost;
     const cancel = from ? `/servers/${from.id}` : '/sites';
@@ -1201,11 +1208,6 @@ export default function SitesCreate({
                                                             disabled: !isReady(server),
                                                         }))}
                                                         onChange={(next) => {
-                                                            const address = ready.find(
-                                                                (s) => s.id === next,
-                                                            )?.ip_address;
-                                                            if (address && domain === temporary)
-                                                                set('domain', temporaryAddress(name, address));
                                                             form.setData((data) => ({ ...data, ...defaults(next) }));
                                                             form.clearErrors(...databaseFields);
                                                             set('server_id', next);
@@ -1219,6 +1221,7 @@ export default function SitesCreate({
                                                                 'share_with',
                                                                 'user_name',
                                                                 'server_id',
+                                                                ...(onTemporary ? (['domain'] as const) : []),
                                                             );
                                                         }}
                                                     />
@@ -1237,16 +1240,16 @@ export default function SitesCreate({
                                                     mono
                                                     aria-describedby={describedBy}
                                                     aria-invalid={invalid}
-                                                    value={form.data.domain}
+                                                    value={domain}
                                                     onChange={(event) =>
-                                                        set('domain', event.target.value.trim().toLowerCase())
+                                                        setAddress(event.target.value.trim().toLowerCase())
                                                     }
                                                     onBlur={(event) => {
-                                                        const domain = domainFrom(event.target.value);
+                                                        const typed = domainFrom(event.target.value);
                                                         // setData, not set: re-checking here could remove an error
                                                         // line and move the submit button under the pointer.
-                                                        if (domain !== form.data.domain) {
-                                                            form.setData('domain', domain);
+                                                        if (typed !== domain) {
+                                                            form.setData('domain', typed);
                                                         }
                                                     }}
                                                     placeholder="shop.example.com"
@@ -1262,7 +1265,7 @@ export default function SitesCreate({
                                             domain={values.domain}
                                             ip={ip}
                                             temporary={temporary}
-                                            fill={(value) => set('domain', value)}
+                                            fill={setAddress}
                                         />
                                     </div>
                                     {showProject && server && (
@@ -1289,9 +1292,7 @@ export default function SitesCreate({
                                         <SiteNameField
                                             value={draft}
                                             onChange={(value) => {
-                                                const next = slugify(value);
-                                                if (ip && next && domain === temporary)
-                                                    set('domain', temporaryAddress(next, ip));
+                                                if (onTemporary) form.clearErrors('domain');
                                                 set('name', value);
                                             }}
                                             normalize={slugify}
@@ -1411,7 +1412,7 @@ export default function SitesCreate({
                                             </div>
 
                                             <SiteSettingsFields
-                                                domain={form.data.domain}
+                                                domain={domain}
                                                 value={{
                                                     aliases: form.data.aliases,
                                                     www_redirect: form.data.www_redirect,

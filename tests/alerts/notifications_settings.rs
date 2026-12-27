@@ -663,10 +663,11 @@ async fn the_test_button_sends_a_test_message(app: Application) -> laravel::Resu
     let channel = slack_channel(team.id, vec![EventType::SiteDown]).await?;
     let http = client::fake().with(SLACK_URL, "ok").with("*", 500);
 
-    app.post(format!("/notifications/channels/{}/test", channel.id))
+    let sent = app
+        .post(format!("/notifications/channels/{}/test", channel.id))
         .acting_as(&user)
-        .await
-        .assert_redirect_to("/notifications");
+        .await;
+    sent.assert_redirect_to("/notifications");
 
     http.assert_sent_count(1);
     http.assert_sent(|request| {
@@ -683,6 +684,13 @@ async fn the_test_button_sends_a_test_message(app: Application) -> laravel::Resu
     assert_eq!(delivery.status, DeliveryStatus::Sent);
     assert_eq!(delivery.attempts, 1);
     assert_eq!(delivery.response_code, Some(200));
+    let page = app
+        .get("/notifications")
+        .acting_as(&user)
+        .with_cookies_from(&sent)
+        .await;
+    // The page follows this one.
+    assert_eq!(page.assert_inertia().page().flash["test_delivery"], json!(delivery.id));
 
     Ok(())
 }

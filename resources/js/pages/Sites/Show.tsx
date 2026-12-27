@@ -583,17 +583,17 @@ export default function SitesShow({
             art="deploys"
             title="No deployments yet"
             level="h3"
-            guide={canDeploy && setupStatus === 'ok' && 'first-release'}
+            guide={canDeploy && setUp && 'first-release'}
             action={
                 canDeploy &&
-                setupStatus === 'ok' && (
+                setUp && (
                     <EmptyStateAction onClick={() => previewDeploy(site.id)} loading={deploying}>
                         Deploy now
                     </EmptyStateAction>
                 )
             }
         >
-            {setupStatus !== 'ok'
+            {!setUp
                 ? 'Finish site setup before the first deploy.'
                 : canDeploy
                   ? `Deploy the latest build from ${site.branch ?? 'your branch'}.`
