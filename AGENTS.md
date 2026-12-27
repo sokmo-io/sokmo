@@ -54,6 +54,10 @@ SOLID, DRY, KISS and clean code, as far as they make the next change easier and 
 - **Small parts that fit together.** A tab, a dialog or a step can be read and tested alone, such as `hooks/useSurface.ts` below every dialog.
 - **No layer without a need.** No repositories, wrappers or options for a later day.
 
+Before you add to a part that is already large, split it first, in a change of its own. Moving code changes no behaviour: the old tests pass unchanged, and the pages before and after are compared with the same data on a phone and a desktop. Never raise a number in `scripts/large-parts.json` to get past the check.
+
+Before a push run each check of CI and look at its exit code. `npx vp check` fails on warnings too.
+
 ## Skills
 
 Load the relevant skill under `.agents/skills/` when working on these areas:
