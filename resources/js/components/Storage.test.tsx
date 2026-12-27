@@ -76,6 +76,11 @@ it('edits without the saved keys, and asks for them on a new connection', () => 
     expect(field('Access key').value).toBe('');
     expect(field('Secret key').value).toBe('');
     expect(field('Secret key').type).toBe('password');
+    act(() => document.querySelector<HTMLButtonElement>('[aria-label="Show secret key"]')!.click());
+    expect(field('Secret key').type).toBe('text');
+    expect(field('Secret key').autocomplete).toBe('new-password');
+    act(() => button('Test and save')!.click());
+    expect(field('Secret key').type).toBe('password');
 
     act(() => button('Cancel')!.click());
     act(() => button('Connect a bucket')!.click());

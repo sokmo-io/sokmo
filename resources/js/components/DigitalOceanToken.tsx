@@ -5,7 +5,8 @@ import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 
 import { ActionBar } from './ActionBar';
 import { Button } from './Button';
-import { Field, TextInput } from './Field';
+import { Field } from './Field';
+import { PasswordInput } from './PasswordInput';
 
 const TOKEN_HELP = 'https://docs.digitalocean.com/reference/api/create-personal-access-token/';
 
@@ -81,14 +82,13 @@ export function DigitalOceanToken({
                 error={form.errors.api_token}
             >
                 {({ id, describedBy, invalid }) => (
-                    <TextInput
+                    <PasswordInput
                         id={id}
+                        what="token"
                         data-autofocus
                         mono
-                        type="password"
                         name="api_token"
                         autoComplete="off"
-                        spellCheck={false}
                         maxLength={256}
                         required
                         aria-describedby={describedBy}

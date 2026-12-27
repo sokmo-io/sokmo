@@ -17,6 +17,10 @@ menu item leads back to it. They see one page with two ways, Touch ID or a passk
 save the recovery codes, and go on to the page they asked for
 ([#984](https://github.com/sokmo-io/sokmo/issues/984)).
 
+**A key can be checked before it is sent.** The secret key of a bucket, the DigitalOcean token and the bot token of a
+Telegram channel have the same eye button as a password: it shows what you just pasted, never a saved one
+([#994](https://github.com/sokmo-io/sokmo/issues/994)).
+
 **Appearance shows one chosen theme, and has a way back.** While the panel follows your device, only the theme that shows
 now is chosen, and the two that take turns are marked "Day" and "Night". Reset brings back the look Sokmo starts with.
 Your own themes stay, and Undo takes it back ([#985](https://github.com/sokmo-io/sokmo/issues/985)).
