@@ -624,6 +624,28 @@ async fn rolling_back_runs_the_engines_rollback_plan(app: Application) -> larave
 }
 
 #[laravel::test]
+async fn only_a_run_that_fetches_no_release_is_a_rollback(_app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, team) = support::owner().await?;
+    let (site, releases) = support::site_with_releases(&team, 2).await?;
+    let mut deploy = actions::deployments::deploy(&site, &releases[0], Trigger::Push, Actor::GitHub).await?;
+    assert!(!actions::deployments::is_rollback(&steps(&deploy).await?));
+
+    update!(deploy {
+        status: DeploymentStatus::Succeeded
+    })
+    .await?;
+    let rollback = actions::deployments::rollback(&site, &releases[0], Actor::GitHub).await?;
+    assert!(actions::deployments::is_rollback(&steps(&rollback).await?));
+
+    assert!(
+        !actions::deployments::is_rollback(&[]),
+        "no steps say nothing about a rollback"
+    );
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_rollback_that_never_began_can_be_tried_again(app: Application) -> laravel::Result<()> {
     // SSH says only with the first command that the server is not there.
     let runner = support::FakeRemote::new().install(&app);

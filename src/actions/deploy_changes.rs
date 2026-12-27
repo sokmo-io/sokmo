@@ -11,7 +11,6 @@ use serde::Serialize;
 use serde_json::Value;
 use sokmo_mcp::{EnvKey, EnvType};
 
-use crate::actions::deployments::DEPLOY_STEPS;
 use crate::actions::{deployments, environments, php_extensions, php_settings, what_changed};
 use crate::models::{
     ActorType, AuditLog, CommitSource, Deployment, DeploymentChange, DeploymentStep, FileCounts, GitHubApp, KeyChange,
@@ -77,16 +76,11 @@ async fn live_before(deployment: &Deployment) -> laravel::Result<Option<Timestam
     Ok(last.and_then(|last| last.finished_at))
 }
 
-/// A deploy fetches a release; a rollback uses one that the server still has.
-pub fn is_rollback(steps: &[DeploymentStep]) -> bool {
-    !steps.is_empty() && !steps.iter().any(|step| step.key == DEPLOY_STEPS[0].0)
-}
-
 async fn commits(github: &GitHub, deployment: &Deployment) -> laravel::Result<Comparison> {
     let steps = deployment.steps().get().await?;
     let (site, release) = (&deployment.site, &deployment.release);
     let nothing = |source| Ok(Comparison::nothing(source));
-    if is_rollback(&steps) {
+    if deployments::is_rollback(&steps) {
         return nothing(CommitSource::Rollback);
     }
     let Some(before) = deployment.previous_release.as_ref() else {

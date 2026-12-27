@@ -232,9 +232,7 @@ async fn end_lost(deployment: &Deployment) -> laravel::Result<bool> {
             return Ok(false);
         }
         let steps = deployment.steps().get().await?;
-        let is_rollback = !steps
-            .iter()
-            .any(|step| step.key == super::deployments::DEPLOY_STEPS[0].0);
+        let is_rollback = super::deployments::is_rollback(&steps);
         let mut failed_step = None;
         for mut step in steps {
             match step.status {
