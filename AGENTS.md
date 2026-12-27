@@ -102,6 +102,7 @@ The same in every Sokmo repository. SOLID, DRY, KISS and clean code, as far as t
 - **Moving code.** Compare the pages before and after with the same data on a phone and a desktop, and the number of queries.
 - **A change of the database.** A migration that is in a release never changes. A new one takes no long lock, and the version before works with it: an update that fails goes back without reversing the database.
 - **A change on a server.** What the agent or a script in `ops/` does can run twice without harm. The pull request says what it may do as root.
+- **A new dependency.** CI refuses one with a known weakness, one that its author withdrew or one from an unknown source (`deny.toml`), and a licence that is not in `about.toml`.
 - **The checks.** `npx vp check` fails on warnings too.
 
 ## Skills
