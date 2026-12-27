@@ -250,6 +250,27 @@ fn every_reason_has_a_code_of_its_own_and_none_that_a_program_uses() {
 
 /// What git itself writes, when it is here.
 #[test]
+fn curl_gets_one_address_and_no_other_setting() {
+    let good = "https://codeload.example.com/acme/shop?token=planted";
+    assert_eq!(settings(good), format!("url = \"{good}\"\n"));
+    assert!(only_an_address(&settings(good)));
+    for bad in [
+        "",
+        "http://codeload.example.com/a",
+        "file:///etc/hostname",
+        "https://codeload.example.com/a\"\noutput = \"x",
+        "https://codeload.example.com/a\\",
+        " https://codeload.example.com/a",
+    ] {
+        assert!(!only_an_address(&settings(bad)), "{bad:?}");
+    }
+    for bad in ["", good, "output = \"x\"\n"] {
+        assert!(!only_an_address(bad), "{bad:?}");
+        assert!(!only_an_address(&(settings(good) + bad + "\n")), "{bad:?}");
+    }
+}
+
+#[test]
 fn an_archive_of_git_is_read_whole() {
     let folder = tempfile::tempdir().unwrap();
     let repository = folder.path().join("shop");

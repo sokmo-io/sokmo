@@ -72,9 +72,9 @@ impl BuildWork {
     }
 }
 
-/// The address goes to curl in a line of its settings, where a quote or a line break would add one. That of a
-/// public repository has no signature.
-fn is_code_address(url: &str) -> bool {
+/// Whether code can come from `url`. It goes to curl in a line of its settings, where a quote or a line break
+/// would add one. The address of a public repository has no signature.
+pub fn is_code_address(url: &str) -> bool {
     url.starts_with("https://")
         && url.len() <= 4096
         && url.bytes().all(|b| b.is_ascii_graphic() && !matches!(b, b'"' | b'\\'))
