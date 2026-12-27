@@ -11,6 +11,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 Password managers leave the fields for storage keys and tokens alone. "What changed" no longer mixes two servers of one name
 ([#1061](https://github.com/sokmo-io/sokmo/issues/1061)).
 
+**A deploy says what really happens.** The live release, deployed again, no longer reads as the first deploy of the site
+([#1056](https://github.com/sokmo-io/sokmo/issues/1056)). The dialog of a PHP site says that Sokmo tries the release first
+([#1057](https://github.com/sokmo-io/sokmo/issues/1057)).
+
 **Every command of the agent is in one table.** [Commands of the agent](docs/agent-commands.md) says who calls each one,
 what it changes and checks on the server, and whether it is safe to send twice. A test compares it with the code
 ([#733](https://github.com/sokmo-io/sokmo/issues/733)).

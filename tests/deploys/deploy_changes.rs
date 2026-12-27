@@ -4,6 +4,7 @@ use crate::support;
 
 use std::sync::Arc;
 
+use app::actions::deployments::{self, Actor};
 use app::actions::environments::{self, UpdateEnvironment};
 use app::jobs::NoteDeployChanges;
 use app::models::{
@@ -515,5 +516,125 @@ async fn the_checks_before_and_after_stand_beside_each_other(app: Application) -
         health["now"],
         json!({"minutes": 1440, "checks": 1440, "failed": 0, "ms": 104})
     );
+    Ok(())
+}
+
+#[allow(dead_code)]
+#[path = "../../database/migrations/2026_12_27_000673_know_when_a_deploy_repeated_the_live_release.rs"]
+mod repeated;
+
+async fn noted(deployment: &Deployment) -> laravel::Result<CommitSource> {
+    let noted = DeploymentChange::first_where(DeploymentChange::deployment_id.eq(deployment.id)).await?;
+    Ok(noted.unwrap().source)
+}
+
+#[laravel::test]
+async fn the_live_release_deployed_again_is_not_a_first_deploy(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let mut shop = Shop::new(&app).await?;
+    let mut never_live = shop.deployed(None, 0, 5000, "download", "").await?;
+    update!(never_live {
+        status: DeploymentStatus::Failed
+    })
+    .await?;
+    let first = shop.deployed(None, 0, 4000, "download", "").await?;
+    shop.note(&app, &first).await;
+    let changes = shop.changes(&app, &first).await;
+    assert_eq!(
+        (&changes["source"], &changes["before"]),
+        (&json!("first"), &Value::Null)
+    );
+    assert_eq!(changes["nothing_before"], true);
+
+    let site = &mut shop.site;
+    update!(site {
+        current_release: &shop.releases[0]
+    })
+    .await?;
+    let owner = Actor::User(&shop.owner);
+    let mut again = deployments::deploy(&shop.site, &shop.releases[0], Trigger::Manual, owner).await?;
+    assert_eq!((again.was_live, again.previous_release_id), (true, None));
+    let ended = ago(3000);
+    update!(again {
+        status: DeploymentStatus::Succeeded,
+        started_at: ended,
+        finished_at: ended
+    })
+    .await?;
+    shop.note(&app, &again).await;
+    assert_eq!(noted(&again).await?, CommitSource::Same);
+    let changes = shop.changes(&app, &again).await;
+    assert_eq!(changes["source"], "same");
+    assert_eq!(changes["before"]["sha"], shop.releases[0].short_sha());
+    assert_eq!(changes["before"]["deployment"], json!(first.public_id));
+    assert_eq!(changes["before"]["live_ms"].as_i64().unwrap() / 60_000, 1000);
+    assert!(changes["compare_url"].is_null());
+
+    // Another one is new, and what was live before it is not known.
+    let unsure = shop.deployed(None, 1, 2000, "download", "").await?;
+    shop.note(&app, &unsure).await;
+    let changes = shop.changes(&app, &unsure).await;
+    assert_eq!(
+        (&changes["source"], &changes["nothing_before"]),
+        (&json!("unsure"), &json!(false))
+    );
+    assert!(shop.http.requests().is_empty());
+    Ok(())
+}
+
+#[laravel::test]
+async fn repeated_deploys_from_before_are_corrected(app: Application) -> laravel::Result<()> {
+    let shop = Shop::new(&app).await?;
+    let first = shop.deployed(None, 0, 4000, "download", "").await?;
+    let again = shop.deployed(None, 0, 3000, "download", "").await?;
+    let next = shop.deployed(Some(0), 1, 2000, "download", "").await?;
+    let unknown = shop.deployed(None, 0, 1000, "download", "").await?;
+    // The second one was cut off after its switch.
+    let mut cut_off = shop.deployed(None, 1, 900, "switch", "").await?;
+    update!(cut_off {
+        status: DeploymentStatus::Failed
+    })
+    .await?;
+    let after = shop.deployed(None, 0, 800, "download", "").await?;
+    // The worker of this one was lost before it told about its switch.
+    let mut lost = shop.deployed(None, 1, 700, "download", "").await?;
+    update!(lost {
+        status: DeploymentStatus::Failed
+    })
+    .await?;
+    update!(lost.steps().filter(DeploymentStep::key.eq("migrate")) {
+        status: StepStatus::Failed,
+        duration_ms: None::<i32>,
+    })
+    .await?;
+    let after_lost = shop.deployed(None, 0, 600, "download", "").await?;
+    for one in [&first, &again, &next, &unknown, &after, &after_lost] {
+        shop.note(&app, one).await;
+        update!(DeploymentChange::query().filter(DeploymentChange::deployment_id.eq(one.id)) {
+            source: CommitSource::First
+        })
+        .await?;
+    }
+    db::transaction(async |tx| repeated::backfill(tx).await).await?;
+    for (one, was_live) in [
+        (&first, false),
+        (&again, true),
+        (&next, false),
+        (&unknown, false),
+        (&after, false),
+        (&after_lost, false),
+    ] {
+        assert_eq!(Deployment::find_or_fail(one.id).await?.was_live, was_live);
+        assert_eq!(noted(one).await? == CommitSource::Same, was_live);
+    }
+    assert_eq!(shop.changes(&app, &first).await["source"], "first");
+    assert_eq!(shop.changes(&app, &again).await["source"], "same");
+    // A worker from before the update can still write down the old answer.
+    update!(DeploymentChange::query().filter(DeploymentChange::deployment_id.eq(again.id)) {
+        source: CommitSource::First
+    })
+    .await?;
+    assert_eq!(shop.changes(&app, &again).await["source"], "same");
+    assert_eq!(shop.changes(&app, &after).await["source"], "unsure");
     Ok(())
 }

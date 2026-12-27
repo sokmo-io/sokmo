@@ -33,6 +33,7 @@ const changes = (more: Partial<DeployChanges> = {}): DeployChanges => ({
     migrations: { names: [], count: 0 },
     compare_url: null,
     before: null,
+    nothing_before: true,
     live: true,
     live_from: at,
     live_until: null,
@@ -74,8 +75,8 @@ describe('what went live', () => {
 
     it('has an own reason for every list that is not there', () => {
         const reasons = Object.entries(noList).filter(([source]) => source !== 'listed');
-        expect(reasons).toHaveLength(10);
-        expect(new Set(reasons.map(([, reason]) => reason?.why)).size).toBe(10);
+        expect(reasons).toHaveLength(11);
+        expect(new Set(reasons.map(([, reason]) => reason?.why)).size).toBe(11);
     });
 
     it('says what did not change, and only what is known', () => {

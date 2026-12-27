@@ -41,6 +41,7 @@ const changes: DeployChanges = {
     migrations: { names: ['2026_12_20_101500_create_gift_cards_table'], count: 1 },
     compare_url: 'https://github.com/acme/shop/compare/a...b',
     before: { sha: '4e7a9d0', message: 'Faster search page', deployment: 'older', live_ms: 60_000 },
+    nothing_before: false,
     live: true,
     live_from: t,
     live_until: null,

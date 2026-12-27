@@ -957,6 +957,7 @@ async fn enqueue(
             site,
             release,
             previous_release_id: previous.map(|previous| previous.id),
+            was_live: locked.current_release_id == Some(release.id),
             trigger,
             github_run_id: build.map(|build| build.run_id),
             github_run_attempt: build.map(|build| build.run_attempt),
