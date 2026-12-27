@@ -466,7 +466,7 @@ function stepBack(): void {
 }
 
 /** Raised with Sokmo's accent, normal corners and a quiet menu, whatever the device does. The own themes stay. */
-export const resetLook = () => fade(() => change({ ...LEFT_OUT, ...FIRST, own: read().own }));
+export const resetLook = () => change({ ...LEFT_OUT, ...FIRST, own: read().own });
 const isFirst = () => trial === null && same({ ...read(), own: undefined }, FIRST);
 
 /** The ready theme of this half of the day, also while the own theme is in its place. */

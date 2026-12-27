@@ -93,6 +93,11 @@ it('has one chosen theme while it follows the device, and says when the two show
     expect(pressed()).toEqual([expect.stringMatching(/Raised.*Night/)]);
     expect(button('Light').textContent).toContain('Day');
     expect(text()).toContain('Light by day, Raised at night.');
+    // A surprise is only tried out, so it takes nobody's turn.
+    press('Surprise me');
+    expect(button('Raised').textContent).toContain('Night');
+    expect(text()).toContain('Light by day, Raised at night.');
+    press('Undo');
     press('Paper');
     expect(pressed()).toEqual([expect.stringMatching(/Raised.*Night/)]);
     expect(button('Paper').textContent).toContain('Day');
@@ -105,6 +110,18 @@ it('goes back to the default look in one press, keeps the own themes, and Undo t
     const reset = () => button('Reset').getAttribute('aria-disabled');
     const follows = () => document.querySelector('[role="switch"]')!.getAttribute('aria-checked');
     expect(reset()).toBe('true');
+    // Of the ready themes, all of it goes: the card style, the corners, the accent and the menu.
+    const look = () => localStorage.getItem('sokmo:look');
+    for (const name of ['Flat', 'Sharp', 'Violet']) press(name);
+    act(() =>
+        document.querySelector<HTMLButtonElement>('[aria-labelledby="menu-colour"] button:nth-child(2)')!.click(),
+    );
+    const mine = look();
+    press('Reset');
+    expect(lookState(look())).toEqual(lookState(null));
+    press('Undo');
+    expect(look()).toBe(mine);
+    press('Reset');
     const { id: _, ...harbour } = readyTheme('harbour');
     const kopi: OwnTheme = { ...harbour, name: 'Kopi', corners: 'sharp', key: 'kopikopi' };
     act(() => root.render(<Appearance themes={[kopi]} />));

@@ -83,7 +83,7 @@ export default function Appearance({ themes }: { themes: OwnTheme[] }) {
         chosen, and both say when they show. */
     const when = (is: (one: typeof pick) => boolean) => {
         if (!device) return undefined;
-        return is(state.dark) ? 'Night' : is(state.light) ? 'Day' : undefined;
+        return is(kept.dark) ? 'Night' : is(kept.light) ? 'Day' : undefined;
     };
     const start = (add: () => void) => {
         add();
@@ -243,7 +243,7 @@ export default function Appearance({ themes }: { themes: OwnTheme[] }) {
                         label="Follow this device"
                         description={
                             device
-                                ? `${pickedTheme(state, 'light').name} by day, ${pickedTheme(state, 'dark').name} at night.`
+                                ? `${pickedTheme(kept, 'light').name} by day, ${pickedTheme(kept, 'dark').name} at night.`
                                 : 'One theme by day and one at night.'
                         }
                         checked={device}
