@@ -17,17 +17,16 @@ export function pageParts(text, file) {
     const line = (at) => source.getLineAndCharacterOfPosition(at).line;
     const found = [];
     const add = (name, node) => found.push([name, line(node.end) - line(node.getStart()) + 1]);
+    // `memo(function …)` and `forwardRef((…) => …)` too.
+    const isPart = (value) => {
+        const inner = value && ts.isCallExpression(value) ? value.arguments[0] : value;
+        return inner && (ts.isArrowFunction(inner) || ts.isFunctionExpression(inner));
+    };
     for (const node of source.statements) {
         if (ts.isFunctionDeclaration(node) && node.body) add(node.name?.text ?? 'default', node);
+        if (ts.isExportAssignment(node) && isPart(node.expression)) add('default', node);
         if (!ts.isVariableStatement(node)) continue;
-        for (const one of node.declarationList.declarations) {
-            // `memo(function …)` and `forwardRef((…) => …)` too.
-            const value =
-                one.initializer && ts.isCallExpression(one.initializer)
-                    ? one.initializer.arguments[0]
-                    : one.initializer;
-            if (value && (ts.isArrowFunction(value) || ts.isFunctionExpression(value))) add(one.name.getText(), node);
-        }
+        for (const one of node.declarationList.declarations) if (isPart(one.initializer)) add(one.name.getText(), node);
     }
     return found;
 }
@@ -36,19 +35,22 @@ export function pageParts(text, file) {
 export function rustParts(text) {
     const lines = text.split('\n');
     const found = [];
+    let owner = '';
     lines.forEach((line, from) => {
+        const type = /^(?:unsafe )?impl\b.*?(\w+)(?:<[^>]*>)? \{$/.exec(line)?.[1];
+        if (type) owner = `${type}::`;
+        if (line === '}') owner = '';
         const [, indent, name] = /^(\s*)(?:pub(?:\([^)]*\))? )?(?:const |async |unsafe )*fn (\w+)/.exec(line) ?? [];
         if (!name || line.endsWith('}') || line.endsWith(';')) return;
         const to = lines.findIndex(
             (one, at) => at > from && (one === `${indent}}` || (one.startsWith(`${indent})`) && one.endsWith(';'))),
         );
-        found.push([name, to - from + 1]);
+        found.push([owner + name, to - from + 1]);
     });
     return found;
 }
 
-/** Rust keeps small tests at the end of the file. */
-const withoutTests = (text) => text.split(/^#\[cfg\(test\)\]\nmod \w+ \{$/m)[0];
+const withoutTests = (text) => text.replaceAll(/^#\[cfg\(test\)\]\nmod \w+ \{\n[^]*?^\}\n/gm, '');
 
 /** What is over its limit in one file: `path` or `path > name`, with its lines. They are
  * rounded up, so that a repair has a little room: a function to ten, a file to a hundred. */
@@ -86,7 +88,7 @@ function measure() {
     });
     const wanted = files.split('\n').filter((file) => file && !NOT_MEASURED.test(file));
     const parts = wanted.flatMap((file) => largeParts(file, fs.readFileSync(file, 'utf8')));
-    // Two methods of one name in a file count as the longer one.
+    // A method that two traits give one type counts as the longer one.
     return parts.reduce((all, [part, lines]) => ({ ...all, [part]: Math.max(lines, all[part] ?? 0) }), {});
 }
 
@@ -107,6 +109,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
         shorter.forEach((part) => console.error(`${part} got shorter. Run: node scripts/check-size.mjs --write`));
         process.exitCode = 1;
     } else {
-        console.log(`Nothing grew. ${Object.keys(now).length} large parts are left to split.`);
+        console.log(`Nothing is over its limit. ${Object.keys(now).length} large parts are left to split.`);
     }
 }
