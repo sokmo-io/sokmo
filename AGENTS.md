@@ -25,6 +25,7 @@ This is a full-stack Laravel for Rust application with an Inertia + React + Type
 - Typecheck frontend: `npm run types:check`
 - Test frontend: `npx vp test run`
 - Check that nothing large grows: `node scripts/check-size.mjs`
+- Check that no function gets more complicated: `node scripts/check-ways.mjs pages` and `node scripts/check-ways.mjs rust`
 - Lint/format frontend: `npm run check` / `npm run check:fix`
 - Build frontend assets: `npm run build` (or `npm run build:ssr` for SSR)
 
@@ -95,6 +96,7 @@ The same in every Sokmo repository. SOLID, DRY, KISS and clean code, as far as t
 `docs/architecture.md` says where each part of a page and of a request belongs. Examples of the rules above:
 
 - **One responsibility.** CI refuses a component over 300 lines, a Rust function over 100 and a file over 1,000. What is larger today stands in `scripts/large-parts.json` and only gets smaller. Never raise a number there to get past the check.
+- **Few ways through one part.** CI refuses a function with more than 20 ways through it on a page, and more than 25 in Rust. A table of cases is written as data, an object or an array, and then it has no branches to count. What is over the limit today is in the same list.
 - **One place for a rule.** Whether a site can have its first deploy is decided in `check_set_up` (`src/actions/deployments.rs`), and everything else asks it.
 - **Dependencies go one way.** Routes, handlers, actions, then models and services. `crates/sokmo-engine` knows nothing of the panel.
 - **Wrong states cannot be written.** `RestoreStatus` in `src/models/backup_restore.rs`.

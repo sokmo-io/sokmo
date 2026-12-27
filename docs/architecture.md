@@ -344,7 +344,7 @@ A page grew too large when it decided things that have nothing to do with each o
 | Resource | `src/http/resources/`, one module for each subject | Turns a model into what the page may see. When a list needs more than its models, a `list` or `load` beside the struct reads that for all rows in one question |
 | Action | `src/actions/` | Changes something, with its locks and its transaction. A job and a handler call the same one |
 
-The limits of `scripts/check-size.mjs` are a warning, not a goal. Two parts that always change together are one part, and a
+The limits of `scripts/check-size.mjs` and `scripts/check-ways.mjs` are a warning, not a goal. Two parts that always change together are one part, and a
 list of types or a table of rules may be long.
 
 ### Live logs
