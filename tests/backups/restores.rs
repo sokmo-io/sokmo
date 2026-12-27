@@ -1771,26 +1771,21 @@ async fn a_switch_that_is_prepared_for_too_long_is_not_sent(app: Application) ->
     let it = Box::pin(Restores::new(app)).await?;
     let ready = Box::pin(it.ready()).await?;
     Box::pin(it.switch(&ready, &it.world.site.name)).await.assert_redirect();
-    let connection = laravel::db::default_connection()?;
-    connection
-        .query(
-            "CREATE FUNCTION take_long() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
-                NEW.switch_asked_at = NEW.switch_asked_at - interval '6 minutes'; RETURN NEW;
-             END $$",
-        )
-        .statement()
-        .await?;
-    connection
-        .query(
-            "CREATE TRIGGER take_long BEFORE UPDATE ON backup_restores FOR EACH ROW
-             WHEN (OLD.claimed_at IS NULL AND NEW.claimed_at IS NOT NULL) EXECUTE FUNCTION take_long()",
-        )
-        .statement()
-        .await?;
+    let restore = it.latest().await?;
 
     let runner = server(AGENT);
-    let (restore, more) = Box::pin(it.advance(&runner)).await?;
-    assert_eq!((more, restore.job_id), (false, None));
+    let mut slow = remote(&runner);
+    let pause = slow.pause("agent.version");
+    let resolver = Resolver::default();
+    let late = async {
+        pause.started.notified().await;
+        it.world.app.travel(6.minutes());
+        pause.resume.notify_one();
+    };
+    let (more, ()) = tokio::join!(Box::pin(restores::advance(&slow, &resolver, restore.id)), late);
+    assert!(!more?);
+    let restore = it.latest().await?;
+    assert_eq!((restore.status, restore.job_id), (RestoreStatus::Switching, None));
     assert!(sent_job(&runner).is_none(), "nothing was sent");
     Box::pin(restores::move_along()).await?;
     assert_eq!(it.latest().await?.status, RestoreStatus::Ready);
