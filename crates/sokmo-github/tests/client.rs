@@ -565,6 +565,7 @@ async fn a_branch_has_its_newest_commit_and_those_before_it() {
 
     for (status, body, has) in [
         (200, r#"{"status":"ahead"}"#, true),
+        (200, r#"{"status":"identical"}"#, true),
         (200, r#"{"status":"behind"}"#, false),
         (200, r#"{"status":"diverged"}"#, false),
         (404, missing, false),
@@ -580,6 +581,14 @@ async fn a_branch_has_its_newest_commit_and_those_before_it() {
         client.http().requests().last().unwrap().url,
         format!("https://api.github.com/repos/acme/shop/compare/{SHA_A}...{SHA_B}?per_page=1&page=2")
     );
+
+    // An answer that nobody knows says nothing about the commit.
+    client
+        .http()
+        .respond(200, tip("refs/heads/main"))
+        .respond(200, r#"{"status":"unknown"}"#);
+    let strange = client.has_commit(&token, &repo, "main", SHA_A).await.unwrap_err();
+    assert!(matches!(strange, Error::Decode(_)), "{strange:?}");
 
     client.http().respond(404, missing);
     assert!(!client.has_commit(&token, &repo, "gone", SHA_A).await.unwrap());

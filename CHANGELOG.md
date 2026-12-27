@@ -7,6 +7,9 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**An answer of GitHub that Sokmo does not know is an error.** Until now it read as "the branch does not have this
+commit" ([#1036](https://github.com/sokmo-io/sokmo/issues/1036)).
+
 **Large parts of the code only get smaller.** Every pull request is measured: a new component over 300 lines, a Rust
 function over 100 or a file over 1,000 is refused, and what is larger today keeps its size
 ([#1026](https://github.com/sokmo-io/sokmo/issues/1026)). The tests of the pages run there too; until now they ran only
