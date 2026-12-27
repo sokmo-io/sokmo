@@ -7,6 +7,9 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**A server at Google Cloud gets a short name.** Its host name holds the zone and the project. Sokmo now takes only the first
+part, such as `web-1` ([#1059](https://github.com/sokmo-io/sokmo/issues/1059)).
+
 **Every command of the agent is in one table.** [Commands of the agent](docs/agent-commands.md) says who calls each one,
 what it changes and checks on the server, and whether it is safe to send twice. A test compares it with the code
 ([#733](https://github.com/sokmo-io/sokmo/issues/733)).
