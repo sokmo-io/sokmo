@@ -6,7 +6,7 @@ Accepted, 2026-12-28 ([#49](https://github.com/sokmo-io/sokmo/issues/49)). How i
 
 **One Redis for each site, never one for all.** It runs as the user of the site, in a unit of its own, and opens only a socket in a folder that nobody else can enter. So it needs no password, no port and no rule of the firewall, and an app that breaks or fills its Redis cannot touch another one. A second Redis takes 3 MB at rest.
 
-**The program is Valkey, from Ubuntu's own packages**: 7.2 on 24.04 and 9.0 on 26.04. It speaks the language of Redis, and apps and their drivers call it Redis. So do we, in every sentence a person reads. No new source and no new key come to the server.
+**The program is Valkey, from Ubuntu's own packages**: 7.2 on 24.04 and 9.0 on 26.04. It speaks the language of Redis, and apps and their drivers call it Redis. So do we, in every sentence a person reads. No new source and no new key come to the server. When another source on the server has a newer Valkey, or a newer part of it, the agent refuses and says that the source is the reason.
 
 **A server where nobody asked has nothing of it.** The package comes with the first site that wants a Redis. The files of other sites stay the same.
 
@@ -28,13 +28,17 @@ All limits of a server together are at most an eighth of its memory, and 64 MB o
 
 **A smaller limit than what must stay is refused**, and the old one stays. Otherwise the app could write nothing any more.
 
+## Removal
+
+**A Redis with jobs stays.** The app can dispatch a job at any moment, so a count alone is not enough. Redis takes no write while the agent counts and stops it. An app that got an answer for its job finds the job there, or the removal is refused. The cost: a request that dispatches a job at that moment waits for a fraction of a second and then gets an error, because its Redis is gone. When the agent is killed in between, its cleanup lets the writes go on. The pause ends after a minute in any case.
+
 ## What is on the disk
 
 Each write is in its file after at most a second, so a crash loses at most that second. **Redis is not in the backups of Sokmo.** What an app cannot lose belongs in its database.
 
 ## Updates on Ubuntu 24.04
 
-Repairs of Valkey come to `noble-updates` there and not always to `noble-security`. Automatic updates take only the second. So the agent raises `valkey-server` and `valkey-tools` from there once a day. This is the one place where the agent installs an update without a person, and [0027](0027-server-updates.md) says that it does not. It is narrow: only these two packages, only from Ubuntu, only where Sokmo installed them, and only when apt would change nothing else. On 26.04 the package is in `main`, and automatic updates bring the repairs.
+Repairs of Valkey come to `noble-updates` there and not always to `noble-security`. Automatic updates take only the second. So the agent raises `valkey-server` and `valkey-tools` from there once a day. This is the one place where the agent installs an update without a person, and [0027](0027-server-updates.md) says that it does not. It is narrow: only these two packages, only from Ubuntu, only where Sokmo installed them, and only when apt would change nothing else, not even finish a package that somebody left half installed. On 26.04 the package is in `main`, and automatic updates bring the repairs.
 
 After an update the workers of the site end first, then Redis starts again, and then the workers. The app is without its Redis for about a second.
 

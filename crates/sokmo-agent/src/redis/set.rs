@@ -7,7 +7,7 @@ use sokmo_engine::job::JobProblem;
 use sokmo_engine::redis::{self, RedisReady};
 use sokmo_engine::restore::Space;
 
-use super::{Kept, SOON, Told, ask, find, hold, limits, packages, runs, share_memory, take_away};
+use super::{Kept, Told, ask, find, hold, limits, packages, runs, set_limit, share_memory, start, take_away};
 use crate::SYSTEMCTL;
 use crate::change;
 use crate::host::Host;
@@ -46,7 +46,8 @@ pub fn set(
         // Another job can have taken the room meanwhile.
         refuse(host, wanted, site, space)?;
         before = Kept::read(host, wanted.site)?;
-        if before.is_some_and(|kept| kept.removing) {
+        // One that runs again can have new jobs.
+        if before.is_some_and(|kept| kept.removing) && !runs(host, site.slug())? {
             take_away(host, wanted.site, site)?;
             before = None;
         }
@@ -55,7 +56,9 @@ pub fn set(
         if before.is_none_or(|kept| kept.limit_mb != wanted.limit_mb) {
             change::will_share(host)?;
         }
-        write(host, wanted.site, site, first)?;
+        // First, so that a cut leaves nothing that nobody knows.
+        remember(host, wanted.site, first)?;
+        write(host, site, first)?;
         Ok(first)
     })?;
     let slug = site.slug();
@@ -66,8 +69,7 @@ pub fn set(
             set_limit(host, slug, record.uid, first)?;
         }
         if wanted.limit_mb < first {
-            shrink(host, &record, slug, first, wanted.limit_mb)?;
-            write(host, wanted.site, &site, wanted.limit_mb)?;
+            shrink(host, &record, &site, first, wanted.limit_mb)?;
         }
         told = ask(host, slug, record.uid)?;
         ensure!(
@@ -118,9 +120,8 @@ fn refuse(host: &impl Host, wanted: &Wanted, site: &SiteTarget, space: &mut Opti
     Ok(())
 }
 
-/// The record comes first, so that a cut leaves nothing that nobody knows. systemd gives a running unit its new
-/// limit of memory when it reads the files again.
-fn write(host: &impl Host, id: u64, site: &SiteTarget, limit_mb: u32) -> Result<()> {
+/// The other sites count on what this leaves free.
+fn remember(host: &impl Host, id: u64, limit_mb: u32) -> Result<()> {
     let next = Kept {
         limit_mb,
         removing: false,
@@ -128,6 +129,11 @@ fn write(host: &impl Host, id: u64, site: &SiteTarget, limit_mb: u32) -> Result<
     if Kept::read(host, id)? != Some(next) {
         next.save(host, id)?;
     }
+    Ok(())
+}
+
+/// systemd gives a running unit its new limit of memory when it reads the files again.
+pub(super) fn write(host: &impl Host, site: &SiteTarget, limit_mb: u32) -> Result<()> {
     host.folder(redis::CONFIGS)?;
     let [config, unit] = redis::files(site, limit_mb)?;
     let files = [&config, &unit].map(|file| (file.path.as_str(), Some(file.contents.as_str())));
@@ -145,31 +151,34 @@ fn needs_reload(host: &impl Host, slug: &str) -> Result<bool> {
     Ok(host.exec(SYSTEMCTL, &args)?.trim() == "yes")
 }
 
-fn start(host: &impl Host, slug: &str) -> Result<()> {
-    let unit = redis::unit(slug);
-    let enabled = host.run(SYSTEMCTL, &["is-enabled", &unit], &[], &[0, 1, 4])?;
-    if enabled.trim() != "enabled" || !runs(host, slug)? {
-        host.exec(SYSTEMCTL, &["enable", "--now", &unit])?;
+/// The smaller limit counts first in Redis, then in the files, and at last in the record: until then no other site may
+/// have the room. After any error the old one comes back. After a kill, [`super::settle`] does that.
+fn shrink(host: &impl Host, record: &Record, site: &SiteTarget, from: u32, to: u32) -> Result<()> {
+    let slug = site.slug();
+    let smaller = (|| {
+        set_limit(host, slug, record.uid, to)?;
+        wait_until_it_fits(host, slug, record.uid, to)?;
+        write(host, site, to)?;
+        remember(host, record.site.id, to)
+    })();
+    if smaller.is_err() {
+        // The kernel's limit first.
+        let back = write(host, site, from).and_then(|()| set_limit(host, slug, record.uid, from));
+        if let Err(error) = back {
+            eprintln!("Redis of {slug} did not get its old limit back: {error:#}");
+        }
     }
-    Ok(())
+    smaller
 }
 
-fn set_limit(host: &impl Host, slug: &str, owner: u32, limit_mb: u32) -> Result<()> {
-    let limit = format!("{limit_mb}mb");
-    let command: &[&str] = &["CONFIG", "SET", "maxmemory", &limit];
-    host.redis(&redis::socket(slug), owner, &[command], SOON).map(drop)
-}
-
-/// Only what has an end may go. When jobs and keys without an end alone are more than the new limit, no app could
-/// write any more, and the kernel could end Redis. So the old limit comes back.
-fn shrink(host: &impl Host, record: &Record, slug: &str, from: u32, to: u32) -> Result<()> {
-    set_limit(host, slug, record.uid, to)?;
+/// Only what has an end may go. When jobs and keys without an end alone are more than the limit, no app could write
+/// any more, and the kernel could end Redis.
+fn wait_until_it_fits(host: &impl Host, slug: &str, owner: u32, limit_mb: u32) -> Result<()> {
     for _ in 0..LOOKS {
-        if ask(host, slug, record.uid)?.used <= u64::from(to) * MIB {
+        if ask(host, slug, owner)?.used <= u64::from(limit_mb) * MIB {
             return Ok(());
         }
         std::thread::sleep(host.session_poll_interval());
     }
-    set_limit(host, slug, record.uid, from)?;
     Err(JobProblem::RedisTooFull.into())
 }

@@ -794,6 +794,11 @@ impl<H: Host> Jobs<'_, H> {
     }
 
     fn cut_off(&self, status: &mut JobStatus, problem: JobProblem) -> Result<()> {
+        if matches!(status.kind, JobKind::SetRedis | JobKind::RemoveRedis)
+            && let Err(error) = redis::settle(self.host)
+        {
+            eprintln!("Cannot look at the Redis of the sites: {error:#}");
+        }
         // It can have happened just before the end.
         let done = match status.kind {
             JobKind::SwitchDatabase => {

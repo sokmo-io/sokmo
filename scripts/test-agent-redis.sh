@@ -7,7 +7,8 @@
 # Needs root, Ubuntu 24.04 or 26.04 set up by Sokmo with 2 GB of memory and PHP 8.5, "app" in
 # /var/lib/sokmo/role.json, and the agent to test in /usr/sbin/sokmo-agent after `sokmo-agent configure`.
 #
-#   test-agent-redis.sh all       every check but the restart of the server, about 15 minutes, then it cleans up
+#   test-agent-redis.sh all       every check but the restart of the server, about 20 minutes, then it cleans up
+#   test-agent-redis.sh race 100  only the app that writes jobs while its Redis is removed, until 100 came through
 #   test-agent-redis.sh restart   leaves a site with jobs and a worker, and restarts the server
 #   test-agent-redis.sh after     once it is back: the jobs are there, and the worker ended before Redis. Cleans up
 #   test-agent-redis.sh clean     removes what the checks made, also after a run that was cut off
@@ -21,11 +22,14 @@ registry=/var/lib/sokmo/sites
 ours=/var/lib/sokmo/redis-packages
 work=/var/tmp/sokmo-redis-test
 failures=0
+accepted=0
+lost=0
 answer=
 export LC_ALL=C.UTF-8 DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1
 
 [[ $EUID == 0 ]] || { echo "Run as root." >&2; exit 1; }
 cd / # The users of the sites may not look into /root.
+# shellcheck source=/dev/null
 codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
 
 check() { # <what> <command…>
@@ -155,8 +159,19 @@ purge() { # also what came with them
     rm -f "$ours"
 }
 
+is_gone() { # <package>: also one that is half there counts, and so does an answer that nobody knows
+    local state code=0
+    state=$(dpkg-query -W -f '${db:Status-Status}' "$1" 2>/dev/null) || code=$?
+    # 1: dpkg never heard of it.
+    [[ $code == 1 || ($code == 0 && ($state == not-installed || $state == config-files)) ]]
+}
 empty_server() {
-    if compgen -G "$registry/*.json" >/dev/null || dpkg-query -W valkey-server redis-server >/dev/null 2>&1; then
+    local package used=
+    if compgen -G "$registry/*.json" >/dev/null; then used=1; fi
+    for package in valkey-server valkey-tools valkey-sentinel redis-server redis-tools redis-sentinel; do
+        is_gone "$package" || used=1
+    done
+    if [[ -n $used ]]; then
         echo "This server has a site, a Valkey or a Redis. Use one you can throw away." >&2
         exit 1
     fi
@@ -183,6 +198,34 @@ foreign() {
     check "and it still runs" systemctl is-active valkey-server.service
     check "nothing is written" test ! -e "$ours" -a ! -e "$registry/71.redis"
     purge
+}
+tiny_package() { # <folder> <name> <version>
+    mkdir -p "$1/$2/DEBIAN"
+    printf 'Package: %s\nVersion: %s\nArchitecture: all\nMaintainer: Test <test@example.com>\nDescription: A test\n' \
+        "$2" "$3" >"$1/$2/DEBIAN/control"
+    dpkg-deb --build "$1/$2" "$1/$2.deb" >/dev/null
+}
+other_source() {
+    echo "== Another source with a newer Valkey"
+    local folder=$work/source list=/etc/apt/sources.list.d/sokmo-redis-test.list
+    local name file
+    for name in valkey-tools valkey-server; do
+        tiny_package "$folder" "$name" 99.0
+        file=$folder/$name.deb
+        cat "$folder/$name/DEBIAN/control"
+        printf 'Filename: ./%s\nSize: %s\nSHA256: %s\n\n' "$name.deb" "$(stat -c %s "$file")" \
+            "$(sha256sum "$file" | cut -d' ' -f1)"
+    done >"$work/Packages"
+    mv "$work/Packages" "$folder/Packages"
+    chmod -R a+rX "$work"
+    echo "deb [trusted=yes] file:$folder ./" >"$list"
+    set_redis 71 32
+    check "apt would take it" grep -q "Candidate: 99.0" <(apt-cache policy valkey-server)
+    refused "the agent does not take it" package_source
+    check "nothing is installed" is_gone valkey-server
+    check "nor written" test ! -e "$ours" -a ! -e "$registry/71.redis"
+    rm "$list"
+    apt-get -qq update
 }
 first() {
     local before pool begun
@@ -264,6 +307,30 @@ limits() {
     same "it never ended" "$(property MainPID acme-redis.service)" "$pid"
     cli flushall >/dev/null
 }
+killed_shrink() {
+    echo "== A smaller limit whose job is killed"
+    local id
+    set_redis 71 64
+    fill 45
+    id=$(new_id)
+    start "$id" "$(work_of set_redis 71 32)" >/dev/null
+    check "Redis has the smaller limit" wait_for 10 limit_is 32
+    # What a removal leaves that is killed too.
+    check "and takes no write" grep -q OK <(cli client pause 60000 write)
+    systemctl kill -s KILL "sokmo-job-$id.service"
+    until ended "$id"; do sleep 0.2; done
+    same "the job was cut off" "$(field problem)" interrupted
+    check "the old limit is back by itself" limit_is 64
+    check "and it takes writes" timeout 5 runuser -u acme -- \
+        valkey-cli -s /run/acme-redis/redis.sock set after kill
+    same "every key is there" "$(cli dbsize)" 46
+    cli flushall >/dev/null
+    set_redis 71 32
+    succeeded "32 MB"
+}
+limit_is() { # <MB>: what the running Redis has
+    [[ $(cli config get maxmemory | tail -1) == $(($1 << 20)) ]]
+}
 killed() {
     echo "== kill -9"
     put_jobs 1000
@@ -313,6 +380,13 @@ update() {
         same "it is $old" "$(field version)" "${old%%[+-]*}"
         sleep 5
         pid=$(property MainPID acme-redis.service)
+        tiny_package "$work/half" sokmo-redis-test 1.0
+        dpkg --unpack "$work/half/sokmo-redis-test.deb" >/dev/null
+        "$agent" redis raise </dev/null 2>/dev/null
+        same "a half installed package of somebody else stays as it is" \
+            "$(dpkg-query -W -f '${db:Status-Status}' sokmo-redis-test)" unpacked
+        same "and the update waits" "$(dpkg-query -W -f '${Version}' valkey-server)" "$old"
+        dpkg --purge sokmo-redis-test >/dev/null
         begun=$(date +%s)
         echo 0 >"$ours"
         "$agent" updates look </dev/null >/dev/null
@@ -348,6 +422,102 @@ removal() {
     apply 71 >/dev/null 2>&1
     release 71
 }
+raw() { # <command>: what the server answers, byte by byte, also when it ends without an answer
+    # shellcheck disable=SC2016
+    runuser -u acme -- php8.5 -r '
+        $redis = stream_socket_client("unix:///run/acme-redis/redis.sock");
+        fwrite($redis, $argv[1]."\r\n");
+        echo stream_get_contents($redis, 1) === "" ? "nothing" : "an answer";' "$1" 2>/dev/null
+}
+waiting() { # a write during the pause, and then the stop
+    local said=$work/waiting
+    echo "== A write that waits while Redis stops"
+    set_redis 71 32
+    succeeded "set_redis"
+    cli client pause 60000 write >/dev/null
+    raw "RPUSH acme-queues:default late" >"$said" &
+    sleep 1
+    same "it has no answer yet" "$(<"$said")" ""
+    same "and is not there" "$(cli llen acme-queues:default)" 0
+    systemctl stop acme-redis.service
+    wait $!
+    same "it never gets one" "$(<"$said")" nothing
+    systemctl start acme-redis.service
+    wait_for 10 answers || true
+    same "and it is not in the data" "$(cli llen acme-queues:default)" 0
+}
+# An app that dispatches jobs and works on them without a break. The queue is empty again and again, so a removal
+# comes through sooner or later, at any moment.
+racer() { # <number>
+    # shellcheck disable=SC2016
+    runuser -u acme -- php8.5 -r '
+        [$self, $folder, $number] = $argv;
+        $log = fopen("$folder/$number", "a");
+        $redis = null;
+        $say = function (string $line) use (&$redis) {
+            $redis ??= @stream_socket_client("unix:///run/acme-redis/redis.sock", $c, $t, 5) ?: null;
+            if (! $redis) return null;
+            stream_set_timeout($redis, 90);
+            if (@fwrite($redis, "$line\r\n") && ($answer = fgets($redis))) {
+                if ($answer[0] !== "$") return trim($answer);
+                return $answer === "\$-1\r\n" ? "" : trim(fgets($redis));
+            }
+            $redis = null;
+            return null;
+        };
+        for ($n = 0; ! file_exists("$folder/stop"); $n++) {
+            $job = "job-$number-".getmypid()."-$n";
+            $answer = $say("RPUSH acme-queues:default $job");
+            if ($answer === null) { usleep(2000); continue; }
+            if ($answer[0] === ":") fwrite($log, "accepted $job\n");
+            usleep(random_int(0, 3000));
+            if ($job = $say("LPOP acme-queues:default")) fwrite($log, "done $job\n");
+            usleep(random_int(0, 6000));
+        }' "$work/race" "$1" 2>/dev/null
+}
+race() { # <removals that come through>
+    local round number tries=0 through=0 folder=$work/race missing
+    echo "== An app that writes jobs while remove_redis is sent"
+    for ((round = 0; round < $1; round++)); do
+        find "$folder" -type f -delete 2>/dev/null || true
+        install -d -o acme -m 700 "$folder"
+        chmod a+x "$work"
+        set_redis 71 32
+        [[ $(field state) == succeeded ]] || { check "set_redis" false; return 0; }
+        for number in 1 2; do racer "$number" & done
+        sleep 0.3
+        while ((tries++ < 2000)); do
+            remove_redis 71
+            if [[ $(field state) == succeeded ]]; then break; fi
+            if [[ $(field problem) != redis_in_use ]]; then
+                echo "       $answer"
+                check "it is refused for its jobs only" false
+                break
+            fi
+            cli ping >/dev/null || check "Redis goes on after a refusal" false
+        done
+        touch "$folder/stop"
+        wait
+        [[ $(field state) != succeeded ]] || through=$((through + 1))
+        # After a removal, each job with an OK must have been worked on.
+        # One that was refused to the end still has the others.
+        cli lrange acme-queues:default 0 -1 2>/dev/null | sed 's/^/done /' >>"$folder/1" || true
+        missing=$(comm -23 <(sed -n 's/^accepted //p' "$folder"/[12] | sort) \
+            <(sed -n 's/^done //p' "$folder"/[12] | sort) | wc -l)
+        accepted=$((accepted + $(cat "$folder"/[12] | grep -c '^accepted')))
+        lost=$((lost + missing))
+    done
+    same "removals that came through" "$through" "$1"
+    same "jobs with an OK that are lost, of $accepted" "$lost" 0
+    echo "       $((tries - through)) removals were refused"
+}
+half_made() {
+    echo "== A site whose first job ended before its unit"
+    echo '{"limit_mb":32}' >"$registry/71.redis"
+    remove_redis 71
+    succeeded "remove_redis cleans up"
+    check "nothing is left" nothing_left
+}
 nothing_left() {
     ! systemctl is-active --quiet acme-redis.service &&
         [[ ! -e $units/acme-redis.service && ! -e $units/multi-user.target.wants/acme-redis.service ]] &&
@@ -382,6 +552,8 @@ clean() {
             "$agent" site remove "$id" </dev/null >/dev/null 2>&1 || true
         fi
     done
+    if dpkg-query -W sokmo-redis-test >/dev/null 2>&1; then dpkg --purge sokmo-redis-test >/dev/null; fi
+    rm -f /etc/apt/sources.list.d/sokmo-redis-test.list
     if [[ -e $work/packages ]]; then purge; fi
     rmdir /etc/sokmo-redis /var/lib/sokmo-redis 2>/dev/null || true
     rm -rf "$work"
@@ -397,15 +569,27 @@ all)
     trap clean EXIT
     set_up
     foreign
+    other_source
     first
     twice
     strangers
     limits
+    killed_shrink
     killed
     with_jobs
     update
     removal
+    half_made
+    waiting
+    race 20
     cut_off
+    result
+    ;;
+race) # for a longer round of its own
+    empty_server
+    trap clean EXIT
+    set_up
+    race "${2:-100}"
     result
     ;;
 restart)

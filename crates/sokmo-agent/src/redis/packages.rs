@@ -2,7 +2,7 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use sokmo_engine::job::JobProblem;
 
 use crate::SYSTEMCTL;
@@ -10,6 +10,12 @@ use crate::host::Host;
 use crate::php::{APT_GET, Php, codename};
 
 const PACKAGES: [&str; 2] = ["valkey-server", "valkey-tools"];
+
+const INSTALL: [&str; 4] = ["install", "-y", "--no-remove", "--no-install-recommends"];
+
+/// systemd has it for as long as [`raise`] works. The Redis of a site is `<site>-redis.service`, and no unit of a site
+/// ends as this one.
+pub const RAISE: &str = "sokmo-redis-refresh.service";
 
 /// The service of the package.
 const OWN_UNIT: &str = "valkey-server.service";
@@ -79,13 +85,17 @@ pub fn install(host: &impl Host, php: &Php<'_, impl Host>) -> Result<()> {
         JobProblem::PackageSource
     );
     php.repair()?;
+    // Another source can have a newer one, or a newer part of it.
+    let plan = trial(host, &INSTALL)?;
+    let changes = changes(&plan).filter(|changes| changes.iter().all(|change| change.from_ubuntu));
+    let changes = changes.context(JobProblem::PackageSource)?;
     if !host.exists(OURS)? {
         host.save(OURS, b"0")?;
     }
     // The package would start it, on a port and without a password.
     host.exec(SYSTEMCTL, &["mask", OWN_UNIT])?;
     ensure!(masked(host)?, "The package's own service is not masked");
-    php.put_in(&PACKAGES)?;
+    php.put_in(&versions(&changes).each_ref().map(String::as_str))?;
     ensure!(complete(host)?, JobProblem::PackagesFailed);
     Ok(())
 }
@@ -106,7 +116,7 @@ pub fn raise_if_due(host: &impl Host) -> Result<()> {
         &[
             "--quiet",
             "--collect",
-            "--unit=sokmo-refresh-redis",
+            &format!("--unit={RAISE}"),
             "--description=Sokmo: updates of Redis",
             // A stop reaches only the agent, which lets dpkg finish.
             "--property=KillMode=mixed",
@@ -128,63 +138,122 @@ pub fn raise(host: &impl Host, php: &Php<'_, impl Host>) -> Result<()> {
     // First, so that a mistake comes once a day and not every few minutes.
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?;
     host.save(OURS, now.as_secs().to_string().as_bytes())?;
-    let mut args = vec![
-        "install",
-        "-y",
-        "--only-upgrade",
-        "--no-remove",
-        "--no-install-recommends",
-    ];
-    args.extend(PACKAGES);
-    let trial: Vec<_> = ["-s", "-o", "Debug::NoLocking=true"]
-        .into_iter()
-        .chain(args.iter().copied())
-        .collect();
-    match only_ours(&host.exec(APT_GET, &trial)?) {
-        None => Ok(()),
-        Some(true) => php.put_in(&["--only-upgrade", PACKAGES[0], PACKAGES[1]]),
-        Some(false) => {
+    let plan = trial(host, &[&INSTALL[..], &["--only-upgrade"]].concat())?;
+    let ours = |change: &Change| change.from_ubuntu && PACKAGES.contains(&change.package);
+    match changes(&plan) {
+        Some(changes) if changes.is_empty() => Ok(()),
+        Some(changes) if changes.iter().all(ours) => {
+            let [server, tools] = versions(&changes);
+            php.put_in(&["--only-upgrade", &server, &tools])
+        }
+        _ => {
             eprintln!("The update of Valkey would change other packages too, so it waits");
             Ok(())
         }
     }
 }
 
-/// `Inst valkey-tools [7.2.12] (7.2.14 Ubuntu:24.04/noble-updates [amd64])`. `None` when there is nothing to do.
-fn only_ours(plan: &str) -> Option<bool> {
-    let mut changes = plan
+/// What apt would do with both packages.
+fn trial(host: &impl Host, args: &[&str]) -> Result<String> {
+    let args = [&["-s", "-o", "Debug::NoLocking=true"], args, &PACKAGES].concat();
+    host.exec(APT_GET, &args)
+}
+
+/// A package that apt installs or finishes.
+struct Change<'a> {
+    package: &'a str,
+    version: &'a str,
+    /// Every source that has this version is one of Ubuntu.
+    from_ubuntu: bool,
+}
+
+/// `Inst valkey-tools [7.2.12] (7.2.14 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [amd64])`, and the same
+/// with `Conf`, which runs the scripts of the package. `None` when apt would remove something, or says anything else.
+fn changes(plan: &str) -> Option<Vec<Change<'_>>> {
+    let lines = plan
         .lines()
-        .filter(|line| ["Inst ", "Remv "].iter().any(|start| line.starts_with(start)))
-        .peekable();
-    changes.peek()?;
-    Some(changes.all(|line| {
-        let name = line.strip_prefix("Inst ").and_then(|rest| rest.split(' ').next());
-        name.is_some_and(|name| PACKAGES.contains(&name))
-            && ["Ubuntu:24.04/noble-updates", "Ubuntu:24.04/noble-security"]
-                .iter()
-                .any(|source| line.contains(source))
-    }))
+        .filter(|line| ["Inst ", "Conf ", "Remv "].iter().any(|start| line.starts_with(start)));
+    lines
+        .map(|line| {
+            let rest = line.strip_prefix("Inst ").or_else(|| line.strip_prefix("Conf "))?;
+            let (package, rest) = rest.split_once(' ')?;
+            let (about, _) = rest.split_once('(')?.1.split_once(')')?;
+            let about = about.split_once(" [").map_or(about, |(about, _)| about);
+            let (version, sources) = about.split_once(' ').unwrap_or((about, ""));
+            // The other two are the longer support of Ubuntu Pro.
+            let from_ubuntu = sources.split(", ").all(|source| {
+                let name = source.split(':').next();
+                matches!(name, Some("Ubuntu" | "UbuntuESMApps" | "UbuntuESM"))
+            });
+            Some(Change {
+                package,
+                version,
+                from_ubuntu,
+            })
+        })
+        .collect()
+}
+
+/// Both packages as apt was asked about them, because its lists can change until the installation.
+fn versions(changes: &[Change]) -> [String; 2] {
+    PACKAGES.map(|package| {
+        let change = changes.iter().find(|change| change.package == package);
+        change.map_or(package.to_owned(), |change| format!("{package}={}", change.version))
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::only_ours;
+    use super::*;
 
     #[test]
-    fn a_raise_takes_only_valkey_and_only_from_ubuntu() {
-        let tools = "Inst valkey-tools [7.2.12+dfsg1-0ubuntu0.1] (7.2.14+dfsg1-0ubuntu0.1 Ubuntu:24.04/noble-updates [amd64])\n";
-        let server = tools.replace("valkey-tools", "valkey-server");
-        assert_eq!(only_ours("Reading package lists...\n0 upgraded\n"), None);
-        assert_eq!(
-            only_ours(&format!("{tools}{server}Conf valkey-tools (7.2.14)\n")),
-            Some(true)
-        );
-        for other in [
-            "Inst libc6 [2.39] (2.39-1 Ubuntu:24.04/noble-updates [amd64])\n",
-            "Remv shop-tools [1.0]\n",
-            "Inst valkey-server [7.2] (9.0 Somebody:noble [amd64])\n",
+    fn a_plan_says_what_apt_changes_and_from_where() {
+        let read = |plan| {
+            let changes = changes(plan)?.into_iter();
+            Some(
+                changes
+                    .map(|c| (c.package, c.version, c.from_ubuntu))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(read("Reading package lists...\n0 upgraded\n"), Some(vec![]));
+        for (line, is) in [
+            (
+                "Inst valkey-tools [7.2.12] (7.2.14 Ubuntu:24.04/noble-updates [amd64]) [valkey-server:amd64 ]",
+                ("valkey-tools", "7.2.14", true),
+            ),
+            (
+                "Conf valkey-tools (7.2.14 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [amd64])",
+                ("valkey-tools", "7.2.14", true),
+            ),
+            (
+                "Inst valkey-server (7.2.15 UbuntuESMApps:24.04/noble-apps-security [amd64])",
+                ("valkey-server", "7.2.15", true),
+            ),
+            (
+                "Inst valkey-server (9.0 Somebody:noble [amd64])",
+                ("valkey-server", "9.0", false),
+            ),
+            (
+                "Inst valkey-server (9.0 Ubuntu:24.04/noble, Somebody:noble [amd64])",
+                ("valkey-server", "9.0", false),
+            ),
+            // No source has it any more.
+            ("Conf shop-tools (1.0 [amd64])", ("shop-tools", "1.0", false)),
+            ("Conf shop-tools (1.0)", ("shop-tools", "1.0", false)),
         ] {
-            assert_eq!(only_ours(&format!("{tools}{other}")), Some(false), "{other}");
+            assert_eq!(read(line), Some(vec![is]), "{line}");
         }
+        assert_eq!(read("Remv shop-tools [1.0]\n"), None);
+        assert_eq!(read("Inst valkey-server\n"), None);
+    }
+
+    #[test]
+    fn apt_gets_the_versions_that_it_was_asked_about() {
+        let plan = "Inst valkey-server (9.0.6-0ubuntu0.1 Ubuntu:26.04/resolute [amd64])\n";
+        assert_eq!(
+            versions(&changes(plan).unwrap()),
+            ["valkey-server=9.0.6-0ubuntu0.1", "valkey-tools"]
+        );
     }
 }

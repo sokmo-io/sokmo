@@ -1,41 +1,50 @@
 //! `remove_redis`, and the Redis of a site that goes. The packages stay, with their own service masked.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, ensure};
 use sokmo_engine::SiteTarget;
 use sokmo_engine::job::JobProblem;
 use sokmo_engine::redis;
 
-use super::{Kept, ask, hold, jobs, runs, share_memory};
+use super::{Kept, ask, hold, jobs, runs, share_memory, start, tell};
 use crate::SYSTEMCTL;
 use crate::change;
 use crate::host::{self, Host};
-use crate::registry;
+use crate::registry::{self, Record};
 
-/// Without a number nothing may go, so this one may take its time.
-const COUNT: Duration = Duration::from_secs(60);
+/// How long Redis takes no write of the app, while its jobs are counted and it stops. A write waits meanwhile, without
+/// an answer. The pause ends by itself, so an app of an agent that was killed goes on.
+const PAUSE: Duration = Duration::from_secs(60);
+
+/// For a count. Without a number nothing may go.
+const COUNT: Duration = Duration::from_secs(30);
 
 /// Does nothing for a site without a Redis. `left` gets the number of jobs that keep it.
 pub fn remove(host: &impl Host, id: u64, owner: &str, left: &mut Option<u64>) -> Result<()> {
+    remove_within(host, id, owner, left, PAUSE)
+}
+
+pub(super) fn remove_within(
+    host: &impl Host,
+    id: u64,
+    owner: &str,
+    left: &mut Option<u64>,
+    pause: Duration,
+) -> Result<()> {
     let (own, record, site, kept) = hold(host, id, owner, |_, _| Kept::read(host, id))?;
     let Some(kept) = kept else { return Ok(()) };
-    if !kept.removing {
-        let slug = site.slug();
-        let count = (|| {
-            if !runs(host, slug)? {
-                host.exec(SYSTEMCTL, &["start", &redis::unit(slug)])?;
-            }
-            ask(host, slug, record.uid)?;
-            jobs::count(host, &redis::socket(slug), record.uid, COUNT)
-        })();
-        let count = count.map_err(|error| change::or(error, JobProblem::NotStarted))?;
-        if count > 0 {
-            *left = Some(count);
+    let slug = site.slug();
+    // Somebody can have started it again since the mark.
+    let counted = kept.removing && !runs(host, slug)?;
+    if !counted && !never_was(host, slug)? {
+        close(host, &record, slug, left, pause).map_err(|error| change::or(error, JobProblem::NotStarted))?;
+        // It is empty and down, also when this is cut off and nobody can count again.
+        let mark = Kept { removing: true, ..kept }.save(host, id);
+        if mark.is_err() {
+            serve_again(host, slug, record.uid);
         }
-        ensure!(count == 0, JobProblem::RedisInUse);
-        // From here on it goes, also when this is cut off and nobody can count again.
-        Kept { removing: true, ..kept }.save(host, id)?;
+        mark?;
     }
     {
         let _all = host::site_locks(host)?;
@@ -44,6 +53,69 @@ pub fn remove(host: &impl Host, id: u64, owner: &str, left: &mut Option<u64>) ->
     drop(own);
     share_memory(host);
     Ok(())
+}
+
+/// Its first job was cut off before the unit. systemd makes the folder of the data at the first start.
+fn never_was(host: &impl Host, slug: &str) -> Result<bool> {
+    Ok(!host.exists(&redis::unit_path(slug))? && !host.exists(&redis::data(slug))?)
+}
+
+/// Stops it for good when it has no jobs. An app that got an `OK` for a job finds it there, or this fails and Redis
+/// goes on. So the count and the stop are in one pause.
+fn close(host: &impl Host, record: &Record, slug: &str, left: &mut Option<u64>, pause: Duration) -> Result<()> {
+    start(host, slug)?;
+    ask(host, slug, record.uid)?;
+    // Most often the answer is here already, and no write has to wait.
+    no_jobs(host, record, slug, left)?;
+    let process = started(host, slug)?;
+    let begun = Instant::now();
+    let closed = (|| {
+        let millis = pause.as_millis().to_string();
+        tell(host, slug, record.uid, &["CLIENT", "PAUSE", &millis, "WRITE"])?;
+        no_jobs(host, record, slug, left)?;
+        host.exec(SYSTEMCTL, &["stop", &redis::unit(slug)])?;
+        ensure!(begun.elapsed() < pause, "Redis took too long to stop");
+        // One that crashed came back without the pause.
+        ensure!(started(host, slug)? == process, "Redis was started again meanwhile");
+        // Otherwise a restart of the server would bring it back after the mark, and nobody counts then.
+        host.exec(SYSTEMCTL, &["disable", &redis::unit(slug)]).map(drop)
+    })();
+    if closed.is_err() {
+        serve_again(host, slug, record.uid);
+    }
+    closed
+}
+
+fn no_jobs(host: &impl Host, record: &Record, slug: &str, left: &mut Option<u64>) -> Result<()> {
+    let count = jobs::count(host, &redis::socket(slug), record.uid, COUNT)?;
+    if count > 0 {
+        *left = Some(count);
+    }
+    ensure!(count == 0, JobProblem::RedisInUse);
+    Ok(())
+}
+
+/// When its process started. systemd remembers it after the end too.
+fn started(host: &impl Host, slug: &str) -> Result<String> {
+    let args = [
+        "show",
+        "--property=ExecMainStartTimestampMonotonic",
+        "--value",
+        &redis::unit(slug),
+    ];
+    let time = host.exec(SYSTEMCTL, &args)?.trim().to_owned();
+    ensure!(
+        !matches!(time.as_str(), "" | "0"),
+        "systemd does not know when Redis started"
+    );
+    Ok(time)
+}
+
+fn serve_again(host: &impl Host, slug: &str, owner: u32) {
+    let again = start(host, slug).and_then(|()| tell(host, slug, owner, &["CLIENT", "UNPAUSE"]));
+    if let Err(error) = again {
+        eprintln!("Redis of {slug} does not serve the app again: {error:#}");
+    }
 }
 
 /// The unit, the settings and the data. The caller has the locks. A site without a Redis costs one look.

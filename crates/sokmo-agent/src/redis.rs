@@ -22,10 +22,12 @@ mod jobs;
 mod packages;
 mod remove;
 mod set;
+mod settle;
 
-pub use packages::raise_if_due;
+pub use packages::{RAISE, raise_if_due};
 pub use remove::{remove, take_away};
 pub use set::{Wanted, set};
+pub use settle::settle;
 
 /// For a question that Redis answers at once.
 const SOON: Duration = Duration::from_secs(5);
@@ -166,6 +168,35 @@ fn ask(host: &impl Host, slug: &str, owner: u32) -> Result<Told> {
         used: value("used_memory").context("No memory")?.parse()?,
         limit: value("maxmemory").context("No limit")?.parse()?,
     })
+}
+
+/// Starts it when it is down, and after a restart of the server it comes by itself.
+fn start(host: &impl Host, slug: &str) -> Result<()> {
+    let unit = redis::unit(slug);
+    let enabled = host.run(SYSTEMCTL, &["is-enabled", &unit], &[], &[0, 1, 4])?;
+    if enabled.trim() != "enabled" || !runs(host, slug)? {
+        host.exec(SYSTEMCTL, &["enable", "--now", &unit])?;
+    }
+    Ok(())
+}
+
+/// One command that Redis answers with `OK`.
+fn tell(host: &impl Host, slug: &str, owner: u32, command: &[&str]) -> Result<()> {
+    let answers = host.redis(&redis::socket(slug), owner, &[command], SOON)?;
+    ensure!(
+        matches!(answers.as_slice(), [answer] if answer.text()? == "OK"),
+        "Redis did not say OK"
+    );
+    Ok(())
+}
+
+fn set_limit(host: &impl Host, slug: &str, owner: u32, limit_mb: u32) -> Result<()> {
+    tell(
+        host,
+        slug,
+        owner,
+        &["CONFIG", "SET", "maxmemory", &format!("{limit_mb}mb")],
+    )
 }
 
 fn runs(host: &impl Host, slug: &str) -> Result<bool> {

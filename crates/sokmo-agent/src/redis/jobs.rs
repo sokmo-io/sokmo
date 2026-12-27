@@ -46,7 +46,15 @@ pub fn count(host: &impl Host, socket: &str, owner: u32, limit: Duration) -> Res
                     break;
                 }
             }
-            let keys: Vec<_> = keys.iter().map(String::as_str).collect();
+            let mut keys: Vec<_> = keys.iter().map(String::as_str).collect();
+            let doubtful: Vec<_> = keys.extract_if(.., |key| may_wake(key)).collect();
+            for key in doubtful {
+                let ends = ask(&[choose, &["LINDEX", key, "0"], &["LINDEX", key, "-1"]])?;
+                // A job is JSON.
+                if ends.iter().skip(1).any(|end| *end != Reply::Text("1".into())) {
+                    keys.push(key);
+                }
+            }
             for some in keys.chunks(1000) {
                 let sizes: Vec<_> = some.iter().map(|key| [size, key]).collect();
                 let mut commands = vec![choose];
@@ -63,12 +71,16 @@ pub fn count(host: &impl Host, socket: &str, owner: u32, limit: Duration) -> Res
     Ok(total)
 }
 
-/// `queues:<name>`, `queues:<name>:delayed` and `queues:<name>:reserved`. The list `queues:<name>:notify` only
-/// wakes the workers.
+/// `queues:<name>`, `queues:<name>:delayed` and `queues:<name>:reserved`.
 fn has_jobs(key: &str, kind: &str) -> bool {
-    if kind == "list" {
-        !key.ends_with(":notify")
-    } else {
-        key.ends_with(":delayed") || key.ends_with(":reserved")
-    }
+    kind == "list" || key.ends_with(":delayed") || key.ends_with(":reserved")
+}
+
+/// The list `queues:<name>:notify` only wakes the workers, and has a `1` for each job. But a queue can be named
+/// `notify` or `mail:notify`, so the name alone does not say it.
+fn may_wake(key: &str) -> bool {
+    let name = key
+        .rsplit_once("queues:")
+        .and_then(|(_, rest)| rest.strip_suffix(":notify"));
+    name.is_some_and(|name| !name.is_empty())
 }

@@ -130,7 +130,7 @@ The jobs [`set_redis` and `remove_redis`](#kinds-of-jobs) change it. [Redis of a
 | Command | Called by | Changes | Checks first | Send twice |
 |---|---|---|---|---|
 | `redis status <id>` | Nobody yet, the page comes later | Nothing, it asks the Redis of the site what it holds, and counts the jobs for at most a second | That the site is in the registry. That its user owns the socket. No lock | Safe |
-| `redis raise` | `sokmo-refresh-redis.service`, which `updates look` starts once a day on Ubuntu 24.04 | The packages `valkey-server` and `valkey-tools`, from Ubuntu only | That Sokmo installed them, and that apt would change nothing else | Safe. Nothing when they are the newest |
+| `redis raise` | `sokmo-redis-refresh.service`, which `updates look` starts once a day on Ubuntu 24.04 | The packages `valkey-server` and `valkey-tools`, from Ubuntu only | That Sokmo installed them, and that apt would change nothing else | Safe. Nothing when they are the newest |
 
 ## Updates and PHP
 
@@ -189,7 +189,7 @@ The kind is in the JSON of `job start` or `build start`. A kind of the other one
 | `remove_php` | `job start` | Removes the packages of a PHP version, and no others | The same. In the job: that no site or process uses it, that it is not the choice for the terminal while there are others, and what apt would remove | Safe. Nothing is left to remove |
 | `change_php` | `job start` | PHP version, settings or extensions of one site, after a trial beside it. A change for workers alone has no trial. Installs what is missing. After a failure it puts the site back and looks at its health page again. When that fails too, the job says so (`php_not_restored`) and a person has to look | The site and its owner, that it is not busy, and that the packages exist. In the job: its health page and what the release needs | Refused when the site has all of it already. With `again` it tries the held back extensions once more |
 | `install_database` | `job start` | Installs MySQL or MariaDB | The program and the version of Ubuntu. In the job: the processor, another program or version, data of somebody else, memory and disk | Safe. No installation when it is complete |
-| `set_redis` | `job start` | Gives a site a Redis of its own, or another limit. Installs Valkey from Ubuntu when it is missing, with its own service masked before | The site and its owner. That no deploy runs. In the job: a Redis of somebody else, memory and disk. A smaller limit only when what must stay fits | Safe. Nothing with the same limit |
-| `remove_redis` | `job start` | Stops the Redis of a site and deletes its data and its files. The packages stay | The same. In the job: that it holds no jobs, or it says how many (`redis_in_use`) | Safe. Nothing when it is gone |
+| `set_redis` | `job start` | Gives a site a Redis of its own, or another limit. Installs Valkey from Ubuntu when it is missing, with its own service masked before | The site and its owner. That no deploy runs. In the job: a Redis of somebody else, memory and disk, and that apt takes everything from Ubuntu. A smaller limit only when what must stay fits | Safe. Nothing with the same limit |
+| `remove_redis` | `job start` | Stops the Redis of a site and deletes its data and its files. The packages stay | The same. In the job: that it holds no jobs, or it says how many (`redis_in_use`). Redis takes no write between that and the stop | Safe. Nothing when it is gone |
 | `build` | `build start` | Makes a release of a PHP site in `/var/lib/sokmo/builds` | The site and its owner. In the job: disk, files and memory | It builds a second release |
 | `set_composer` | `build start` | The Composer that builds use | The request. In the job: the checksum of the program | Safe with the same version |

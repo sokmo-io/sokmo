@@ -944,6 +944,9 @@ fn service_kind(unit: &str) -> OldFilesKind {
 /// `run-p812-i3045.service`, or the hook of apt, such as `sokmo-refresh-812.service`. The slug of a site can begin
 /// like this too, and its units end in a word.
 pub fn is_unnamed(unit: &str) -> bool {
+    if unit == crate::redis::RAISE {
+        return true;
+    }
     let refresh = unit
         .strip_prefix("sokmo-refresh-")
         .and_then(|name| name.strip_suffix(".service"));
