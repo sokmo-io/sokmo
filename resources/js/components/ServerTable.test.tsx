@@ -140,7 +140,9 @@ it('keeps asking about checks every 15 seconds after setup and pauses in the bac
     wait(1);
     expect(reload).toHaveBeenCalledTimes(1);
     expect(reload).toHaveBeenCalledWith(
-        expect.objectContaining({ only: ['sites', 'sites_total', 'read_at', 'servers', 'site_counts', 'fleet'] }),
+        expect.objectContaining({
+            only: ['sites', 'sites_total', 'read_at', 'servers', 'project', 'site_counts', 'fleet'],
+        }),
         'pause',
     );
     expect(text()).not.toContain('Not checked');

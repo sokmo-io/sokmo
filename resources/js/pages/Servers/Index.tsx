@@ -37,7 +37,7 @@ export default function ServersIndex({ servers, sites, site_counts: counts, proj
     const ready = servers.some((server) => server.status === 'ready');
     const settingUp = servers.some((server) => server.status === 'provisioning');
 
-    useSitesPoll(settingUp, 4000, ['servers', 'site_counts', 'fleet'], 'pause', 15_000);
+    useSitesPoll(settingUp, 4000, ['servers', 'project', 'site_counts', 'fleet'], 'pause', 15_000);
     const selection = useSelection(useMemo(() => servers.map((server) => server.id), [servers]));
     // Projects come up once there is something to sort: a second project or a long list.
     const canMove = manage && servers.length > 1 && (projects.length > 1 || servers.length > 10);

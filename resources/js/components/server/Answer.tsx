@@ -161,6 +161,7 @@ export function Answer({
     const latest = metrics?.latest;
     const down = sites.filter((site) => site.status === 'down').length;
     const waiting = sites.filter((site) => site.status === 'waiting').length;
+    const unchecked = sites.some((site) => site.status === 'unchecked');
     const restart = restartsNeeded(page);
     const starting = useStartDatabase(server.id, usePage().flash?.not_started);
     const provider = server.provider !== 'custom' && providerName(server.provider);
@@ -195,6 +196,7 @@ export function Answer({
                     <Time at={server.unreachable_since} mode="datetime" prefix="Since " focusable />.{' '}
                     {server.metrics_error && `${server.metrics_error.replace(/\.?$/, '.')} `}
                     {sites.length > 0 &&
+                        (down > 0 || !unchecked) &&
                         (down > 0
                             ? `${formatNumber(down)} of its ${plural(sites.length, 'site')} ${pluralWord(down, 'is', 'are')} down. `
                             : `${sites.length === 1 ? 'Its site is' : 'None of its sites is'} ${sites.length === 1 ? 'not ' : ''}down. `)}
