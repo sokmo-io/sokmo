@@ -2368,6 +2368,13 @@ Each published version is also a [release on GitHub](https://github.com/sokmo-io
 its own user can reach, without a port. The same request again changes nothing. When it is full, only the cache goes,
 and jobs stay. `redis status` says how much it holds and how many jobs wait. The panel has no page for it yet.
 
+- Laravel Horizon can run in the place of a site's workers. The site then has `horizon` in what the panel sends. It is
+  one or the other, never both, and each start looks into the live release: one without Horizon gets a usual worker, so
+  no job waits after a roll back. Running jobs end first, also with `fast_termination`. An older agent can still
+  read what stands on the server, and gives such a site its usual workers from their next restart on.
+- `redis status` counts the jobs of each queue. For a site with Horizon it says what runs, with how many processes and
+  for which queues. When the panel asks, it also counts the keys that are not of the cache, the queues or Horizon. It
+  never names them, and after a second it says "at least". A million keys are no problem.
 - A Redis with jobs is not removed. It takes no write between the count of its jobs and its stop, so no job is lost that
   the app got an answer for.
 - After a job that was killed, Redis has its old limit again and takes writes.

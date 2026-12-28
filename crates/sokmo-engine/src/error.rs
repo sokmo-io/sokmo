@@ -107,6 +107,9 @@ pub enum ValidationError {
     /// The worker count is outside 1 to 8.
     #[error("{0} workers is not allowed: run 1 to 8")]
     Workers(u8),
+    /// Horizon is a package for Laravel on PHP.
+    #[error("only a PHP site can run Horizon")]
+    Horizon,
     /// A queue name is not valid, or is listed twice.
     #[error("{0:?} is not a valid queue name, or is listed twice: use letters, digits, dots, hyphens and underscores")]
     Queue(String),

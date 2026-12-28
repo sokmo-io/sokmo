@@ -6,8 +6,10 @@ mod cloudflare;
 mod command_table;
 mod copies;
 mod database;
+mod excess;
 mod fastcgi;
 mod follow;
+mod horizon;
 mod host;
 mod jobs;
 #[cfg(test)]
@@ -251,7 +253,7 @@ fn main() -> Result<()> {
         // No site has a part in these, so a deploy must not wait for them.
         ["log", rest @ ..] => return logs::execute(&System, rest, &data),
         ["database", rest @ ..] => return database::execute(rest, &data),
-        ["redis", rest @ ..] if data.is_empty() => return redis::execute(&System, rest, owner),
+        ["redis", rest @ ..] => return redis::execute(&System, rest, &data, owner),
         // A worker also ends while another command holds the locks.
         ["worker", rest @ ..] if data.is_empty() => return worker::execute(&System, rest),
         ["configure"] if data.is_empty() => return system::configure(),
@@ -759,7 +761,9 @@ fn apply(host: &impl Host, mut spec: SiteSpec, records: &[Record]) -> Result<()>
         };
         units.and(pool).and(front)
     };
-    system::install_site(host, &before, &mut record, &files, legacy.as_deref(), install, undo)?;
+    excess::end_before(host, &site, || {
+        system::install_site(host, &before, &mut record, &files, legacy.as_deref(), install, undo)
+    })?;
     if old.is_some() {
         visitors::follow(host, record.site.id);
     }
@@ -943,7 +947,7 @@ fn has_account(host: &impl Host, user: &str, owner: &str) -> Result<bool> {
 }
 
 fn enable_site(host: &impl Host, site: &SiteTarget, files: &SiteFiles) -> Result<()> {
-    stop_excess(host, site)?;
+    excess::stop(host, site)?;
     let units = site.socket_unit().into_iter().chain(site.app_units());
     let mut disabled = Vec::new();
     for name in units {
@@ -958,22 +962,6 @@ fn enable_site(host: &impl Host, site: &SiteTarget, files: &SiteFiles) -> Result
         system::turn_on(host, &site.hold_socket())?;
     }
     system::turn_on(host, &site.scheduler_timer())
-}
-
-fn stop_excess(host: &impl Host, site: &SiteTarget) -> Result<()> {
-    let mut excess = Vec::new();
-    for n in site.workers.count + 1..=sokmo_engine::MAX_WORKERS {
-        let name = format!("{}-worker@{n}.service", site.slug());
-        let state = host.run(SYSTEMCTL, &["is-active", &name], &[], &[0, 3, 4])?;
-        let enabled = host.run(SYSTEMCTL, &["is-enabled", &name], &[], &[0, 1, 4])?;
-        if state.trim() != "inactive" || enabled.trim().starts_with("enabled") {
-            excess.push(name);
-        }
-    }
-    if !excess.is_empty() {
-        systemctl(host, &["disable", "--now"], &excess)?;
-    }
-    Ok(())
 }
 
 fn grants_path(id: u64) -> String {
@@ -1448,8 +1436,10 @@ fn remove_site(host: &impl Host, records: &[Record], id: u64, drop: Option<&[Agr
     change::forget(host, &site)?;
     host.install(&registry::keys_version_path(id), None)?;
     host.install(&registry::began_path(id), None)?;
-    if host.config(&registry::arrival_path(id))?.is_some() {
-        host.install(&registry::arrival_path(id), None)?;
+    for beside in [registry::arrival_path(id), registry::horizon_path(id)] {
+        if host.config(&beside)?.is_some() {
+            host.install(&beside, None)?;
+        }
     }
     // Last, because it cannot come back: when something before it fails, the next try can keep it.
     let mut databases = Vec::new();
@@ -1565,7 +1555,7 @@ fn remove_services(
         host.exec(SYSTEMCTL, &["disable", "--now", &site.web_unit()])?;
     }
     if host.exists(&files.worker.path)? {
-        stop_excess(host, site)?;
+        excess::stop(host, site)?;
         let workers = site.worker_units();
         systemctl(host, &["disable", "--now"], &workers)?;
     }

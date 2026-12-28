@@ -68,6 +68,12 @@ struct Server {
     /// The first call with this text fails, and the agent ends there: nothing after it happens.
     cut: Cell<&'static str>,
     dead: Cell<bool>,
+    /// Its second look at all names comes too late.
+    slow: Cell<bool>,
+    /// Its second look at all names has those of the first one too.
+    again: Cell<bool>,
+    /// All names are other ones at the second look.
+    renames: Cell<bool>,
     calls: RefCell<Vec<String>>,
     locks: tempfile::TempDir,
 }
@@ -103,6 +109,9 @@ impl Server {
             fails: Cell::new(""),
             cut: Cell::new(""),
             dead: Cell::new(false),
+            slow: Cell::new(false),
+            again: Cell::new(false),
+            renames: Cell::new(false),
             calls: RefCell::default(),
             locks: tempfile::tempdir().unwrap(),
         };
@@ -173,7 +182,7 @@ impl Server {
     }
 
     fn status(&self, id: u64) -> RedisStatus {
-        status(self, &self.records().unwrap(), id).unwrap()
+        status(self, &self.records().unwrap(), id, None).unwrap()
     }
 
     fn unit(&self, id: u64) -> String {
@@ -350,6 +359,24 @@ impl Server {
         })
     }
 
+    /// Two looks, half of the names each.
+    fn names(&self, cursor: &str) -> Result<Reply> {
+        let keys = self.keys.borrow();
+        let (some, next) = match cursor {
+            "0" => (keys.keys().step_by(2), "7"),
+            _ if self.slow.get() => bail!("The time is up"),
+            _ if self.again.get() => (keys.keys().step_by(1), "0"),
+            _ => {
+                let mut rest = keys.keys();
+                rest.next();
+                (rest.step_by(2), "0")
+            }
+        };
+        let other = if self.renames.get() && cursor != "0" { "2" } else { "" };
+        let some = some.map(|key| Reply::Text(format!("{key}{other}").into()));
+        Ok(Reply::List(vec![Reply::Text(next.into()), Reply::List(some.collect())]))
+    }
+
     fn answer(&self, unit: &str, words: &[&str]) -> Result<Reply> {
         let text = |text: String| Ok(Reply::Text(text.into()));
         match words {
@@ -360,21 +387,27 @@ impl Server {
                 self.used(unit),
                 self.live.borrow()[unit]
             )),
-            ["INFO", "keyspace"] => text("# Keyspace\r\ndb0:keys=9,expires=0,avg_ttl=0\r\n".into()),
+            ["INFO", "keyspace"] => text(format!(
+                "# Keyspace\r\ndb0:keys={},expires=0,avg_ttl=0\r\n",
+                self.keys.borrow().len()
+            )),
             ["CONFIG", "SET", "maxmemory", limit] => {
                 let limit: u64 = limit.trim_end_matches("mb").parse()?;
                 self.live.borrow_mut().insert(unit.into(), limit * MIB);
                 text("OK".into())
             }
             ["SELECT", "0"] => text("OK".into()),
-            ["SCAN", cursor, "MATCH", "*queues:*", "COUNT", _, "TYPE", kind] => {
+            ["SCAN", cursor, "MATCH", pattern, "COUNT", _, kind @ ..] => {
                 // The second look names the first key again.
                 let keys = self.keys.borrow();
-                let keys: Vec<_> = keys
-                    .iter()
-                    .filter(|(_, (is, _))| is == kind || (*is == "wake" && *kind == "list"))
-                    .map(|(key, _)| key)
-                    .collect();
+                let keys = keys.iter().filter(|(key, (is, _))| {
+                    let is = if matches!(*is, "wake" | "mixed") { "list" } else { *is };
+                    key.contains("queues:")
+                        && key.ends_with(pattern.rsplit('*').next().unwrap_or(""))
+                        && kind.last().is_none_or(|kind| *kind == is)
+                });
+                let keys: Vec<_> = keys.map(|(key, _)| key).collect();
+                ensure!(keys.iter().map(|key| key.len()).sum::<usize>() < 16 << 20, "too large");
                 let (next, some) = match *cursor {
                     "0" => ("7", &keys[..]),
                     _ => ("0", &keys[..keys.len().min(1)]),
@@ -382,10 +415,27 @@ impl Server {
                 let some = some.iter().map(|key| Reply::Text(key.as_bytes().into()));
                 Ok(Reply::List(vec![Reply::Text(next.into()), Reply::List(some.collect())]))
             }
+            ["TYPE", key] => text(match self.keys.borrow().get(*key) {
+                Some(("wake" | "mixed", _)) => "list".into(),
+                Some((kind, _)) => (*kind).into(),
+                None => "none".into(),
+            }),
             ["LINDEX", key, "0" | "-1"] => text(match self.keys.borrow()[*key].0 {
-                "wake" => "1".into(),
+                "wake" | "mixed" => "1".into(),
                 _ => r#"{"job":1}"#.into(),
             }),
+            ["LRANGE", key, from, to] => {
+                let (kind, size) = self.keys.borrow()[*key];
+                let places = from.parse::<i64>()?..=to.parse::<i64>()?.min(size - 1);
+                let one = |place| match kind {
+                    // The job is right before the last mark.
+                    "mixed" if place == size - 2 => r#"{"job":1}"#,
+                    _ => "1",
+                };
+                let some = places.map(|place| Reply::Text(one(place).into()));
+                Ok(Reply::List(some.collect()))
+            }
+            ["SCAN", cursor, "COUNT", _] => self.names(cursor),
             ["CLIENT", "PAUSE", _, "WRITE"] => {
                 self.paused.set(true);
                 text("OK".into())
@@ -430,7 +480,12 @@ impl Host for Server {
         let records = files
             .iter()
             .filter(|(path, _)| path.starts_with(registry::DIR) && path.ends_with(".json"));
-        records.map(|(_, text)| Record::decode(text, None)).collect()
+        let whole = records.map(|(_, text)| {
+            let record = Record::decode(text, None)?;
+            let beside = files.get(&registry::horizon_path(record.site.id));
+            Ok(record.with_horizon(beside.map(String::as_str)))
+        });
+        whole.collect()
     }
 
     fn exists(&self, path: &str) -> Result<bool> {
@@ -953,8 +1008,9 @@ fn a_queue_may_have_any_name() {
     // Sokmo runs no worker for a queue with a colon. An app can still have one.
     assert_eq!(count(&[("queues:mail:notify", "list", 3)]), Some(3));
     assert_eq!(count(&[("queues:mail:notify", "wake", 3)]), Some(0));
-    // The prefix of the app looks like a queue.
-    assert_eq!(count(&[("queues:queues:notify", "wake", 2)]), Some(2));
+    // The prefix of the app looks like a queue, or a queue like the prefix.
+    assert_eq!(count(&[("queues:queues:notify", "list", 2)]), Some(2));
+    assert_eq!(count(&[("queues:queues:notify", "wake", 2)]), Some(0));
 }
 
 #[test]
@@ -1230,3 +1286,5 @@ fn a_stop_that_outlasts_the_pause_deletes_nothing() {
     assert!(server.status(1).running && server.enabled.borrow().contains(&server.unit(1)));
     assert_eq!(server.file(&registry::redis_path(1)).unwrap(), r#"{"limit_mb":64}"#);
 }
+
+mod status;

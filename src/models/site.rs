@@ -522,6 +522,7 @@ impl Site {
             workers: Workers {
                 count: u8::try_from(self.workers).map_err(|_| ValidationError::Workers(0))?,
                 queues: self.queues.0.clone(),
+                horizon: false,
             },
         };
         target.validate()?;

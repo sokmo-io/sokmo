@@ -33,7 +33,7 @@
 //!     redirects: Vec::new(),
 //!     arrival: Default::default(),
 //!     protection: Default::default(),
-//!     workers: Workers { count: 2, queues: vec!["high".into(), "default".into()] },
+//!     workers: Workers { count: 2, queues: vec!["high".into(), "default".into()], horizon: false },
 //! };
 //! let release = Release { sha: "4f2a9c1e".into(), artifact_url: Some("https://example.net/artifact.zip".into()), build_id: None, artifact_sha256: None };
 //!
@@ -63,6 +63,7 @@ pub mod diagnosis;
 pub mod error;
 pub mod failures;
 pub mod health;
+pub mod horizon;
 pub mod job;
 pub mod known;
 pub mod laravel_php;

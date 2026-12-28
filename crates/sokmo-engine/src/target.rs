@@ -165,7 +165,7 @@ pub const MAX_QUEUES: usize = 10;
 pub const MAX_QUEUE_NAME: usize = 80;
 
 /// A site's queue workers: `count` instances of `<slug>-worker@.service`, each running
-/// `queue:work`, with `--queue=<queues>` when `queues` is not empty.
+/// `queue:work`, with `--queue=<queues>` when `queues` is not empty. Or one instance with Horizon.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Workers {
     /// How many worker processes run, from 1 to [`MAX_WORKERS`].
@@ -173,6 +173,9 @@ pub struct Workers {
     /// The queues to work, in priority order, such as `["high", "default"]`. Empty means the
     /// connection's default queue.
     pub queues: Vec<String>,
+    /// [`Horizon`](crate::horizon) runs in place of them. A release without it still gets one usual worker, for
+    /// `queues`.
+    pub horizon: bool,
 }
 
 impl Default for Workers {
@@ -180,11 +183,17 @@ impl Default for Workers {
         Self {
             count: 1,
             queues: Vec::new(),
+            horizon: false,
         }
     }
 }
 
 impl Workers {
+    /// How many instances of the unit run.
+    pub fn units(&self) -> u8 {
+        if self.horizon { 1 } else { self.count }
+    }
+
     /// Checks the count and every queue name.
     pub fn validate(&self) -> Result<(), ValidationError> {
         if !(1..=MAX_WORKERS).contains(&self.count) {
@@ -280,6 +289,9 @@ impl SiteTarget {
         }
         self.arrival.validate()?;
         self.protection.validate()?;
+        if self.workers.horizon && self.php.is_none() {
+            return Err(ValidationError::Horizon);
+        }
         self.workers.validate()
     }
 
@@ -368,7 +380,7 @@ impl SiteTarget {
 
     /// One unit per worker: `<slug>-worker@1.service` up to `<slug>-worker@<count>.service`.
     pub fn worker_units(&self) -> Vec<String> {
-        (1..=self.workers.count)
+        (1..=self.workers.units())
             .map(|n| format!("{}-worker@{n}.service", self.slug()))
             .collect()
     }
@@ -963,6 +975,7 @@ mod tests {
             workers: Workers {
                 count: 3,
                 queues: vec!["high".into(), "default".into(), "orders.fifo".into()],
+                horizon: false,
             },
             ..site()
         };
@@ -979,7 +992,10 @@ mod tests {
             ]
         );
         for count in [0, MAX_WORKERS + 1] {
-            let bad = Workers { count, queues: vec![] };
+            let bad = Workers {
+                count,
+                ..Workers::default()
+            };
             assert_eq!(bad.validate(), Err(ValidationError::Workers(count)));
         }
         assert!(is_queue_name(&"q".repeat(MAX_QUEUE_NAME)));
@@ -988,6 +1004,7 @@ mod tests {
             let bad = Workers {
                 count: 1,
                 queues: vec![queue.into()],
+                horizon: false,
             };
             assert!(
                 matches!(bad.validate(), Err(ValidationError::Queue(_))),
@@ -997,11 +1014,13 @@ mod tests {
         let repeated = Workers {
             count: 1,
             queues: vec!["high".into(), "high".into()],
+            horizon: false,
         };
         assert!(matches!(repeated.validate(), Err(ValidationError::Queue(_))));
         let many = Workers {
             count: 1,
             queues: (0..=MAX_QUEUES).map(|n| format!("q{n}")).collect(),
+            horizon: false,
         };
         assert_eq!(many.validate(), Err(ValidationError::TooManyQueues));
     }
