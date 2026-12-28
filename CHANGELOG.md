@@ -7,6 +7,11 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**Saving the environment waits for both the web process and the workers to restart.** If the server stops
+answering during a save, the next restart waits for a minute and a half. If a save fails and the file may hold
+the new database address, the change stays open for you to retry. After a long health check, Sokmo waits its turn before putting
+the old address back ([#774](https://github.com/sokmo-io/sokmo/issues/774)).
+
 **Downloading a release from a fast store no longer takes the processor away from the sites.**
 The deploy log shows how many parts arrived or why the download failed ([#1114](https://github.com/sokmo-io/sokmo/issues/1114)).
 

@@ -845,11 +845,11 @@ async fn a_new_database_address_stays_when_nobody_knows_whether_the_app_has_it(
 }
 
 #[laravel::test]
-async fn a_new_database_address_that_cannot_be_applied_leaves_the_old_one(app: Application) -> laravel::Result<()> {
+async fn a_failed_write_or_restart_keeps_the_managed_database(app: Application) -> laravel::Result<()> {
     let _queue = laravel::queue::fake();
     let (owner, team) = support::owner().await?;
     for (step, keys) in [
-        ("site.env", vec!["site.app_key", "site.env", "site.app_key", "site.env"]),
+        ("site.env", vec!["site.app_key", "site.env"]),
         (
             "site.restart",
             vec![
@@ -876,6 +876,7 @@ async fn a_new_database_address_that_cannot_be_applied_leaves_the_old_one(app: A
             .assert_succeeded();
         assert_eq!(runner.keys(), keys);
         let failed = Site::find_or_fail(site.id).await?;
+        assert_eq!(failed.database_switch_open, step == "site.env");
         assert_eq!(failed.environment.as_deref(), site.environment.as_deref());
         assert_eq!(failed.database_server_id, site.database_server_id);
         assert_eq!(failed.databases().count().await?, 1);
@@ -921,6 +922,25 @@ async fn the_old_login_closes_last_and_can_be_closed_later(app: Application) -> 
         .json(json!({"key": "REGION", "value": "west"}))
         .await
         .assert_invalid(&["key"]);
+
+    // The server may have closed the login before the first attempt failed.
+    for (step, code) in [("site.env", 255), ("site.restart", 255), ("site.restart", 1)] {
+        let runner = support::FakeRemote::new().install(&app);
+        runner.on_key(step, FakeResponse::exit(code));
+        app.post(format!("{path}/apply"))
+            .acting_as(&owner)
+            .await
+            .assert_redirect();
+        Box::pin(app.job(support::environment_job(&site).await?).into_future())
+            .await
+            .assert_succeeded();
+        let failed = Site::find_or_fail(site.id).await?;
+        assert!(failed.environment.as_deref().unwrap().contains(NEW_URL));
+        assert!(!failed.environment_error.unwrap().contains("login is still open"));
+        if code == 255 {
+            app.travel(9.minutes());
+        }
+    }
 
     let runner = support::FakeRemote::new().install(&app);
     app.post(format!("{path}/apply"))

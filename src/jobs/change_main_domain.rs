@@ -313,7 +313,9 @@ async fn put(connection: &Connection, version: &Version, app_url: bool) -> Resul
         };
         Box::pin(environments::put(connection, &mut version.old.clone(), None, text))
             .await
-            .map_err(|error| environments::told(&error).unwrap_or_else(|| "Could not write shared/.env.".to_owned()))?;
+            .map_err(|failure| {
+                environments::told(&failure.into_error()).unwrap_or_else(|| "Could not write shared/.env.".to_owned())
+            })?;
     }
     let clean = |error: laravel::Error| Redactor::for_site(site).redact(&error.to_string());
     let target = site.target().map_err(|error| error.to_string())?;

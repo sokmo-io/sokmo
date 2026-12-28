@@ -5,8 +5,9 @@ use laravel::model::{create, update};
 use laravel::queue::{Queueable, job};
 use laravel::str::Uuid;
 use serde_json::json;
-use sokmo_engine::{DeployOptions, agent};
+use sokmo_engine::{DeployOptions, SiteTarget, agent};
 
+use crate::actions::environments::{KeyLines, NotSaved};
 use crate::actions::{agent_updates, environments, health, site_alerts, sites};
 use crate::config::sokmo::Sokmo;
 use crate::models::{ActorType, AuditLog, Server, Site};
@@ -245,20 +246,35 @@ async fn apply(
         }
     }
     let connection = connection.of_site(version, site);
-    if !switches && !site.environment_restart {
-        return Box::pin(write(remote, &connection, site, outcome)).await;
-    }
     // Before the file is written: what another restart starts would read it already.
     let mut turn = sites::Turn::wait(site)
         .await
         .map_err(|_| "Another restart of this site may still run. Nothing was changed. Retry in a few minutes.")?;
     let done = if switches {
         Box::pin(switch_database(remote, options, &connection, site, outcome, &mut turn)).await
-    } else {
+    } else if site.environment_restart {
         Box::pin(write_and_restart(remote, &connection, site, outcome, &mut turn)).await
+    } else {
+        Box::pin(write(remote, &connection, site, outcome, &mut turn)).await
     };
     turn.give_back().await;
     done
+}
+
+async fn put(
+    connection: &Connection,
+    site: &mut Site,
+    turn: &mut sites::Turn,
+    seen: Option<KeyLines>,
+    text: impl Fn(&Site) -> String,
+) -> Result<(), NotSaved> {
+    environments::put(connection, site, seen, text)
+        .await
+        .inspect_err(|failure| {
+            if matches!(failure, NotSaved::Lost(_)) {
+                turn.lose_write();
+            }
+        })
 }
 
 async fn write(
@@ -266,6 +282,7 @@ async fn write(
     connection: &Connection,
     site: &mut Site,
     outcome: &mut Outcome,
+    turn: &mut sites::Turn,
 ) -> Result<(), String> {
     let asked = !site.environment_changes.0.is_empty();
     let said = |error: laravel::Error| {
@@ -286,10 +303,10 @@ async fn write(
             )?;
     }
     let closed = host.is_some() && site.database_server_id.is_none();
-    Box::pin(environments::put(connection, site, Some(seen), environments::whole))
+    Box::pin(put(connection, site, turn, Some(seen), environments::whole))
         .await
-        .map_err(|error| {
-            let said = said(error);
+        .map_err(|failure| {
+            let said = said(failure.into_error());
             if closed {
                 format!("The old database login is closed already. {said}")
             } else {
@@ -307,7 +324,7 @@ async fn write_and_restart(
     outcome: &mut Outcome,
     turn: &mut sites::Turn,
 ) -> Result<(), String> {
-    Box::pin(write(remote, connection, site, outcome)).await?;
+    Box::pin(write(remote, connection, site, outcome, turn)).await?;
     let target = site
         .target()
         .map_err(|_| "Check the site settings before restarting.")?;
@@ -354,63 +371,14 @@ async fn switch_database(
     let target = site
         .target()
         .map_err(|_| "Check the site settings before restarting.")?;
-    let seen = Box::pin(environments::take_app_key(connection, site))
-        .await
-        .map_err(|error| {
-            environments::told(&error).unwrap_or_else(|| {
-                "Could not read APP_KEY on the server. Nothing was changed. Check the server and retry.".to_owned()
-            })
-        })?;
-    let back = |site: &Site| environments::contents(site).to_owned();
-    let old = back(site);
-    // An earlier update came this far, and only the login is still to close.
-    let switched = environments::with_pending_url(site) == old;
-    // An earlier update was cut off, and nobody knows whether the app saved data in the new database.
-    let uncertain = site.database_switch_open;
-    if !switched && !uncertain {
-        environments::set_switch_open(site, true)
-            .await
-            .map_err(|_| "Could not begin the change of DATABASE_URL. Nothing was changed. Retry.")?;
-    }
-    outcome.old_url = false;
-    let written = Box::pin(environments::put(
-        connection,
-        site,
-        Some(seen),
-        environments::with_pending_url,
-    ));
-    if written.await.is_err() {
-        // Perhaps only the answer was lost, and not the write.
-        outcome.old_url =
-            !switched && !uncertain && Box::pin(environments::put(connection, site, None, back)).await.is_ok();
-        if outcome.old_url {
-            old_url_is_back(site).await;
-        }
-        return Err(
-            "Could not write shared/.env. The app was not restarted and runs as before. Check the disk and the file \
-             permissions, then retry."
-                .into(),
-        );
-    }
-    let mut restart = async || {
-        let command = commands::restart_environment(&target, connection.agent());
-        // The app must not stay between two databases, so it restarts also when the turn is over.
-        turn.keep().await;
-        let restarted = turn.run(&*connection.runner, &command).await;
-        if turn.lost() {
-            return Err(());
-        }
-        if !restarted.is_ok_and(|answer| answer.succeeded) {
-            return Ok(None);
-        }
-        Ok(Some(health::wait_for_app(&target, &*remote.health(), options).await))
-    };
+    let previous = Box::pin(write_database_url(connection, site, outcome, turn)).await?;
+    keep_turn(turn, site).await?;
     outcome.restart_attempted = true;
     // The app may have started with the new address and saved data there, so the old one does not go back.
-    let Ok(answer) = restart().await else {
+    let Ok(answer) = restart_and_check(remote, options, connection, &target, turn).await else {
         return Err(
             "The server did not answer while the app restarted, so Sokmo does not know which database it uses. The \
-             new address stays, and the old login is still open. Retry in a few minutes."
+             new address stays. Retry in a few minutes."
                 .into(),
         );
     };
@@ -436,35 +404,33 @@ async fn switch_database(
             Some(code) => format!("{} returned HTTP {code}", site.health_path),
             None => "the app did not restart".to_owned(),
         };
-    if switched {
+    if matches!(previous, PreviousSwitch::Applied) {
         outcome.restarted = answer.is_some();
         record(connection, site, answer).await;
         return Err(format!(
-            "The app uses its new database, but {failed}. The old login is still open. Check the site logs and retry."
+            "The app uses its new database, but {failed}. Check the site logs and retry."
         ));
     }
-    if uncertain {
+    if matches!(previous, PreviousSwitch::Open) {
         outcome.restarted = answer.is_some();
         record(connection, site, answer).await;
         return Err(format!(
             "An earlier change of DATABASE_URL was cut off, and now {failed}. The app may have saved data in its new \
-             database already, so Sokmo keeps the new address. The old login is still open. Check the site logs and \
-             retry, or enter the address that the app must use."
+             database already, so Sokmo keeps the new address. Check the site logs and retry, or enter the address \
+             that the app must use."
         ));
     }
     let with = match site.pending_database_url.as_deref() {
         Some(url) if !url.is_empty() => "With the new DATABASE_URL",
         _ => "Without DATABASE_URL",
     };
-    if Box::pin(environments::put(connection, site, None, back)).await.is_err() {
+    if let Err(reason) = Box::pin(put_back(connection, site, turn)).await {
         record(connection, site, answer).await;
-        return Err(format!(
-            "{with}, {failed}. Sokmo could not put the old one back, so the app may be without its database. Check \
-             the server and retry, or enter another address."
-        ));
+        return Err(format!("{with}, {failed}. {reason}"));
     }
+    keep_turn(turn, site).await?;
     outcome.old_url = true;
-    let answer = restart().await;
+    let answer = restart_and_check(remote, options, connection, &target, turn).await;
     old_url_is_back(site).await;
     let Ok(answer) = answer else {
         record(connection, site, None).await;
@@ -480,6 +446,99 @@ async fn switch_database(
     } else {
         format!("{with}, {failed}. The old one is back, but the app does not answer. Check the site logs.")
     })
+}
+
+async fn restart_and_check(
+    remote: &dyn Remote,
+    options: &DeployOptions,
+    connection: &Connection,
+    target: &SiteTarget,
+    turn: &mut sites::Turn,
+) -> Result<Option<health::Answer>, ()> {
+    let command = commands::restart_environment(target, connection.agent());
+    let restarted = turn.run(&*connection.runner, &command).await;
+    if turn.lost() {
+        return Err(());
+    }
+    if !restarted.is_ok_and(|answer| answer.succeeded) {
+        return Ok(None);
+    }
+    Ok(Some(health::wait_for_app(target, &*remote.health(), options).await))
+}
+
+enum PreviousSwitch {
+    None,
+    /// The app may have saved data in the new database.
+    Open,
+    /// The app already uses the new address. The old login may be closed.
+    Applied,
+}
+
+async fn write_database_url(
+    connection: &Connection,
+    site: &mut Site,
+    outcome: &mut Outcome,
+    turn: &mut sites::Turn,
+) -> Result<PreviousSwitch, String> {
+    let seen = Box::pin(environments::take_app_key(connection, site))
+        .await
+        .map_err(|error| {
+            environments::told(&error).unwrap_or_else(|| {
+                "Could not read APP_KEY on the server. Nothing was changed. Check the server and retry.".to_owned()
+            })
+        })?;
+    let old = environments::contents(site);
+    let previous = if environments::with_pending_url(site) == old {
+        PreviousSwitch::Applied
+    } else if site.database_switch_open {
+        PreviousSwitch::Open
+    } else {
+        environments::set_switch_open(site, true)
+            .await
+            .map_err(|_| "Could not begin the change of DATABASE_URL. Nothing was changed. Retry.")?;
+        PreviousSwitch::None
+    };
+    outcome.old_url = false;
+    let written = Box::pin(put(connection, site, turn, Some(seen), environments::with_pending_url));
+    if let Err(failure) = written.await {
+        // A scheduled command may already have read the new address.
+        if !matches!(failure, NotSaved::Unchanged(_)) {
+            return Err(
+                "Sokmo could not confirm the write to shared/.env. The app may already have read the new settings. \
+                 Retry the change of DATABASE_URL in a few minutes."
+                    .into(),
+            );
+        }
+        if matches!(previous, PreviousSwitch::None) {
+            outcome.old_url = true;
+            old_url_is_back(site).await;
+        }
+        return Err(
+            "Could not write shared/.env. The app was not restarted and runs as before. Check the disk and the file \
+             permissions, then retry."
+                .into(),
+        );
+    }
+    Ok(previous)
+}
+
+async fn put_back(connection: &Connection, site: &mut Site, turn: &mut sites::Turn) -> Result<(), &'static str> {
+    // The health check can outlast the turn. Even the write must wait for the next one.
+    keep_turn(turn, site).await?;
+    let old = |site: &Site| environments::contents(site).to_owned();
+    put(connection, site, turn, None, old).await.map_err(|_| {
+        "Sokmo could not put the old DATABASE_URL back, so the app may be without its database. Check the server \
+         and retry."
+    })
+}
+
+async fn keep_turn(turn: &mut sites::Turn, site: &Site) -> Result<(), &'static str> {
+    if turn.is_over().await {
+        *turn = sites::Turn::wait(site).await.map_err(|_| {
+            "Sokmo could not get a turn to restart the app. The database change is still open. Retry in a few minutes."
+        })?;
+    }
+    Ok(())
 }
 
 /// The change is over, and the next one is a new one.

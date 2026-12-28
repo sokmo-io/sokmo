@@ -91,7 +91,6 @@
         "src/http/handlers/sites.rs > show": 270,
         "src/http/handlers/sites.rs > update": 120,
         "src/jobs/provision_server.rs > ProvisionServer::handle": 160,
-        "src/jobs/push_environment.rs > switch_database": 140,
         "src/jobs/set_up_site.rs > set_up": 120,
         "src/mcp.rs": 1800,
         "src/mcp.rs > Panel::create_site": 110,

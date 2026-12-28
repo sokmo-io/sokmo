@@ -1049,7 +1049,9 @@ pub fn with_missing(environment: &str, values: &[(&str, String)]) -> String {
 pub async fn push(connection: &Connection, site: &mut Site) -> laravel::Result<()> {
     // Boxed: every caller (setup, deploy, the environment job) awaits this large future inside
     // its own, and debug builds overflow the worker thread's stack without it.
-    Box::pin(put(connection, site, None, whole)).await
+    Box::pin(put(connection, site, None, whole))
+        .await
+        .map_err(NotSaved::into_error)
 }
 
 /// All that the server has to have now.
@@ -1491,32 +1493,37 @@ pub(crate) async fn put(
     site: &mut Site,
     mut seen: Option<KeyLines>,
     text: impl Fn(&Site) -> String,
-) -> laravel::Result<()> {
+) -> Result<(), NotSaved> {
     for _ in 0..LOOKS {
         let lines = match seen.take() {
             Some(lines) => lines,
-            None => take_app_key(connection, site).await?,
+            None => take_app_key(connection, site).await.map_err(NotSaved::Unchanged)?,
         };
         let environment = text(site);
-        let command = env_write_command(&connection.target, &site.target()?, &environment, &lines.0)?;
+        let target = site.target().map_err(NotSaved::unchanged)?;
+        let command =
+            env_write_command(&connection.target, &target, &environment, &lines.0).map_err(NotSaved::unchanged)?;
         let allowed = site.app_key_replaces.clone();
         // Somebody changed the key meanwhile, so the next look begins with that one.
-        if allowed.is_some() && !use_up(site).await? {
+        if allowed.is_some() && !use_up(site).await.map_err(NotSaved::Unchanged)? {
             continue;
         }
-        let Err(NotSaved { error, unchanged }) = send(connection, &command).await else {
+        let Err(failure) = send(connection, &command).await else {
             return Ok(());
         };
-        if let Some(allowed) = allowed.filter(|_| unchanged) {
+        let NotSaved::Unchanged(error) = &failure else {
+            return Err(failure);
+        };
+        if let Some(allowed) = allowed {
             give_back(site, allowed).await;
         }
         if !error.is::<KeyMoved>() {
-            return Err(error);
+            return Err(failure);
         }
     }
     // The page shows the key that is there, also when nothing could be written.
-    take_app_key(connection, site).await?;
-    Err(NoAppKey::Moves.into())
+    take_app_key(connection, site).await.map_err(NotSaved::Unchanged)?;
+    Err(NotSaved::unchanged(NoAppKey::Moves))
 }
 
 /// A permission to replace the key counts for one write, so it is gone before that goes out. When the answer gets
@@ -1581,8 +1588,8 @@ pub(crate) async fn replace(
         let command = env_replace_command(&connection.target, &site.target()?, environment, known, &lines.0)?;
         match send(connection, &command).await {
             // Perhaps only the quotes around the key changed, so the next look compares it again.
-            Err(NotSaved { error, .. }) if error.is::<KeyMoved>() => {}
-            sent => return sent.map_err(|NotSaved { error, .. }| error),
+            Err(NotSaved::Unchanged(error)) if error.is::<KeyMoved>() => {}
+            sent => return sent.map_err(NotSaved::into_error),
         }
     }
     Err(NoAppKey::Moves.into())
@@ -1597,40 +1604,52 @@ pub(crate) async fn same_app_key(connection: &Connection, site: &Site, environme
     Ok(lines)
 }
 
-struct NotSaved {
-    error: laravel::Error,
-    /// The server has its old `.env` for certain.
-    unchanged: bool,
+pub(crate) enum NotSaved {
+    /// The command never ran or the server confirmed that it left the file alone.
+    Unchanged(laravel::Error),
+    /// The command ended, but the rename may have succeeded.
+    Uncertain(laravel::Error),
+    /// The command may still be running.
+    Lost(laravel::Error),
+}
+
+impl NotSaved {
+    fn unchanged(error: impl Into<laravel::Error>) -> Self {
+        Self::Unchanged(error.into())
+    }
+
+    pub(crate) fn into_error(self) -> laravel::Error {
+        match self {
+            Self::Unchanged(error) | Self::Uncertain(error) | Self::Lost(error) => error,
+        }
+    }
 }
 
 async fn send(connection: &Connection, command: &RemoteCommand) -> Result<(), NotSaved> {
-    let written = match commands::capture(&*connection.runner, command).await {
+    write_result(commands::capture(&*connection.runner, command).await)
+}
+
+fn write_result(answer: laravel::Result<commands::Captured>) -> Result<(), NotSaved> {
+    let written = match answer {
         Ok(written) => written,
-        Err(error) => {
-            let unchanged = commands::never_ran(&error);
-            return Err(NotSaved { error, unchanged });
-        }
+        Err(error) if commands::never_ran(&error) => return Err(NotSaved::Unchanged(error)),
+        Err(error) => return Err(NotSaved::Lost(error)),
     };
     if written.succeeded {
         return Ok(());
     }
     let says = |words: &str| written.lines.iter().any(|line| line == words);
-    let unchanged = says(ENV_UNCHANGED);
-    let error: laravel::Error = if says(ENV_KEY_MOVED) {
-        KeyMoved.into()
-    } else if says(ENV_NOT_KNOWN) {
-        EnvNotKnown.into()
-    } else if written.disconnected {
-        EnvCutOff(
+    if written.disconnected {
+        return Err(NotSaved::Lost(EnvCutOff(
             "The connection to the server broke while saving. Its .env is whole: the old one, or the new one already. \
              Retry to be sure.",
-        )
-        .into()
-    } else if says(ENV_NOT_REPLACED) {
-        EnvCutOff(ENV_NOT_REPLACED).into()
-    } else {
-        let reason = written.lines.iter().rev();
-        let reason = reason
+        ).into()));
+    }
+    let failure = || {
+        let reason = written
+            .lines
+            .iter()
+            .rev()
             .map(String::as_str)
             .find(|line| !line.trim().is_empty() && *line != ENV_UNCHANGED);
         laravel::Error::msg(format!(
@@ -1639,7 +1658,19 @@ async fn send(connection: &Connection, command: &RemoteCommand) -> Result<(), No
             reason.unwrap_or_default()
         ))
     };
-    Err(NotSaved { error, unchanged })
+    Err(if written.timed_out {
+        NotSaved::Lost(failure())
+    } else if says(ENV_KEY_MOVED) {
+        NotSaved::unchanged(KeyMoved)
+    } else if says(ENV_NOT_KNOWN) {
+        NotSaved::unchanged(EnvNotKnown)
+    } else if says(ENV_NOT_REPLACED) {
+        NotSaved::unchanged(EnvCutOff(ENV_NOT_REPLACED))
+    } else if says(ENV_UNCHANGED) {
+        NotSaved::Unchanged(failure())
+    } else {
+        NotSaved::Uncertain(failure())
+    })
 }
 
 /// The scheme and what comes before the host, the host, and the rest.
@@ -1738,6 +1769,34 @@ fn quote(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_write_is_unchanged_only_with_proof() {
+        use sokmo_engine::RunnerError;
+
+        let failed = |code: i32, line: &str| {
+            write_result(Ok(commands::Captured {
+                succeeded: false,
+                lines: vec![line.to_owned()],
+                exit: code.to_string(),
+                disconnected: code == 255,
+                timed_out: code == 124,
+            }))
+        };
+        for code in [124, 255] {
+            assert!(matches!(failed(code, ""), Err(NotSaved::Lost(_))));
+        }
+        for reason in [ENV_UNCHANGED, ENV_NOT_REPLACED] {
+            assert!(matches!(failed(1, reason), Err(NotSaved::Unchanged(_))));
+        }
+        assert!(matches!(failed(1, "rename failed"), Err(NotSaved::Uncertain(_))));
+        let refused = RunnerError::Refused("stopped before sending".into());
+        assert!(matches!(write_result(Err(refused.into())), Err(NotSaved::Unchanged(_))));
+        assert!(matches!(
+            write_result(Err(RunnerError::Lost.into())),
+            Err(NotSaved::Lost(_))
+        ));
+    }
 
     #[test]
     fn sensitive_names_and_credential_urls_default_to_secret() {
