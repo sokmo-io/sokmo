@@ -7,6 +7,9 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**Going back to a backup clears the old update report.** A restored panel can no longer mistake that
+report for proof that the newer version is running ([#634](https://github.com/sokmo-io/sokmo/issues/634)).
+
 **An alert in Telegram is easier to read on a phone.** The title is bold, one link opens the page in Sokmo, and
 a path such as `/up` is no longer a link. In every channel, an alert names who made a recent change and when at its
 end, in brackets ([#1149](https://github.com/sokmo-io/sokmo/issues/1149)).

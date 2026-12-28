@@ -17,7 +17,7 @@ set -Eeuo pipefail
 source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/install.sh"
 # install.sh sets these.
 : "${user:?}" "${app_dir:?}" "${db:?}" "${binary:?}" "${state_dir:?}" "${backup_dir:?}" "${restore_note:?}" "${settings:?}" "${port:?}"
-: "${problem=}"
+: "${update_dir:?}" "${problem=}"
 
 cron_file=/etc/cron.d/sokmo-panel
 # cron skips files whose names contain a dot.
@@ -31,7 +31,8 @@ again="sudo bash /usr/local/lib/sokmo-update/current/restore.sh finish"
 #   filling    the panel runs, and only `incoming` has to go
 #   switching  the panel is off, and `panel_id`, `from` and `version` have to come back. Nobody has used the
 #              restored database yet
-#   opening    `release` and the database belong together, and the panel only has to start
+#   opening    the backup stays, so the update report from before it must go
+#   reopening  the panel only has to start. The update report is that of its own database, or of a newer update
 stage='' incoming='' kept='' panel_id='' from='' release='' version=''
 
 save_note() {
@@ -177,7 +178,7 @@ undo() {
     use_release "$from" || return 1
     problem="the note of the restore could not be saved (see: df -h)"
     release=$from
-    save_note opening
+    save_note reopening
 }
 
 # Ends what the note says. Nothing starts before the database and the release belong together.
@@ -196,6 +197,14 @@ settle() {
         fi
     fi
     if [[ $stage == opening ]]; then
+        if [[ -d $update_dir ]] && ! { rm -f "$update_dir/status.json" && sync "$update_dir"; }; then
+            warn "Could not clear the old update report. Check $update_dir, then run: $again"
+            return 1
+        fi
+        # Once the panel runs, a new update can write its own report. Going on after a stop must leave that one.
+        save_note reopening || true
+    fi
+    if [[ $stage == reopening ]]; then
         if ! save_version "$version" || ! stop_check || ! open_panel; then
             warn "The panel did not start. Look for the reason with: systemctl status sokmo-web. Then run: $again"
             return 1

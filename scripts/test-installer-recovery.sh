@@ -270,14 +270,18 @@ export GNUPGHOME=$work/gnupg
 mkdir -m 700 "$GNUPGHOME"
 gpg --batch --quiet --pinentry-mode loopback --passphrase '' --quick-gen-key 'Test <test@example.invalid>' ed25519 sign 1d 2>/dev/null
 
-# Copies install.sh and update.sh to $1, with their absolute paths under $ROOT and the stubs above.
+# Copies the installed scripts to $1, with their absolute paths under $ROOT and the stubs above.
 patch_scripts() {
     mkdir -p "$1"
     sed -E -e 's|^# ops/update\.sh and ops/restore\.sh read this file.*|source "$SELF" stubs|' \
         -e 's#/(etc/systemd|etc/cron\.d|etc/caddy|etc/nginx|etc/needrestart|etc/apt|etc/postgresql|usr/local/(lib|sbin)|var/lib/sokmo|var/log/|var/backups|home/|proc/)#$ROOT/\1#g' \
         -e 's#/root/#$ROOT/root/#g' ops/install.sh >"$1/install.sh"
     grep -q '^source "$SELF" stubs$' "$1/install.sh"
-    cp ops/update.sh ops/restore.sh "$1/"
+    cp ops/update.sh "$1/"
+    sed -E -e 's#/(etc/systemd|etc/cron.d|run/systemd)#$ROOT/\1#g' -e 's/\$EUID -eq 0/0 -eq 0/' \
+        -e '/^main "\$@"$/i\
+source "${SELF%/*}/test-installer-restore.sh" stubs
+' ops/restore.sh >"$1/restore.sh"
 }
 patch_scripts "$work/ops"
 
@@ -329,6 +333,7 @@ case "$1" in
         [ -f "$PG/db/key" ] || printf '%s' "$key" >"$PG/db/key"
         [ "$key" = "$(cat "$PG/db/key")" ] ;;
     sokmo:setup-token) [ ! -f "$ROOT/token" ] || cat "$ROOT/token" ;;
+    list) printf 'migrate:status\nsokmo:after-restore\n' ;;
 esac
 BIN
     chmod 755 "$dir/sokmo"
@@ -1428,6 +1433,7 @@ for file in install.sh update.sh; do
 done
 (($(find "$root/usr/local/lib/sokmo-update" -type d -mindepth 1 | wc -l) == 1)) || die "an old updater stays"
 echo "ok: the new release's own installer does the work and replaces the updater"
+source scripts/test-installer-restore.sh
 
 # From a prerelease to its release, which is newer. The other way round is not.
 fresh "$work/prerelease"
