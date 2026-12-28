@@ -70,6 +70,8 @@ struct Server {
     dead: Cell<bool>,
     /// Its second look at all names comes too late.
     slow: Cell<bool>,
+    /// Its second look at all names has those of the first one too.
+    again: Cell<bool>,
     calls: RefCell<Vec<String>>,
     locks: tempfile::TempDir,
 }
@@ -106,6 +108,7 @@ impl Server {
             cut: Cell::new(""),
             dead: Cell::new(false),
             slow: Cell::new(false),
+            again: Cell::new(false),
             calls: RefCell::default(),
             locks: tempfile::tempdir().unwrap(),
         };
@@ -359,6 +362,7 @@ impl Server {
         let (some, next) = match cursor {
             "0" => (keys.keys().step_by(2), "7"),
             _ if self.slow.get() => bail!("The time is up"),
+            _ if self.again.get() => (keys.keys().step_by(1), "0"),
             _ => {
                 let mut rest = keys.keys();
                 rest.next();
@@ -386,10 +390,15 @@ impl Server {
                 text("OK".into())
             }
             ["SELECT", "0"] => text("OK".into()),
-            ["SCAN", cursor, "MATCH", "*queues:*", "COUNT", _] => {
+            ["SCAN", cursor, "MATCH", "*queues:*", "COUNT", _, kind @ ..] => {
                 // The second look names the first key again.
                 let keys = self.keys.borrow();
-                let keys: Vec<_> = keys.keys().filter(|key| key.contains("queues:")).collect();
+                let keys = keys.iter().filter(|(key, (is, _))| {
+                    let is = if *is == "wake" { "list" } else { *is };
+                    key.contains("queues:") && kind.last().is_none_or(|kind| *kind == is)
+                });
+                let keys: Vec<_> = keys.map(|(key, _)| key).collect();
+                ensure!(keys.iter().map(|key| key.len()).sum::<usize>() < 16 << 20, "too large");
                 let (next, some) = match *cursor {
                     "0" => ("7", &keys[..]),
                     _ => ("0", &keys[..keys.len().min(1)]),
@@ -451,7 +460,12 @@ impl Host for Server {
         let records = files
             .iter()
             .filter(|(path, _)| path.starts_with(registry::DIR) && path.ends_with(".json"));
-        records.map(|(_, text)| Record::decode(text, None)).collect()
+        let whole = records.map(|(_, text)| {
+            let mut record = Record::decode(text, None)?;
+            record.site.horizon = files.contains_key(&registry::horizon_path(record.site.id));
+            Ok(record)
+        });
+        whole.collect()
     }
 
     fn exists(&self, path: &str) -> Result<bool> {
@@ -974,8 +988,9 @@ fn a_queue_may_have_any_name() {
     // Sokmo runs no worker for a queue with a colon. An app can still have one.
     assert_eq!(count(&[("queues:mail:notify", "list", 3)]), Some(3));
     assert_eq!(count(&[("queues:mail:notify", "wake", 3)]), Some(0));
-    // The prefix of the app looks like a queue.
-    assert_eq!(count(&[("queues:queues:notify", "wake", 2)]), Some(2));
+    // The prefix of the app looks like a queue, or a queue like the prefix.
+    assert_eq!(count(&[("queues:queues:notify", "list", 2)]), Some(2));
+    assert_eq!(count(&[("queues:queues:notify", "wake", 2)]), Some(0));
 }
 
 #[test]

@@ -236,6 +236,7 @@ impl SiteTemplates {
             ("domain", site.domain.as_str()),
             ("queue_args", commands.queue_args.as_str()),
             ("worker", commands.worker.as_str()),
+            ("only_first", commands.condition),
             ("horizon_limits", commands.limits),
             ("base_dir", site.base_dir.as_str()),
             ("user", site.user.as_str()),

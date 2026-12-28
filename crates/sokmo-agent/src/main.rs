@@ -1449,8 +1449,10 @@ fn remove_site(host: &impl Host, records: &[Record], id: u64, drop: Option<&[Agr
     change::forget(host, &site)?;
     host.install(&registry::keys_version_path(id), None)?;
     host.install(&registry::began_path(id), None)?;
-    if host.config(&registry::arrival_path(id))?.is_some() {
-        host.install(&registry::arrival_path(id), None)?;
+    for beside in [registry::arrival_path(id), registry::horizon_path(id)] {
+        if host.config(&beside)?.is_some() {
+            host.install(&beside, None)?;
+        }
     }
     // Last, because it cannot come back: when something before it fails, the next try can keep it.
     let mut databases = Vec::new();

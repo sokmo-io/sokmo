@@ -64,6 +64,38 @@ fn each_queue_says_what_it_holds() {
 }
 
 #[test]
+fn a_queue_may_end_like_the_word_before_it() {
+    let server = Server::holding(&[
+        ("shop-queues:myqueues", "list", 3),
+        ("shop-queues:myqueues:notify", "wake", 3),
+        ("shop-queues:myqueues:delayed", "zset", 4),
+        ("shop-queues:myqueues:reserved", "zset", 2),
+    ]);
+    let mine = QueueJobs {
+        name: Some("myqueues".into()),
+        waiting: 3,
+        later: 4,
+        working: 2,
+    };
+    assert_eq!(server.status(1).queues, Some(vec![mine]));
+}
+
+/// More than one answer of Redis may have.
+#[test]
+fn long_names_that_are_no_queue_keep_nobody_from_a_removal() {
+    let long = "x".repeat(2048);
+    let names: Vec<_> = (0..10_000).map(|n| format!("queues:{n}:{long}")).collect();
+    let mut keys: Vec<_> = names.iter().map(|name| (name.as_str(), "string", 1)).collect();
+    let server = Server::holding(&keys);
+    assert_eq!(server.status(1).jobs, Some(0));
+    assert!(server.remove(1).0.is_ok());
+    keys.push(("queues:default", "list", 7));
+    let server = Server::holding(&keys);
+    assert_eq!(server.status(1).jobs, Some(7));
+    assert_eq!(server.remove(1).1, Some(7));
+}
+
+#[test]
 fn an_answer_has_no_end_of_queues() {
     let names: Vec<_> = (0..70).map(|n| format!("queues:q{n}")).collect();
     let keys: Vec<_> = names.iter().map(|name| (name.as_str(), "list", 2)).collect();
@@ -102,6 +134,16 @@ fn only_what_nobody_knows_is_another_key() {
     assert_eq!(status.jobs, Some(0));
     // Its removal looks everywhere.
     assert_eq!(server.remove(1).1, Some(5));
+    // Nothing begins with an empty word.
+    let empty = RedisQuestion {
+        horizon_prefix: Some(String::new()),
+        ..RedisQuestion::default()
+    };
+    assert_eq!(server.others(&empty), others(2, true));
+    // Redis moves its keys meanwhile, and names one again.
+    server.again.set(true);
+    assert_eq!(server.others(&RedisQuestion::default()), others(2, true));
+    server.again.set(false);
     // Time is up after the first of two looks.
     server.slow.set(true);
     assert_eq!(server.others(&RedisQuestion::default()), others(1, false));
@@ -126,7 +168,7 @@ fn the_status_says_what_works_on_the_jobs() {
     assert_eq!(server.status(1).horizon, Some(HorizonStatus::default()));
 
     let unit = format!("sokmo.slice/sokmo-sites.slice/{}-worker@1.service", server.slug(1));
-    let app = ["/usr/bin/php8.4", "/home/site_1/shop/current/artisan"];
+    let app = ["/usr/bin/php8.4", "./artisan"];
     server.process(50, &unit, &[app[0], app[1], "horizon"]);
     server.process(
         51,

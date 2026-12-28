@@ -6,9 +6,13 @@ Accepted, 2026-12-28 ([#49](https://github.com/sokmo-io/sokmo/issues/49)). For a
 
 **Horizon runs in the unit of the site's first worker**, `<site>-worker@1.service`. Only the command in it changes. The other workers of the site stop first and stay off. So systemd itself makes sure that a site never has both, and everything that knows the workers goes on as it is: a deploy, a new environment, an update of PHP or Redis, the log, the diagnosis, the removal, and the order in which a server stops.
 
-**The live release decides at each start.** The unit looks for `vendor/laravel/horizon` in the folder of the live release. With it, Horizon starts. Without it, one usual worker starts and looks at the queues of the site. So a roll back to a release from before Horizon needs nothing else, and its jobs do not wait. The next deploy with Horizon starts it again.
+**Only the first worker can start Horizon.** All workers of a site share one file. After a power cut between the new file and the end of the others, systemd would start each of them with it. So the file has a condition (`ExecCondition`) that passes only for number 1. systemd passes over the others, which is no failure, and the next try turns them off.
 
-**The panel says whether a site has Horizon** (`horizon` in what it sends with the site), for PHP only. Without that word the files of a site are the same as before, to the byte.
+**The live release decides at each start.** The unit looks for `vendor/laravel/horizon` in the folder of the live release. With it, Horizon starts. Without it, one usual worker starts and looks at the queues of the site. So a roll back to a release from before Horizon needs nothing else, and its jobs do not wait. The next deploy with Horizon starts it again. systemd chooses the folder once, and the look and the start both use it (`./artisan`). So a roll back between the two cannot start Horizon in a release that has none.
+
+**The panel says whether a site has Horizon** (`horizon` in what it sends with the site), for PHP only. Without that word the files of a site are the same as before, to the byte. The panel always sends the whole wish for a site, and its own column for Horizon comes before 0.19.0 goes out, so a request without the word means the usual workers.
+
+**The word stands beside the record**, in `/var/lib/sokmo/sites/<id>.horizon`, as `<id>.arrival` and `<id>.redis` do. An older agent refuses a record with a word that it does not know, and with it every site of the server. After a step back to 0.18.0 the sites work, and a site with Horizon has its usual workers until the newer agent is back.
 
 ## How Horizon ends
 
@@ -40,7 +44,7 @@ So Horizon takes about 90 MB for itself and 36 MB for each process. The file tha
 
 `redis status` names what runs: Horizon, the usual worker, or nothing. It looks at the processes in the unit, so it needs neither the app nor its Redis. **Horizon without a process** means that `config/horizon.php` has nothing for the `APP_ENV` of the site. Horizon then runs without a word, and every job waits.
 
-It also counts the jobs of each queue, and the keys that are not of the cache, the queues or Horizon. The names of those keys stay on the server. The names of queues do not, but only names that a worker of Sokmo could look at. A count has an end in time. When the time is up, the answer says "at least".
+It also counts the jobs of each queue, and the keys that are not of the cache, the queues or Horizon. The names of those keys stay on the server. The names of queues do not, but only names that a worker of Sokmo could look at. A count has an end in time. When the time is up, or after a million other keys in one database, the answer says "at least".
 
 ## Turned down
 

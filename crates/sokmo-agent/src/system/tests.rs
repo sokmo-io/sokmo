@@ -304,7 +304,9 @@ impl Host for Machine {
             .map(|text| {
                 let id = registry::Record::decode(text, None)?.site.id;
                 let beside = files.get(&registry::arrival_path(id));
-                registry::Record::decode(text, beside.map(String::as_str))
+                let mut record = registry::Record::decode(text, beside.map(String::as_str))?;
+                record.site.horizon = files.contains_key(&registry::horizon_path(id));
+                Ok(record)
             })
             .collect()
     }
@@ -5928,3 +5930,5 @@ fn a_command_for_another_owner_of_the_number_is_refused() -> Result<()> {
     assert!(crate::owner_in(&["--owner", "a b", "site", "remove", "1"]).is_err());
     Ok(())
 }
+
+mod horizon;

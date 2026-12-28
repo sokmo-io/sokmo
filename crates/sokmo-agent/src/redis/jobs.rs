@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use sokmo_engine::is_queue_name;
 use sokmo_engine::redis::{MOST_QUEUES, QueueJobs};
 
@@ -33,15 +33,12 @@ pub fn by_queue(
     let ask = |commands: &[&[&str]]| host.redis(socket, owner, commands, left(give_up)?);
     let info = ask(&[&["INFO", "keyspace"]])?;
     let info = info.first().context("No answer")?.text()?;
-    // `db0:keys=5,expires=0,avg_ttl=0`
-    let databases = info.lines().filter_map(|line| {
-        let number = line.strip_prefix("db")?.split(':').next()?;
-        number.parse::<u16>().ok().filter(|number| cache != Some(*number))
-    });
+    let databases = super::keys::databases(info)
+        .into_iter()
+        .filter(|number| cache != Some(*number));
     let mut queues: BTreeMap<Option<String>, QueueJobs> = BTreeMap::new();
     for database in databases.map(|number| number.to_string()) {
         let choose: &[&str] = &["SELECT", &database];
-        // The type of a name is asked afterwards: a second look at a million names takes longer than that.
         let names = names(&ask, choose)?;
         let mut keys = Vec::new();
         for some in names.iter().map(String::as_str).collect::<Vec<_>>().chunks(1000) {
@@ -67,23 +64,53 @@ pub fn by_queue(
     Ok(largest(queues))
 }
 
-/// Every name with `queues:` in a database. A look can name a key twice.
+/// The names of an app's queues together, in bytes. Most apps have less than a hundred of them.
+const MOST: usize = 16 * 1024 * 1024;
+
+/// Every name with `queues:` in a database, or at least each that can have jobs.
 fn names(ask: &impl Fn(&[&[&str]]) -> Result<Vec<Reply>>, choose: &[&str]) -> Result<BTreeSet<String>> {
+    // One look at a million names is quicker than one for each type, and most often it does.
     let mut keys = BTreeSet::new();
+    if look(ask, choose, LOOKS_AT, None, &mut keys).is_ok() {
+        return Ok(keys);
+    }
+    // The app has many long names that are no queue. Then Redis leaves them out itself, in smaller steps.
+    keys.clear();
+    for kind in ["list", "zset"] {
+        look(ask, choose, "1000", Some(kind), &mut keys)?;
+    }
+    Ok(keys)
+}
+
+/// A look can name a key twice.
+fn look(
+    ask: &impl Fn(&[&[&str]]) -> Result<Vec<Reply>>,
+    choose: &[&str],
+    count: &str,
+    kind: Option<&str>,
+    keys: &mut BTreeSet<String>,
+) -> Result<()> {
     let mut cursor = "0".to_owned();
+    let mut size = 0;
     loop {
-        let look = ["SCAN", &cursor, "MATCH", "*queues:*", "COUNT", LOOKS_AT];
-        let answer = ask(&[choose, &look])?;
+        let mut words = vec!["SCAN", &cursor, "MATCH", "*queues:*", "COUNT", count];
+        words.extend(kind.map(|kind| ["TYPE", kind]).into_iter().flatten());
+        let answer = ask(&[choose, &words])?;
         let Some(Reply::List(parts)) = answer.get(1) else {
             bail!("Redis gave no list")
         };
         let [next, Reply::List(found)] = parts.as_slice() else {
             bail!("Redis gave no list")
         };
-        keys.extend(found.iter().filter_map(|key| key.text().ok()).map(str::to_owned));
+        let found = found.iter().filter_map(|key| key.text().ok());
+        for key in found.filter(|key| kind.is_none_or(|kind| has_jobs(key, kind))) {
+            size += key.len();
+            keys.insert(key.to_owned());
+        }
+        ensure!(size <= MOST, "The names of the queues are too long");
         next.text()?.clone_into(&mut cursor);
         if cursor == "0" {
-            return Ok(keys);
+            return Ok(());
         }
     }
 }
@@ -113,14 +140,15 @@ fn only_wakes(ask: &impl Fn(&[&[&str]]) -> Result<Vec<Reply>>, choose: &[&str], 
 }
 
 fn add(queues: &mut BTreeMap<Option<String>, QueueJobs>, key: &str, kind: &str, jobs: u64) {
-    let name = key.rsplit_once("queues:").map_or(key, |(_, name)| name);
-    let (name, later) = match kind {
-        "list" => (name, None),
-        _ => match name.strip_suffix(":delayed") {
-            Some(name) => (name, Some(true)),
-            None => (name.strip_suffix(":reserved").unwrap_or(name), Some(false)),
+    // The end first: a queue can be named `myqueues`, and `myqueues:delayed` has the word before a queue in it.
+    let (key, later) = match kind {
+        "list" => (key, None),
+        _ => match key.strip_suffix(":delayed") {
+            Some(key) => (key, Some(true)),
+            None => (key.strip_suffix(":reserved").unwrap_or(key), Some(false)),
         },
     };
+    let name = key.rsplit_once("queues:").map_or(key, |(_, name)| name);
     let queue = queues.entry(is_queue_name(name).then(|| name.to_owned())).or_default();
     let count = match later {
         None => &mut queue.waiting,
@@ -152,8 +180,6 @@ fn has_jobs(key: &str, kind: &str) -> bool {
 /// The list `queues:<name>:notify` only wakes the workers, and has a `1` for each job. But a queue can be named
 /// `notify` or `mail:notify`, so the name alone does not say it.
 fn may_wake(key: &str) -> bool {
-    let name = key
-        .rsplit_once("queues:")
-        .and_then(|(_, rest)| rest.strip_suffix(":notify"));
-    name.is_some_and(|name| !name.is_empty())
+    let queue = key.strip_suffix(":notify").and_then(|key| key.rsplit_once("queues:"));
+    queue.is_some_and(|(_, name)| !name.is_empty())
 }

@@ -148,7 +148,8 @@ pub struct SiteSpec {
     pub workers: u8,
     /// Ordered queue names.
     pub queues: Vec<String>,
-    /// Horizon runs in place of the workers. Agents before 0.19 refuse this field.
+    /// Horizon runs in place of the workers. Agents before 0.19 refuse this field, so the agent has it in a file
+    /// beside the record.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub horizon: bool,
     /// Absent for Rust and Go, which have the same files. Agents before 0.13 refuse this field.

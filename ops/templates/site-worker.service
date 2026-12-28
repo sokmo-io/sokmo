@@ -16,7 +16,7 @@ Group={{user}}
 Environment=DB_MAX_CONNECTIONS=2
 {{php_jobs}}WorkingDirectory={{base_dir}}/current
 # The app reads its .env itself, as the site's user (see the web unit).
-ExecStart={{worker}}
+{{only_first}}ExecStart={{worker}}
 # A worker exits after `queue:restart` (and runs the code it started with), so
 # systemd must always start it again. It waits longer after each crash, and the agent sets
 # that back when the worker ended on purpose. Laravel ends with 12 when it holds much memory.

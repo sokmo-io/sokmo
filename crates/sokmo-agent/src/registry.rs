@@ -34,7 +34,8 @@ pub struct Record {
 
 impl Record {
     /// `beside` is what [`Self::save`] put beside the record. To save one that was read without it would say that
-    /// visitors come straight, so whoever reads a record has to say what was there: see [`one`].
+    /// visitors come straight, so whoever reads a record has to say what was there: see [`one`]. The same goes for
+    /// Horizon, which the reader adds.
     pub fn decode(text: &str, beside: Option<&str>) -> Result<Self> {
         let mut record: Self = serde_json::from_str(text)?;
         if let Some(beside) = beside {
@@ -78,6 +79,12 @@ impl Record {
         match record.site.arrival.take() {
             Some(arrival) if arrival != Arrival::Direct => host.save(&beside, &serde_json::to_vec(&arrival)?)?,
             _ if host.config(&beside)?.is_some() => host.install(&beside, None)?,
+            _ => {}
+        }
+        let beside = horizon_path(self.site.id);
+        match (std::mem::take(&mut record.site.horizon), host.config(&beside)?) {
+            (true, None) => host.save(&beside, b"true")?,
+            (false, Some(_)) => host.install(&beside, None)?,
             _ => {}
         }
         host.save(&path(self.site.id), &serde_json::to_vec(&record)?)
@@ -147,6 +154,11 @@ pub fn arrival_path(id: u64) -> String {
     format!("{DIR}/{id}.arrival")
 }
 
+/// There when the site has Horizon. A file of its own, also for that reason.
+pub fn horizon_path(id: u64) -> String {
+    format!("{DIR}/{id}.horizon")
+}
+
 pub fn began(host: &impl Host, id: u64) -> Result<Option<u64>> {
     Ok(host.config(&began_path(id))?.and_then(|text| text.trim().parse().ok()))
 }
@@ -175,7 +187,8 @@ pub fn one(host: &impl Host, id: u64) -> Result<Option<Record>> {
     let Some(text) = host.config(&path(id))? else {
         return Ok(None);
     };
-    let record = Record::decode(&text, beside.as_deref())?;
+    let mut record = Record::decode(&text, beside.as_deref())?;
+    record.site.horizon = host.config(&horizon_path(id))?.is_some();
     ensure!(record.site.id == id, "Invalid registry entry {}", path(id));
     Ok(Some(record))
 }
@@ -198,7 +211,9 @@ pub fn entries(dir: &Path, read: impl Fn(&str) -> Result<Option<String>>) -> Res
         let record = (|| {
             let name = file.to_str().context("bad registry path")?;
             let arrival = read(file.with_extension("arrival").to_str().context("bad registry path")?)?;
-            let record = Record::decode(&read(name)?.context("missing registry entry")?, arrival.as_deref())?;
+            let horizon = read(file.with_extension("horizon").to_str().context("bad registry path")?)?;
+            let mut record = Record::decode(&read(name)?.context("missing registry entry")?, arrival.as_deref())?;
+            record.site.horizon = horizon.is_some();
             ensure!(
                 file == dir.join(format!("{}.json", record.site.id))
                     && fs::symlink_metadata(name)?.mode() & 0o7777 == 0o600,
