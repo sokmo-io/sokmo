@@ -10,6 +10,7 @@ use laravel::time::{Dates, Timestamp};
 use serde::{Deserialize, Serialize};
 use sokmo_engine::php::extensions::Extension;
 
+use crate::actions::deploy_news::failed_after_live_step;
 use crate::actions::deployments::{AFTER_LIVE, BEFORE_LIVE, rollback_target};
 use crate::actions::failed_builds;
 use crate::http::deploy_changes::DeployChanges;
@@ -126,6 +127,8 @@ struct ListedDeployment {
     restored_healthy: Option<bool>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     build_stopped: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    failed_after_live_step: Option<i16>,
     /// The site serves this deploy's release now.
     serving: bool,
     started_at: Option<Timestamp>,
@@ -295,24 +298,12 @@ pub async fn index(Authenticated(user): Authenticated<User>, Query(filters): Que
         Vec::new()
     };
 
-    let serving = serving_deployments(&finished).await?;
-    let listed = |deployment: &Deployment| ListedDeployment::new(deployment, serving.contains(&deployment.id));
-    let active: Vec<_> = active.iter().map(listed).collect();
-    let finished: Vec<_> = finished.iter().map(listed).collect();
-
-    let few = Site::in_project(team.id, project.as_ref().map(|project| project.id))
-        .order_by(Site::domain)
-        .limit(FEW_SITES as u64 + 1)
-        .get()
-        .await?;
-    let many_sites = few.len() > FEW_SITES;
-    let mut sites: Vec<_> = few.iter().filter(|_| !many_sites).map(SiteOption::from).collect();
-    if let Some(site) = &site
-        && !many_sites
-        && !sites.iter().any(|option| option.id == site.public_id)
-    {
-        sites.push(SiteOption::from(site));
-    }
+    let active: Vec<_> = active
+        .iter()
+        .map(|deployment| ListedDeployment::new(deployment, false, None))
+        .collect();
+    let finished = listed_deployments(&finished).await?;
+    let (sites, many_sites) = site_options(team.id, project.as_ref(), site.as_ref()).await?;
 
     head::merge(Head::new().title("Deploys"));
 
@@ -334,6 +325,58 @@ pub async fn index(Authenticated(user): Authenticated<User>, Query(filters): Que
             },
         },
     ))
+}
+
+async fn site_options(
+    team_id: u64,
+    project: Option<&Project>,
+    site: Option<&Site>,
+) -> laravel::Result<(Vec<SiteOption>, bool)> {
+    let few = Site::in_project(team_id, project.map(|project| project.id))
+        .order_by(Site::domain)
+        .limit(FEW_SITES as u64 + 1)
+        .get()
+        .await?;
+    let many_sites = few.len() > FEW_SITES;
+    let mut sites: Vec<_> = few.iter().filter(|_| !many_sites).map(SiteOption::from).collect();
+    if let Some(site) = site
+        && !many_sites
+        && !sites.iter().any(|option| option.id == site.public_id)
+    {
+        sites.push(SiteOption::from(site));
+    }
+
+    Ok((sites, many_sites))
+}
+
+async fn listed_deployments(finished: &[Deployment]) -> laravel::Result<Vec<ListedDeployment>> {
+    let serving = serving_deployments(finished).await?;
+    let ids: Vec<_> = finished
+        .iter()
+        .filter(|deploy| deploy.has_worked())
+        .map(|deploy| deploy.id.cast_signed())
+        .collect();
+    let mut warnings = HashMap::new();
+    if !ids.is_empty() {
+        let key = AFTER_LIVE.0;
+        let failed: Vec<(i64, i16)> = db::query!(
+            "SELECT deployment_id, position FROM deployment_steps
+             WHERE deployment_id IN ({...ids}) AND key = {key} AND status = 'failed'"
+        )
+        .select_as()
+        .await?;
+        warnings.extend(failed);
+    }
+    Ok(finished
+        .iter()
+        .map(|deploy| {
+            ListedDeployment::new(
+                deploy,
+                serving.contains(&deploy.id),
+                warnings.get(&deploy.id.cast_signed()).copied(),
+            )
+        })
+        .collect())
 }
 
 /// Which of these deploys put their site's current release in place. A failed deploy counts: its
@@ -647,8 +690,7 @@ fn median(values: &mut [i64]) -> i64 {
 
 /// What went wrong after visitors got the release.
 fn warnings(deployment: &Deployment, steps: &[DeploymentStep]) -> Vec<&'static str> {
-    let failed = |step: &DeploymentStep| step.key == AFTER_LIVE.0 && step.status == StepStatus::Failed;
-    if deployment.has_worked() && steps.iter().any(failed) {
+    if failed_after_live_step(deployment, steps).is_some() {
         vec!["The command after going live failed. The release went live. The log says why."]
     } else {
         Vec::new()
@@ -718,7 +760,7 @@ fn failure_text<'a>(
 }
 
 impl ListedDeployment {
-    fn new(deployment: &Deployment, serving: bool) -> Self {
+    fn new(deployment: &Deployment, serving: bool, failed_after_live_step: Option<i16>) -> Self {
         let site = &deployment.site;
         Self {
             id: deployment.public_id,
@@ -737,6 +779,7 @@ impl ListedDeployment {
             status: deployment.status,
             restored_healthy: deployment.restored_healthy,
             build_stopped: deployment.build_stopped,
+            failed_after_live_step,
             serving,
             started_at: deployment.started_at,
             duration_ms: deployment.duration_ms(),

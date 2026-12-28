@@ -507,3 +507,88 @@ fn only_public_addresses_count_as_public() {
         );
     }
 }
+
+#[laravel::test(app = with_mailer)]
+async fn every_channel_links_to_the_failed_command_after_going_live(_app: Application) -> laravel::Result<()> {
+    use app::actions::deploy_news::{Stopped, tell};
+    use app::models::{DeploymentStatus, DeploymentStep, StepStatus};
+
+    let (_, team) = support::owner().await?;
+    let (site, releases) = support::site_with_releases(&team, 1).await?;
+    let slack = "https://hooks.slack.com/services/T0/B0/deploy";
+    let telegram = format!("https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage");
+    let http = client::fake()
+        .with(WEBHOOK_URL, 204)
+        .with(slack, "ok")
+        .with(DISCORD_URL, 204)
+        .with(telegram.as_str(), json!({ "ok": true }))
+        .with("*", 500);
+    let mail = mail::fake();
+    for (kind, secrets) in [
+        (ChannelKind::Slack, ChannelSecrets::Slack { url: slack.into() }),
+        (
+            ChannelKind::Discord,
+            ChannelSecrets::Discord {
+                url: DISCORD_URL.into(),
+            },
+        ),
+        (
+            ChannelKind::Telegram,
+            ChannelSecrets::Telegram {
+                bot_token: TELEGRAM_TOKEN.into(),
+                chat_id: "-100123".into(),
+            },
+        ),
+        (
+            ChannelKind::Webhook,
+            ChannelSecrets::Webhook {
+                url: WEBHOOK_URL.into(),
+                signing_secret: SIGNING_SECRET.into(),
+            },
+        ),
+        (
+            ChannelKind::Email,
+            ChannelSecrets::Email {
+                address: "ops@example.com".into(),
+            },
+        ),
+    ] {
+        create!(Channel {
+            team_id: team.id,
+            kind,
+            name: format!("{kind:?}"),
+            target: "",
+            secrets,
+            events: vec![EventType::DeploySucceeded],
+        })
+        .await?;
+    }
+
+    for stopped in [Some(Stopped::default()), None] {
+        let mut deploy = support::deployed(&site, &releases[0], DeploymentStatus::Succeeded).await?;
+        update!(deploy {
+            finished_at: laravel::now()
+        })
+        .await?;
+        for (position, key, status) in [(1, "download", StepStatus::Ok), (10, "after_live", StepStatus::Failed)] {
+            create!(DeploymentStep {
+                deployment_id: deploy.id,
+                position,
+                key,
+                label: key,
+                command: "",
+                status,
+            })
+            .await?;
+        }
+        tell(deploy.id, stopped).await?;
+
+        let link = format!("/deployments/{}#step-10", deploy.public_id);
+        let warns = |text: &str| text.contains("The command after going live failed") && text.contains(&link);
+        for url in [WEBHOOK_URL, slack, DISCORD_URL, telegram.as_str()] {
+            http.assert_sent(|request| request.url() == url && warns(&request.data().to_string()));
+        }
+        mail.assert_sent_where::<AlertEmail>(|sent| sent.text().is_some_and(warns) && sent.html().is_some_and(warns));
+    }
+    Ok(())
+}

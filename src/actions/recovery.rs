@@ -285,6 +285,7 @@ async fn end_lost(deployment: &Deployment) -> laravel::Result<bool> {
             is_rollback,
             failed_step.as_deref(),
             Some(LOST),
+            None,
         ))
         .await?;
         Ok(true)

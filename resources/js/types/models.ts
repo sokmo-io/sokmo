@@ -1339,6 +1339,7 @@ export interface ListedDeployment {
     status: DeploymentStatus;
     restored_healthy: boolean | null;
     build_stopped?: boolean;
+    failed_after_live_step?: number;
     /** The site serves this deploy's release now. */
     serving: boolean;
     started_at: Timestamp | null;

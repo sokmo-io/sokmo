@@ -802,7 +802,8 @@ fn ran_migrations(event: &StepEvent) -> bool {
 }
 
 const VISITORS_AWAY: &str = "The release from before is back, and visitors do not reach it either";
-const RESTORED_FAILED: &str = "Rolled back, but the previous release is failing too: the server may be the problem";
+/// The check cannot tell a problem of the server from one of the release or of the public address.
+pub const RESTORED_FAILED: &str = "Rolled back, but the check of the restored release failed";
 
 // Use the journal host's clock unless the switch was cut short.
 fn switched_at(control: &[String]) -> Option<u64> {

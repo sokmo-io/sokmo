@@ -146,6 +146,32 @@ async fn the_shop_card_says_it_was_rolled_back(app: Application) -> laravel::Res
 }
 
 #[laravel::test]
+async fn the_shop_card_reports_the_failed_check_without_blaming_the_release(app: Application) -> laravel::Result<()> {
+    let owner = demo_owner(&app).await?;
+    let shop = site("shop.example.com").await?;
+    let mut deployment = shop
+        .deployments()
+        .order_by(Deployment::id.desc())
+        .first_or_fail()
+        .await?;
+    update!(deployment {
+        restored_healthy: false
+    })
+    .await?;
+
+    app.get("/servers")
+        .acting_as(&owner)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals(
+            "sites.2.note",
+            "Rolled back, but the check of the restored release failed",
+        );
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_provisioning_server_shows_its_steps(app: Application) -> laravel::Result<()> {
     let owner = demo_owner(&app).await?;
     let server = Server::first_where(Server::name.eq("sg-prod-2")).await?.or_abort(404)?;

@@ -12,6 +12,7 @@
 mod channel;
 mod config;
 mod delivery;
+mod deployments;
 mod digest;
 mod email;
 mod escalation;
@@ -34,6 +35,7 @@ pub use channel::{Channel, ChannelEvents, ChannelKind, ChannelPolicy, ChannelSec
 pub use config::NotificationSettings;
 pub(crate) use delivery::retry_unqueued;
 pub use delivery::{DeliverNotification, Delivery, DeliveryStatus, MAX_ATTEMPTS, backoff};
+pub use deployments::{deploy_finished, deploy_start_failed};
 pub use digest::send_digests;
 pub(crate) use email::framed;
 pub use email::{AlertEmail, Check, DayPicture, Need, OutagePicture, Picture, Row, Step};
@@ -45,8 +47,8 @@ pub(crate) use events::{
     sites_stopped, watch_over,
 };
 pub use events::{
-    SeenOutage, database_password_stuck, deploy_finished, deploy_start_failed, environment_failure, provision_finished,
-    site_down, site_recovered, site_removal_failure, test_message,
+    SeenOutage, database_password_stuck, environment_failure, provision_finished, site_down, site_recovered,
+    site_removal_failure, test_message,
 };
 pub use heartbeat::{PanelHeartbeat, heartbeat_url, send_heartbeat};
 pub use held::release_held;

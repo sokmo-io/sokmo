@@ -39,6 +39,16 @@ They also hear "Security release of Sokmo": a new version closes a security prob
 problem, says what could happen, and has the command to update. Only the channels of the team that was made at the
 installation get it. It does not wait for the end of quiet hours, unless you hold "down" messages back too.
 
+## When a deploy ends
+
+If a deploy rolls back, or a server problem prevents a rollback, the message gives the reason when one is
+available. It hides secrets and leaves out any part that the findings already explain. If the check of the
+restored release fails, the message and the site card say so. That check alone cannot tell you whether the
+problem is on the server or at the public address.
+
+If the command after going live fails, the release stays live. The **Deploy succeeded** message and the
+**Deploys** list both link to that step in the log.
+
 ## When something comes and goes
 
 One good answer does not end an outage. "Back" is sent after three good checks in a row, so a site that goes up and down
