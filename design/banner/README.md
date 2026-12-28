@@ -11,22 +11,21 @@ design/banner/render.sh dark
 
 Run `design/banner/render.sh` without arguments to render both. It opens
 [`banner.html`](banner.html) with `?theme=light` or `?theme=dark` at 2400 × 1200 CSS pixels,
-waits for Geist and the images, then writes `docs/images/banner-light.png` and
+waits for Geist and the logo, then writes `docs/images/banner-light.png` and
 `docs/images/banner-dark.png` at 1×. Both are ready to use at 900px wide in a GitHub profile.
 
 ## Inputs
 
 | Files | Contents |
 | --- | --- |
-| `shots/desktop-light.png`, `shots/desktop-dark.png` | A site with its health, uptime and last deploy at 1200 × 820, captured at 2× (2400 × 1640). |
-| `shots/phone-light.png`, `shots/phone-dark.png` | Site list at 390 × 838, captured at 3× (1170 × 2514). |
+| `banner.html` | The whole drawing: two servers, what runs on them and the panel above both. The marks of PHP, Rust, Go, PostgreSQL and MySQL come from [Simple Icons](https://simpleicons.org). |
 | `../logo/sokmo-logo.svg`, `../logo/sokmo-logo-white.svg` | [Approved logo lockups](../logo/README.md) for light and dark backgrounds. |
 | `@fontsource-variable/geist` | The panel's Geist Variable font, loaded from the local npm installation. |
-| [`resources/css/app.css`](../../resources/css/app.css) | Source for the canvas, text, border and shadow colors copied into the inline CSS. |
 
-To refresh the panel, replace the four screenshots at their original dimensions and rerun the script. The page draws both frames and scales the screenshots down without changing their aspect ratios.
+The banner has no screenshot, so it stays true when a page of the panel changes. It shows only what Sokmo can do today.
+Redis is not on the database server, because each site has its own on the web server.
 
-Use demo data only: example domains, documentation IP addresses and invented names. Then compress the result:
+Compress the result:
 
 ```sh
 pngquant --force --quality 90-100 --speed 1 --ext .png docs/images/banner-*.png
