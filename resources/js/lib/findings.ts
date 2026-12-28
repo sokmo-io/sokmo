@@ -110,6 +110,10 @@ export interface Project {
     node: Answer<string>;
     database: Answer<AppDatabase>;
     running: { feature: AppFeature; certainty: Certainty; file: string; supported: boolean }[];
+    /** What says that its code uses Redis itself, such as `laravel/horizon`. */
+    redis?: Answer<string>;
+    /** Whether a Rust app has the driver in it. Nothing for every other app. */
+    built_with_redis?: boolean | null;
     environment: { file: string; names: number; asked: string[]; more: number } | null;
     unread: string[];
 }

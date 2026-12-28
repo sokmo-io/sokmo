@@ -23,14 +23,15 @@ export const hasSecondProgram = (programs: ServerProgram[] = []): boolean =>
 /** The databases of a server with the question open. */
 export const addProgramHref = (id: string, kind: DatabaseKind) => `/servers/${id}/databases?add=${kind}`;
 
-/** The memory of a server with one of the programs that can be added, or with none of them. */
-export const memoryWith = (memory: ServerMemory, kind: string | null): ServerMemory => ({
+/** The memory of a server with one of the programs that can be added, or with none of them, and with a new Redis. */
+export const memoryWith = (memory: ServerMemory, kind: string | null, redis = 0): ServerMemory => ({
     ...memory,
+    redis,
     offered: memory.offered.filter((program) => program.kind === kind),
 });
 
 export interface MemoryLayer {
-    key: 'kept' | 'free' | DatabaseKind;
+    key: 'kept' | 'free' | 'redis' | DatabaseKind;
     mb: number;
     /** How much of it is used now. */
     now?: number | null;
@@ -51,7 +52,8 @@ const shown = (mb: number) => Math.round((mb / 1024) * 10);
 export function memoryLayers(memory: ServerMemory): { layers: MemoryLayer[]; free: number } {
     const programs = [...memory.programs, ...memory.offered];
     // Of the rounded numbers, so that the parts of the picture add up to the whole.
-    const taken = programs.reduce((sum, { most }) => sum + shown(most), shown(memory.kept));
+    const redis = memory.redis ?? 0;
+    const taken = programs.reduce((sum, { most }) => sum + shown(most), shown(memory.kept) + shown(redis));
     const free = ((shown(memory.total) - taken) / 10) * 1024;
     return {
         free,
@@ -69,6 +71,9 @@ export function memoryLayers(memory: ServerMemory): { layers: MemoryLayer[]; fre
                 label: partName(program.kind),
                 note: nowAndMost(program),
             })),
+            ...(redis
+                ? [{ key: 'redis' as const, mb: redis, label: 'Redis', note: `at most ${gigabytes(redis)}` }]
+                : []),
             ...(free > 0 ? [{ key: 'free' as const, mb: free, label: 'Free', note: gigabytes(free) }] : []),
         ],
     };

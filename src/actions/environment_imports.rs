@@ -9,6 +9,7 @@ use laravel::validation::invalid;
 use serde::Serialize;
 
 use super::environments::{self, UpdateEnvironment};
+use super::site_redis::{App, AppNeeds};
 use super::{baseline, log_channels};
 use crate::models::{Runtime, SetupStatus, Site, User, environment_key};
 
@@ -78,6 +79,7 @@ pub fn compare(site: &Site, pasted: &[PastedKey]) -> Vec<Comparison> {
         baseline::values(site, None)
     };
     let backed_up = site.uses_program();
+    let redis = App::of(site, AppNeeds::default());
     let pasted_value = |name: &str| {
         let entry = pasted.iter().find(|entry| entry.key == name)?;
         Some(entry.value.clone())
@@ -109,6 +111,8 @@ pub fn compare(site: &Site, pasted: &[PastedKey]) -> Vec<Comparison> {
             let hold = match key {
                 "SERVER_HOST" | "SERVER_PORT" => Some("Sokmo sets this itself and ignores the one in .env."),
                 "LOG_CHANNEL" | "LOG_STACK" => log_channels::takes_away(site, key, pasted_value),
+                // Also a key that is new: a password or an address alone would lead the app away from its Redis.
+                _ if state != Difference::Same && redis.holds(key).is_some() => redis.holds(key),
                 _ if state != Difference::Changed => None,
                 _ if own_database && backed_up => {
                     Some("Sokmo sets this for the site’s own database, and backs up only that one.")

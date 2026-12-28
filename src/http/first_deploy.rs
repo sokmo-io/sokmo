@@ -2,8 +2,8 @@
 
 use serde::Serialize;
 
-use crate::actions::{baseline, environments};
-use crate::models::Site;
+use crate::actions::{baseline, environments, site_redis};
+use crate::models::{RedisPlaces, Site};
 
 #[derive(Debug, Serialize)]
 pub struct BeforeFirstDeploy {
@@ -13,6 +13,8 @@ pub struct BeforeFirstDeploy {
     app_key: bool,
     /// The cache, the queue and the sessions that Sokmo chose are in the site's database.
     in_database: bool,
+    /// What is in the Redis of the site instead.
+    in_redis: RedisPlaces,
     /// Nothing of this team is live yet, so somebody sees these steps for the first time.
     first_site: bool,
 }
@@ -31,6 +33,11 @@ impl BeforeFirstDeploy {
             filled: baseline::kept(site).await?,
             app_key: environments::has_app_key(site),
             in_database: site.database != "none",
+            in_redis: if site_redis::is_connected(site) {
+                site_redis::places(site)
+            } else {
+                RedisPlaces::default()
+            },
             first_site: !live,
         }))
     }

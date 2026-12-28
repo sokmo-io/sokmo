@@ -48,6 +48,18 @@ After an update the workers of the site end first, then Redis starts again, and 
 - **Redis from its maker.** Another source and another key, for the same commands.
 - **A Redis that somebody else installed.** Sokmo changes nothing there and says so. It does not know who uses it.
 
+## In the panel
+
+**It is for anything.** The app can use it for data of its own, so a site that keeps neither its cache nor its queue there is a normal one. Sokmo never calls it unused.
+
+**Sign-ins stay in the database.** They have an end time, so a full Redis would throw them away and sign people out.
+
+**The queue moves only when it is empty.** A job in the old place would wait there for ever.
+
+**The example values of Laravel are nobody's choice.** `REDIS_HOST=127.0.0.1` and its login are replaced, and left out of a `.env` that somebody pastes. Any other value stays until a person agrees.
+
+**A removal says what goes.** The server refuses it while there are jobs, but it cannot tell the app's own data from the rest. So the person has to agree to losing it.
+
 ## Not yet
 
-A page for it, the lines in the `.env`, and a Redis on another server. Horizon can be the worker of such a site: [0041](0041-horizon.md).
+Moving a queue that still has jobs, an alert before it is full, and a Redis on another server. Horizon can be the worker of such a site for the agent ([0041](0041-horizon.md)). The panel does not offer it yet.

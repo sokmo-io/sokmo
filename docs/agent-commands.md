@@ -129,7 +129,7 @@ The jobs [`set_redis` and `remove_redis`](#kinds-of-jobs) change it. [Redis of a
 
 | Command | Called by | Changes | Checks first | Send twice |
 |---|---|---|---|---|
-| `redis status <id>` | Nobody yet, the page comes later | Nothing, it asks the Redis of the site what it holds, and counts the jobs of each queue for at most two seconds. For a site with Horizon it says what runs. With a question on its input (`cache_database`, `horizon_prefix`) it also counts the other keys, for at most a second, and never names them | That the site is in the registry. That its user owns the socket. No lock | Safe |
+| `redis status <id>` | Panel, for the page and before the queue moves | Nothing, it asks the Redis of the site what it holds, and counts the jobs of each queue for at most two seconds. For a site with Horizon it says what runs. With a question on its input (`cache_database`, `horizon_prefix`) it also counts the other keys, for at most a second, and never names them | That the site is in the registry. That its user owns the socket. No lock | Safe |
 | `redis raise` | `sokmo-redis-refresh.service`, which `updates look` starts once a day on Ubuntu 24.04 | The packages `valkey-server` and `valkey-tools`, from Ubuntu only | That Sokmo installed them, and that apt would change nothing else | Safe. Nothing when they are the newest |
 
 ## Updates and PHP
@@ -178,7 +178,7 @@ A job runs in a systemd unit of its own and goes on without the panel. [Jobs on 
 
 ### Kinds of jobs
 
-The kind is in the JSON of `job start` or `build start`. A kind of the other one is refused. The panel sends all of them but the two for Redis, which have no page yet. The last column is about a **new** ID, because the same ID never runs twice.
+The kind is in the JSON of `job start` or `build start`. A kind of the other one is refused. The panel sends all of them. The last column is about a **new** ID, because the same ID never runs twice.
 
 | Kind | Started with | Changes | Checks first | Again with a new ID |
 |---|---|---|---|---|

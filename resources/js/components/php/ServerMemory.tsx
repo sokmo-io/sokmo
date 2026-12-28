@@ -1,7 +1,7 @@
 import { Card, CardHeader } from '@/components/Card';
 import { StatusMark } from '@/components/StatusLed';
 import { cn } from '@/lib/cn';
-import { plural } from '@/lib/format';
+import { formatList, plural } from '@/lib/format';
 import { megabytes, phpHit, type PhpUse } from '@/lib/phpValues';
 import type { PhpValues, SiteDetail } from '@/types/models';
 
@@ -21,7 +21,11 @@ function layersOf(site: string, { memory, neighbours }: PhpValues, use: PhpUse):
         {
             key: 'kept',
             mb: memory!.kept,
-            label: memory!.database ? 'System and database' : 'System',
+            label: formatList([
+                'System',
+                ...(memory!.database ? ['database'] : []),
+                ...(memory!.redis ? ['Redis'] : []),
+            ]),
             note: `${megabytes(memory!.kept)}, always kept`,
             look: 'php-kept',
         },

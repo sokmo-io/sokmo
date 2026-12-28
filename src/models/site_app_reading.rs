@@ -37,6 +37,12 @@ pub struct AppFacts {
     /// Its forms are made with Livewire.
     #[serde(default)]
     pub livewire: bool,
+    /// It has Horizon, the dashboard of Laravel for a queue in Redis.
+    #[serde(default)]
+    pub horizon: bool,
+    /// Whether a Rust app is built with Redis. `None` for every other app, and in a reading from before Sokmo looked.
+    #[serde(default)]
+    pub built_with_redis: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

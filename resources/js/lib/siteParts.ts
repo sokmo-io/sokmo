@@ -75,6 +75,14 @@ const parts: Record<SiteTab, Part> = {
         finds: 'postgresql tunnel sql login user password',
         asks: ['database_logins'],
     },
+    redis: {
+        label: 'Redis',
+        icon: 'layers',
+        about: 'Fast memory for the cache and what your code keeps',
+        finds: 'valkey cache memory session lock limit',
+        asks: ['redis', 'redis_change', 'ssh_access'],
+        follows: ['site', 'redis', 'redis_change', 'redis_now'],
+    },
     backups: {
         label: 'Backups',
         icon: 'history',
@@ -153,6 +161,8 @@ export const changesWhileWorking = [
     'database_host',
     'database_choice',
     'database_login_change',
+    'redis',
+    'redis_change',
     'releases_kept',
     'rollback_target',
     'what_changed',

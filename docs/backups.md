@@ -2,7 +2,7 @@
 
 A backup is a full copy of a site's database, in your own S3-compatible bucket. The server encrypts it before it leaves, and sends it straight to the bucket. It never passes through the panel and never touches the server's disk. Why it works this way is in [decision 0025](decisions/0025-backups.md).
 
-Once a week Sokmo [restores the newest one as a test](#the-weekly-restore-test). Uploaded files are not in a backup.
+Once a week Sokmo [restores the newest one as a test](#the-weekly-restore-test). Uploaded files are not in a backup, and neither is the [Redis of a site](redis.md#restarts-and-backups).
 
 ## Before the first one
 
@@ -246,6 +246,7 @@ What a switch means:
 - **Migrations.** If you deployed after the backup, deploy again after the switch, so the newer migrations run. Do that before you remove the old database, because without it you cannot go back. The same goes for the way back: if you deployed after the switch, only the restored database had those migrations, so deploy again after going back. Both dialogs say how many deploys there were. After going back, the page keeps saying it until you deployed, or rolled back to a release that does not need them.
 - **Jobs and sign-ins** in the database are those of the backup. Jobs that waited then run again, such as emails.
 - **Uploaded files** are not in a backup, so they stay as they are now.
+- **Redis** stays as it is now too. Its cache can hold answers from before the restore, and its queue can hold jobs for data that is not there any more.
 
 Good to know:
 

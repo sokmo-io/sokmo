@@ -4,6 +4,7 @@
  */
 import type { PanelSecurity } from './shared';
 import type { SecurityFleet, SecurityReport } from './security';
+import type { RedisChange, RedisNow, SiteRedis } from './redis';
 import type { TuningReport } from './tuning';
 import type { PostgresChoice } from '@/components/PostgresVersion';
 import type { PhpDefaults } from '@/lib/findings';
@@ -472,6 +473,8 @@ export interface ServerMemory {
     programs: ProgramMemory[];
     /** What each program that can be added would take. One server gets one of them. */
     offered: ProgramMemory[];
+    /** What stays free for the Redis of a new site. */
+    redis?: number;
 }
 
 export interface ProgramMemory {
@@ -871,6 +874,7 @@ export type SiteTab =
     | 'logs'
     | 'environment'
     | 'database'
+    | 'redis'
     | 'backups'
     | 'queue'
     | 'php'
@@ -997,6 +1001,12 @@ export interface SiteShowPageProps {
     /** Null when Sokmo looks after no database of this site. */
     database_logins?: DatabaseLogins | null;
     database_login_change?: PasswordChange | null;
+    /** The Redis tab, loaded when it opens. */
+    redis?: SiteRedis | null;
+    /** The last change of its Redis, on every tab. */
+    redis_change?: RedisChange | null;
+    /** What the server says, asked for by the open tab. */
+    redis_now?: RedisNow | null;
     database_host?: {
         id: string;
         name: string;

@@ -36,6 +36,8 @@ export interface SiteForm extends SiteSettingsValue {
     health_path: string | null;
     /** Empty: the place that Sokmo suggests. Only for PHP. */
     builds_on: BuildsOn | null;
+    /** Empty: what Sokmo suggests for the app. */
+    redis: boolean | null;
 }
 
 export type SiteField = Exclude<keyof SiteForm, keyof SiteSettingsValue>;

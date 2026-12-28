@@ -13,6 +13,7 @@ import { EnvironmentPanel } from '@/pages/Sites/Environment';
 import { LogsPanel } from '@/pages/Sites/Logs';
 import { PhpPanel } from '@/pages/Sites/Php';
 import { QueuePanel } from '@/pages/Sites/Queue';
+import { RedisPanel } from '@/pages/Sites/Redis';
 import { SettingsPanel } from '@/pages/Sites/Settings';
 import type { SiteShowPageProps } from '@/types/pages';
 import { Releases } from './Releases';
@@ -103,6 +104,32 @@ function Backups({ page, state }: { page: SiteShowPageProps; state: Readiness })
     );
 }
 
+function Redis({ page, state, canManage, rollingBack }: Props & { rollingBack: boolean }) {
+    const { site, redis } = page;
+    if (!redis) return null;
+    const waits = site.removing
+        ? 'Sokmo is removing this site.'
+        : state.setupBusy
+          ? 'The setup of the site has to end first.'
+          : state.deploying || rollingBack
+            ? 'A deploy is running. You can go on when it is done.'
+            : state.environmentPending
+              ? 'The environment is going to the server. You can go on in a moment.'
+              : undefined;
+    return (
+        <RedisPanel
+            key={site.id}
+            page={redis}
+            change={page.redis_change}
+            now={page.redis_now}
+            site={site}
+            access={page.ssh_access}
+            canManage={canManage}
+            waits={waits}
+        />
+    );
+}
+
 /** The tab of a site that is open. The overview is the page itself. */
 export function SiteTabPanel(props: Props & { rollingBack: boolean }) {
     const { page, state, canManage, canDeploy, onDirty, rollingBack } = props;
@@ -130,6 +157,8 @@ export function SiteTabPanel(props: Props & { rollingBack: boolean }) {
             );
         case 'database':
             return <Database page={page} />;
+        case 'redis':
+            return <Redis {...props} />;
         case 'backups':
             return <Backups page={page} state={state} />;
         case 'queue':

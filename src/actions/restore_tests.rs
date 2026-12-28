@@ -400,6 +400,9 @@ pub(super) async fn in_the_way(server_id: u64, test: &BackupRestore) -> laravel:
                     ) OR EXISTS (
                         SELECT FROM site_php_changes WHERE site_id = sites.id
                             AND (state IN ('queued', 'running') OR leftover IN ('queued', 'removing'))
+                    ) OR EXISTS (
+                        SELECT FROM site_redis_changes
+                            WHERE site_id = sites.id AND finished_at IS NULL AND step <> 'setup'
                     ))
             )"
     )

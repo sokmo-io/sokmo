@@ -48,6 +48,7 @@ export const lineIcons: Record<IconName, GlyphComponent> = {
     history: G.History,
     home: G.Overview,
     https: G.Lock,
+    layers: G.Layers,
     link: G.Link,
     logs: G.Logs,
     mcp: G.Mcp,

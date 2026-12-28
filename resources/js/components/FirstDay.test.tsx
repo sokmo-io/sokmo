@@ -174,6 +174,19 @@ describe('what the example file asks for', () => {
             expect(text()).toContain('Cache and sessions, in files');
         });
 
+        it('says what is in Redis, and what stays in the database', async () => {
+            answer({ names: [], more: 0 });
+            const own = filled.filter((key) => key !== 'CACHE_STORE' && key !== 'QUEUE_CONNECTION');
+            const in_redis = { cache: true, queue: true, sessions: false };
+            await seen(list({}, { before: { ...before, filled: own, in_redis } }));
+            expect(text()).toContain('Cache and queue, in Redis');
+            expect(text()).toContain('Sign-ins, in the database');
+            // A place that a person chose is not called filled in.
+            await seen(list({ id: 'own' }, { before: { ...before, filled: ['APP_URL'], in_redis } }));
+            expect(text()).toContain('Cache and queue, in Redis');
+            expect(text()).not.toContain('Sign-ins,');
+        });
+
         it('is not done while the server lacks the last change', async () => {
             answer({ names: [], more: 0 });
             await seen(list({ environment_status: 'failed' }, { before }));

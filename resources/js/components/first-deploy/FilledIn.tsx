@@ -3,8 +3,10 @@ import { useId, useState } from 'react';
 import { Button } from '@/components/Button';
 import { Check, ChevronRight, Plus, type GlyphComponent } from '@/components/icons';
 import { cn } from '@/lib/cn';
+import { listPlaces, PLACES } from '@/lib/redis';
 import { siteTabHref } from '@/lib/siteParts';
 import type { BeforeFirstDeploy, SiteDetail } from '@/types/models';
+import type { RedisPlace, RedisPlaces } from '@/types/redis';
 
 type Line = [name: string, more: string];
 
@@ -59,7 +61,7 @@ export function FilledIn({
 }
 
 /** Only what still has the value from Sokmo. */
-function done(site: SiteDetail, { filled, app_key, in_database }: BeforeFirstDeploy): Line[] {
+function done(site: SiteDetail, { filled, app_key, in_database, in_redis }: BeforeFirstDeploy): Line[] {
     const has = (key: string) => filled.includes(key);
     const file = site.database_kind === 'sqlite';
     const lines: Array<Line | false> = [
@@ -68,7 +70,9 @@ function done(site: SiteDetail, { filled, app_key, in_database }: BeforeFirstDep
             file ? 'a file on the server' : 'address, user, password',
         ],
         has('APP_URL') && ['Web address', has('APP_DEBUG') ? 'and debug is off' : site.domain],
-        has('CACHE_STORE') && has('QUEUE_CONNECTION') && has('SESSION_DRIVER') && cacheAndQueue(in_database),
+        ...(PLACES.some((place) => in_redis?.[place])
+            ? withRedis(in_redis!, in_database, has)
+            : [has('CACHE_STORE') && has('QUEUE_CONNECTION') && has('SESSION_DRIVER') && cacheAndQueue(in_database)]),
         ['App key', app_key ? 'the one you added' : 'a new one comes with the first deploy'],
     ];
     return lines.filter((line) => line !== false);
@@ -76,6 +80,20 @@ function done(site: SiteDetail, { filled, app_key, in_database }: BeforeFirstDep
 
 const cacheAndQueue = (database: boolean): Line =>
     database ? ['Cache and queue', 'in the database'] : ['Cache and sessions', 'in files'];
+
+const settings: Record<RedisPlace, string> = {
+    cache: 'CACHE_STORE',
+    queue: 'QUEUE_CONNECTION',
+    sessions: 'SESSION_DRIVER',
+};
+
+function withRedis(redis: RedisPlaces, database: boolean, has: (key: string) => boolean): Array<Line | false> {
+    const rest = PLACES.filter((place) => !redis[place] && has(settings[place]));
+    return [
+        [listPlaces(PLACES.filter((place) => redis[place])), 'in Redis'],
+        rest.length > 0 && [listPlaces(rest), database ? 'in the database' : 'in files'],
+    ];
+}
 
 /** The usual ones, without those that are there already. */
 function yours(keys: string[], appKey: boolean): Line[] {

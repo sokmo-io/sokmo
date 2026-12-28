@@ -21,6 +21,7 @@ use crate::actions::server_removal::LoginElsewhere;
 use crate::actions::server_visitors::{Checked, Wish};
 use crate::actions::{
     database_copies, kept_databases, metrics, open_logins, php_versions, restores, server_builds, server_removal,
+    site_changes, site_redis,
 };
 use crate::jobs::{RemoveSite, SetUpSite};
 use crate::models::{
@@ -379,6 +380,9 @@ pub struct NewSite {
     pub database_user: Option<String>,
     #[fill(skip)]
     pub share_with: Option<Uuid>,
+    /// It gets a Redis of its own after its setup, with the limit in MiB that the form showed.
+    #[fill(skip)]
+    pub redis: Option<u32>,
     #[validate(required)]
     pub name: String,
     #[transform(lowercase)]
@@ -879,6 +883,9 @@ async fn save(user: &User, team_id: u64, input: NewSite) -> laravel::Result<(Sit
             create!(site.daemons() { kind, unit_name: kind.unit_name(&site.slug) }).await?;
         }
 
+        if let Some(limit) = input.redis {
+            Box::pin(site_redis::plan(user, &site, &server, limit)).await?;
+        }
         // Dispatched inside the transaction, it is pushed once the site is committed. The end of an
         // installation sends it for a site that waits for one.
         if !waits {
@@ -1033,7 +1040,7 @@ async fn site_held(site: &Site) -> laravel::Result<bool> {
         || site.revoking_database()
         || site.environment_pending_at.is_some()
         || site.setup_status == crate::models::SetupStatus::Running;
-    Ok(held || (site.runtime == Runtime::Php && php_versions::changing(site.id).await?))
+    Ok(held || site_changes::running(site.id).await?)
 }
 
 pub enum Removal {

@@ -20,6 +20,12 @@ p50 and p95 are gone. On Overview, "Needs a look" shows whether it is a site, a 
 time" says when the sites answer slower or faster than before. Part of
 [#224](https://github.com/sokmo-io/sokmo/issues/224).
 
+**A site can have a Redis.** Press **Add Redis** on its new page, or choose it on the form of a new site, and there is
+nothing to type: Sokmo installs it, writes the settings and starts the app again. If the site does not answer then, the
+old settings go back. The form suggests it when the code asks for Redis, such as `laravel/horizon`. The page shows how
+full it is, moves the queue once it is empty, and says what a removal deletes. It needs sokmo-agent 0.19.0
+([#49](https://github.com/sokmo-io/sokmo/issues/49)).
+
 **The installer says what its PostgreSQL is for.** It is for Sokmo's own data. Sites can use MySQL, MariaDB or PostgreSQL.
 
 **Adding a passkey says that the old one comes first.** "Confirm it's you" names the passkeys that you have, and that the

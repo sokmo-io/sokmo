@@ -19,14 +19,23 @@ import {
     type SiteForm,
 } from '@/lib/newSite';
 import { databaseFor } from '@/lib/newSiteDatabase';
+import { redisFor } from '@/lib/newSiteRedis';
 import { domainFrom } from '@/lib/validate';
+import type { ServerOption } from '@/types/models';
 import type { SiteCreatePageProps } from '@/types/pages';
 import { useBranchChanges } from './useBranchChanges';
 import { useOpened } from './useOpened';
 import { useRepositoryReading } from './useRepositoryReading';
 import { useStart } from './useStart';
 
-const nothingChosen = { runtime: null, binary_name: '', php_version: null, health_path: null, builds_on: null };
+const nothingChosen = {
+    runtime: null,
+    binary_name: '',
+    php_version: null,
+    health_path: null,
+    builds_on: null,
+    redis: null,
+};
 
 /** The form of a new site: what a person said, what Sokmo suggests for the rest, and what is sent. */
 export function useNewSite(props: SiteCreatePageProps) {
@@ -53,6 +62,7 @@ export function useNewSite(props: SiteCreatePageProps) {
         port: '',
         health_path: null,
         builds_on: null,
+        redis: null,
         aliases: [],
         www_redirect: false,
         workers: 1,
@@ -120,6 +130,8 @@ export function useNewSite(props: SiteCreatePageProps) {
         newPrograms: new_programs,
         reserved: reserved_names,
     });
+    const redisOn = (one?: ServerOption) => redisFor({ wish: form.data.redis, project, runtime, server: one });
+    const redis = redisOn(server);
     const values = {
         ...form.data,
         database_kind: database.kind,
@@ -261,12 +273,15 @@ export function useNewSite(props: SiteCreatePageProps) {
             ...(port === '' || php ? {} : { port }),
             php_version: php_version ?? undefined,
             builds_on: builds_on ?? undefined,
+            redis: redis.sent,
         }));
         form.post('/sites', { onError: showErrors });
     }
 
     return {
         start,
+        redis,
+        redisOn,
         projects,
         showProject,
         form,

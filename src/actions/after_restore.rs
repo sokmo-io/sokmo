@@ -4,6 +4,7 @@
 //! backup, put an old password back or buy a second server. So all of it ends here as "not known", and a person
 //! looks. Nothing in this file reaches a server or a bucket.
 
+use laravel::crypt::Encrypted;
 use laravel::db::{self, Json};
 use laravel::model::{create, update};
 use laravel::str::Uuid;
@@ -11,14 +12,15 @@ use laravel::time::Timestamp;
 use serde_json::json;
 
 use super::site_protection::{self, Known};
+use super::site_redis;
 use crate::models::{
     AccountRescue, ActorType, AuditLog, Backup, BackupRestore, BackupStatus, BuildState, BuildTrouble, Deployment,
     DeploymentStatus, DomainChangeState, Droplet, DropletProblem, DropletState, GitHubDelivery, OwedNotice,
     PairProblem, PairState, PanelCopy, PanelCopyPlan, PanelUpdate, PanelUpdateStatus, PasswordChangeState,
-    PendingBuild, PhpChangeState, PhpLeftover, ProgramState, RestorePurpose, RestoreStatus, Server, ServerComposer,
-    ServerDatabase, ServerPair, ServerStatus, ServerTuning, ServerTuningSite, SetupStatus, Site, SiteBuild,
-    SiteDomainChange, SitePasswordChange, SitePhpChange, SiteStatus, Team, TroubleCode, TunedState, TuningState,
-    VisitorAnswer,
+    PendingBuild, PhpChangeState, PhpLeftover, ProgramState, RedisChangeState, RestorePurpose, RestoreStatus, Server,
+    ServerComposer, ServerDatabase, ServerPair, ServerStatus, ServerTuning, ServerTuningSite, SetupStatus, Site,
+    SiteBuild, SiteDomainChange, SitePasswordChange, SitePhpChange, SiteRedisChange, SiteStatus, Team, TroubleCode,
+    TunedState, TuningState, VisitorAnswer,
 };
 use crate::notifications::{Delivery, DeliveryStatus};
 
@@ -192,6 +194,16 @@ async fn site_changes(closed: &mut Closed) -> laravel::Result<()> {
     })
     .await?;
     closed.push(("PHP changes", ended + kept));
+
+    site_redis::note_all().await?;
+    let ended = update!(SiteRedisChange::open() {
+        state: RedisChangeState::Failed,
+        error: Some(WENT_BACK),
+        before: None::<Encrypted<String>>,
+        finished_at: laravel::now(),
+    })
+    .await?;
+    closed.push(("Redis changes", ended));
     Ok(())
 }
 

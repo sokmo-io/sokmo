@@ -1150,6 +1150,7 @@ impl PanelApi for Panel {
                     user_name: None,
                     database_user: None,
                     share_with: None,
+                    redis: None,
                     server_id: whole.server.public_id,
                     name: whole.name,
                     domain: site.domain.to_ascii_lowercase(),

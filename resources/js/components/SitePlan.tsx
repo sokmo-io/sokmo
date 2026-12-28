@@ -17,6 +17,7 @@ export function SitePlan({
     app,
     domain,
     database,
+    redis = false,
     className,
 }: {
     repository: string;
@@ -31,6 +32,8 @@ export function SitePlan({
     domain: string;
     /** Null: Sokmo makes none. `on` names another server. */
     database: { kind: NewDatabase; name: string; on?: string } | null;
+    /** The site gets a Redis of its own, on its own server. */
+    redis?: boolean;
     className?: string;
 }) {
     const mark = database && <PartMark part={database.kind} size={database.kind === 'mysql' ? 20 : 24} />;
@@ -39,6 +42,7 @@ export function SitePlan({
             {database.name}
         </Tile>
     );
+    const fast = redis && <RedisTile />;
     const own = <Tile mark={app && <PartMark part={app} size={22} />}>{site || 'Your site'}</Tile>;
     return (
         <Card as="section" aria-label="What Sokmo will make" className={cn('flex flex-col', className)}>
@@ -57,6 +61,12 @@ export function SitePlan({
                         <Frame server={server}>
                             {here && <BuildsHere alone />}
                             {own}
+                            {fast && (
+                                <>
+                                    <i aria-hidden="true" className="mx-auto block h-3.5 w-0.5 bg-accent-fg" />
+                                    {fast}
+                                </>
+                            )}
                         </Frame>
                         <Wire className="-mx-2.5 self-center pt-8" />
                         <Frame server={database.on}>{its}</Frame>
@@ -66,12 +76,7 @@ export function SitePlan({
                         {here && <BuildsHere />}
                         <div className="grid grid-cols-[minmax(0,1fr)_2.75rem_minmax(0,1fr)] items-center">
                             {own}
-                            {its && (
-                                <>
-                                    <Wire />
-                                    {its}
-                                </>
-                            )}
+                            <Beside its={its} fast={fast} />
                         </div>
                     </Frame>
                 )}
@@ -121,6 +126,42 @@ const Rail = () => <span aria-hidden="true" className="ml-[17px] min-h-5 w-px fl
 const Wire = ({ className }: { className?: string }) => (
     <span aria-hidden="true" className={cn('relative z-1', className)}>
         <i className="block h-0.5 bg-accent-fg" />
+    </span>
+);
+
+const RedisTile = () => (
+    <Tile mark={<PartMark part="redis" size={22} />} on>
+        Redis
+    </Tile>
+);
+
+/** What the site uses on its own server, with the line to it. */
+function Beside({ its, fast }: { its: ReactNode; fast: ReactNode }) {
+    if (its && fast) {
+        return (
+            <>
+                <Fork />
+                <div className="grid auto-rows-fr gap-2">
+                    {its}
+                    {fast}
+                </div>
+            </>
+        );
+    }
+    if (!its && !fast) return null;
+    return (
+        <>
+            <Wire />
+            {its || fast}
+        </>
+    );
+}
+
+/** From the site to two things under each other, which are equally high. */
+const Fork = () => (
+    <span aria-hidden="true" className="relative z-1 self-stretch">
+        <i className="absolute top-[calc(50%-1px)] left-0 h-0.5 w-1/2 bg-accent-fg" />
+        <i className="absolute inset-y-[calc(25%-3px)] left-1/2 w-1/2 border-y-2 border-l-2 border-accent-fg" />
     </span>
 );
 

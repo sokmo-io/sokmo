@@ -22,6 +22,7 @@ import { allSecurityPages, securityPages } from './securityPages.mjs';
 import { tuningPages } from './tuningPages.mjs';
 import { protectionPages } from './protectionStates.mjs';
 import { queuePages } from './queueStates.mjs';
+import { redisCreatePages, redisPages } from './redisStates.mjs';
 import { pairPages } from './serverPairs.mjs';
 import { visitorPages } from './visitors.mjs';
 
@@ -2418,6 +2419,7 @@ export function pages({
         ...repositories,
         ...databaseChoices,
         ...buildCreatePages(chosen, plainPhp, shopServer),
+        ...redisCreatePages(chosen, plainPhp, shopServer),
         ...siteDatabases(longSite),
         ...tabs.map((tab) => ({
             name: `site-${tab}`,
@@ -2427,6 +2429,7 @@ export function pages({
         ...arrivalPages(longSite),
         ...protectionPages(longSite),
         ...queuePages(longSite),
+        ...redisPages(longSite),
         ...buildSettingsPages(longSite),
         ...databasePages.map(({ name, ...page }) => ({ name, path: `/sites/${longSite}/database`, ...page })),
         { name: 'shop-overview', path: `/sites/${shop}` },

@@ -303,6 +303,18 @@ const PHRASES: &[(&str, &str, &str)] = &[
         "changed the PHP settings of",
         "change the PHP settings of",
     ),
+    ("site.redis.add", "added Redis to", "add Redis to"),
+    (
+        "site.redis.limit",
+        "changed the memory limit of Redis for",
+        "change the memory limit of Redis for",
+    ),
+    (
+        "site.redis.move",
+        "changed what is in Redis for",
+        "change what is in Redis for",
+    ),
+    ("site.redis.remove", "removed Redis from", "remove Redis from"),
     (
         "status_page.create",
         "created the status page",

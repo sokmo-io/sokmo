@@ -21,6 +21,7 @@ const RULES: Rule[] = [
     ['post', /^\/sites\/[^/]+\/database\/password$/, 'database', 'Give the app a new database password'],
     ['post', /^\/sites\/[^/]+\/database\/logins$/, 'database', 'Add a login for the database'],
     ['delete', /^\/sites\/[^/]+$/, Trash, 'Remove a site'],
+    ['delete', /^\/sites\/[^/]+\/redis$/, Trash, 'Remove Redis from a site'],
     ['delete', /^\/servers\/[^/]+$/, Trash, 'Remove a server'],
     ['post', /^\/servers\/(droplets|[^/]+\/droplet)$/, 'server', 'Create a server'],
     ['post', /^\/server-pairs$/, 'server', 'Create two servers'],
