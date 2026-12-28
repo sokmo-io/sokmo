@@ -56,6 +56,9 @@ export function queueWords(queue: SiteQueue): { title: string; note?: string } {
               }
             : { title: 'Where the jobs go is not known', note: 'Only the app can read QUEUE_CONNECTION.' };
     }
+    if (queue.in_site_redis) {
+        return { title: `Jobs go to ${places.redis}`, note: 'The Redis page shows how many are not done yet.' };
+    }
     return {
         title: `Jobs go to ${places[driver]}`,
         note: driver === 'database' ? undefined : 'Sokmo does not count the jobs that wait there.',

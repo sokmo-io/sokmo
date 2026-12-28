@@ -1193,6 +1193,8 @@ export interface SiteQueue {
     driver: QueueDriver;
     /** The value was saved, and the running app still has the one from before. */
     waits_for_restart: boolean;
+    /** The jobs wait in the Redis that Sokmo made for the site, and its page counts them. */
+    in_site_redis?: boolean;
 }
 
 export interface QueueStatus {
