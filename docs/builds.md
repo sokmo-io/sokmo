@@ -37,6 +37,11 @@ It also leaves out what your `.gitattributes` marks with `export-ignore`.
 Then the deploy goes on as always: migrate, switch, restart, health check, and back when the check fails. Until the switch,
 visitors have the old release. You see each step and what it prints on the page of the deploy.
 
+For a PHP app, **Run migrations and optimize** runs `php artisan migrate`, `php artisan optimize` and
+`php artisan storage:link` in order. If a command fails, the deploy page, the message, the Diary and the log for agents
+name it. When one of the last two fails, `php artisan migrate` had ended well, and what it changed in the database
+stays.
+
 A server builds one site at a time. The next one waits, and its page says for whom. When you push again while a build
 waits, it takes the newest commit. When a build runs already, it goes on, and the newest push comes after it. A build that
 you started yourself keeps its commit, and a push waits behind it. When you choose another branch for the site, a push to

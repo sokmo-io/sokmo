@@ -293,3 +293,11 @@ it('offers the first deploy only when the server would take it', () => {
     const host = { needs_setup: true } as SiteShowPageProps['database_host'];
     expect(first({ database_host: host })).toContain('Finish site setup before the first deploy.');
 });
+
+it('waits for setup when the server says the site is not ready, even without the database panel', () => {
+    const first = { ...site, release_id: null, release_sha: null, set_up: false } as SiteDetail;
+    show({ tab: 'deployments', site: first });
+    expect(document.body.textContent).toContain('Finish site setup before the first deploy.');
+    show({ tab: 'overview', site: first });
+    expect(document.body.textContent).not.toContain('Deploy now');
+});

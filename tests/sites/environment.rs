@@ -245,6 +245,28 @@ async fn a_restart_that_opens_the_alert_looks_at_the_way_too(app: Application) -
 }
 
 #[laravel::test]
+async fn a_long_line_of_the_app_is_no_lost_connection(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let remote = support::FakeRemote::new();
+    let health = remote.health.clone();
+    let runner = remote.install(&app);
+    let (owner, site) = live().await?;
+    let mut talks = FakeResponse::ok().stdout("a package lists everything it cached");
+    talks.output[0].cut = true;
+    runner.on_key("site.restart", talks);
+    let job = save(&app, &owner, &site, true).await?;
+    app.job(job).await.assert_succeeded();
+    app.job(support::environment_job(&site).await?).await.assert_succeeded();
+    assert_eq!(health.requests(), [site.target()?.health_url()]);
+    app.get(format!("/sites/{}/environment", site.public_id))
+        .acting_as(&owner)
+        .await
+        .assert_inertia()
+        .equals("site.environment_status", "applied");
+    Ok(())
+}
+
+#[laravel::test]
 async fn restart_failure_never_exposes_output_and_blocks_competing_writes(app: Application) -> laravel::Result<()> {
     let _queue = queue::fake();
     let mut remote = support::FakeRemote::new();

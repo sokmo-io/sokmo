@@ -653,7 +653,7 @@ export default function DeploymentsShow({
                     site={site}
                     steps={ordered}
                     story={story}
-                    migrated={cause?.migrated}
+                    cause={cause}
                     line={line}
                     newest={newest}
                     canDeploy={canDeploy}

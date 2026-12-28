@@ -29,6 +29,9 @@ pub trait StepSink {
     /// The step's output so far.
     fn output(&mut self, position: i16, output: &str) -> impl Future<Output = laravel::Result<()>>;
 
+    /// The command to keep with a failed step that ran several.
+    fn failed_command(&mut self, _position: i16, _command: &'static str) {}
+
     /// The step ended, or was skipped.
     fn finished(
         &mut self,
@@ -166,6 +169,10 @@ pub async fn record<S: StepSink>(mut events: Events, sink: &mut S) -> laravel::R
                     sink.started(position, label, &command).await
                 }
                 StepEvent::Output { .. } => Ok(()),
+                StepEvent::FailedCommand { position, command } => {
+                    sink.failed_command(position.into(), command);
+                    Ok(())
+                }
                 StepEvent::Finished {
                     position,
                     status,

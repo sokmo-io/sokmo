@@ -5,7 +5,8 @@ use laravel::db;
 use laravel::str::Uuid;
 use serde::Serialize;
 
-use crate::models::{DeploymentStatus, DropletState, Membership, ServerStatus, SetupStatus, TeamRole, User};
+use crate::actions::deployments::check_set_up;
+use crate::models::{DeploymentStatus, DropletState, Membership, ServerStatus, SetupStatus, SiteSetup, TeamRole, User};
 use crate::support::mail::mail_is_set_up;
 use crate::support::status::FleetCounts;
 
@@ -77,7 +78,7 @@ struct Progress {
     storage_works: Option<bool>,
     site_id: Option<Uuid>,
     site_name: Option<String>,
-    setup_status: Option<SetupStatus>,
+    setup: Option<db::Json<SiteSetup>>,
     deployment_id: Option<Uuid>,
     deployment_status: Option<DeploymentStatus>,
     server_id: Option<Uuid>,
@@ -97,7 +98,7 @@ impl FirstRun {
         if counts.sites_up + counts.sites_unchecked > 0 {
             return Ok(None);
         }
-        let Some(progress) = Progress::for_team(team_id).await? else {
+        let Some((progress, site)) = Progress::for_team(team_id).await? else {
             return Ok(None);
         };
         let managers = if membership.role.can_manage() {
@@ -105,7 +106,7 @@ impl FirstRun {
         } else {
             managers(team_id).await?
         };
-        let steps = progress.steps(user, membership.role);
+        let steps = progress.steps(user, membership.role, site);
 
         Ok(Some(Self {
             hidden: membership.first_run_hidden_at.is_some(),
@@ -132,10 +133,10 @@ async fn managers(team_id: u64) -> laravel::Result<Vec<String>> {
 
 impl Progress {
     /// Follows the site that is furthest along, and its server. Without a site, the server that is.
-    async fn for_team(team_id: u64) -> laravel::Result<Option<Self>> {
+    async fn for_team(team_id: u64) -> laravel::Result<Option<(Self, StepState)>> {
         let team_id = i64::try_from(team_id)?;
         let mail_ready = mail_is_set_up();
-        db::query!(
+        let candidates: Vec<Self> = db::query!(
             "SELECT
                 github.id IS NOT NULL AS github_registered,
                 github.installation_id IS NOT NULL AS github_installed,
@@ -143,7 +144,7 @@ impl Progress {
                     SELECT 1 FROM notification_channels WHERE team_id = {team_id} AND (kind <> 'email' OR {mail_ready})
                 ) AS has_channel,
                 (SELECT bool_or(test_error IS NULL) FROM storage_connections WHERE team_id = {team_id}) AS storage_works,
-                site.public_id AS site_id, site.name AS site_name, site.setup_status,
+                site.public_id AS site_id, site.name AS site_name, to_jsonb(site) AS setup,
                 site.deployment_id, site.deployment_status,
                 server.public_id AS server_id, server.name AS server_name, server.status AS server_status,
                 server.metrics_failed_at IS NOT NULL AND server.metrics_failures >= 2 AS server_unreachable,
@@ -151,7 +152,9 @@ impl Progress {
             FROM (SELECT 1) AS team
             LEFT JOIN github_apps AS github ON github.team_id = {team_id}
             LEFT JOIN LATERAL (
-                SELECT sites.public_id, sites.name, sites.setup_status, sites.server_id,
+                SELECT sites.id, sites.public_id, sites.name, sites.setup_status, sites.server_id,
+                    sites.current_release_id, sites.database, sites.database_server_id, sites.database_network,
+                    sites.database_login_open, sites.database_login_unsure,
                     latest.public_id AS deployment_id, latest.status AS deployment_status
                 FROM sites
                 LEFT JOIN LATERAL (
@@ -159,9 +162,6 @@ impl Progress {
                     ORDER BY created_at DESC, id DESC LIMIT 1
                 ) AS latest ON true
                 WHERE sites.team_id = {team_id} AND sites.removing_at IS NULL
-                ORDER BY COALESCE(latest.status IN ('queued', 'running'), false) DESC,
-                    sites.setup_status = 'ok' DESC, sites.id DESC
-                LIMIT 1
             ) AS site ON true
             LEFT JOIN LATERAL (
                 SELECT servers.*, droplets.state AS droplet_state, connect_tokens.report IS NOT NULL AS reported
@@ -178,18 +178,30 @@ impl Progress {
                     SELECT 1 FROM deployments WHERE site_id = sites.id AND deployments.status = 'succeeded'
                 ))
             )
-            LIMIT 1"
+            ORDER BY site.id"
         )
-        .select_one_as()
-        .await
+        .select_as()
+        .await?;
+        Ok(candidates
+            .into_iter()
+            .map(|mut progress| {
+                let site = progress.site();
+                (progress, site)
+            })
+            .max_by_key(|(progress, site)| {
+                let deploying = matches!(
+                    progress.deployment_status,
+                    Some(DeploymentStatus::Queued | DeploymentStatus::Running)
+                );
+                (deploying, *site == StepState::Done)
+            }))
     }
 
-    fn steps(self, user: &User, role: TeamRole) -> Vec<Step> {
+    fn steps(self, user: &User, role: TeamRole, site: StepState) -> Vec<Step> {
         let manage = role.can_manage();
         let (server, server_started) = self.server();
         let done_when = |done| if done { StepState::Done } else { StepState::Todo };
         let github = done_when(self.github_installed);
-        let site = self.site(server, github);
         let deploy = self.deploy(site, github);
 
         let step = |key, state, allowed: bool, href: &str| Step {
@@ -233,6 +245,7 @@ impl Progress {
             Step {
                 id: self.site_id,
                 name: self.site_name.clone(),
+                started: site == StepState::Todo && self.site_id.is_some(),
                 ..step(StepKey::Site, site, manage, "/sites/create")
             },
             Step {
@@ -283,13 +296,23 @@ impl Progress {
         }
     }
 
-    fn site(&self, server: StepState, github: StepState) -> StepState {
-        let server_coming = matches!(server, StepState::Done | StepState::Running);
-        match self.setup_status {
-            Some(SetupStatus::Ok) => StepState::Done,
-            Some(SetupStatus::Failed) => StepState::Failed,
-            Some(SetupStatus::Pending | SetupStatus::Running) if server_coming => StepState::Running,
-            None if server_coming && github == StepState::Done => StepState::Todo,
+    fn site(&mut self) -> StepState {
+        let server_coming = matches!(self.server().0, StepState::Done | StepState::Running);
+        let Some(db::Json(setup)) = self.setup.take() else {
+            return if server_coming && self.github_installed {
+                StepState::Todo
+            } else {
+                StepState::Blocked
+            };
+        };
+        let status = setup.setup_status;
+        if check_set_up(setup).is_ok() {
+            return StepState::Done;
+        }
+        match status {
+            SetupStatus::Ok => StepState::Todo,
+            SetupStatus::Failed => StepState::Failed,
+            SetupStatus::Pending | SetupStatus::Running if server_coming => StepState::Running,
             _ => StepState::Blocked,
         }
     }
@@ -297,8 +320,9 @@ impl Progress {
     fn deploy(&self, site: StepState, github: StepState) -> StepState {
         match self.deployment_status {
             Some(DeploymentStatus::Queued | DeploymentStatus::Running) => StepState::Running,
+            _ if site != StepState::Done => StepState::Blocked,
             Some(DeploymentStatus::Failed | DeploymentStatus::RolledBack) => StepState::Failed,
-            _ if site == StepState::Done && github == StepState::Done => StepState::Todo,
+            _ if github == StepState::Done => StepState::Todo,
             _ => StepState::Blocked,
         }
     }

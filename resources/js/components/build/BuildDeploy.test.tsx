@@ -191,6 +191,31 @@ it('leads to the page where the PHP version is changed', () => {
     expect(button('Build again')).toBeUndefined();
 });
 
+it.each([
+    'A migration of the new release failed.',
+    'php artisan optimize failed. php artisan migrate ended well before it.',
+    'php artisan storage:link failed. php artisan migrate ended well before it.',
+])('names the failed command in the migration step for a PHP release — %s', (sentence) => {
+    for (const build of [{ state: 'built' } as const, null]) {
+        show(build, {
+            steps: steps('migrate'),
+            cause: { summary: 'Run migrations and optimize failed', migration_failure: sentence },
+        });
+        expect(text()).toContain(sentence);
+        if (sentence.startsWith('php')) expect(text()).not.toContain('A migration of the new release failed.');
+    }
+});
+
+it('blames no migration when nobody knows which command failed, such as after a lost connection', () => {
+    const unknown = { steps: steps('migrate'), cause: { summary: 'Run migrations and optimize failed' } };
+    show({ state: 'built' }, unknown);
+    expect(text()).toContain('The step with the migrations did not end well.');
+    expect(text()).not.toContain('A migration of the new release failed.');
+    // Rust and Go apps have only the migrations in that step.
+    show({ state: 'built' }, { ...unknown, site: { ...site, runtime: 'rust' } });
+    expect(text()).toContain('A migration of the new release failed.');
+});
+
 it('keeps the old release when the command before going live fails', () => {
     const cause = { summary: 'Run your command before going live failed' };
     show({ state: 'built' }, { steps: steps('before_live'), cause });

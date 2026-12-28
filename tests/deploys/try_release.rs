@@ -133,6 +133,60 @@ async fn only_a_php_site_with_an_agent_that_can_gets_the_step(app: Application) 
 }
 
 #[laravel::test]
+async fn the_page_message_diary_and_step_log_agree_when_optimization_fails(app: Application) -> laravel::Result<()> {
+    use app::notifications::{Channel, ChannelKind, ChannelSecrets, Delivery, EventType};
+
+    let _queue = queue::fake();
+    let (user, site, releases) = shop(Runtime::Php, "0.16.0").await?;
+    create!(Channel {
+        team_id: site.team_id,
+        kind: ChannelKind::Email,
+        name: "Deploys",
+        target: "alerts@example.com",
+        secrets: (ChannelSecrets::Email {
+            address: "alerts@example.com".into()
+        }),
+        events: vec![EventType::DeployFailed],
+    })
+    .await?;
+    let runner = support::FakeRemote::new().install(&app);
+    answers(&runner, "0.16.0", &releases[0].sha, PASSED);
+    runner.on_key("deploy.migrate", FakeResponse::exit(82).stderr("Bad route"));
+    let deploy = deployments::deploy(&site, &releases[1], Trigger::Manual, Actor::User(&user)).await?;
+    let (deploy, steps) = run(&app, &deploy).await?;
+    let sentence = "php artisan optimize failed. php artisan migrate ended well before it.";
+    let step = steps.iter().find(|step| step.key == "migrate").unwrap();
+    assert_eq!(step.command, "php artisan optimize");
+    assert!(step.output.contains(sentence));
+    let sent = Delivery::query().first_or_fail().await?;
+    assert!(sent.message.text.contains(sentence));
+    let entry = AuditLog::query()
+        .filter(AuditLog::action.eq("deploy") & AuditLog::result.eq("failed"))
+        .first_or_fail()
+        .await?;
+    assert!(entry.meta.unwrap()["reason"].as_str().unwrap().starts_with(sentence));
+    app.get(format!("/deployments/{}", deploy.public_id))
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("cause.migration_failure", sentence)
+        .equals("cause.detail", "Bad route");
+
+    // An own command is hidden wherever it stands, also in the sentence. The reason stays.
+    let mut step = step.clone();
+    let output = step.output.replace("php artisan optimize", "[redacted]");
+    assert_ne!(output, step.output);
+    update!(step { output }).await?;
+    app.get(format!("/deployments/{}", deploy.public_id))
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("cause.migration_failure", sentence)
+        .equals("cause.detail", "Bad route");
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_release_that_fails_its_trial_never_replaces_the_live_one(app: Application) -> laravel::Result<()> {
     let _queue = queue::fake();
     // The second time the server is the reason, and the deploy does not talk about a rollback either.

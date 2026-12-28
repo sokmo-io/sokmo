@@ -149,6 +149,8 @@ struct ListedSite {
 struct Cause {
     summary: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    migration_failure: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     detail: Option<String>,
     /// The PHP extensions that the release needed and the site did not have.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -645,6 +647,14 @@ fn cause(deployment: &Deployment, steps: &[DeploymentStep]) -> Option<Cause> {
     let step = steps.iter().find(|step| step.status == StepStatus::Failed)?;
 
     let detail = step.output.lines().rev().map(str::trim).find(|line| !line.is_empty());
+    let migration_failure = (step.key == "migrate")
+        .then(|| sokmo_engine::deploy::migration_failure(&step.command))
+        .flatten();
+    let detail = match (migration_failure, detail) {
+        // An own command with the same words is hidden in the sentence, so it is not compared.
+        (Some(_), Some(line)) => line.split_once(" Error: ").map(|(_, detail)| detail),
+        _ => detail,
+    };
     let has = deployment.site.chosen_extensions().on;
     let lacked = |name: String| {
         let known = Extension::of_composer(&name).filter(|known| known.offered());
@@ -664,6 +674,7 @@ fn cause(deployment: &Deployment, steps: &[DeploymentStep]) -> Option<Cause> {
     Some(Cause {
         migrated: step.key == BEFORE_LIVE.0 && steps.iter().any(ran),
         summary: format!("{} failed", step.label),
+        migration_failure,
         detail: detail.map(str::to_owned),
         extensions,
     })

@@ -114,7 +114,8 @@ pub use server_security::{SecurityAcceptance, ServerSecurity};
 pub use server_tuning::{ServerTuning, ServerTuningSite, TunedState, TuningDirection, TuningState};
 pub use server_update::ServerUpdate;
 pub use site::{
-    ChosenExtensions, PHP_PROGRAM, Runtime, SetupStatus, Site, SiteFactory, SitePolicy, SiteStatus, environment_key,
+    ChosenExtensions, PHP_PROGRAM, Runtime, SetupStatus, Site, SiteFactory, SitePolicy, SiteSetup, SiteStatus,
+    environment_key,
 };
 pub use site_app_reading::{AppFacts, AskedExtension, AskedExtensions, AskedPhp, RefusedPhp, SiteAppReading};
 pub use site_build::{

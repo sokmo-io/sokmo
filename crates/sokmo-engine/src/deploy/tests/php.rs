@@ -27,6 +27,7 @@ folder=$4
 [ "$folder" != current ] || folder=$(basename "$(readlink "$LAB/site/current")")
 cd "$LAB/site/releases/$folder" || exit 9
 if [ -f "$LAB/fail-$5" ]; then
+  [ ! -s "$LAB/fail-$5" ] || exit 1
   echo 'In Something.php line 7:'
   echo "$5 says no"
   echo
@@ -211,6 +212,54 @@ async fn the_live_release_migrates_with_the_new_settings_and_keeps_its_cache_unt
     assert!(succeeded(&lab.deploy_php(1, 200).await.0));
     assert!(!lab.log().contains("old configuration"), "{}", lab.log());
     assert!(cached().contains("APP_NAME=Changed"));
+}
+
+#[tokio::test]
+async fn a_command_that_fails_without_a_word_gets_no_reason_from_the_one_before() {
+    let lab = lab("php-silent");
+    std::fs::write(lab.root.join("migrates"), "   INFO  Nothing to migrate.\n").unwrap();
+    std::fs::write(lab.root.join("fail-optimize"), "silent").unwrap();
+    let (outcome, events) = lab.deploy_php(1, 200).await;
+    assert_eq!(
+        stopped(&outcome, "migrate"),
+        "php artisan optimize failed. php artisan migrate ended well before it."
+    );
+    // The whole output is in the log.
+    assert!(events.iter().any(|event| matches!(
+        event,
+        StepEvent::Output { line, .. } if line.text.contains("Nothing to migrate.")
+    )));
+}
+
+#[tokio::test]
+async fn the_migration_step_names_the_command_that_failed() {
+    for (task, sentence) in [
+        ("migrate", "A migration of the new release failed."),
+        (
+            "optimize",
+            "php artisan optimize failed. php artisan migrate ended well before it.",
+        ),
+        (
+            "link",
+            "php artisan storage:link failed. php artisan migrate ended well before it.",
+        ),
+    ] {
+        let lab = lab("php-migration");
+        lab.flag(&format!("fail-{task}"));
+        let (outcome, events) = lab.deploy_php(1, 200).await;
+        let reason = stopped(&outcome, "migrate");
+        assert!(reason.starts_with(sentence), "{reason}");
+        let saved = events.iter().find_map(|event| match event {
+            StepEvent::FailedCommand { command, .. } => crate::deploy::migration_failure(command),
+            _ => None,
+        });
+        assert_eq!(saved, Some(sentence));
+        assert!(reason.ends_with(&format!(": {task} says no")), "{reason}");
+        assert!(events.iter().any(|event| matches!(
+            event,
+            StepEvent::Finished { key: "migrate", message: Some(message), .. } if message == &reason
+        )));
+    }
 }
 
 #[tokio::test]

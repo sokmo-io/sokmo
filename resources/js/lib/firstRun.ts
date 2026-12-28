@@ -55,6 +55,13 @@ export function stepCopy({ key, state, started, name = '' }: FirstRunStep, run: 
                       : { detail: 'Choose the repositories Sokmo may deploy.', action: 'Connect GitHub' }),
             };
         case 'site': {
+            if (started) {
+                return {
+                    label: 'Finish site setup',
+                    detail: `Run setup again so ${name} can use its database.`,
+                    action: 'Open the site',
+                };
+            }
             const server = stateOf('server');
             const serverComes = server === 'done' || server === 'running';
             return {

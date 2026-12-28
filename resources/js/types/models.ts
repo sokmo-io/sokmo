@@ -1002,6 +1002,7 @@ export interface SiteDetail {
     built_with?: string | null;
     response_ms?: number | null;
     setup_status?: SetupStatus;
+    set_up?: boolean;
     /** Why the last setup run failed. */
     setup_error?: string | null;
     /** Saved changes wait for a deploy or other work on the site to end. */
@@ -1460,6 +1461,7 @@ export interface LogLine {
 
 export interface DeploymentCause {
     summary: string;
+    migration_failure?: string;
     detail?: string | null;
     /** The PHP extensions that the release needed and the site did not have. `on`: it has them by now. */
     extensions?: { id: string | null; name: string; on: boolean }[];
