@@ -12,7 +12,7 @@
         "crates/sokmo-engine/src/certificate.rs > NoCertificate::obstacle": 110,
         "crates/sokmo-engine/src/deploy.rs": 2400,
         "crates/sokmo-engine/src/deploy.rs > DeployPlan::build": 120,
-        "crates/sokmo-engine/src/deploy.rs > Scripts::download": 170,
+        "crates/sokmo-engine/src/deploy.rs > Scripts::download": 120,
         "crates/sokmo-engine/src/deploy.rs > run_deploy": 260,
         "crates/sokmo-engine/src/deploy.rs > run_rollback": 130,
         "crates/sokmo-engine/src/job/problem.rs > JobProblem::message": 140,
