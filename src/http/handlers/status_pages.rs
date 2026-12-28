@@ -329,7 +329,14 @@ struct NoteView {
     created_at: Timestamp,
 }
 
-pub async fn show(Authenticated(user): Authenticated<User>, status_page: StatusPage) -> laravel::Result<Page> {
+pub async fn show(
+    Authenticated(user): Authenticated<User>,
+    status_page: StatusPage,
+    request: Request,
+) -> laravel::Result<Page> {
+    if let Some(page) = super::team_switches::offer(&user, status_page.team_id, &request).await? {
+        return Ok(page);
+    }
     user.authorize(StatusPagePolicy::view, &status_page).await?;
 
     let chosen = StatusPageSite::query()
@@ -347,40 +354,7 @@ pub async fn show(Authenticated(user): Authenticated<User>, status_page: StatusP
         .collect();
     let states = status_report::states(&ids).await?;
     let mut uptime = status_report::uptime_days(&ids).await?;
-    let now = laravel::now().timestamp();
-
-    let incidents: Vec<IncidentView> = status_report::history(&ids, status_report::INCIDENTS_SHOWN)
-        .await?
-        .into_iter()
-        .map(|told| {
-            let site = chosen
-                .iter()
-                .find(|site| site.site_id == told.incident.site_id)
-                .map_or("", |site| site.public_name.as_str());
-            IncidentView {
-                id: told.incident.public_id,
-                site_id: found.get(&told.incident.site_id).map(|(id, _)| *id),
-                site: site.to_owned(),
-                title: told.title(site, now),
-                automatic: told.incident.automatic,
-                state: told.progress(now),
-                started_at: told.incident.started_at,
-                ended_at: told.incident.ended_by(now),
-                duration: status_report::duration(told.seconds(now)),
-                notes: told
-                    .notes
-                    .into_iter()
-                    .map(|note| NoteView {
-                        id: note.public_id,
-                        state: note.state,
-                        body: note.body,
-                        author: note.author_name,
-                        created_at: note.created_at,
-                    })
-                    .collect(),
-            }
-        })
-        .collect();
+    let incidents = incident_views(&ids, &chosen, &found).await?;
     let sites: Vec<SiteView> = chosen
         .into_iter()
         .filter_map(|site| {
@@ -434,6 +408,47 @@ pub async fn show(Authenticated(user): Authenticated<User>, status_page: StatusP
             }),
         },
     ))
+}
+
+async fn incident_views(
+    ids: &[u64],
+    chosen: &[StatusPageSite],
+    found: &std::collections::HashMap<u64, (Uuid, String)>,
+) -> laravel::Result<Vec<IncidentView>> {
+    let now = laravel::now().timestamp();
+
+    Ok(status_report::history(ids, status_report::INCIDENTS_SHOWN)
+        .await?
+        .into_iter()
+        .map(|told| {
+            let site = chosen
+                .iter()
+                .find(|site| site.site_id == told.incident.site_id)
+                .map_or("", |site| site.public_name.as_str());
+            IncidentView {
+                id: told.incident.public_id,
+                site_id: found.get(&told.incident.site_id).map(|(id, _)| *id),
+                site: site.to_owned(),
+                title: told.title(site, now),
+                automatic: told.incident.automatic,
+                state: told.progress(now),
+                started_at: told.incident.started_at,
+                ended_at: told.incident.ended_by(now),
+                duration: status_report::duration(told.seconds(now)),
+                notes: told
+                    .notes
+                    .into_iter()
+                    .map(|note| NoteView {
+                        id: note.public_id,
+                        state: note.state,
+                        body: note.body,
+                        author: note.author_name,
+                        created_at: note.created_at,
+                    })
+                    .collect(),
+            }
+        })
+        .collect())
 }
 
 #[derive(Serialize)]

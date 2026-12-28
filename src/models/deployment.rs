@@ -7,7 +7,7 @@ use laravel::str::Uuid;
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::models::{BuildCommands, Release, Site, Team, TeamRole, User, team_access};
+use crate::models::{BuildCommands, Release, Runtime, Site, Team, TeamRole, User, team_access};
 
 #[model(route_key = "public_id")]
 pub struct Deployment {
@@ -109,6 +109,39 @@ impl Deployment {
     /// Its release worked, whether visitors reached it or not.
     pub fn has_worked(&self) -> bool {
         self.status == DeploymentStatus::Succeeded || self.out_of_reach()
+    }
+
+    /// PHP reads the new files at the switch. A compiled program serves the old release until restart.
+    fn live_step(runtime: Runtime) -> &'static str {
+        if runtime == Runtime::Php {
+            sokmo_engine::deploy::keys::SWITCH
+        } else {
+            sokmo_engine::deploy::keys::RESTART
+        }
+    }
+
+    pub async fn live_steps(ids: Vec<u64>, runtime: Runtime) -> laravel::Result<Vec<DeploymentStep>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        DeploymentStep::query()
+            .filter(DeploymentStep::deployment_id.is_in(ids))
+            .filter(DeploymentStep::key.eq(Self::live_step(runtime)))
+            .filter(DeploymentStep::finished_at.is_not_null())
+            .get()
+            .await
+    }
+
+    pub fn live_at(&self, runtime: Runtime, steps: &[DeploymentStep]) -> Option<Timestamp> {
+        if !self.has_worked() {
+            return None;
+        }
+        steps
+            .iter()
+            .find(|step| step.deployment_id == self.id && step.key == Self::live_step(runtime))
+            .and_then(|step| step.finished_at)
+            // A deploy from before the steps were kept has only its end.
+            .or(self.finished_at)
     }
 
     /// The same for a query.

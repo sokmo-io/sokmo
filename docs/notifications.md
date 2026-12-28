@@ -3,6 +3,14 @@
 Sokmo tells your team when a site or server is down, a deploy fails or a disk fills up. Set it up on the
 **Notifications** page. Owners and admins manage channels; everyone in the team can see the page.
 
+## Opening a link in another team
+
+If a link opens a site, server, deploy, backup tab or incident page in another team you belong to, Sokmo
+shows the team’s name first. Press **Switch to** followed by the team name to open the link. Switching
+also changes the team in your other tabs. You can go back to the overview to stay in your current team.
+
+Until you join that team, these links show the same page as a missing address, even if you have an invitation.
+
 ## Channels
 
 A channel is one place that gets messages: a webhook, Slack, Discord, Telegram or an email address. Each channel has its

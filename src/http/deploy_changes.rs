@@ -92,10 +92,22 @@ impl DeployChanges {
         let noted = DeploymentChange::first_where(DeploymentChange::deployment_id.eq(deployment.id)).await?;
         let next = if newest { None } else { next(deployment).await? };
         let live = next.is_none() && site.current_release_id == Some(deployment.release_id);
-        let live_until = next.as_ref().and_then(|next| next.finished_at);
-        let before = before(deployment).await?;
-        let put_live = before.as_ref().and_then(|(_, at)| *at);
-        let health = match (deployment.started_at, deployment.finished_at) {
+        let live_from = deployment.live_at(site.runtime, steps);
+        let previous = previous(deployment).await?;
+        let ids = previous.iter().chain(&next).map(|one| one.id).collect();
+        let adjacent = Deployment::live_steps(ids, site.runtime).await?;
+        let switched = |one: &Deployment| one.live_at(site.runtime, &adjacent);
+        let live_until = next.as_ref().and_then(switched);
+        let put_live = previous.as_ref().and_then(switched);
+        let before = deployment.release_before().map(|release| Before {
+            sha: release.short_sha().to_owned(),
+            message: release.message.clone(),
+            deployment: previous.map(|one| one.public_id),
+            live_ms: put_live
+                .zip(live_from)
+                .map(|(from, to)| to.duration_since(from).as_millis() as i64),
+        });
+        let health = match (deployment.started_at, live_from) {
             (Some(began), Some(from)) if live || live_until.is_some() => {
                 let until = live_until.unwrap_or_else(|| laravel::now().timestamp());
                 Health::load(site.id, put_live, began, from, until).await?
@@ -137,10 +149,10 @@ impl DeployChanges {
             php: Vec::new(),
             migrations: Migrations::of(steps),
             compare_url,
-            before: before.map(|(before, _)| before),
+            before,
             nothing_before,
             live,
-            live_from: deployment.finished_at,
+            live_from,
             live_until,
             next: next.map(|next| Next {
                 id: next.public_id,
@@ -179,30 +191,16 @@ async fn next(deployment: &Deployment) -> laravel::Result<Option<Deployment>> {
         .await
 }
 
-/// The release from before, and when it went live.
-async fn before(deployment: &Deployment) -> laravel::Result<Option<(Before, Option<Timestamp>)>> {
+async fn previous(deployment: &Deployment) -> laravel::Result<Option<Deployment>> {
     let Some(release) = deployment.release_before() else {
         return Ok(None);
     };
-    let put_live = Deployment::query()
+    Deployment::query()
         .filter(Deployment::site_id.eq(deployment.site_id) & Deployment::id.lt(deployment.id))
         .filter(Deployment::release_id.eq(release.id) & Deployment::worked())
         .order_by(Deployment::id.desc())
         .first()
-        .await?;
-    let from = put_live.as_ref().and_then(|one| one.finished_at);
-    let live_ms = from
-        .zip(deployment.finished_at)
-        .map(|(from, to)| to.duration_since(from).as_millis() as i64);
-    Ok(Some((
-        Before {
-            sha: release.short_sha().to_owned(),
-            message: release.message.clone(),
-            deployment: put_live.map(|one| one.public_id),
-            live_ms,
-        },
-        from,
-    )))
+        .await
 }
 
 /// How the site answered before a deploy and after it.

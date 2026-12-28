@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
 import Invitation from '@/pages/Auth/Invitation';
 import NoTeam from '@/pages/Auth/NoTeam';
+import ErrorPage from '@/pages/Error';
 import Team from '@/pages/Settings/Team';
 import type { OpenInvitation, TeamMember, TeamPageProps } from '@/types/pages';
 import type { TeamRole } from '@/types/shared';
@@ -345,4 +346,29 @@ it('lets someone without a team start one or sign out', () => {
     expect(post.mock.lastCall?.slice(0, 2)).toEqual(['/teams', { name: 'Mel & Co' }]);
     act(() => button('Sign out').click());
     expect(post).toHaveBeenLastCalledWith('/logout');
+});
+
+it('opens the original link only after the person switches teams', () => {
+    const post = vi.spyOn(router, 'post').mockImplementation(() => {});
+    const visit = vi.spyOn(router, 'visit').mockImplementation(() => {});
+    const path = '/sites/shop/logs?source=scheduler#last';
+    history.replaceState(null, '', path);
+    const other_team = { id: 'studio', name: 'Studio' };
+    show(<ErrorPage other_team={other_team} />);
+    expect(post).not.toHaveBeenCalled();
+    expect(text()).not.toContain('Page not found');
+    act(() => button('Switch to Studio').click());
+    expect(post).toHaveBeenCalledExactlyOnceWith('/teams/studio/switch', {}, expect.anything());
+    expect(visit).not.toHaveBeenCalled();
+    const { onSuccess, onFinish } = post.mock.calls[0][2]!;
+    onSuccess?.({ props: { team: other_team } } as never);
+    expect(visit).not.toHaveBeenCalled();
+    act(() => onFinish?.({} as never));
+    expect(visit).toHaveBeenCalledExactlyOnceWith(path);
+});
+
+it('offers no team for a missing page', () => {
+    show(<ErrorPage error={{ status: 404, message: 'Not found' }} />);
+    expect(text()).toContain('Page not found');
+    expect(text()).not.toContain('Switch to');
 });

@@ -358,7 +358,14 @@ async fn serving_deployments(deployments: &[Deployment]) -> laravel::Result<Hash
     Ok(serving.into_iter().map(|(id,)| id.cast_unsigned()).collect())
 }
 
-pub async fn show(Authenticated(user): Authenticated<User>, mut deployment: Deployment) -> laravel::Result<Page> {
+pub async fn show(
+    Authenticated(user): Authenticated<User>,
+    mut deployment: Deployment,
+    request: Request,
+) -> laravel::Result<Page> {
+    if let Some(page) = super::team_switches::offer(&user, deployment.team_id, &request).await? {
+        return Ok(page);
+    }
     user.authorize(DeploymentPolicy::view, &deployment).await?;
 
     deployment

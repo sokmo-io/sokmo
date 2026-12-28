@@ -1147,3 +1147,28 @@ async fn a_change_that_began_before_a_sign_out_changes_nothing(app: Application)
     let _ = app;
     Ok(())
 }
+
+#[laravel::test]
+async fn a_link_reveals_no_team_before_the_invitation_is_accepted(app: Application) -> laravel::Result<()> {
+    let _mail = mail::fake();
+    let (owner, team) = support::owner().await?;
+    let (user, own) = support::owner().await?;
+    let (site, _) = support::site_with_releases(&team, 1).await?;
+    let hidden = async || {
+        for id in [site.public_id, team.public_id] {
+            app.get(format!("/sites/{id}"))
+                .acting_as(&user)
+                .await
+                .assert_not_found()
+                .assert_dont_see("other_team")
+                .assert_dont_see(&team.name);
+        }
+    };
+    hidden().await;
+    invite(&app, &owner, &user.email, "viewer")
+        .await
+        .assert_redirect_to(TEAM);
+    hidden().await;
+    assert_eq!(User::find_or_fail(user.id).await?.current_team_id, own.id);
+    Ok(())
+}

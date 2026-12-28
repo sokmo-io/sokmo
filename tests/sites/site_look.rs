@@ -369,7 +369,16 @@ async fn a_deploy_says_when_it_went_live(app: Application) -> laravel::Result<()
             .prop("deployments.0.live_at")
             .cloned()
     };
+    let live_from = async || {
+        app.get(format!("/deployments/{}", deploy.public_id))
+            .acting_as(&shop.owner)
+            .await
+            .assert_inertia()
+            .prop("changes.live_from")
+            .cloned()
+    };
     assert_eq!(live_at().await, Some(json!(asked.plus(14.minutes()))));
+    assert_eq!(live_from().await, live_at().await);
     for (position, key, seconds) in [(6_i16, "switch", 780), (7, "restart", 800)] {
         create!(DeploymentStep {
             deployment_id: deploy.id,
@@ -386,6 +395,7 @@ async fn a_deploy_says_when_it_went_live(app: Application) -> laravel::Result<()
     for (runtime, seconds) in [(Runtime::Rust, 800), (Runtime::Go, 800), (Runtime::Php, 780)] {
         update!(Site::query().filter(Site::id.eq(shop.site.id)) { runtime }).await?;
         assert_eq!(live_at().await, Some(json!(asked.plus(seconds.seconds()))));
+        assert_eq!(live_from().await, live_at().await);
     }
     // Visitors did not reach it, and it went live all the same.
     for (status, cause, live) in [
@@ -400,6 +410,15 @@ async fn a_deploy_says_when_it_went_live(app: Application) -> laravel::Result<()
         update!(deploy { status, cause }).await?;
         assert_eq!(live_at().await, live, "{status:?} {cause:?}");
     }
+    // The last one was rolled back, which was done at the end of the deploy.
+    let page = app
+        .get(format!("/sites/{}", shop.site.public_id))
+        .acting_as(&shop.owner)
+        .await;
+    assert_eq!(
+        page.assert_inertia().prop("deployments.0.went_back_at"),
+        Some(&json!(asked.plus(14.minutes())))
+    );
     Ok(())
 }
 
