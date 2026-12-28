@@ -1,6 +1,6 @@
 # Roadmap
 
-> Updated 2026-12-27. Each version is published only after it has been used on real apps. Each item is tracked as an issue on the [roadmap board](https://github.com/orgs/sokmo-io/projects/2).
+> Updated 2026-12-29. Each version is published only after it has been used on real apps. Each item is tracked as an issue on the [roadmap board](https://github.com/orgs/sokmo-io/projects/2).
 
 ## v0.1: own use (done)
 
@@ -23,6 +23,9 @@
 - Monitoring: CPU, memory and disk, plus `/up` alerts
 - MySQL and MariaDB beside PostgreSQL ([#50](https://github.com/sokmo-io/sokmo/issues/50))
 - Builds of Laravel PHP apps on their own server, without a workflow file, also with a React, Vue or Svelte frontend ([#39](https://github.com/sokmo-io/sokmo/issues/39), [#1082](https://github.com/sokmo-io/sokmo/issues/1082))
+- Redis for each site, and Laravel Horizon ([#49](https://github.com/sokmo-io/sokmo/issues/49))
+- [Protection](protection.md) of a site against scanners and too many requests
+- [Security checks](security-checks.md) of each server, every hour
 - When a site is down: what changed before it ([#457](https://github.com/sokmo-io/sokmo/issues/457)), and what is in each deploy ([#458](https://github.com/sokmo-io/sokmo/issues/458))
 - What visitors see at the IP address of a server, or at a domain without a site (the first part of [#459](https://github.com/sokmo-io/sokmo/issues/459))
 - Site logs as one live stream, instead of asking the server every few seconds ([#294](https://github.com/sokmo-io/sokmo/issues/294))

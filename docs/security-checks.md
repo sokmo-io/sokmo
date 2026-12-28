@@ -54,7 +54,7 @@ Certificates are read once a day and with **Check now**.
 | A backup is somewhere else, and locked | A site with a database has no schedule, or no good backup for 2 days, or its app uses [another database](backups.md#is-everything-safe) than the one in the backups | [CISA](https://www.cisa.gov/stopransomware/ransomware-guide) |
 | A backup was put back as a test | The last [test of a backup](backups.md) failed, or none worked for 3 weeks | [CISA](https://www.cisa.gov/stopransomware/ransomware-guide) |
 
-Sokmo does not back up SQLite and MariaDB yet, so these two checks say nothing about sites that use them.
+Sokmo does not back up SQLite yet, so these two checks say nothing about sites that use it.
 
 A new server is fine in every check, with one exception: the schedule of backups is your choice, so a new site with a database
 is named until it has one.

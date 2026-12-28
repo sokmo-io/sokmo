@@ -21,7 +21,7 @@ import type { SettingsSecurityPageProps, TwoFactorState } from '@/types/pages';
 
 const PAGES: Record<string, string> = {
     '/': 'Overview',
-    '/agents': 'Agents',
+    '/agents': 'AI clients',
     '/backups': 'Backups',
     '/connections': 'Connections',
     '/github': 'GitHub',

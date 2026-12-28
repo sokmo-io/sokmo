@@ -133,7 +133,7 @@ QUEUE_CONNECTION=database
 SESSION_DRIVER=database
 ```
 
-The panel should warn when someone saves `APP_DEBUG=true`: debug pages show errors, routes and request details to every visitor.
+The panel warns when someone saves `APP_DEBUG=true`: debug pages show errors, routes and request details to every visitor.
 
 ## What the app must do
 
