@@ -448,7 +448,7 @@ pub(super) async fn begin(
     .await?;
     name_pairs(server, kind, version).await?;
     let meta = json!({ "program": name, "version": version });
-    AuditLog::for_team(user, server.team_id, ACTION, &server.name, "started", Some(meta)).await?;
+    AuditLog::on_server(user, server, ACTION, "started", Some(meta)).await?;
     Ok(Some(id))
 }
 
@@ -841,7 +841,7 @@ async fn save(
         let done = ready && kind == wanted;
         if first || done {
             let version = if done { &version } else { &added.version };
-            let mut meta = json!({ "program": wanted.name(), "version": version });
+            let mut meta = json!({ "server_id": server.id, "program": wanted.name(), "version": version });
             if let Some(reason) = &reason {
                 meta["reason"] = reason.as_str().into();
             }

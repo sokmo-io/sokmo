@@ -103,7 +103,7 @@ pub async fn create(user: &User, input: NewOwnPair) -> laravel::Result<Made> {
             database_version: version,
         })
         .await?;
-        let meta = serde_json::json!({ "app": name(0), "database": name(1) });
+        let meta = serde_json::json!({ "server_id": pair.database_server_id, "app": name(0), "database": name(1) });
         AuditLog::user(user, "server.pair.create", &name(1), "succeeded", Some(meta)).await?;
         let project = project.public_id;
         Ok((Made { project, commands }, Some(pair.id)))

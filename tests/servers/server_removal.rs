@@ -320,7 +320,7 @@ async fn an_unreachable_server_goes_with_its_sites_after_its_name_is_typed(app: 
         [(
             gone.name.clone(),
             "succeeded".into(),
-            Some(json!({"panel_only": true, "sites": 2}))
+            Some(json!({"server_id": gone.id, "panel_only": true, "sites": 2}))
         )]
     );
     assert_eq!(diary("site.delete").await?.len(), 2);

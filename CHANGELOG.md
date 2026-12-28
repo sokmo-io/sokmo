@@ -16,6 +16,10 @@ both went on showing every site as healthy. The bar of a server with many sites 
 checks, and a server that does not answer no longer says that its site is not down when nobody knows
 ([#668](https://github.com/sokmo-io/sokmo/issues/668)).
 
+**Two servers with the same name keep their own changes.** "What changed" shows who asked for each change,
+and the Diary links to the right server. Older entries with only a name count when just one server in the team
+has that name ([#1063](https://github.com/sokmo-io/sokmo/issues/1063)).
+
 **The list of servers says less, and what it says is for you.** A card speaks of updates only when you have
 to act. A server in setup shows where its site and numbers will be. The top bar no longer repeats the title
 below it ([#1134](https://github.com/sokmo-io/sokmo/issues/1134)).

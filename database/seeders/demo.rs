@@ -197,7 +197,7 @@ pub async fn demo() -> laravel::Result<()> {
     })
     .await?;
 
-    diary(&team, &now).await
+    diary(&team, &sg1, &sg2, &now).await
 }
 
 async fn site(
@@ -496,13 +496,14 @@ async fn pulse(
     Ok(())
 }
 
-async fn diary(team: &Team, now: &ZonedDateTime) -> laravel::Result<()> {
+async fn diary(team: &Team, sg1: &Server, sg2: &Server, now: &ZonedDateTime) -> laravel::Result<()> {
     let entries = [
         (
             ActorType::User,
             "Asyraf",
             "server.create",
-            "sg-prod-1",
+            sg1.name.as_str(),
+            Some(sg1.id),
             "succeeded",
             3.days(),
         ),
@@ -510,7 +511,8 @@ async fn diary(team: &Team, now: &ZonedDateTime) -> laravel::Result<()> {
             ActorType::Sokmo,
             "Sokmo",
             "server.provision",
-            "sg-prod-1",
+            sg1.name.as_str(),
+            Some(sg1.id),
             "succeeded",
             3.days(),
         ),
@@ -519,6 +521,7 @@ async fn diary(team: &Team, now: &ZonedDateTime) -> laravel::Result<()> {
             "Asyraf",
             "site.create",
             "shop.example.com",
+            None,
             "succeeded",
             3.days(),
         ),
@@ -527,6 +530,7 @@ async fn diary(team: &Team, now: &ZonedDateTime) -> laravel::Result<()> {
             "Asyraf",
             "site.create",
             "api.example.com",
+            None,
             "succeeded",
             3.days(),
         ),
@@ -535,6 +539,7 @@ async fn diary(team: &Team, now: &ZonedDateTime) -> laravel::Result<()> {
             "Asyraf",
             "site.create",
             "admin.example.com",
+            None,
             "succeeded",
             3.days(),
         ),
@@ -543,6 +548,7 @@ async fn diary(team: &Team, now: &ZonedDateTime) -> laravel::Result<()> {
             "Asyraf",
             "token.create",
             "Claude Code",
+            None,
             "succeeded",
             2.days(),
         ),
@@ -550,7 +556,8 @@ async fn diary(team: &Team, now: &ZonedDateTime) -> laravel::Result<()> {
             ActorType::User,
             "Asyraf",
             "server.create",
-            "sg-prod-2",
+            sg2.name.as_str(),
+            Some(sg2.id),
             "succeeded",
             6.minutes(),
         ),
@@ -558,13 +565,14 @@ async fn diary(team: &Team, now: &ZonedDateTime) -> laravel::Result<()> {
             ActorType::Sokmo,
             "Sokmo",
             "server.provision",
-            "sg-prod-2",
+            sg2.name.as_str(),
+            Some(sg2.id),
             "running",
             6.minutes(),
         ),
     ];
 
-    for (actor_type, actor_name, action, target, result, ago) in entries {
+    for (actor_type, actor_name, action, target, server_id, result, ago) in entries {
         log(
             team.id,
             actor_type,
@@ -572,7 +580,7 @@ async fn diary(team: &Team, now: &ZonedDateTime) -> laravel::Result<()> {
             action,
             target,
             result,
-            None,
+            server_id.map(|id| json!({ "server_id": id })),
             &now.minus(ago),
         )
         .await?;

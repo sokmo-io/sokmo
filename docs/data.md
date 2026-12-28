@@ -50,6 +50,15 @@ Sokmo does not back up databases in SQLite yet. Make your own copies of them.
 Log lines of your apps are not in the panel. It reads them from the server when you look. A server keeps at most 500 MB
 of them and deletes the oldest first.
 
+## How the Diary identifies a server
+
+The Diary keeps the server's ID with its name. The link follows that ID even if the server is renamed. If the
+server is removed, its entries stay in the Diary without a link. An older entry with only a name links to a
+server only when exactly one server in the team has that name.
+
+When a site goes down, **What changed before it** uses the same rule for the site's server and its database
+server. It selects the last 100 relevant Diary entries and matches each request to the result on that server.
+
 ## After a site is removed
 
 Gone from the panel at once: the site, its settings and `.env`, its deploys, releases, checks, outages, incidents, icon,

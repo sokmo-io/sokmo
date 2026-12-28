@@ -139,7 +139,12 @@ pub async fn move_servers(user: &User, mut ids: Vec<Uuid>, to: Destination) -> l
         .await?;
 
         let names: Vec<_> = moving.iter().map(|server| server.name.as_str()).collect();
-        let meta = json!({ "project": project.name, "sites": sites });
+        let mut meta = json!({ "project": project.name, "sites": sites });
+        if let [server] = moving.as_slice() {
+            meta["server_id"] = json!(server.id);
+        } else {
+            meta["server_ids"] = json!(moving.iter().map(|server| server.id).collect::<Vec<_>>());
+        }
         record(user, "server.moved", &names, "server", meta).await?;
         Ok(Moved { project, servers, sites })
     })

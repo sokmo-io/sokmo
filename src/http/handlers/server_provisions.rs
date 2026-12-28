@@ -86,7 +86,7 @@ pub async fn store(
             "server.provision",
             &name,
             "queued",
-            Some(serde_json::json!({"console_access":console_access})),
+            Some(serde_json::json!({ "server_id": server.id, "console_access": console_access })),
         )
         .await?;
         Ok(name)

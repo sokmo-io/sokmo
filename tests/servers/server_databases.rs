@@ -170,9 +170,13 @@ async fn mysql_is_installed_beside_postgresql(app: Application) -> laravel::Resu
     let results = AuditLog::query()
         .filter(AuditLog::action.eq("server.database_install"))
         .order_by(AuditLog::id)
-        .pluck(AuditLog::result)
+        .get()
         .await?;
-    assert_eq!(results, ["started", "succeeded"]);
+    let states: Vec<_> = results.iter().map(|entry| entry.result.as_str()).collect();
+    assert_eq!(states, ["started", "succeeded"]);
+    for entry in results {
+        assert_eq!(entry.meta.unwrap()["server_id"], server.id);
+    }
     let diary = app.get("/audit").acting_as(&owner).await;
     let wanted = json!({ "version": "9.7", "program": "MySQL" });
     diary.assert_inertia().equals("entries.0.meta", wanted);

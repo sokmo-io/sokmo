@@ -1,6 +1,6 @@
 //! What an entry is about, and the page of the panel it leads to.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use laravel::db::{self, col};
 use laravel::prelude::*;
@@ -11,7 +11,7 @@ use serde_json::Value;
 use crate::http::handlers::{
     agents, deployments, github_settings, notification_settings, servers, sites, status_pages, storage_connections,
 };
-use crate::models::{AuditLog, Deployment, GitHubApp};
+use crate::models::{AuditLog, Deployment, GitHubApp, ServerKey};
 
 /// What an audit entry is about. `target_type` is known from the action; `target_id` once the
 /// record is found (or the entry names it); `target_url` only while it exists in the team.
@@ -44,6 +44,7 @@ enum TargetKind {
 /// How an entry names its target: by id (in its meta) or by the name in `target`.
 enum TargetKey {
     Id(u64),
+    PublicId(Uuid),
     Name(String),
     Unnamed,
 }
@@ -227,14 +228,19 @@ impl Names {
     ) -> laravel::Result<Self> {
         let team = i64::try_from(team_id).unwrap_or(i64::MAX);
         let mut names = Self::default();
+        let mut repeated = HashSet::new();
         let mut add = |id: i64, name: String, public_id: Option<Uuid>| {
             if let Ok(id) = u64::try_from(id) {
                 names.public_ids.insert(id, public_id);
-                names.by_name.insert(name, id);
+                if table == "servers" && names.by_name.contains_key(&name) {
+                    repeated.insert(name);
+                } else {
+                    names.by_name.insert(name, id);
+                }
             }
         };
 
-        // Oldest first, so a name used twice finds the newest record.
+        // Except for servers, a name used twice finds the newest record.
         if with_public_id {
             let rows: Vec<(i64, String, Uuid)> = db::table(table)
                 .select(["id", name_column, "public_id"])
@@ -257,6 +263,9 @@ impl Names {
             }
         }
 
+        for name in repeated {
+            names.by_name.remove(&name);
+        }
         Ok(names)
     }
 
@@ -283,6 +292,7 @@ impl Names {
     fn find(&self, key: &TargetKey) -> Option<Option<Uuid>> {
         let id = match key {
             TargetKey::Id(id) => *id,
+            TargetKey::PublicId(id) => return self.public_ids.values().find(|found| **found == Some(*id)).copied(),
             TargetKey::Name(name) => *self.by_name.get(name)?,
             TargetKey::Unnamed => return None,
         };
@@ -342,6 +352,10 @@ fn target_of(entry: &AuditLog) -> Option<(TargetKind, TargetKey)> {
         }
         _ if action.starts_with("site.") => TargetKind::Site,
         "server.connect.expire" => return Some((TargetKind::Server, TargetKey::Unnamed)),
+        "server.moved" if meta.is_some_and(|m| m.get("server_ids").is_some() || m.get("names").is_some()) => {
+            return Some((TargetKind::Server, TargetKey::Unnamed));
+        }
+        "agent.update" | "agent.configure" => TargetKind::Server,
         _ if action.starts_with("server.") => TargetKind::Server,
         _ if action.starts_with("notification_channel.") => TargetKind::Channel,
         _ if action.starts_with("backup.") || action.starts_with("restore.") => TargetKind::Site,
@@ -352,7 +366,17 @@ fn target_of(entry: &AuditLog) -> Option<(TargetKind, TargetKey)> {
         _ => return None,
     };
 
-    Some((kind, named()))
+    let key = if kind == TargetKind::Server {
+        match entry.server_key() {
+            Some(ServerKey::Id(id)) => TargetKey::Id(id),
+            Some(ServerKey::PublicId(id)) => TargetKey::PublicId(id),
+            Some(ServerKey::Name) => named(),
+            None => TargetKey::Unnamed,
+        }
+    } else {
+        named()
+    };
+    Some((kind, key))
 }
 
 /// Whether the entry names a site, or a deployment of one.
@@ -390,5 +414,49 @@ fn path_of(url: &str) -> String {
             None => parsed.path().to_owned(),
         },
         Err(_) => url.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::ActorType;
+    use laravel::time::Timestamp;
+    use serde_json::json;
+
+    #[test]
+    fn a_server_entry_follows_its_id_even_when_the_name_now_belongs_to_another() {
+        let first = laravel::str::uuid7();
+        let mut records = Records::default();
+        records.servers.public_ids.insert(1, Some(first));
+        records.servers.public_ids.insert(2, Some(laravel::str::uuid7()));
+        records.servers.by_name.insert("web".into(), 2);
+
+        let link = |action: &str, meta: Value| {
+            let entry = AuditLog {
+                id: 1,
+                team_id: 1,
+                actor_type: ActorType::Sokmo,
+                actor_name: "Sokmo".into(),
+                action: action.into(),
+                target: "web".into(),
+                result: "succeeded".into(),
+                meta: Some(meta),
+                created_at: Timestamp::UNIX_EPOCH,
+                updated_at: Timestamp::UNIX_EPOCH,
+                team: Default::default(),
+                __connection: Default::default(),
+            };
+            let (kind, key) = target_of(&entry)?;
+            records.find(kind, &key).flatten()
+        };
+
+        assert_eq!(link("server.provision", json!({"server_id": 1})), Some(first));
+        assert_eq!(link("server.address", json!({"server": first})), Some(first));
+        assert_eq!(link("agent.update", json!({"server_id": 1})), Some(first));
+        assert_eq!(link("server.provision", json!({"server_id": 3})), None);
+        assert_eq!(link("server.address", json!({"server": "bad id"})), None);
+        assert_eq!(link("server.risk_accept", json!({"server_id": first})), Some(first));
+        assert_eq!(link("server.moved", json!({"server_ids": [1, 2]})), None);
     }
 }

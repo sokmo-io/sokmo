@@ -48,10 +48,10 @@ pub async fn update(
         let mut alerts = current.metric_alerts;
         alerts.configure(limits, config.disk_alert_percent, laravel::now().timestamp());
         update!(current { metric_alerts: alerts }).await?;
-        AuditLog::user(
+        AuditLog::on_server(
             &user,
+            &current,
             "server.update",
-            &current.name,
             "succeeded",
             Some(serde_json::json!({ "metric_limits": limits })),
         )

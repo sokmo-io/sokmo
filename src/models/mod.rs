@@ -67,6 +67,7 @@ pub mod visitor_answer;
 
 pub use access_token::{AccessToken, AccessTokenPolicy, NewToken, TokenScope};
 pub use account_rescue::AccountRescue;
+pub(crate) use audit_log::ServerKey;
 pub use audit_log::{ABOUT_THE_PERSON, ActorType, AuditLog};
 pub use backup::{
     Backup, BackupKey, BackupKeyPolicy, BackupKind, BackupPart, BackupPolicy, BackupStatus, BackupTrigger, FirstTry,

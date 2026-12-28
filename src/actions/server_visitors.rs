@@ -319,7 +319,7 @@ pub async fn change(
                         .await?;
                 }
                 let meta = Some(described(&checked).await?);
-                AuditLog::for_team(user, server.team_id, "server.visitors", &server.name, outcome, meta).await
+                AuditLog::on_server(user, server, "server.visitors", outcome, meta).await
             })
             .await?;
             Ok::<_, laravel::Error>(result)
@@ -401,6 +401,7 @@ pub async fn replace(
             }
             let answers: Vec<_> = questions.iter().map(|question| (*question, answer.clone())).collect();
             let mut meta = described(&answers).await?;
+            meta["server_id"] = json!(server.id);
             meta["instead_of"] = json!(site.domain);
             create!(AuditLog {
                 team_id: server.team_id,

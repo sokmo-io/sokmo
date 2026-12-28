@@ -180,7 +180,7 @@ pub async fn store(
         })
         .await?;
 
-        AuditLog::user(&user, "server.create", &server.name, "succeeded", None).await?;
+        AuditLog::on_server(&user, &server, "server.create", "succeeded", None).await?;
         Ok(server)
     })
     .await?;
@@ -297,7 +297,7 @@ pub async fn update(
             host_key_trusted_at: current.host_key_trusted_at.filter(|_| !other_machine),
         })
         .await?;
-        AuditLog::user(&user, "server.update", &current.name, "succeeded", None).await?;
+        AuditLog::on_server(&user, &current, "server.update", "succeeded", None).await?;
         Ok(())
     })
     .await?;

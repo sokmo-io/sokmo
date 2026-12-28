@@ -1094,9 +1094,13 @@ async fn a_version_that_a_failed_try_left_is_removed_with_one_press(app: Applica
     let diary = AuditLog::query()
         .filter(AuditLog::action.eq("server.php_remove"))
         .order_by(AuditLog::id)
-        .pluck(AuditLog::result)
+        .get()
         .await?;
-    assert_eq!(diary, ["started", "succeeded"]);
+    let states: Vec<_> = diary.iter().map(|entry| entry.result.as_str()).collect();
+    assert_eq!(states, ["started", "succeeded"]);
+    for entry in diary {
+        assert_eq!(entry.meta.unwrap()["server_id"], site.server_id);
+    }
     app.get("/audit")
         .acting_as(&owner)
         .await

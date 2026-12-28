@@ -509,7 +509,7 @@ async fn lost_server_operations() -> laravel::Result<(usize, usize)> {
                 action,
                 target: &server.name,
                 result: "failed",
-                meta: Some(json!({ "reason": "lost" })),
+                meta: Some(json!({ "server_id": server.id, "reason": "lost" })),
             })
             .await?;
         }

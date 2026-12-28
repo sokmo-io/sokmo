@@ -283,6 +283,113 @@ async fn a_change_of_another_server_with_the_same_name_does_not_count(app: Appli
     assert_eq!(changed.changes.len(), 1);
     assert_eq!(changed.changes[0].server, Some(shop.server.public_id));
     assert_eq!(changed.changes[0].at, shop.before(5));
+    app.get("/audit")
+        .acting_as(&shop.owner)
+        .await
+        .assert_inertia()
+        .equals("entries.2.target_url", format!("/servers/{}", shop.server.public_id));
+    Ok(())
+}
+
+#[laravel::test]
+async fn only_an_unambiguous_server_name_counts_without_an_id(app: Application) -> laravel::Result<()> {
+    app.freeze_second();
+    let shop = Shop::down().await?;
+    let name = &shop.server.name;
+    Server::factory().create().name(name).await?;
+    let actor = (ActorType::Sokmo, "Sokmo");
+    for action in [
+        "agent.update",
+        "server.provision",
+        "server.database_install",
+        "server.address",
+    ] {
+        shop.wrote(actor, (action, "succeeded"), name, shop.before(4), json!({}))
+            .await?;
+    }
+    assert_eq!(shop.changed().await?.changes.len(), 4);
+
+    let other = Server::factory().recycle(&shop.team).create().name(name).await?;
+    for action in ["agent.update", "server.provision", "server.database_install"] {
+        let meta = json!({ "server_id": other.id });
+        shop.wrote(actor, (action, "succeeded"), name, shop.before(2), meta)
+            .await?;
+    }
+    assert!(shop.changed().await?.changes.is_empty());
+    app.get("/audit")
+        .acting_as(&shop.owner)
+        .await
+        .assert_inertia()
+        .equals("entries.0.target_id", other.public_id)
+        .missing("entries.0.meta.server_id")
+        .equals("entries.3.target_url", Value::Null);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn another_servers_entries_do_not_use_up_the_hundred_read(app: Application) -> laravel::Result<()> {
+    app.freeze_second();
+    let shop = Shop::down().await?;
+    let name = &shop.server.name;
+    let other = Server::factory().recycle(&shop.team).create().name(name).await?;
+    let actor = (ActorType::Sokmo, "Sokmo");
+    let action = ("agent.update", "succeeded");
+    let meta = json!({ "server_id": shop.server.id });
+    shop.wrote(actor, action, name, shop.before(10), meta).await?;
+    for _ in 0..100 {
+        let meta = json!({ "server": other.public_id });
+        shop.wrote(actor, action, name, shop.before(1), meta).await?;
+    }
+    let changed = shop.changed().await?;
+    assert_eq!(changed.changes.len(), 1);
+    assert_eq!(changed.changes[0].server, Some(shop.server.public_id));
+    Ok(())
+}
+
+#[laravel::test]
+async fn each_installation_names_who_asked_on_that_server(app: Application) -> laravel::Result<()> {
+    app.freeze_second();
+    let mut shop = Shop::down().await?;
+    let name = &shop.server.name;
+    let database = Server::factory().recycle(&shop.team).create().name(name).await?;
+    update!(shop.site { database: "server", database_server_id: Some(database.id) }).await?;
+    let action = "server.database_install";
+    for (server, who) in [(&shop.server, "Jo"), (&database, "Sam")] {
+        let meta = json!({ "server_id": server.id });
+        shop.wrote((ActorType::User, who), (action, "started"), name, shop.before(4), meta)
+            .await?;
+    }
+    let pending = shop.changed().await?;
+    assert_eq!(pending.changes.len(), 2);
+    for (server, who) in [(&shop.server, "Jo"), (&database, "Sam")] {
+        assert!(
+            pending
+                .changes
+                .iter()
+                .any(|change| { change.server == Some(server.public_id) && change.by.as_deref() == Some(who) })
+        );
+    }
+    for (server, minutes) in [(&shop.server, 2), (&database, 1)] {
+        let meta = json!({ "server": server.public_id });
+        shop.wrote(
+            (ActorType::Sokmo, "Sokmo"),
+            (action, "succeeded"),
+            name,
+            shop.before(minutes),
+            meta,
+        )
+        .await?;
+    }
+    let changed = shop.changed().await?;
+    let people: Vec<_> = changed.changes.iter().map(|c| (c.server, c.by.as_deref())).collect();
+    assert_eq!(
+        people,
+        [
+            (Some(database.public_id), Some("Sam")),
+            (Some(shop.server.public_id), Some("Jo"))
+        ]
+    );
     Ok(())
 }
 

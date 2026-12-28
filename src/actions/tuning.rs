@@ -421,11 +421,10 @@ pub async fn start(
             })
             .await?;
         }
-        AuditLog::for_team(
+        AuditLog::on_server(
             user,
-            server.team_id,
+            &server,
             "server.tuning",
-            &server.name,
             "started",
             Some(json!({ "direction": direction, "sites": sites.len() })),
         )
@@ -1396,7 +1395,9 @@ impl Run {
             } else {
                 "failed"
             },
-            meta: Some(json!({ "direction": self.direction, "sites": done, "reason": error })),
+            meta: Some(
+                json!({ "server_id": self.server.id, "direction": self.direction, "sites": done, "reason": error })
+            ),
         })
         .await?;
         update!(mine(self.id, self.claim_id) {
