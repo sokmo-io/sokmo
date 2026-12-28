@@ -246,6 +246,18 @@ it('asks which site when there are many, and does it for the one that is chosen'
     expect(visit).toHaveBeenLastCalledWith('/sites/logistics-7?confirm=restart-web');
 });
 
+it('finds the PHP settings when only the sixth matching site runs PHP', async () => {
+    const sites = Array.from({ length: 5 }, (_, at) => site(`shop-${at}`));
+    sites.push(site('shop-5', { runtime: 'php' }));
+    search.mockResolvedValue({ ...answer, sites });
+    openSearch();
+    await settle();
+    type('php fpm shop');
+    expect(rows()).toContain('PHP of shop-5');
+    key('Enter');
+    expect(visit).toHaveBeenCalledWith('/sites/shop-5/php');
+});
+
 it('names each site at once when there are only a few', async () => {
     openSearch();
     await settle();

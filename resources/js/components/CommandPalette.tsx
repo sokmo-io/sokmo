@@ -38,6 +38,7 @@ import { enterDialog, leaveDialog } from '@/lib/dialogStack';
 import { returnFocus, trapTab } from '@/lib/focus';
 import { plural, shortSha } from '@/lib/format';
 import {
+    actionScore,
     helpFor,
     hitsIn,
     looseHits,
@@ -938,21 +939,17 @@ export function CommandPalette() {
             if (best !== null) add(command, best);
         }
 
-        /** "restart shop": some words name the action, the others the site. */
         const addPerItem = (loose: boolean) => {
             for (const entry of perItem) {
-                const rest: string[] = [];
-                let best = 0;
-                for (const word of words) {
-                    const found = wordScore(entry.words, word);
-                    if (found === 0 && !saysKind(entry.kind, word)) rest.push(word);
-                    best += found;
-                }
+                const { best, rest } = actionScore(entry.words, words, (word) => saysKind(entry.kind, word));
                 if (best === 0) continue;
                 if (rest.length > 0) {
-                    for (const { id, best: name } of calledOnce(entry.kind, rest, loose).slice(0, IDLE_LIMIT)) {
+                    let shown = 0;
+                    for (const { id, best: name } of calledOnce(entry.kind, rest, loose)) {
                         const row = entry.row(id);
-                        if (row) add(row, best + name, loose);
+                        if (!row) continue;
+                        add(row, best + name, loose);
+                        if (++shown === FEW) break;
                     }
                 } else if (entry.count <= FEW) {
                     for (const { named } of items[entry.kind]) {

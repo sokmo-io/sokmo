@@ -4,7 +4,7 @@ import { OnServer } from '@/components/PlaceCard';
 import { PlaceMenu } from '@/components/PlaceMenu';
 import { SiteMark } from '@/components/SiteMark';
 import { useSiteSwitcher } from '@/hooks/useSiteSwitcher';
-import { siteLook, siteParts, siteTabAt, siteTabHref, siteTabLabel, siteTabVisit } from '@/lib/siteParts';
+import { siteLook, siteParts, siteTabAt, siteTabLabel, siteTabVisit } from '@/lib/siteParts';
 import type { SiteDetail } from '@/types/models';
 import type { SiteTab } from '@/types/pages';
 
@@ -22,12 +22,10 @@ export function SitePlace({
     const below = tab === 'build';
     const open = below ? 'settings' : (tab ?? 'deployments');
     const switcher = useSiteSwitcher(site, open);
-    const above =
-        tab && !below
-            ? { href: '/sites', label: 'Sites' }
-            : { href: siteTabHref(site.id, open), label: siteTabLabel(open) };
     // The name stands right below: Back says which part of the site it goes to.
     const from = back && !below && siteTabAt(site.id, back.href);
+    // The page below a part has its own Back to that part, so this one leads out of the site.
+    const leads = back && !below && !(tab === null && from === open);
     return (
         <PlaceMenu
             kind="This site"
@@ -41,7 +39,9 @@ export function SitePlace({
                     <OnServer id={site.server_id} name={site.server_name} provider={site.server_provider} />
                 )
             }
-            back={back && from ? { ...back, label: siteTabLabel(from) } : (!below && back) || above}
+            back={
+                leads ? { ...back, label: from ? siteTabLabel(from) : back.label } : { href: '/sites', label: 'Sites' }
+            }
             switcher={switcher}
             items={siteParts(site).map(({ tab: part, ...item }) => ({
                 ...item,

@@ -78,6 +78,44 @@ async fn existing_teams_and_remote_databases_survive_migration(_app: Application
 }
 
 #[laravel::test]
+async fn a_project_named_like_a_site_does_not_link_to_it_in_the_diary(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let site = Site::factory()
+        .recycle(&team)
+        .create()
+        .domain("shop.example.com")
+        .await?;
+    let deploy = Deployment::factory().recycle(&team).recycle(&site).create().await?;
+    AuditLog::user(
+        &user,
+        "deploy",
+        &site.domain,
+        "succeeded",
+        Some(json!({ "deployment_id": deploy.id })),
+    )
+    .await?;
+    deploy.delete().await?;
+    app.post("/projects")
+        .acting_as(&user)
+        .form([("name", site.domain.as_str())])
+        .await
+        .assert_redirect();
+
+    app.get("/audit")
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("entries.0.action", "project.created")
+        .equals("entries.0.target", &site.domain)
+        .equals("entries.0.target_url", Value::Null)
+        .equals("entries.1.action", "deploy")
+        .equals("entries.1.target_url", format!("/sites/{}", site.public_id))
+        .etc();
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn owners_and_admins_manage_projects_and_record_the_changes(app: Application) -> laravel::Result<()> {
     for role in [TeamRole::Owner, TeamRole::Admin] {
         let (user, team) = support::member(role).await?;

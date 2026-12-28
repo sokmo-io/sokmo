@@ -41,7 +41,7 @@ interface PageHeaderProps {
     part?: string;
     /** The PartPicker of a place. On smaller screens it is one bar with the menu, and holds the state. */
     pages?: ReactNode;
-    /** A page below a part of a place, such as one deploy of a site. Back is in the menu of the place. */
+    /** A page below a part of a place, such as one deploy of a site. Back goes to that part, not out of the place. */
     within?: boolean;
     /** In a place this stands in the top bar instead of the breadcrumb, whose names the menu has. */
     address?: ReactNode;
@@ -61,6 +61,10 @@ interface BackTo {
     label: string;
     scroll?: number;
 }
+
+/** The page above. When somebody came from it, with its filters: the menu of the place leads to other pages. */
+const oneUp = (back: BackTo | null, above: BackTo | null) =>
+    back?.href.split(/[?#]/)[0] === above?.href ? back : above;
 
 /** An arrow at the start of the top bar. `named` says where it goes, when the breadcrumb beside it does not. */
 function BackButton({ to, mobile, named }: { to: BackTo; mobile?: boolean; named?: boolean }) {
@@ -178,6 +182,7 @@ export function PageHeader({
     const parent = crumbs?.slice(0, -1).findLast((crumb) => crumb.href);
     const above = parent?.href ? { href: parent.href, label: parent.label } : null;
     const back = crumbs ? (ownBackLink ?? (ownCrumbs ? cameFrom : from) ?? above) : null;
+    const up = within ? oneUp(back, above) : back;
     const switcher = crumbs?.at(-1)?.switcher;
     const compact = typeof title === 'string' && !badge;
     const long = typeof title === 'string' && title.length > 32;
@@ -187,7 +192,7 @@ export function PageHeader({
     const hasCrumbs = crumbs !== undefined && crumbs.length > 0;
     const path = hasCrumbs && (
         <div className="flex min-w-0 items-center gap-3 max-lg:hidden">
-            {back && !inPlace && !within && <BackButton to={back} named={back.label !== above?.label} />}
+            {up && !inPlace && <BackButton to={up} named={!within && up.label !== above?.label} />}
             {address ?? <Crumbs crumbs={crumbs} plain={inPlace} />}
         </div>
     );
