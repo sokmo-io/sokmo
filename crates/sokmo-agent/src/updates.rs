@@ -980,7 +980,7 @@ fn unit(group: &str) -> Option<(&str, bool)> {
 
 /// Whether a process runs code from a file under `/usr` that is gone, and if so, whether it was
 /// one of PHP's own. Reads `/proc/<pid>/maps`.
-fn replaced(maps: &str) -> Option<bool> {
+pub fn replaced(maps: &str) -> Option<bool> {
     let mut found = None;
     for line in maps.lines() {
         // OPcache's shared memory and other data are also "(deleted)", but not under /usr.

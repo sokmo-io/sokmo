@@ -640,7 +640,11 @@ fn a_purge_takes_php_away_again() {
     let postrm = include_str!("../../debian/postrm");
     assert!(postrm.contains(&format!("update-alternatives --remove php {TERMINAL_PATH}")));
     assert!(postrm.contains(&format!("rm -f {TERMINAL_PATH} {CHOICE_PATH}\n")));
-    assert!(postrm.contains(&format!("rm -f {}\n", jobs::FILE)));
+    let scripts = format!("{} {}", cache::LOOK_PATH, cache::COMPILE_PATH);
+    for files in [jobs::FILE, &scripts] {
+        let (folder, _) = files.split(' ').next().unwrap().rsplit_once('/').unwrap();
+        assert!(postrm.contains(&format!("rm -f {files}\n    if [ -d {folder} ]; then rmdir ")));
+    }
     assert!(TERMINAL.contains(&format!("read -r sokmo_version <{CHOICE_PATH}\n")));
 }
 

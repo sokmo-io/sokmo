@@ -288,6 +288,25 @@ async fn the_steps_follow_the_agent_that_is_there_when_the_deploy_runs(app: Appl
     Ok(())
 }
 
+/// An older one does not know `refresh`, and then the end of every deploy would be a warning.
+#[laravel::test]
+async fn only_an_agent_that_can_decides_whether_php_reloads(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    for (agent, asks) in [("0.18.0", "reload web"), ("0.19.0", "refresh web")] {
+        let (user, site, releases) = shop(Runtime::Php, agent).await?;
+        let runner = support::FakeRemote::new().install(&app);
+        answers(&runner, agent, &releases[0].sha, PASSED);
+        let deployment = deployments::deploy(&site, &releases[1], Trigger::Manual, Actor::User(&user)).await?;
+        let (deployment, _) = run(&app, &deployment).await?;
+        assert_eq!(deployment.status, DeploymentStatus::Succeeded, "{agent}");
+        let ran = runner.history();
+        let reloads: Vec<_> = ran.iter().filter(|command| command.key == "deploy.reload").collect();
+        assert_eq!(reloads.len(), 1, "{agent}");
+        assert!(reloads[0].script.contains(asks), "{agent}: {}", reloads[0].script);
+    }
+    Ok(())
+}
+
 /// The kept release is checked before its trial, and the page offers to add what it lacks.
 #[laravel::test]
 async fn going_back_still_names_the_extensions_that_the_release_lacks(app: Application) -> laravel::Result<()> {

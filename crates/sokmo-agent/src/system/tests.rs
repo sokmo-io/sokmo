@@ -5215,6 +5215,7 @@ mod protected {
         position(&host.calls.take(), "try-reload-or-restart app-1-web.service");
         assert!(crate::loads_php(&["site", "release", "1", "x", "migrate"]));
         assert!(crate::loads_php(&["unit", "1", "reload", "web"]));
+        assert!(crate::loads_php(&["unit", "1", "refresh", "web"]));
         assert!(!crate::loads_php(&["unit", "1", "stop", "web"]));
         assert!(!crate::loads_php(&["unit", "1", "restart", "workers"]));
         Ok(())

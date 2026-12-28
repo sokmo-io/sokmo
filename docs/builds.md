@@ -47,6 +47,10 @@ For a PHP app, **Run migrations and optimize** runs `php artisan migrate`, `php 
 name it. When one of the last two fails, `php artisan migrate` had ended well, and what it changed in the database
 stays.
 
+PHP gets the new release before your visitors do, so the first ones do not wait while it is compiled. After the deploy PHP
+goes on as it is. It reloads only when it has to, such as when its memory for code gets full or its settings changed, and
+the log says why. This needs sokmo-agent 0.19.0.
+
 A server builds one site at a time. The next one waits, and its page says for whom. When you push again while a build
 waits, it takes the newest commit. When a build runs already, it goes on, and the newest push comes after it. A build that
 you started yourself keeps its commit, and a push waits behind it. When you choose another branch for the site, a push to

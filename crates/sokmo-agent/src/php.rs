@@ -785,6 +785,7 @@ fn is_held(file: &File) -> Result<bool> {
     Ok(holder.l_type != libc::F_UNLCK as libc::c_short)
 }
 
+pub mod cache;
 pub mod extensions;
 mod said;
 

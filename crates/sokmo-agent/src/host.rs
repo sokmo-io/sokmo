@@ -181,6 +181,11 @@ pub trait Host {
         fastcgi::fpm_status(socket, owner, limit)
     }
 
+    /// What a script of the agent says in a site's PHP-FPM. See [`fastcgi::script`].
+    fn php_script(&self, socket: &str, path: &str, values: &[(&str, &str)], limit: Duration) -> Result<String> {
+        fastcgi::script(socket, path, values, limit)
+    }
+
     /// What the Redis of a site answers to these commands, on one connection. See [`client::ask`].
     fn redis(&self, socket: &str, owner: u32, commands: &[&[&str]], limit: Duration) -> Result<Vec<Reply>> {
         client::ask(socket, owner, commands, limit)

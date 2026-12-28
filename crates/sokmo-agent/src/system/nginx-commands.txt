@@ -113,6 +113,7 @@ write /etc/sokmo-guard.nft
 write /run/app-2_trial.conf
 write /run/app-2-trial.conf
 write /var/lib/sokmo/sites/2.changing
+write /var/lib/sokmo/sites/2.given
 write /var/lib/sokmo/sites/2.deploying
 write /var/lib/sokmo/sites/2.keys-version
 write /var/lib/sokmo/sites/2.began
@@ -148,6 +149,7 @@ write /etc/sokmo-guard.nft
 write /run/app-1_trial.conf
 write /run/app-1-trial.conf
 write /var/lib/sokmo/sites/1.changing
+write /var/lib/sokmo/sites/1.given
 write /var/lib/sokmo/sites/1.deploying
 write /var/lib/sokmo/sites/1.keys-version
 write /var/lib/sokmo/sites/1.began
@@ -262,6 +264,7 @@ write /etc/sokmo-guard.nft
 write /run/app-2_trial.conf
 write /run/app-2-trial.conf
 write /var/lib/sokmo/sites/2.changing
+write /var/lib/sokmo/sites/2.given
 write /var/lib/sokmo/sites/2.deploying
 write /var/lib/sokmo/sites/2.keys-version
 write /var/lib/sokmo/sites/2.began
@@ -299,6 +302,7 @@ write /etc/sokmo-guard.nft
 write /run/app-1_trial.conf
 write /run/app-1-trial.conf
 write /var/lib/sokmo/sites/1.changing
+write /var/lib/sokmo/sites/1.given
 write /var/lib/sokmo/sites/1.deploying
 write /var/lib/sokmo/sites/1.keys-version
 write /var/lib/sokmo/sites/1.began

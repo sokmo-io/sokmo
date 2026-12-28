@@ -127,6 +127,11 @@ pub fn unloaded(id: u64) -> String {
     format!("{DIR}/{id}.unloaded")
 }
 
+/// The releases that the running PHP was given since its last reload. See [`crate::change::handover`].
+pub fn given(id: u64) -> String {
+    format!("{DIR}/{id}.given")
+}
+
 /// The Redis of the site, when it has one. See [`crate::redis`].
 pub fn redis_path(id: u64) -> String {
     format!("{DIR}/{id}.redis")

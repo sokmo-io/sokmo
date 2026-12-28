@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use sokmo_engine::agent::SITE_ANSWER_AGENT;
 use sokmo_engine::database::DatabaseKind;
+use sokmo_engine::php::cache::KEEPS_PHP_AGENT;
 use sokmo_engine::{
     Cause, DeployOptions, DeployOutcome, DeployPlan, DomainProblem, HealthChecker, HealthError, HealthResponse,
     Release as EngineRelease, RollbackOutcome, RollbackPlan, run_deploy, run_rollback,
@@ -272,6 +273,7 @@ async fn options(
     DeployOptions {
         ask_app,
         try_release: actions::deployments::tries_first(server, site),
+        keeps_php: actions::log_sources::has_agent(server, KEEPS_PHP_AGENT),
         domain_elsewhere,
         postgres_here: site.database == "local" && site.database_program() == DatabaseKind::Postgresql,
         before_live,

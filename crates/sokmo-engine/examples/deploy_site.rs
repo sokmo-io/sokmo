@@ -6,7 +6,7 @@
 //! `write-env <site.json>` and `environment <site.json>` with the new `.env` on standard input. The
 //! last one also makes the running site use it. `replace-env <site.json> <old .env>` writes only over that
 //! one, as the page Tuning does. With `SOKMO_TRY_RELEASE=1`, a release is tried beside the
-//! live one first.
+//! live one first, and with `SOKMO_KEEPS_PHP=1` too, PHP reloads only when it has to.
 
 use std::io::Read;
 use std::process::ExitCode;
@@ -43,6 +43,7 @@ async fn main() -> Result<ExitCode, Failure> {
     // Only an agent that can may be asked for it.
     let mut options = DeployOptions {
         try_release: std::env::var_os("SOKMO_TRY_RELEASE").is_some(),
+        keeps_php: std::env::var_os("SOKMO_KEEPS_PHP").is_some(),
         before_live: std::env::var("SOKMO_BEFORE_LIVE").ok(),
         after_live: std::env::var("SOKMO_AFTER_LIVE").ok(),
         ..DeployOptions::default()

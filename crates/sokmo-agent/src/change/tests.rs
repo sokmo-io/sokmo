@@ -1052,10 +1052,13 @@ fn a_deploy_keeps_a_change_away_until_it_ends() {
     };
     with_unit(&server, 1, "restart", "workers", slow).unwrap_err();
     busy(&server);
-    // A rollback checks the health after its reload, and can still go back.
-    with_unit(&server, 1, "reload", "web", || Ok(())).unwrap();
-    assert!((31..=40).contains(&ends_in(&server)));
-    busy(&server);
+    // A rollback checks the health after its reload, and can still go back. A deploy ends with the other one.
+    for last in ["reload", "refresh"] {
+        with_unit(&server, 1, "restart", "workers", || Ok(())).unwrap();
+        with_unit(&server, 1, last, "web", || Ok(())).unwrap();
+        assert!((31..=40).contains(&ends_in(&server)), "{last}");
+        busy(&server);
+    }
     // Without a deploy, after one, after one that lost its connection, and with a clock that was set
     // back: a restart or reload does not begin one.
     server.files.borrow_mut().remove(&registry::deploying(1));

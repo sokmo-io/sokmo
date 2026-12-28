@@ -25,6 +25,10 @@ line, the page keeps the explanation and links to the start of the step ([#923](
 **Calmer Settings of a site.** The card at the side that repeated the page is gone, each setting takes one line, and
 the fields stand side by side. Notifications lost its side card too ([#224](https://github.com/sokmo-io/sokmo/issues/224)).
 
+**Visitors of a Laravel site no longer wait at a deploy.** PHP gets a new release before your visitors do, and after the
+deploy it reloads only when it has to. Before, it compiled the release twice while they waited. The log of a deploy says
+whether PHP reloaded, and why. It needs sokmo-agent 0.19.0 ([#1108](https://github.com/sokmo-io/sokmo/issues/1108)).
+
 **A project in the Diary no longer leads to a site with the same name.** Old deploys still lead to the site
 when their own record is gone ([#1024](https://github.com/sokmo-io/sokmo/issues/1024)).
 
@@ -2467,6 +2471,14 @@ and jobs stay. `redis status` says how much it holds and how many jobs wait.
   disk keeps nothing. The report and the log say for both kinds whether they were used, or why not (`php_packages`,
   `frontend_packages`). A request with `fresh` uses nothing that is kept. With pnpm, Yarn, Bun or an own install command
   everything is as before.
+- **A PHP site has its new release ready before the switch** ([#1108](https://github.com/sokmo-io/sokmo/issues/1108)). After
+  a good trial, `site try` asks the PHP that visitors use for the health page of the new release, and lets it compile
+  the files that visitors use now. It asks one question at a time, and only while half of the processes are free. When
+  that fails, the deploy goes on as before. A site with APCu or `opcache.preload` is not asked. When PHP knew the folder
+  from before, it reloads first, and `site try` fails when it cannot.
+- New command `unit <id> refresh web` for the end of a deploy: PHP goes on, or it reloads and says why. It reloads when it
+  did not get the release first, when it started again, when its settings, files or version changed, when its OPcache has
+  too little room, and whenever the agent is not sure. `unit <id> reload web` is as before.
 - On a server with 2 GB of memory or less, the build script of a frontend begins with settings that need about a fifth
   less memory and a tenth more time. A value that the app or the build command sets counts more.
 
