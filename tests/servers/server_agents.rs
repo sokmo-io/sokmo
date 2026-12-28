@@ -1,7 +1,7 @@
 use crate::support;
 
 use app::jobs::{SetUpSite, SwitchServerAgent};
-use app::models::{DaemonKind, Server, SetupStatus, Site, TeamRole};
+use app::models::{AuditLog, DaemonKind, Server, SetupStatus, Site, TeamRole};
 use app::services::remote::Remote;
 use app::services::ssh_keys;
 use laravel::model::{create, update};
@@ -35,6 +35,10 @@ async fn only_managers_can_queue_the_switch(app: Application) -> laravel::Result
         json!({"action":"server.agent","result":"queued","target":server.name}),
     )
     .await;
+    let entry = AuditLog::first_where(AuditLog::action.eq("server.agent"))
+        .await?
+        .or_abort(404)?;
+    assert_eq!(entry.meta.unwrap()["server_id"], server.id);
     Ok(())
 }
 
@@ -90,6 +94,10 @@ async fn switches_only_after_registering_existing_sites(app: Application) -> lar
     assert_eq!(history[1].script, "sudo -n /usr/sbin/sokmo-agent version");
     let spec: sokmo_engine::agent::SiteSpec = serde_json::from_slice(history[2].stdin.as_ref().unwrap())?;
     assert_eq!(spec.owner, site.public_id.to_string());
+    let entry = AuditLog::first_where(AuditLog::action.eq("server.agent"))
+        .await?
+        .or_abort(404)?;
+    assert_eq!(entry.meta.unwrap()["server_id"], server.id);
     Ok(())
 }
 

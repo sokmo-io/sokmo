@@ -1,10 +1,11 @@
 use laravel::model::{BelongsTo, create, model};
 use laravel::prelude::*;
+use laravel::str::Uuid;
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::models::{Team, User};
+use crate::models::{Server, Team, User};
 use crate::support::writes::once;
 
 /// One line of the team's diary: who did what to which target, and how it ended...
@@ -38,13 +39,42 @@ pub enum ActorType {
 /// target, also while an update runs, so nobody reads or finds it.
 pub const ABOUT_THE_PERSON: [&str; 4] = ["two_factor.enable", "two_factor.disable", "login", "sessions.revoke"];
 
+pub(crate) enum ServerKey {
+    Id(u64),
+    PublicId(Uuid),
+    Name,
+}
+
 impl AuditLog {
+    /// Older entries use `server` for the public ID. An unreadable ID must never fall back to a name.
+    pub(crate) fn server_key(&self) -> Option<ServerKey> {
+        let meta = self.meta.as_ref();
+        let field = |key: &str| meta?.get(key).filter(|value| !value.is_null());
+        match field("server_id").or_else(|| field("server")) {
+            Some(Value::String(id)) => id.parse().ok().map(ServerKey::PublicId),
+            Some(number) => number.as_u64().map(ServerKey::Id),
+            None => Some(ServerKey::Name),
+        }
+    }
+
     pub fn shown_target(&self) -> &str {
         if self.actor_type == ActorType::User && ABOUT_THE_PERSON.contains(&self.action.as_str()) {
             ""
         } else {
             &self.target
         }
+    }
+
+    pub async fn on_server(
+        user: &User,
+        server: &Server,
+        action: &str,
+        result: &str,
+        meta: Option<Value>,
+    ) -> laravel::Result<AuditLog> {
+        let mut meta = meta.unwrap_or_default();
+        meta["server_id"] = server.id.into();
+        Self::for_team(user, server.team_id, action, &server.name, result, Some(meta)).await
     }
 
     /// Records something a signed-in user did in the panel...

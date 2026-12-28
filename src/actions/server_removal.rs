@@ -88,7 +88,7 @@ pub async fn remove(
         let count = sites.len();
         let open = Box::pin(forget(user, &servers, sites, logins)).await?;
         let meta = (count > 0).then(|| json!({"panel_only": true, "sites": count}));
-        AuditLog::for_team(user, server.team_id, "server.delete", &server.name, "succeeded", meta).await?;
+        AuditLog::on_server(user, &server, "server.delete", "succeeded", meta).await?;
         server.delete().await?;
         Ok((count, open))
     })

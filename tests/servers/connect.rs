@@ -889,7 +889,10 @@ async fn claiming_a_reported_key_verifies_access_on_this_server_only(app: Applic
         (row.target.as_str(), row.actor_name.as_str()),
         ("node1", user.name.as_str())
     );
-    assert_eq!(row.meta, Some(json!({"key":"dev@laptop","fingerprint":OWNER_FP})));
+    assert_eq!(
+        row.meta,
+        Some(json!({"server_id":server.id,"key":"dev@laptop","fingerprint":OWNER_FP}))
+    );
     assert!(runner.history().is_empty());
     app.get(&path)
         .acting_as(&user)
@@ -1139,7 +1142,10 @@ async fn owner_can_add_a_saved_or_new_key_then_start_without_console_access(app:
             .first_or_fail()
             .await?;
         assert_eq!(entry.target, server.name);
-        assert_eq!(entry.meta, Some(json!({"key":"MacBook","fingerprint":OWNER_FP})));
+        assert_eq!(
+            entry.meta,
+            Some(json!({"server_id":server.id,"key":"MacBook","fingerprint":OWNER_FP}))
+        );
         app.post(format!("{path}/root-keys"))
             .signed_in_as(&user)
             .json(json!({"ssh_key_id":key.public_id}))

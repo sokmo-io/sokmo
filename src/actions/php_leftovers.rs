@@ -135,7 +135,7 @@ pub async fn remove(user: &User, site: &Site) -> laravel::Result<()> {
         })
         .await?;
         let meta = json!({ "version": version, "site": site.domain });
-        AuditLog::for_team(user, server.team_id, ACTION, &server.name, "started", Some(meta)).await?;
+        AuditLog::on_server(user, &server, ACTION, "started", Some(meta)).await?;
         Ok(Some(change.id))
     })
     .await?;
@@ -291,7 +291,7 @@ async fn over(id: u64, reason: Option<String>) -> laravel::Result<Next> {
         let server = Server::find_or_fail(site.server_id).await?;
         let version = change.to_version.clone();
         let mut log = change.log.0.clone();
-        let mut meta = json!({ "version": version, "site": site.domain });
+        let mut meta = json!({ "server_id": server.id, "version": version, "site": site.domain });
         let (state, result) = match &reason {
             None => {
                 log.push(PhpLine::new(

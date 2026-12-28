@@ -148,7 +148,7 @@ impl ProvisionServer {
             outcome
         };
         let (result, meta) = match &outcome {
-            ProvisionOutcome::Succeeded => ("succeeded", json!({})),
+            ProvisionOutcome::Succeeded => ("succeeded", json!({ "server_id": server.id })),
             ProvisionOutcome::Failed { position, step, reason } => {
                 sink.fail_unstarted(i16::from(*position), reason).await?;
                 if let Some(programs) = found_programs::met_by_setup(reason) {
@@ -169,7 +169,10 @@ impl ProvisionServer {
                     provision_error: (!asks).then_some(reason.as_str()),
                 })
                 .await?;
-                ("failed", json!({ "step": step, "reason": reason }))
+                (
+                    "failed",
+                    json!({ "server_id": server.id, "step": step, "reason": reason }),
+                )
             }
         };
 

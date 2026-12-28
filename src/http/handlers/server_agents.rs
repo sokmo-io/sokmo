@@ -27,7 +27,7 @@ pub async fn store(Authenticated(user): Authenticated<User>, server: Server) -> 
             agent_error: None::<String>,
         })
         .await?;
-        AuditLog::user(&user, "server.agent", &locked.name, "queued", None).await?;
+        AuditLog::on_server(&user, &locked, "server.agent", "queued", None).await?;
         SwitchServerAgent::new(locked).dispatch().await?;
         Ok(())
     })

@@ -72,10 +72,10 @@ pub async fn store(
         if verified {
             mark_verified(&mut current, &key.fingerprint).await?;
         }
-        AuditLog::user(
+        AuditLog::on_server(
             &user,
+            &current,
             "server.root_key.add",
-            &current.name,
             if verified { "succeeded" } else { "failed" },
             Some(json!({ "key": key.name, "fingerprint": key.fingerprint })),
         )
@@ -131,7 +131,7 @@ pub mod claims {
                 .await?;
                 mark_verified(&mut current, &found.fingerprint).await?;
                 let meta = json!({ "key": found.name(&current), "fingerprint": found.fingerprint });
-                AuditLog::user(&user, "server.root_key.claim", &current.name, "succeeded", Some(meta)).await?;
+                AuditLog::on_server(&user, &current, "server.root_key.claim", "succeeded", Some(meta)).await?;
             }
             Ok(())
         })

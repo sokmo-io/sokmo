@@ -753,7 +753,13 @@ async fn fail(
     Ok(None)
 }
 
-async fn record(pair: &ServerPair, database: &Server, result: &str, meta: serde_json::Value) -> laravel::Result<()> {
+async fn record(
+    pair: &ServerPair,
+    database: &Server,
+    result: &str,
+    mut meta: serde_json::Value,
+) -> laravel::Result<()> {
+    meta["server_id"] = json!(database.id);
     create!(AuditLog {
         team_id: pair.team_id,
         actor_type: ActorType::Sokmo,

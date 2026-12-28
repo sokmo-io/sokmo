@@ -94,15 +94,7 @@ pub async fn change(user: &User, server: &Server, wanted: Wanted<'_>) -> laravel
         })
         .await?;
         let meta = json!({ "from": row.version, "to": to });
-        AuditLog::for_team(
-            user,
-            server.team_id,
-            "server.composer",
-            &server.name,
-            "started",
-            Some(meta),
-        )
-        .await?;
+        AuditLog::on_server(user, &server, "server.composer", "started", Some(meta)).await?;
         ChangeComposer { server_id: server.id }.dispatch().await?;
         Ok(())
     })

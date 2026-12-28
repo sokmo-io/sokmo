@@ -57,10 +57,10 @@ pub async fn store(
             host_key_trusted_at: Some(laravel::now().timestamp()),
         })
         .await?;
-        AuditLog::user(
+        AuditLog::on_server(
             &user,
+            &current,
             "server.host_key.pin",
-            &current.name,
             "succeeded",
             Some(json!({"fingerprint":input.fingerprint})),
         )
@@ -87,10 +87,10 @@ pub async fn destroy(Authenticated(user): Authenticated<User>, mut server: Serve
     })
     .await?;
 
-    AuditLog::user(
+    AuditLog::on_server(
         &user,
+        &server,
         "server.host_key.reset",
-        &server.name,
         "succeeded",
         Some(json!({ "previous_fingerprint": previous })),
     )

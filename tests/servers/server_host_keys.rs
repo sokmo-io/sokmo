@@ -275,7 +275,10 @@ async fn resetting_requires_verification_again(app: Application) -> laravel::Res
         .await?
         .or_abort(404)?;
     assert_eq!(audit.target, server.name);
-    assert_eq!(audit.meta, Some(json!({ "previous_fingerprint": old_fingerprint })));
+    assert_eq!(
+        audit.meta,
+        Some(json!({ "server_id": server.id, "previous_fingerprint": old_fingerprint }))
+    );
 
     let ssh = FakeSsh::new(&host_key());
     assert!(ssh.remote().connect(&reset).await.is_err());

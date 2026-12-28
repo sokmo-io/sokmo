@@ -183,7 +183,7 @@ async fn save(user: &User, input: &NewDroplet, place: &Place, size: &SizeOption)
         server_pairs::take_place(pair, &server).await?;
     }
     if let Some((old, _)) = failed {
-        AuditLog::user(user, "server.delete", &old.name, "succeeded", None).await?;
+        AuditLog::on_server(user, &old, "server.delete", "succeeded", None).await?;
         old.delete().await?;
     }
     Ok(server)
@@ -639,8 +639,9 @@ async fn fail(
     Ok(None)
 }
 
-async fn record(droplet: &Droplet, result: &str, meta: serde_json::Value) -> laravel::Result<()> {
+async fn record(droplet: &Droplet, result: &str, mut meta: serde_json::Value) -> laravel::Result<()> {
     let server = Server::find_or_fail(droplet.server_id).await?;
+    meta["server"] = json!(server.public_id);
     create!(AuditLog {
         team_id: droplet.team_id,
         actor_type: ActorType::Sokmo,

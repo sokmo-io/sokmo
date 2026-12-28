@@ -410,7 +410,7 @@ pub async fn look_for_sign_in(user: &User, server: &Server, remote: &dyn Remote)
         }
         let name = current.name.clone();
         start(current, false).await?;
-        let meta = json!({ "console_access": false });
+        let meta = json!({ "server_id": server.id, "console_access": false });
         AuditLog::user(user, "server.provision", &name, "queued", Some(meta)).await?;
         Ok(())
     })

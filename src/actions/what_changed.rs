@@ -11,7 +11,7 @@ use serde_json::Value;
 
 use crate::actions::server_changes;
 use crate::models::{
-    ActorType, AuditLog, Deployment, DeploymentStatus, DomainChangeState, HealthCheck, Server, ServerChange,
+    ActorType, AuditLog, Deployment, DeploymentStatus, DomainChangeState, HealthCheck, Server, ServerChange, ServerKey,
     ServerMetric, Site, SiteDomainChange, SiteStatus, short_sha,
 };
 use crate::notifications::SiteMonitor;
@@ -181,25 +181,38 @@ pub(super) async fn entries_of(site: &Site) -> laravel::Result<db::Condition> {
         | (db::raw!("meta->>'site_id' IS NULL") & AuditLog::target.is_in(names_of(site).await?)))
 }
 
-/// Two servers of a team can have one name, so the id decides when the entry holds one.
-fn is_about(entry: &AuditLog, server: &Server) -> bool {
-    let meta = |key: &str| entry.meta.as_ref().and_then(|meta| meta.get(key));
-    let id = meta("server").and_then(Value::as_str);
-    let number = meta("server_id").and_then(Value::as_u64);
-    ON_THE_SERVER.contains(&entry.action.as_str())
-        && server.name == entry.target
-        && id.is_none_or(|id| id == server.public_id.to_string())
-        && number.is_none_or(|number| number == server.id)
+/// A name alone counts only when no other server of the team has it.
+fn entries_on(server: &Server) -> db::Condition {
+    let id = server.id.to_string();
+    let public = server.public_id.to_string();
+    let other = Server::query()
+        .filter(Server::team_id.eq(server.team_id) & Server::name.eq(&server.name) & Server::id.ne(server.id));
+    let identified = db::raw!("COALESCE(meta->>'server_id', meta->>'server') IN ({id}, {public})");
+    let no_id = db::raw!("meta->>'server_id' IS NULL AND meta->>'server' IS NULL");
+    identified | (no_id & AuditLog::target.eq(&server.name) & !db::exists(other))
+}
+
+fn server_of(entry: &AuditLog, servers: &[Server]) -> Option<Uuid> {
+    if !ON_THE_SERVER.contains(&entry.action.as_str()) {
+        return None;
+    }
+    let key = entry.server_key()?;
+    let server = servers.iter().find(|server| match key {
+        ServerKey::Id(id) => server.id == id,
+        ServerKey::PublicId(id) => server.public_id == id,
+        ServerKey::Name => server.name == entry.target,
+    })?;
+    Some(server.public_id)
 }
 
 async fn diary(site: &Site, servers: &[Server], since: Timestamp) -> laravel::Result<Vec<Change>> {
     let of_the_site = entries_of(site).await?;
-    let names: Vec<&str> = servers.iter().map(|server| server.name.as_str()).collect();
+    let on_the_servers = db::any(servers.iter().map(entries_on));
     let mut entries = AuditLog::query()
         .filter(AuditLog::team_id.eq(site.team_id))
         .filter(
             (of_the_site & AuditLog::action.is_in(ON_THE_SITE))
-                | (AuditLog::target.is_in(names) & AuditLog::action.is_in(ON_THE_SERVER)),
+                | (on_the_servers & AuditLog::action.is_in(ON_THE_SERVER)),
         )
         .filter(AuditLog::created_at.ge(since.minus(HOURS.hours())))
         .filter(AuditLog::created_at.le(since.plus(LATE_MINUTES.minutes())))
@@ -209,16 +222,14 @@ async fn diary(site: &Site, servers: &[Server], since: Timestamp) -> laravel::Re
         .get()
         .await?;
     entries.reverse();
-    entries.retain(|entry| {
-        !ON_THE_SERVER.contains(&entry.action.as_str()) || servers.iter().any(|server| is_about(entry, server))
-    });
     let deployments = deployments(site, &entries).await?;
 
     // What somebody asked for, until the entry that says how it ended.
-    let mut asked: HashMap<(&str, Option<u64>), &AuditLog> = HashMap::new();
+    let mut asked = HashMap::new();
     let mut changes = Vec::new();
     for entry in &entries {
-        let key = (about(&entry.action), deployment_id(entry));
+        let server = server_of(entry, servers);
+        let key = (about(&entry.action), deployment_id(entry), server);
         if matches!(entry.result.as_str(), "queued" | "started") || entry.action == "set_env" {
             // The app may have restarted before the entry of an AI agent's own call was saved.
             if entry.created_at <= since || entry.action == "set_env" {
@@ -234,15 +245,11 @@ async fn diary(site: &Site, servers: &[Server], since: Timestamp) -> laravel::Re
         } else {
             continue;
         };
-        let server = servers
-            .iter()
-            .find(|server| is_about(entry, server))
-            .map(|server| server.public_id);
         changes.extend(change(entry, request, at, since, &deployments).map(|change| Change { server, ..change }));
     }
     // Still at work when the checks began to fail.
-    for entry in asked.into_values().filter(|entry| entry.created_at <= since) {
-        changes.extend(under_way(entry, &deployments));
+    for ((_, _, server), entry) in asked.into_iter().filter(|(_, entry)| entry.created_at <= since) {
+        changes.extend(under_way(entry, &deployments, server));
     }
     Ok(changes)
 }
@@ -253,7 +260,10 @@ async fn servers(site: &Site) -> laravel::Result<Vec<Server>> {
         .into_iter()
         .flatten()
         .collect();
-    Server::query().filter(Server::id.is_in(ids)).get().await
+    Server::query()
+        .filter(Server::team_id.eq(site.team_id) & Server::id.is_in(ids))
+        .get()
+        .await
 }
 
 /// What two entries of one change have in common.
@@ -514,7 +524,7 @@ fn other(entry: &AuditLog) -> Option<(ChangeKind, String, Option<String>)> {
 }
 
 /// A change somebody asked for that had not ended when the checks began to fail.
-fn under_way(entry: &AuditLog, deployments: &HashMap<u64, Deployment>) -> Option<Change> {
+fn under_way(entry: &AuditLog, deployments: &HashMap<u64, Deployment>, server: Option<Uuid>) -> Option<Change> {
     let deployment = deployment_id(entry).and_then(|id| deployments.get(&id));
     let (kind, what) = match entry.action.as_str() {
         "deploy" | "rollback" => {
@@ -544,7 +554,7 @@ fn under_way(entry: &AuditLog, deployments: &HashMap<u64, Deployment>) -> Option
         at: entry.created_at,
         good_minutes: None,
         deployment: deployment.map(|deployment| deployment.public_id),
-        server: None,
+        server,
     })
 }
 
