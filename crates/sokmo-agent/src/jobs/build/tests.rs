@@ -272,6 +272,8 @@ impl Host for Machine {
             return Ok(self.mark.borrow().clone());
         }
         Ok(match path.strip_prefix(GROUP) {
+            // A step says with this file that the kernel ended it.
+            Some("/memory.events") if self.dir.path().join("killed").exists() => Some("oom 1\noom_kill 1\n".into()),
             Some("/memory.events") => Some(self.events.get().into()),
             Some("/memory.current") => Some(format!("{}\n", 300 * MIB)),
             Some("/memory.stat") => Some(format!("anon 1\ninactive_file {}\nactive_file {MIB}\n", 99 * MIB)),
@@ -285,6 +287,9 @@ impl Host for Machine {
         self.inputs
             .borrow_mut()
             .push(String::from_utf8(input.to_vec()).unwrap());
+        if let Some(code) = self.refused(&format!("{program} {}", args.join(" ")))? {
+            return Ok(Some(code));
+        }
         if self.app.get() {
             return self.run_really(args, input, hear);
         }
@@ -315,6 +320,13 @@ impl Host for Machine {
             self.inputs
                 .borrow_mut()
                 .push(String::from_utf8(input.to_vec()).unwrap());
+        }
+        if program == "/usr/bin/chown" {
+            self.refused(&format!("{program} {}", args.join(" ")))?;
+        }
+        if args == ["stop", SLICE] {
+            // The kernel counts for the group, which goes with it.
+            let _ = fs::remove_file(self.dir.path().join("killed"));
         }
         Ok(match (program, args[0]) {
             ("/usr/bin/getent", _) => self.user.borrow().clone(),

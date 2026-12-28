@@ -11,11 +11,11 @@ use std::time::Instant;
 
 use anyhow::Result;
 use sokmo_engine::build::{Frontend, Packages};
-use sokmo_engine::job::JobProblem;
+use sokmo_engine::job::{JobProblem, readable_line};
 
 use super::{GET, INSTALL_ENDS, KEPT, MANAGER, install_problem, with_node};
 use crate::host::Host;
-use crate::jobs::build::installed::files::lock::are_there;
+use crate::jobs::build::installed::files::lock::missing;
 use crate::jobs::build::installed::files::{self, NpmApp};
 use crate::jobs::build::installed::steps::Start;
 use crate::jobs::build::installed::{NOT_UNPACKED, PACKED, Part, move_into};
@@ -26,6 +26,11 @@ use crate::jobs::build::{APP, make_for_builds, out_of_memory, text_of};
 /// Goes with its step. In an install of before, scripts of packages could write to what npm keeps, and nothing
 /// says what npm itself has to be. All other packages have a sum in the lock file.
 const OWN_CACHE: &str = "/tmp/npm";
+
+/// For a script that works only while npm installs. The panel takes `npm ci` alone for its own command, and does not
+/// save it. With the option, scripts run one after another, and the log has what they say.
+const OTHER_WAY: &str = "A script of a package failed. If \"npm ci\" works on your computer, open Settings, Build, and \
+     write \"npm ci --foreground-scripts\" for the JavaScript packages. Then npm runs the scripts while it installs.";
 
 /// The step that installs the packages, whichever way it goes.
 pub(super) struct Install<'a, H> {
@@ -75,7 +80,7 @@ impl<H: Host> Running<'_, '_, H> {
         if let Start::Unpack(packed) = &start {
             let ended = self.unpack(install, text_of(packed))?;
             if self.unpacked(Part::Frontend, &ended) && ended.code == Some(0) {
-                return self.scripts(install, ended, &npm.scripts).map(Some);
+                return self.scripts(install, ended, &npm.scripts, true).map(Some);
             }
             if self.is_the_end(&ended)? {
                 return Ok(Some(ended));
@@ -88,14 +93,16 @@ impl<H: Host> Running<'_, '_, H> {
         let ended = self.install_alone(install, &npm)?;
         if ended.code == Some(0) {
             let alone = place.folder.join("alone");
-            if are_there(&alone, &npm.expected) {
-                let around = (install.tools, place, install.begun);
-                self.pack_installed(Part::Frontend, npm.wanted, &alone, around)?;
-            } else {
-                self.not_kept("an optional one could not be installed");
+            match missing(&alone, &npm.expected) {
+                Ok(None) => {
+                    let around = (install.tools, place, install.begun);
+                    self.pack_installed(Part::Frontend, npm.wanted, &alone, around)?;
+                }
+                Ok(Some(place)) => self.not_kept(&format!("npm did not install {}", readable_line(place))),
+                Err(error) => self.not_kept(&format!("the agent could not look at all of them: {error}")),
             }
             move_into(&place.folder.join("app"), &alone.join(Part::Frontend.folder()))?;
-            return self.scripts(install, ended, &npm.scripts).map(Some);
+            return self.scripts(install, ended, &npm.scripts, false).map(Some);
         }
         if self.is_the_end(&ended)? {
             return Ok(Some(ended));
@@ -148,7 +155,7 @@ npm ci --ignore-scripts </dev/null || exit 1"
 
     /// Runs the scripts of packages, after a step that went well. When one fails, the build ends: it can have changed
     /// files of the app, and a second try would not begin with the code of the commit.
-    fn scripts(&mut self, install: &Install<'_, H>, ended: Ended, names: &[String]) -> Result<Ended> {
+    fn scripts(&mut self, install: &Install<'_, H>, ended: Ended, names: &[String], are_kept: bool) -> Result<Ended> {
         if names.is_empty() {
             return Ok(ended);
         }
@@ -161,9 +168,12 @@ npm ci --ignore-scripts </dev/null || exit 1"
         step.environment.retain(|value| !value.starts_with("npm_config_cache="));
         step.environment.push(format!("npm_config_cache={OWN_CACHE}"));
         let ended = self.step_since(install.begun, &step, place.sandbox, place.watch, &[])?;
-        if ended.code != Some(0) {
+        if ended.code != Some(0) && are_kept {
             // The packages can be the reason, so the next build gets new ones.
             place.installed.forget(Part::Frontend)?;
+        }
+        if ended.code != Some(0) && !self.is_the_end(&ended)? {
+            self.say(OTHER_WAY);
         }
         Ok(ended)
     }

@@ -1,14 +1,18 @@
 //! What the lock file of npm says: which packages have scripts, and which of them belong on this server.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::{Component, Path};
+use std::{fs, io};
 
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use sokmo_engine::build::Packages;
 
 use super::is_web_address;
+use crate::jobs::build::there;
+
+/// The longest place of a package, in bytes. [`PackageLock::find`] looks in each folder on the way up.
+const LONGEST: usize = 1000;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -33,7 +37,8 @@ struct Locked {
     optional_dependencies: BTreeMap<String, IgnoredAny>,
     peer_dependencies: BTreeMap<String, IgnoredAny>,
     /// Only the app itself has them here.
-    dev_dependencies: BTreeMap<String, IgnoredAny>,
+    #[serde(rename = "devDependencies")]
+    for_development: BTreeMap<String, IgnoredAny>,
     /// npm changed the package with a file of the app.
     patched: Option<IgnoredAny>,
     npm_extension_applied: Option<IgnoredAny>,
@@ -61,10 +66,8 @@ impl PackageLock {
             if !package.in_bundle && !(is_fixed && from.is_none_or(is_web_address)) {
                 return Err(Packages::Unclear);
             }
-            if !Path::new(place)
-                .components()
-                .all(|part| matches!(part, Component::Normal(_)))
-            {
+            let mut parts = Path::new(place).components();
+            if place.len() > LONGEST || !parts.all(|part| matches!(part, Component::Normal(_))) {
                 return Err(Packages::Unclear);
             }
             if !package.has_install_script || !package.is_for_here() {
@@ -95,7 +98,7 @@ impl PackageLock {
                 &package.dependencies,
                 &package.optional_dependencies,
                 &package.peer_dependencies,
-                &package.dev_dependencies,
+                &package.for_development,
             ];
             for name in names.into_iter().flat_map(BTreeMap::keys) {
                 if let Some(next) = self.find(place, name)
@@ -127,11 +130,14 @@ impl PackageLock {
     }
 }
 
-/// Whether all of them are in this folder.
-pub fn are_there(folder: &Path, expected: &[String]) -> bool {
-    expected
-        .iter()
-        .all(|place| fs::symlink_metadata(folder.join(place).join("package.json")).is_ok())
+/// The first of them that is not in this folder.
+pub fn missing<'a>(folder: &Path, expected: &'a [String]) -> io::Result<Option<&'a str>> {
+    for place in expected {
+        if there(fs::symlink_metadata(folder.join(place).join("package.json")))?.is_none() {
+            return Ok(Some(place));
+        }
+    }
+    Ok(None)
 }
 
 impl Locked {
@@ -174,5 +180,30 @@ fn is_package_name(name: &str) -> bool {
             .split_once('/')
             .is_some_and(|(scope, name)| part(scope) && part(name)),
         None => part(name),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The largest file that is read was measured with this size. After a new field, measure again.
+    #[test]
+    fn a_package_takes_no_more_memory_than_when_it_was_measured() {
+        assert!(size_of::<Locked>() <= 224, "{}", size_of::<Locked>());
+    }
+
+    #[test]
+    fn a_package_that_is_absent_is_not_one_that_cannot_be_looked_at() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("node_modules/a");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("package.json"), "{}").unwrap();
+        let places = ["node_modules/a", "node_modules/b"].map(String::from);
+        assert_eq!(missing(dir.path(), &places[..1]).unwrap(), None);
+        assert_eq!(missing(dir.path(), &places).unwrap(), Some("node_modules/b"));
+        // A name that no file system takes.
+        let long = [format!("node_modules/{}", "x".repeat(300))];
+        assert!(missing(dir.path(), &long).is_err());
     }
 }

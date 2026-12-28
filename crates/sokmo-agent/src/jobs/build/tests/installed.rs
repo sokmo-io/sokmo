@@ -6,7 +6,7 @@ use sokmo_engine::build::Packages;
 use sokmo_engine::build::packages::KEPT_INSTALLED;
 
 use super::super::installed::{self, Part, stays_inside};
-use super::really::lock;
+use super::really::{Refuses, lock};
 use super::*;
 
 fn packages(status: &JobStatus) -> (Packages, Packages) {
@@ -376,11 +376,150 @@ fn a_script_of_a_package_that_fails_ends_the_build() {
             "{:?}",
             machine.log()
         );
+        // `npm ci` alone is what Sokmo fills in, so the panel would not save it.
+        assert_eq!(
+            machine.said("\"npm ci --foreground-scripts\""),
+            1,
+            "{:?}",
+            machine.log()
+        );
         // Whatever the reason was, the next build does not begin with the same ones.
         assert!(machine.installed("frontend").is_empty());
         fs::remove_file(machine.fakes("no-rebuild")).unwrap();
         assert_eq!(machine.good().1, Packages::NothingKept);
         assert_eq!(machine.good(), BOTH);
+    }
+}
+
+/// Another command would need as much memory.
+#[test]
+fn a_script_of_a_package_that_had_too_little_memory_gets_no_other_advice() {
+    let machine = Machine::real();
+    fs::write(machine.fakes("no-rebuild"), "touch ../../../killed").unwrap();
+    assert_eq!(machine.deploy().problem, Some(JobProblem::MemoryLimit));
+    assert_eq!(machine.said("--foreground-scripts"), 0, "{:?}", machine.log());
+}
+
+/// The packages of the last good build had no part in it, and the site may go back to them.
+#[test]
+fn a_script_of_a_new_package_that_fails_leaves_the_old_ones() {
+    let machine = Machine::real();
+    machine.good();
+    machine.has("package-lock.json", &lock("1.0.1"));
+    fs::write(machine.fakes("no-rebuild"), "").unwrap();
+    let status = machine.deploy();
+    assert_eq!(status.problem, Some(JobProblem::FrontendPackagesFailed));
+    assert_eq!(packages(&status).1, Packages::Changed);
+    assert_eq!(machine.installed("frontend").len(), 2);
+    fs::remove_file(machine.fakes("no-rebuild")).unwrap();
+    machine.has("package-lock.json", &lock("1.0.0"));
+    assert_eq!(machine.good(), BOTH);
+}
+
+/// The packages are installed then, and the release needs nothing else.
+#[test]
+fn a_step_that_only_packs_never_ends_the_build() {
+    for (what, call, code, says) in [
+        (
+            "no owner",
+            ["/usr/bin/chown", "keep-"],
+            None,
+            "packing them failed: Resource",
+        ),
+        (
+            "no process",
+            [SYSTEMD_RUN, "keep-"],
+            None,
+            "packing them failed: Resource",
+        ),
+        ("no unit", [SYSTEMD_RUN, "keep-"], Some(226), "packing them was cut off"),
+    ] {
+        let machine = Machine::real();
+        let for_good = false;
+        machine.real.refuses.set(Some(Refuses { call, code, for_good }));
+        assert_eq!(machine.good(), FIRST, "{what}");
+        assert_eq!(machine.said(says), 2, "{what}: {:?}", machine.log());
+        assert!(machine.installed("").is_empty(), "{what}");
+        machine.real.refuses.set(None);
+        assert_eq!((machine.good(), machine.good()), (FIRST, BOTH), "{what}");
+    }
+}
+
+/// Then systemd ends this process too. Until it does, no other step starts and nothing is called a good build.
+#[test]
+fn a_stop_while_packages_are_packed_still_ends_the_build() {
+    for code in [None, Some(1)] {
+        let machine = Machine::real();
+        let call = [SYSTEMD_RUN, "keep-node_modules"];
+        let for_good = true;
+        machine.real.refuses.set(Some(Refuses { call, code, for_good }));
+        let (request, work) = machine.request(|work| work.frontend = Some(node::frontend("24")));
+        for folder in ["node", "frontend"] {
+            fs::create_dir(machine.dir.path().join(folder)).unwrap();
+        }
+        keep(&machine, machine.dir.path(), &work).unwrap();
+        let mut status = super::super::super::restore::tests::status(ID);
+        status.kind = request.work.kind();
+        let ended = machine.jobs().build(&request).run(&mut status, &work);
+        assert!(!matches!(ended, Ok(None)), "{code:?}");
+        assert!(machine.left("installed/7").is_empty() && machine.left("ready").is_empty());
+    }
+}
+
+#[test]
+fn memory_that_was_short_while_packing_is_not_why_a_later_step_fails() {
+    let machine = Machine::real();
+    // The kernel ends all of the step at once.
+    let zstd = "#!/bin/bash\ntouch ../../../killed\nkill -9 $(ps -o ppid= -p $PPID)\n";
+    fs::write(machine.fakes("zstd"), zstd).unwrap();
+    fs::set_permissions(machine.fakes("zstd"), Permissions::from_mode(0o755)).unwrap();
+    machine.real.build.set("exit 1");
+    let status = machine.deploy();
+    assert_eq!(machine.said("packing them was cut off"), 2, "{:?}", machine.log());
+    assert_eq!(status.problem, Some(JobProblem::FrontendFailed));
+    // One of the build itself still counts.
+    machine.real.build.set("touch ../../../killed; exit 1");
+    assert_eq!(machine.deploy().problem, Some(JobProblem::MemoryLimit));
+}
+
+#[test]
+fn a_step_that_never_began_used_no_kept_packages() {
+    for (part, packages_after) in [
+        ("installed/7/php-", (Packages::Unusable, Packages::Kept)),
+        ("installed/7/frontend-", (Packages::Kept, Packages::Unusable)),
+    ] {
+        let machine = Machine::real();
+        machine.good();
+        let call = [SYSTEMD_RUN, part];
+        let (code, for_good) = (Some(226), false);
+        machine.real.refuses.set(Some(Refuses { call, code, for_good }));
+        assert_eq!(machine.good(), packages_after, "{part}");
+        assert_eq!(machine.said("Used the installed packages"), 1, "{part}");
+    }
+}
+
+/// The packages are not the reason, so nobody hears of them and they stay, as long as the disk has room.
+#[test]
+fn a_step_that_is_cut_off_before_it_unpacked_says_nothing_of_kept_packages() {
+    for (memory, problem) in [(true, JobProblem::MemoryLimit), (false, JobProblem::DiskSpace)] {
+        let machine = Machine::real();
+        machine.good();
+        if memory {
+            machine.events.set("oom 1\noom_kill 1\n");
+            let call = [SYSTEMD_RUN, "installed/7/php-"];
+            let (code, for_good) = (Some(137), false);
+            machine.real.refuses.set(Some(Refuses { call, code, for_good }));
+        } else {
+            let zstd = "#!/bin/bash\necho 100 >../../../../free; sleep 0.3; exit 1\n";
+            fs::write(machine.fakes("zstd"), zstd).unwrap();
+            fs::set_permissions(machine.fakes("zstd"), Permissions::from_mode(0o755)).unwrap();
+        }
+        let status = machine.deploy();
+        assert_eq!(status.problem, Some(problem), "{:?}", machine.log());
+        assert_eq!(status.build.unwrap().php_packages, None, "{problem:?}");
+        assert_eq!(machine.said("installed packages"), 0, "{problem:?}");
+        assert_eq!(machine.installed("php").len(), if memory { 2 } else { 0 });
+        assert_eq!(machine.said("composer install"), 0, "{problem:?}");
     }
 }
 
@@ -398,7 +537,7 @@ fn packages_without_one_that_belongs_here_are_not_kept() {
     machine.has("package-lock.json", &lock.to_string());
     for _ in 0..2 {
         assert_eq!(machine.good().1, Packages::NothingKept);
-        assert_eq!(machine.said("because an optional one could not be installed"), 1);
+        assert_eq!(machine.said("because npm did not install node_modules/sharp"), 1);
         assert!(machine.installed("frontend").is_empty());
     }
     let sharp = "mkdir node_modules/sharp; echo '{}' >node_modules/sharp/package.json";

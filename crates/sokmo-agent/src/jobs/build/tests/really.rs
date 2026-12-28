@@ -15,6 +15,18 @@ pub struct App {
     pub build: Cell<&'static str>,
     /// Runs in `npm ci`, alone or in the app.
     pub install: Cell<&'static str>,
+    pub refuses: Cell<Option<Refuses>>,
+}
+
+/// A program that systemd or the server does not start.
+#[derive(Clone, Copy)]
+pub struct Refuses {
+    /// The call has both.
+    pub call: [&'static str; 2],
+    /// What systemd-run gives back. Without it, not even that one starts.
+    pub code: Option<i32>,
+    /// Nothing starts any more after it, as when somebody stops the build.
+    pub for_good: bool,
 }
 
 const NPM: &str = r#"#!/bin/bash
@@ -29,7 +41,7 @@ ci)
     . "$FAKES/after"
     case "$*" in *--ignore-scripts*) ;; *) echo ran >>node_modules/esbuild/state ;; esac ;;
 rebuild)
-    [ -f "$FAKES/no-rebuild" ] && exit 1
+    [ -f "$FAKES/no-rebuild" ] && { . "$FAKES/no-rebuild"; exit 1; }
     echo ran >>node_modules/esbuild/state ;;
 run) echo "state $(cat node_modules/esbuild/state | tr '\n' ' ')"; . "$FAKES/build" ;;
 esac
@@ -87,6 +99,21 @@ impl Machine {
             work.frontend = Some(node::frontend("24"));
             edit(work);
         })
+    }
+
+    pub fn refused(&self, call: &str) -> Result<Option<i32>> {
+        let Some(refuses) = self.real.refuses.get() else {
+            return Ok(None);
+        };
+        if !refuses.call.iter().all(|part| call.contains(part)) {
+            return Ok(None);
+        }
+        if refuses.for_good {
+            let call = ["", ""];
+            self.real.refuses.set(Some(Refuses { call, ..refuses }));
+        }
+        ensure!(refuses.code.is_some(), "Resource temporarily unavailable");
+        Ok(refuses.code)
     }
 
     pub fn run_really(&self, args: &[&str], input: &[u8], hear: Hear) -> Result<Option<i32>> {

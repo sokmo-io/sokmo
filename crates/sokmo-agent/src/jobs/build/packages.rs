@@ -12,7 +12,7 @@ use super::installed::files::{self, Composer};
 use super::installed::steps::Start;
 use super::installed::{PACKED, Part};
 use super::running::{Ended, Place, Running, Tools};
-use super::{DOWNLOAD, KEPT, text_of};
+use super::{DOWNLOAD, KEPT, out_of_memory, text_of};
 use crate::host::Host;
 
 /// The next step makes the autoloader, from the same files and faster to use.
@@ -77,7 +77,8 @@ impl<H: Host> Running<'_, '_, H> {
             step.command = shell(format!("{}\n{DOWNLOAD} {LATER}", Part::Php.unpack()));
             step.read.push((text_of(packed), PACKED.into()));
             let ended = self.step(&step, place.sandbox, place.watch, sign_in.as_bytes())?;
-            if self.unpacked(Part::Php, &ended) {
+            // Whatever Composer says after that is about the app, and the last two would come again.
+            if self.unpacked(Part::Php, &ended) || ended.code.is_none() || out_of_memory(self.build.host)?.is_some() {
                 return Ok(Some(ended));
             }
             step.read.pop();

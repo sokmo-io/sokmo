@@ -7,7 +7,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use anyhow::Result;
-use sokmo_engine::build::{BuildReport, BuildWork, BuiltRelease, INSTALL, StepTime};
+use sokmo_engine::build::{BuildReport, BuildWork, BuiltRelease, INSTALL, Packages, StepTime};
 use sokmo_engine::job::{JobProblem, JobStatus, JobStep};
 
 use super::installed::Installed;
@@ -87,6 +87,8 @@ impl Tools<'_> {
 pub(super) struct Ended {
     pub code: Option<i32>,
     pub said: String,
+    /// It said that kept packages are in their place, which its script does right after that and never else.
+    pub unpacked: bool,
 }
 
 impl<H: Host> Running<'_, '_, H> {
@@ -367,12 +369,16 @@ impl<H: Host> Running<'_, '_, H> {
             return Ok(Ended {
                 code: None,
                 said: String::new(),
+                unpacked: false,
             });
         }
         let said = RefCell::new(String::new());
+        let unpacked = Cell::new(false);
         let hear = |line: Option<&str>| match line {
             Some(line) => {
                 self.log.borrow_mut().say(line);
+                // Not from `said`, which loses its start.
+                unpacked.set(unpacked.get() || line == Packages::Kept.message());
                 let mut said = said.borrow_mut();
                 // The reasons that are known stand at the end, and all of them fit.
                 if said.len() > 256 * 1024 {
@@ -399,6 +405,7 @@ impl<H: Host> Running<'_, '_, H> {
         Ok(Ended {
             code: code.filter(|_| !short),
             said: said.into_inner(),
+            unpacked: unpacked.get(),
         })
     }
 }

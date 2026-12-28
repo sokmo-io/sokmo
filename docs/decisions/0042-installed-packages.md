@@ -21,7 +21,7 @@ What is left is mostly the build script itself. A build with new packages takes 
 
 ## Where they are
 
-`installed/<site>` in the folder of the builds has `php-<sum>.tar.zst` and `frontend-<sum>.tar.zst`, and beside each a small file (`php.json`, `frontend.json`) that names it. The folder is root's. A build sees only the packed file, only to read, and only in the step that unpacks it. Packing is a step of its own too: it runs `tar` and `zstd`, and can only read the packages.
+`installed/<site>` in the folder of the builds has `php-<sum>.tar.zst` and `frontend-<sum>.tar.zst`, and beside each a small file (`php.json`, `frontend.json`) that names it. The folder is root's. A build sees only the packed file, only to read, and only in the step that unpacks it. Packing is a step of its own too: it runs `tar` and `zstd`, and can only read the packages. When that step fails in any way, the log says so and the build goes on. The agent then makes the group of the steps anew, so nothing of it runs on, and a lack of memory in it is not named as the reason of a later failure.
 
 - **One packed file, not a folder.** A copy of the folder took 6 to 7 seconds when the disk had to read its 16,000 to 24,000 files, and unpacking takes 1 to 1.5 seconds. The file has 65 to 80 MB in place of 300 MB. Its sum is checked before each use, which nobody can do as fast for a folder. So no copy that shares blocks with the first is needed, and no link of any kind is between what is kept and a build.
 - **A cut leaves the old one or the new one.** The new file gets its place first, and then the small file names it. What no small file names goes when the build ends, and before the next one.
@@ -33,8 +33,8 @@ What is left is mostly the build script itself. A build with new packages takes 
 - **PHP.** Composer gets the packages without scripts and plugins, as before. `vendor` is packed right after that step.
 - **JavaScript.** npm works in a folder of its own that has only `package.json`, the lock file and `.npmrc`. It runs no script (`npm ci --ignore-scripts`), and its step does not see the app. The result is packed, and then moves into the app. There `npm rebuild` runs the scripts of those packages that have one, in each build again. These are the two parts that `npm ci` has too: with npm 8 to 12 the files were the same, byte for byte. With another npm, nothing is kept.
 - **The scripts of packages** change nothing for later: they see neither the packed file nor the downloads that npm keeps.
-- **When such a script fails, the build ends**, as `npm ci` does. It can have changed files of the app, so a second try would not begin with the code of the commit. The kept packages go then too, in case they were the reason.
-- **An optional package that is missing.** npm goes on when it cannot get one. So the agent follows the lock file from the app on, leaves out what is for another system, processor or C library, and looks whether all the rest is there. If not, nothing is kept.
+- **When such a script fails, the build ends**, as `npm ci` does. It can have changed files of the app, so a second try would not begin with the code of the commit. If the build used kept packages, they go then too, in case they were the reason. The log names the way out for a script that works only in `npm ci`.
+- **An optional package that is missing.** npm goes on when it cannot get one. So the agent follows the lock file from the app on, leaves out what is for another system, processor or C library, and looks whether all the rest is there. If not, nothing is kept, and the log names the first one that is missing.
 - **An npm that the app names** is fetched anew for the step that installs what is kept. Its downloads could come from an install of before in which scripts could write, and no lock file has a sum for it.
 - **Links.** When a link in the packages leads out of their folder, a file has a second name, or there is something else than files, folders and links, they are not kept.
 - **Composer looks at what it gets.** It runs also after unpacking, compares the packages with the lock file and with the PHP of the server, and installs what is missing.
@@ -58,8 +58,10 @@ The report has one word for it, for each of the two kinds, and `Packages::messag
 - **`package_manager`**: pnpm, Yarn and Bun, or an npm that was not compared. With the downloads that they keep, pnpm took 0.5 seconds, Bun 0.2 and Yarn 4 1.6. Their stores and links would make it unsafe for no gain.
 - **`own_files`**: code of the app has a part in the packages: workspaces, `file:`, a patch, `.npm-extension.mjs`, a `path` repository, a `vendor` in Git.
 - **`scripts`**: the app runs commands of its own while packages are installed (`postinstall`, `prepare`, `pre-install-cmd` and the like). They can read and change anything.
-- **`unclear`**: a package without a sum or from Git, an old lock file (version 1), an optional package with a script, two lock files, a file that the agent cannot read, or a setting in `.npmrc` that is not on its list. The list has those that do not choose which packages are installed, or where. `cpu`, `omit` or `install-strategy` are not on it, and neither is a setting that npm gets later.
+- **`unclear`**: a package without a sum or from Git, an old lock file (version 1), an optional package with a script, two lock files, a file that the agent cannot read or that has more than 2 MB, a package more than 1,000 bytes deep in folders, or a setting in `.npmrc` that is not on its list. The list has those that do not choose which packages are installed, or where. `cpu`, `omit` or `install-strategy` are not on it, and neither is a setting that npm gets later.
 - **`disk_space`**, **`asked`**: see below.
+
+**Why 2 MB.** The agent reads these files itself, and its job has 256 MB. A lock file with nothing but empty packages takes the most, 49 times its size: 98 MB for one of 2 MB, and 788 MB for one of 16 MB. With all six files at their limit, the whole process stayed under 200 MB. In the lock file of the panel, a package has about 620 bytes, so 2 MB are about 3,400 packages.
 
 **When the way of its own does not work** and no script has run yet, npm installs in the app as before, in the same build. So an app whose `.npmrc` names a file of the app still builds. Reasons that the usual way has too end the build at once: a lock file that does not match, a missing sign-in, no network, too little memory.
 
@@ -94,7 +96,7 @@ So it is a fifth less memory for a tenth more time. It decides at the edge: with
 
 ## Not covered
 
-- A script of a package that works in `npm ci` and not in `npm rebuild`. Then the site needs its own install command.
+- A script of a package that works in `npm ci` and not in `npm rebuild`. Then the site needs its own install command, and the log of the failed build says which: `npm ci --foreground-scripts`. `npm ci` alone would not do, because the panel takes that for its own suggestion and does not save it.
 - The lock file says which packages have scripts. When it says it wrong, the script does not run. npm writes it right, a person who changes it by hand may not.
 - An exact version of PHP (8.4.1 and 8.4.2) counts as the same. Composer looks again at what the packages ask for.
 - After an upgrade of Ubuntu the packages are still used. They are as they came from their registry, and what a script builds for the system is built in each build.

@@ -8,10 +8,10 @@ use sokmo_engine::build::Packages;
 use sokmo_engine::build::packages::KEPT_INSTALLED;
 
 use super::files::Wanted;
-use super::{FILE, Installed, NEW, NOT_UNPACKED, Part, stays_inside};
+use super::{FILE, Installed, NEW, Part, stays_inside};
 use crate::host::Host;
 use crate::jobs::build::running::{Ended, Place, Running, Tools};
-use crate::jobs::build::{APP, MIB, make_for_builds, remove_folder, text_of};
+use crate::jobs::build::{APP, MIB, make_for_builds, remove_folder, sandbox, text_of};
 
 /// Packages that are kept when the build ends well.
 pub struct Ready {
@@ -69,19 +69,16 @@ impl<H: Host> Running<'_, '_, H> {
         Ok(Start::Install)
     }
 
-    /// Whether the step came past unpacking. Only then does anybody hear that kept packages were used.
+    /// Whether the step unpacked them. Only then does anybody hear that kept packages were used.
     pub fn unpacked(&mut self, part: Part, ended: &Ended) -> bool {
-        if ended.code == Some(NOT_UNPACKED) {
-            return false;
-        }
-        if ended.code.is_some() {
+        if ended.unpacked {
             self.told(part, Packages::Kept);
         }
-        true
+        ended.unpacked
     }
 
-    /// Packs the packages in `folder` for the next build, before anything else can change them. It is never a reason
-    /// for this build to fail.
+    /// Packs the packages in `folder` for the next build, before anything else can change them. What goes wrong is a
+    /// line in the log, because this build has all that it needs. A stop and the end of the time end this process too.
     pub fn pack_installed(
         &mut self,
         part: Part,
@@ -89,33 +86,50 @@ impl<H: Host> Running<'_, '_, H> {
         folder: &Path,
         (tools, place, begun): (&Tools<'_>, &Place<'_, H>, Instant),
     ) -> Result<()> {
-        if !stays_inside(&folder.join(part.folder())).unwrap_or(false) {
-            self.not_kept("of a link in them");
-            return Ok(());
-        }
-        // The install took some of it.
-        if has_no_room(place)? {
-            self.not_kept(NO_ROOM);
+        if let Some(why) = left_out(&folder.join(part.folder()), place) {
+            self.not_kept(&why);
             return Ok(());
         }
         let made = place.folder.join(format!("keep-{}", part.folder()));
-        make_for_builds(self.build.host, &made)?;
+        match self.pack_into(&made, part, folder, (tools, place, begun)) {
+            Ok(true) => {
+                place.watch.can_go(made.clone());
+                self.ready.push(Ready { part, wanted, made });
+                return Ok(());
+            }
+            Ok(false) => {}
+            Err(error) => self.not_kept(&format!("packing them failed: {error:#}")),
+        }
+        // The step can still run after an error. And when it had too little memory, that is not why a later one fails.
+        sandbox::new_group(self.build.host)?;
+        if remove_folder(&made).is_err() {
+            place.watch.can_go(made);
+        }
+        Ok(())
+    }
+
+    /// Whether the packed file is there. If not, the log says why.
+    fn pack_into(
+        &mut self,
+        made: &Path,
+        part: Part,
+        folder: &Path,
+        (tools, place, begun): (&Tools<'_>, &Place<'_, H>, Instant),
+    ) -> Result<bool> {
+        make_for_builds(self.build.host, made)?;
         let command = ["/bin/bash", "-c", &part.pack()].map(String::from);
-        let mut step = tools.step(&command, vec![(text_of(&made), NEW)]);
+        let mut step = tools.step(&command, vec![(text_of(made), NEW)]);
         step.read.push((text_of(folder), APP.into()));
         // A disk that gets short now ends this step, and not the build.
         let watch = place.watch.apart();
         let ended = self.step_since(begun, &step, place.sandbox, &watch, &[])?;
-        if ended.code == Some(0) && made.join(FILE).exists() {
-            place.watch.can_go(made.clone());
-            self.ready.push(Ready { part, wanted, made });
-            return Ok(());
-        }
-        remove_folder(&made)?;
         if watch.short.get().is_some() {
             self.not_kept(NO_ROOM);
+        } else if ended.code != Some(0) {
+            self.not_kept("packing them was cut off");
         }
-        Ok(())
+        // The script says itself when it made none.
+        Ok(ended.code == Some(0) && made.join(FILE).exists())
     }
 
     pub fn not_kept(&self, why: &str) {
@@ -133,6 +147,21 @@ impl<H: Host> Running<'_, '_, H> {
                 self.say(&format!("Could not keep the installed packages: {error:#}"));
             }
         }
+    }
+}
+
+/// Why these packages are not even packed.
+fn left_out<H: Host>(packages: &Path, place: &Place<'_, H>) -> Option<String> {
+    match stays_inside(packages) {
+        Ok(true) => {}
+        Ok(false) => return Some("of a link in them".into()),
+        Err(error) => return Some(format!("the agent could not look at them: {error}")),
+    }
+    // The install took some of it.
+    match has_no_room(place) {
+        Ok(false) => None,
+        Ok(true) => Some(NO_ROOM.into()),
+        Err(error) => Some(format!("the agent could not look at the disk: {error:#}")),
     }
 }
 

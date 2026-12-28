@@ -204,14 +204,7 @@ impl Sandbox {
         let resolvers = resolvers(host)?;
         host.run(NFT, &["-f", "-"], rules(uid, &resolvers).as_bytes(), &[0])
             .context("Could not close the network for the build")?;
-        stop(host)?;
-        // First, because a setting makes the group too, and `stop` leaves the group of a slice that never ran.
-        host.exec(SYSTEMCTL, &["start", SLICE])?;
-        // Among all sites together. Alone on the server, a build may use what nobody needs.
-        host.exec(
-            SYSTEMCTL,
-            &["set-property", "--runtime", SLICE, "CPUWeight=20", "IOWeight=20"],
-        )?;
+        new_group(host)?;
         let closed = host
             .names("/")?
             .into_iter()
@@ -228,6 +221,19 @@ impl Sandbox {
             closed,
         })
     }
+}
+
+/// Makes the group of all steps anew. Nothing of a step before runs on, and what the kernel counted for it is gone.
+pub fn new_group(host: &impl Host) -> Result<()> {
+    stop(host)?;
+    // First, because a setting makes the group too, and `stop` leaves the group of a slice that never ran.
+    host.exec(SYSTEMCTL, &["start", SLICE])?;
+    // Among all sites together. Alone on the server, a build may use what nobody needs.
+    host.exec(
+        SYSTEMCTL,
+        &["set-property", "--runtime", SLICE, "CPUWeight=20", "IOWeight=20"],
+    )?;
+    Ok(())
 }
 
 /// Ends everything that a build started, however it was started.

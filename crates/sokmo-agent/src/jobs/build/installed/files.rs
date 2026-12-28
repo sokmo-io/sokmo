@@ -20,8 +20,10 @@ use lock::PackageLock;
 pub mod lock;
 mod npmrc;
 
-/// A lock file of a very large app has a few MB.
-const LARGEST: u64 = 16 * 1024 * 1024;
+/// The largest file that is read. The agent has 256 MB for all it does in a build. Of all shapes that were tried, a
+/// lock file with nothing but empty packages takes the most: 49 times its size, so 98 MB for one of 2 MB.
+/// With all six files at this size, the whole process stayed under 200 MB.
+const LARGEST: u64 = 2 * 1024 * 1024;
 
 /// Raised when what is kept changes its form, so nothing from before is used.
 const FORM: u32 = 1;

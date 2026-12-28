@@ -37,6 +37,11 @@ fn npm_of(files: &[(&str, &str)]) -> Result<Vec<String>, Packages> {
     npm(app(files).path(), &frontend(), "24.24.0").map(|npm| npm.scripts)
 }
 
+/// So many packages in each other.
+fn deep(times: usize) -> &'static str {
+    vec!["node_modules"; times].join("/").leak()
+}
+
 const GOOD: &str = r#""resolved":"https://registry.npmjs.org/x.tgz","integrity":"sha512-x""#;
 
 #[test]
@@ -114,6 +119,9 @@ fn only_a_lock_file_that_says_all_about_every_package_is_enough() {
         ("node_modules/@acme", script(""), Err(Unclear)),
         ("node_modules/", script(""), Err(Unclear)),
         ("node_modules/../../x", good(""), Err(Unclear)),
+        // As long as no real one, and each search in it takes longer.
+        (deep(77), good(""), Ok(&[])),
+        (deep(78), good(""), Err(Unclear)),
         // Not what it should be.
         ("node_modules/x", "7".into(), Err(Unclear)),
         ("node_modules/x", good(r#","os":"linux""#), Err(Unclear)),
@@ -175,11 +183,11 @@ fn only_packages_that_belong_on_this_server_have_to_be_there() {
 
     let dir = tempfile::tempdir().unwrap();
     for name in &there {
-        assert!(!lock::are_there(dir.path(), &there), "{name}");
+        assert!(lock::missing(dir.path(), &there).unwrap().is_some(), "{name}");
         fs::create_dir_all(dir.path().join(name)).unwrap();
         fs::write(dir.path().join(name).join("package.json"), "").unwrap();
     }
-    assert!(lock::are_there(dir.path(), &there));
+    assert_eq!(lock::missing(dir.path(), &there).unwrap(), None);
 
     // Without the app in it, nobody knows where to begin.
     let lock = r#"{"lockfileVersion":3,"packages":{}}"#;
