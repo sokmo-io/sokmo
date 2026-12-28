@@ -5,11 +5,12 @@ use laravel::{cache, db, prelude::*};
 use serde_json::json;
 use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::look::LoginLook;
-use sokmo_engine::{SitePlan, SiteSetupOutcome, SiteTarget, SiteTemplates, StepEvent, run_site_setup};
+use sokmo_engine::{RemoteCommand, SitePlan, SiteSetupOutcome, SiteTarget, SiteTemplates, StepEvent, run_site_setup};
 
 use crate::actions::database_programs::{self, Standing};
 use crate::actions::log_sources::agent_version;
 use crate::actions::site_protection::{self, ForSetup};
+use crate::actions::sites::Turn;
 use crate::actions::{databases, environments, kept_databases, php_versions, restore_tests, site_changes, site_redis};
 use crate::models::{
     ActorType, AuditLog, Deployment, DeploymentStatus, Server, ServerStatus, SetupStatus, Site, SiteDatabase,
@@ -300,6 +301,26 @@ async fn set_up(remote: &dyn Remote, site: &mut Site) -> laravel::Result<()> {
         progress(site, "php").await;
         Box::pin(php_versions::install(&connection, &server.name, site, version)).await?;
     }
+    let mut turn = if site.may_be_running() {
+        Some(Turn::wait(site).await?)
+    } else {
+        None
+    };
+    let result = Box::pin(configure(remote, site, server, connection, target, &mut turn)).await;
+    if let Some(turn) = turn {
+        turn.give_back().await;
+    }
+    result
+}
+
+async fn configure(
+    remote: &dyn Remote,
+    site: &mut Site,
+    mut server: Server,
+    connection: Connection,
+    target: SiteTarget,
+    turn: &mut Option<Turn>,
+) -> laravel::Result<()> {
     // Apply restarts running units. Install trust and push the upgraded URL first.
     // A login that is not sure is made again below, like that of a new site.
     // An app that has another database by now needs neither.
@@ -315,16 +336,16 @@ async fn set_up(remote: &dyn Remote, site: &mut Site) -> laravel::Result<()> {
         ))
         .await?;
         if connection.agent() {
-            Box::pin(agent_files(&connection, site)).await?;
+            Box::pin(agent_files(&connection, site, turn)).await?;
         }
     }
     progress(site, "account").await;
 
     if connection.agent() {
         let applied = if site_protection::in_setup(&connection, &server, site) {
-            Box::pin(apply_protected(&connection, &server, site, &target)).await
+            Box::pin(apply_protected(&connection, &server, site, &target, turn)).await
         } else {
-            Box::pin(apply(&connection, &server, site, &target, None)).await
+            Box::pin(apply(&connection, &server, site, &target, None, turn)).await
         };
         applied.map_err(|error| number_taken(&server, error))?;
     } else {
@@ -338,32 +359,17 @@ async fn set_up(remote: &dyn Remote, site: &mut Site) -> laravel::Result<()> {
     if existing_public && connection.agent() {
         return Ok(());
     }
-    if !existing_public
-        && site.uses_program()
-        && !site.database_login_open
-        && (site.login_missing() || !site.databases().exists().await? || lost_database_url(site).await?)
-    {
-        progress(site, "database").await;
-        if site.database_server_id.is_some() {
-            Box::pin(crate::actions::databases::create(
-                remote,
-                &mut server,
-                &connection,
-                site,
-            ))
-            .await?;
-        } else {
-            Box::pin(create_database(&connection, &mut server, site)).await?;
-        }
+    if !existing_public {
+        Box::pin(ensure_database(remote, &mut server, &connection, site)).await?;
     }
     progress(site, "files").await;
 
     if connection.agent() {
-        return Box::pin(agent_files(&connection, site)).await;
+        return Box::pin(agent_files(&connection, site, turn)).await;
     }
     let environment = environments::add_baseline(site).await?;
     if existing_public {
-        Box::pin(environments::push(&connection, site)).await?;
+        Box::pin(push(&connection, site, turn)).await?;
     }
     let templates = SiteTemplates::from_dir(
         &laravel::config().app.base_path.join("ops/templates"),
@@ -373,16 +379,7 @@ async fn set_up(remote: &dyn Remote, site: &mut Site) -> laravel::Result<()> {
     let files = templates.render(&target, sokmo_engine::WORKER_STOP_SECS, None)?;
     let plan = SitePlan::new(&connection.target, &target, &files, Some(environment))?;
 
-    let mut output = Vec::new();
-    let outcome = run_site_setup(&plan, &*connection.runner, &mut |event: StepEvent| {
-        if let StepEvent::Output { line, .. } = event {
-            output.push(line.text);
-        }
-    })
-    .await;
-    if let SiteSetupOutcome::Failed { reason, .. } = outcome {
-        return Err(laravel::Error::msg(reason));
-    }
+    install_files(&connection, site, &plan, turn).await?;
 
     if existing_public {
         return Ok(());
@@ -390,12 +387,63 @@ async fn set_up(remote: &dyn Remote, site: &mut Site) -> laravel::Result<()> {
     progress(site, "environment").await;
     // The plan writes `.env` only when the server has none; writing it again keeps the server in
     // step with the panel when the setup runs a second time.
-    Box::pin(push_again(&connection, site)).await
+    Box::pin(push_again(&connection, site, turn)).await
+}
+
+async fn install_files(
+    connection: &Connection,
+    site: &Site,
+    plan: &SitePlan,
+    turn: &mut Option<Turn>,
+) -> laravel::Result<()> {
+    if turn.is_none() {
+        if let SiteSetupOutcome::Failed { reason, .. } =
+            run_site_setup(plan, &*connection.runner, &mut |_: StepEvent| {}).await
+        {
+            return Err(laravel::Error::msg(reason));
+        }
+        return Ok(());
+    }
+    for command in plan.commands() {
+        setup_command(connection, site, command, turn).await?;
+    }
+    Ok(())
+}
+
+async fn setup_command(
+    connection: &Connection,
+    site: &Site,
+    command: &RemoteCommand,
+    turn: &mut Option<Turn>,
+) -> laravel::Result<()> {
+    match (turn, command.key.as_str()) {
+        (Some(turn), "site.directories") => {
+            turn.keep_or_wait(site).await?;
+            turn.directories(connection, command).await
+        }
+        (Some(turn), "site.units" | "site.apply") => {
+            turn.keep_or_wait(site).await?;
+            turn.require(connection, command).await
+        }
+        _ => commands::require(connection, command).await.map(drop),
+    }
+}
+
+async fn push(connection: &Connection, site: &mut Site, turn: &mut Option<Turn>) -> laravel::Result<()> {
+    match turn {
+        Some(turn) => {
+            turn.keep_or_wait(site).await?;
+            Box::pin(turn.put(connection, site, None, environments::whole))
+                .await
+                .map_err(environments::NotSaved::into_error)
+        }
+        None => environments::push(connection, site).await,
+    }
 }
 
 /// The first file is on the server by now, so what stops this step must not sound as if nothing were there.
-async fn push_again(connection: &Connection, site: &mut Site) -> laravel::Result<()> {
-    environments::push(connection, site)
+async fn push_again(connection: &Connection, site: &mut Site, turn: &mut Option<Turn>) -> laravel::Result<()> {
+    push(connection, site, turn)
         .await
         .map_err(|error| match environments::told(&error) {
             Some(said) => laravel::Error::msg(format!("The first shared/.env is there already. {said}")),
@@ -425,12 +473,13 @@ async fn apply_protected(
     server: &Server,
     site: &mut Site,
     target: &SiteTarget,
+    restart: &mut Option<Turn>,
 ) -> laravel::Result<()> {
     let turn = &site_protection::turn(site)?;
     let work = turn.block(5.minutes()).get(async || {
         let protection = Box::pin(ForSetup::of(turn, server, site)).await?;
         Box::pin(protection.before(connection, site)).await?;
-        Box::pin(apply(connection, server, site, target, Some(&protection))).await?;
+        Box::pin(apply(connection, server, site, target, Some(&protection), restart)).await?;
         Box::pin(protection.after(connection, site)).await
     });
     Box::pin(work).await.map_err(|error| {
@@ -447,6 +496,7 @@ async fn apply(
     site: &mut Site,
     target: &SiteTarget,
     protection: Option<&ForSetup<'_>>,
+    turn: &mut Option<Turn>,
 ) -> laravel::Result<()> {
     let apply = sokmo_engine::agent::apply(
         site.shared_with.map(|id| id.to_string()),
@@ -456,11 +506,11 @@ async fn apply(
         agent_version(server),
     )?;
     // The 0.7.5 helper on app-only hosts refuses site operations until upgraded.
-    let mut result = commands::require(connection, &apply).await;
+    let mut result = setup_command(connection, site, &apply, turn).await;
     if let (Some(protection), Err(error)) = (protection, &result)
         && Box::pin(protection.put_back(connection, site, &error.to_string())).await?
     {
-        result = commands::require(connection, &apply).await;
+        result = setup_command(connection, site, &apply, turn).await;
     }
     if server.role == crate::models::ServerRole::App
         && result.as_ref().is_err_and(|error| {
@@ -470,19 +520,39 @@ async fn apply(
         })
     {
         commands::require(connection, &sokmo_engine::agent::update()).await?;
-        commands::require(connection, &apply).await?;
+        setup_command(connection, site, &apply, turn).await?;
     } else {
         result?;
     }
     Ok(())
 }
 
-async fn agent_files(connection: &Connection, site: &mut Site) -> laravel::Result<()> {
+async fn agent_files(connection: &Connection, site: &mut Site, turn: &mut Option<Turn>) -> laravel::Result<()> {
     let environment = environments::add_baseline(site).await?;
     let directories = sokmo_engine::site::agent_directories(&site.target()?, environment)?;
-    commands::require(connection, &directories).await?;
+    setup_command(connection, site, &directories, turn).await?;
     progress(site, "environment").await;
-    push_again(connection, site).await
+    push_again(connection, site, turn).await
+}
+
+async fn ensure_database(
+    remote: &dyn Remote,
+    server: &mut Server,
+    connection: &Connection,
+    site: &mut Site,
+) -> laravel::Result<()> {
+    if !site.uses_program() || site.database_login_open {
+        return Ok(());
+    }
+    if !site.login_missing() && site.databases().exists().await? && !lost_database_url(site).await? {
+        return Ok(());
+    }
+    progress(site, "database").await;
+    if site.database_server_id.is_some() {
+        Box::pin(databases::create(remote, server, connection, site)).await
+    } else {
+        Box::pin(create_database(connection, server, site)).await
+    }
 }
 
 /// Whether the setup made the database and stopped before it saved the address. A site that went live

@@ -26,6 +26,18 @@ pub struct Captured {
 }
 
 impl Captured {
+    pub(crate) fn require(self, command: &RemoteCommand) -> laravel::Result<Self> {
+        if !self.succeeded {
+            return Err(laravel::Error::msg(format!(
+                "{} failed ({}): {}",
+                command.display,
+                self.exit,
+                self.last_line()
+            )));
+        }
+        Ok(self)
+    }
+
     /// The last line printed, for error messages.
     pub fn last_line(&self) -> &str {
         self.lines
@@ -94,16 +106,7 @@ pub fn never_ran(error: &laravel::Error) -> bool {
 }
 
 pub async fn require(connection: &super::remote::Connection, command: &RemoteCommand) -> laravel::Result<Captured> {
-    let result = capture(&*connection.runner, command).await?;
-    if !result.succeeded {
-        return Err(laravel::Error::msg(format!(
-            "{} failed ({}): {}",
-            command.display,
-            result.exit,
-            result.last_line()
-        )));
-    }
-    Ok(result)
+    capture(&*connection.runner, command).await?.require(command)
 }
 
 /// The part of the first setup script that the connect script and single questions use too.

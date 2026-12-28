@@ -70,7 +70,7 @@
         "src/actions/server_builds.rs > explain": 120,
         "src/actions/server_changes.rs > save": 130,
         "src/actions/site_protection.rs": 1100,
-        "src/actions/sites.rs": 1300,
+        "src/actions/sites.rs": 1200,
         "src/actions/sites.rs > remove": 150,
         "src/actions/sites.rs > save": 210,
         "src/actions/tuning.rs": 1500,
@@ -91,7 +91,6 @@
         "src/http/handlers/sites.rs > show": 270,
         "src/http/handlers/sites.rs > update": 120,
         "src/jobs/provision_server.rs > ProvisionServer::handle": 160,
-        "src/jobs/set_up_site.rs > set_up": 120,
         "src/mcp.rs": 1800,
         "src/mcp.rs > Panel::create_site": 110,
         "src/mcp/new_sites.rs > App::notes": 110,
@@ -261,7 +260,6 @@
         "src/http/handlers/site_deployments.rs > show": 40,
         "src/jobs/provision_server.rs > handle": 35,
         "src/jobs/server_upkeep.rs > handle": 75,
-        "src/jobs/set_up_site.rs > set_up": 40,
         "src/notifications/digest.rs > day": 30,
         "src/notifications/monitor.rs > record": 30
     }

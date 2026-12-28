@@ -23,6 +23,7 @@ mod protected_files;
 mod redis_doubts;
 mod redis_lost;
 mod request_limits;
+mod restart_turn;
 mod site_arrival;
 mod site_changes;
 mod site_data;

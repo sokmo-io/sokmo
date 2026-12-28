@@ -23,6 +23,7 @@ use crate::support::redact::Redactor;
 /// An app may still be starting. One that answers but refuses the name will not change its mind.
 const REFUSING: usize = 3;
 
+const BUSY: &str = "Could not get a turn to restart the app. Try again in a few minutes.";
 const STOPPED: &str = "The change stopped halfway. Retry the setup to put the server in order.";
 
 /// Gives a site another main domain: new `.env`, then the web server and a restart, then a visit to
@@ -238,19 +239,24 @@ async fn change_over(remote: &dyn Remote, options: &DeployOptions, change: &Site
         Ok(ready) => ready,
         Err(error) => return Outcome::Kept(clean(error)),
     };
-    let tried = match Box::pin(put(&connection, &after, change.app_url)).await {
+    let Ok(mut turn) = sites::Turn::wait(site).await else {
+        return Outcome::Kept(BUSY.into());
+    };
+    let tried = match Box::pin(put(&connection, &after, change.app_url, &mut turn)).await {
         Ok(()) => visit(&*remote.health(), options, &after.site).await,
         failed => failed,
     };
-    let Err(reason) = tried else {
-        return Outcome::Changed;
+    let outcome = match tried {
+        Ok(()) => Outcome::Changed,
+        Err(reason) => match Box::pin(put(&connection, &before, change.app_url, &mut turn)).await {
+            Ok(()) => Outcome::Kept(format!("{reason} {} is still the main domain.", site.domain)),
+            Err(error) => Outcome::Broken(format!(
+                "{reason} Sokmo could not put the old configuration back: {error}"
+            )),
+        },
     };
-    match Box::pin(put(&connection, &before, change.app_url)).await {
-        Ok(()) => Outcome::Kept(format!("{reason} {} is still the main domain.", site.domain)),
-        Err(error) => Outcome::Broken(format!(
-            "{reason} Sokmo could not put the old configuration back: {error}"
-        )),
-    }
+    turn.give_back().await;
+    outcome
 }
 
 /// What the server gets.
@@ -302,7 +308,7 @@ async fn prepare(remote: &dyn Remote, change: &SiteDomainChange, site: &Site) ->
 
 /// The restart is part of `apply`, so the new `.env` has to be there first. PHP reads it only after
 /// its configuration was cached again. What a failed write prints can hold `.env`, so it is dropped.
-async fn put(connection: &Connection, version: &Version, app_url: bool) -> Result<(), String> {
+async fn put(connection: &Connection, version: &Version, app_url: bool, turn: &mut sites::Turn) -> Result<(), String> {
     let site = &version.site;
     // Nothing runs before the first deploy, and the folder may not be there.
     let live = site.current_release_id.is_some();
@@ -311,7 +317,8 @@ async fn put(connection: &Connection, version: &Version, app_url: bool) -> Resul
             Some(host) => environments::on_server(old, &environments::with_app_url_host(old, host)),
             None => environments::whole(old),
         };
-        Box::pin(environments::put(connection, &mut version.old.clone(), None, text))
+        turn.keep_or_wait(site).await.map_err(|_| BUSY)?;
+        Box::pin(turn.put(connection, &mut version.old.clone(), None, text))
             .await
             .map_err(|failure| {
                 environments::told(&failure.into_error()).unwrap_or_else(|| "Could not write shared/.env.".to_owned())
@@ -327,9 +334,11 @@ async fn put(connection: &Connection, version: &Version, app_url: bool) -> Resul
         version.agent,
     )
     .map_err(|error| error.to_string())?;
-    commands::require(connection, &apply).await.map_err(clean)?;
+    turn.keep_or_wait(site).await.map_err(|_| BUSY)?;
+    turn.require(connection, &apply).await.map_err(clean)?;
     if app_url && live && target.php.is_some() {
-        commands::require(connection, &commands::restart_environment(&target, true))
+        turn.keep_or_wait(site).await.map_err(|_| BUSY)?;
+        turn.require(connection, &commands::restart_environment(&target, true))
             .await
             .map_err(|_| "Could not restart the app with the new APP_URL.")?;
     }
