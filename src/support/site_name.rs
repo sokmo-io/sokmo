@@ -107,6 +107,7 @@ mod tests {
                 binary_name: "app".into(),
                 workers: 1,
                 queues: vec![],
+                horizon: false,
                 runtime: None,
                 php: None,
                 php_settings: Default::default(),

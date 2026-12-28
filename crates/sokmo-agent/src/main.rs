@@ -8,6 +8,7 @@ mod copies;
 mod database;
 mod fastcgi;
 mod follow;
+mod horizon;
 mod host;
 mod jobs;
 #[cfg(test)]
@@ -251,7 +252,7 @@ fn main() -> Result<()> {
         // No site has a part in these, so a deploy must not wait for them.
         ["log", rest @ ..] => return logs::execute(&System, rest, &data),
         ["database", rest @ ..] => return database::execute(rest, &data),
-        ["redis", rest @ ..] if data.is_empty() => return redis::execute(&System, rest, owner),
+        ["redis", rest @ ..] => return redis::execute(&System, rest, &data, owner),
         // A worker also ends while another command holds the locks.
         ["worker", rest @ ..] if data.is_empty() => return worker::execute(&System, rest),
         ["configure"] if data.is_empty() => return system::configure(),
@@ -962,7 +963,7 @@ fn enable_site(host: &impl Host, site: &SiteTarget, files: &SiteFiles) -> Result
 
 fn stop_excess(host: &impl Host, site: &SiteTarget) -> Result<()> {
     let mut excess = Vec::new();
-    for n in site.workers.count + 1..=sokmo_engine::MAX_WORKERS {
+    for n in site.workers.units() + 1..=sokmo_engine::MAX_WORKERS {
         let name = format!("{}-worker@{n}.service", site.slug());
         let state = host.run(SYSTEMCTL, &["is-active", &name], &[], &[0, 3, 4])?;
         let enabled = host.run(SYSTEMCTL, &["is-enabled", &name], &[], &[0, 1, 4])?;

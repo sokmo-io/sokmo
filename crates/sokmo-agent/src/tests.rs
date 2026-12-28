@@ -15,6 +15,7 @@ pub(crate) fn spec(id: u64) -> SiteSpec {
         www_redirect: true,
         workers: 2,
         queues: vec!["high".into(), "default".into()],
+        horizon: false,
         binary_name: "app".into(),
         runtime: None,
         php: None,
@@ -328,6 +329,19 @@ fn downsizing_batches_all_stops_and_budgets_for_the_restart() {
     let stops: Vec<_> = calls.iter().filter(|c| c.contains("disable --now")).collect();
     assert_eq!(stops.len(), 1);
     assert!(stops[0].ends_with("app-1-worker@3.service app-1-worker@4.service app-1-worker@5.service app-1-worker@6.service app-1-worker@7.service app-1-worker@8.service"));
+    drop(calls);
+    host.0.take();
+    // With Horizon all but the first end, before that one starts again with its new command.
+    let horizon = SiteSpec {
+        horizon: true,
+        runtime: Some(sokmo_engine::Runtime::Php),
+        php: Some(sokmo_engine::php::PhpVersion::V8_5),
+        ..spec(1)
+    };
+    stop_excess(&host, &horizon.target().unwrap()).unwrap();
+    let calls = host.0.borrow();
+    let stop = calls.iter().find(|c| c.contains("disable --now")).unwrap();
+    assert!(stop.contains("app-1-worker@2.service app-1-worker@3.service") && !stop.contains("@1."));
     let apply = sokmo_engine::agent::apply(None, spec(1).owner, &site, WebServer::Caddy, None).unwrap();
     assert!(apply.timeout >= sokmo_engine::UNIT_RESTART_TIMEOUT * 2);
 }

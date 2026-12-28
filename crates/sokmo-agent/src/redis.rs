@@ -9,16 +9,17 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use sokmo_engine::SiteTarget;
 use sokmo_engine::job::JobProblem;
-use sokmo_engine::redis::{self, RedisStatus};
+use sokmo_engine::redis::{self, RedisQuestion, RedisStatus};
 
 use crate::SYSTEMCTL;
 use crate::host::{self, Host, Lock};
 use crate::php::Php;
 use crate::registry::{self, Record};
-use crate::{change, php};
+use crate::{change, horizon, php};
 
 pub mod client;
 mod jobs;
+mod keys;
 mod packages;
 mod remove;
 mod set;
@@ -32,23 +33,35 @@ pub use settle::settle;
 /// For a question that Redis answers at once.
 const SOON: Duration = Duration::from_secs(5);
 
-/// For the count in a status. A panel waits for it.
-const GLANCE: Duration = Duration::from_secs(1);
+/// For the count of the jobs in a status. A panel waits for it. A million keys take about a second.
+const JOBS: Duration = Duration::from_secs(2);
 
-pub fn execute(host: &impl Host, args: &[&str], owner: Option<&str>) -> Result<()> {
+/// For the count of the other keys, which can end with "at least".
+const OTHERS: Duration = Duration::from_secs(1);
+
+pub fn execute(host: &impl Host, args: &[&str], data: &[u8], owner: Option<&str>) -> Result<()> {
     match args {
         ["status", id] => {
             let id = id.parse()?;
+            let question = question(data)?;
             host.check_directory("/var/lib/sokmo")?;
             host.check_directory(registry::DIR)?;
             registry::check_parents()?;
             let records = host.records()?;
             crate::same_owner(host, &records, id, owner)?;
-            crate::say(&status(host, &records, id)?)
+            crate::say(&status(host, &records, id, question.as_ref())?)
         }
-        ["raise"] => packages::raise(host, &Php::new(host, Duration::from_secs(10 * 60))),
+        ["raise"] if data.is_empty() => packages::raise(host, &Php::new(host, Duration::from_secs(10 * 60))),
         _ => bail!("Unknown operation"),
     }
+}
+
+/// An older panel asks without one.
+fn question(data: &[u8]) -> Result<Option<RedisQuestion>> {
+    if data.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(serde_json::from_slice(data).context("Invalid question")?))
 }
 
 /// What the site has.
@@ -204,27 +217,38 @@ fn runs(host: &impl Host, slug: &str) -> Result<bool> {
     Ok(state.trim() == "active")
 }
 
-fn status(host: &impl Host, records: &[Record], id: u64) -> Result<RedisStatus> {
+fn status(host: &impl Host, records: &[Record], id: u64, question: Option<&RedisQuestion>) -> Result<RedisStatus> {
     let record = records
         .iter()
         .find(|record| record.site.id == id)
         .context("Unregistered site")?;
-    let Some(kept) = Kept::read(host, id)?.filter(|kept| !kept.removing) else {
-        return Ok(RedisStatus::default());
-    };
     let site = record.site.target()?;
-    let Ok(told) = ask(host, site.slug(), record.uid) else {
+    let horizon = horizon::status(host, &site);
+    let Some(kept) = Kept::read(host, id)?.filter(|kept| !kept.removing) else {
         return Ok(RedisStatus {
-            limit_bytes: Some(u64::from(kept.limit_mb) << 20),
+            horizon,
             ..RedisStatus::default()
         });
     };
+    let Ok(told) = ask(host, site.slug(), record.uid) else {
+        return Ok(RedisStatus {
+            limit_bytes: Some(u64::from(kept.limit_mb) << 20),
+            horizon,
+            ..RedisStatus::default()
+        });
+    };
+    let socket = redis::socket(site.slug());
+    let cache = question.and_then(|question| question.cache_database);
+    let queues = jobs::by_queue(host, &socket, record.uid, cache, JOBS).ok();
     Ok(RedisStatus {
         running: true,
         version: Some(told.version),
         used_bytes: Some(told.used),
         limit_bytes: Some(told.limit),
-        jobs: jobs::count(host, &redis::socket(site.slug()), record.uid, GLANCE).ok(),
+        jobs: queues.as_deref().map(jobs::all),
+        queues,
+        others: question.and_then(|question| keys::others(host, &socket, record.uid, question, OTHERS)),
+        horizon,
     })
 }
 

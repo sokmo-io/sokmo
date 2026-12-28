@@ -68,6 +68,8 @@ struct Server {
     /// The first call with this text fails, and the agent ends there: nothing after it happens.
     cut: Cell<&'static str>,
     dead: Cell<bool>,
+    /// Its second look at all names comes too late.
+    slow: Cell<bool>,
     calls: RefCell<Vec<String>>,
     locks: tempfile::TempDir,
 }
@@ -103,6 +105,7 @@ impl Server {
             fails: Cell::new(""),
             cut: Cell::new(""),
             dead: Cell::new(false),
+            slow: Cell::new(false),
             calls: RefCell::default(),
             locks: tempfile::tempdir().unwrap(),
         };
@@ -173,7 +176,7 @@ impl Server {
     }
 
     fn status(&self, id: u64) -> RedisStatus {
-        status(self, &self.records().unwrap(), id).unwrap()
+        status(self, &self.records().unwrap(), id, None).unwrap()
     }
 
     fn unit(&self, id: u64) -> String {
@@ -350,6 +353,22 @@ impl Server {
         })
     }
 
+    /// Two looks, half of the names each.
+    fn names(&self, cursor: &str) -> Result<Reply> {
+        let keys = self.keys.borrow();
+        let (some, next) = match cursor {
+            "0" => (keys.keys().step_by(2), "7"),
+            _ if self.slow.get() => bail!("The time is up"),
+            _ => {
+                let mut rest = keys.keys();
+                rest.next();
+                (rest.step_by(2), "0")
+            }
+        };
+        let some = some.map(|key| Reply::Text(key.as_bytes().into()));
+        Ok(Reply::List(vec![Reply::Text(next.into()), Reply::List(some.collect())]))
+    }
+
     fn answer(&self, unit: &str, words: &[&str]) -> Result<Reply> {
         let text = |text: String| Ok(Reply::Text(text.into()));
         match words {
@@ -367,14 +386,10 @@ impl Server {
                 text("OK".into())
             }
             ["SELECT", "0"] => text("OK".into()),
-            ["SCAN", cursor, "MATCH", "*queues:*", "COUNT", _, "TYPE", kind] => {
+            ["SCAN", cursor, "MATCH", "*queues:*", "COUNT", _] => {
                 // The second look names the first key again.
                 let keys = self.keys.borrow();
-                let keys: Vec<_> = keys
-                    .iter()
-                    .filter(|(_, (is, _))| is == kind || (*is == "wake" && *kind == "list"))
-                    .map(|(key, _)| key)
-                    .collect();
+                let keys: Vec<_> = keys.keys().filter(|key| key.contains("queues:")).collect();
                 let (next, some) = match *cursor {
                     "0" => ("7", &keys[..]),
                     _ => ("0", &keys[..keys.len().min(1)]),
@@ -382,10 +397,16 @@ impl Server {
                 let some = some.iter().map(|key| Reply::Text(key.as_bytes().into()));
                 Ok(Reply::List(vec![Reply::Text(next.into()), Reply::List(some.collect())]))
             }
+            ["TYPE", key] => text(match self.keys.borrow().get(*key) {
+                Some(("wake", _)) => "list".into(),
+                Some((kind, _)) => (*kind).into(),
+                None => "none".into(),
+            }),
             ["LINDEX", key, "0" | "-1"] => text(match self.keys.borrow()[*key].0 {
                 "wake" => "1".into(),
                 _ => r#"{"job":1}"#.into(),
             }),
+            ["SCAN", cursor, "COUNT", _] => self.names(cursor),
             ["CLIENT", "PAUSE", _, "WRITE"] => {
                 self.paused.set(true);
                 text("OK".into())
@@ -1230,3 +1251,5 @@ fn a_stop_that_outlasts_the_pause_deletes_nothing() {
     assert!(server.status(1).running && server.enabled.borrow().contains(&server.unit(1)));
     assert_eq!(server.file(&registry::redis_path(1)).unwrap(), r#"{"limit_mb":64}"#);
 }
+
+mod status;

@@ -27,7 +27,6 @@ use sha2::{Digest, Sha256};
 
 use crate::deploy::as_user_prefix;
 use crate::error::{PlanError, ValidationError};
-use crate::laravel_php;
 use crate::php::room::PhpPool;
 use crate::php::{extensions, jobs};
 use crate::runner::{RemoteCommand, Runner};
@@ -36,6 +35,7 @@ use crate::step::{self, Observer, PlannedStep};
 use crate::target::{Runtime, ServerTarget, SiteTarget};
 use crate::uploads;
 use crate::web_server::WebServer;
+use crate::{horizon, laravel_php};
 
 /// Seconds systemd gives a queue worker to finish its current job before it is killed
 /// (`TimeoutStopSec` in the worker unit): 150, or more than twice the app's longest job timeout.
@@ -216,12 +216,7 @@ impl SiteTemplates {
         let stop = worker_stop_timeout.max(1).to_string();
         let site_values = self.web_server.site_values(site);
         let php_limits = PHP_LIMITS.replace("{name}", self.web_server.name());
-        let mut queue_args = site.workers.queue_args();
-        let mut app = format!("{}/current/{}", site.base_dir, site.binary_name);
-        if let Some(version) = site.php {
-            app = laravel_php::command(version, &site.base_dir);
-            queue_args.push_str(laravel_php::WORKER_ARGS);
-        }
+        let commands = horizon::Commands::of(site);
         let when_php = |text| if site.php.is_some() { text } else { "" };
         let version = site.php.map_or("", |version| version.as_str());
         let extensions = site
@@ -239,13 +234,15 @@ impl SiteTemplates {
         let mut values = vec![
             ("site", slug),
             ("domain", site.domain.as_str()),
-            ("queue_args", queue_args.as_str()),
+            ("queue_args", commands.queue_args.as_str()),
+            ("worker", commands.worker.as_str()),
+            ("horizon_limits", commands.limits),
             ("base_dir", site.base_dir.as_str()),
             ("user", site.user.as_str()),
             ("binary", site.binary_name.as_str()),
             ("port", port.as_str()),
             ("worker_stop_timeout", stop.as_str()),
-            ("app", app.as_str()),
+            ("app", commands.app.as_str()),
             ("php", version),
             ("public", laravel_php::PUBLIC),
             ("entry", laravel_php::ENTRY),
@@ -950,8 +947,10 @@ mod tests {
     fn templates() -> SiteTemplates {
         SiteTemplates {
             web_server: WebServer::Caddy,
-            web: "ExecStart={{base_dir}}/current/{{binary}} # {{site}} {{port}}\nWorkingDirectory={{base_dir}}/current\n".into(),
-            worker: "ExecStart={{base_dir}}/current/{{binary}} queue:work{{queue_args}}\nTimeoutStopSec={{worker_stop_timeout}}\n".into(),
+            web:
+                "ExecStart={{base_dir}}/current/{{binary}} # {{site}} {{port}}\nWorkingDirectory={{base_dir}}/current\n"
+                    .into(),
+            worker: "ExecStart={{worker}}\nTimeoutStopSec={{worker_stop_timeout}}\n".into(),
             site: "{{addresses}} {\n\treverse_proxy 127.0.0.1:{{port}}\n}\n{{redirects}}".into(),
             scheduler: "ExecStart={{base_dir}}/current/{{binary}} schedule:run".into(),
             timer: "OnCalendar=*:*:00".into(),
@@ -994,6 +993,7 @@ mod tests {
             workers: Workers {
                 count: 2,
                 queues: vec!["high".into(), "default".into()],
+                horizon: false,
             },
             ..site()
         };
@@ -1088,6 +1088,7 @@ mod tests {
             workers: Workers {
                 count: 2,
                 queues: Vec::new(),
+                horizon: false,
             },
             ..site()
         };
@@ -1125,6 +1126,7 @@ mod tests {
             workers: Workers {
                 count: 2,
                 queues: Vec::new(),
+                horizon: false,
             },
             ..site()
         };

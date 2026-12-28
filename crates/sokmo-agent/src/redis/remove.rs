@@ -105,7 +105,7 @@ fn close(host: &impl Host, record: &Record, slug: &str, left: &mut Option<u64>, 
 }
 
 fn no_jobs(host: &impl Host, record: &Record, slug: &str, left: &mut Option<u64>) -> Result<()> {
-    let count = jobs::count(host, &redis::socket(slug), record.uid, COUNT)?;
+    let count = jobs::all(&jobs::by_queue(host, &redis::socket(slug), record.uid, None, COUNT)?);
     if count > 0 {
         *left = Some(count);
     }

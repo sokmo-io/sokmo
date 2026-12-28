@@ -50,4 +50,4 @@ After an update the workers of the site end first, then Redis starts again, and 
 
 ## Not yet
 
-A page for it, the lines in the `.env`, Horizon, and a Redis on another server.
+A page for it, the lines in the `.env`, and a Redis on another server. Horizon can be the worker of such a site: [0041](0041-horizon.md).
