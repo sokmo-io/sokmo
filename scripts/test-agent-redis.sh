@@ -522,6 +522,7 @@ nothing_left() {
     ! systemctl is-active --quiet acme-redis.service &&
         [[ ! -e $units/acme-redis.service && ! -e $units/multi-user.target.wants/acme-redis.service ]] &&
         [[ ! -e /etc/sokmo-redis/acme.conf && ! -e /var/lib/sokmo-redis/acme && ! -e /run/acme-redis ]] &&
+        [[ ! -e /var/lib/sokmo-redis/acme.gone ]] &&
         [[ ! -e $registry/71.redis && $(property LoadState acme-redis.service) == not-found ]]
 }
 cut_off() {

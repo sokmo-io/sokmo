@@ -93,14 +93,17 @@ export function sidesOf(page: SiteRedis, place: RedisPlace, site: Pick<RedisSite
     return { now: line?.hidden ? { name: SECRET_PLACE } : keeper(line?.now, site), other: redis };
 }
 
+/** What somebody chose for an addition that did not come to its end. */
+export const chosenBefore = (page: SiteRedis, change?: RedisChange | null) =>
+    page.redis !== null && change?.kind === 'add' && change.state === 'failed' ? change.places : undefined;
+
 /**
  * What "Add Redis" does: the cache moves at once, and the rest stays where it is. When the last addition did not come to
- * its end, it is what somebody chose then. A queue that cannot move now stays too.
+ * its end, it is what somebody chose then. A queue that cannot move now, or whose jobs nobody would take, stays too.
  */
 export function placesOnAdd(page: SiteRedis, change?: RedisChange | null, now?: RedisNow | null): RedisPlaces {
-    const cutOff = page.redis !== null && change?.kind === 'add' && change.state === 'failed';
-    const chosen = cutOff ? change.places : { cache: true, queue: false, sessions: false };
-    const moves = !page.queue_elsewhere && (!now || now.waiting.state === 'none');
+    const chosen = chosenBefore(page, change) ?? { cache: true, queue: false, sessions: false };
+    const moves = !page.queue_elsewhere && page.unwatched === null && (!now || now.waiting.state === 'none');
     return {
         cache: page.places.cache || chosen.cache,
         queue: page.places.queue || (chosen.queue && moves),
@@ -240,10 +243,13 @@ export const isHalfAdded = (page: SiteRedis, now?: RedisNow | null) =>
     page.redis !== null && !page.redis.unsure && page.redis.version === null && !now?.status?.running;
 
 /** Before the queue moves to a place where nobody would take its new jobs. */
-export const unwatchedWords = (queue: string, site: Pick<RedisSite, 'queues'>) =>
-    `Your app puts new jobs in the queue ${queue}, and your workers look only at ${formatList(
-        site.queues ?? [],
-    )}. Those jobs would wait. Name that queue in Settings first.`;
+export const unwatchedWords = (queue: string, site: Pick<RedisSite, 'queues'>) => {
+    const workers = `your workers look only at ${formatList(site.queues ?? [])}`;
+    // Its name is a secret, or only the app can read it.
+    return ['DB_QUEUE', 'REDIS_QUEUE'].includes(queue)
+        ? `${queue} on the page Environment says where your app puts new jobs, but Sokmo cannot show that name here, and ${workers}. In another queue those jobs would wait. Compare the two names first.`
+        : `Your app puts new jobs in the queue ${queue}, and ${workers}. Those jobs would wait. Name that queue in Settings first.`;
+};
 
 /** Why the queue has no way to Redis. */
 export const ELSEWHERE =

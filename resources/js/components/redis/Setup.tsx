@@ -16,14 +16,18 @@ import { cn } from '@/lib/cn';
 import {
     cannot,
     changedPlaces,
+    chosenBefore,
     ELSEWHERE,
     isHalfAdded,
     keptBy,
     linesFor,
+    listPlaces,
+    PLACES,
     placesOnAdd,
     queueNews,
     setupStates,
     sidesOf,
+    unwatchedWords,
     yourLines,
     type RedisSite,
 } from '@/lib/redis';
@@ -32,6 +36,7 @@ import type { RedisChange, RedisNow, SiteRedis } from '@/types/redis';
 
 import { Lines } from './Lines';
 import { Ways } from './Picture';
+import { useRedisDialog } from './useRedisDialog';
 import { useRedisSave } from './useRedisSave';
 
 interface Props {
@@ -47,6 +52,10 @@ interface Props {
 /** The room that is held for a setup that was cut off, or what fits this server. */
 const limitToAsk = (page: SiteRedis) => page.redis?.limit_mb ?? page.suggested;
 
+/** Where the three are in the end: as somebody asked for it while that work runs, or as the button would do it. */
+const placesAfter = (page: SiteRedis, change: Props['change'], now: Props['now']) =>
+    change && setupStates(change) ? change.places : placesOnAdd(page, change, now);
+
 /** A site without a Redis: what would change, and what Sokmo does for it. */
 export function Setup(props: Props) {
     return (
@@ -59,7 +68,7 @@ export function Setup(props: Props) {
 
 function Changes({ page, change, now, site }: Props) {
     const own = page.unfit === 'own_redis';
-    const to = change && setupStates(change) ? change.places : placesOnAdd(page, change, now);
+    const to = placesAfter(page, change, now);
     return (
         <Card as="section" aria-labelledby="redis-changes" className="flex flex-col">
             <CardHeader
@@ -74,7 +83,7 @@ function Changes({ page, change, now, site }: Props) {
                     <ul className="mt-auto grid gap-2 text-[12.5px] leading-[18px] text-fg-2">
                         {!to.queue && (
                             <Note icon={Worker}>
-                                <QueueNote page={page} now={now} site={site} />
+                                <QueueNote {...{ page, change, now, site }} />
                             </Note>
                         )}
                         {!to.sessions && <Note icon={User}>People stay signed in, even if Redis fills up.</Note>}
@@ -85,11 +94,12 @@ function Changes({ page, change, now, site }: Props) {
     );
 }
 
-function QueueNote({ page, now, site }: Pick<Props, 'page' | 'now' | 'site'>) {
+function QueueNote({ page, change, now, site }: Pick<Props, 'page' | 'change' | 'now' | 'site'>) {
     const at = sidesOf(page, 'queue', site).now;
     if (page.queue_elsewhere) return ELSEWHERE;
     if (now === undefined && !page.agent) return <Skeleton className="w-52" />;
     if (now?.waiting.state === 'some') return queueNews(now.waiting, at).words;
+    if (page.unwatched !== null && chosenBefore(page, change)?.queue) return unwatchedWords(page.unwatched, site);
     return 'You can move the queue to Redis later, once it is empty.';
 }
 
@@ -107,6 +117,8 @@ function Note({ icon, children }: { icon: IconSource; children: ReactNode }) {
 function Steps({ page, change, now, site, canManage, waits }: Props) {
     const states = setupStates(change);
     const limit = change && states ? change.limit_mb : limitToAsk(page);
+    const to = placesAfter(page, change, now);
+    const moves = listPlaces(PLACES.filter((place) => to[place])).toLowerCase();
     return (
         <Card as="section" aria-labelledby="redis-setup" className="flex flex-col">
             <CardHeader
@@ -127,7 +139,7 @@ function Steps({ page, change, now, site, canManage, waits }: Props) {
                 </Step>
                 <Step icon="refresh" state={states?.[2]} title="Sokmo restarts the app processes" last>
                     {page.ran
-                        ? 'Redis takes over the cache right away. It starts empty.'
+                        ? `${moves ? `Redis takes over the ${moves} right away.` : 'Your app can use Redis then.'} It starts empty.`
                         : 'Your app does not run yet, so its first deploy does this.'}
                 </Step>
             </ol>
@@ -263,7 +275,8 @@ function FootLine({ children, action }: { children: ReactNode; action?: ReactNod
 }
 
 function AddFoot({ page, change, now, site, waits }: Omit<Props, 'canManage'>) {
-    const [asks, setAsks] = useState(false);
+    const dialog = useRedisDialog(page);
+    const asks = dialog.open;
     const { busy, error, save, forget } = useRedisSave(site.id);
     const half = isHalfAdded(page, now);
     const places = placesOnAdd(page, change, now);
@@ -277,7 +290,7 @@ function AddFoot({ page, change, now, site, waits }: Omit<Props, 'canManage'>) {
                 places: changedPlaces(page, places),
                 replaces: yours.map(({ key }) => key),
             },
-            () => setAsks(false),
+            dialog.close,
         );
     return (
         <>
@@ -292,7 +305,7 @@ function AddFoot({ page, change, now, site, waits }: Omit<Props, 'canManage'>) {
                         aria-haspopup={yours.length ? 'dialog' : undefined}
                         onClick={() => {
                             forget();
-                            if (yours.length) setAsks(true);
+                            if (yours.length) dialog.ask();
                             else add();
                         }}
                     >
@@ -304,7 +317,7 @@ function AddFoot({ page, change, now, site, waits }: Omit<Props, 'canManage'>) {
             </FootLine>
             <Dialog
                 open={asks}
-                onClose={() => setAsks(false)}
+                onClose={dialog.close}
                 locked={busy}
                 size="lg"
                 title={yours.length === 1 ? 'Replace a setting of yours?' : 'Replace settings of yours?'}
@@ -312,7 +325,7 @@ function AddFoot({ page, change, now, site, waits }: Omit<Props, 'canManage'>) {
             >
                 <Lines lines={yours} />
                 <FormAlert messages={[error]} />
-                <ActionBar cancel={() => setAsks(false)} busy={busy}>
+                <ActionBar cancel={dialog.close} busy={busy}>
                     <Button loading={busy} loadingText="Adding" onClick={add}>
                         Replace and add Redis
                     </Button>

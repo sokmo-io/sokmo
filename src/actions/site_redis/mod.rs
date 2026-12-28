@@ -306,27 +306,49 @@ async fn refusal(
     {
         return Ok(Some(reason));
     }
-    if matches!(wish, Wish::Add { .. } | Wish::Move { .. }) {
-        let app = App::of(site, AppNeeds::of(site).await?);
-        if let Some(reason) = app.cannot_have(to) {
-            return Ok(Some(reason.into()));
-        }
-        let unseen: Vec<&str> = app
-            .with_redis(to)
-            .into_iter()
-            .filter(|setting| setting.why == Some(Why::YourValue))
-            .map(|setting| setting.key)
-            .filter(|key| !wish.replaces().iter().any(|seen| seen == key))
-            .collect();
-        if !unseen.is_empty() {
-            return Ok(Some(format!(
-                "You set {} yourself, and Redis needs another value there. Nothing was changed. Look at the page \
-                 again and agree to it first.",
-                unseen.join(", ")
-            )));
-        }
+    Ok(if matches!(wish, Wish::Add { .. } | Wish::Move { .. }) {
+        settings_refusal(site, AppNeeds::of(site).await?, wish, to)
+    } else {
+        None
+    })
+}
+
+/// Why the settings of the app keep these places out of Redis.
+fn settings_refusal(site: &Site, needs: AppNeeds, wish: &Wish, to: RedisPlaces) -> Option<String> {
+    let app = App::of(site, needs);
+    if let Some(reason) = app.cannot_have(to) {
+        return Some(reason.into());
     }
-    Ok(None)
+    // The page leaves the queue out then, and the workers can have changed since it was shown.
+    let finishes = matches!(
+        wish,
+        Wish::Add {
+            unfinished: Some(_),
+            ..
+        }
+    );
+    if finishes && to.queue && !places(site).queue && app.unwatched(true, &site.queues).is_some() {
+        return Some(
+            "The workers of this site do not look at the queue that its new jobs would go to in Redis, so the jobs \
+             would wait. Nothing was changed. Look at the page again."
+                .into(),
+        );
+    }
+    let unseen: Vec<&str> = app
+        .with_redis(to)
+        .into_iter()
+        .filter(|setting| setting.why == Some(Why::YourValue))
+        .map(|setting| setting.key)
+        .filter(|key| !wish.replaces().iter().any(|seen| seen == key))
+        .collect();
+    if !unseen.is_empty() {
+        return Some(format!(
+            "You set {} yourself, and Redis needs another value there. Nothing was changed. Look at the page \
+             again and agree to it first.",
+            unseen.join(", ")
+        ));
+    }
+    None
 }
 
 /// Why Redis cannot go: a setting may lead to it that Sokmo would leave as it is.

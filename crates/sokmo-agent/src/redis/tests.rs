@@ -56,6 +56,8 @@ struct Server {
     stop_takes: Cell<Duration>,
     /// Somebody starts Redis as soon as its removal is marked.
     started_by_hand: Cell<bool>,
+    /// At this look for the locks somebody starts Redis, the app gets an OK for a job, and Redis is stopped again.
+    used_by_hand: Cell<usize>,
     shuts_down: Cell<bool>,
     /// How often a Redis started.
     starts: Cell<u32>,
@@ -102,6 +104,7 @@ impl Server {
             crashes: Cell::new(false),
             stop_takes: Cell::new(Duration::ZERO),
             started_by_hand: Cell::new(false),
+            used_by_hand: Cell::new(0),
             shuts_down: Cell::new(false),
             starts: Cell::new(0),
             silent: Cell::new(""),
@@ -457,6 +460,13 @@ impl Server {
 
 impl Host for Server {
     fn lock_dir(&self) -> PathBuf {
+        let left = self.used_by_hand.get();
+        self.used_by_hand.set(left.saturating_sub(1));
+        let unit = self.unit(1);
+        if left == 1 && self.start(&unit).is_ok() {
+            self.keys.borrow_mut().insert("queues:late".into(), ("list", 1));
+            self.stop(&unit).unwrap();
+        }
         self.locks.path().into()
     }
 
@@ -603,13 +613,21 @@ impl Host for Server {
             }
             ("/usr/bin/apt-get", "-s") if args.contains(&"--only-upgrade") => self.plan.get().into(),
             ("/usr/bin/apt-get", "-s") => self.first_plan.get().into(),
-            ("/usr/bin/rm", _) => {
+            ("/usr/bin/rm" | "/usr/bin/mv", _) => {
                 let data = args[args.len() - 1];
                 assert!(data.starts_with("/var/lib/sokmo-redis/") && !data.ends_with('/'));
                 self.files.borrow_mut().remove(data);
-                let mut keys = self.keys.borrow_mut();
-                assert!(!keys.contains_key("queues:late"), "a job with an OK is deleted");
-                keys.clear();
+                if program == "/usr/bin/mv" {
+                    assert_eq!(args[0], "-T");
+                    self.files.borrow_mut().remove(args[args.len() - 2]);
+                    self.put(data, "");
+                }
+                // What was moved away before has nothing of the one that is there now.
+                if program == "/usr/bin/mv" || !data.ends_with(".gone") {
+                    let mut keys = self.keys.borrow_mut();
+                    assert!(!keys.contains_key("queues:late"), "a job with an OK is deleted");
+                    keys.clear();
+                }
                 String::new()
             }
             ("/usr/bin/install", _) => {
@@ -880,12 +898,13 @@ fn a_removal_takes_all_of_it_and_can_be_cut_off() {
 fn a_new_redis_begins_empty_after_a_removal_that_was_cut_off() {
     let server = Server::new();
     server.set(1, 64).unwrap();
+    // The cache of the app keeps no Redis.
+    server.keys.borrow_mut().insert("shop-cache:menu".into(), ("string", 1));
     server.cut.set("disable --now");
     assert!(server.remove(1).0.is_err());
     server.revive();
-    server.calls.take();
     server.set(1, 32).unwrap();
-    assert!(server.position("/usr/bin/rm") < server.position("enable --now"));
+    assert!(server.keys.borrow().is_empty());
     assert_eq!(server.status(1).limit_bytes, Some(32 * MIB));
 }
 
@@ -942,6 +961,41 @@ fn a_late_request_to_go_on_with_a_removal_leaves_a_new_redis_alone() {
     let status = server.status(1);
     assert!(status.running && !status.removing);
     assert!(server.file(&redis::unit_path(&server.slug(1))).is_some());
+    assert_eq!(server.file(&redis::given_up(&server.slug(1))), None);
+    // The removal had taken it out of the start of the server.
+    assert!(server.enabled.borrow().contains(&server.unit(1)));
+}
+
+/// Somebody started Redis between two tries, the app wrote a job, and it is down again. No mark tells of that.
+#[test]
+fn a_removal_that_goes_on_counts_what_came_since() {
+    let cut_off = || {
+        let server = Server::new();
+        server.set(1, 64).unwrap();
+        server.cut.set("/usr/bin/mv");
+        assert!(server.remove(1).0.is_err());
+        server.revive();
+        server.start(&server.unit(1)).unwrap();
+        server.keys.borrow_mut().insert("queues:late".into(), ("list", 1));
+        server.stop(&server.unit(1)).unwrap();
+        server
+    };
+    let serves = |server: &Server| {
+        let status = server.status(1);
+        assert_eq!((status.running, status.removing, status.jobs), (true, false, Some(1)));
+        assert!(server.enabled.borrow().contains(&server.unit(1)));
+    };
+    let server = cut_off();
+    assert_eq!(problem(server.go_on_removing(1)), JobProblem::RedisInUse);
+    serves(&server);
+    let server = cut_off();
+    let (result, left) = server.remove(1);
+    assert_eq!((problem(result), left), (JobProblem::RedisInUse, Some(1)));
+    serves(&server);
+    // A new one takes it over.
+    let server = cut_off();
+    server.set(1, 128).unwrap();
+    serves(&server);
 }
 
 #[test]
@@ -1070,6 +1124,32 @@ fn a_queue_may_have_any_name() {
     // The prefix of the app looks like a queue, or a queue like the prefix.
     assert_eq!(count(&[("queues:queues:notify", "list", 2)]), Some(2));
     assert_eq!(count(&[("queues:queues:notify", "wake", 2)]), Some(0));
+}
+
+/// Another site can hold the locks for long, and Redis can be used and stopped again meanwhile.
+#[test]
+fn a_job_that_comes_while_a_removal_waits_for_the_locks_stays() {
+    for cut in ["", "/usr/bin/mv", "/usr/bin/rm"] {
+        let mut kept = 0;
+        for wait in 1..12 {
+            let server = Server::new();
+            server.set(1, 64).unwrap();
+            if !cut.is_empty() {
+                server.cut.set(cut);
+                assert!(server.remove(1).0.is_err());
+                server.revive();
+            }
+            server.used_by_hand.set(wait);
+            // The move of the data panics when it has the job.
+            let _ = server.remove(1);
+            if server.keys.borrow().contains_key("queues:late") {
+                kept += 1;
+                assert_eq!(problem(server.remove(1).0), JobProblem::RedisInUse, "{cut} {wait}");
+                assert!(server.status(1).running, "{cut} {wait}");
+            }
+        }
+        assert!(kept >= 4, "{cut} {kept}");
+    }
 }
 
 #[test]

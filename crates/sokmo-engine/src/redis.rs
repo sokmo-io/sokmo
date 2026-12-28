@@ -80,6 +80,11 @@ pub fn data(slug: &str) -> String {
     format!("/var/lib/{}", state(slug))
 }
 
+/// Where the data goes right before it is deleted. No name of a site has a dot.
+pub fn given_up(slug: &str) -> String {
+    format!("{}.gone", data(slug))
+}
+
 fn state(slug: &str) -> String {
     format!("sokmo-redis/{slug}")
 }

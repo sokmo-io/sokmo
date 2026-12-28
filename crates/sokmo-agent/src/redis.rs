@@ -131,7 +131,7 @@ pub fn check(host: &impl Host, id: u64, owner: &str) -> Result<()> {
 }
 
 /// The site, held for a change of its Redis: with the lock of this site alone, so a slow start or stop of Redis
-/// keeps no other site waiting. `quick` works with the locks of all sites.
+/// keeps no other site waiting. Only the last count and the stop of a removal do. `quick` works with the locks of all sites.
 fn hold<T>(
     host: &impl Host,
     id: u64,
