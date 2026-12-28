@@ -220,6 +220,14 @@ fn each_thing_that_decides_about_the_packages_makes_them_new() {
         });
         assert_eq!(status.problem, None, "{what}: {:?}", machine.log());
         assert_eq!(packages(&status), expected, "{what}");
+        // Somebody who reads only the log finds the reason too.
+        for word in [expected.0, expected.1] {
+            assert!(
+                machine.said(word.message()) > 0,
+                "{what}: {word:?} in {:?}",
+                machine.log()
+            );
+        }
         // One file for each part, and never the one from before beside it.
         assert_eq!(machine.installed("").len(), 4, "{what}");
         let kept: String = machine
@@ -593,6 +601,7 @@ fn a_build_can_ask_for_nothing_kept() {
     let status = machine.deploy_with(|work| work.fresh = true);
     assert_eq!(status.problem, None);
     assert_eq!(packages(&status), (Packages::Asked, Packages::Asked));
+    assert_eq!(machine.said(Packages::Asked.message()), 2, "{:?}", machine.log());
     assert!(!old.exists());
     assert_eq!(machine.good(), BOTH);
 }
@@ -822,7 +831,7 @@ fn a_disk_that_gets_short_costs_the_kept_packages_and_not_the_build() {
         (
             "while they are packed",
             "",
-            "echo 100 >../../../free; echo 100000 >../../../free-later",
+            "echo 100000 >../../../free-later; echo 100 >../../../new; mv ../../../new ../../../free",
             "",
             0,
         ),
@@ -830,7 +839,7 @@ fn a_disk_that_gets_short_costs_the_kept_packages_and_not_the_build() {
             "in the build script",
             "",
             "",
-            "echo 100 >../../../free; echo 100000 >../../../free-later",
+            "echo 100000 >../../../free-later; echo 100 >../../../new; mv ../../../new ../../../free",
             0,
         ),
         ("never", "", "", "", 4),

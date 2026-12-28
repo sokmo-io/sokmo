@@ -38,8 +38,12 @@ impl<H: Host> Running<'_, '_, H> {
         self.log.borrow_mut().say(line);
     }
 
-    /// Where the packages of this part come from. The report says it also when the step fails.
+    /// Where the packages of this part come from. The report says it also when the step fails, and the log says it too.
     pub fn told(&mut self, part: Part, packages: Packages) {
+        // These two are in the log already: the step says the first one, and the second comes before what it means.
+        if !matches!(packages, Packages::Kept | Packages::Unusable) {
+            self.say(packages.message());
+        }
         let report = self.report();
         match part {
             Part::Php => report.php_packages = Some(packages),
