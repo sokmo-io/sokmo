@@ -7,6 +7,16 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**The list of servers says less, and what it says is for you.** A card speaks of updates only when you have
+to act. A server in setup shows where its site and numbers will be. The top bar no longer repeats the title
+below it ([#1134](https://github.com/sokmo-io/sokmo/issues/1134)).
+
+**Every message is proofread.** Each one says what happened, what it means and what to do, in full sentences
+without HTTP words. All dates look the same, and what the title says is not repeated below it. Some alerts have a
+clearer name, such as "Low disk space" and "No recent backup" ([#1135](https://github.com/sokmo-io/sokmo/issues/1135)).
+
+**Horizon, Octane and Reverb have their own logos** in the list of what an app is made of.
+
 **Deploy messages say why a release was rolled back or kept.** If the check after a rollback fails, the
 message and site card say so without guessing why. If the command after going live fails, the message and
 the deploy list link to that step ([#926](https://github.com/sokmo-io/sokmo/issues/926)).

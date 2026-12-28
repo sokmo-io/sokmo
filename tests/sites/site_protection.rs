@@ -1137,10 +1137,12 @@ async fn far_more_than_usual_is_told_once_and_the_limit_stays(app: Application) 
         format!("The sign-in limit of {OLD} refuses far more than usual")
     );
     assert!(
-        words[0].1.starts_with("1,265 tries since ")
+        words[0]
+            .1
+            .starts_with("Protection has refused 1,265 sign-in attempts from 3 addresses since ")
             && words[0]
                 .1
-                .ends_with("from 3 addresses. In the 7 days before it was 10. The limit stays on."),
+                .ends_with(". In the 7 days before, it was 10. The limit stays on."),
         "{}",
         words[0].1
     );
@@ -1196,9 +1198,9 @@ async fn watch_ends_with_one_message_and_goes_on_counting(app: Application) -> l
     upkeep(&app, &shop).await;
     let words = told().await?;
     assert_eq!(words.len(), 1, "{words:?}");
-    assert_eq!(words[0].0, format!("Watch of {OLD} is over"));
+    assert_eq!(words[0].0, format!("The watch period of {OLD} is over"));
     assert!(
-        words[0].1.starts_with("It would have refused 1,204 requests."),
+        words[0].1.starts_with("Protection would have refused 1,204 requests."),
         "{}",
         words[0].1
     );
@@ -2274,7 +2276,7 @@ async fn an_unknown_check_is_not_called_nobody(app: Application) -> laravel::Res
     assert!(
         words[0]
             .1
-            .starts_with("The server counted something that Sokmo did not know."),
+            .starts_with("The server counted something that this version of Sokmo does not know."),
         "{words:?}"
     );
     Ok(())

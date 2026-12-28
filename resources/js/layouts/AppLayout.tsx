@@ -167,7 +167,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
                 {place && ofSite && <SitePlace site={ofSite} tab={site?.tab ?? null} back={cameFrom} />}
 
                 <div className="flex min-w-0 flex-1 flex-col">
-                    <TopBar slotRef={setCrumbSlot} title={title} />
+                    <TopBar slotRef={setCrumbSlot} />
                     <MobileBar
                         title={component === 'Overview' ? '' : title}
                         slotRef={setBackSlot}
@@ -390,7 +390,7 @@ const scopeLook: Record<Tone, { dot: string; ring: string; word: (n: ReturnType<
  * Desktop only: the breadcrumb (the page portals it in), search, the scope
  * pill (the team and the fleet's state) and help.
  */
-function TopBar({ slotRef, title }: { slotRef: (element: HTMLElement | null) => void; title: string }) {
+function TopBar({ slotRef }: { slotRef: (element: HTMLElement | null) => void }) {
     const shortcut = useShortcutLabel();
     useHotkeysOn();
     const page = usePage();
@@ -403,7 +403,6 @@ function TopBar({ slotRef, title }: { slotRef: (element: HTMLElement | null) => 
         <header className="sticky top-0 z-30 hidden h-[52px] items-center gap-2.5 border-b border-line bg-(--s-topbar) px-6 backdrop-blur-md lg:flex">
             <div className="flex min-w-0 flex-1 items-center gap-2 text-[13px] text-fg-muted">
                 <div ref={slotRef} className="min-w-0 empty:hidden" />
-                <b className="truncate font-medium text-fg [div:not(:empty)+&]:hidden">{title}</b>
             </div>
             <button
                 type="button"

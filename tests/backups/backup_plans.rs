@@ -792,14 +792,14 @@ async fn a_failure_is_told_once_and_so_is_the_end_of_it(app: Application) -> lar
     world.app.travel_to(at("2026-12-24T12:01:00Z"));
     backup_plans::tell().await?;
     backup_plans::tell().await?;
-    let missing = format!("No good backup of {}", world.site.name);
+    let missing = format!("No recent backup of {}", world.site.name);
     assert_eq!(messages().await?[2..], [missing]);
 
     let good = next_night(&world).await?;
     succeed(&world, &good).await?;
     let (one, two) = tokio::join!(Box::pin(backup_plans::tell()), Box::pin(backup_plans::tell()));
     one.and(two)?;
-    let works = format!("Backups of {} work again", world.site.name);
+    let works = format!("Backups of {} are working again", world.site.name);
     assert_eq!(messages().await?[3..], [works.clone(), works], "one for each channel");
     world.app.travel(3.hours());
     backup_plans::tell().await?;
@@ -832,7 +832,7 @@ async fn no_good_backup_looks_only_at_the_last_good_one(app: Application) -> lar
     assert!(messages().await?.is_empty());
     world.app.travel_to(finished.plus(49.hours()));
     backup_plans::tell().await?;
-    let missing = format!("No good backup of {}", world.site.name);
+    let missing = format!("No recent backup of {}", world.site.name);
     assert_eq!(messages().await?, std::slice::from_ref(&missing));
     world.app.travel(10.days());
     backup_plans::tell().await?;
@@ -842,7 +842,7 @@ async fn no_good_backup_looks_only_at_the_last_good_one(app: Application) -> lar
     let own = world.request().await?;
     succeed(&world, &own).await?;
     backup_plans::tell().await?;
-    let works = format!("Backups of {} work again", world.site.name);
+    let works = format!("Backups of {} are working again", world.site.name);
     assert_eq!(messages().await?, [missing, works]);
     Ok(())
 }
@@ -915,7 +915,7 @@ async fn a_copy_in_another_bucket_does_not_hide_a_broken_schedule(app: Applicati
         .equals("backups.plan.failing", false)
         .equals("backups.plan.failing_because", serde_json::Value::Null);
     backup_plans::tell().await?;
-    let works = format!("Backups of {} work again", world.site.name);
+    let works = format!("Backups of {} are working again", world.site.name);
     assert_eq!(messages().await?, [failed, works]);
     Ok(())
 }
@@ -1206,7 +1206,7 @@ async fn a_copy_in_another_bucket_does_not_say_that_the_schedule_works_again(app
     let good = succeed(&world, &good).await?;
     world.app.travel_to(good.finished_at.unwrap().plus(49.hours()));
     backup_plans::tell().await?;
-    let missing = format!("No good backup of {}", world.site.name);
+    let missing = format!("No recent backup of {}", world.site.name);
     assert_eq!(messages().await?, std::slice::from_ref(&missing));
 
     let planned = world.connection.clone();
@@ -1220,7 +1220,7 @@ async fn a_copy_in_another_bucket_does_not_say_that_the_schedule_works_again(app
     let own = world.request().await?;
     succeed(&world, &own).await?;
     backup_plans::tell().await?;
-    let works = format!("Backups of {} work again", world.site.name);
+    let works = format!("Backups of {} are working again", world.site.name);
     assert_eq!(messages().await?, [missing, works]);
     Ok(())
 }
@@ -1235,14 +1235,14 @@ async fn a_late_backup_does_not_put_off_the_alert(app: Application) -> laravel::
     let (own, file) = world.sent().await?;
     world.app.travel_to(began.plus(49.hours()));
     backup_plans::tell().await?;
-    let missing = format!("No good backup of {}", world.site.name);
+    let missing = format!("No recent backup of {}", world.site.name);
     assert_eq!(messages().await?, std::slice::from_ref(&missing));
 
     // It began before the alert, and is good only now. That is still good news.
     world.app.travel_to(began.plus(50.hours()));
     world.follow(&own, job(&own, "succeeded", file.len(), "null")).await?;
     backup_plans::tell().await?;
-    let works = format!("Backups of {} work again", world.site.name);
+    let works = format!("Backups of {} are working again", world.site.name);
     assert_eq!(messages().await?, [missing.clone(), works.clone()]);
 
     // Its data is two days old before the end of it is.

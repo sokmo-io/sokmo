@@ -90,23 +90,23 @@ fn still_down(outages: &[Outage]) -> Message {
     let down_for = |outage: &Outage| match outage.lasted(now) {
         (lasted, true) => format!("Down for {}", events::minutes(lasted)),
         (lasted, false) => format!(
-            "Down for {}. It was down before that too, with a time without checks in between.",
+            "Down for {}. It was also down earlier, before a period without checks.",
             events::minutes(lasted)
         ),
     };
     let (title, url) = match outages {
         [outage] => (
-            format!("{} is still down and nobody is on it", outage.name()),
+            format!("{} is still down and nobody has reacted", outage.name()),
             outage.path(),
         ),
         _ => (
-            format!("{} are still down and nobody is on it", outages.len()),
+            format!("{} outages are still open and nobody has reacted", outages.len()),
             "/notifications".to_owned(),
         ),
     };
     Message {
         title,
-        text: "Press \"I am on it\" in Sokmo to tell the team that you look into it. You'll hear when it's back."
+        text: "Press \"I am on it\" in Sokmo to let your team know that you are looking into it. Sokmo tells you when it is back."
             .to_owned(),
         severity: Severity::Danger,
         url: Some(panel_url(&url)),

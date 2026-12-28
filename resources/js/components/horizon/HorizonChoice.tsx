@@ -57,7 +57,7 @@ export function HorizonChoice({
                     on={on}
                     barred={disabled || (impossible && !on)}
                     impossible={impossible && !on}
-                    mark={<PartMark part="laravel" size={20} />}
+                    mark={<PartMark part="horizon" size={20} />}
                     title="Laravel Horizon"
                     onChoose={() => onChange(true)}
                 >

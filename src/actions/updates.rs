@@ -14,7 +14,7 @@ use sokmo_engine::agent;
 use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::updates::{
     self, Installer, OldFilesKind, RELOADS_STARTED_AGENT, SourceKind, SourceProblem, UPDATES_AGENT, UpdatesState,
-    UpdatesStatus, WaitingKind,
+    UpdatesStatus, WaitingKind, WaitingUpdate,
 };
 
 use crate::actions::server_changes;
@@ -180,10 +180,11 @@ pub struct OldFilesRow {
     pub php: bool,
 }
 
-/// For a server in a list. Missing when there is nothing to say.
+/// For a server in a list. Missing when nobody has to do anything, so also while updates install by themselves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UpdatesNote {
+    /// Nobody knows whether they install by themselves.
     Waiting,
     /// At least one of them does not install by itself.
     ByHand,
@@ -193,6 +194,19 @@ pub enum UpdatesNote {
 
 /// The first look of an agent can take a few minutes. An answer that is still empty after this long is a fault.
 const FIRST_LOOK_SECONDS: i64 = 3_600;
+
+/// From this version on an agent looks whether the server installs an update by itself.
+const SAYS_BY_HAND_AGENT: (u64, u64, u64) = (0, 17, 0);
+
+/// Who installs it, or nobody knows: an agent that does not look at the nightly rules cannot say it.
+fn installer(server: &Server, update: &WaitingUpdate) -> Option<Installer> {
+    update
+        .installer()
+        .filter(|who| *who == Installer::Person || has_agent(server, SAYS_BY_HAND_AGENT))
+}
+
+/// Its setup is part of this. After it, a server that has said nothing yet is worth a word in a list.
+const NEW_SECONDS: i64 = 2 * FIRST_LOOK_SECONDS;
 
 struct Answer {
     status: UpdatesStatus,
@@ -312,7 +326,7 @@ impl ServerUpdates {
                 release: update.release.as_deref().map(short),
                 packages: update.packages,
                 fix: update.kind.is_fix(),
-                installer: update.installer(),
+                installer: installer(server, update),
                 kept_database: update.kept_database.iter().flatten().map(|name| short(name)).collect(),
             })
             .collect();
@@ -376,7 +390,10 @@ pub async fn notes(servers: &[Server]) -> laravel::Result<HashMap<u64, UpdatesNo
         .into_iter()
         .filter_map(|server| {
             let answer = rows.get(&server.id).and_then(Answer::read);
-            let note = match state(server, answer.as_ref()).0 {
+            let (state, reason) = state(server, answer.as_ref());
+            let new = server.created_at.diff_in_seconds(&laravel::now().timestamp()) < NEW_SECONDS;
+            let note = match state {
+                UpdatesState::Unknown if new && reason == Some(UnknownReason::NoAnswer) => return None,
                 UpdatesState::Unknown => UpdatesNote::Unknown,
                 UpdatesState::UpToDate => return None,
                 UpdatesState::Behind => {
@@ -386,13 +403,21 @@ pub async fn notes(servers: &[Server]) -> laravel::Result<HashMap<u64, UpdatesNo
                         .flat_map(|waiting| waiting.iter())
                         .filter(|update| update.kind.is_fix())
                         .collect();
-                    // Waiting mostly ends by itself. Old files can need a person.
-                    if fixes.iter().any(|update| update.installer() == Some(Installer::Person)) {
+                    let restart = answer
+                        .iter()
+                        .flat_map(|answer| answer.status.old_files.iter())
+                        .any(|old| old.kind != OldFilesKind::Server);
+                    if fixes
+                        .iter()
+                        .any(|update| installer(server, update) == Some(Installer::Person))
+                    {
                         UpdatesNote::ByHand
-                    } else if !fixes.is_empty() {
+                    } else if restart {
+                        UpdatesNote::OldFiles
+                    } else if fixes.iter().any(|update| installer(server, update).is_none()) {
                         UpdatesNote::Waiting
                     } else {
-                        UpdatesNote::OldFiles
+                        return None;
                     }
                 }
             };

@@ -49,7 +49,7 @@ fn message() -> Message {
         text: "GET /up failed 3 checks in a row <script> & @everyone".to_owned(),
         severity: Severity::Danger,
         url: Some("http://localhost/sites/7".to_owned()),
-        facts: vec![Fact::new("Site", "shop.example.com")],
+        facts: vec![Fact::new("Site", "shop.example.com"), Fact::data("Check", "/up")],
         picture: None,
     }
 }
@@ -102,7 +102,10 @@ async fn a_webhook_gets_signed_json(app: Application) -> laravel::Result<()> {
     assert_eq!(body["title"], "shop.example.com is down");
     assert_eq!(body["severity"], "danger");
     assert_eq!(body["url"], "http://localhost/sites/7");
-    assert_eq!(body["facts"], json!([{ "label": "Site", "value": "shop.example.com" }]));
+    assert_eq!(
+        body["facts"],
+        json!([{ "label": "Site", "value": "shop.example.com" }, { "label": "Check", "value": "/up" }])
+    );
     let raw = String::from_utf8_lossy(request.body()).into_owned();
     assert!(!raw.contains(SIGNING_SECRET));
 
@@ -584,7 +587,7 @@ async fn every_channel_links_to_the_failed_command_after_going_live(_app: Applic
         tell(deploy.id, stopped).await?;
 
         let link = format!("/deployments/{}#step-10", deploy.public_id);
-        let warns = |text: &str| text.contains("The command after going live failed") && text.contains(&link);
+        let warns = |text: &str| text.contains("The command that runs after going live failed") && text.contains(&link);
         for url in [WEBHOOK_URL, slack, DISCORD_URL, telegram.as_str()] {
             http.assert_sent(|request| request.url() == url && warns(&request.data().to_string()));
         }

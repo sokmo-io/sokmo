@@ -37,6 +37,7 @@ import { ProviderChip, ProviderMark, providerName } from './icons/Chips';
 import { Flag } from './icons/Flag';
 import { meterTone, MiniMeter } from './Meters';
 import { ServerUpdatesNote } from './ServerUpdates';
+import { Skeleton } from './Skeleton';
 import { SiteKind, SiteMark, SiteTile } from './SiteMark';
 import { Time } from './Time';
 import { Unknown } from './Unknown';
@@ -567,6 +568,13 @@ export function ServerCard({
                             </p>
                         ) : cells.length > 0 ? (
                             <ServerSites server={server} cells={cells} named={few ? NAMED_OF_FEW : NAMED_SITES} />
+                        ) : settingUp ? (
+                            <p className="flex h-7 items-center gap-2">
+                                <span className="sr-only">Sites can move in once it is set up.</span>
+                                <Skeleton className="size-4" />
+                                <Skeleton className="w-28" />
+                                <Skeleton className="ml-auto w-10" />
+                            </p>
                         ) : (
                             <p className="flex h-7 items-center text-fg-subtle">
                                 {server.status === 'ready' ? 'No sites yet.' : 'Sites can move in once it is set up.'}
@@ -591,6 +599,11 @@ export function ServerFoot({ server, className }: { server: ServerSummary; class
                     <Time at={server.metrics_at} prefix="measured " />
                 ) : server.status === 'failed' || server.unreachable_since ? (
                     'no metrics'
+                ) : server.status === 'provisioning' ? (
+                    <>
+                        <span className="sr-only">not measured yet</span>
+                        <Skeleton className="w-24" />
+                    </>
                 ) : (
                     'not measured yet'
                 )}

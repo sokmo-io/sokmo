@@ -75,7 +75,7 @@ fn together(channel: &Channel, held: &[Delivery]) -> Message {
         .map(|delivery| format!("{} {}", at(delivery.created_at), truncate(&delivery.title, 120)))
         .collect();
     if held.len() > LISTED {
-        lines.push(format!("and {} more", held.len() - LISTED));
+        lines.push(format!("And {} more", held.len() - LISTED));
     }
     let severity = held
         .iter()

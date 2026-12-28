@@ -451,8 +451,8 @@ async fn the_daily_summary_comes_once_at_the_chosen_time(app: Application) -> la
     http.assert_sent_count(1);
     let sent = all(&pager).await?;
     assert_eq!(sent[0].event, EventType::DailyDigest);
-    assert_eq!(sent[0].title, "Daily summary: all quiet");
-    assert_eq!(sent[0].message.text, "Nothing went wrong since 08:00 on 22 December.");
+    assert_eq!(sent[0].title, "Daily summary: no problems");
+    assert_eq!(sent[0].message.text, "No problems since 08:00 on 22 December.");
 
     // Off for three days and a half: one summary that covers them all, then the normal time again.
     app.travel_to(at("2026-12-26T20:00:00Z"));
@@ -460,7 +460,7 @@ async fn the_daily_summary_comes_once_at_the_chosen_time(app: Application) -> la
     send_digests().await?;
     let sent = all(&pager).await?;
     assert_eq!(sent.len(), 2);
-    assert_eq!(sent[1].message.text, "Nothing went wrong since 08:00 on 23 December.");
+    assert_eq!(sent[1].message.text, "No problems since 08:00 on 23 December.");
     let pager = Channel::find_or_fail(pager.id).await?;
     assert_eq!(pager.next_digest_at, Some(at("2026-12-27T07:00:00Z")));
     Ok(())
@@ -507,9 +507,9 @@ async fn the_summary_counts_no_hours_without_checks(app: Application) -> laravel
     assert_eq!(
         facts(&all(&pager).await?[0]),
         [
-            "Down now: shop (20 minutes or more, with a time without checks)",
-            "Was down: blog (4 minutes or more, with a time without checks), \
-             news (10 minutes or more, with a time without checks)",
+            "Down now: shop (20 minutes or more, with a period without checks)",
+            "Was down: blog (4 minutes or more, with a period without checks), \
+             news (10 minutes or more, with a period without checks)",
         ]
     );
     Ok(())
@@ -553,8 +553,8 @@ async fn eight_minutes_without_checks_do_not_count_for_a_site(app: Application) 
     assert_eq!(
         facts(&all(&pager).await?[0]),
         [
-            "Down now: shop (4 minutes or more, with a time without checks), web-1 (13 minutes)",
-            "Was down: blog (4 minutes or more, with a time without checks)",
+            "Down now: shop (4 minutes or more, with a period without checks), web-1 (13 minutes)",
+            "Was down: blog (4 minutes or more, with a period without checks)",
         ]
     );
     Ok(())
@@ -609,7 +609,7 @@ async fn the_summary_says_what_happened_to_this_team(app: Application) -> larave
     assert_eq!(
         facts(&sent[0]),
         [
-            "Down now: shop (7 hours 0 minutes)",
+            "Down now: shop (7 hours)",
             "Was down: blog (30 minutes)",
             "Deploys: 0 done, 1 failed or rolled back",
         ]

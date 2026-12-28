@@ -488,10 +488,10 @@ async fn far_more_refused_files_than_usual_are_told_once(app: Application) -> la
         format!("Protection of {OLD} refuses far more files than usual")
     );
     assert!(
-        words[0].1.starts_with("64 files since ")
-            && words[0]
-                .1
-                .ends_with(", from 3 addresses. In the 7 days before it was 2."),
+        words[0]
+            .1
+            .starts_with("Protection has refused 64 files from 3 addresses since ")
+            && words[0].1.ends_with(". In the 7 days before, it was 2."),
         "{}",
         words[0].1
     );
@@ -520,7 +520,7 @@ async fn a_file_that_watch_found_is_to_look_at(app: Application) -> laravel::Res
     let words = told().await?;
     assert_eq!(
         words[0].1,
-        "It would have refused 3 files. Look at them and turn Protection on."
+        "Protection would have refused 3 files. Review the result, then turn Protection on."
     );
     assert_eq!(shop.fresh().await?.protection_needs, Some(ProtectionNeed::Look));
 

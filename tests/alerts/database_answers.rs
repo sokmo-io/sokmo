@@ -194,11 +194,11 @@ async fn a_database_that_stops_is_one_message_for_all_its_sites(app: Application
     // The site that is down for the same reason has no message of its own.
     assert_eq!(shop.events().await?, [DatabaseDown]);
     let message = &shop.sent().await?[0].message;
-    assert_eq!(message.title, "MySQL does not run on db-1");
+    assert_eq!(message.title, "MySQL is not running on db-1");
     assert_eq!(
         message.text,
-        "It has taken no connections since 06:01 UTC. Pages that need data fail, also on the sites that still \
-         answer their check. Start it on the server's page; you'll hear when it's back."
+        "MySQL has not accepted connections since 06:01 UTC. Pages that need data fail, even on sites that pass \
+         their health check. Start it on the server's page. Sokmo tells you when it works again."
     );
     let facts: Vec<_> = message
         .facts
@@ -232,11 +232,11 @@ async fn a_database_that_stops_is_one_message_for_all_its_sites(app: Application
     }
     assert_eq!(shop.events().await?, [DatabaseDown, DatabaseRecovered]);
     let message = &shop.sent().await?[1].message;
-    assert_eq!(message.title, "MySQL works again on db-1");
+    assert_eq!(message.title, "MySQL is working again on db-1");
     assert_eq!(
         message.text,
-        "It takes connections again after 9 minutes. It went away 2 times. \
-         A site that stays down gets its own alert in a few minutes."
+        "MySQL accepts connections again after 9 minutes. It went down 2 times. \
+         Sokmo goes on checking your live sites and alerts you if one stays down."
     );
     assert_eq!(DatabaseMonitor::query().count().await?, 0);
     assert_eq!(Outage::query().filter(Outage::ended_at.is_null()).count().await?, 0);
@@ -380,7 +380,7 @@ async fn a_restart_that_it_did_not_survive_is_in_the_same_message(app: Applicati
     assert_eq!(shop.events().await?, [DatabaseDown]);
     let message = &shop.sent().await?[0].message;
     assert!(
-        message.text.contains(" db-1 was started again at 05:59 UTC."),
+        message.text.contains(" db-1 restarted at 05:59 UTC."),
         "{}",
         message.text
     );
@@ -572,7 +572,7 @@ async fn the_page_says_since_when_it_is_stopped_this_time(app: Application) -> l
     }
     let messages = shop.sent().await?;
     let back = messages.iter().find(|sent| sent.event == DatabaseRecovered).unwrap();
-    let said = "It takes connections again after 7 minutes. It went away 2 times.";
+    let said = "MySQL accepts connections again after 7 minutes. It went down 2 times.";
     assert!(back.message.text.starts_with(said), "{}", back.message.text);
     Ok(())
 }
@@ -633,7 +633,7 @@ async fn a_database_that_is_back_was_not_down_for_the_hours_without_checks(app: 
     }
     let messages = shop.sent().await?;
     let back = messages.iter().find(|sent| sent.event == DatabaseRecovered).unwrap();
-    let said = "It takes connections again after 4 minutes or more, with a time without checks.";
+    let said = "MySQL accepts connections again after 4 minutes or more, with a period without checks.";
     assert!(back.message.text.starts_with(said), "{}", back.message.text);
     Ok(())
 }

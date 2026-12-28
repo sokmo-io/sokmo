@@ -484,7 +484,7 @@ async fn a_full_disk_alerts_the_team(app: Application) -> laravel::Result<()> {
     let sent = deliveries(&channel).await?;
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].event, EventType::DiskLow);
-    assert!(sent[0].message.text.contains("91% full, with 4.0 GB left"));
+    assert!(sent[0].message.text.contains("91% full, with 4.0 GB free"));
 
     Ok(())
 }
@@ -502,7 +502,7 @@ async fn little_free_space_alerts_whatever_the_percent(app: Application) -> lara
 
     let sent = deliveries(&channel).await?;
     assert_eq!(sent.len(), 1);
-    assert!(sent[0].message.text.contains("60% full, with 1.5 GB left"));
+    assert!(sent[0].message.text.contains("60% full, with 1.5 GB free"));
 
     Ok(())
 }
@@ -520,7 +520,7 @@ async fn a_separate_home_is_checked_too(app: Application) -> laravel::Result<()>
 
     let sent = deliveries(&channel).await?;
     assert_eq!(sent.len(), 1);
-    assert!(sent[0].message.text.contains("88% full, with 6.0 GB left"));
+    assert!(sent[0].message.text.contains("88% full, with 6.0 GB free"));
 
     Ok(())
 }
@@ -1367,8 +1367,8 @@ async fn two_silent_checks_open_one_incident_and_recovery_closes_it_once(app: Ap
     let alert = &notices[0].message;
     assert_eq!(alert.severity, Severity::Warning);
     assert!(alert.text.contains("Scheduled tasks are not running"));
-    assert!(alert.text.contains("last ran"));
-    assert!(alert.text.contains("Check the scheduler log"));
+    assert!(alert.text.contains("last run was on"));
+    assert!(alert.text.contains("The scheduler log can show why"));
     assert!(
         alert
             .url

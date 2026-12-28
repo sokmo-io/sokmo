@@ -192,6 +192,11 @@ fn event_name(delivery: &Delivery) -> String {
 
 fn webhook_body(channel: &Channel, delivery: &Delivery) -> Value {
     let message = &*delivery.message;
+    let facts: Vec<Value> = message
+        .facts
+        .iter()
+        .map(|fact| json!({"label": fact.label, "value": fact.value}))
+        .collect();
 
     json!({
         "id": delivery.id,
@@ -202,7 +207,7 @@ fn webhook_body(channel: &Channel, delivery: &Delivery) -> Value {
         "text": message.text,
         "severity": message.severity,
         "url": message.url,
-        "facts": message.facts,
+        "facts": facts,
         "created_at": delivery.created_at,
     })
 }
@@ -210,7 +215,7 @@ fn webhook_body(channel: &Channel, delivery: &Delivery) -> Value {
 fn slack_body(message: &Message) -> Value {
     let escape = |text: &str| text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
     let mut text = format!("*{}*\n{}", escape(&message.title), escape(&message.text));
-    for fact in &message.facts {
+    for fact in message.facts.iter().filter(|fact| !fact.data_only) {
         text.push_str(&format!("\n• {}: {}", escape(&fact.label), escape(&fact.value)));
     }
     if let Some(url) = &message.url {
@@ -230,6 +235,7 @@ fn discord_body(message: &Message) -> Value {
     let fields: Vec<Value> = message
         .facts
         .iter()
+        .filter(|fact| !fact.data_only)
         .take(10)
         .map(|fact| json!({ "name": truncate(&fact.label, 256), "value": truncate(&fact.value, 1024), "inline": true }))
         .collect();
@@ -258,9 +264,9 @@ fn telegram_body(chat_id: &str, message: &Message) -> Value {
 
 pub(super) fn plain_text(message: &Message) -> String {
     let mut text = format!("{}\n\n{}", message.title, message.text);
-    if !message.facts.is_empty() {
+    if message.facts.iter().any(|fact| !fact.data_only) {
         text.push('\n');
-        for fact in &message.facts {
+        for fact in message.facts.iter().filter(|fact| !fact.data_only) {
             text.push_str(&format!("\n{}: {}", fact.label, fact.value));
         }
     }

@@ -68,11 +68,11 @@ pub async fn deploy_finished(
     if overtaken {
         text.push_str(" A newer deploy has run since.");
     } else if over && site_up {
-        text.push_str(" The site answers now.");
+        text.push_str(" The site is answering now.");
     }
     let mut path = format!("/deployments/{}", deployment.public_id);
     if let Some(position) = failed_after_live_step {
-        text.push_str(" The command after going live failed. Check the log for that step.");
+        text.push_str(" The command that runs after going live failed. The deploy log shows why.");
         path.push_str(&format!("#step-{position}"));
     }
     details.append_findings(&mut text);
@@ -117,7 +117,13 @@ fn outcome(
     let name = &site.name;
     let by = started_by(deployment);
     let health = &site.health_path;
-    let step = failed_step.map(step_label).unwrap_or_else(|| "a step".to_owned());
+    // A deploy that was lost before it began has no step.
+    let step = failed_step.map(step_label);
+    let stopped = match &step {
+        Some(step) => format!("he step \"{step}\" failed"),
+        None if is_rollback => "he rollback stopped".to_owned(),
+        None => "he deploy stopped".to_owned(),
+    };
     let reason = details
         .reason
         .as_deref()
@@ -127,13 +133,13 @@ fn outcome(
         (DeploymentStatus::Succeeded, false) => (
             EventType::DeploySucceeded,
             format!("Deployed {sha} to {name}"),
-            format!("{health} answered 200. {by}."),
+            format!("The health check at {health} passed. {by}."),
             Severity::Success,
         ),
         (DeploymentStatus::Succeeded, true) => (
             EventType::DeployRolledBack,
             format!("{name} is back on {sha}"),
-            format!("The rollback finished and {health} answers 200. {by}."),
+            format!("The rollback finished and the health check at {health} passed. {by}."),
             Severity::Info,
         ),
         (_, _) if deployment.restored_healthy == Some(false) => (
@@ -149,7 +155,7 @@ fn outcome(
         (DeploymentStatus::Failed, true) if deployment.restored_healthy == Some(true) => (
             EventType::DeployFailed,
             format!("{name} is back on {sha}"),
-            format!("The previous release is healthy again, but {step} failed: {reason}. {by}."),
+            format!("The previous release is live again, but t{stopped}: {reason}. {by}."),
             Severity::Warning,
         ),
         // A release that did not pass its trial was never live.
@@ -166,46 +172,37 @@ fn outcome(
         (DeploymentStatus::Failed, _) if out_of_reach_is_past(deployment, overtaken, site.status == SiteStatus::Up) => {
             (
                 EventType::DeployFailed,
-                format!("Visitors did not reach {name}"),
-                format!("{sha} worked on its server, so Sokmo kept it live. {by}."),
+                format!("Visitors could not reach {name}"),
+                format!("Release {sha} worked on the server itself, so Sokmo kept it live. {by}."),
                 Severity::Warning,
             )
         }
         (DeploymentStatus::Failed, _) if deployment.out_of_reach() => (
             EventType::DeployFailed,
-            format!("Visitors do not reach {name}"),
-            format!("{sha} is live and works on its server, so Sokmo kept it live. {by}."),
+            format!("Visitors cannot reach {name}"),
+            format!("Release {sha} works on the server itself, so Sokmo kept it live. {by}."),
             Severity::Danger,
         ),
         (DeploymentStatus::RolledBack, _) => (
             EventType::DeployRolledBack,
             format!("Rolled back {name}"),
-            details.rolled_back(sha, &step, health, &by),
+            details.rolled_back(sha, step.as_deref(), health, &by),
             Severity::Warning,
         ),
         (_, rollback) => (
             EventType::DeployFailed,
             if rollback {
-                format!("Rolling {name} back to {sha} failed")
+                format!("Rollback of {name} to {sha} failed")
             } else {
                 format!("Deploy of {sha} to {name} failed")
             },
-            stopped_text(deployment, site, sha, &step, &reason, &by, overtaken),
+            stopped_text(deployment, site, sha, &format!("T{stopped}: {reason}."), &by, overtaken),
             Severity::Danger,
         ),
     }
 }
 
-fn stopped_text(
-    deployment: &Deployment,
-    site: &Site,
-    sha: &str,
-    step: &str,
-    reason: &str,
-    by: &str,
-    overtaken: bool,
-) -> String {
-    let stopped = format!("It stopped at {step}: {reason}.");
+fn stopped_text(deployment: &Deployment, site: &Site, sha: &str, stopped: &str, by: &str, overtaken: bool) -> String {
     if overtaken {
         return format!("{stopped} {by}.");
     }
@@ -215,17 +212,17 @@ fn stopped_text(
     let went_live = site.current_release_id == Some(deployment.release_id)
         && deployment.previous_release_id != Some(deployment.release_id);
     if site.release_unknown() {
-        format!("{stopped} The live release is unknown. Check current on the server. {by}.")
+        format!("{stopped} Sokmo could not tell which release is live. Check the site on its server. {by}.")
     } else if site_up && site.running_release.is_some() {
         format!(
-            "{stopped} The site answers, but a part of the app still runs another release than the live one. Restart it on the page of the site. {by}."
+            "{stopped} The site answers, but part of the app still runs a different release. Restart the app on the site's page. {by}."
         )
     } else if site_up && went_live {
-        format!("{stopped} {sha} is live all the same, and {health} answers 200. {by}.")
+        format!("{stopped} Release {sha} is live anyway, and the health check at {health} passes. {by}.")
     } else if site_up {
-        format!("{stopped} The release that was live still is. {by}.")
+        format!("{stopped} The release that was live before is still live. {by}.")
     } else {
-        format!("{stopped} The site isn't answering {health}. {by}.")
+        format!("{stopped} The site does not pass its health check at {health}. {by}.")
     }
 }
 
@@ -266,7 +263,7 @@ impl<'a> Details<'a> {
 
     fn failed_check(&self, by: &str) -> String {
         let reason = self.extra_reason(RESTORED_FAILED);
-        format!("{RESTORED_FAILED}.{reason} Check the deploy log. {by}.")
+        format!("{RESTORED_FAILED}.{reason} The deploy log shows more. {by}.")
     }
 
     fn server_problem(&self, by: &str) -> String {
@@ -275,9 +272,12 @@ impl<'a> Details<'a> {
         format!("{summary}.{reason} {by}.")
     }
 
-    fn rolled_back(&self, sha: &str, step: &str, health: &str, by: &str) -> String {
+    fn rolled_back(&self, sha: &str, step: Option<&str>, health: &str, by: &str) -> String {
         let reason = self.extra_reason("");
-        format!("{sha} failed at {step}.{reason} The previous release is back, and it answers {health} again. {by}.")
+        let at = step.map(|step| format!(" at the step \"{step}\"")).unwrap_or_default();
+        format!(
+            "Release {sha} failed{at}.{reason} The previous release is live again and passes the health check at {health}. {by}."
+        )
     }
 
     // The engine puts its summary and findings before a server error, and findings after a rollback error.
@@ -333,7 +333,7 @@ mod tests {
             reason: reason.map(str::to_owned),
             findings,
         };
-        let mut text = details.rolled_back("a82fe10", "Health check", "/up", BY);
+        let mut text = details.rolled_back("a82fe10", Some("Health check"), "/up", BY);
         details.append_findings(&mut text);
         text
     }
@@ -342,7 +342,7 @@ mod tests {
     fn a_rollback_gives_the_reason_and_the_result() {
         let text = rollback(Some(" /up answered 503. "), &[]);
         assert!(text.contains("/up answered 503."), "{text}");
-        assert!(text.contains("The previous release is back, and it answers /up again."));
+        assert!(text.contains("The previous release is live again and passes the health check at /up."));
         assert!(!text.contains(".."));
     }
 
@@ -353,7 +353,7 @@ mod tests {
         let details = Details::new(Some(&reason), &[], || {
             Redactor::for_environment(&format!("APP_KEY={secret}"))
         });
-        let text = details.rolled_back("a82fe10", "Health check", "/up", BY);
+        let text = details.rolled_back("a82fe10", Some("Health check"), "/up", BY);
         assert!(text.contains("[redacted]…"), "{text}");
         assert!(!text.contains("example"));
     }
@@ -363,7 +363,7 @@ mod tests {
         for reason in [None, Some("  ")] {
             assert_eq!(
                 rollback(reason, &[]),
-                "a82fe10 failed at Health check. The previous release is back, and it answers /up again. Started by a push."
+                "Release a82fe10 failed at the step \"Health check\". The previous release is live again and passes the health check at /up. Started by a push."
             );
         }
     }

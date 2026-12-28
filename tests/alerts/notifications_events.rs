@@ -230,7 +230,7 @@ async fn a_rollback_hides_secrets_before_shortening_the_reason(_app: Application
     assert!(text.contains("Connection refused for [redacted]"));
     assert!(!text.contains(support::SECRET));
     assert!(text.contains('…'));
-    assert!(text.contains("The previous release is back"));
+    assert!(text.contains("The previous release is live again"));
     Ok(())
 }
 
@@ -362,7 +362,8 @@ async fn provisioning_reports_ready_and_failed_servers(app: Application) -> lara
     assert_eq!(sent[0].event, EventType::ProvisionSucceeded);
     assert_eq!(sent[0].title, format!("{} is ready", ready.name));
     assert_eq!(sent[1].event, EventType::ProvisionFailed);
-    assert_eq!(sent[1].title, format!("Provisioning {} failed", broken.name));
+    assert_eq!(sent[0].message.text, "You can add a site to it now.");
+    assert_eq!(sent[1].title, format!("The setup of {} failed", broken.name));
     assert!(sent[1].message.text.starts_with("Step 5 ("), "{}", sent[1].message.text);
     assert!(sent[1].message.text.contains("PGDG key fingerprint"));
 
@@ -413,7 +414,7 @@ async fn a_site_incident_sends_one_alert_and_one_recovery(app: Application) -> l
         sent[0]
             .message
             .text
-            .contains("failed 3 checks in a row; the last one got no answer at all")
+            .contains("failed 3 times in a row. The last check got no answer.")
     );
     checks(1).await?;
     assert_eq!(deliveries(&channel).await?.len(), 1);
@@ -486,7 +487,7 @@ async fn the_alert_names_the_setting_at_cloudflare(app: Application) -> laravel:
         format!(
             "Visitors see \"too many redirects\". Your server and your app are fine. The likely cause is one setting at \
              Cloudflare. Set the encryption mode there to \"Full (strict)\". If it is set already, look for a redirect \
-             rule there. GET {} failed 3 checks in a row. You'll hear when it's back.",
+             rule there. The health check at {} failed 3 times in a row. Sokmo tells you when the site is back.",
             site.health_path
         )
     );
@@ -514,7 +515,7 @@ async fn the_alert_gives_the_answer_of_its_own_check(app: Application) -> larave
     app.swap_as(Arc::new(LeadsTo("104.16.0.9".parse()?)) as Arc<dyn app::services::dns::Resolver>);
     let channel = slack_channel(&team, "pager", vec![EventType::SiteDown]).await?;
     for (answer, said) in [
-        (FakeHealth::Error("timed out".into()), "no answer at all"),
+        (FakeHealth::Error("timed out".into()), "No answer"),
         (FakeHealth::Status(500), "500"),
     ] {
         let (site, _) = support::site_with_releases(&team, 1).await?;
@@ -579,9 +580,17 @@ async fn a_late_message_about_visitors_speaks_in_the_past(_app: Application) -> 
         let case = format!("{status:?} {newer}: {message:?}");
         assert_eq!(
             message.title,
-            format!("Visitors {} not reach {}", if now { "do" } else { "did" }, site.name)
+            format!(
+                "Visitors {} reach {}",
+                if now { "cannot" } else { "could not" },
+                site.name
+            )
         );
-        assert_eq!(message.text.contains("is live and works"), now, "{case}");
+        let works = if now { "works" } else { "worked" };
+        assert!(
+            message.text.contains(&format!("{works} on the server itself")),
+            "{case}"
+        );
         assert_eq!(message.text.contains("Set the encryption mode"), now, "{case}");
         assert_eq!(message.text.contains("A newer deploy has run since."), newer, "{case}");
         assert_eq!(message.severity == Severity::Danger, now, "{case}");
@@ -617,7 +626,7 @@ async fn the_alert_names_a_change_of_the_last_half_hour(app: Application) -> lar
     let changes: Vec<&str> = sent
         .iter()
         .flat_map(|delivery| &delivery.message.facts)
-        .filter(|fact| fact.label == "Changed before")
+        .filter(|fact| fact.label == "Recent change")
         .map(|fact| fact.value.as_str())
         .collect();
     assert_eq!(changes, ["The database got a new password by Jo, 2 minutes before"]);
@@ -641,12 +650,7 @@ async fn the_threshold_comes_from_config(app: Application) -> laravel::Result<()
 
     let sent = deliveries(&channel).await?;
     assert_eq!(sent.len(), 1);
-    assert!(
-        sent[0]
-            .message
-            .text
-            .contains("failed 1 checks in a row; the last one got answered 500")
-    );
+    assert!(sent[0].message.text.contains("failed. The last answer was 500."));
     app.assert_database_count("site_monitors", 1).await;
 
     Ok(())
@@ -690,11 +694,14 @@ async fn a_failed_trial_is_told_without_a_word_about_a_rollback(app: Application
     assert_eq!(sent.len(), 1);
     let text = &sent[0].message.text;
     assert!(
-        text.starts_with("It stopped at Try the new release: /up answered 500"),
+        text.starts_with("The step \"Try the new release\" failed: /up answered 500"),
         "{text}"
     );
     assert!(text.contains("Visitors did not see this"), "{text}");
-    assert!(text.contains("The release that was live still is."), "{text}");
+    assert!(
+        text.contains("The release that was live before is still live."),
+        "{text}"
+    );
     assert!(
         !text.contains("olled back") && text.contains("Start PostgreSQL"),
         "{text}"
@@ -757,10 +764,12 @@ async fn recovery_notifies_once_for_each_lost_queued_or_running_deploy(app: Appl
     assert_eq!(actions::recovery::recover_lost_runs().await?.deployments, 0);
     let sent = deliveries(&failures).await?;
     assert_eq!(sent.len(), 2);
+    // Neither has a step that failed, and the message does not make one up.
+    assert!(sent.iter().any(|d| d.message.text.starts_with("The deploy stopped: ")));
     assert_ne!(sent[0].message.url, sent[1].message.url);
     assert_eq!(
         sent.iter()
-            .filter(|d| d.message.text.contains("live release is unknown"))
+            .filter(|d| d.message.text.contains("could not tell which release is live"))
             .count(),
         1
     );
@@ -912,7 +921,8 @@ async fn sustained_pressure_and_recovery_reach_only_subscribers(app: Application
     assert_eq!(raised.len(), 1);
     assert_eq!(raised[0].event, CpuHigh);
     let text = &raised[0].message.text;
-    for part in [server.name.as_str(), "CPU load", "96%", "90%", "Check"] {
+    assert!(raised[0].message.title.contains(&server.name));
+    for part in ["CPU load", "96%", "90%", "Check"] {
         assert!(text.contains(part));
     }
     assert_eq!(deliveries(&memory).await?[0].event, MemoryHigh);
@@ -1114,7 +1124,10 @@ async fn the_end_of_an_outage_says_only_what_was_seen(app: Application) -> larav
 
     fail(3).await?;
     recover().await?;
-    assert_eq!(told(&channel).await?[1], "/health answers 200 again after 3 minutes.");
+    assert_eq!(
+        told(&channel).await?[1],
+        "The health check at /health passes again after 3 minutes."
+    );
 
     // From 09:06 to 09:08, and then no check until 15:09.
     fail(3).await?;
@@ -1122,7 +1135,7 @@ async fn the_end_of_an_outage_says_only_what_was_seen(app: Application) -> larav
     recover().await?;
     assert_eq!(
         told(&channel).await?[3],
-        "/health failed until 09:08 UTC and answers 200 again since 15:09 UTC, with a time without checks in between."
+        "The health check at /health failed until 09:08 UTC and has passed since 15:09 UTC. Sokmo did not check all the time in between."
     );
 
     fail(3).await?;
@@ -1132,7 +1145,7 @@ async fn the_end_of_an_outage_says_only_what_was_seen(app: Application) -> larav
     recover().await?;
     assert_eq!(
         told(&channel).await?[5],
-        "/health answers 200 again after 2 minutes. It was down before that too, with a time without checks in between."
+        "The health check at /health passes again after 2 minutes. The site was also down earlier, before a period without checks."
     );
     Ok(())
 }

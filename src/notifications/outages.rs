@@ -107,7 +107,7 @@ impl Outage {
         let gap = if whole {
             ""
         } else {
-            " or more, with a time without checks"
+            " or more, with a period without checks"
         };
         format!("{}{gap}", events::minutes(lasted))
     }

@@ -119,7 +119,7 @@ impl AlertEmail {
             "settings": panel_url("/notifications"),
             "button": message.url.as_deref().map(|url| json!({ "text": button(url), "url": url })),
             "lines": message.text.split('\n').collect::<Vec<_>>(),
-            "facts": message.facts,
+            "facts": message.facts.iter().filter(|fact| !fact.data_only).collect::<Vec<_>>(),
             "title": message.title,
             "outage": null,
             "daily": null,
@@ -147,6 +147,9 @@ impl AlertEmail {
                 data["color"] = json!(color(message.severity));
                 let label = match delivery.event {
                     EventType::Test => "Test",
+                    EventType::DeploySucceeded | EventType::ProvisionSucceeded => "Done",
+                    // Several things that went well, and not all of them were wrong before.
+                    EventType::QuietHours if message.severity == Severity::Success => "Update",
                     _ => label(message.severity),
                 };
                 let at = when(delivery.created_at, laravel::now().timestamp(), &zone);
@@ -191,7 +194,7 @@ fn words(message: &Message, zone: &TimeZone) -> String {
             }));
             if let (Some(after), Some(releases)) = (&outage.after_deploy, releases(outage, message.url.as_deref())) {
                 more.push(format!(
-                    "It began {after} after a deploy. The releases to go back to: {releases}"
+                    "It began {after} after a deploy. Releases you can roll back to: {releases}"
                 ));
             }
         }
@@ -225,7 +228,7 @@ fn label(severity: Severity) -> &'static str {
     match severity {
         Severity::Danger => "Problem",
         Severity::Warning => "Needs a look",
-        Severity::Success => "Good news",
+        Severity::Success => "Resolved",
         Severity::Info => "Update",
     }
 }
