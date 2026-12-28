@@ -102,12 +102,10 @@ interface SiteSettingsFieldsProps {
     onChange: (next: SiteSettingsValue) => void;
     errors: Record<string, string | undefined>;
     disabled?: boolean;
-    /** The worker template unit, e.g. `shop-example-com-worker@.service`, to name the instances. */
-    workerUnit?: string;
 }
 
 /** Aliases, the www redirect, workers and queues of a new site. */
-export function SiteSettingsFields({ domain, value, onChange, errors, disabled, workerUnit }: SiteSettingsFieldsProps) {
+export function SiteSettingsFields({ domain, value, onChange, errors, disabled }: SiteSettingsFieldsProps) {
     const set = <K extends keyof SiteSettingsValue>(key: K, next: SiteSettingsValue[K]) =>
         onChange({ ...value, [key]: next });
     const counterpart = domain ? wwwCounterpart(domain) : '';
@@ -170,7 +168,6 @@ export function SiteSettingsFields({ domain, value, onChange, errors, disabled, 
                 onChange={(next) => onChange({ ...value, ...next })}
                 errors={errors}
                 disabled={disabled}
-                workerUnit={workerUnit}
             />
         </div>
     );
@@ -182,7 +179,6 @@ export function WorkerFields({
     onChange,
     errors,
     disabled,
-    workerUnit,
     only,
 }: Omit<SiteSettingsFieldsProps, 'domain' | 'value' | 'onChange'> & {
     /** One of the two, where each has its own sheet. */
@@ -192,9 +188,6 @@ export function WorkerFields({
 }) {
     const set = <K extends keyof WorkerSettingsValue>(key: K, next: WorkerSettingsValue[K]) =>
         onChange({ workers: value.workers, queues: value.queues, [key]: next });
-    const instances = workerUnit
-        ? Array.from({ length: value.workers }, (_, i) => workerUnit.replace('@.', `@${i + 1}.`))
-        : [];
 
     return (
         <div className="flex flex-col gap-5">
@@ -208,27 +201,14 @@ export function WorkerFields({
                     error={errors.workers}
                     disabled={disabled}
                     unit={['worker', 'workers']}
-                    hint={
-                        instances.length > 0 ? (
-                            <>
-                                One systemd instance each:{' '}
-                                <code className="font-mono text-meta [overflow-wrap:anywhere]">
-                                    {instances.length > 2
-                                        ? `${instances[0]} … ${instances[instances.length - 1]}`
-                                        : instances.join(', ')}
-                                </code>
-                            </>
-                        ) : (
-                            'Each worker is its own systemd instance, so jobs run side by side. 1 to 8.'
-                        )
-                    }
+                    hint="Each one does one job at a time."
                 />
             )}
 
             {only !== 'workers' && (
                 <ChipsField
                     label="Queues"
-                    hint="The queues the workers take jobs from, highest priority first. None: the default queue."
+                    hint="The first one in the list goes first. Without any, the workers do the default queue."
                     items={value.queues}
                     onChange={(next) => set('queues', next)}
                     max={MAX_QUEUES}

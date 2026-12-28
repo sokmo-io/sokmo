@@ -7,6 +7,9 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**Calmer Settings of a site.** The card at the side that repeated the page is gone, each setting takes one line, and
+the fields stand side by side. Notifications lost its side card too ([#224](https://github.com/sokmo-io/sokmo/issues/224)).
+
 **A project in the Diary no longer leads to a site with the same name.** Old deploys still lead to the site
 when their own record is gone ([#1024](https://github.com/sokmo-io/sokmo/issues/1024)).
 

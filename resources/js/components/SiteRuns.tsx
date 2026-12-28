@@ -11,6 +11,7 @@ import { Banner, FormAlert } from '@/components/FormAlert';
 import { OpenRow, PlainRow } from '@/components/PhoneRows';
 import { Picker } from '@/components/Picker';
 import { useRoomy } from '@/hooks/useWide';
+import { cn } from '@/lib/cn';
 import { newFileOnGitHub } from '@/lib/buildFile';
 import type { ServerBuild } from '@/lib/findings';
 import { panelJson } from '@/lib/panelHttp';
@@ -80,6 +81,8 @@ export function SiteRunsCard({ site, canManage }: { site: SiteDetail; canManage:
             {roomy && (
                 <dl className="divide-y divide-line-muted border-t border-line-muted">
                     <Row label="Repository" value={site.repository} />
+                    {/* The menu beside the page names the server on wider screens. */}
+                    {site.server_name && <Row label="Server" value={site.server_name} className="lg:hidden" />}
                     <Row label="Branch" value={site.branch} help="A push to it is built and deployed.">
                         {change('branch', 'the branch')}
                     </Row>
@@ -91,18 +94,14 @@ export function SiteRunsCard({ site, canManage }: { site: SiteDetail; canManage:
                         {change('health', 'the health path')}
                     </Row>
                     {site.runtime === 'php' && (
-                        <Row
-                            label="PHP version"
-                            value={site.php_version ?? undefined}
-                            help="With its memory and limits."
-                        >
+                        <Row label="PHP version" value={site.php_version ?? undefined}>
                             <Button size="sm" variant="default" href={siteTabHref(site.id, 'php')}>
                                 Open<span className="sr-only"> PHP</span>
                             </Button>
                         </Row>
                     )}
                     {site.runtime === 'php' && (
-                        <Row label="Build" words={buildPlace(site)} help="With its commands and memory.">
+                        <Row label="Build" words={buildPlace(site)}>
                             <Button size="sm" variant="default" href={siteTabHref(site.id, 'build')}>
                                 Open<span className="sr-only"> Build</span>
                             </Button>
@@ -123,6 +122,7 @@ function Row({
     value,
     words,
     help,
+    className,
     children,
 }: {
     label: string;
@@ -130,16 +130,22 @@ function Row({
     value?: string;
     words?: string;
     help?: string;
+    className?: string;
     children?: ReactNode;
 }) {
     return (
-        <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-2 px-4 py-3">
-            <div className="flex min-w-0 flex-[1_1_200px] flex-col gap-0.5">
-                <dt className="text-[12px] text-fg-muted">{label}</dt>
-                {value && <dd className="font-mono text-[12.5px] text-fg [overflow-wrap:anywhere]">{value}</dd>}
-                {words && <dd className="text-[13px] text-fg">{words}</dd>}
-                {help && <dd className="text-[11.5px] leading-normal text-fg-muted">{help}</dd>}
-            </div>
+        <div
+            className={cn(
+                'grid min-h-11 grid-cols-[7rem_minmax(0,1fr)_auto] items-center gap-x-4 px-4 py-2',
+                className,
+            )}
+        >
+            <dt className="text-[12.5px] text-fg-muted">{label}</dt>
+            <dd className="flex min-w-0 flex-wrap items-baseline gap-x-3">
+                {value && <span className="font-mono text-[12.5px] text-fg [overflow-wrap:anywhere]">{value}</span>}
+                {words && <span className="text-[13px] text-fg">{words}</span>}
+                {help && <span className="text-[12px] text-fg-muted">{help}</span>}
+            </dd>
             {children}
         </div>
     );
