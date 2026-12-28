@@ -13,6 +13,9 @@ link with one press. Only members see the offer ([#883](https://github.com/sokmo
 **The time a release went live agrees with the site log.** Overview, the rollback window, the last hour of answer
 times and the deploy page all use the minute visitors got the release ([#925](https://github.com/sokmo-io/sokmo/issues/925)).
 
+**Calmer Settings of a site.** The card at the side that repeated the page is gone, each setting takes one line, and
+the fields stand side by side. Notifications lost its side card too ([#224](https://github.com/sokmo-io/sokmo/issues/224)).
+
 **A project in the Diary no longer leads to a site with the same name.** Old deploys still lead to the site
 when their own record is gone ([#1024](https://github.com/sokmo-io/sokmo/issues/1024)).
 

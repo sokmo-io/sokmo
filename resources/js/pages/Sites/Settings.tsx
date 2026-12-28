@@ -15,7 +15,7 @@ import { SiteNameField, WorkerFields, type WorkerSettingsValue } from '@/compone
 import { SshAccessCard } from '@/components/SshAccessCard';
 import { useFocusFirstError } from '@/hooks/useFocusFirstError';
 import { useRoomy } from '@/hooks/useWide';
-import { Context, FormLayout } from '@/layouts/FormLayout';
+import { FormLayout } from '@/layouts/FormLayout';
 import { cn } from '@/lib/cn';
 import { plural } from '@/lib/format';
 import type { Readiness } from '@/lib/siteReadiness';
@@ -48,12 +48,10 @@ const changesIn = (data: Settings, saved: Settings) =>
 function SiteSettingsCard({
     onDirty,
     site,
-    workerUnit,
     canManage,
 }: {
     site: SiteDetail;
     onDirty: (dirty: boolean) => void;
-    workerUnit?: string;
     canManage: boolean;
 }) {
     const { projects = [] } = usePage().props;
@@ -115,11 +113,8 @@ function SiteSettingsCard({
             value={form.data.name}
             hint={
                 <>
-                    <span className="block font-mono text-fg-2 [overflow-wrap:anywhere]">
-                        Folder {site.base_dir} · units {site.slug}-*
-                    </span>
-                    Renaming keeps this folder and these units. Use 2–40 lowercase letters, digits or single hyphens.
-                    Start with a letter and end with a letter or digit.
+                    A new name keeps the folder{' '}
+                    <span className="font-mono text-fg-2 [overflow-wrap:anywhere]">{site.base_dir}</span>
                 </>
             }
             error={form.errors.name}
@@ -175,7 +170,6 @@ function SiteSettingsCard({
             onChange={change}
             errors={errors}
             disabled={form.processing || !canManage}
-            workerUnit={workerUnit}
         />
     );
 
@@ -185,7 +179,11 @@ function SiteSettingsCard({
                 id="site-settings-title"
                 title="Site settings"
                 icon="settings"
-                description={rows ? undefined : `Name, ${site.port ? 'port, ' : ''}queue workers and their queues.`}
+                description={
+                    rows
+                        ? undefined
+                        : `A new ${site.port ? 'port or ' : ''}number of workers updates the server right away.`
+                }
             />
             <form ref={formRef} onSubmit={submit} noValidate className="flex flex-col">
                 <fieldset
@@ -245,10 +243,13 @@ function SiteSettingsCard({
                     )}
                     {!rows && (
                         <>
-                            {nameField}
-                            {projects.length > 1 && projectField}
-                            {site.port !== undefined && portField}
-                            {workerFields()}
+                            <div className="grid min-w-0 gap-6 xl:grid-cols-2">
+                                {nameField}
+                                {projects.length > 1 && projectField}
+                                {site.port !== undefined && portField}
+                                {workerFields('workers')}
+                                {workerFields('queues')}
+                            </div>
                             <FormAlert messages={[errors.domain]} />
                         </>
                     )}
@@ -267,11 +268,7 @@ function SiteSettingsCard({
                                 Save {plural(changedCount, 'change')}
                             </Button>
                         </ActionBar>
-                    ) : (
-                        <p className="border-t border-line-muted px-4 py-3 text-meta text-fg-muted max-sm:hidden">
-                            No unsaved changes.
-                        </p>
-                    )
+                    ) : null
                 ) : (
                     <p className="border-t border-line-muted px-4 py-3 text-xs text-fg-muted">
                         Only owners and admins can change these settings.
@@ -285,7 +282,6 @@ function SiteSettingsCard({
 type Page = Pick<
     SiteShowPageProps,
     | 'site'
-    | 'daemons'
     | 'domains'
     | 'arrival'
     | 'ssh_access'
@@ -307,28 +303,10 @@ export function SettingsPanel({
     canManage: boolean;
     onDirty: (dirty: boolean) => void;
 }) {
-    const { site, daemons, domains, arrival, ssh_access } = page;
+    const { site, domains, arrival, ssh_access } = page;
     const { deploying, environmentPending } = state;
-    const roomy = useRoomy();
     return (
-        <FormLayout
-            // On a phone each of these stands in its own row.
-            aside={
-                roomy && (
-                    <Context icon="settings" title="Current configuration">
-                        <p>
-                            {site.domain} · {site.server_name}
-                        </p>
-                        <p>
-                            {site.repository} · {site.branch}
-                        </p>
-                        <p>
-                            A new domain{site.port ? ', port' : ''} or number of workers updates the server right away.
-                        </p>
-                    </Context>
-                )
-            }
-        >
+        <FormLayout aside={null}>
             {site.setup_waiting && (
                 <Banner
                     role="status"
@@ -347,12 +325,7 @@ export function SettingsPanel({
             )}
             <SiteDomainsCard site={site} domains={domains} arrival={arrival} canManage={canManage} />
             <SiteRunsCard site={site} canManage={canManage} />
-            <SiteSettingsCard
-                onDirty={onDirty}
-                site={site}
-                canManage={canManage}
-                workerUnit={daemons.find((daemon) => daemon.kind === 'worker')?.unit_name}
-            />
+            <SiteSettingsCard onDirty={onDirty} site={site} canManage={canManage} />
             {ssh_access && <SshAccessCard siteId={site.id} access={ssh_access} canManage={canManage} />}
             {!site.removal_error && canManage && canRemove(page) && (
                 <Card as="section" className="p-4 text-ui">

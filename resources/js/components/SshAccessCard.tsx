@@ -52,10 +52,9 @@ export function SshAccessCard({
 
     const explains = (
         <p className="max-w-2xl text-[12.5px] leading-relaxed text-fg-muted">
-            People with a granted key can log in as <code>{access.user}</code> to read logs, run commands and look at
-            files. They cannot use sudo.{' '}
+            People with a granted key can log in as <code>{access.user}</code>, without sudo.{' '}
             {shared && <strong className="text-fg">This key also gives access to {shared}. </strong>}
-            Keys come from each person&rsquo;s Settings → SSH keys.
+            Each person adds their keys in Settings → SSH keys.
         </p>
     );
     const grantForm = (done?: () => void) => (
@@ -65,7 +64,7 @@ export function SshAccessCard({
             onSubmit={(event) => grant(event, done)}
             className="flex flex-wrap items-end gap-2"
         >
-            <Field label="Grant a key" error={form.errors.ssh_key} className="min-w-0 w-full">
+            <Field label="Grant a key" error={form.errors.ssh_key} className="min-w-0 flex-[1_1_18rem] lg:max-w-160">
                 {({ id, describedBy, invalid }) => (
                     <Picker
                         label="Grant a key"
@@ -93,6 +92,7 @@ export function SshAccessCard({
                         : undefined
                 }
                 busy={form.processing}
+                className="lg:w-auto"
             >
                 <Button type="submit" loading={form.processing}>
                     Grant access
@@ -103,12 +103,7 @@ export function SshAccessCard({
 
     return (
         <Card as="section" aria-labelledby="ssh-access-title">
-            <CardHeader
-                id="ssh-access-title"
-                title="SSH access"
-                icon="ssh-key"
-                description={`log in as ${access.user}`}
-            />
+            <CardHeader id="ssh-access-title" title="SSH access" icon="ssh-key" />
             <CardBody className="flex flex-col gap-3">
                 {access.pending && (
                     <Banner tone="warning" title="The server does not have the latest change yet">

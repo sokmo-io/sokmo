@@ -1,4 +1,4 @@
-import { FormLayout, Context } from '@/layouts/FormLayout';
+import { FormLayout } from '@/layouts/FormLayout';
 import { Checkbox } from '@/components/Checkbox';
 import { ActionBar } from '@/components/ActionBar';
 import type { Tone } from '@/lib/status';
@@ -260,24 +260,7 @@ export default function NotificationsIndex({
     return (
         <>
             <PageHeader title="Notifications" description={roomy && about} />
-            <FormLayout
-                aside={
-                    channels.length > 0 && (
-                        <Context
-                            icon="bell"
-                            title="Alert routing"
-                            fold={`${plural(channels.length, 'channel')} configured`}
-                        >
-                            {!roomy && <p>{about}</p>}
-                            <p>{plural(channels.length, 'channel')} configured for this team.</p>
-                            <p>
-                                Choose events for each destination. Send a test after changing a channel and check
-                                recent deliveries for errors.
-                            </p>
-                        </Context>
-                    )
-                }
-            >
+            <FormLayout aside={null}>
                 {secret && (
                     <Card
                         as="section"
