@@ -235,14 +235,7 @@ fn fitting(message: &Message, most: usize, room: usize) -> Vec<(String, String)>
     let mut room = room.saturating_sub(60);
     let mut lines = Vec::new();
     for fact in &facts {
-        let label = truncate(&fact.label, 200);
-        // The first one is cut to the room there is, so that a message never says only how many facts it has.
-        let value = if lines.is_empty() {
-            room.saturating_sub(label.chars().count() + 4).min(1000)
-        } else {
-            1000
-        };
-        let line = (label, truncate(&fact.value, value));
+        let line = (truncate(&fact.label, 200), truncate(&fact.value, 1000));
         let length = line.0.chars().count() + line.1.chars().count() + 4;
         if length > room || (lines.len() + 1 == most && facts.len() > most) {
             lines.push((
@@ -257,10 +250,17 @@ fn fitting(message: &Message, most: usize, room: usize) -> Vec<(String, String)>
     lines
 }
 
+/// Slack cuts a message at 40,000 characters. Nobody reads that many in a chat.
+const SLACK: usize = 8000;
+
 fn slack_body(message: &Message) -> Value {
-    let (title, body) = opening(message, 3000);
+    let (title, body) = opening(message, SLACK);
     let mut text = format!("*{}*\n{}", escape(&title), escape(&body));
-    for (label, value) in fitting(message, usize::MAX, 3000 - title.chars().count() - body.chars().count()) {
+    for (label, value) in fitting(
+        message,
+        usize::MAX,
+        SLACK - title.chars().count() - body.chars().count(),
+    ) {
         text.push_str(&format!("\n• {}: {}", escape(&label), escape(&value)));
     }
     if let Some(url) = &message.url {

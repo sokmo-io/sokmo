@@ -299,7 +299,7 @@ async fn a_long_list_in_one_part_of_an_alert_reaches_its_end(app: Application) -
         for (text, facts) in [
             (
                 "A server is down.".to_owned(),
-                vec![Fact::new("Sites down", long("shop.example.com, ", 50))],
+                vec![Fact::new("Sites down", long("shop.example.com, ", 50)); 4],
             ),
             (long("22:14 shop.example.com is down\n", 85), Vec::new()),
         ] {
@@ -312,7 +312,10 @@ async fn a_long_list_in_one_part_of_an_alert_reaches_its_end(app: Application) -
     }
     http.assert_sent_count(4);
     for (request, _) in http.recorded() {
-        assert!(request.data().to_string().contains("THE END"), "{}", request.data());
+        let sent = request.data().to_string();
+        // Four lists, as in a daily summary, or one long text.
+        let lists = if sent.contains("Sites down") { 4 } else { 1 };
+        assert_eq!(sent.matches("THE END").count(), lists, "{sent}");
     }
     Ok(())
 }
