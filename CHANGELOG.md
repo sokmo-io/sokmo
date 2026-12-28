@@ -16,6 +16,16 @@ the first match in that part of the log ([#1023](https://github.com/sokmo-io/sok
 **The command palette finds the first five sites that fit both the name and the action.** A search for PHP settings
 now skips over sites that do not run PHP ([#1022](https://github.com/sokmo-io/sokmo/issues/1022)).
 
+**First steps on Overview wait for the database login.** If removing a site stopped after its login closed, Overview
+links to the site so you can finish setup before its first deploy ([#1039](https://github.com/sokmo-io/sokmo/issues/1039)).
+
+**A failed PHP deploy names the command that stopped it.** If optimization or the storage link fails, the deploy page,
+the message, the Diary and the log for agents say so, and that `php artisan migrate` ended well before it
+([#912](https://github.com/sokmo-io/sokmo/issues/912)).
+
+**A warning from the server no longer makes a running worker look stopped.** After a restart or deploy, Sokmo reads
+the state of each service separately from warnings ([#889](https://github.com/sokmo-io/sokmo/issues/889)).
+
 **A Laravel app with a React, Vue or Svelte frontend builds on its own server.** Such an app no longer needs GitHub
 Actions. Sokmo reads the Node.js version and the package manager from your code, and takes Node.js 26 and npm when it
 finds nothing. You can change both, and the two commands, in **Settings → Build**. The deploy page shows the two new

@@ -792,7 +792,7 @@ async fn a_deploy_records_what_the_units_are_running_afterwards(app: Application
     let answer = states
         .iter()
         .fold(FakeResponse::ok(), |answer, state| answer.stdout(*state));
-    runner.on_key("site.status", answer);
+    runner.on_key("site.status", answer.stderr("host name warning"));
 
     let queue = queue::fake().only::<FetchFavicon>();
     app.job(RunDeployment {

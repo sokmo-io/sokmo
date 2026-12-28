@@ -8,7 +8,7 @@ use sokmo_engine::trial::TRY_RELEASE_AGENT;
 use crate::jobs::RunDeployment;
 use crate::models::{
     ActorType, AuditLog, BuildCommands, Deployment, DeploymentStatus, DeploymentStep, OUT_OF_REACH, Release, Runtime,
-    Server, ServerStatus, SetupStatus, Site, StepStatus, Trigger, User,
+    Server, ServerStatus, SetupStatus, Site, SiteSetup, StepStatus, Trigger, User,
 };
 
 /// The steps of a deploy as `(key, label)`, in the engine's order (`sokmo_engine::DeployPlan`). A site that
@@ -172,11 +172,10 @@ pub struct NoLongerWanted;
 
 /// Why the site cannot have its first deploy yet. A live site keeps its releases while new settings
 /// are set up.
-pub fn check_set_up(site: &Site) -> Result<(), NotSetUp> {
-    if site.current_release_id.is_some() {
-        return Ok(());
-    }
+pub fn check_set_up(site: impl Into<SiteSetup>) -> Result<(), NotSetUp> {
+    let site = site.into();
     match site.setup_status {
+        _ if site.current_release_id.is_some() => Ok(()),
         SetupStatus::Ok => login_reason(site).map_or(Ok(()), |reason| Err(NotSetUp(reason))),
         SetupStatus::Failed => Err(NotSetUp(
             "The setup of this site failed. Fix it on the site page, then deploy.",
@@ -188,7 +187,8 @@ pub fn check_set_up(site: &Site) -> Result<(), NotSetUp> {
 }
 
 /// Why a site whose setup ended well needs another one: a deletion closed the login of its database and then stopped.
-pub fn login_reason(site: &Site) -> Option<&'static str> {
+pub fn login_reason(site: impl Into<SiteSetup>) -> Option<&'static str> {
+    let site = site.into();
     site.login_missing().then_some(if site.database_login_unsure {
         "Sokmo cannot confirm that this site can use its database. Run its setup again on the site page, then deploy."
     } else {

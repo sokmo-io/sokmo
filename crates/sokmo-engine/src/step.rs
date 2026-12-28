@@ -71,6 +71,13 @@ pub enum StepEvent {
         /// The line.
         line: OutputLine,
     },
+    /// One command of a step with several commands failed.
+    FailedCommand {
+        /// The step's place, from 1.
+        position: u8,
+        /// The command that stopped the step.
+        command: &'static str,
+    },
     /// The step ended, or was skipped.
     Finished {
         /// The step's place, from 1.
@@ -115,6 +122,9 @@ impl<F: FnMut(StepEvent) + Send> Observer for F {
 /// They are read, not shown. The engine only acts on them for steps whose script it wrote.
 pub(crate) const CONTROL_PREFIX: &str = "sokmo:";
 
+/// Between the commands of one step. What the one before said is no reason for a failure of the next.
+pub(crate) const NEXT_COMMAND: &str = "sokmo:next";
+
 /// Sokmo's scripts print a handful of control lines, and one for each SSH key of a server. Of more than
 /// this, as many of the first and of the last stay: a script says both how it began and how it ended.
 const CONTROL_LINES: usize = 500;
@@ -134,6 +144,8 @@ pub(crate) struct StepRun {
     pub result: Result<(), String>,
     /// The connection ended before the command did, so it may have run or not.
     pub lost: bool,
+    /// A nonzero exit code and the last diagnostic, for scripts with a reason for each code.
+    pub failure: Option<(i32, Option<String>)>,
     /// Control lines (`sokmo:...`), without the prefix.
     pub control: Vec<String>,
 }
@@ -202,6 +214,7 @@ async fn run(
     let mut answer_room = ANSWER_ROOM;
     let mut too_long = false;
 
+    let mut failure = None;
     let mut lost = false;
     let result = match runner.run(command).await {
         Err(error) => {
@@ -224,6 +237,10 @@ async fn run(
                 if line.stream == OutputStream::Stdout
                     && let Some(message) = line.text.strip_prefix(CONTROL_PREFIX)
                 {
+                    if line.text == NEXT_COMMAND {
+                        tail.clear();
+                        continue;
+                    }
                     if control.len() == 2 * CONTROL_LINES {
                         let gone = control.remove(CONTROL_LINES);
                         if wanted.contains(&gone) && !kept.contains(&gone) {
@@ -256,6 +273,7 @@ async fn run(
                 Ok(exit) => {
                     // 255 is ssh's own error. Without a code, a signal ended ssh, and the server goes on.
                     lost = matches!(exit.code, None | Some(255));
+                    failure = exit.code.map(|code| (code, diagnostic(&tail).cloned()));
                     Err(failure_reason(&command.display, &exit.describe(), &tail))
                 }
                 Err(error) => {
@@ -267,13 +285,21 @@ async fn run(
     };
 
     control.extend(kept);
-    StepRun { result, lost, control }
+    StepRun {
+        result,
+        lost,
+        control,
+        failure,
+    }
+}
+
+fn diagnostic(tail: &VecDeque<String>) -> Option<&String> {
+    // Our scripts say why they stopped in one line. A warning on standard output can arrive after it.
+    tail.iter().rfind(|line| line.starts_with("[err] ")).or(tail.back())
 }
 
 fn failure_reason(display: &str, how: &str, tail: &VecDeque<String>) -> String {
-    // Our scripts say why they stopped in one line. A warning on standard output can arrive after it.
-    let reason = tail.iter().rfind(|line| line.starts_with("[err] ")).or(tail.back());
-    match reason {
+    match diagnostic(tail) {
         Some(last) => format!("`{display}` failed with {how}: {last}"),
         None => format!("`{display}` failed with {how}"),
     }

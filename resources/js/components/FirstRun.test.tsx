@@ -96,6 +96,14 @@ it('links to what runs and to what failed', () => {
     expect(document.querySelector('a[href="/deployments/4"]')?.textContent).toContain('See what went wrong');
 });
 
+it('links to the existing site to finish setup when it needs its database login again', () => {
+    const site = { started: true, name: 'shop', id: '9', href: '/sites/9' };
+    act(() => root.render(<FirstRunChecklist run={runAt('site', { site })} />));
+    expect(current()[0].textContent).toContain('Run setup again so shop can use its database.');
+    expect(current()[0].querySelector('a')?.getAttribute('href')).toBe('/sites/9');
+    expect(text()).not.toContain('Deploy now');
+});
+
 it('names who can do a step the role does not cover, without a button', () => {
     const run = runAt(
         'server',

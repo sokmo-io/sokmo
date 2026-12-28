@@ -21,7 +21,8 @@ export function siteReadiness({
     database_host,
 }: Pick<SiteShowPageProps, 'site' | 'deployments' | 'database_host'>): Readiness {
     const setup = site.setup_status ?? 'ok';
-    const needsSetup = setup === 'ok' && !site.removing && Boolean(database_host?.needs_setup);
+    const needsSetup =
+        setup === 'ok' && !site.removing && (site.set_up === false || Boolean(database_host?.needs_setup));
     return {
         deploying:
             site.status === 'deploying' || deployments.some((d) => d.status === 'running' || d.status === 'queued'),
@@ -29,7 +30,8 @@ export function siteReadiness({
         setup,
         setupBusy: setup === 'running' || setup === 'pending',
         needsSetup,
-        setUp: (setup === 'ok' && !needsSetup) || Boolean(site.release_id),
+        // The two come with different polls, and must not say the opposite.
+        setUp: needsSetup ? Boolean(site.release_id) : (site.set_up ?? (setup === 'ok' || Boolean(site.release_id))),
         beforeFirst: !site.release_id && !site.release_unknown && deployments.length === 0,
     };
 }

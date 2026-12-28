@@ -439,7 +439,7 @@ export function deployStory({
     const again = newest && deployment.release_id != null && deployment.release_id === site.release_id;
     const another = down && newest && deployment.reached;
     const facts = [
-        outcome(deployment, steps, restored ? deployment.previous_sha : null, again),
+        cause?.migration_failure ?? outcome(deployment, steps, restored ? deployment.previous_sha : null, again),
         ...(another ? ['Visitors reached it later, so this is another outage.'] : findings(deployment)),
     ];
     const wanted: Array<StoryStep | null | false | undefined> = [];

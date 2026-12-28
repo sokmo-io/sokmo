@@ -14,7 +14,7 @@ import { cn } from '@/lib/cn';
 import { formatList, shortSha } from '@/lib/format';
 import { siteTabHref } from '@/lib/siteParts';
 import { isFine, siteState, type DeployStory, type StoryStep } from '@/lib/siteStory';
-import type { DeploymentBuild, DeploymentDetail, DeploymentStep, SiteDetail } from '@/types/models';
+import type { DeploymentBuild, DeploymentCause, DeploymentDetail, DeploymentStep, SiteDetail } from '@/types/models';
 
 import { startBuild, type BuildWish } from './startBuild';
 
@@ -27,6 +27,32 @@ const headings: Partial<Record<StoryStep['kind'], string>> = {
     'host-key': 'Look at the server first',
 };
 
+/** Why the deploy after a good build failed. */
+function deployReason({
+    failed,
+    deployment,
+    site,
+    cause,
+    story,
+}: {
+    failed?: string;
+    deployment: DeploymentDetail;
+    site: SiteDetail;
+    cause?: DeploymentCause | null;
+    story: DeployStory;
+}) {
+    if (failed === 'try_release' && deployment.cause !== 'server')
+        return `The new release was tried beside it, and ${site.health_path ?? 'its health page'} gave no good answer.`;
+    if (failed === 'migrate') return cause?.migration_failure ?? unknownMigrateFailure(site);
+    if (failed === 'before_live')
+        return `Your command before going live failed.${cause?.migrated ? ' The database was migrated already.' : ''}`;
+    return story.facts[0];
+}
+
+/** The step of a PHP app has more commands than the migrations. */
+const unknownMigrateFailure = ({ runtime }: SiteDetail) =>
+    runtime === 'php' ? 'The step with the migrations did not end well.' : 'A migration of the new release failed.';
+
 /** A deploy that no visitor saw: what is live, why this one is not, and the one thing to do. */
 export function BuildStory({
     build,
@@ -34,7 +60,7 @@ export function BuildStory({
     site,
     steps,
     story,
-    migrated,
+    cause,
     line,
     newest,
     canDeploy,
@@ -48,8 +74,7 @@ export function BuildStory({
     steps: DeploymentStep[];
     /** What today's deploy page says about it. */
     story: DeployStory;
-    /** Migrations of this release ran before it failed. */
-    migrated?: boolean;
+    cause?: DeploymentCause | null;
     line: number | null;
     newest: boolean;
     canDeploy: boolean;
@@ -61,15 +86,7 @@ export function BuildStory({
     const fine = isFine(site);
     const down = site.status === 'down';
     const failed = steps.find(({ status }) => status === 'failed')?.key;
-    const reason = ended
-        ? buildReason(build)
-        : failed === 'try_release' && deployment.cause !== 'server'
-          ? `The new release was tried beside it, and ${site.health_path ?? 'its health page'} gave no good answer.`
-          : failed === 'migrate'
-            ? 'A migration of the new release failed.'
-            : failed === 'before_live'
-              ? `Your command before going live failed.${migrated ? ' The database was migrated already.' : ''}`
-              : story.facts[0];
+    const reason = ended ? buildReason(build) : deployReason({ failed, deployment, site, cause, story });
     const stopped = build.state === 'stopped';
     return (
         <Card as="section" aria-labelledby="story-title">

@@ -172,6 +172,91 @@ async fn a_new_owner_goes_from_an_empty_team_to_a_live_deploy(app: Application) 
 }
 
 #[laravel::test]
+async fn a_removal_that_closed_the_database_login_leaves_setup_open(app: Application) -> laravel::Result<()> {
+    let (mut owner, team) = support::owner().await?;
+    secure(&mut owner).await?;
+    support::github_app(&team).await?;
+    let server = Server::factory()
+        .recycle(&team)
+        .create()
+        .status(ServerStatus::Ready)
+        .await?;
+    let host = Server::factory()
+        .recycle(&team)
+        .create()
+        .role(ServerRole::Database)
+        .await?;
+    let mut site = new_site(&team, &server, SetupStatus::Ok).await?;
+    update!(site {
+        database: "server",
+        database_server_id: Some(host.id),
+        removal_error: "Removal stopped.",
+    })
+    .await?;
+    let href = format!("/sites/{}", site.public_id);
+    for unsure in [false, true] {
+        if unsure {
+            deploy(&team, &site, DeploymentStatus::Failed).await?;
+            update!(site {
+                database_network: Some("private"),
+                database_login_unsure: true
+            })
+            .await?;
+        }
+        let run = first_run(&app, &owner, "/").await;
+        assert_eq!(run["next"], "site");
+        assert_eq!(step(&run, "site")["state"], "todo");
+        assert_eq!(step(&run, "site")["started"], true);
+        assert_eq!(step(&run, "site")["href"], href);
+        assert_eq!(step(&run, "deploy")["state"], "blocked");
+        app.get(&href)
+            .acting_as(&owner)
+            .await
+            .assert_inertia()
+            .equals("site.set_up", false);
+    }
+
+    update!(site {
+        database_login_unsure: false
+    })
+    .await?;
+    let run = first_run(&app, &owner, "/").await;
+    assert_eq!(step(&run, "site")["state"], "done");
+    assert_eq!(run["next"], "deploy");
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_first_deploy_follows_a_ready_site_even_when_a_newer_one_lost_its_login(
+    app: Application,
+) -> laravel::Result<()> {
+    let (owner, team) = support::owner().await?;
+    support::github_app(&team).await?;
+    let server = Server::factory()
+        .recycle(&team)
+        .create()
+        .status(ServerStatus::Ready)
+        .await?;
+    let ready = new_site(&team, &server, SetupStatus::Ok).await?;
+    let mut newer = new_site(&team, &server, SetupStatus::Ok).await?;
+    let host = Server::factory()
+        .recycle(&team)
+        .create()
+        .role(ServerRole::Database)
+        .await?;
+    update!(newer {
+        database: "server",
+        database_server_id: Some(host.id)
+    })
+    .await?;
+
+    let run = first_run(&app, &owner, "/").await;
+    assert_eq!(step(&run, "deploy")["state"], "todo");
+    assert_eq!(step(&run, "deploy")["href"], format!("/sites/{}", ready.public_id));
+    Ok(())
+}
+
+#[laravel::test]
 async fn failed_steps_are_next_and_link_to_the_fix(app: Application) -> laravel::Result<()> {
     let (mut owner, team) = support::owner().await?;
     secure(&mut owner).await?;

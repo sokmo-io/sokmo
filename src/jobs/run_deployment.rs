@@ -158,6 +158,7 @@ impl Run {
             steps: DeploymentSteps {
                 deployment_id: deployment.id,
                 release_id: release.id,
+                failed_command: None,
                 steps,
                 redactor: Redactor::for_deploy(&site, &deployment),
             },

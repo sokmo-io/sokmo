@@ -58,7 +58,10 @@ use crate::target::{
 use crate::trial::{self, Trial};
 use crate::web_server::WebServer;
 
+mod migrate;
 mod reach;
+
+pub use migrate::migration_failure;
 
 pub use reach::{DomainProblem, DomainTrouble};
 
@@ -525,7 +528,10 @@ where
             migrated |= ran_migrations(&event);
             observer.on_event(event);
         };
-        let run = run_command_step(runner, &mut watched, &steps[index], &commands[index]).await;
+        let run = plan
+            .scripts
+            .before_switch(runner, &mut watched, &steps[index], &commands[index])
+            .await;
         if steps[index].key == keys::DOWNLOAD
             && let Some(built_with) = built_with(&run.control)
         {
@@ -2021,15 +2027,6 @@ fi
         crate::agent::release_task(self.site.id, folder, task)
     }
 
-    fn migrate_display(&self) -> String {
-        match self.site.php {
-            Some(version) => [ReleaseTask::Migrate, ReleaseTask::Optimize, ReleaseTask::Link]
-                .map(|task| task.display(version))
-                .join("; "),
-            None => format!("./{} migrate --force", self.site.binary_name),
-        }
-    }
-
     /// How much longer a command may take when it also runs `task`, which only PHP sites have.
     fn time_of(&self, task: ReleaseTask) -> Duration {
         if self.site.php.is_some() {
@@ -2037,37 +2034,6 @@ fi
         } else {
             Duration::ZERO
         }
-    }
-
-    /// How much longer the migrate step may take for what PHP sites also do in it.
-    fn after_migrate_time(&self) -> Duration {
-        if self.site.php.is_some() {
-            ReleaseTask::Optimize.limit() + ReleaseTask::Link.limit() + AGENT_WAITS
-        } else {
-            Duration::ZERO
-        }
-    }
-
-    /// A migration can go on after its connection broke or its time was over. The program inherits the lock and
-    /// keeps it until it ends, however that happens. `exec` lets the stop signal at the time limit reach it.
-    fn migrate(&self, folder: &str) -> String {
-        if self.site.php.is_some() {
-            // Artisan ends with its error, and the last line is what people see first.
-            return format!(
-                "set -eu\n{}\n{}\n{}\n",
-                self.task(folder, ReleaseTask::Migrate),
-                self.task(folder, ReleaseTask::Optimize),
-                self.task(folder, ReleaseTask::Link),
-            );
-        }
-        self.as_app(format!(
-            r#"{header}complete "$folder" || fail "Release $folder was not downloaded completely."
-{lock}cd "$rel"
-exec "./$bin" migrate --force </dev/null
-"#,
-            header = self.header(folder),
-            lock = lock_releases(5),
-        ))
     }
 
     /// Removes the good releases beyond the newest ones. Only for a release that passed its health check:

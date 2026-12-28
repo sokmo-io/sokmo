@@ -111,6 +111,7 @@ pub struct SiteDetail {
     /// `pending`, `running`, `ok` or `failed`: whether the units, web server, timer and database are on
     /// the server yet...
     pub setup_status: SetupStatus,
+    pub set_up: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub setup_error: Option<String>,
     /// Saved changes wait for a deploy or other work on the site to end.
@@ -265,6 +266,7 @@ impl From<&Site> for SiteDetail {
             server_unreachable: site.server.unreachable_since().is_some(),
             server_status: site.server.status,
             setup_status: site.setup_status,
+            set_up: crate::actions::deployments::check_set_up(site).is_ok(),
             setup_error: site.setup_error.clone(),
             setup_waiting: site.setup_waiting_at.is_some(),
             environment_status: site.environment_status(),

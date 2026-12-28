@@ -1,5 +1,7 @@
 //! Site creation, unit restarts and journals.
 
+mod units;
+
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
@@ -113,7 +115,18 @@ impl Turn {
     }
 
     pub(crate) async fn run(&mut self, runner: &dyn Runner, command: &RemoteCommand) -> laravel::Result<Captured> {
-        match commands::capture(runner, command).await {
+        let answer = commands::capture(runner, command).await;
+        self.ended(answer)
+    }
+
+    /// For a restart that answers with a state. The other one also takes long lines of an app, which nobody reads.
+    async fn run_for_state(&mut self, runner: &dyn Runner, command: &RemoteCommand) -> laravel::Result<Captured> {
+        let answer = commands::capture_data(runner, command).await;
+        self.ended(answer)
+    }
+
+    fn ended(&mut self, answer: laravel::Result<Captured>) -> laravel::Result<Captured> {
+        match answer {
             Ok(answer) if !answer.disconnected && !answer.timed_out => Ok(answer),
             Err(error) if commands::never_ran(&error) => Err(error),
             _ => {
@@ -180,27 +193,23 @@ async fn restart(remote: &dyn Remote, site: &Site, kind: DaemonKind, turn: &mut 
     let connection = remote.connect(&server).await?.of_site(None, site);
 
     let command = commands::restart_unit(&target, kind, connection.agent())?;
-    let restarted = turn.run(&*connection.runner, &command).await?;
-    let state = restarted.last_line().trim().to_owned();
+    let restarted = turn.run_for_state(&*connection.runner, &command).await?;
     if !restarted.succeeded {
         return Err(laravel::Error::msg(format!(
             "systemctl restart failed with {}: {}",
             restarted.exit,
-            Redactor::for_site(site).redact(&state)
+            Redactor::for_site(site).redact(restarted.last_line().trim())
         )));
     }
 
+    let state = units::restart_state(&restarted)?;
     if let Some(mut daemon) = Daemon::query()
         .filter(Daemon::site_id.eq(site.id) & Daemon::kind.eq(kind))
         .first()
         .await?
     {
         update!(daemon {
-            status: match state.as_str() {
-                "active" => DaemonStatus::Active,
-                "failed" => DaemonStatus::Failed,
-                _ => DaemonStatus::Inactive,
-            }
+            status: units::state_of(state)
         })
         .await?;
     }
@@ -214,32 +223,18 @@ async fn restart(remote: &dyn Remote, site: &Site, kind: DaemonKind, turn: &mut 
         super::releases::refresh_running(remote, site).await?;
     }
 
-    Ok(state)
+    Ok(state.to_owned())
 }
 
 /// The web unit, worker instances in order, then the scheduler timer.
 pub(super) async fn unit_states(connection: &Connection, site: &Site) -> laravel::Result<Vec<DaemonStatus>> {
     let target = site.target()?;
     let workers = target.app_units().len().saturating_sub(1);
-    let read = commands::capture(&*connection.runner, &commands::unit_states(&target, connection.agent())).await?;
-    let lines: Vec<&str> = read.lines.iter().map(|line| line.trim()).collect();
-    if !read.succeeded || lines.len() != workers + 2 {
-        return Err(laravel::Error::msg(format!(
-            "expected {} unit states, got {}",
-            workers + 2,
-            lines.len()
-        )));
-    }
-
-    Ok(lines.into_iter().map(state_of).collect())
-}
-
-fn state_of(word: &str) -> DaemonStatus {
-    match word {
-        "active" => DaemonStatus::Active,
-        "failed" => DaemonStatus::Failed,
-        _ => DaemonStatus::Inactive,
-    }
+    let command = commands::unit_states(&target, connection.agent());
+    units::read(&*connection.runner, &command, workers + 2, |line| {
+        Redactor::for_site(site).redact(line)
+    })
+    .await
 }
 
 pub async fn refresh_units(connection: &Connection, site: &Site) -> laravel::Result<()> {
@@ -304,7 +299,7 @@ async fn refresh_units_of(connection: &Connection, sites: &[Site]) -> laravel::R
         .split(|line| line.is_empty())
         .filter_map(|block| {
             let field = |name| block.iter().find_map(|line| line.strip_prefix(name));
-            Some((field("Id=")?, state_of(field("ActiveState=")?)))
+            Some((field("Id=")?, units::state_of(field("ActiveState=")?)))
         })
         .collect();
     for (site, target) in &asked {

@@ -12,6 +12,7 @@ pub(super) struct DeploymentSteps {
     pub(super) deployment_id: u64,
     pub(super) release_id: u64,
     pub(super) steps: Vec<DeploymentStep>,
+    pub(super) failed_command: Option<(i16, &'static str)>,
     pub(super) redactor: Redactor,
 }
 
@@ -131,6 +132,10 @@ impl StepSink for DeploymentSteps {
         Ok(())
     }
 
+    fn failed_command(&mut self, position: i16, command: &'static str) {
+        self.failed_command = Some((position, command));
+    }
+
     async fn finished(
         &mut self,
         position: i16,
@@ -139,11 +144,14 @@ impl StepSink for DeploymentSteps {
         duration_ms: i32,
     ) -> laravel::Result<()> {
         let output = self.redactor.redact(output);
+        let failed = self.failed_command.take_if(|(at, _)| *at == position);
         if let Some(step) = self.step(position) {
+            let command = failed.map_or(step.command.as_str(), |(_, name)| name).to_owned();
             let finished_at = (status != StepStatus::Skipped).then(|| laravel::now().timestamp());
             update!(step {
                 status,
                 output,
+                command,
                 duration_ms,
                 finished_at,
             })

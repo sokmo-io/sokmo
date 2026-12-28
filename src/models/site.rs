@@ -334,6 +334,45 @@ pub enum SetupStatus {
     Failed,
 }
 
+/// What a first deploy needs from a site, also when Overview reads only these columns.
+#[derive(Deserialize)]
+pub struct SiteSetup {
+    pub current_release_id: Option<u64>,
+    pub setup_status: SetupStatus,
+    database: String,
+    database_server_id: Option<u64>,
+    database_network: Option<String>,
+    database_login_open: bool,
+    pub database_login_unsure: bool,
+}
+
+impl From<&Site> for SiteSetup {
+    fn from(site: &Site) -> Self {
+        Self {
+            current_release_id: site.current_release_id,
+            setup_status: site.setup_status,
+            database: site.database.clone(),
+            database_server_id: site.database_server_id,
+            database_network: site.database_network.clone(),
+            database_login_open: site.database_login_open,
+            database_login_unsure: site.database_login_unsure,
+        }
+    }
+}
+
+fn uses_program(database: &str) -> bool {
+    matches!(database, "local" | "server")
+}
+
+impl SiteSetup {
+    pub fn login_missing(&self) -> bool {
+        uses_program(&self.database)
+            && self.database_server_id.is_some()
+            && !self.database_login_open
+            && (self.database_login_unsure || self.database_network.is_none())
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
 #[serde(rename_all = "snake_case")]
 pub enum SiteStatus {
@@ -461,16 +500,13 @@ impl Site {
 
     /// Whether a database program keeps its data, here or on another server.
     pub fn uses_program(&self) -> bool {
-        matches!(self.database.as_str(), "local" | "server")
+        uses_program(&self.database)
     }
 
     /// Whether the next setup has to make the login of its database on another server: there is none, or nobody
     /// knows. Never when the app has another database by now.
     pub fn login_missing(&self) -> bool {
-        self.uses_program()
-            && self.database_server_id.is_some()
-            && !self.database_login_open
-            && (self.database_login_unsure || self.database_network.is_none())
+        SiteSetup::from(self).login_missing()
     }
 
     /// The SQLite file of a site that has one. It stands beside the releases, so no deploy replaces it.
