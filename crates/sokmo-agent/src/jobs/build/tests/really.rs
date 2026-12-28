@@ -16,6 +16,28 @@ pub struct App {
     /// Runs in `npm ci`, alone or in the app.
     pub install: Cell<&'static str>,
     pub refuses: Cell<Option<Refuses>>,
+    /// Somebody looked while the disk was short.
+    pub short: Cell<bool>,
+}
+
+impl App {
+    /// The room on the disk. A step writes its MiB into `free`, and into `free-later` what is free again when the
+    /// packed packages are gone. Only after somebody saw the first number: a step writes both before it packs.
+    pub fn room(&self, builds: &Path, mut room: Room) -> Result<Room> {
+        let [now, later] = ["free", "free-later"].map(|name| builds.join(name));
+        let packed = |part: &str| builds.join(format!("work/{ID}/keep-{part}/packages.tar.zst")).exists();
+        if self.short.get() && !packed("vendor") && !packed("node_modules") {
+            self.short.set(false);
+            fs::rename(&later, &now)?;
+        }
+        let Ok(free) = fs::read_to_string(now) else {
+            return Ok(room);
+        };
+        room.free = free.trim().parse::<u64>()? * MIB;
+        self.short
+            .set(fs::read_to_string(later).is_ok_and(|later| later != free));
+        Ok(room)
+    }
 }
 
 /// A program that systemd or the server does not start.

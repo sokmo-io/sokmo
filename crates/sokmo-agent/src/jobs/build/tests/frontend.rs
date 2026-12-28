@@ -4,7 +4,7 @@
 use std::os::unix::fs::PermissionsExt;
 use std::process::{Command, Stdio};
 
-use sokmo_engine::build::{Frontend, PackageManager};
+use sokmo_engine::build::{Frontend, PackageManager, Packages};
 
 use super::node::{WITH, frontend};
 use super::*;
@@ -47,11 +47,13 @@ fn a_frontend_is_built_after_the_app_is_prepared_and_before_packing() {
         [
             "4 files",
             "Composer 2.11.4, PHP 8.5",
+            Packages::Unclear.message(),
             "Installing",
             &format!("$ {INSTALL}"),
             "Discovering",
             "Getting Node.js 24.24.0",
             "Node.js 24.24.0",
+            Packages::Unclear.message(),
             "added 238 packages",
             "$ npm run build",
             "built in 2s",

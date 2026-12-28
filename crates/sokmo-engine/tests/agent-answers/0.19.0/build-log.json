@@ -1,5 +1,5 @@
 {
-"next":283,
+"next":423,
 "more":false,
 "lines":[
 {
@@ -8,6 +8,9 @@
 {
 "step":"installing_packages",
 "text":"Composer 2.11.4, PHP 8.5"},
+{
+"step":"installing_packages",
+"text":"This build had to install all packages, because a setting or the lock file leaves open whether the kept ones still fit."},
 {
 "step":"installing_packages",
 "text":"Installing"},

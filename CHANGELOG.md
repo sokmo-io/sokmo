@@ -2434,7 +2434,7 @@ and jobs stay. `redis status` says how much it holds and how many jobs wait. The
   The agent keeps what Composer and npm installed, packed, as it was before any code of the app or of a package ran. The
   next build unpacks it when the lock file, the settings and the versions are the same. With the starter kits a build
   went from 30, 38 and 49 seconds to 15, 22 and 36. Each site keeps at most 250 MB of each kind, and a server short of
-  disk keeps nothing. The report says for both kinds whether they were used, or why not (`php_packages`,
+  disk keeps nothing. The report and the log say for both kinds whether they were used, or why not (`php_packages`,
   `frontend_packages`). A request with `fresh` uses nothing that is kept. With pnpm, Yarn, Bun or an own install command
   everything is as before.
 - On a server with 2 GB of memory or less, the build script of a frontend begins with settings that need about a fifth
