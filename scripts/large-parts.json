@@ -10,7 +10,7 @@
         "crates/sokmo-agent/src/usage.rs > count": 170,
         "crates/sokmo-engine/src/agent.rs": 1200,
         "crates/sokmo-engine/src/certificate.rs > NoCertificate::obstacle": 110,
-        "crates/sokmo-engine/src/deploy.rs": 2400,
+        "crates/sokmo-engine/src/deploy.rs": 2200,
         "crates/sokmo-engine/src/deploy.rs > DeployPlan::build": 120,
         "crates/sokmo-engine/src/deploy.rs > Scripts::download": 120,
         "crates/sokmo-engine/src/deploy.rs > run_deploy": 260,

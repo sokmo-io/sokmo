@@ -81,6 +81,14 @@ pub enum Place {
     Closed,
 }
 
+const ADDRESS_CLOSED: &str = "Sokmo does not connect to this address";
+const DOMAIN_CLOSED: &str = "the domain points to an address that Sokmo does not connect to";
+
+pub(crate) fn refused(error: &str) -> bool {
+    // The resolver's reason comes last in the chain of errors from the HTTP client.
+    error == ADDRESS_CLOSED || error.ends_with(DOMAIN_CLOSED)
+}
+
 /// Looks names up and leaves out the addresses that the rule closes. The client connects to what comes out
 /// here and never asks again.
 #[derive(Clone)]
@@ -113,7 +121,7 @@ impl Places {
         found.retain(|address| (self.rule)(address.ip()) != Place::Closed);
         if found.is_empty() {
             self.quiet().remove(&name);
-            return Err("the domain points to an address that Sokmo does not connect to".into());
+            return Err(DOMAIN_CLOSED.into());
         }
         if found.iter().any(|address| (self.rule)(address.ip()) == Place::Quiet) {
             self.quiet().insert(name);
@@ -198,9 +206,7 @@ impl HealthChecker for HttpHealthChecker {
     async fn check(&self, url: &str) -> Result<HealthResponse, HealthError> {
         let started = Instant::now();
         if self.place(url) == Place::Closed {
-            return Err(HealthError::Request(
-                "Sokmo does not connect to this address".to_owned(),
-            ));
+            return Err(HealthError::Request(ADDRESS_CLOSED.to_owned()));
         }
         match self.client.get(url).send().await {
             Ok(response) => Ok(HealthResponse {

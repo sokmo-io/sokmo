@@ -7,6 +7,11 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**A failed public check names the public address even with an older agent.** The finding says what to check
+when the address gives no answer or stops answering, without blaming the app. If it returns 204, the finding
+explains that a deploy needs a 200. The deploy banner keeps the migration warning beside the finding
+([#827](https://github.com/sokmo-io/sokmo/issues/827)).
+
 **The Queue page leads to the Redis page, which counts the jobs.** It said that Sokmo does not count them,
 also with the Redis that Sokmo added ([#1127](https://github.com/sokmo-io/sokmo/issues/1127)).
 

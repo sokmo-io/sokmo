@@ -87,7 +87,7 @@ impl Ending {
                 Some("app")
             }
             // Not the app and not the server. The finding says it.
-            Cause::Domain(_) | Cause::Unknown => None,
+            Cause::Domain(_) | Cause::Public(_) | Cause::Unknown => None,
         }
     }
 }
@@ -105,8 +105,8 @@ impl Run {
         self.save_site(ending, previous_release_id).await?;
 
         let cause = ending.blamed();
-        let known = cause.is_some() || matches!(ending.cause, Cause::Domain(_));
-        let findings = known.then(|| ending.cause.findings().to_vec());
+        let findings = ending.cause.findings();
+        let findings = (cause.is_some() || !findings.is_empty()).then(|| findings.to_vec());
         let deployment = &mut self.deployment;
         update!(deployment {
             previous_release_id,
