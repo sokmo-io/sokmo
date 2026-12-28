@@ -10,6 +10,9 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 **The Queue page leads to the Redis page, which counts the jobs.** It said that Sokmo does not count them,
 also with the Redis that Sokmo added ([#1127](https://github.com/sokmo-io/sokmo/issues/1127)).
 
+**Main domain changes and live site setup wait their turn to restart the app.** If the server stops answering
+during a restart with the old database, you can retry the change ([#1122](https://github.com/sokmo-io/sokmo/issues/1122)).
+
 **Saving the environment waits for both the web process and the workers to restart.** If the server stops
 answering during a save, the next restart waits for a minute and a half. If a save fails and the file may hold
 the new database address, the change stays open for you to retry. After a long health check, Sokmo waits its turn before putting
