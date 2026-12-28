@@ -494,6 +494,7 @@ function Workers({
 /** The connection of the app, and what that means for its jobs. */
 function WhereJobsGo({ site, queue }: { site: SiteDetail; queue: SiteQueue }) {
     const { title, note } = queueWords(queue);
+    const counted = queue.in_site_redis && !queue.waits_for_restart;
     return (
         <Card as="section">
             <CardHeader
@@ -508,8 +509,8 @@ function WhereJobsGo({ site, queue }: { site: SiteDetail; queue: SiteQueue }) {
                     </span>
                 }
                 actions={
-                    <Button size="sm" variant="default" href={siteTabHref(site.id, 'environment')}>
-                        Environment
+                    <Button size="sm" variant="default" href={siteTabHref(site.id, counted ? 'redis' : 'environment')}>
+                        {counted ? 'Open Redis' : 'Environment'}
                     </Button>
                 }
             />

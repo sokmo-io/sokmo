@@ -1145,3 +1145,39 @@ async fn a_restored_panel_does_not_go_on_with_a_change(app: Application) -> lara
     assert!(!SiteRedis::of(other.id).await?.unwrap().unsure);
     Ok(())
 }
+
+#[laravel::test]
+async fn the_queue_page_knows_whether_the_jobs_wait_in_the_redis_of_the_site(app: Application) -> laravel::Result<()> {
+    let (user, site) = live().await?;
+    agent(&support::FakeRemote::new().install(&app));
+    let site = with_redis(site, RedisPlaces { cache: true, ..NOWHERE }).await?;
+    let elsewhere = site.environment.as_deref().cloned().unwrap_or_default();
+    let ours = elsewhere.replace("QUEUE_CONNECTION=database", "QUEUE_CONNECTION=redis");
+    let socket = format!("/run/{}-redis/redis.sock", site.slug);
+    for (environment, there) in [
+        (elsewhere, false),
+        (ours.clone(), true),
+        (ours.replace(&socket, "redis.example.com"), false),
+    ] {
+        update!(Site::query().filter(Site::id.eq(site.id)) {
+            environment: environment
+        })
+        .await?;
+        app.get(format!("/sites/{}/queue", site.public_id))
+            .acting_as(&user)
+            .await
+            .assert_inertia()
+            .equals("queue.in_site_redis", there);
+    }
+    update!(Site::query().filter(Site::id.eq(site.id)) {
+        environment: ours,
+        environment_changes: vec!["REDIS_HOST".to_owned()],
+    })
+    .await?;
+    app.get(format!("/sites/{}/queue", site.public_id))
+        .acting_as(&user)
+        .await
+        .assert_inertia()
+        .equals("queue.in_site_redis", false);
+    Ok(())
+}

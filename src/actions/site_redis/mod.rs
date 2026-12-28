@@ -92,7 +92,7 @@ pub fn is_connected(site: &Site) -> bool {
 }
 
 /// Whether the jobs of a site go to the Redis that Sokmo made for it, as far as its settings say it.
-pub(super) fn queue_is_there(site: &Site) -> bool {
+pub(in crate::actions) fn queue_is_there(site: &Site) -> bool {
     queue_would_be_there(site, environments::contents(site))
 }
 
