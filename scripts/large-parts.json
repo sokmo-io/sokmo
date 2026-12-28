@@ -228,7 +228,7 @@
         "resources/js/pages/Deployments/Show.tsx > sliceLog": 25,
         "resources/js/pages/GitHub/Show.tsx > Connected": 35,
         "resources/js/pages/Notifications/Index.tsx > ChannelCard": 45,
-        "resources/js/pages/Notifications/Index.tsx > NotificationsIndex": 30,
+        "resources/js/pages/Notifications/Index.tsx > NotificationsIndex": 25,
         "resources/js/pages/Overview.tsx > Overview": 45,
         "resources/js/pages/Projects/Show.tsx > ProjectShow": 50,
         "resources/js/pages/Servers/Create.tsx > ServersCreate": 30,

@@ -391,6 +391,7 @@ it('has the name and state of a site once, and its address beside the menu', () 
                 base_dir: '/home/app/legacy',
                 domain: 'shop.example.com',
                 runtime: 'rust',
+                server_name: 'web-1',
                 status: 'up',
             }}
             deployments={[]}
@@ -404,7 +405,11 @@ it('has the name and state of a site once, and its address beside the menu', () 
             latest_steps={[]}
         />,
     );
-    expect(html).toContain('Folder /home/app/legacy · units legacy-*');
+    expect(html).toMatch(/A new name keeps the folder.*?\/home\/app\/legacy</s);
+    // Everything in it stood on the page already.
+    expect(html).not.toContain('Current configuration');
+    // Tablets have no menu that names the server.
+    expect(html).toMatch(/<div class="grid[^"]*lg:hidden"><dt[^>]*>Server<\/dt>.*?web-1/s);
     expect(html).toMatch(/Site settings.*?>Name<\/label><input[^>]*value="storefront"/s);
     // The menu beside the page has the name and the state; smaller screens have them here.
     expect(html).toMatch(
