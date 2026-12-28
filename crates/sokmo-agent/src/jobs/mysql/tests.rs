@@ -194,6 +194,36 @@ fn all(server: &Server, user: &str) -> String {
 }
 
 #[test]
+fn the_copy_size_asks_for_fresh_sizes_of_tables_outside_innodb() {
+    for server in [server(), mariadb()] {
+        let mysql = Mysql {
+            host: &server,
+            bin: "/usr/bin",
+            id: ID,
+            database: &server.site(),
+        };
+        mysql.count(1).unwrap().unwrap();
+        let asked = server.asked.borrow();
+        let (_, sql) = asked.iter().find(|(_, sql)| sql.contains("SUM(file_size)")).unwrap();
+        assert!(sql.contains("SUM(data_length + index_length)"), "{sql}");
+        assert!(
+            sql.contains(&format!(
+                "table_schema = '{COPY}' AND engine NOT IN ('InnoDB', 'MEMORY')"
+            )),
+            "{sql}"
+        );
+        if server.kind() == DatabaseKind::Mysql {
+            assert!(
+                sql.starts_with("SET SESSION information_schema_stats_expiry = 0;"),
+                "{sql}"
+            );
+        } else {
+            assert!(!sql.contains("information_schema_stats_expiry"), "{sql}");
+        }
+    }
+}
+
+#[test]
 fn a_test_reads_the_backup_with_an_account_that_has_only_the_copy() {
     let server = server();
     let (problem, status, read) = try_text(&server, DUMP, READ);

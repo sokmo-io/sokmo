@@ -337,6 +337,56 @@ fn the_account_of_a_backup_reads_one_database_and_changes_nothing() {
     assert_eq!(fixture.left(), untouched());
 }
 
+#[test]
+#[ignore = "needs a real MySQL"]
+fn mysql_counts_myisam_bytes_with_and_without_innodb() {
+    let fixture = Fixture::new();
+    if fixture.site.kind != DatabaseKind::Mysql {
+        return;
+    }
+    let (mysql, copy) = (fixture.mysql(), temporary(ID));
+    mysql.make_copy().unwrap();
+    let size = format!(
+        "SELECT data_length + index_length FROM information_schema.tables
+         WHERE table_schema = '{copy}' AND table_name = 'searches';"
+    );
+    // Let MySQL cache the size before the rows arrive.
+    fixture.sql(&format!(
+        "CREATE TABLE {copy}.searches (id INT PRIMARY KEY, term TEXT) ENGINE = MyISAM;
+         {size}
+         INSERT INTO {copy}.searches VALUES (1, REPEAT('a', 60000)), (2, REPEAT('b', 60000));"
+    ));
+    let restored = mysql.count(1).unwrap().unwrap();
+    let myisam: u64 = fixture
+        .sql(&format!("SET SESSION information_schema_stats_expiry = 0; {size}"))
+        .parse()
+        .unwrap();
+    assert!(myisam > 120_000);
+    assert_eq!((restored.tables, restored.rows, restored.bytes), (1, 2, myisam));
+
+    // A table in memory has rows and takes no disk.
+    fixture.sql(&format!(
+        "CREATE TABLE {copy}.sessions (id INT PRIMARY KEY) ENGINE = MEMORY;
+         INSERT INTO {copy}.sessions VALUES (1);
+         CREATE TABLE {copy}.orders (id INT PRIMARY KEY) ENGINE = InnoDB;
+         INSERT INTO {copy}.orders VALUES (1);"
+    ));
+    let innodb: u64 = fixture
+        .sql(&format!(
+            "SELECT file_size FROM information_schema.innodb_tablespaces WHERE name = '{copy}/orders';"
+        ))
+        .parse()
+        .unwrap();
+    assert!(innodb > 0);
+    let restored = mysql.count(3).unwrap().unwrap();
+    assert_eq!(
+        (restored.tables, restored.rows, restored.bytes),
+        (3, 4, myisam + innodb)
+    );
+    clean(&fixture.host, fixture.site.kind).unwrap();
+    assert_eq!(fixture.left(), untouched());
+}
+
 /// MariaDB has a list of files only for the tables of InnoDB.
 #[test]
 #[ignore = "needs a real MySQL or MariaDB"]
