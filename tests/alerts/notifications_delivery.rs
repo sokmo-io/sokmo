@@ -172,13 +172,48 @@ async fn slack_discord_and_telegram_get_their_own_formats(app: Application) -> l
         let body = request.data();
         request.url() == telegram_url
             && body["chat_id"] == "-100123"
-            && body["text"].as_str().is_some_and(|text| {
-                text.starts_with("shop.example.com is down") && text.contains("Site: shop.example.com")
-            })
+            && body["parse_mode"] == "HTML"
+            && body["text"]
+                == "<b>shop.example.com is down</b>\n\nGET <code>/up</code> failed 3 checks in a row &lt;script&gt; &amp; @everyone\n\nSite: shop.example.com\n\n<a href=\"http://localhost/sites/7\">Open in Sokmo</a>"
     });
     let statuses = Delivery::query().order_by(Delivery::id).pluck(Delivery::status).await?;
     assert_eq!(statuses, [DeliveryStatus::Sent; 3]);
 
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_long_message_for_telegram_is_cut_between_its_tags(app: Application) -> laravel::Result<()> {
+    let url = format!("https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage");
+    let http = client::fake().with(url.as_str(), json!({ "ok": true }));
+    let telegram = channel(
+        ChannelKind::Telegram,
+        ChannelSecrets::Telegram {
+            bot_token: TELEGRAM_TOKEN.to_owned(),
+            chat_id: "-100123".to_owned(),
+        },
+    )
+    .await?;
+    let mut delivery = pending(&telegram).await?;
+    let mut message = (*delivery.message).clone();
+    message.title = "<".repeat(5_000);
+    message.text = "/a&b ".repeat(5_000);
+    message.facts = vec![Fact::new(&"L".repeat(500), "/up,".repeat(500)); 40];
+    update!(delivery { message }).await?;
+    app.job(DeliverNotification { delivery }).await.assert_succeeded();
+
+    http.assert_sent(|request| {
+        let body = request.data();
+        let text = body["text"].as_str().unwrap_or_default();
+        // What Telegram counts: the text without its tags, and each escaped character as one.
+        let mut seen = text.replace("&lt;", "<").replace("&amp;", "&");
+        for tag in ["<b>", "</b>", "<code>", "</code>", "</a>"] {
+            seen = seen.replace(tag, "");
+        }
+        text.matches("<code>").count() == text.matches("</code>").count()
+            && text.ends_with("Open in Sokmo</a>")
+            && seen.chars().count() < 4_096
+    });
     Ok(())
 }
 

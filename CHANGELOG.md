@@ -7,6 +7,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**An alert in Telegram is easier to read on a phone.** The title is bold, one link opens the page in Sokmo, and
+a path such as `/up` is no longer a link. In every channel, an alert names who made a recent change and when at its
+end, in brackets ([#1149](https://github.com/sokmo-io/sokmo/issues/1149)).
+
 **A Servers page that stays open says when the health checks stopped.** So does the page of one server. Before,
 both went on showing every site as healthy. The bar of a server with many sites now counts the ones that nobody
 checks, and a server that does not answer no longer says that its site is not down when nobody knows
