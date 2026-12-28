@@ -6,6 +6,7 @@ import { DatabaseFields } from '@/components/new-site/DatabaseFields';
 import { DetailsCard } from '@/components/new-site/DetailsCard';
 import { FoundCard } from '@/components/new-site/FoundCard';
 import { NewSiteAside } from '@/components/new-site/NewSiteAside';
+import { RedisFields } from '@/components/new-site/RedisFields';
 import { useNewSite, type NewSite } from '@/components/new-site/useNewSite';
 import { PageHeader } from '@/components/PageHeader';
 import type { SiteCreatePageProps } from '@/types/pages';
@@ -53,6 +54,7 @@ function NewSiteForm({ site, page }: { site: NewSite; page: SiteCreatePageProps 
                         <DatabaseFields site={site} server={server} />
                     </div>
                 )}
+                {!stopped && site.redis.offered && <RedisFields site={site} className="max-xl:order-3" />}
             </div>
             <NewSiteAside site={site} />
             {!stopped && (

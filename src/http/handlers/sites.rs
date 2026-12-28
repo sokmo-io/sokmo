@@ -29,12 +29,13 @@ use crate::actions::site_arrival::SiteArrival;
 use crate::actions::site_data::Seen;
 use crate::actions::site_domains::refuse_busy;
 use crate::actions::site_look::WhereItStops;
+use crate::actions::site_redis::Offer;
 pub use crate::actions::sites::NewSite;
 use crate::actions::sites::{check_hostnames, check_name, check_port};
 use crate::actions::what_changed::WhatChanged;
 use crate::actions::{
     app_readings, build_memory, deploy_changes, failed_builds, php_versions, projects, restores, server_builds,
-    server_composers, site_data, site_protection, sites, status_pages,
+    server_composers, site_changes, site_data, site_protection, sites, status_pages,
 };
 use crate::http::answers::{AnswerTimes, Range};
 use crate::http::changes::Changes;
@@ -51,6 +52,7 @@ use crate::http::handlers::site_database_passwords::PasswordChange;
 use crate::http::handlers::site_database_people::DatabaseLogins;
 use crate::http::handlers::site_domains::SiteDomains;
 use crate::http::handlers::site_php::SitePhp;
+use crate::http::handlers::site_redis::{RedisChangeRow, RedisNow, SiteRedisPage};
 use crate::http::handlers::site_ssh_keys::SshAccess;
 use crate::http::outages::OutageRow;
 use crate::http::php_sites::{PhpChoices, PhpFilter, PhpQuery};
@@ -217,6 +219,7 @@ struct ServerOption {
     php_full: Option<String>,
     /// The PHP versions that its sites run already.
     php_versions: BTreeSet<String>,
+    redis: Option<Offer>,
     /// Why it cannot build an app now.
     #[serde(skip_serializing_if = "Option::is_none")]
     build_problem: Option<String>,
@@ -559,6 +562,7 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
         .get()
         .await?;
     let newest_composer = server_composers::newest().await;
+    let mut redis = Offer::of_all(&team_servers).await?;
     for server in team_servers {
         let databases = databases.remove(&server.id).unwrap_or_default();
         let taken_names = taken.remove(&server.id).unwrap_or_default();
@@ -573,30 +577,6 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
         }
         let sites = &server.sites;
 
-        let mut site_users: Vec<SharedUser> = Vec::new();
-        for site in sites
-            .iter()
-            .filter(|site| crate::actions::sites::can_share(&server, site))
-        {
-            let user = site.unix_user();
-            if site_users.iter().all(|known| known.user != user) {
-                site_users.push(SharedUser {
-                    id: site.public_id,
-                    user,
-                    sites: Vec::new(),
-                });
-            }
-        }
-        // Also a site whose last setup failed has its files and SSH keys there.
-        for site in sites {
-            let user = site.unix_user();
-            if let Some(shared) = site_users.iter_mut().find(|known| known.user == user) {
-                shared.sites.push(SharingSite {
-                    name: site.name.clone(),
-                    domain: site.domain.clone(),
-                });
-            }
-        }
         let users_refusal = (server.ssh_user != sokmo_engine::agent::USER).then(|| {
             format!(
                 "Sokmo still works over root on {}. Switch it on its server page first.",
@@ -617,6 +597,17 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
             reading.filter(|metric| !unreachable && metric.captured_at.diff_in_seconds(&now) <= METRICS_FRESH_SECONDS);
         let build_problem = server_builds::cannot_build(&server, false);
         let composer = composers.iter().find(|composer| composer.server_id == server.id);
+        let second = programs
+            .get(&server.id)
+            .and_then(|programs| crate::models::second(programs));
+        let php_full = |redis| {
+            let memory = reading.and_then(|metric| metric.mem_total_bytes);
+            php_versions::full(&server, sites, memory, second, redis)
+        };
+        let mut offer = redis.remove(&server.id);
+        if let Some(offer) = &mut offer {
+            offer.php_full = php_full(offer.kept_with_this());
+        }
         servers.push(ServerOption {
             composer: build_problem
                 .is_none()
@@ -631,14 +622,8 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
             read_at: reading.map(|metric| metric.captured_at),
             room: fresh.map(Room::of),
             php_problem: php_versions::cannot_host(&server),
-            php_full: php_versions::full(
-                &server,
-                sites,
-                reading.and_then(|metric| metric.mem_total_bytes),
-                programs
-                    .get(&server.id)
-                    .and_then(|programs| crate::models::second(programs)),
-            ),
+            php_full: php_full(offer.as_ref().map_or(0, |offer| offer.kept_free)),
+            redis: offer,
             php_versions: sites
                 .iter()
                 .filter(|site| site.setup_status == SetupStatus::Ok)
@@ -649,7 +634,7 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
             web_server: server.web_server,
             private_ip_address: server.private_ip_address,
             database_server_id: database_server.and_then(|id| public_ids.get(&id).copied()),
-            site_users,
+            site_users: shared_users(&server),
             users_refusal,
             taken_slugs: sites.iter().map(|site| site.slug.clone()).collect(),
             taken_names,
@@ -673,6 +658,36 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
             reserved_names => sokmo_engine::target::reserved_names()
         },
     ))
+}
+
+/// The Linux users that a new site can share, with the sites that use each of them.
+fn shared_users(server: &Server) -> Vec<SharedUser> {
+    let mut site_users: Vec<SharedUser> = Vec::new();
+    for site in server
+        .sites
+        .iter()
+        .filter(|site| crate::actions::sites::can_share(server, site))
+    {
+        let user = site.unix_user();
+        if site_users.iter().all(|known| known.user != user) {
+            site_users.push(SharedUser {
+                id: site.public_id,
+                user,
+                sites: Vec::new(),
+            });
+        }
+    }
+    // Also a site whose last setup failed has its files and SSH keys there.
+    for site in &server.sites {
+        let user = site.unix_user();
+        if let Some(shared) = site_users.iter_mut().find(|known| known.user == user) {
+            shared.sites.push(SharingSite {
+                name: site.name.clone(),
+                domain: site.domain.clone(),
+            });
+        }
+    }
+    site_users
 }
 
 /// The names of Linux users, databases and their logins, for each server. The same that `create` refuses.
@@ -755,10 +770,31 @@ pub enum SiteTab {
     Backups,
     Queue,
     Php,
+    Redis,
     Protection,
     Settings,
     /// A page of the settings. Only a Laravel PHP site has it.
     Build,
+}
+
+impl SiteTab {
+    fn title(self, site: &str) -> String {
+        let part = match self {
+            Self::Overview => return site.to_owned(),
+            Self::Deployments => "Deployments",
+            Self::Logs => "Logs",
+            Self::Environment => "Environment",
+            Self::Database => "Database",
+            Self::Backups => "Backups",
+            Self::Queue => "Queue",
+            Self::Php => "PHP",
+            Self::Redis => "Redis",
+            Self::Protection => "Protection",
+            Self::Settings => "Settings",
+            Self::Build => "Build",
+        };
+        format!("{part} of {site}")
+    }
 }
 
 #[derive(Deserialize)]
@@ -823,19 +859,7 @@ pub async fn show(
         let server = Server::find_or_fail(site.server_id).await?;
         site_protection::shown_mode(&site, &server).or_abort(404)?;
     }
-    head::merge(Head::new().title(match tab {
-        SiteTab::Overview => site.name.clone(),
-        SiteTab::Deployments => format!("Deployments of {}", site.name),
-        SiteTab::Logs => format!("Logs of {}", site.name),
-        SiteTab::Environment => format!("Environment of {}", site.name),
-        SiteTab::Database => format!("Database of {}", site.name),
-        SiteTab::Backups => format!("Backups of {}", site.name),
-        SiteTab::Queue => format!("Queue of {}", site.name),
-        SiteTab::Php => format!("PHP of {}", site.name),
-        SiteTab::Protection => format!("Protection of {}", site.name),
-        SiteTab::Settings => format!("Settings of {}", site.name),
-        SiteTab::Build => format!("Build of {}", site.name),
-    }));
+    head::merge(Head::new().title(tab.title(&site.name)));
 
     let site_id = site.id;
     let team_id = site.team_id;
@@ -959,6 +983,12 @@ pub async fn show(
                 }
                 SiteExtensions::load(page.with_server().await?).await
             })),
+            redis => inertia::lazy(page.callback(async move |page| page.redis(tab).await)),
+            redis_change => inertia::lazy(async move || match tab {
+                SiteTab::Redis => RedisChangeRow::load(site_id).await,
+                _ => Ok(None),
+            }),
+            redis_now => inertia::optional(page.callback(async |page| RedisNow::load(page.with_server().await?).await)),
             build => inertia::lazy(page.callback(async move |page| {
                 if !matches!(tab, SiteTab::Build) {
                     return Ok(None);
@@ -1090,6 +1120,13 @@ impl SitePage {
                 Ok(site)
             })
             .await
+    }
+
+    async fn redis(&self, tab: SiteTab) -> laravel::Result<Option<SiteRedisPage>> {
+        match tab {
+            SiteTab::Redis => SiteRedisPage::load(self.with_server().await?).await.map(Some),
+            _ => Ok(None),
+        }
     }
 
     /// Which buttons the page shows comes from one look at the role. Each action asks its policy again.
@@ -1254,8 +1291,8 @@ pub async fn update(
                 www_redirect,
             )
             .await?;
-            if php_versions::changing(site.id).await? {
-                invalid!(domain => "Wait for the change of the PHP version to finish.");
+            if site_changes::running(site.id).await? {
+                invalid!(domain => "Wait for the current change of this site to finish.");
             }
             refuse_busy(&server, &site).await?;
             if Site::query()

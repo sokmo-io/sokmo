@@ -10,7 +10,8 @@ use laravel::time::ToSpan;
 use crate::actions::{
     backup_plans, backup_retention, backup_seals, backups, builds, cloudflare, connect, database_programs, droplets,
     favicons, health, metrics, missed_builds, panel_copies, panel_updates, php_versions, recovery, restore_leftovers,
-    restore_tests, restores, retention, server_builds, server_changes, server_composers, server_pairs, status_domains,
+    restore_tests, restores, retention, server_builds, server_changes, server_composers, server_pairs, site_redis,
+    status_domains,
 };
 use crate::jobs::{AskDatabases, CheckSites, TidyPanelCopies};
 use crate::notifications;
@@ -126,11 +127,7 @@ fn schedule(schedule: &mut Schedule, config: &Config) {
         .every_minute()
         .without_overlapping_for(5.minutes());
 
-    schedule
-        .call(move_php_changes_along)
-        .name("sites.move-php-changes-along")
-        .every_minute()
-        .without_overlapping_for(5.minutes());
+    changes_of_sites(schedule);
 
     schedule
         .call(move_builds_along)
@@ -291,9 +288,28 @@ pub async fn move_restores_along() -> laravel::Result<()> {
     Box::pin(restores::move_along()).await
 }
 
+fn changes_of_sites(schedule: &mut Schedule) {
+    schedule
+        .call(move_php_changes_along)
+        .name("sites.move-php-changes-along")
+        .every_minute()
+        .without_overlapping_for(5.minutes());
+
+    schedule
+        .call(move_redis_changes_along)
+        .name("sites.move-redis-changes-along")
+        .every_minute()
+        .without_overlapping_for(5.minutes());
+}
+
 /// Goes on with changes of a site's PHP version. See [`php_versions`].
 pub async fn move_php_changes_along() -> laravel::Result<()> {
     Box::pin(php_versions::move_along()).await
+}
+
+/// Goes on with changes of the Redis of a site. See [`site_redis`].
+pub async fn move_redis_changes_along() -> laravel::Result<()> {
+    Box::pin(site_redis::move_along()).await
 }
 
 /// Goes on with builds on the servers of the sites, and with changes of their Composer. See [`server_builds`].

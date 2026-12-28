@@ -24,7 +24,8 @@ use sokmo_engine::php::{self, Day, PhpState, PhpStatus, PhpVersion, SiteExtensio
 
 use super::php_extensions::{self, Ask};
 use super::{
-    agent_updates, backups, database_programs, deployments, php_leftovers, php_settings, restore_tests, restores, sites,
+    agent_updates, backups, database_programs, deployments, php_leftovers, php_settings, restore_tests, restores,
+    site_changes, sites,
 };
 use crate::jobs::ChangeSitePhp;
 use crate::models::{
@@ -100,15 +101,22 @@ pub fn cannot_host(server: &Server) -> Option<String> {
 }
 
 /// What to say before one more Laravel PHP site, when the memory of the server holds no more of them.
-/// `memory` comes from its newest reading, and `other` is a database program beside PostgreSQL.
-pub fn full(server: &Server, sites: &[Site], memory: Option<i64>, other: Option<DatabaseKind>) -> Option<String> {
+/// `memory` comes from its newest reading, `other` is a database program beside PostgreSQL, and `redis` is what the
+/// Redis of its sites need, in MiB.
+pub fn full(
+    server: &Server,
+    sites: &[Site],
+    memory: Option<i64>,
+    other: Option<DatabaseKind>,
+    redis: u64,
+) -> Option<String> {
     const MIB: u64 = 1024 * 1024;
     let memory = u64::try_from(memory?).ok()? / MIB;
     let sites = sites
         .iter()
         .filter(|site| site.runtime == Runtime::Php && !site.removing())
         .count() as u64;
-    let room = PhpRoom::beside(memory, other).sites;
+    let room = PhpRoom::beside_redis(memory, other, redis).sites;
     (sites >= room).then(|| {
         format!(
             "{} has {}, and its memory holds about {room}. One more can slow all of them down. Choose another server, or \
@@ -464,14 +472,6 @@ fn explain_retry(job: &JobStatus, change: &SitePhpChange, answered: &str) -> Str
         }
         _ => explain(job),
     }
-}
-
-/// Whether the version of the site is being changed. Nothing else may touch the site meanwhile.
-pub async fn changing(site_id: u64) -> laravel::Result<bool> {
-    SitePhpChange::query()
-        .filter(SitePhpChange::site_id.eq(site_id) & SitePhpChange::state.is_in(PhpChangeState::MOVING))
-        .exists()
-        .await
 }
 
 /// Whether a version is being removed from the server, which runs one job at a time.
@@ -1656,5 +1656,5 @@ fn still_old(old: OldPhp, from: &str) -> Option<String> {
 
 /// Whether a deploy or a change of version works on the site.
 pub async fn site_busy(site: &Site) -> laravel::Result<bool> {
-    Ok(deployments::active(site).await? || changing(site.id).await?)
+    Ok(deployments::active(site).await? || site_changes::running(site.id).await?)
 }

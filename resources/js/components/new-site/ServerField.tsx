@@ -18,8 +18,8 @@ const serverState: Record<string, string> = {
 };
 
 /** What a new PHP site means for the server: nothing, an installation first, no room, or that it cannot go there. */
-function PhpOnServer({ server, version }: { server: ServerOption; version: string | null }) {
-    const warning = server.php_problem ?? server.php_full;
+function PhpOnServer({ server, version, full }: { server: ServerOption; version: string | null; full?: string }) {
+    const warning = server.php_problem ?? full;
     if (warning)
         return (
             <p role="status" className="flex items-start gap-2 text-xs leading-5 text-fg-2">
@@ -70,10 +70,10 @@ function Known({
 }
 
 /** The servers of the picker: the one with the most room first, and only those that can use a database server. */
-function serversFor({ php, form, start }: NewSite, servers: ServerOption[]) {
+function serversFor({ php, form, start, redisOn }: NewSite, servers: ServerOption[]) {
     const { fromHost, ready } = start;
     // A chosen project keeps the suggestion inside it.
-    const suitable = ready.filter((one) => !(php && (one.php_problem ?? one.php_full)));
+    const suitable = ready.filter((one) => !(php && (one.php_problem ?? redisOn(one).phpFull)));
     const suggested = roomiest(
         form.data.project_id ? suitable.filter((one) => one.project_id === form.data.project_id) : suitable,
     );
@@ -147,7 +147,7 @@ export function ServerField({
                                         isReady(server)
                                             ? php && server.php_problem
                                                 ? 'Not ready for PHP'
-                                                : php && server.php_full
+                                                : php && site.redisOn(server).phpFull
                                                   ? 'No room for more PHP sites'
                                                   : server.sites !== undefined && plural(server.sites, 'site')
                                             : (serverState[server.status ?? ''] ?? server.status),
@@ -171,7 +171,9 @@ export function ServerField({
                             onChange={choose}
                         />
                     )}
-                    {php && server && !form.errors.server_id && <PhpOnServer server={server} version={php_version} />}
+                    {php && server && !form.errors.server_id && (
+                        <PhpOnServer server={server} version={php_version} full={site.redis.phpFull} />
+                    )}
                 </>
             )}
         </Field>

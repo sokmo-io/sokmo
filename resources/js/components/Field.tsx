@@ -134,7 +134,7 @@ export function Choice<T extends string>({
                     'grid grid-cols-1 gap-2',
                     !column &&
                         (narrow
-                            ? 'sm:grid-cols-[repeat(auto-fit,minmax(150px,1fr))]'
+                            ? 'sm:grid-cols-2 sm:[&>:last-child:nth-child(odd)]:col-span-2'
                             : 'sm:grid-cols-[repeat(auto-fit,minmax(190px,1fr))]'),
                 )}
             >

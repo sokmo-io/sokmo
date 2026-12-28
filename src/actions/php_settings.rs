@@ -11,7 +11,7 @@ use sokmo_engine::php::room::{PhpRoom, sites_memory_beside};
 use sokmo_engine::php::settings::{self as values, PhpSettings, PhpStart};
 
 use super::php_usage::PhpUsed;
-use super::php_versions;
+use super::{php_versions, site_redis};
 use crate::models::{PhpChangeState, Runtime, Server, ServerMetric, ServerRole, Site, SitePhpChange};
 
 /// Why these values cannot be tried, although each of them is a number from its field.
@@ -207,9 +207,10 @@ struct Limits {
 #[derive(Serialize)]
 struct Memory {
     total: u64,
-    /// For the system and the database, when the server has one.
+    /// For the system, for the database when the server has one, and for every Redis.
     kept: u64,
     database: bool,
+    redis: bool,
 }
 
 #[derive(Serialize)]
@@ -230,9 +231,10 @@ impl PhpValues {
             return Ok(None);
         };
         let others = Site::query().filter(Site::server_id.eq(site.server_id) & Site::id.ne(site.id));
-        let (memory, other, neighbours, php_neighbours, changes, mut used) = laravel::task::try_join!(
+        let (memory, other, redis, neighbours, php_neighbours, changes, mut used) = laravel::task::try_join!(
             total_memory(&site.server),
             site.server.second_program(),
+            site_redis::kept_free(site.server_id),
             others.clone().count(),
             others.filter(Site::runtime.eq(Runtime::Php)).count(),
             last_changes(site.id),
@@ -243,7 +245,7 @@ impl PhpValues {
         if let Some(used) = &mut used {
             used.changed(change);
         }
-        let pool = memory.map(|total| PhpRoom::beside(total, other).pool(php_neighbours + 1));
+        let pool = memory.map(|total| PhpRoom::beside_redis(total, other, redis).pool(php_neighbours + 1));
         let chosen = site.chosen_php();
         Ok(Some(Self {
             chosen,
@@ -269,8 +271,9 @@ impl PhpValues {
             more: &MORE,
             memory: memory.map(|total| Memory {
                 total,
-                kept: total.saturating_sub(sites_memory_beside(total, other).1),
+                kept: total.min(total.saturating_sub(sites_memory_beside(total, other).1) + redis),
                 database: site.server.role != ServerRole::App,
+                redis: redis > 0,
             }),
             neighbours,
             problem: php_versions::cannot_choose(&site.server, site),

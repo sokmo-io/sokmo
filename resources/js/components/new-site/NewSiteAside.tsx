@@ -7,12 +7,29 @@ import { newDatabaseNames } from '@/lib/databaseChoice';
 import { memoryWith } from '@/lib/databasePrograms';
 import type { NewSite } from './useNewSite';
 
+/** The database that Sokmo will make, for the picture. */
+function planned({ chosen, kind, program, version, place, keeper }: NewSite['database']) {
+    if (!chosen || !kind) return null;
+    return {
+        kind,
+        name: [newDatabaseNames[kind], program?.version ?? version].filter(Boolean).join(' '),
+        on: place === 'server' && kind !== 'sqlite' ? keeper?.name : undefined,
+    };
+}
+
+/** The memory of the server of the database, with what this site adds there. */
+function plannedMemory({ database, server, redis }: NewSite) {
+    const { memoryOf, memory, installs } = database;
+    // Redis goes to the server of the site.
+    return memory ? memoryWith(memory, installs?.kind ?? null, memoryOf?.id === server?.id ? redis.kept : 0) : null;
+}
+
 /** The plan of the site beside its form: where it goes, and what is still missing. */
 export function NewSiteAside({ site }: { site: NewSite }) {
     const { stopped, runtime, onServer, server, binary_name, php_version, database } = site;
     const { repository, branch } = site.form.data;
     const { laravelApps, source, project, folder } = site.reading;
-    const { memoryOf, memory, installs } = database;
+    const { memoryOf } = database;
     return (
         <aside
             className={
@@ -52,30 +69,15 @@ export function NewSiteAside({ site }: { site: NewSite }) {
                         site={site.name}
                         app={runtime && site.app}
                         domain={site.address}
-                        database={
-                            database.chosen && database.kind
-                                ? {
-                                      kind: database.kind,
-                                      name: [
-                                          newDatabaseNames[database.kind],
-                                          database.program?.version ?? database.version,
-                                      ]
-                                          .filter(Boolean)
-                                          .join(' '),
-                                      on:
-                                          database.place === 'server' && database.kind !== 'sqlite'
-                                              ? database.keeper?.name
-                                              : undefined,
-                                  }
-                                : null
-                        }
+                        redis={site.redis.offered && site.redis.chosen}
+                        database={planned(database)}
                     />
                     {memoryOf && !stopped && (
                         <MemoryCard
                             className="max-xl:order-5"
                             server={memoryOf.name}
                             chosen={database.kind}
-                            memory={memory ? memoryWith(memory, installs?.kind ?? null) : null}
+                            memory={plannedMemory(site)}
                         />
                     )}
                 </>

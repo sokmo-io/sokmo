@@ -10,7 +10,7 @@ use sokmo_engine::{SitePlan, SiteSetupOutcome, SiteTarget, SiteTemplates, StepEv
 use crate::actions::database_programs::{self, Standing};
 use crate::actions::log_sources::agent_version;
 use crate::actions::site_protection::{self, ForSetup};
-use crate::actions::{databases, environments, kept_databases, php_versions, restore_tests};
+use crate::actions::{databases, environments, kept_databases, php_versions, restore_tests, site_changes, site_redis};
 use crate::models::{
     ActorType, AuditLog, Deployment, DeploymentStatus, Server, ServerStatus, SetupStatus, Site, SiteDatabase,
 };
@@ -129,7 +129,7 @@ async fn claim(server_id: u64, site_id: u64) -> laravel::Result<Claim> {
             || switching
             || site.environment_pending_at.is_some()
             || site.revoking_database()
-            || php_versions::changing(site_id).await?
+            || site_changes::running(site_id).await?
         {
             if site.setup_waiting_at.is_none() {
                 update!(site {
@@ -188,6 +188,7 @@ async fn run(remote: &dyn Remote, mut site: Box<Site>) -> laravel::Result<()> {
         site.database_server_id.is_some() && (site.database_network.is_none() || site.database_login_unsure);
     let result = Box::pin(set_up_with_a_name(remote, &mut site)).await;
     let site = Box::pin(end(remote, site.id, result)).await?;
+    site_redis::after_setup(site.id).await;
     if new_login && site.ssh_keys_version > site.ssh_keys_synced_version {
         let _ = Box::pin(crate::actions::site_keys::sync(remote, &site)).await;
     }

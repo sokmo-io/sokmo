@@ -50,6 +50,7 @@ export type IconName =
     | 'history'
     | 'home'
     | 'https'
+    | 'layers'
     | 'link'
     | 'logs'
     | 'mcp'

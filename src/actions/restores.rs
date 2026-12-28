@@ -27,7 +27,7 @@ use super::{
     agent_updates, backup_plans,
     backup_seals::{self, File},
     backups, claims, database_copies, database_people, database_programs, deployments, php_versions, restore_leftovers,
-    restore_tests, site_data, storage,
+    restore_tests, site_changes, site_data, storage,
 };
 use crate::jobs::MoveRestore;
 use crate::models::{
@@ -873,7 +873,7 @@ async fn claim(id: u64) -> laravel::Result<Claim> {
             || server.switching_agent
             || site.removing()
             || site.setup_status == SetupStatus::Running
-            || php_versions::changing(site.id).await?
+            || site_changes::running(site.id).await?
             || database_programs::installing(server.id).await?
             || (switches && (site.environment_pending_at.is_some() || deployments::active(&site).await?))
             || (switches && super::tuning::address_waits(site.id).await?.is_some())

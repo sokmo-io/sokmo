@@ -56,6 +56,7 @@ mod site_password_change;
 mod site_php_change;
 mod site_php_usage;
 mod site_protection;
+mod site_redis;
 mod ssh_key;
 mod status_page;
 mod storage_connection;
@@ -131,6 +132,9 @@ pub use site_php_usage::SitePhpUsage;
 pub use site_protection::{
     AllowedWhat, LiveCode, ProtectionAlert, ProtectionCheck, ProtectionMode, ProtectionNeed, ProtectionSettings,
     RefusesSince, SiteProtectionAllowance, SiteProtectionDay,
+};
+pub use site_redis::{
+    RedisChangeKind, RedisChangeState, RedisNote, RedisPlaces, RedisStep, SiteRedis, SiteRedisChange, Why, Wrote,
 };
 pub use ssh_key::{ParsedKey, SiteSshKey, SshKey, SshKeyPolicy, parse_public_key};
 pub use status_page::{

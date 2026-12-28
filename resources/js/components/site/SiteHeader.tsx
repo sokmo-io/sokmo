@@ -25,7 +25,7 @@ import type { SiteShowPageProps, SiteTab } from '@/types/pages';
 import { SiteAddress } from './SiteAddress';
 
 /** The pages about something else than the release. Beside backups, "Roll back" would even read as one of data. */
-const ownWork = new Set<SiteTab>(['backups', 'database', 'php', 'protection', 'settings', 'build']);
+const ownWork = new Set<SiteTab>(['backups', 'database', 'redis', 'php', 'protection', 'settings', 'build']);
 /** On a phone the bar with Deploy would cover these pages, so there it is in their menu. */
 const deployInMenu = new Set<SiteTab>(['environment', 'logs', 'queue']);
 

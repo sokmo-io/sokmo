@@ -44,6 +44,14 @@ export const Server = glyph(
     </>,
 );
 
+export const Layers = glyph(
+    'Layers',
+    <>
+        <path d="M8 1.75 14.25 5 8 8.25 1.75 5z" {...tint} />
+        <path d="M1.75 8 8 11.25 14.25 8M1.75 11 8 14.25 14.25 11" />
+    </>,
+);
+
 export const Deploy = glyph(
     'Deploy',
     <>

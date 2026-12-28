@@ -351,6 +351,74 @@ fn laravel_for_rust_under_another_name_or_in_a_workspace() {
     assert_eq!(seen(&[("Cargo.toml", two)]).database, Answer::default());
 }
 
+/// Without the feature, the app stops at its start when its cache or queue is in Redis.
+#[test]
+fn a_rust_app_is_built_with_redis_or_not() {
+    let built = |cargo: &str| seen(&[("Cargo.toml", cargo)]).built_with_redis;
+    for cargo in [
+        "[dependencies]\nlaravel-rust = { version = \"0.5\", features = [\"redis\"] }",
+        "[dependencies]\nlaravel = { package = \"laravel-rust\", version = \"0.5\", features = [\"redis\"] }",
+        "[workspace.dependencies]\nlaravel-rust = { version = \"0.5\", features = [\"redis\"] }\n\
+         [dependencies]\nlaravel-rust = { workspace = true }",
+        "[dependencies]\nlaravel-rust = \"0.5\"\n[features]\ndefault = [\"laravel-rust/redis\"]",
+        "[dependencies]\nlaravel = { package = \"laravel-rust\", version = \"0.5\" }\n\
+         [features]\ndefault = [\"fast\"]\nfast = [\"more\"]\nmore = [\"fast\", \"laravel?/redis\"]",
+    ] {
+        assert_eq!(built(cargo), Some(true), "{cargo}");
+        assert_eq!(seen(&[("Cargo.toml", cargo)]).redis.value.as_deref(), Some("redis"));
+    }
+    // The build has to ask for these, and the file does not say whether it does.
+    for cargo in [
+        "[dependencies]\nlaravel-rust = \"0.5\"\n[features]\nfast = [\"laravel-rust/redis\"]",
+        "[dependencies]\nlaravel-rust = \"0.5\"\n[features]\ndefault = [\"web\"]\nweb = []\nfast = [\"laravel-rust/redis\"]",
+        "[workspace.dependencies]\nlaravel-rust = { version = \"0.5\", features = [\"redis\"] }\n\
+         [dependencies]\nlaravel-rust = \"0.5\"",
+    ] {
+        assert_eq!(built(cargo), None, "{cargo}");
+        assert_eq!(seen(&[("Cargo.toml", cargo)]).redis.value, None, "{cargo}");
+    }
+    for cargo in [
+        "[dependencies]\nlaravel-rust = \"0.5\"",
+        "[dependencies]\nlaravel-rust = { version = \"0.5\", features = [\"reverb\"] }",
+        // Another package with the same feature.
+        "[dependencies]\nlaravel-rust = \"0.5\"\nstore = { version = \"1\", features = [\"redis\"] }\n\
+         [features]\ndefault = [\"store/redis\"]",
+    ] {
+        assert_eq!(built(cargo), Some(false), "{cargo}");
+    }
+    assert_eq!(seen(&[("composer.json", "{}")]).built_with_redis, None);
+}
+
+/// Only what the app itself asks for counts, not what the framework brings.
+#[test]
+fn an_app_that_asks_for_redis_says_with_what() {
+    let asks = |file: &str, text: &str| seen(&[(file, text)]).redis;
+    let composer = |more: &str| format!(r#"{{"require": {{"laravel/framework": "^13.0"{more}}}}}"#);
+    for package in ["laravel/horizon", "predis/predis", "ext-redis"] {
+        assert_eq!(
+            asks("composer.json", &composer(&format!(r#", "{package}": "*""#))),
+            Answer::found(package.to_owned(), "composer.json")
+        );
+    }
+    assert_eq!(asks("composer.json", &composer("")), Answer::default());
+    let module = |redis: &str| format!("module shop\nrequire (\n\tgo.laravel.com v0.5.0\n{redis})\n");
+    assert_eq!(
+        asks("go.mod", &module("\tgithub.com/redis/go-redis/v9 v9.7.0\n"))
+            .value
+            .as_deref(),
+        Some("github.com/redis/go-redis/v9")
+    );
+    assert_eq!(
+        asks("go.mod", &module("\tgithub.com/redis/go-redis/v9 v9.7.0 // indirect\n")),
+        Answer::default()
+    );
+    let cargo = "[dependencies]\nlaravel-rust = { version = \"0.5\", features = [\"redis\"] }";
+    assert_eq!(
+        asks("Cargo.toml", cargo),
+        Answer::found("redis".to_owned(), "Cargo.toml")
+    );
+}
+
 /// A locked version, or the lower end. With only an upper end it is the newest one below that.
 #[test]
 fn the_main_version_of_laravel_in_a_php_app() {

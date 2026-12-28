@@ -1,6 +1,8 @@
 //! A site's `.env`: the panel keeps the source copy (encrypted in `sites.environment`) and writes it
 //! to `shared/.env` on the server.
 
+mod queue;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::LazyLock;
@@ -20,9 +22,9 @@ use sokmo_engine::{
     ENV_KEY_MOVED, ENV_NOT_KNOWN, ENV_NOT_REPLACED, ENV_UNCHANGED, RemoteCommand, app_key_command, env_replace_command,
     env_write_command,
 };
-use sokmo_mcp::{EnvKey, EnvType, FailedStore, QueueDriver};
+use sokmo_mcp::{EnvKey, EnvType};
 
-use super::database_logins::{OwnDatabase, names_only_the_place};
+use super::database_logins::OwnDatabase;
 use super::{baseline, databases};
 use crate::jobs::PushEnvironment;
 use crate::models::{
@@ -34,6 +36,10 @@ use crate::services::remote::{Connection, Remote};
 use crate::support::app_key::{self, Given};
 use crate::support::redact::worth_hiding;
 use crate::support::writes::{boxed_transaction, once};
+
+use queue::waits_for_restart;
+pub use queue::{Queue, failed_store, queue};
+pub(super) use queue::{queue_in, uses_own_file, writes_to_own_database};
 
 #[laravel::input]
 #[validate(authorize(SitePolicy::update, route))]
@@ -241,157 +247,6 @@ pub(crate) fn contents(site: &Site) -> &str {
     site.environment.as_deref().map(String::as_str).unwrap_or_default()
 }
 
-/// The queue connection of the app, as far as its environment says it.
-#[derive(Serialize)]
-pub struct Queue {
-    /// `None` when only the app can read the value.
-    pub connection: Option<String>,
-    pub driver: QueueDriver,
-    /// The value was saved, and the running app still has the one from before.
-    pub waits_for_restart: bool,
-}
-
-/// A connection usually has the name of its driver. One with another name is the app's own.
-pub fn queue(site: &Site) -> Queue {
-    let environment = contents(site);
-    let php = site.runtime == Runtime::Php;
-    let connection = match last_value(environment, "QUEUE_CONNECTION") {
-        Some(value) if php || !is_blank(value.as_deref()) => value,
-        // Go has no other place without a database.
-        _ if site.runtime == Runtime::Go && setting(environment, "DATABASE_URL", php).is_none() => {
-            Some("sync".to_owned())
-        }
-        _ => Some("database".to_owned()),
-    };
-    let driver = match connection.as_deref() {
-        Some("database") => QueueDriver::Database,
-        Some("sync") => QueueDriver::Sync,
-        Some("sqs") => QueueDriver::Sqs,
-        Some("redis") => QueueDriver::Redis,
-        Some("deferred") if php => QueueDriver::Deferred,
-        Some("background") if php => QueueDriver::Background,
-        Some("failover") if php => QueueDriver::Failover,
-        Some("beanstalkd") if php => QueueDriver::Beanstalkd,
-        Some("discard") if !php => QueueDriver::Discard,
-        Some("null" | "(null)") if php => QueueDriver::Discard,
-        _ => QueueDriver::Other,
-    };
-    Queue {
-        connection: connection.filter(|name| looks_like_setting(name)),
-        driver,
-        waits_for_restart: waits_for_restart(site, &["QUEUE_CONNECTION"]),
-    }
-}
-
-/// Whether one of these keys was saved without the running app having it.
-fn waits_for_restart(site: &Site, keys: &[&str]) -> bool {
-    site.environment_changes.iter().any(|key| keys.contains(&key.as_str()))
-}
-
-/// What Laravel for Rust and Go take for no value.
-fn is_blank(value: Option<&str>) -> bool {
-    value.is_some_and(|value| {
-        ["", "null", "(null)", "empty", "(empty)"]
-            .iter()
-            .any(|word| value.eq_ignore_ascii_case(word))
-    })
-}
-
-/// Like [`last_value`], without a key that is there and says nothing.
-fn setting(environment: &str, key: &str, php: bool) -> Option<Option<String>> {
-    last_value(environment, key).filter(|value| match value.as_deref() {
-        Some("") => false,
-        value => php || !is_blank(value),
-    })
-}
-
-/// With these the app can write to another database than the one in its address, or `failed_jobs` can be another table
-/// there. The frameworks, the drivers of PostgreSQL and many a `config/database.php` read them.
-const ANOTHER_TABLE: &[&str] = &[
-    "DB_WRITE_URL",
-    "DB_READ_URL",
-    "DB_READ_HOSTS",
-    "DB_WRITE_HOST",
-    "DB_READ_HOST",
-    "DB_HOST_WRITE",
-    "DB_HOST_READ",
-    "DB_SOCKET",
-    "DB_SCHEMA",
-    "DB_SEARCH_PATH",
-    "DB_PREFIX",
-    "DB_TABLE_PREFIX",
-    "PGOPTIONS",
-    "PGHOSTADDR",
-    "PGSERVICE",
-    "PGSERVICEFILE",
-];
-
-/// Whether the app records its failed jobs in the table that Sokmo reads. `queue:retry` and `queue:flush` work in the
-/// place that the app uses, so Sokmo runs them only when both are the same.
-pub async fn failed_store(site: &Site) -> laravel::Result<FailedStore> {
-    const KEYS: &[&str] = &[
-        "QUEUE_FAILED_DRIVER",
-        "DB_QUEUE_FAILED_TABLE",
-        "DB_QUEUE_FAILED_CONNECTION",
-        "DATABASE_URL",
-        "DB_URL",
-        "DB_CONNECTION",
-        "DB_HOST",
-        "DB_PORT",
-        "DB_DATABASE",
-    ];
-    if !site.uses_program() || waits_for_restart(site, KEYS) || waits_for_restart(site, ANOTHER_TABLE) {
-        return Ok(FailedStore::Unknown);
-    }
-    let environment = contents(site);
-    let php = site.runtime == Runtime::Php;
-    let value = |key| setting(environment, key, php);
-    let driver = match value("QUEUE_FAILED_DRIVER").filter(|_| php) {
-        None => FailedStore::Here,
-        Some(driver) => match driver.as_deref() {
-            Some("database-uuids" | "database") => FailedStore::Here,
-            Some("dynamodb" | "file" | "null" | "(null)") => FailedStore::Elsewhere,
-            _ => FailedStore::Unknown,
-        },
-    };
-    // Laravel for PHP has the name in `config/queue.php`, where an app can read this key too.
-    let table = match value("DB_QUEUE_FAILED_TABLE") {
-        None => FailedStore::Here,
-        Some(None) => FailedStore::Unknown,
-        Some(Some(name)) if name == "failed_jobs" => FailedStore::Here,
-        Some(Some(_)) => FailedStore::Elsewhere,
-    };
-    let connection = match value("DB_QUEUE_FAILED_CONNECTION") {
-        None => FailedStore::Here,
-        Some(_) => FailedStore::Unknown,
-    };
-    let own = own_database(site).await?;
-    let database = match own.as_ref().and_then(|own| own.is_used(environment, php)) {
-        Some(true) => FailedStore::Here,
-        Some(false) => FailedStore::Elsewhere,
-        None => FailedStore::Unknown,
-    };
-    let usual = |(key, value): (&str, Option<String>)| {
-        matches!(key, "DB_SCHEMA" | "DB_SEARCH_PATH") && value.as_deref() == Some("public")
-    };
-    let moved = ANOTHER_TABLE
-        .iter()
-        .filter_map(|key| Some((*key, value(key)?)))
-        .any(|found| !usual(found))
-        // Go takes one of the app's own connections then. For Rust it is only the name of this one.
-        || site.runtime == Runtime::Go && value("DB_CONNECTION").is_some()
-        // An older Laravel for PHP reads this one and not `DB_URL`.
-        || php
-            && value("DATABASE_URL").is_some()
-            && own.and_then(|own| own.is_in(environment, "DATABASE_URL", php)) != Some(true)
-        || ["DATABASE_URL", "DB_URL"]
-            .into_iter()
-            .filter_map(|key| value(key)?)
-            .any(|address| !names_only_the_place(&address, php));
-    let sure = if moved { FailedStore::Unknown } else { FailedStore::Here };
-    Ok(driver.max(table).max(connection).max(database).max(sure))
-}
-
 fn last_line<'a>(environment: &'a str, key: &str) -> Option<&'a str> {
     let line = environment
         .lines()
@@ -481,7 +336,7 @@ pub(crate) async fn busy(site: &Site) -> laravel::Result<bool> {
     Ok(site.removing()
         || site.setup_status == SetupStatus::Running
         || site.status == SiteStatus::Deploying
-        || super::php_versions::changing(site.id).await?
+        || super::site_changes::running(site.id).await?
         || site
             .deployments()
             .filter(Deployment::status.is_in([DeploymentStatus::Queued, DeploymentStatus::Running]))
@@ -689,7 +544,7 @@ fn before(site: &Site) -> &str {
 /// Keeps the lines of `old` that are not in the environment any more. What earlier changes took out stays,
 /// because none of them is in use yet. Call it before the change is in `environment_changes`: nothing kept
 /// beside a change means that Sokmo did not see its start.
-async fn remember_lines(site: &mut Site, old: &str) -> laravel::Result<()> {
+pub(super) async fn remember_lines(site: &mut Site, old: &str) -> laravel::Result<()> {
     let first = site.environment_before.is_none();
     if first && !site.environment_changes.0.is_empty() {
         return Ok(());

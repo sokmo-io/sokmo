@@ -43,9 +43,9 @@ it('names the open page and says where else something needs a look', () => {
 
 it('lists every page and opens the chosen one', () => {
     open();
-    expect(options()).toHaveLength(8);
+    expect(options()).toHaveLength(9);
     expect(options().find((option) => option.getAttribute('aria-selected') === 'true')?.textContent).toContain('Logs');
-    act(() => options()[5].click());
+    act(() => options()[6].click());
     expect(router.visit).toHaveBeenCalledWith('/sites/shop/backups', expect.objectContaining({ preserveScroll: true }));
 });
 

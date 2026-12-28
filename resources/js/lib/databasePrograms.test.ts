@@ -56,3 +56,13 @@ it('does not say what a program uses before the server was read', () => {
     const { layers } = memoryLayers({ ...memory, programs: [{ kind: 'postgresql', now: null, most: 900 }] });
     expect(plain(layers[1].note)).toBe('at most 0.9 GB');
 });
+
+it('counts the Redis that a new site gets', () => {
+    const { layers, free } = memoryLayers(memoryWith(memory, 'mysql', 134));
+    expect(layers.map(({ key, note }) => [key, plain(note)]).slice(-2)).toEqual([
+        ['redis', 'at most 0.1 GB'],
+        ['free', '1.2 GB'],
+    ]);
+    expect(free / 1024).toBeCloseTo(1.2);
+    expect(memoryLayers(memoryWith(memory, 'mysql')).layers.map(({ key }) => key)).not.toContain('redis');
+});

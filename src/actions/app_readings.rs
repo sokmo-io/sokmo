@@ -153,6 +153,11 @@ fn facts(project: &Project, had_jobs: Option<bool>) -> AppFacts {
         jobs_began: jobs && had_jobs == Some(false),
         pages: Some(project.scanned.clone()),
         livewire: project.livewire,
+        horizon: project
+            .running
+            .iter()
+            .any(|running| running.feature == Feature::Horizon),
+        built_with_redis: project.built_with_redis,
     }
 }
 

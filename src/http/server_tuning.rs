@@ -6,6 +6,7 @@ use serde::Serialize;
 use sokmo_engine::php::room::{PhpRoom, database_cache, postgres_connections, sites_memory_beside};
 
 use crate::actions::php_settings::total_memory;
+use crate::actions::site_redis;
 use crate::actions::tuning::{self, Plan, Stay};
 use crate::models::{
     Runtime, Server, ServerRole, ServerTuning, ServerTuningSite, Site, TunedState, TuningDirection, TuningState,
@@ -164,7 +165,7 @@ async fn sizes(server: &Server) -> laravel::Result<(Option<MemoryParts>, TunedVa
     let Some(total) = total_memory(server).await? else {
         return Ok((None, TunedValues::default()));
     };
-    let other = server.second_program().await?;
+    let (other, redis) = laravel::task::try_join!(server.second_program(), site_redis::kept_free(server.id))?;
     let postgres = server.role == ServerRole::AppDatabase && !server.postgres_restart_pending;
     let php_sites: Vec<Site> = Site::query()
         .filter(Site::server_id.eq(server.id) & Site::runtime.eq(Runtime::Php))
@@ -184,7 +185,11 @@ async fn sizes(server: &Server) -> laravel::Result<(Option<MemoryParts>, TunedVa
     let values = TunedValues {
         database_memory: postgres.then(|| database_cache(total, other.is_some())),
         connections: postgres.then(|| postgres_connections(total)),
-        php_processes: ruled.then(|| PhpRoom::beside(total, other).pool(php_sites.len() as u64).processes),
+        php_processes: ruled.then(|| {
+            PhpRoom::beside_redis(total, other, redis)
+                .pool(php_sites.len() as u64)
+                .processes
+        }),
         php_code_cache: (!php_sites.is_empty()).then_some(PHP_CODE_CACHE),
     };
     Ok((memory, values))

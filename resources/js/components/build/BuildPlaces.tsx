@@ -1,6 +1,6 @@
 import { useId } from 'react';
 
-import { ChoiceBadge } from '@/components/ChoiceBadge';
+import { ChoiceRow } from '@/components/ChoiceRow';
 import { GitHub, Server, type GlyphComponent } from '@/components/icons';
 import { TRUST } from '@/lib/build';
 import { cn } from '@/lib/cn';
@@ -59,61 +59,20 @@ export function BuildPlaces({
                     const on = place === value;
                     const barred = !on && (locked || (place === 'server' && refused));
                     return (
-                        <label
+                        <ChoiceRow
                             key={place}
-                            className={cn(
-                                'flex min-h-16 min-w-0 items-center gap-3 rounded-lg border px-3.5 py-2.5 transition-[border-color,background-color] duration-150 max-[359px]:gap-2 max-[359px]:px-2.5',
-                                'has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-(--color-ring)',
-                                on ? 'border-accent-fg bg-accent-muted' : 'border-line',
-                                barred ? 'cursor-not-allowed' : !on && 'cursor-pointer hover:border-line-strong',
-                            )}
+                            name="builds_on"
+                            value={place}
+                            on={on}
+                            barred={barred}
+                            impossible={place === 'server' && refused && !on}
+                            suggested={place === suggested && (!refused || value === 'server')}
+                            mark={<Mark size={20} />}
+                            title={name}
+                            onChoose={() => onChange(place)}
                         >
-                            <input
-                                type="radio"
-                                name="builds_on"
-                                value={place}
-                                checked={on}
-                                disabled={barred}
-                                onChange={() => onChange(place)}
-                                className="sr-only"
-                            />
-                            <Mark
-                                size={20}
-                                aria-hidden="true"
-                                className={cn(
-                                    'shrink-0',
-                                    on ? 'text-accent-fg' : 'text-fg-muted',
-                                    barred && 'opacity-60',
-                                )}
-                            />
-                            <span className="min-w-0 flex-1">
-                                <span
-                                    className={cn(
-                                        'block text-[13px] leading-5 font-medium',
-                                        on ? 'text-fg' : 'text-fg-2',
-                                    )}
-                                >
-                                    {name}
-                                </span>
-                                <span className="block max-w-lg text-[12px] leading-4 text-pretty text-fg-muted">
-                                    {about}
-                                </span>
-                            </span>
-                            {place === suggested && (!refused || value === 'server') && (
-                                <ChoiceBadge mark="suggested" />
-                            )}
-                            {!(place === 'server' && refused && !on) && (
-                                <span
-                                    aria-hidden="true"
-                                    className={cn(
-                                        'grid size-4 shrink-0 place-items-center rounded-full border',
-                                        on ? 'border-accent-fg' : 'border-fg-subtle',
-                                    )}
-                                >
-                                    {on && <i className="size-2 rounded-full bg-accent-fg" />}
-                                </span>
-                            )}
-                        </label>
+                            {about}
+                        </ChoiceRow>
                     );
                 })}
             </div>

@@ -185,6 +185,31 @@ pub fn change_php(
     }
 }
 
+/// The job that gives a site a Redis of its own, or another limit in MiB to the one it has.
+pub fn set_redis(id: &str, site: &Site, limit_mb: u32) -> JobRequest {
+    JobRequest {
+        id: id.to_owned(),
+        work: JobWork::SetRedis {
+            site: site.id,
+            owner: site.public_id.to_string(),
+            limit_mb,
+        },
+        limits: JobLimits::PACKAGES,
+    }
+}
+
+/// The job that removes the Redis of a site with its data. One that has jobs stays.
+pub fn remove_redis(id: &str, site: &Site) -> JobRequest {
+    JobRequest {
+        id: id.to_owned(),
+        work: JobWork::RemoveRedis {
+            site: site.id,
+            owner: site.public_id.to_string(),
+        },
+        limits: JobLimits::PACKAGES,
+    }
+}
+
 /// The job that builds a release of the site from the code at this address, which ends after a few minutes.
 /// `used_mib` is what the last build needed. Without a `frontend` the server installs no Node.js.
 pub fn build(

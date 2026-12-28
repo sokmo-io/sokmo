@@ -5,6 +5,7 @@
 //! from it is short and plain.
 
 pub mod apps;
+mod cargo_features;
 mod constraint;
 mod frontend;
 pub mod node;
@@ -224,6 +225,10 @@ pub struct Project {
     /// Its forms are made with Livewire.
     #[serde(skip)]
     pub livewire: bool,
+    /// Whether a Rust app is built with Redis. `None` for every other app.
+    pub built_with_redis: Option<bool>,
+    /// What says that its code uses Redis itself, such as `laravel/horizon`.
+    pub redis: Answer<String>,
     pub environment: Option<Environment>,
     pub unread: Vec<String>,
 }
@@ -252,6 +257,9 @@ const COMPOSE: [&str; 4] = [
 const RUST_CRATE: &str = "laravel-rust";
 const GO_MODULE: &str = "go.laravel.com";
 const PHP_PACKAGE: &str = "laravel/framework";
+/// Whoever asks for one of these uses Redis. The framework brings none of them by itself.
+const PHP_REDIS: [&str; 3] = ["laravel/horizon", "predis/predis", "ext-redis"];
+const GO_REDIS: &str = "github.com/redis/go-redis/v9";
 
 /// Where the routes of an app stand, and what visitors get as a file.
 const ROUTES: [&str; 4] = [
@@ -305,10 +313,8 @@ pub fn recognise(files: &Files, today: Day) -> Project {
         ..Project::default()
     };
     let package = files.json(PACKAGE);
-    let cargo = files
-        .text(CARGO)
-        .and_then(crate::support::toml::read)
-        .and_then(|cargo| laravel_crate(&cargo).cloned());
+    let manifest = files.text(CARGO).and_then(crate::support::toml::read);
+    let cargo = manifest.as_ref().and_then(|cargo| laravel_crate(cargo).cloned());
     let composer = files.json(COMPOSER);
 
     if let Some(laravel) = cargo {
@@ -316,6 +322,10 @@ pub fn recognise(files: &Files, today: Day) -> Project {
         project.laravel = rust_laravel(files, &laravel);
         project.language = rust_version(files);
         project.database = rust_database(files, &laravel);
+        project.built_with_redis = manifest.as_ref().and_then(cargo_features::built_with_redis);
+        if project.built_with_redis == Some(true) {
+            project.redis = Answer::found("redis".into(), CARGO);
+        }
         rust_running(files, &laravel, &mut project.running);
     } else if let Some(version) = files.text(GO).and_then(|text| go_requires(text, GO_MODULE)) {
         project.kind = Answer::found(Kind::LaravelGo, GO);
@@ -324,9 +334,19 @@ pub fn recognise(files: &Files, today: Day) -> Project {
             .unwrap_or_default();
         project.language = go_version(files.text(GO).unwrap_or_default());
         go_running(files, &mut project.running);
+        project.redis = files
+            .text(GO)
+            .and_then(|text| go_requires(text, GO_REDIS))
+            .map(|_| Answer::found(GO_REDIS.to_owned(), GO))
+            .unwrap_or_default();
     } else if let Some(composer) = composer.as_ref().filter(|json| php::requires(json, PHP_PACKAGE)) {
         project.kind = Answer::found(Kind::LaravelPhp, COMPOSER);
         php::describe(files, composer, today, &mut project);
+        project.redis = PHP_REDIS
+            .into_iter()
+            .find(|package| php::requires(composer, package))
+            .map(|package| Answer::found(package.to_owned(), COMPOSER))
+            .unwrap_or_default();
     } else {
         for (file, needs) in [(COMPOSER, PHP_PACKAGE), (CARGO, RUST_CRATE), (GO, GO_MODULE)] {
             // A file that is there but unread says nothing about the app.

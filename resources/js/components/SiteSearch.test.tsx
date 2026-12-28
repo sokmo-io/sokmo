@@ -202,7 +202,7 @@ it.each([
 it.each([
     ['billing', 'Your server company sends the bill.'],
     ['mysql', 'when you create a site'],
-    ['redis', 'does not set up Redis'],
+    ['redis', 'Each site can have its own Redis'],
     ['node', 'Rust, Go and PHP'],
     ['ftp', 'With an SSH key'],
 ])('says in one line what there is instead of %s', async (word, line) => {

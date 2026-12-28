@@ -125,6 +125,7 @@ export default function SitesShow(page: SiteShowPageProps) {
     const cardLeads =
         tab === 'protection' ||
         tab === 'backups' ||
+        tab === 'redis' ||
         (tab === 'settings' && canManage && page.arrival !== undefined && asksToSetUp(page.arrival));
     const overview = tab === 'overview';
 

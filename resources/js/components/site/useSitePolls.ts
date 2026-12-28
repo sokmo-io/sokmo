@@ -5,6 +5,7 @@ import { passwordMoves } from '@/components/database/NewPassword';
 import { phpWorks } from '@/components/SitePhp';
 import { useLivePoll } from '@/hooks/useLivePoll';
 import { useOnDemand } from '@/hooks/useOnDemand';
+import { isOpen } from '@/lib/redis';
 import { changesWhileWorking, siteTabFollows } from '@/lib/siteParts';
 import type { Readiness } from '@/lib/siteReadiness';
 import type { SiteShowPageProps } from '@/types/pages';
@@ -13,7 +14,8 @@ const buildMoves = (build: SiteShowPageProps['build']) =>
     build?.last[0]?.state === 'running' || build?.last[0]?.state === 'waiting';
 
 /** Whether something changes the site now, so the page asks every few seconds. */
-function isWorking({ site, domains, php, database_login_change }: SiteShowPageProps, state: Readiness) {
+function isWorking(page: SiteShowPageProps, state: Readiness) {
+    const { site, domains, php, database_login_change, redis_change } = page;
     const movingDomain = domains?.change?.state === 'queued' || domains?.change?.state === 'running';
     return (
         Boolean(site.removing) ||
@@ -23,7 +25,8 @@ function isWorking({ site, domains, php, database_login_change }: SiteShowPagePr
         state.environmentPending ||
         movingDomain ||
         phpWorks(php) ||
-        passwordMoves(database_login_change)
+        passwordMoves(database_login_change) ||
+        (isOpen(redis_change) && redis_change?.step !== 'setup')
     );
 }
 
@@ -40,6 +43,7 @@ export function useSitePolls(page: SiteShowPageProps, state: Readiness, setupAsk
     useLivePoll(quiet('overview'), 60_000, [...siteTabFollows('overview'), ...(range ? [range] : [])], 'pause');
     useLivePoll(quiet('deployments'), 60_000, siteTabFollows('deployments'), 'pause');
     useLivePoll(quiet('protection'), 60_000, siteTabFollows('protection'), 'pause');
+    useLivePoll(quiet('redis'), 60_000, siteTabFollows('redis'), 'pause');
 
     // Its server answers in its own time, and also when somebody comes from another tab.
     const asksServer = tab === 'overview' && Boolean(what_changed);

@@ -24,7 +24,7 @@ use crate::http::handlers::{notification_channel_tests, notification_channels, n
 use crate::http::handlers::{outage_reactions, panel_copies, panel_heartbeats, restore_tests, restores};
 use crate::http::handlers::{
     site_arrivals, site_asked_names, site_branches, site_domains, site_first_builds, site_health_paths,
-    site_main_domain, site_php, site_php_leftovers, site_protections,
+    site_main_domain, site_php, site_php_leftovers, site_protections, site_redis,
 };
 use crate::http::middleware::require_confirmation;
 
@@ -40,6 +40,17 @@ fn few_imports() -> Throttle {
     Throttle::per_minute(10)
         .and(Limit::per_hour(60))
         .bucket("environment-import")
+}
+
+/// Its removal asks to confirm, so it stands with the others that do.
+fn redis_of_a_site(route: &mut Router) {
+    route
+        .middleware(Throttle::per_minute(10).bucket("site-redis"))
+        .group(|route| {
+            route.post("/sites/{site}/redis", site_redis::store);
+            route.put("/sites/{site}/redis", site_redis::update);
+            route.put("/sites/{site}/redis/places", site_redis::place);
+        });
 }
 
 pub fn routes(route: &mut Router) {
@@ -117,6 +128,9 @@ pub fn routes(route: &mut Router) {
                 .post("/servers/{server}/root-keys/claim", server_root_keys::claims::store)
                 .middleware(Throttle::per_minute(10).bucket("server-root-keys"));
             route.delete("/sites/{site}", sites::destroy);
+            route
+                .delete("/sites/{site}/redis", site_redis::destroy)
+                .middleware(Throttle::per_minute(10).bucket("site-redis"));
             route
                 .post("/sites/{site}/ssh-keys", site_ssh_keys::store)
                 .middleware(Throttle::per_minute(30).bucket("site-ssh-keys"));
@@ -352,6 +366,7 @@ pub fn routes(route: &mut Router) {
                 route.put("/sites/{site}/php-extensions", site_php::extend);
                 route.delete("/sites/{site}/php-leftover", site_php_leftovers::destroy);
             });
+        redis_of_a_site(route);
         route
             .delete(
                 "/sites/{site}/database/logins/{site_database_login}",

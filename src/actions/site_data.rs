@@ -226,6 +226,22 @@ fn clean(text: &mut String, redactor: &Redactor, limit: usize) {
     text.truncate(text.floor_char_boundary(limit));
 }
 
+/// The jobs in the site's database that are not done: those that wait, are for later or are being worked on, in every
+/// queue. It asks the server each time, and an answer that does not say it is an error.
+pub(super) async fn unfinished_jobs(site: &Site) -> laravel::Result<u64> {
+    let mut site = site.clone();
+    site.load_missing(Site::server).await?;
+    let target = database_target(&site).await?;
+    let status: QueueStatus = query(&site, &target, Report::Queue).await?;
+    if status.missing_tables.iter().any(|table| table == "jobs") {
+        return Ok(0);
+    }
+    if !matches!(status.state, QueueState::Ready) {
+        return Err(laravel::Error::msg("the server did not say whether there are jobs"));
+    }
+    Ok(status.queues.iter().map(|queue| queue.pending + queue.reserved).sum())
+}
+
 async fn database_target(site: &Site) -> laravel::Result<SiteTarget> {
     let target = site.target()?;
     let db = site.databases().first_or_fail().await?;

@@ -198,7 +198,7 @@ Agent 0.17.0 installs MariaDB 12.3 or 11.8 from deb.mariadb.org, on amd64 and ar
 
 ## Redis of a site
 
-Agent 0.19.0 gives a site a Redis of its own ([#49](https://github.com/sokmo-io/sokmo/issues/49), [decision 0040](decisions/0040-redis-of-a-site.md)). The code is in `crates/sokmo-agent/src/redis.rs` with the folder beside it, and in `crates/sokmo-engine/src/redis.rs`. The panel has no page for it yet.
+Agent 0.19.0 gives a site a Redis of its own ([#49](https://github.com/sokmo-io/sokmo/issues/49), [decision 0040](decisions/0040-redis-of-a-site.md)). The code is in `crates/sokmo-agent/src/redis.rs` with the folder beside it, and in `crates/sokmo-engine/src/redis.rs`. The panel's part is in `src/actions/site_redis/`, and the page is explained in [Redis for a site](redis.md).
 
 - **Files.** `/etc/sokmo-redis/<site>.conf`, `/etc/systemd/system/<site>-redis.service`, `/var/lib/sokmo-redis/<site>` with the data, and `/run/<site>-redis/redis.sock`. What the site has stands in `/var/lib/sokmo/sites/<id>.redis`, which is written first and removed last. `/var/lib/sokmo/redis-packages` says that Sokmo installed the packages.
 - **The package's own service** would open a port without a password. It is masked before the package comes.
@@ -212,6 +212,21 @@ Agent 0.19.0 gives a site a Redis of its own ([#49](https://github.com/sokmo-io/
 - **Whoever answers.** The user of the site can put another program at the socket. The agent takes only a socket of that user, and an answer has an end in time and in size.
 - **Memory.** What the Redis of all sites may need comes off the share of the PHP sites (`PhpRoom::beside_redis`). Without one, nobody counts.
 - **After an update** of Valkey or a library that it uses, `updates refresh` asks systemd to restart the workers of the site and Redis last. Then Redis waits until the workers ended, and they wait until it is back. The unit lets systemd mount a folder and not the program, because a replaced program that is a mount of its own cannot be seen.
+
+In the panel:
+
+- **One change at a time**, a row in `site_redis_changes`. Its step is saved before the work begins, and each step can be done twice. `ChangeSiteRedis` goes on with it, and the minute's check sends it again after a worker died.
+- **Adding** goes `server`, `environment`. **Removing** goes `environment`, `server`, so the app never looks for a Redis that is gone. When the site does not answer with its new settings, the step `undo` writes the old lines back, each in its old place, because a line can use one above it.
+- **With a new site** the change is saved together with the site and waits in the step `setup`. It holds its room on the server, and nothing else waits for it. The end of the setup sends it, and it goes on like any other. It takes the limit that the form showed. A value that differs from what Sokmo wrote for this site stays (`App::is_theirs`), and the queue stays unless `waiting` says that it is surely empty. The note of the change says both, and `note_about` its kind. While nobody knows which release runs, it waits.
+- **Which lines** is decided in `settings.rs`, without a server or a database. It follows what Laravel for PHP, Rust and Go read. The prefix has the name of the unit and the number of the site, so a new `APP_NAME` hides nothing.
+- **After a stop on the way back**, the settings that were tried are worked out again from the saved old ones (`environment::tried`), so jobs that went there are still found and named.
+- **The queue** moves only when the panel counted nothing in the old place: waiting, delayed and reserved, in every queue. It counts when somebody asks, again before the write, and once more afterwards, to name a job that came in between. Where that place is, only `Place::of` in `waiting.rs` says. When it is not sure, such as with a `DB_WRITE_URL` or a `REDIS_QUEUE_CONNECTION` of the app, the queue stays. The last count is made also before the first deploy, because an import can bring jobs.
+- **Whether the app runs** is said only by `live.rs`: no deploy yet, a known release, or unknown after a deploy that was cut off. While it is unknown, no setting changes.
+- **Whether the settings lead to this Redis** is said by `link.rs`. It compares the socket and not the text. A removal is refused while any other line may still lead there.
+- **A request names the Redis that its dialog was about**, by the ID of its row, and the panel compares it under the lock. A dialog closes when a poll brings another ID (`useRedisDialog`), so a yes never reaches a new Redis. It also names only the places that change (`Moves`). The others are read under the lock, so an old page takes back nothing of somebody else.
+- **An answer that got lost** (`site_redis.unsure`, in `doubt.rs`): when a job was sent and the change did not end well, the row stays, or comes for an addition, with the larger of the two limits. So the room is held. The panel asks the agent what is there, right away, every minute and before the next change. The answer sets the limit, or takes the row away. Until then every change is refused. A restored panel begins the same way. Each minute 20 are asked, and each goes to the end of the line.
+- **A secret** has no value on the page, in `site_redis_changes.wrote` or in the Diary. The type of the key decides, not its name.
+- **While a change is open**, `site_changes::running` holds deploys, the setup and changes of PHP. The hourly look for lost work leaves the environment of such a site alone.
 
 ## Updates on a server
 

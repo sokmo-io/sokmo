@@ -7,6 +7,7 @@
 import type { PackageManager } from '@/lib/findings';
 
 import type { ServerMemory } from './pages';
+import type { RedisPlaces } from './redis';
 
 export type Id = number;
 
@@ -511,6 +512,16 @@ export interface ServerOption {
     php_full?: string;
     /** The PHP versions its sites run already. */
     php_versions?: string[];
+    /** The Redis that a new site here can have. */
+    redis?: {
+        limit_mb: number | null;
+        /** What the server leaves free for one of this limit. */
+        kept_mb?: number | null;
+        refusal?: string;
+        memory: 'enough' | 'small' | 'unknown';
+        /** The same as `php_full`, together with this Redis. */
+        php_full?: string;
+    };
     /** Why it cannot build an app now. */
     build_problem?: string | null;
     /** The same for an app with a frontend, which needs a newer agent. */
@@ -851,7 +862,7 @@ export interface PhpValues {
     commands: string[];
     more: PhpMore[];
     /** In MB, and null until the server was read once. `kept`: for the system and its `database`. */
-    memory: { total: number; kept: number; database: boolean } | null;
+    memory: { total: number; kept: number; database: boolean; redis?: boolean } | null;
     /** The other sites on the server. */
     neighbours: number;
     /** Why nothing can change now. */
@@ -1463,6 +1474,8 @@ export interface BeforeFirstDeploy {
     app_key: boolean;
     /** The cache, the queue and the sessions that Sokmo chose are in the site's database. */
     in_database: boolean;
+    /** What is in the Redis of the site instead. */
+    in_redis?: RedisPlaces;
     /** Nothing of this team is live yet. */
     first_site: boolean;
 }

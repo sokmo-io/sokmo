@@ -146,7 +146,7 @@ const help: Array<{ words: string; text: string }> = [
     },
     {
         words: 'redis valkey memcached',
-        text: 'Sokmo does not set up Redis. Put the address of your own in the environment of the site.',
+        text: 'Each site can have its own Redis. Open the site, then “Redis” in its menu.',
     },
     { words: 'node nodejs npm', text: 'Sokmo does not run Node apps. It runs Rust, Go and PHP sites.' },
     { words: 'ssl tls https certificate', text: 'Sokmo gets and renews certificates by itself.' },

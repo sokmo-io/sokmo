@@ -84,6 +84,7 @@ pub mod site_php_leftovers;
 pub mod site_projects;
 pub mod site_protections;
 pub mod site_queue;
+pub mod site_redis;
 pub mod site_restarts;
 pub mod site_rollbacks;
 pub mod site_setups;

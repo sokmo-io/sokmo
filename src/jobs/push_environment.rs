@@ -43,14 +43,7 @@ impl PushEnvironment {
 #[job(name = "sites.push_environment", queue = "high", tries = 1, timeout = PushEnvironment::TIMEOUT_MINUTES.minutes())]
 impl PushEnvironment {
     async fn handle(self, remote: Inject<dyn Remote>, config: Section<Sokmo>) -> laravel::Result<()> {
-        let Some(mut site) = Box::pin(self.claim()).await? else {
-            return Ok(());
-        };
-        let mut outcome = Outcome::default();
-        outcome.error = Box::pin(apply(&*remote, &config.deploy_options(), &mut site, &mut outcome))
-            .await
-            .err();
-        Box::pin(self.finish(outcome, true)).await
+        Box::pin(self.run(&*remote, &config.deploy_options())).await.map(drop)
     }
 
     async fn failed(self, _error: &laravel::Error) -> laravel::Result<()> {
@@ -62,7 +55,28 @@ impl PushEnvironment {
     }
 }
 
+/// What came of a write, for a change that goes on after it.
+pub(crate) struct Applied {
+    pub error: Option<String>,
+    pub restarted: bool,
+}
+
 impl PushEnvironment {
+    /// Writes the saved environment now. `None` when it is not this one's turn, or no longer.
+    pub(crate) async fn run(self, remote: &dyn Remote, options: &DeployOptions) -> laravel::Result<Option<Applied>> {
+        let Some(mut site) = Box::pin(self.claim()).await? else {
+            return Ok(None);
+        };
+        let mut outcome = Outcome::default();
+        outcome.error = Box::pin(apply(remote, options, &mut site, &mut outcome)).await.err();
+        let applied = Applied {
+            error: outcome.error.clone(),
+            restarted: outcome.restarted,
+        };
+        Box::pin(self.finish(outcome, true)).await?;
+        Ok(Some(applied))
+    }
+
     async fn claim(&self) -> laravel::Result<Option<Site>> {
         db::transaction(async |_| {
             let Some(mut site) = Site::query().lock_for_update().find(self.site_id).await? else {

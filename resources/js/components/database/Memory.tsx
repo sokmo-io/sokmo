@@ -14,12 +14,13 @@ const looks: Record<MemoryLayer['key'], { all: string; now?: string }> = {
     postgresql: { all: 'bg-cell-neutral/45', now: 'bg-cell-neutral' },
     mysql: { all: 'bg-cell-quiet', now: 'bg-cell-ok' },
     mariadb: { all: 'bg-cell-quiet', now: 'bg-cell-ok' },
+    redis: { all: 'bg-cell-quiet' },
     free: { all: '' },
 };
 
 /** Where a person chooses a database, the chosen one is the green one. */
 const lookOf = (key: MemoryLayer['key'], chosen?: string | null) =>
-    chosen === undefined || key === 'kept' || key === 'free'
+    chosen === undefined || key === 'kept' || key === 'free' || key === 'redis'
         ? looks[key]
         : looks[key === chosen ? 'mysql' : 'postgresql'];
 

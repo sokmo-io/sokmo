@@ -24,6 +24,7 @@ use super::build_memory::{last_peak, memory_limit};
 use super::deploy_news::{self, Stopped};
 use super::deployments::{self, Actor, NotSetUp, SiteBusy};
 use super::php_versions::{self, News};
+use super::site_changes;
 use super::{agent_updates, log_sources};
 use crate::jobs::{BuildSite, ChangeComposer, RunDeployment};
 use crate::models::{
@@ -524,7 +525,7 @@ async fn with_rows<T>(site: &Site, work: impl AsyncFnOnce(Server, Site) -> larav
 }
 
 async fn place(server: &Server, mut site: Site, want: Want<'_>) -> laravel::Result<Deployment> {
-    let changing = want.help != Help::Extension && php_versions::changing(site.id).await?;
+    let changing = want.help != Help::Extension && site_changes::running(site.id).await?;
     if changing || deployments::site_taken(server, &site) || deployments::active(&site).await? {
         return Err(SiteBusy::Work.into());
     }
@@ -749,7 +750,7 @@ pub async fn waits_for(build: &SiteBuild) -> laravel::Result<Option<SiteBuild>> 
 }
 
 async fn its_turn(build: &SiteBuild) -> laravel::Result<bool> {
-    if waits_for(build).await?.is_some() || php_versions::changing(build.site_id).await? {
+    if waits_for(build).await?.is_some() || site_changes::running(build.site_id).await? {
         return Ok(false);
     }
     let composer = ServerComposer::query()

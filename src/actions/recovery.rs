@@ -23,7 +23,10 @@ use crate::models::{
     ActorType, AuditLog, Deployment, DeploymentStatus, ProvisionStep, Server, ServerStatus, SetupStatus, Site,
     SiteStatus, StepStatus,
 };
-use crate::models::{BuildState, DomainChangeState, ServerTuningSite, SiteBuild, SiteDomainChange, SitePasswordChange};
+use crate::models::{
+    BuildState, DomainChangeState, RedisStep, ServerTuningSite, SiteBuild, SiteDomainChange, SitePasswordChange,
+    SiteRedisChange,
+};
 
 /// A deploy job stops after 95 minutes (`RunDeployment`); a run still marked running 5 minutes
 /// after that is lost.
@@ -363,13 +366,15 @@ async fn lost_setups() -> laravel::Result<usize> {
 async fn lost_environments() -> laravel::Result<usize> {
     let cutoff = laravel::now().minus(ENVIRONMENT_LOST_AFTER_MINUTES.minutes());
     db::transaction(async |_| {
-        // A new database password and a tuning hold the same lock, and end by themselves.
+        // A new database password, a tuning and a change of a Redis hold the same lock, and end by themselves.
         let mut held = SitePasswordChange::open()
             .filter(SitePasswordChange::holds_site.eq(true))
             .pluck(SitePasswordChange::site_id)
             .await?;
         let tuned = super::tuning::held().pluck(ServerTuningSite::site_id).await?;
         held.extend(tuned.into_iter().flatten());
+        let redis = SiteRedisChange::open().filter(SiteRedisChange::step.ne(RedisStep::Setup));
+        held.extend(redis.pluck(SiteRedisChange::site_id).await?);
         let mut lost = Site::query()
             .filter(Site::environment_pending_at.lt(cutoff) & Site::id.is_not_in(held))
             .lock_for_update()
