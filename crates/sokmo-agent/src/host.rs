@@ -735,6 +735,7 @@ pub fn account(
                 let mut spec = spec.clone();
                 // An older agent has to read it.
                 spec.arrival = None;
+                spec.horizon = false;
                 host.save(&crate::registry::creating(spec.id), &serde_json::to_vec(&spec)?)?;
                 host.save(&path, owner.as_bytes())?;
             }

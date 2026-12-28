@@ -87,6 +87,7 @@ fn sites() -> Vec<SiteTarget> {
                 workers: Workers {
                     count: 3,
                     queues: names(&["high", "default"]),
+                    horizon: false,
                 },
                 ..new(6, "everything.example")
             },

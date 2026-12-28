@@ -207,7 +207,6 @@ jobs:
                       text=${text//"{{domain}}"/app.example.com}
                       text=${text//"{{addresses}}"/"$addresses"}
                       text=${text//"{{redirects}}"/"$redirects"}
-                      text=${text//"{{queue_args}}"/"$queue_args"}
                       text=${text//"{{base_dir}}"/"$base"}
                       text=${text//"{{user}}"/site_1}
                       text=${text//"{{binary}}"/app}
@@ -215,6 +214,10 @@ jobs:
                       text=${text//"{{worker_stop_timeout}}"/150}
                       text=${text//"{{app}}"/"$base/current/app"}
                       text=${text//"{{php_extensions}}"/}
+                      text=${text//"{{worker}}"/"$base/current/app queue:work$queue_args"}
+                      # As for a site with Horizon, so that systemd checks these lines too.
+                      text=${text//"{{only_first}}"/$'ExecCondition=/usr/bin/test %i = 1\n'}
+                      text=${text//"{{horizon_limits}}"/$'SystemCallFilter=setpriority\n'}
                       text=${text//"{{php_jobs}}"/}
                       text=${text//"{{php_background}}"/}
                       text=${text//"{{php_limits}}"/}

@@ -1997,6 +1997,7 @@ async fn deploys_and_rollbacks_restart_every_worker_instance() {
         workers: crate::target::Workers {
             count: 3,
             queues: vec!["high".into(), "default".into()],
+            horizon: false,
         },
         ..site(Runtime::Go)
     };

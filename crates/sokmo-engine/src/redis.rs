@@ -8,6 +8,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::agent::HELPER;
+use crate::horizon::HorizonStatus;
 use crate::site::render_template;
 use crate::{MAX_WORKERS, RemoteCommand, SiteFile, SiteTarget, TemplateError};
 
@@ -141,9 +142,63 @@ pub struct RedisStatus {
     #[serde(default)]
     pub limit_bytes: Option<u64>,
     /// The jobs in all queues: those that wait, are for later or are being worked on. `None` when it does not run,
-    /// or has so many keys that a count would take more than a second.
+    /// or has so many keys that a count would take more than two seconds.
     #[serde(default)]
     pub jobs: Option<u64>,
+    /// The same jobs by queue. A queue without a job is not in it.
+    #[serde(default)]
+    pub queues: Option<Vec<QueueJobs>>,
+    /// The keys beside the cache, the queues and what Horizon keeps. Only for a [`RedisQuestion`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub others: Option<OtherKeys>,
+    /// Only for a site with Horizon, also when Redis does not run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub horizon: Option<HorizonStatus>,
+}
+
+/// The jobs of one queue.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueueJobs {
+    /// `None` for all queues together that have no usual name, or are more than [`MOST_QUEUES`].
+    pub name: Option<String>,
+    /// The next free worker takes them.
+    pub waiting: u64,
+    /// They have a time from which on a worker may take them.
+    pub later: u64,
+    /// A worker has them now, or had them when it was killed. Those come back after the `retry_after` of the app.
+    pub working: u64,
+}
+
+impl QueueJobs {
+    /// All of them.
+    pub fn jobs(&self) -> u64 {
+        self.waiting.saturating_add(self.later).saturating_add(self.working)
+    }
+}
+
+/// So many queues have a row of their own in an answer.
+pub const MOST_QUEUES: usize = 50;
+
+/// How many keys there are beside those that Sokmo knows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OtherKeys {
+    /// Sessions are among them.
+    pub count: u64,
+    /// `false`: the time was up, so there are at least so many.
+    pub whole: bool,
+}
+
+/// What the agent has to know to tell the keys apart.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RedisQuestion {
+    /// The database that has only the cache. Nobody looks into it. `None`: there is none, and the keys of a cache
+    /// count as others.
+    #[serde(default)]
+    pub cache_database: Option<u16>,
+    /// `HORIZON_PREFIX` of the app. `None`: every name with `horizon:` is one of Horizon.
+    #[serde(default)]
+    pub horizon_prefix: Option<String>,
 }
 
 /// Asks how the Redis of a site is. The answer is a [`RedisStatus`]. Needs [`REDIS_AGENT`].
@@ -155,6 +210,14 @@ pub fn status(site_id: u64) -> RemoteCommand {
         stdin: None,
         timeout: Duration::from_secs(30),
     }
+}
+
+/// The same, with the number of the other keys. It takes up to a second more.
+pub fn status_with_keys(site_id: u64, question: &RedisQuestion) -> serde_json::Result<RemoteCommand> {
+    Ok(RemoteCommand {
+        stdin: Some(serde_json::to_vec(question)?),
+        ..status(site_id)
+    })
 }
 
 #[cfg(test)]
