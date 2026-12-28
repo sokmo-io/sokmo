@@ -808,7 +808,12 @@ export const LogViewer = memo(function LogViewer({
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [current?.index, current?.nth, q]);
 
-    useEffect(() => setMatchIndex(0), [q, level, pick?.id]);
+    useEffect(() => setMatchIndex(0), [q, level]);
+
+    // Not when the part is given back: the reader is at the live end then, and a match would lead away from it.
+    useEffect(() => {
+        if (pick?.id !== undefined) setMatchIndex(0);
+    }, [pick?.id]);
 
     // A tail opens at its newest line, unless the address points at one.
     useLayoutEffect(() => {

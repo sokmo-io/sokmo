@@ -324,9 +324,8 @@ fn target_of(entry: &AuditLog) -> Option<(TargetKind, TargetKey)> {
             TargetKind::Environment
         }
         "daemon.restart" | "site_status" | "deploy_log" | "app_log" | "deploy_site" | "rollback_site"
-        | "restart_daemon" | "queue_status" | "retry_failed_job" | "site.app_key" | "site.app_key.keep" => {
-            TargetKind::Site
-        }
+        | "restart_daemon" | "queue_status" | "retry_failed_job" | "site.app_key" | "site.app_key.keep"
+        | "ssh_access.grant" | "ssh_access.revoke" | "ssh_key.delete" => TargetKind::Site,
         "token.create" | "token.revoke" => TargetKind::Token,
         "team.invite" | "team.invite.cancel" | "team.join" | "team.leave" | "team.role" | "team.remove" => {
             return Some((TargetKind::User, TargetKey::Unnamed));

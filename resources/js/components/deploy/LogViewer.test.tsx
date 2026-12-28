@@ -69,3 +69,16 @@ it('steps from the match shown when the same part has fewer lines', () => {
     step('Previous');
     expect(count()).toBe('3 of 3');
 });
+
+it('keeps the match when the part is given back, so the reader stays at the live end', () => {
+    show(part);
+    const input = document.querySelector('input[type=search]')!;
+    act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'request');
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    step('Next');
+    expect(count()).toBe('2 of 3');
+    show();
+    expect(count()).toBe('2 of 5');
+});
