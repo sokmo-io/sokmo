@@ -340,6 +340,15 @@ killed() {
     status 71
     same "with every job" "$(field jobs)" 1000
 }
+zeros() {
+    echo "== Zeros at the end of the data, as a lost power leaves them"
+    systemctl stop acme-redis.service
+    head -c 3000 /dev/zero >>"$(find /var/lib/sokmo-redis/acme/appendonlydir -name '*.incr.aof' | sort -V | tail -1)"
+    check "it starts" systemctl start acme-redis.service
+    check "it answers" wait_for 10 answers
+    status 71
+    same "with every job" "$(field jobs)" 1000
+}
 with_jobs() {
     echo "== A Redis with jobs"
     remove_redis 71
@@ -518,6 +527,18 @@ half_made() {
     succeeded "remove_redis cleans up"
     check "nothing is left" nothing_left
 }
+without_settings() {
+    echo "== A removal that was cut off after the settings, and then somebody starts Redis"
+    set_redis 71 32
+    systemctl disable --quiet --now acme-redis.service
+    echo '{"limit_mb":32,"removing":true}' >"$registry/71.redis"
+    rm -r /etc/sokmo-redis/acme.conf /var/lib/sokmo-redis/acme
+    check "it does not start" fails systemctl start acme-redis.service
+    check "but its folder is back" test -d /var/lib/sokmo-redis/acme
+    remove_redis 71
+    succeeded "remove_redis goes on"
+    check "nothing is left" nothing_left
+}
 nothing_left() {
     ! systemctl is-active --quiet acme-redis.service &&
         [[ ! -e $units/acme-redis.service && ! -e $units/multi-user.target.wants/acme-redis.service ]] &&
@@ -577,10 +598,12 @@ all)
     limits
     killed_shrink
     killed
+    zeros
     with_jobs
     update
     removal
     half_made
+    without_settings
     waiting
     race 20
     cut_off

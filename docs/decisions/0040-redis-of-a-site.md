@@ -34,7 +34,7 @@ All limits of a server together are at most an eighth of its memory, and 64 MB o
 
 ## What is on the disk
 
-Each write is in its file after at most a second, so a crash loses at most that second. **Redis is not in the backups of Sokmo.** What an app cannot lose belongs in its database.
+Each write is in its file after at most a second, so a crash loses at most that second. When the server loses its power, the file can end in zeros. Valkey would not start with them, so they go before each start. **Redis is not in the backups of Sokmo.** What an app cannot lose belongs in its database.
 
 ## Updates on Ubuntu 24.04
 

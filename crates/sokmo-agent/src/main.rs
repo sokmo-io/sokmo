@@ -73,16 +73,31 @@ fn say(answer: &impl serde::Serialize) -> Result<()> {
     Ok(())
 }
 
-fn main() -> Result<()> {
-    // Inside a build, as its user. It has only the variables that the agent gave it.
+/// The commands that a unit of a site or a build runs as its own user. They refuse to run as root. Whether it was one.
+fn as_a_user() -> Result<bool> {
+    let root = unsafe { libc::geteuid() } == 0;
+    // Before a Redis starts. The files are of that user, so root must not follow them.
+    if std::env::args().skip(1).eq(["redis", "mend"]) {
+        ensure!(!root, "Only the unit of a Redis runs this");
+        redis::mend(std::env::var_os("STATE_DIRECTORY").as_deref())?;
+        return Ok(true);
+    }
+    // Inside a build. It has only the variables that the agent gave it.
     let frontend = std::env::args().skip(1).eq(["build", "fetch", "frontend"]);
     if frontend || std::env::args().skip(1).eq(["build", "fetch"]) {
-        ensure!(unsafe { libc::geteuid() } != 0, "Only a build runs this");
+        ensure!(!root, "Only a build runs this");
         std::process::exit(jobs::build::code::fetch(frontend)?);
     }
     if std::env::args().skip(1).eq(["build", "unpack"]) {
-        ensure!(unsafe { libc::geteuid() } != 0, "Only a build runs this");
+        ensure!(!root, "Only a build runs this");
         std::process::exit(jobs::build::installed::unpack());
+    }
+    Ok(false)
+}
+
+fn main() -> Result<()> {
+    if as_a_user()? {
+        return Ok(());
     }
     // This binary never starts a thread. Reset inherited state before spawning anything.
     unsafe {

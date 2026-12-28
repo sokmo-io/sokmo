@@ -151,6 +151,13 @@ impl Server {
         self.files.borrow_mut().insert(path.into(), text.into());
     }
 
+    /// A folder with all in it.
+    fn forget(&self, folder: &str) {
+        let inside = format!("{folder}/");
+        let mut files = self.files.borrow_mut();
+        files.retain(|path, _| path != folder && !path.starts_with(&inside));
+    }
+
     fn file(&self, path: &str) -> Option<String> {
         self.files.borrow().get(path).cloned()
     }
@@ -264,16 +271,19 @@ impl Server {
             .get(unit)
             .cloned()
             .context("systemd has not read it")?;
+        let slug = unit.strip_suffix("-redis.service").unwrap();
+        let data = redis::data(slug);
+        // systemd makes it, also when the program then fails.
+        self.put(&data, "");
         ensure!(
             self.masked.get() && self.packages.borrow().contains_key("valkey-server"),
             "no program"
         );
-        let slug = unit.strip_suffix("-redis.service").unwrap();
         assert!(loaded.contains(&format!("/etc/sokmo-redis/{slug}.conf")));
         let config = self.file(&redis::config_path(slug)).context("no settings")?;
         let limit = config.lines().find_map(|line| line.strip_prefix("maxmemory ")).unwrap();
         let limit: u64 = limit.trim_end_matches("mb").parse()?;
-        self.put(&redis::data(slug), "");
+        self.put(&format!("{data}/appendonlydir"), "");
         self.live.borrow_mut().insert(unit.into(), limit * MIB);
         self.starts.set(self.starts.get() + 1);
         self.paused.set(false);
@@ -616,10 +626,10 @@ impl Host for Server {
             ("/usr/bin/rm" | "/usr/bin/mv", _) => {
                 let data = args[args.len() - 1];
                 assert!(data.starts_with("/var/lib/sokmo-redis/") && !data.ends_with('/'));
-                self.files.borrow_mut().remove(data);
+                self.forget(data);
                 if program == "/usr/bin/mv" {
                     assert_eq!(args[0], "-T");
-                    self.files.borrow_mut().remove(args[args.len() - 2]);
+                    self.forget(args[args.len() - 2]);
                     self.put(data, "");
                 }
                 // What was moved away before has nothing of the one that is there now.
@@ -1373,6 +1383,63 @@ fn a_redis_that_never_was_there_can_be_removed() {
     server.loaded.borrow_mut().clear();
     assert_eq!(problem(server.remove(1).0), JobProblem::NotStarted);
     assert!(server.file(&redis::data(&server.slug(1))).is_some());
+}
+
+#[test]
+fn a_start_without_the_settings_does_not_keep_a_removal_from_its_end() {
+    let cut_off = || {
+        let server = Server::new();
+        server.set(1, 64).unwrap();
+        // The settings are gone by then, and the data too.
+        server.cut.set("remove /etc/systemd/system/");
+        assert!(server.remove(1).0.is_err());
+        server.revive();
+        assert!(server.start(&server.unit(1)).is_err());
+        assert!(server.file(&redis::data(&server.slug(1))).is_some());
+        server
+    };
+    let server = cut_off();
+    server.go_on_removing(1).unwrap();
+    assert_eq!(server.file(&redis::data(&server.slug(1))), None);
+    assert_eq!(server.file(&redis::unit_path(&server.slug(1))), None);
+    assert_eq!(server.file(&registry::redis_path(1)), None);
+    let server = cut_off();
+    server.set(1, 128).unwrap();
+    assert!(server.status(1).running);
+}
+
+#[test]
+fn a_unit_without_its_file_stops_before_the_data_goes() {
+    let server = Server::new();
+    server.set(1, 64).unwrap();
+    // systemd still knows the unit then, and can start it again and again.
+    server.cut.set("daemon-reload");
+    assert!(server.remove(1).0.is_err());
+    server.revive();
+    assert_eq!(server.file(&redis::unit_path(&server.slug(1))), None);
+    server.put(&redis::data(&server.slug(1)), "");
+    server.calls.borrow_mut().clear();
+    server.go_on_removing(1).unwrap();
+    assert!(server.position(&format!("{SYSTEMCTL} stop {}", server.unit(1))) < server.position("/usr/bin/mv"));
+    assert_eq!(server.file(&redis::data(&server.slug(1))), None);
+}
+
+#[test]
+fn a_redis_that_starts_in_an_empty_folder_is_counted_first() {
+    let server = Server::new();
+    server.set(1, 64).unwrap();
+    server.cut.set("remove /etc/sokmo-redis/");
+    assert!(server.remove(1).0.is_err());
+    server.revive();
+    let (unit, data) = (server.unit(1), redis::data(&server.slug(1)));
+    assert!(server.file(&redis::config_path(&server.slug(1))).is_some());
+    // Somebody starts it. systemd has made the folder, and Redis takes its first job when it is up.
+    assert!(!server.live.borrow().contains_key(&unit));
+    server.put(&data, "");
+    server.keys.borrow_mut().insert("queues:late".into(), ("list", 1));
+    assert_eq!(problem(server.go_on_removing(1)), JobProblem::RedisInUse);
+    assert!(server.file(&data).is_some());
+    assert!(server.status(1).running);
 }
 
 /// What systemd starts after a job that was killed.

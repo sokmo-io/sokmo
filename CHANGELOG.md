@@ -2443,11 +2443,14 @@ and jobs stay. `redis status` says how much it holds and how many jobs wait.
 - `redis status` says `stopped` when systemd says that the Redis of a site does not run. Without that word it only did not
   answer in time.
 - `redis status` says when a removal was cut off (`removing`), with the limit that still counts on the server. A
-  request with `only_begun` goes on with that removal, and does nothing when there is none.
+  request with `only_begun` goes on with that removal, and does nothing when there is none. It also ends when somebody
+  tried to start that Redis meanwhile, and its settings were gone already.
 - Valkey is only installed when all of it comes from Ubuntu's own sources.
 - After an update of Valkey the workers of the site end first, then its Redis starts again, and then the workers.
 - On Ubuntu 24.04 the agent raises the two packages of Valkey itself once a day, only where Sokmo installed them. The
   automatic updates of Ubuntu leave out where their repairs come.
+- After a server lost its power, Redis starts again by itself. The file with its data can end in zeros then, and Valkey does
+  not start with them. `redis mend` takes them off before each start.
 - The processes of the PHP sites leave free what the Redis of all sites may need.
 - A server where nobody asked for a Redis has the same files as before, but for the rule that keeps `needrestart` away
   from it.

@@ -20,11 +20,13 @@ use crate::{change, horizon, php};
 pub mod client;
 mod jobs;
 mod keys;
+mod mend;
 mod packages;
 mod remove;
 mod set;
 mod settle;
 
+pub use mend::mend;
 pub use packages::{RAISE, raise_if_due};
 pub use remove::{remove, take_away};
 pub use set::{Wanted, set};

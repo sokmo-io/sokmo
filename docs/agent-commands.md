@@ -14,7 +14,7 @@ The agent does not know which of these called. "Called by" says who does it in o
 
 ## Before any command
 
-- **Root.** The commands of the panel and of the units stop when they do not run as root. They drop every environment variable, set a fixed `PATH` and work from `/`. `build fetch` and `build unpack` are the other way round: they run inside a build, and refuse to run as root.
+- **Root.** The commands of the panel and of the units stop when they do not run as root. They drop every environment variable, set a fixed `PATH` and work from `/`. `build fetch` and `build unpack` are the other way round: they run inside a build, and refuse to run as root. So does `redis mend`, which runs before a Redis starts.
 - **Size.** It reads its input up to a limit and refuses more: 64 KiB, but 1 MiB for `job start`, `build start` and `visitors apply`, and 256 KiB for `site remove` and `db remote`. `journal … follow` and `log … follow` read no input: it stays open for as long as somebody watches.
 - **Form.** Requests are JSON on standard input, except for four commands. `site pg-ca` and `site database-ca` read the certificate itself, `site command` reads the text of the command, and both forms of `build fetch` read one line with an address, at most 8 KiB. An unknown field is refused, and so is input for a command that takes none.
 - **Owner.** `--owner <public ID>` can stand before `unit`, `site owner`, `site remove`, `site keys`, `site release`, `site try`, `site command`, `site pg-ca`, `site database-ca`, `db create`, `db login`, `db failures`, `protection apply` and `redis status`. When the number belongs to another site, the command changes nothing and says "The server has another site under this number". Before any other command it is refused. The panel sends it to every agent from 0.17.0 on.
@@ -130,6 +130,7 @@ The jobs [`set_redis` and `remove_redis`](#kinds-of-jobs) change it. [Redis of a
 | Command | Called by | Changes | Checks first | Send twice |
 |---|---|---|---|---|
 | `redis status <id>` | Panel, for the page and before the queue moves | Nothing, it asks the Redis of the site what it holds, and counts the jobs of each queue for at most two seconds. After a removal that was cut off it says `removing`, with the limit that still counts. For a site with Horizon it says what runs. With a question on its input (`cache_database`, `horizon_prefix`) it also counts the other keys, for at most a second, and never names them | That the site is in the registry. That its user owns the socket. No lock | Safe |
+| `redis mend` | `<site>-redis.service`, before each start, as the user of the site | Takes zeros off the end of the file that Redis adds to, the last one of its list. A lost power leaves them there, and Valkey does not start with them | That it does not run as root. Only the zeros at the end, which are never data. No lock | Safe. Nothing when there are none |
 | `redis raise` | `sokmo-redis-refresh.service`, which `updates look` starts once a day on Ubuntu 24.04 | The packages `valkey-server` and `valkey-tools`, from Ubuntu only | That Sokmo installed them, and that apt would change nothing else | Safe. Nothing when they are the newest |
 
 ## Updates and PHP

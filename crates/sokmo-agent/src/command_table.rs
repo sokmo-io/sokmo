@@ -208,7 +208,10 @@ fn patterns(code: &str) -> Vec<(Vec<Part>, &str, &str)> {
 fn known(read: impl Fn(&str) -> String) -> Vec<Vec<Part>> {
     let mut known = Vec::new();
     let main = without_comments(&read("main"));
-    for (command, _, does) in patterns(body(&main, "main")) {
+    // Those that do not run as root stand in a function of their own.
+    let mut commands = patterns(body(&main, "as_a_user"));
+    commands.extend(patterns(body(&main, "main")));
+    for (command, _, does) in commands {
         let [Part::Word(first), Part::Rest] = &command[..] else {
             // `main` lists the forms of `journal` before it reads one.
             if command.last() != Some(&Part::Rest) || command[0] != Part::Word(vec!["journal".to_owned()]) {
