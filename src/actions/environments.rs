@@ -869,9 +869,9 @@ pub(crate) fn on_server(site: &Site, environment: &str) -> String {
     }
 }
 
-pub(crate) async fn set_switch_open(site: &mut Site, open: bool) -> laravel::Result<()> {
+pub(crate) async fn begin_switch(site: &mut Site) -> laravel::Result<()> {
     once(update!(site {
-        database_switch_open: open
+        database_switch_open: true
     }))
     .await?;
     Ok(())
@@ -1625,7 +1625,7 @@ impl NotSaved {
     }
 }
 
-async fn send(connection: &Connection, command: &RemoteCommand) -> Result<(), NotSaved> {
+pub(super) async fn send(connection: &Connection, command: &RemoteCommand) -> Result<(), NotSaved> {
     write_result(commands::capture(&*connection.runner, command).await)
 }
 

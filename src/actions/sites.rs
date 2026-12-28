@@ -1,21 +1,23 @@
 //! Site creation, unit restarts and journals.
 
+mod turn;
 mod units;
 
-use std::collections::{HashMap, HashSet};
-use std::time::{Duration, Instant};
+pub(crate) use turn::{RestartBusy, Turn};
 
+use std::collections::{HashMap, HashSet};
+
+use laravel::db;
 use laravel::db::Json;
 use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::rate_limit::{self, Limit};
 use laravel::str::Uuid;
 use laravel::validation::{InvalidInput, Rule, Rules, invalid};
-use laravel::{cache, db};
 use sokmo_engine::agent::{SHORT_QUEUE_NAME, agent_for_queues, parse_version};
 use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::php::{PhpState, PhpVersion};
-use sokmo_engine::{RemoteCommand, Runner, www_counterpart};
+use sokmo_engine::www_counterpart;
 
 use crate::actions::build_settings;
 use crate::actions::database_programs::{self, Asked, Standing};
@@ -30,7 +32,7 @@ use crate::models::{
     AuditLog, BuildsOn, Daemon, DaemonKind, DaemonStatus, PHP_PROGRAM, ProgramState, Project, Runtime, Server,
     ServerDatabase, ServerStatus, SetupStatus, Site, SitePolicy, StatusPage, Team, User, VisitorAnswer,
 };
-use crate::services::commands::{self, Captured};
+use crate::services::commands;
 use crate::services::dns::Resolver;
 use crate::services::remote::Connection;
 use crate::services::remote::Remote;
@@ -65,114 +67,6 @@ pub async fn restart_for(
     restart_alone(remote, site, kinds, false).await
 }
 
-/// Another restart holds the turn of this site, or one whose end nobody saw.
-#[derive(Debug, thiserror::Error)]
-#[error("another restart of this site may still run. Try again in a few minutes.")]
-pub(crate) struct RestartBusy;
-
-/// The connection ended first, and the server goes on with what it was told.
-#[derive(Debug, thiserror::Error)]
-#[error("the connection to the server ended before it answered. The restart may still run.")]
-struct NoAnswer;
-
-/// The turn to restart a site. While one restart runs, no other is sent into it.
-pub(crate) struct Turn {
-    lock: cache::Lock,
-    lost: bool,
-    lost_write: bool,
-}
-
-impl Turn {
-    /// Longer than the longest command, and the time a worker then still has to stop.
-    const MINUTES: i64 = 8;
-    /// What a job waits for the restart of somebody else.
-    const WAIT: Duration = Duration::from_secs(4 * 60);
-    /// A write of `.env` without an answer waits up to 50 seconds for another one, and is done a moment later. Shorter
-    /// than `WAIT`, so that the next job gets its turn.
-    const AFTER_LOST_WRITE: i64 = 90;
-
-    // Not `Lock::get`: it gives the lock back when the request ends early, and the server is still busy then.
-    async fn take(site: &Site) -> laravel::Result<Self> {
-        let lock = cache::lock(&format!("site:restart:{}", site.id), Self::MINUTES.minutes())?;
-        if !lock.acquire().await? {
-            return Err(RestartBusy.into());
-        }
-        Ok(Self {
-            lock,
-            lost: false,
-            lost_write: false,
-        })
-    }
-
-    /// For a job, which has the time to wait.
-    pub(crate) async fn wait(site: &Site) -> laravel::Result<Self> {
-        let started = Instant::now();
-        loop {
-            match Self::take(site).await {
-                Err(error) if error.is::<RestartBusy>() && started.elapsed() < Self::WAIT => {
-                    tokio::time::sleep(Duration::from_secs(1)).await;
-                }
-                taken => return taken,
-            }
-        }
-    }
-
-    /// Before each further restart in the same turn. `false`: it is over, and may be with somebody else.
-    pub(crate) async fn keep(&self) -> bool {
-        self.lock.refresh_for(Self::MINUTES.minutes()).await.unwrap_or(false)
-    }
-
-    /// Surely over. A cache that does not answer says nothing, and this turn lasts for minutes.
-    pub(crate) async fn is_over(&self) -> bool {
-        matches!(self.lock.refresh_for(Self::MINUTES.minutes()).await, Ok(false))
-    }
-
-    pub(crate) async fn run(&mut self, runner: &dyn Runner, command: &RemoteCommand) -> laravel::Result<Captured> {
-        let answer = commands::capture(runner, command).await;
-        self.ended(answer)
-    }
-
-    /// For a restart that answers with a state. The other one also takes long lines of an app, which nobody reads.
-    async fn run_for_state(&mut self, runner: &dyn Runner, command: &RemoteCommand) -> laravel::Result<Captured> {
-        let answer = commands::capture_data(runner, command).await;
-        self.ended(answer)
-    }
-
-    fn ended(&mut self, answer: laravel::Result<Captured>) -> laravel::Result<Captured> {
-        match answer {
-            Ok(answer) if !answer.disconnected && !answer.timed_out => Ok(answer),
-            Err(error) if commands::never_ran(&error) => Err(error),
-            _ => {
-                self.lost = true;
-                Err(NoAnswer.into())
-            }
-        }
-    }
-
-    /// `.env` can still change on the server, so nothing restarts for a moment.
-    pub(crate) fn lose_write(&mut self) {
-        self.lost_write = true;
-    }
-
-    /// The last restart ended without an answer, or an earlier one of this turn did.
-    pub(crate) fn lost(&self) -> bool {
-        self.lost
-    }
-
-    /// Without an answer, the turn ends by itself. What was done counts, also when the lock stays.
-    pub(crate) async fn give_back(self) {
-        if self.lost {
-            return;
-        }
-        if self.lost_write && self.lock.refresh_for(Self::AFTER_LOST_WRITE.seconds()).await.is_ok() {
-            return;
-        }
-        if let Err(error) = self.lock.release().await {
-            tracing::warn!(lock = self.lock.name(), %error, "could not give back the turn to restart a site");
-        }
-    }
-}
-
 /// `go_on`: also after one that failed.
 pub(crate) async fn restart_alone(
     remote: &dyn Remote,
@@ -183,7 +77,7 @@ pub(crate) async fn restart_alone(
     let mut turn = Turn::take(site).await?;
     let mut done = Vec::new();
     for kind in kinds {
-        let state = if done.is_empty() || turn.keep().await {
+        let state = if done.is_empty() || turn.keep().await.unwrap_or(false) {
             Box::pin(restart(remote, site, *kind, &mut turn)).await
         } else {
             Err(RestartBusy.into())
