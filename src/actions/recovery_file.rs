@@ -219,7 +219,10 @@ fn text(
 # 7. Sign in with your usual password. Look at each server and site. What was added after the copy was made
 #    runs on, but Sokmo does not know it: connect it again.
 #
-# 8. Remove this file, the copy and the opened copy from the new server:
+# 8. For each team that uses GitHub, open Connections > GitHub. Check where pushes go. Only if this panel
+#    replaces the old one, choose Send pushes here and confirm. Never do this to test a backup.
+#
+# 9. Remove this file, the copy and the opened copy from the new server:
 #      rm /root/{name} /root/$file /var/backups/sokmo/$copy
 #
 #

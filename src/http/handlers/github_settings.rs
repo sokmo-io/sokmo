@@ -172,13 +172,18 @@ pub async fn show(
     let can_manage = user.can(GitHubAppPolicy::manage, ()).await?;
 
     head::merge(Head::new().title("GitHub"));
+    let hooks = github.clone();
 
     Ok(inertia::render(
         "GitHub/Show",
         props! {
-            app, manifest, register_url, webhook_url => url("/webhooks/github"), can_manage,
+            app, manifest, register_url, webhook_url => GitHub::webhook_url(), can_manage,
             organization => query.organization,
             if let Some(found) = found {
+                pushes => {
+                    let app = found.clone();
+                    inertia::defer(async move || Ok::<_, laravel::Error>(hooks.pushes(&app).await)).group("pushes")
+                },
                 github => inertia::defer(async move || Ok::<_, laravel::Error>(github.connection(&found).await)),
             }
         },
@@ -362,14 +367,11 @@ async fn manifest() -> laravel::Result<AppManifest> {
         .unwrap_or_else(|| "panel".to_owned());
     let name = app_name(&host, &GitHubApp::query().pluck(GitHubApp::name).await?);
 
-    Ok(AppManifest::new(
-        name,
-        url("/"),
-        url("/webhooks/github"),
-        url("/settings/github/callback"),
+    Ok(
+        AppManifest::new(name, url("/"), GitHub::webhook_url(), url("/settings/github/callback"))
+            .setup_url(url("/settings/github/installed"), true)
+            .description("Deploys this team's Laravel apps to its own servers."),
     )
-    .setup_url(url("/settings/github/installed"), true)
-    .description("Deploys this team's Laravel apps to its own servers."))
 }
 
 #[cfg(test)]

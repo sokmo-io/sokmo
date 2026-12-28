@@ -303,6 +303,42 @@ impl<C: HttpClient> GitHubClient<C> {
         decode(&expect_status(response, 201)?)
     }
 
+    /// Where GitHub sends this app's events, without a usual port and with the host in lower case.
+    ///
+    /// # Errors
+    ///
+    /// Fails if GitHub cannot be reached or does not return a usable webhook URL.
+    pub async fn webhook_url(&self, app: &AppAuth) -> Result<String, Error> {
+        let url = self.url(&["app", "hook", "config"], &[])?;
+        let request = self.request(Method::Get, url, Some(app.jwt()?));
+        Ok(parse_webhook(&webhook_address(self.http.send(request).await?)?)?.into())
+    }
+
+    /// Move deliveries and their signing secret together, checking the receiver's certificate.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the request fails or GitHub does not confirm the new address.
+    pub async fn update_webhook(&self, app: &AppAuth, address: &str, secret: &Secret) -> Result<(), Error> {
+        let url = self.url(&["app", "hook", "config"], &[])?;
+        let here = parse_webhook(address)?;
+        if here.scheme() != "https" {
+            return Err(Error::WebhookAddress);
+        }
+        let mut request = self.request(Method::Patch, url, Some(app.jwt()?));
+        request.headers.push(("content-type", "application/json".to_owned()));
+        request.body = Some(
+            serde_json::to_vec(&serde_json::json!({
+                "url": address, "secret": secret.expose(), "content_type": "json", "insecure_ssl": "0"
+            }))
+            .map_err(Error::Encode)?,
+        );
+        if parse_webhook(&webhook_address(self.http.send(request).await?)?)? != here {
+            return Err(Error::WebhookAddress);
+        }
+        Ok(())
+    }
+
     /// Creates an installation access token (`POST /app/installations/{installation_id}/access_tokens`), signing a
     /// fresh app JWT for the call.
     ///
@@ -692,6 +728,29 @@ impl<C: HttpClient> GitHubClient<C> {
             most: MOST_ANSWER,
         }
     }
+}
+
+fn parse_webhook(address: &str) -> Result<Url, Error> {
+    if address.len() > 2048 || address.contains(char::is_whitespace) {
+        return Err(Error::WebhookAddress);
+    }
+    let url = Url::parse(address).map_err(|_| Error::WebhookAddress)?;
+    if !matches!(url.scheme(), "https" | "http")
+        || !url.has_host()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err(Error::WebhookAddress);
+    }
+    Ok(url)
+}
+
+fn webhook_address(response: HttpResponse) -> Result<String, Error> {
+    #[derive(Deserialize)]
+    struct Config {
+        url: String,
+    }
+    Ok(decode::<Config>(&expect_status(response, 200)?)?.url)
 }
 
 /// Picks the artifact named `name`: the newest (highest ID) unexpired one.

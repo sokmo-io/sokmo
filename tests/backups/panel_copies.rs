@@ -330,6 +330,8 @@ async fn the_recovery_file_has_all_but_the_way_into_the_storage(app: Application
         "Bucket:   acme-files",
         "Folder:   shop/sokmo/panel/",
         "restore.sh $copy",
+        "Connections > GitHub",
+        "Send pushes here",
         "APP_CIPHER=aes-256-cbc",
         env!("CARGO_PKG_VERSION"),
     ] {

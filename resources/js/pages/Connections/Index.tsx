@@ -32,8 +32,15 @@ interface Connection {
 
 const none: State = { tone: 'neutral', text: 'Not connected' };
 
-function githubState({ registered, installed }: NonNullable<ConnectionsIndexPageProps['github']>): State {
-    if (installed) return { tone: 'ok', text: 'Connected' };
+function githubState(
+    { registered, installed }: NonNullable<ConnectionsIndexPageProps['github']>,
+    pushes: ConnectionsIndexPageProps['pushes'],
+): State {
+    if (installed) {
+        if (pushes === 'elsewhere')
+            return { tone: 'warn', text: 'Pushes go elsewhere', problem: 'Open GitHub to check both addresses.' };
+        return { tone: 'ok', text: 'Connected' };
+    }
     if (!registered) return none;
     return {
         tone: 'warn',
@@ -101,15 +108,22 @@ function rank({ state }: Connection): number {
     return state.tone === 'bad' ? 0 : state.tone === 'warn' ? 1 : 2;
 }
 
-export default function ConnectionsIndex({ github, storage, ai, digitalocean, can_manage }: ConnectionsIndexPageProps) {
+export default function ConnectionsIndex({
+    github,
+    pushes,
+    storage,
+    ai,
+    digitalocean,
+    can_manage,
+}: ConnectionsIndexPageProps) {
     const connections: Connection[] = [];
     if (github) {
         connections.push({
             name: 'GitHub',
-            use: 'Deploys your sites when you push',
+            use: pushes === 'elsewhere' ? 'Reads your repositories' : 'Deploys your sites when you push',
             icon: <Icon name="github" size={18} />,
             href: '/github',
-            state: githubState(github),
+            state: githubState(github, pushes),
         });
     }
     connections.push(

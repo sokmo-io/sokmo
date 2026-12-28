@@ -1401,7 +1401,13 @@ export type GitHubConnection =
           permissions: Record<string, string>;
       };
 
+export type PushDestination =
+    | { state: 'here' }
+    | { state: 'unknown' }
+    | { state: 'elsewhere'; address: string; app_id: number };
+
 export interface GitHubShowPageProps {
+    pushes?: PushDestination;
     app?: GitHubAppSummary | null;
     /** The app manifest as a JSON string, posted to GitHub as the `manifest` field. */
     manifest: string;
@@ -1480,6 +1486,7 @@ export interface StorageIndexPageProps {
 }
 
 export interface ConnectionsIndexPageProps {
+    pushes?: PushDestination['state'];
     /** Only for owners and admins, like the GitHub page. */
     github?: { registered: boolean; installed: boolean };
     storage: { buckets: number; untested: number; failed: Array<{ name: string; error: string }> };

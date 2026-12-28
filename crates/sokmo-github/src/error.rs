@@ -37,6 +37,9 @@ impl Error {
 /// Errors from this crate, other than signature checks.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    /// The webhook configuration has no usable address or did not confirm the change.
+    #[error("GitHub did not confirm the webhook address")]
+    WebhookAddress,
     /// A webhook body could not be parsed as the event its header named.
     #[error("the `{event}` webhook payload could not be parsed")]
     Payload {
