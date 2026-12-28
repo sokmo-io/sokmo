@@ -1019,6 +1019,8 @@ export interface SiteDetail {
     workers?: number;
     /** Queues in priority order; empty means the default queue. */
     queues?: string[];
+    /** Laravel Horizon in the place of these workers. */
+    horizon?: boolean;
     /** What somebody has to look at. The menu of the site marks the part that has it. */
     to_look_at?: { deploy: boolean; backup: boolean; restore_test: boolean; worker: boolean; protection?: boolean };
     /** Null when the server's agent is too old for it: then the site has no such page. */

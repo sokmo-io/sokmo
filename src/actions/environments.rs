@@ -435,6 +435,7 @@ async fn save_checked(
                     keys.push(input.key.clone());
                 }
             }
+            super::horizon::check_change(&latest, &old)?;
             let Noted { kinds, secrets, types } = noted;
             if storage.is_none() && !kinds.is_empty() {
                 let had = format!("{old}\n{}", before(&latest));

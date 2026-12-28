@@ -54,6 +54,7 @@ async fn was_read(shop: &Shop, pages: Option<Vec<Check>>, livewire: bool) -> lar
         release_id,
         pages: Some(pages),
         livewire,
+        horizon: None,
     });
     update!(site {
         protection_code: code.map(|code| Json(Box::new(code)))

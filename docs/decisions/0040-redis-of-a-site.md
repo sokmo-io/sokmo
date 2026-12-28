@@ -62,4 +62,4 @@ After an update the workers of the site end first, then Redis starts again, and 
 
 ## Not yet
 
-Moving a queue that still has jobs, an alert before it is full, and a Redis on another server. Horizon can be the worker of such a site for the agent ([0041](0041-horizon.md)). The panel does not offer it yet.
+Moving a queue that still has jobs, an alert before it is full, and a Redis on another server. Horizon can be the worker of such a site ([0041](0041-horizon.md)).

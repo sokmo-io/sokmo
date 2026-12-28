@@ -313,6 +313,10 @@ impl Server {
             let queues: Vec<Json<Vec<String>>> = sites.pluck(Site::queues).await?;
             let needed = queues.iter().filter_map(|queues| agent_for_queues(queues)).max();
             version = version.max(needed.unwrap_or_default());
+            let horizon = Site::server_id.eq(self.id) & Site::horizon.eq(true);
+            if Site::query().filter(horizon).exists().await? {
+                version = version.max(sokmo_engine::redis::REDIS_AGENT);
+            }
         }
         let told = Site::arrival.ne(Json(Arrival::Direct)) | Site::arrival_reset.eq(true);
         let behind = Site::server_id.eq(self.id) & told;

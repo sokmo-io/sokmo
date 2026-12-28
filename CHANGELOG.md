@@ -57,6 +57,12 @@ old settings go back. The form suggests it when the code asks for Redis, such as
 full it is, moves the queue once it is empty, and says what a removal deletes. It needs sokmo-agent 0.19.0
 ([#49](https://github.com/sokmo-io/sokmo/issues/49)).
 
+**Laravel Horizon can run the workers of a site.** An app with `laravel/horizon` has the choice **Who does the jobs** in
+its settings. The usual workers stay until you choose Horizon. It needs the queue in the site's own Redis, and the page
+leads you to what is missing. The page **Queue** says how many processes run, and after a minute without one, why every
+job waits. While Horizon does the jobs, no setting can lead the queue out of that Redis. It needs sokmo-agent 0.19.0
+([#49](https://github.com/sokmo-io/sokmo/issues/49)).
+
 **The installer says what its PostgreSQL is for.** It is for Sokmo's own data. Sites can use MySQL, MariaDB or PostgreSQL.
 
 **Adding a passkey says that the old one comes first.** "Confirm it's you" names the passkeys that you have, and that the
@@ -2415,6 +2421,8 @@ and jobs stay. `redis status` says how much it holds and how many jobs wait. The
 - A Redis with jobs is not removed. It takes no write between the count of its jobs and its stop, so no job is lost that
   the app got an answer for.
 - After a job that was killed, Redis has its old limit again and takes writes.
+- `redis status` says `stopped` when systemd says that the Redis of a site does not run. Without that word it only did not
+  answer in time.
 - `redis status` says when a removal was cut off (`removing`), with the limit that still counts on the server. A
   request with `only_begun` goes on with that removal, and does nothing when there is none.
 - Valkey is only installed when all of it comes from Ubuntu's own sources.

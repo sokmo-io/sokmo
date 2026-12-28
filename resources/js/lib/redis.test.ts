@@ -207,7 +207,11 @@ describe('the sentence at the top', () => {
 
     it('tells no answer from a Redis that does not run', () => {
         expect(says(has(), null)[1]).toContain('Sokmo cannot read Redis now.');
-        expect(says(has(), now(0, { running: false }))[0]).toBe('bad');
+        expect(says(has(), now(0, { running: false, stopped: true }))[0]).toBe('bad');
+        expect(says(has(), now(0, { running: false }))).toEqual([
+            'warn',
+            'Redis does not answer. It may only be busy. Sokmo asks again by itself.',
+        ]);
         expect(says(has({}, { connected: false }), now(1))[1]).toContain('shop does not use it');
     });
 

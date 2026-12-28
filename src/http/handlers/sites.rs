@@ -19,6 +19,7 @@ use crate::actions::database_answers::SiteDatabaseStopped;
 use crate::actions::database_programs::{NewProgram, Refusals, guest_refusals};
 use crate::actions::environments::PlainSettings;
 use crate::actions::health::Unchecked;
+use crate::actions::horizon::{self, HorizonChoice, HorizonNow};
 use crate::actions::log_channels::AppOutput;
 use crate::actions::php_extensions::SiteExtensions;
 use crate::actions::php_settings::PhpValues;
@@ -109,6 +110,8 @@ pub struct SiteSettings {
         )
     )]
     pub queues: Sometimes<Vec<String>>,
+    /// Laravel Horizon in the place of the workers. See [`horizon`].
+    pub horizon: Sometimes<bool>,
 }
 
 #[derive(Serialize)]
@@ -996,6 +999,8 @@ pub async fn show(
                 SiteTab::Redis => RedisChangeRow::load(site_id).await,
                 _ => Ok(None),
             }),
+            horizon => inertia::lazy(page.callback(async move |page| page.horizon(tab).await)),
+            horizon_now => inertia::optional(page.callback(async |page| HorizonNow::load(page.with_server().await?).await)),
             redis_now => inertia::optional(page.callback(async |page| RedisNow::load(page.with_server().await?).await)),
             build => inertia::lazy(page.callback(async move |page| {
                 if !matches!(tab, SiteTab::Build) {
@@ -1137,6 +1142,13 @@ impl SitePage {
         }
     }
 
+    async fn horizon(&self, tab: SiteTab) -> laravel::Result<Option<HorizonChoice>> {
+        match tab {
+            SiteTab::Settings | SiteTab::Queue => HorizonChoice::load(self.with_server().await?).await,
+            _ => Ok(None),
+        }
+    }
+
     /// Which buttons the page shows comes from one look at the role. Each action asks its policy again.
     async fn role(&self) -> laravel::Result<Option<TeamRole>> {
         self.role
@@ -1259,6 +1271,21 @@ async fn database_host(site: &Site) -> laravel::Result<Option<serde_json::Value>
     Ok(database_host)
 }
 
+/// Who does the jobs, and for which queues.
+async fn refuse_workers(input: &SiteSettings, site: &Site, server: &Server) -> laravel::Result<()> {
+    if let Some(queues) = input.queues.present().filter(|queues| *queues != &site.queues.0)
+        && let Some(reason) = sites::queues_refusal(server, queues)
+    {
+        invalid!(queues => reason);
+    }
+    if input.horizon.present().is_some_and(|on| *on && !site.horizon)
+        && let Some(reason) = horizon::refusal(site, server).await?
+    {
+        invalid!(horizon => reason);
+    }
+    Ok(())
+}
+
 /// Only changes to the server configuration need another setup run.
 pub async fn update(
     Authenticated(user): Authenticated<User>,
@@ -1278,16 +1305,13 @@ pub async fn update(
             || aliases != &site.aliases.0
             || www_redirect != site.www_redirect
             || input.workers.present().is_some_and(|workers| *workers != site.workers)
-            || input.queues.present().is_some_and(|queues| queues != &site.queues.0);
+            || input.queues.present().is_some_and(|queues| queues != &site.queues.0)
+            || input.horizon.present().is_some_and(|horizon| *horizon != site.horizon);
 
         if reconfigure || input.port.is_some() {
             check_port(port)?;
         }
-        if let Some(queues) = input.queues.present().filter(|queues| *queues != &site.queues.0)
-            && let Some(reason) = sites::queues_refusal(&server, queues)
-        {
-            invalid!(queues => reason);
-        }
+        refuse_workers(&input, &site, &server).await?;
         if reconfigure {
             check_hostnames(
                 Some(site.id),
@@ -1329,6 +1353,7 @@ pub async fn update(
                     "www_redirect": site.www_redirect,
                     "workers": site.workers,
                     "queues": site.queues,
+                    "horizon": site.horizon,
                 })),
             )
             .await?;

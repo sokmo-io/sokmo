@@ -1,5 +1,6 @@
 {
 "running":false,
+"stopped":true,
 "version":null,
 "used_bytes":null,
 "limit_bytes":67108864,

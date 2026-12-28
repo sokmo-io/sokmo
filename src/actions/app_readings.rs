@@ -4,7 +4,6 @@
 use laravel::db::Json;
 use laravel::model::{row, update};
 use serde::Serialize;
-use sokmo_engine::protection::Check;
 use sokmo_mcp::QueueDriver;
 
 use crate::actions::environments;
@@ -23,7 +22,7 @@ pub async fn read(github: &GitHub, site: &Site, release: &Release) -> laravel::R
     // A reading from before Sokmo looked at the pages of an app is made again.
     let whole = |last: &SiteAppReading| last.release_id == release.id && last.facts.pages.is_some();
     if let Some(last) = last.as_ref().filter(|last| whole(last)) {
-        return keep_live(site, release, last.facts.pages.clone(), last.facts.livewire).await;
+        return keep_live(site, release, Some(&*last.facts)).await;
     }
     let Some(app) = GitHubApp::first_where(GitHubApp::team_id.eq(site.team_id)).await? else {
         return Ok(());
@@ -35,9 +34,8 @@ pub async fn read(github: &GitHub, site: &Site, release: &Release) -> laravel::R
             .filter(SiteAppReading::site_id.eq(site.id))
             .delete()
             .await?;
-        return keep_live(site, release, None, false).await;
+        return keep_live(site, release, None).await;
     }
-    keep_live(site, release, Some(project.scanned.clone()), project.livewire).await?;
     let mut had_jobs = None;
     if let Some(last) = last.as_ref().filter(|last| last.release_id == release.id) {
         // The same release again: what was news stays news.
@@ -52,6 +50,7 @@ pub async fn read(github: &GitHub, site: &Site, release: &Release) -> laravel::R
         had_jobs = Some(last.facts.jobs && seen);
     }
     let facts = facts(&project, had_jobs);
+    keep_live(site, release, Some(&facts)).await?;
     SiteAppReading::upsert(
         [row!(SiteAppReading {
             site_id: site.id,
@@ -65,7 +64,7 @@ pub async fn read(github: &GitHub, site: &Site, release: &Release) -> laravel::R
     Ok(())
 }
 
-/// Reads the live release for the protection of its site. The reading above stays: what is new in an app is
+/// Reads the live release for the protection of its site, and whether it has Horizon. The reading above stays: what is new in an app is
 /// about its last deploy, and that can have failed.
 pub async fn read_live(github: &GitHub, site: &Site) -> laravel::Result<()> {
     let Some(site) = Site::find(site.id).await? else {
@@ -83,24 +82,26 @@ pub async fn read_live(github: &GitHub, site: &Site) -> laravel::Result<()> {
         .map(|read| read.facts.0)
         .filter(|facts| facts.pages.is_some())
     {
-        return keep_live(&site, &release, facts.pages, facts.livewire).await;
+        return keep_live(&site, &release, Some(&facts)).await;
     }
     let Some(app) = GitHubApp::first_where(GitHubApp::team_id.eq(site.team_id)).await? else {
         return Ok(());
     };
     let project = github.read_release(&app, &site, &release).await?;
     let known = project.kind.value.map(runtime) == Some(site.runtime);
-    let pages = known.then(|| project.scanned.clone());
-    keep_live(&site, &release, pages, known && project.livewire).await
+    let facts = known.then(|| facts(&project, None));
+    keep_live(&site, &release, facts.as_ref()).await
 }
 
-/// Only while that release is the live one: a deploy can have failed, or another one came since.
-async fn keep_live(site: &Site, release: &Release, pages: Option<Vec<Check>>, livewire: bool) -> laravel::Result<()> {
+/// Only while that release is the live one: a deploy can have failed, or another one came since. Without `facts`
+/// nothing is known about its code.
+async fn keep_live(site: &Site, release: &Release, facts: Option<&AppFacts>) -> laravel::Result<()> {
     let live = Site::id.eq(site.id) & Site::current_release_id.eq(release.id);
     let code = LiveCode {
         release_id: release.id,
-        pages,
-        livewire,
+        pages: facts.and_then(|facts| facts.pages.clone()),
+        livewire: facts.is_some_and(|facts| facts.livewire),
+        horizon: facts.map(|facts| facts.horizon),
     };
     update!(Site::query().filter(live) {
         protection_code: Some(Json(Box::new(code)))

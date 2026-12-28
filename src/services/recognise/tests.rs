@@ -118,7 +118,7 @@ fn a_laravel_app_in_php() {
             (Feature::Scheduler, Certainty::Found, "routes/console.php"),
         ]
     );
-    assert!(!project.running[0].supported && project.running[1].supported);
+    assert!(project.running.iter().all(|one| one.supported));
     let php = project.php.unwrap();
     assert_eq!(php.asked, Answer::found("^8.3".into(), "composer.json"));
     assert_eq!((php.suggested, php.reason), (Some(PhpVersion::V8_5), Reason::Newest));

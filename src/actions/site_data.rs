@@ -143,7 +143,7 @@ async fn makes_utf8(site: &Site) -> laravel::Result<bool> {
 
 pub async fn workers(site: &Site) -> laravel::Result<Vec<DaemonStatus>> {
     cache::remember(
-        &format!("site:workers:{}:{}", site.public_id, site.workers),
+        &format!("site:workers:{}:{}:{}", site.public_id, site.workers, site.horizon),
         15.seconds(),
         async || {
             let remote = laravel::resolve::<dyn Remote>().await?;

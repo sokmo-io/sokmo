@@ -17,7 +17,7 @@ const code = (kind: string, more: object = {}) =>
 const uses = (value: string, file: string) => ({ redis: { value, file, certainty: 'found' as const } });
 const horizon = code('laravel_php', {
     ...uses('laravel/horizon', 'composer.json'),
-    running: [{ feature: 'horizon', certainty: 'found', file: 'composer.json', supported: false }],
+    running: [{ feature: 'horizon', certainty: 'found', file: 'composer.json', supported: true }],
 });
 
 function seen({
@@ -69,9 +69,9 @@ it('suggests Redis only when the code asks for it, and says what does', () => {
 
 it('says the truth about Horizon on both sides of the choice', () => {
     const on = seen({ project: horizon });
-    expect(on).toContain('Sokmo does not start Horizon yet.');
-    expect(on).toContain('look only at the queue default');
+    expect(on).toContain('The usual workers do the jobs at first, and look only at the queue default');
     expect(on).toContain('name them under Advanced.');
+    expect(on).toContain('Once the site runs, you can choose Horizon in Settings.');
     expect(seen({ project: horizon, queues: ['high', 'mail'] })).toContain('high and mail');
     expect(seen({ project: horizon, wish: false })).toContain('Horizon works only with Redis.');
 });

@@ -259,7 +259,7 @@ impl SiteRedisPage {
             least: LEAST_LIMIT,
             room,
             ran: site.current_release_id.is_some(),
-            horizon: needs.horizon,
+            horizon: needs.horizon == Some(true),
             unwatched: app.unwatched(!places.queue, &site.queues),
             queue_elsewhere: app.queue_elsewhere().is_some(),
             socket: redis::socket(&site.slug),

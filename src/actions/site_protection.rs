@@ -921,11 +921,14 @@ async fn finish(mut site: Site, reaches: bool) -> laravel::Result<(Site, Saved)>
     Ok((site, if started { Saved::Started } else { Saved::Later }))
 }
 
-/// Looks whether the app has pages itself that scanners ask for, unless its live release was read. The next
-/// visit of the server brings the answer there.
+/// Reads the live release, unless that was done. The protection asks which pages the app has itself, and the next visit
+/// of the server brings the answer there. A PHP app can have Horizon, and Settings offers it before there is a Redis.
 pub async fn read_code(site: &Site) -> laravel::Result<()> {
+    if site.current_release_id.is_none() || live_code(site).is_some() {
+        return Ok(());
+    }
     let protected = site.protection_mode != ProtectionMode::Off;
-    if protected && site.current_release_id.is_some() && live_code(site).is_none() {
+    if protected || site.runtime == Runtime::Php {
         let site = site.clone();
         ReadLiveCode { site }.dispatch().await?;
     }

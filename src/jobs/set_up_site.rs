@@ -247,6 +247,7 @@ async fn end(remote: &dyn Remote, site_id: u64, result: laravel::Result<()>) -> 
                 SetupStatus::Ok
             },
             arrival_reset: site.arrival_reset && reason.is_some(),
+            horizon_there: site.horizon || (site.horizon_there && reason.is_some()),
             setup_started_at: None::<laravel::time::Timestamp>,
             setup_error: reason.clone(),
             // The setup made the login and tried it.

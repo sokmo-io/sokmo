@@ -137,6 +137,9 @@ pub struct RedisReady {
 pub struct RedisStatus {
     /// Whether it answers.
     pub running: bool,
+    /// systemd says that it does not run. Without this and `running` it only did not answer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stopped: bool,
     /// The version that runs.
     #[serde(default)]
     pub version: Option<String>,

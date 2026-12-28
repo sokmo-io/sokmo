@@ -883,6 +883,31 @@ async fn site_status_says_how_the_backups_are_doing(app: Application) -> laravel
     Ok(())
 }
 
+/// A client has no fields of a form, so it gets the reason itself.
+#[laravel::test]
+async fn set_env_says_that_horizon_needs_the_queue(app: Application) -> laravel::Result<()> {
+    let (user, team) = support::owner().await?;
+    let mut site = Site::factory().recycle(&team).create().await?;
+    update!(site {
+        runtime: Runtime::Php,
+        php_version: Some("8.4"),
+        setup_status: SetupStatus::Ok,
+        environment: format!(
+            "QUEUE_CONNECTION=redis\nREDIS_HOST=/run/{}-redis/redis.sock\nREDIS_PORT=0\nREDIS_CLIENT=phpredis\n",
+            site.slug
+        ),
+        horizon: true,
+    })
+    .await?;
+    let admin = AccessToken::issue(&user, "admin-env", TokenScope::Admin).await?;
+    let change = json!({ "site_id": site.id, "key": "QUEUE_CONNECTION", "value": "database" });
+    let answer = mcp(&app, Some(&admin.plain_text), call("set_env", change)).await;
+    answer.assert_see("Choose the usual workers in Settings first");
+    let kept = Site::find_or_fail(site.id).await?;
+    assert!(kept.environment.as_deref().unwrap().contains("QUEUE_CONNECTION=redis"));
+    Ok(())
+}
+
 #[laravel::test]
 async fn environment_tools_list_only_metadata_and_require_an_admin_for_values(app: Application) -> laravel::Result<()> {
     let (user, team) = support::owner().await?;

@@ -1,4 +1,4 @@
-import { router } from '@inertiajs/react';
+import { Link, router } from '@inertiajs/react';
 import { useEffect, useState, type ReactNode } from 'react';
 
 import { ConfirmButton } from '@/components/Actions';
@@ -7,6 +7,7 @@ import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
 import { Cell, columnsFrom, DataTable, Row, type Column } from '@/components/DataTable';
 import { Banner } from '@/components/FormAlert';
+import { HorizonCard } from '@/components/horizon/HorizonCard';
 import { SettingRow } from '@/components/PhoneRows';
 import { Skeleton } from '@/components/Skeleton';
 import { Time } from '@/components/Time';
@@ -21,6 +22,8 @@ import { TABLE_LOCKED } from '@/lib/databaseChoice';
 import { queueWords, USUAL_QUEUE, withoutWorkers } from '@/lib/queue';
 import { siteTabHref } from '@/lib/siteParts';
 import { lookFor, processStatus } from '@/lib/status';
+import type { HorizonChoice, HorizonNow } from '@/types/horizon';
+import { usualWorkers } from '@/lib/horizon';
 import type { Daemon, SiteDetail } from '@/types/models';
 import type { Locked, QueueStatus, SiteQueue } from '@/types/pages';
 
@@ -44,7 +47,7 @@ export function WorkerDetail({
     states?: string[] | null;
     queue: SiteQueue;
 }) {
-    const instances = workerInstances(daemon.unit_name, site.workers ?? 1);
+    const instances = workerInstances(daemon.unit_name, site.horizon ? 1 : (site.workers ?? 1));
     const queues = site.queues ?? [];
     const jobless = !queue.waits_for_restart && withoutWorkers(queue.driver);
     return (
@@ -75,7 +78,9 @@ export function WorkerDetail({
                 )
             )}
             <p>
-                {jobless ? (
+                {site.horizon ? (
+                    'Laravel Horizon is the choice for this site. Its queues are in config/horizon.php.'
+                ) : jobless ? (
                     `Gets no jobs, because QUEUE_CONNECTION is ${queue.driver}.`
                 ) : queues.length === 0 ? (
                     'Takes jobs from the default queue.'
@@ -117,7 +122,16 @@ const queueRow = cn(
     columnsFrom['36rem'],
 );
 
-const queueProps = ['queue', 'queue_status', 'worker_states', 'daemons', 'site', 'can_deploy'];
+const queueProps = [
+    'queue',
+    'queue_status',
+    'worker_states',
+    'horizon',
+    'horizon_now',
+    'daemons',
+    'site',
+    'can_deploy',
+];
 
 interface QueueProps {
     site: SiteDetail;
@@ -125,10 +139,13 @@ interface QueueProps {
     states?: string[] | null;
     queue?: SiteQueue;
     status?: QueueStatus | Locked | null;
+    horizon?: HorizonChoice | null;
+    horizonNow?: HorizonNow | null;
     canDeploy: boolean;
 }
 
-export function QueuePanel({ site, worker, states, queue = USUAL_QUEUE, status: read, canDeploy }: QueueProps) {
+export function QueuePanel(props: QueueProps) {
+    const { site, queue = USUAL_QUEUE, status: read, horizon, horizonNow, canDeploy } = props;
     const locked = read === 'locked';
     const status = locked ? null : read;
     const unread = locked ? TABLE_LOCKED : 'Queue status is unavailable. Check site setup and the server connection.';
@@ -138,7 +155,8 @@ export function QueuePanel({ site, worker, states, queue = USUAL_QUEUE, status: 
     const workers = !settled || withoutWorkers(queue.driver) === null;
     // The connection that the workers read. Unknown for the app's own ones and for a failover.
     const readsFrom = !settled || queue.driver === 'failover' || queue.driver === 'other' ? null : queue.connection;
-    const reads = readsFrom && isSetUp(site) && site.queues?.length ? site.queues : null;
+    const reads =
+        usualWorkers(site, horizonNow) && readsFrom && isSetUp(site) && site.queues?.length ? site.queues : null;
     /** What no worker reads any more: the connection of a failed job, or its queue. */
     const strayFrom = ({ connection, queue: name }: Pick<FailedJob, 'connection' | 'queue'>) => {
         if (readsFrom && connection && connection !== readsFrom) return connection;
@@ -212,16 +230,11 @@ export function QueuePanel({ site, worker, states, queue = USUAL_QUEUE, status: 
     return (
         <div className="flex min-w-0 flex-col gap-3.5 text-ui tabular-nums">
             <WhereJobsGo site={site} queue={queue} />
-            <Card as="section">
-                <CardHeader title="Workers" icon="worker" description="Updates every 15 seconds" />
-                <div className="pb-4 pr-4">
-                    {worker ? (
-                        <WorkerDetail site={site} daemon={worker} states={states ?? null} queue={queue} />
-                    ) : (
-                        <p className="pl-4 text-fg-muted">No workers configured.</p>
-                    )}
-                </div>
-            </Card>
+            {site.horizon || horizonNow?.there ? (
+                <HorizonCard site={site} choice={horizon} now={horizonNow} />
+            ) : (
+                <Workers {...props} queue={queue} />
+            )}
             {error && <Banner tone="danger">{error}</Banner>}
             {status === undefined ? (
                 workers && (
@@ -445,6 +458,36 @@ export function QueuePanel({ site, worker, states, queue = USUAL_QUEUE, status: 
                 </>
             )}
         </div>
+    );
+}
+
+/** The usual workers, and that an app with Laravel Horizon can have that in their place. */
+function Workers({
+    site,
+    worker,
+    states,
+    queue,
+    horizon,
+}: Pick<QueueProps, 'site' | 'worker' | 'states' | 'horizon'> & { queue: SiteQueue }) {
+    return (
+        <Card as="section">
+            <CardHeader title="Workers" icon="worker" description="Updates every 15 seconds" />
+            <div className="pr-4 pb-4">
+                {worker ? (
+                    <WorkerDetail site={site} daemon={worker} states={states ?? null} queue={queue} />
+                ) : (
+                    <p className="pl-4 text-fg-muted">No workers configured.</p>
+                )}
+            </div>
+            {horizon?.in_app && (
+                <p className="border-t border-line-muted px-4 py-3 text-[12.5px] leading-[18px] text-pretty text-fg-muted">
+                    Your app has Laravel Horizon, which can run the workers for you.{' '}
+                    <Link href={siteTabHref(site.id, 'settings')} className="text-accent-fg hover:underline">
+                        Choose it in Settings
+                    </Link>
+                </p>
+            )}
+        </Card>
     );
 }
 

@@ -140,7 +140,7 @@ fn the_prefix_is_fixed_and_belongs_to_one_site() {
 
     let mut horizon = php("APP_NAME=Laravel\n");
     assert_eq!(new(&horizon.connection(), HORIZON_PREFIX), None);
-    horizon.needs.horizon = true;
+    horizon.needs.horizon = Some(true);
     assert_eq!(new(&horizon.connection(), HORIZON_PREFIX), line("shop-12-horizon:"));
 }
 
@@ -151,7 +151,7 @@ fn a_prefix_that_is_there_or_in_use_stays() {
         "REDIS_PREFIX=\nHORIZON_PREFIX=\n",
     ] {
         let mut app = php(environment);
-        app.needs.horizon = true;
+        app.needs.horizon = Some(true);
         assert_eq!(new(&app.connection(), PREFIX), None);
         assert_eq!(new(&app.connection(), HORIZON_PREFIX), None);
     }

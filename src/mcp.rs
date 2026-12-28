@@ -922,6 +922,8 @@ impl PanelApi for Panel {
                     if let Some(errors) = error.downcast_ref::<laravel::validation::InvalidInput>() {
                         PanelError::InvalidInput(if let Some(revision) = errors.errors().get("app_key_revision").and_then(|all| all.first()) {
                             format!("The site has another APP_KEY, and the app can’t read what it encrypted with that one after a change: ask the person, then send the same call with replace_app_key set to {revision}.")
+                        } else if let Some(reason) = errors.errors().get("horizon").and_then(|all| all.first()) {
+                            reason.to_string()
                         } else {
                             "Check the value and site status. Wait for active operations to finish before retrying.".into()
                         })

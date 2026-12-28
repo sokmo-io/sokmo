@@ -94,7 +94,10 @@ export type RedisWaiting =
 /** What only the server knows. */
 export interface RedisNow {
     status: {
+        /** Whether it answers. */
         running: boolean;
+        /** The server says that it does not run. Without this, it only did not answer. */
+        stopped?: boolean;
         version: string | null;
         used_bytes: number | null;
         limit_bytes: number | null;

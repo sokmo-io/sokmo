@@ -405,7 +405,7 @@ fn run(feature: Feature, certainty: Certainty, file: impl Into<String>) -> Runni
         feature,
         certainty,
         file: file.into(),
-        supported: matches!(feature, Feature::Queue | Feature::Scheduler),
+        supported: matches!(feature, Feature::Queue | Feature::Scheduler | Feature::Horizon),
     }
 }
 

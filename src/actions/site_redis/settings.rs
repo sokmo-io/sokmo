@@ -43,7 +43,8 @@ const USUAL_PLACES: &[&str] = &["", "database", "file", "array", "sync", "cookie
 /// What is known about the app from its code.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AppNeeds {
-    pub horizon: bool,
+    /// `None` when nobody read the live release yet.
+    pub horizon: Option<bool>,
     /// Whether it is built with Redis. `None` when nobody read that yet. PHP and Go always are.
     pub built_with_redis: Option<bool>,
 }
@@ -314,7 +315,7 @@ impl App<'_> {
             if !self.has(PREFIX) {
                 settings.push(self.change(PREFIX, Some(format!("{name}-")), Some(Why::FixedPrefix)));
             }
-            if self.needs.horizon && !self.has(HORIZON_PREFIX) {
+            if self.needs.horizon == Some(true) && !self.has(HORIZON_PREFIX) {
                 let prefix = Some(format!("{name}-horizon:"));
                 settings.push(self.change(HORIZON_PREFIX, prefix, Some(Why::FixedPrefix)));
             }

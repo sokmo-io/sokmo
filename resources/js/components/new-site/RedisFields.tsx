@@ -82,9 +82,9 @@ export function RedisFields({ site, className }: { site: NewSite; className?: st
                 </p>
             </CardBody>
             {redis.refusal && <Line>{redis.refusal}</Line>}
-            {redis.horizon && redis.chosen && <Line>{horizonWords(form.data, 'under Advanced')}</Line>}
+            {redis.horizon && redis.chosen && <Line>{horizonWords(form.data, true)}</Line>}
             {redis.horizon && !redis.chosen && (
-                <Line>Horizon works only with Redis. Without it, the workers of Sokmo do the jobs.</Line>
+                <Line>Horizon works only with Redis. Without it, the usual workers do the jobs.</Line>
             )}
         </Card>
     );

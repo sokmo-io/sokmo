@@ -7,6 +7,7 @@ import { Card, CardHeader } from '@/components/Card';
 import { Field, TextInput } from '@/components/Field';
 import { Banner, FormAlert } from '@/components/FormAlert';
 import { SettingRow } from '@/components/PhoneRows';
+import { HorizonChoice as WhoWorks } from '@/components/horizon/HorizonChoice';
 import { named, Picker } from '@/components/Picker';
 import { canRemove, SiteRemoval } from '@/components/site/SiteRemoval';
 import { SiteDomainsCard } from '@/components/SiteDomains';
@@ -19,6 +20,7 @@ import { FormLayout } from '@/layouts/FormLayout';
 import { cn } from '@/lib/cn';
 import { plural } from '@/lib/format';
 import type { Readiness } from '@/lib/siteReadiness';
+import type { HorizonChoice } from '@/types/horizon';
 import type { PublicId, SiteDetail } from '@/types/models';
 import type { SiteShowPageProps } from '@/types/pages';
 
@@ -26,7 +28,7 @@ import type { SiteShowPageProps } from '@/types/pages';
 const hasErrorFor = (errors: Record<string, string | undefined>, field: string) =>
     Object.keys(errors).some((key) => errors[key] && (key === field || key.startsWith(`${field}.`)));
 
-type Settings = WorkerSettingsValue & { name: string; project_id?: PublicId; port: number | '' };
+type Settings = WorkerSettingsValue & { name: string; project_id?: PublicId; port: number | ''; horizon: boolean };
 
 const settingsOf = (site: SiteDetail): Settings => ({
     name: site.name,
@@ -34,6 +36,7 @@ const settingsOf = (site: SiteDetail): Settings => ({
     port: site.port ?? '',
     workers: site.workers ?? 1,
     queues: site.queues ?? [],
+    horizon: site.horizon ?? false,
 });
 
 /** The settings whose values are not the saved ones. */
@@ -48,9 +51,12 @@ const changesIn = (data: Settings, saved: Settings) =>
 function SiteSettingsCard({
     onDirty,
     site,
+    horizon,
     canManage,
 }: {
     site: SiteDetail;
+    /** Only for an app that has Laravel Horizon. */
+    horizon?: HorizonChoice | null;
     onDirty: (dirty: boolean) => void;
     canManage: boolean;
 }) {
@@ -91,11 +97,11 @@ function SiteSettingsCard({
     }
 
     /** What the row of a setting says on a phone. */
-    const row = (key: keyof Settings) => ({
-        done: true,
-        bad: hasErrorFor(errors, key),
-        note: hasErrorFor(errors, key) ? 'Needs a change' : key in changes ? 'Not saved yet' : undefined,
-    });
+    const row = (...keys: Array<keyof Settings>) => {
+        const bad = keys.some((key) => hasErrorFor(errors, key));
+        const changed = keys.some((key) => key in changes);
+        return { done: true, bad, note: bad ? 'Needs a change' : changed ? 'Not saved yet' : undefined };
+    };
 
     function submit(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
@@ -163,13 +169,30 @@ function SiteSettingsCard({
             )}
         </Field>
     );
-    const workerFields = (only?: keyof WorkerSettingsValue) => (
-        <WorkerFields
-            only={only}
-            value={form.data}
-            onChange={change}
-            errors={errors}
+    const works = form.data.horizon;
+    // Horizon has both in a file of the app.
+    const workerFields = (only: keyof WorkerSettingsValue) =>
+        !works && (
+            <WorkerFields
+                only={only}
+                value={form.data}
+                onChange={change}
+                errors={errors}
+                disabled={form.processing || !canManage}
+            />
+        );
+
+    const whoWorks = (
+        <WhoWorks
+            site={site}
+            choice={horizon}
+            on={form.data.horizon}
             disabled={form.processing || !canManage}
+            error={errors.horizon}
+            onChange={(on) => {
+                form.clearErrors('horizon');
+                form.setData('horizon', on);
+            }}
         />
     );
 
@@ -226,19 +249,24 @@ function SiteSettingsCard({
                                 name="Queue workers"
                                 title="Change the workers"
                                 about="A new number of workers updates the server right away."
-                                value={form.data.workers}
-                                {...row('workers')}
+                                value={works ? 'Horizon' : form.data.workers}
+                                {...row('horizon', 'workers')}
                             >
-                                {workerFields('workers')}
+                                <div className="flex flex-col gap-5">
+                                    {whoWorks}
+                                    {workerFields('workers')}
+                                </div>
                             </SettingRow>
-                            <SettingRow
-                                name="Queues"
-                                title="Change the queues"
-                                value={form.data.queues.join(', ') || 'default'}
-                                {...row('queues')}
-                            >
-                                {workerFields('queues')}
-                            </SettingRow>
+                            {!works && (
+                                <SettingRow
+                                    name="Queues"
+                                    title="Change the queues"
+                                    value={form.data.queues.join(', ') || 'default'}
+                                    {...row('queues')}
+                                >
+                                    {workerFields('queues')}
+                                </SettingRow>
+                            )}
                         </>
                     )}
                     {!rows && (
@@ -247,35 +275,59 @@ function SiteSettingsCard({
                                 {nameField}
                                 {projects.length > 1 && projectField}
                                 {site.port !== undefined && portField}
-                                {workerFields('workers')}
-                                {workerFields('queues')}
                             </div>
+                            {whoWorks}
+                            {!works && (
+                                <div className="grid min-w-0 gap-6 xl:grid-cols-2">
+                                    {workerFields('workers')}
+                                    {workerFields('queues')}
+                                </div>
+                            )}
                             <FormAlert messages={[errors.domain]} />
                         </>
                     )}
                 </fieldset>
-                {canManage ? (
-                    dirty || form.processing ? (
-                        <ActionBar
-                            sticky
-                            cancel={() => {
-                                form.setData(saved);
-                                form.clearErrors();
-                            }}
-                            busy={form.processing}
-                        >
-                            <Button type="submit" loading={form.processing} loadingText="Saving">
-                                Save {plural(changedCount, 'change')}
-                            </Button>
-                        </ActionBar>
-                    ) : null
-                ) : (
-                    <p className="border-t border-line-muted px-4 py-3 text-xs text-fg-muted">
-                        Only owners and admins can change these settings.
-                    </p>
-                )}
+                <SaveBar
+                    canManage={canManage}
+                    changed={changedCount}
+                    busy={form.processing}
+                    cancel={() => {
+                        form.setData(saved);
+                        form.clearErrors();
+                    }}
+                />
             </form>
         </Card>
+    );
+}
+
+function SaveBar({
+    canManage,
+    changed,
+    busy,
+    cancel,
+}: {
+    canManage: boolean;
+    changed: number;
+    busy: boolean;
+    cancel: () => void;
+}) {
+    if (!canManage) {
+        return (
+            <p className="border-t border-line-muted px-4 py-3 text-xs text-fg-muted">
+                Only owners and admins can change these settings.
+            </p>
+        );
+    }
+    if (changed === 0 && !busy) {
+        return null;
+    }
+    return (
+        <ActionBar sticky cancel={cancel} busy={busy}>
+            <Button type="submit" loading={busy} loadingText="Saving">
+                Save {plural(changed, 'change')}
+            </Button>
+        </ActionBar>
     );
 }
 
@@ -286,6 +338,7 @@ type Page = Pick<
     | 'arrival'
     | 'ssh_access'
     | 'instead_sites'
+    | 'horizon'
     | 'database_choice'
     | 'database_host'
     | 'database_copy'
@@ -325,7 +378,7 @@ export function SettingsPanel({
             )}
             <SiteDomainsCard site={site} domains={domains} arrival={arrival} canManage={canManage} />
             <SiteRunsCard site={site} canManage={canManage} />
-            <SiteSettingsCard onDirty={onDirty} site={site} canManage={canManage} />
+            <SiteSettingsCard onDirty={onDirty} site={site} canManage={canManage} horizon={page.horizon} />
             {ssh_access && <SshAccessCard siteId={site.id} access={ssh_access} canManage={canManage} />}
             {!site.removal_error && canManage && canRemove(page) && (
                 <Card as="section" className="p-4 text-ui">

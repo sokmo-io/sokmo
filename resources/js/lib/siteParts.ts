@@ -95,7 +95,7 @@ const parts: Record<SiteTab, Part> = {
         icon: 'worker',
         about: 'Workers and what else keeps running',
         finds: 'jobs scheduler processes daemons',
-        asks: ['daemons'],
+        asks: ['daemons', 'horizon'],
     },
     php: {
         label: 'PHP',
@@ -118,7 +118,7 @@ const parts: Record<SiteTab, Part> = {
         about: 'Domains, branch, SSH access, delete',
         finds: 'https certificate alias health check port branch user keys remove',
         // The dialog that removes the site names the last two.
-        asks: ['domains', 'ssh_access', 'database_copy', 'instead_sites'],
+        asks: ['domains', 'ssh_access', 'horizon', 'database_copy', 'instead_sites'],
     },
     // A page of the settings, so it has an address and no place in the menu.
     build: {
@@ -163,6 +163,7 @@ export const changesWhileWorking = [
     'database_login_change',
     'redis',
     'redis_change',
+    'horizon',
     'releases_kept',
     'rollback_target',
     'what_changed',

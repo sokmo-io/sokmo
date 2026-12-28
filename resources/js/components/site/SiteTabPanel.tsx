@@ -170,6 +170,8 @@ export function SiteTabPanel(props: Props & { rollingBack: boolean }) {
                     canDeploy={canDeploy}
                     worker={daemons.find((daemon) => daemon.kind === 'worker')}
                     states={page.worker_states}
+                    horizon={page.horizon}
+                    horizonNow={page.horizon_now}
                 />
             );
         case 'php':

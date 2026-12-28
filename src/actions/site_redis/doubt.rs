@@ -6,7 +6,7 @@ use laravel::model::update;
 
 use super::super::php_versions::away;
 use super::{old_agent, status};
-use crate::models::{RedisStep, Server, Site, SiteRedis, SiteRedisChange};
+use crate::models::{RedisStep, Server, SetupStatus, Site, SiteRedis, SiteRedisChange};
 use crate::services::jobs;
 use crate::services::remote::Remote;
 
@@ -71,6 +71,9 @@ pub(super) async fn settle(remote: &dyn Remote, site: &Site, server: &Server) ->
             return Ok(());
         }
     };
+    if has.horizon.is_some() {
+        unknown_horizon(site).await?;
+    }
     if has.removing {
         // Another look can have seen the end of it meanwhile.
         if !unsure.exists().await? {
@@ -95,6 +98,19 @@ pub(super) async fn settle(remote: &dyn Remote, site: &Site, server: &Server) ->
         })
         .await?;
     }
+    Ok(())
+}
+
+/// A panel that is an older copy of itself does not know that Horizon was chosen since. The queue has to stay until a
+/// setup has brought the usual workers back.
+async fn unknown_horizon(site: &Site) -> laravel::Result<()> {
+    let missed = Site::id.eq(site.id) & Site::horizon.eq(false) & Site::horizon_there.eq(false);
+    let missed = Site::query().filter(missed & Site::setup_status.ne(SetupStatus::Running));
+    update!(missed {
+        horizon_there: true,
+        setup_waiting_at: laravel::now(),
+    })
+    .await?;
     Ok(())
 }
 
