@@ -510,7 +510,8 @@ pub async fn again(
             return Err(SiteChanged.into());
         }
         same_release(&locked, site)?;
-        want.without_kept = kept_packages::leaves_out(help == Help::Fresh, release, &locked, &server).await?;
+        let fresh = help == Help::Fresh;
+        want.without_kept = Box::pin(kept_packages::leaves_out(fresh, release, &locked, &server)).await?;
         Box::pin(place(&server, locked, want)).await
     })
     .await

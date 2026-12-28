@@ -26,6 +26,11 @@ use crate::server_builds::{
 use crate::support::FakeRemote;
 use crate::support::lost_answers::{app_that_loses_answers, ready};
 
+/// Boxed: a few of them in one test overflow its stack in debug builds.
+async fn advance(remote: &FakeRemote, hub: &GitHub, build: u64) -> laravel::Result<Next> {
+    Box::pin(server_builds::advance(remote, hub, build)).await
+}
+
 /// One that ended like this, with these words of the agent about its packages.
 async fn ended(
     (hub, http): (&GitHub, &FakeHttpClient),
@@ -39,7 +44,7 @@ async fn ended(
     let build = queued(site, sha).await?;
     code(http);
     holds(http, &["package.json", "package-lock.json"], Some(REACT), None);
-    assert_eq!(server_builds::advance(&remote, hub, build.id).await?, Next::Ask);
+    assert_eq!(advance(&remote, hub, build.id).await?, Next::Ask);
     let mut report = json!({ "steps": [], "peak_mib": 500 });
     for (key, value) in said.as_object().into_iter().flatten() {
         report[key] = value.clone();
@@ -54,7 +59,7 @@ async fn ended(
         &remote.runner,
         [("build.status", answer(state, "packing_release", more))],
     );
-    assert_eq!(server_builds::advance(&remote, hub, build.id).await?, Next::Over);
+    assert_eq!(advance(&remote, hub, build.id).await?, Next::Over);
     SiteBuild::find_or_fail(build.id).await
 }
 
@@ -175,7 +180,7 @@ async fn the_same_commit_builds_again_without_kept_packages(app: Application) ->
     takes(&remote.runner, []);
     code(&http);
     holds(&http, &["package.json", "package-lock.json"], Some(REACT), None);
-    server_builds::advance(&remote, &hub, next.id).await?;
+    advance(&remote, &hub, next.id).await?;
     let (request, text) = sent(&remote);
     assert!(work(&request).fresh, "{text}");
     assert_eq!(
@@ -199,7 +204,7 @@ async fn a_usual_build_does_not_ask_for_it(app: Application) -> laravel::Result<
     let build = queued(&site, FIRST).await?;
     code(&http);
     holds(&http, &["package.json"], Some(REACT), None);
-    server_builds::advance(&remote, &hub, build.id).await?;
+    advance(&remote, &hub, build.id).await?;
     let (request, text) = sent(&remote);
     assert!(!work(&request).fresh && !text.contains("fresh"), "{text}");
     Ok(())
@@ -213,40 +218,40 @@ async fn only_the_last_build_with_kept_packages_offers_it(app: Application) -> l
     on_agent(site.server_id, "0.19.0").await?;
     let (hub, http) = github(&app);
     let offers = async |deployment: &Deployment, expected: bool, why: &str| {
-        let page = shown(&app, &user, deployment).await;
+        let page = Box::pin(shown(&app, &user, deployment)).await;
         assert_eq!(page["can_build_fresh"], expected, "{why}");
         if !expected {
-            let answer = press(&app, &user, deployment, json!({ "fresh": true })).await;
+            let answer = Box::pin(press(&app, &user, deployment, json!({ "fresh": true }))).await;
             answer.assert_invalid(&["build"]);
         }
     };
 
     let nothing = json!({ "php_packages": "changed", "frontend_packages": "nothing_kept" });
-    let build = ended((&hub, &http), &site, FIRST, "succeeded", nothing).await?;
+    let build = Box::pin(ended((&hub, &http), &site, FIRST, "succeeded", nothing)).await?;
     offers(
-        &goes_live(&site, &build, DeploymentStatus::Succeeded).await?,
+        &Box::pin(goes_live(&site, &build, DeploymentStatus::Succeeded)).await?,
         false,
         "it used none",
     )
     .await;
-    let build = ended((&hub, &http), &site, FIRST, "succeeded", json!({})).await?;
+    let build = Box::pin(ended((&hub, &http), &site, FIRST, "succeeded", json!({}))).await?;
     offers(
-        &goes_live(&site, &build, DeploymentStatus::Succeeded).await?,
+        &Box::pin(goes_live(&site, &build, DeploymentStatus::Succeeded)).await?,
         false,
         "an older agent",
     )
     .await;
 
-    let failed = ended((&hub, &http), &site, FIRST, "failed", kept()).await?;
+    let failed = Box::pin(ended((&hub, &http), &site, FIRST, "failed", kept())).await?;
     let failed = deploy_of(&failed).await?;
     offers(&failed, true, "the build failed").await;
 
-    let build = ended((&hub, &http), &site, SECOND, "succeeded", kept()).await?;
+    let build = Box::pin(ended((&hub, &http), &site, SECOND, "succeeded", kept())).await?;
     offers(&failed, false, "a newer deploy came").await;
     offers(&deploy_of(&build).await?, false, "its deploy goes on").await;
-    let deployment = goes_live(&site, &build, DeploymentStatus::RolledBack).await?;
+    let deployment = Box::pin(goes_live(&site, &build, DeploymentStatus::RolledBack)).await?;
     offers(&deployment, true, "the release did not answer").await;
-    let deployment = goes_live(&site, &build, DeploymentStatus::Succeeded).await?;
+    let deployment = Box::pin(goes_live(&site, &build, DeploymentStatus::Succeeded)).await?;
     offers(&deployment, true, "it is live").await;
 
     on_agent(site.server_id, "0.18.0").await?;
@@ -321,7 +326,7 @@ async fn the_memory_to_choose_follows_the_highest_of_the_last_builds(app: Applic
     let build = queued(&site, SECOND).await?;
     code(&http);
     holds(&http, &["package.json"], Some(REACT), None);
-    server_builds::advance(&remote, &hub, build.id).await?;
+    advance(&remote, &hub, build.id).await?;
     let (request, text) = sent(&remote);
     assert_eq!(work(&request).used_mib, Some(350), "{text}");
     Ok(())
@@ -506,7 +511,7 @@ async fn another_try_of_a_build_without_kept_packages_leaves_them_out_too(app: A
     http.respond(500, "");
     http.respond(500, "");
     let build = build_of(&site).await?;
-    assert_eq!(server_builds::advance(&remote, &hub, build.id).await?, Next::Over);
+    assert_eq!(advance(&remote, &hub, build.id).await?, Next::Over);
     assert_eq!(count(&remote, "build.start"), 0);
     let (_, http) = github(&app);
     let hub = GitHub::fake(std::sync::Arc::clone(&http));
@@ -523,7 +528,7 @@ async fn another_try_of_a_build_without_kept_packages_leaves_them_out_too(app: A
         takes(&remote.runner, [stopped]);
         code(&http);
         holds(&http, &["package.json"], Some(REACT), None);
-        server_builds::advance(&remote, &hub, build.id).await?;
+        advance(&remote, &hub, build.id).await?;
         assert!(work(&sent(&remote).0).fresh);
         if body == json!({}) {
             let deployment = deploy_of(&build).await?;
@@ -536,7 +541,7 @@ async fn another_try_of_a_build_without_kept_packages_leaves_them_out_too(app: A
                 &remote.runner,
                 [("build.status", answer("failed", "getting_code", failed))],
             );
-            server_builds::advance(&remote, &hub, build.id).await?;
+            advance(&remote, &hub, build.id).await?;
         }
     }
 
@@ -600,7 +605,7 @@ async fn refused_by(app: &Application, version: &str) -> laravel::Result<()> {
     // An app without a frontend.
     holds(&http, &["composer.json"], None, None);
     let build = build_of(&site).await?;
-    assert_eq!(server_builds::advance(&remote, &hub, build.id).await?, Next::Over);
+    assert_eq!(advance(&remote, &hub, build.id).await?, Next::Over);
     assert_eq!(count(&remote, "build.start"), 0);
     let said = build_of(&site).await?.problem.unwrap().0.text;
     assert!(
@@ -622,7 +627,7 @@ async fn a_stop_keeps_what_the_server_says_about_the_packages(app: Application) 
     let build = queued(&site, FIRST).await?;
     code(&http);
     holds(&http, &["package.json"], Some(REACT), None);
-    server_builds::advance(&remote, &hub, build.id).await?;
+    advance(&remote, &hub, build.id).await?;
     let more = json!({ "build": { "steps": [], "peak_mib": 210, "php_packages": "kept" } });
     now(
         &remote.runner,
