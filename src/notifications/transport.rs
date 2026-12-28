@@ -237,12 +237,12 @@ fn fitting(message: &Message, most: usize, room: usize) -> Vec<(String, String)>
     for fact in &facts {
         let label = truncate(&fact.label, 200);
         // The first one is cut to the room there is, so that a message never says only how many facts it has.
-        let most = if lines.is_empty() {
+        let value = if lines.is_empty() {
             room.saturating_sub(label.chars().count() + 4).min(1000)
         } else {
             1000
         };
-        let line = (label, truncate(&fact.value, most));
+        let line = (label, truncate(&fact.value, value));
         let length = line.0.chars().count() + line.1.chars().count() + 4;
         if length > room || (lines.len() + 1 == most && facts.len() > most) {
             lines.push((
