@@ -231,14 +231,14 @@ pub fn site_down(
 
     let mut facts = vec![
         Fact::new("Site", site.domain.as_str()),
-        Fact::new("Last answer", last.as_str()),
+        Fact::data("Last answer", last.as_str()),
     ];
     if let Some((changed, change)) = changed.and_then(|changed| Some((changed, changed.nearest(NEAR_MINUTES)?))) {
         let before = minutes(changed.since.duration_since(change.at).unsigned_abs());
-        let by = change.by.as_ref().map(|by| format!(" by {by}")).unwrap_or_default();
+        let by = change.by.as_ref().map(|by| format!("{by}, ")).unwrap_or_default();
         facts.push(Fact::new(
             "Recent change",
-            format!("{}{by}, {before} before", change.what),
+            format!("{} ({by}{before} before)", change.what),
         ));
     }
 
