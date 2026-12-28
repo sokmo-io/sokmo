@@ -5,6 +5,7 @@ use sokmo_mcp::{FailedStore, QueueDriver};
 
 use super::super::baseline;
 use super::super::database_logins::names_only_the_place;
+use super::super::site_redis;
 use super::{contents, last_value, looks_like_setting, own_database};
 use crate::models::{Runtime, Site};
 
@@ -16,6 +17,8 @@ pub struct Queue {
     pub driver: QueueDriver,
     /// The value was saved, and the running app still has the one from before.
     pub waits_for_restart: bool,
+    /// The jobs wait in the Redis that Sokmo made for the site, and its page counts them.
+    pub in_site_redis: bool,
 }
 
 /// A connection usually has the name of its driver. One with another name is the app's own.
@@ -25,6 +28,9 @@ pub fn queue(site: &Site) -> Queue {
         connection: connection.filter(|name| looks_like_setting(name)),
         driver,
         waits_for_restart: waits_for_restart(site, &["QUEUE_CONNECTION"]),
+        // Until a restart, a new address or prefix says nothing about where the jobs of the running app wait.
+        in_site_redis: site_redis::queue_is_there(site)
+            && !site.environment_changes.iter().any(|key| key.starts_with("REDIS_")),
     }
 }
 

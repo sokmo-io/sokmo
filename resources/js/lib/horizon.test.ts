@@ -31,7 +31,7 @@ it('counts the memory as it was measured', () => {
         'ok | Horizon is running with 3 processes. | They take about 210 MB of memory. They do the jobs of default and mail.',
     );
     expect(words(site, can, now({ processes: 1, queues: [] }))).toBe(
-        'ok | Horizon is running with 1 process. | They take about 130 MB of memory.',
+        'ok | Horizon is running with 1 process. | It takes about 130 MB of memory.',
     );
 });
 

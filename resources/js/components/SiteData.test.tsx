@@ -562,6 +562,19 @@ describe('the queue connection', () => {
         expect(page(on(null, 'other'))).toContain('Only the app can read QUEUE_CONNECTION.');
     });
 
+    it('leads to the Redis from Sokmo, which counts the jobs, and not to one elsewhere', () => {
+        const count = 'Sokmo does not count the jobs that wait there.';
+        const lead = () => document.querySelector(`a[href="${siteTabHref('shop', 'redis')}"]`)?.textContent;
+        const ours = page({ ...on('redis', 'redis'), in_site_redis: true });
+        expect(ours).toContain('The Redis page shows how many are not done yet.');
+        expect(ours).not.toContain(count);
+        expect(lead()).toBe('Open Redis');
+        expect(page({ ...on('redis', 'redis', true), in_site_redis: true })).toContain('has changed');
+        expect(lead()).toBeUndefined();
+        expect(page({ ...on('redis', 'redis'), in_site_redis: false })).toContain(count);
+        expect(lead()).toBeUndefined();
+    });
+
     it('says that no worker sees the jobs, and never that none failed', () => {
         for (const driver of ['sync', 'deferred', 'background', 'discard'] as const) {
             const text = page(on(driver, driver));
