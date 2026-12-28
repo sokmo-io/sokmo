@@ -46,13 +46,13 @@ pub(super) fn remove_within(
     if only_begun && !goes_on {
         return Ok(());
     }
-    // Its first job was cut off before the unit, or a removal after the data. systemd makes that folder at the first
-    // start. While it is there it is counted, also after the mark: Redis can have run between two looks.
-    let empty = !host.exists(&redis::data(slug))? && (goes_on || !host.exists(&redis::unit_path(slug))?);
+    // Its first job was cut off before the unit, or a removal after the data. While there is some it is counted, also
+    // after the mark: Redis can have run between two looks.
+    let empty = !has_data(host, slug)? && (goes_on || !host.exists(&redis::unit_path(slug))?);
     let all = if empty {
         let all = host::site_locks(host)?;
-        // Redis can have run during that wait too, and then the folder is back.
-        if host.exists(&redis::data(slug))? {
+        // Redis can have run during that wait too, and then its data is back.
+        if has_data(host, slug)? {
             serves(host, id, slug, kept)?;
             return Err(JobProblem::RedisInUse.into());
         }
@@ -87,6 +87,16 @@ pub(super) fn remove_within(
     drop(own);
     share_memory(host);
     Ok(())
+}
+
+/// systemd makes the folder at each start, also at one that fails because the settings are gone. While they are there, a
+/// Redis can just be starting in an empty folder, and take a job a moment later.
+fn has_data(host: &impl Host, slug: &str) -> Result<bool> {
+    let data = redis::data(slug);
+    if host.exists(&redis::config_path(slug))? {
+        return host.exists(&data);
+    }
+    Ok(!host.names(&data)?.is_empty())
 }
 
 /// Takes the mark away. The removal had disabled it, so it would not come back after a restart of the server. What was

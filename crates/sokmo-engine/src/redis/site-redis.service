@@ -9,6 +9,8 @@ StartLimitIntervalSec=0
 Type=notify
 User={{user}}
 Group={{user}}
+# A lost power can leave zeros behind the last write, and Valkey would not start with them. It starts without this too.
+ExecStartPre=-/usr/sbin/sokmo-agent redis mend
 ExecStart=/usr/bin/valkey-server {{config}} --supervised systemd --daemonize no
 RuntimeDirectory={{site}}-redis
 RuntimeDirectoryMode=0700

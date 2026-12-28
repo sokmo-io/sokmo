@@ -46,6 +46,7 @@ fn the_files_have_the_site_and_its_limit() {
     for line in [
         "User=site_7",
         "Group=site_7",
+        "ExecStartPre=-/usr/sbin/sokmo-agent redis mend",
         "ExecStart=/usr/bin/valkey-server /etc/sokmo-redis/shop.conf --supervised systemd --daemonize no",
         "RuntimeDirectory=shop-redis",
         "RuntimeDirectoryMode=0700",
