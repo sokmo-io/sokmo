@@ -83,6 +83,7 @@ fn waits(kind: WaitingKind, program: Option<&str>, release: Option<&str>, packag
         release: release.map(String::from),
         packages,
         by_hand: false,
+        kept_database: matches!(kind, WaitingKind::UbuntuSecurity | WaitingKind::Postgresql).then(Vec::new),
     }
 }
 
@@ -417,7 +418,7 @@ fn packages_of_one_program_are_one_update() {
     ))
     .unwrap();
     assert_eq!(
-        group(plan.packages),
+        group(plan.packages, RULES, true),
         [
             waits(WaitingKind::Php, Some("8.4"), Some("8.4.29"), 4),
             waits(WaitingKind::Php, Some("8.5"), Some("8.5.14"), 1),
@@ -428,5 +429,73 @@ fn packages_of_one_program_are_one_update() {
             waits(WaitingKind::UbuntuSecurity, None, None, 1),
             waits(WaitingKind::Other, None, None, 1),
         ]
+    );
+}
+
+#[test]
+fn a_database_excluded_from_nightly_updates_still_counts_as_a_security_fix() {
+    for (family, name) in [
+        ("mysql", "mysql-server-8.0"),
+        ("mariadb", "mariadb-server"),
+        ("percona", "percona-server-server"),
+        ("postgresql", "postgresql-16"),
+    ] {
+        let line = format!("Inst {name}:amd64 [1] (2 Ubuntu:24.04/noble-security [amd64])");
+        let rules = format!("{RULES}Unattended-Upgrade::Package-Blacklist:: \"^{family}\";\n").leak();
+        let updates = waiting(&[&line, UBUNTU_24], rules, "1");
+        assert_eq!(updates.len(), 2, "{name}: {updates:?}");
+        assert!(
+            updates
+                .iter()
+                .all(|update| update.kind == WaitingKind::UbuntuSecurity && update.packages == 1)
+        );
+        let kept = updates.iter().find(|update| update.by_hand).unwrap();
+        assert_eq!(
+            serde_json::to_value(kept).unwrap()["kept_database"],
+            serde_json::json!([name])
+        );
+        assert_eq!(updates.iter().filter(|update| !update.by_hand).count(), 1);
+
+        let manual = waiting(&[&line, UBUNTU_24], rules, "0");
+        assert!(manual.iter().all(|update| update.by_hand));
+        assert!(manual.contains(kept), "{name}: {manual:?}");
+    }
+}
+
+#[test]
+fn only_the_excluded_packages_of_the_postgresql_source_need_a_person() {
+    let library = "Inst libpq5 (18.8-1.pgdg24.04+1 PostgreSQL for Debian/Ubuntu repository:noble-pgdg [amd64])";
+    let rules = format!("{RULES}Unattended-Upgrade::Package-Blacklist:: \"^postgresql\";\n").leak();
+    let updates = waiting(&[POSTGRESQL, library], rules, "1");
+    assert_eq!(updates.len(), 2, "{updates:?}");
+    let kept = updates.iter().find(|update| update.by_hand).unwrap();
+    assert_eq!(kept.kind, WaitingKind::Postgresql);
+    assert_eq!(
+        serde_json::to_value(kept).unwrap()["kept_database"],
+        serde_json::json!(["postgresql-18"])
+    );
+    assert_eq!(updates.iter().filter(|update| !update.by_hand).count(), 1);
+}
+
+#[test]
+fn a_library_that_a_person_left_out_waits_too() {
+    let library = "Inst libpq5 (18.8-1.pgdg24.04+1 PostgreSQL for Debian/Ubuntu repository:noble-pgdg [amd64])";
+    let list = "Unattended-Upgrade::Package-Blacklist:: ";
+    let rules = format!("{RULES}{list}\"^postgresql\";\n{list}\"^libpq\";\n").leak();
+    let updates = waiting(&[POSTGRESQL, library], rules, "1");
+    assert_eq!(updates.len(), 2, "{updates:?}");
+    assert!(updates.iter().all(|update| update.by_hand), "{updates:?}");
+}
+
+#[test]
+fn all_excluded_postgresql_packages_keep_their_names_after_grouping() {
+    let shared = "Inst postgresql-common (1 PostgreSQL for Debian/Ubuntu repository:noble-pgdg [amd64])";
+    let rules = format!("{RULES}Unattended-Upgrade::Package-Blacklist:: \"^postgresql\";\n").leak();
+    let updates = waiting(&[shared, POSTGRESQL], rules, "1");
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0].packages, 2);
+    assert_eq!(
+        updates[0].kept_database.as_ref().unwrap(),
+        &["postgresql-18", "postgresql-common"]
     );
 }

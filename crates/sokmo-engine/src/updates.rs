@@ -129,6 +129,9 @@ pub struct WaitingUpdate {
     /// does not say it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub by_hand: bool,
+    /// Database packages the nightly rules leave alone. Empty when checked and clear, absent on older agents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept_database: Option<Vec<String>>,
 }
 
 /// Where a waiting package comes from.
@@ -175,6 +178,13 @@ impl WaitingUpdate {
     pub fn installer(&self) -> Option<Installer> {
         match self.kind {
             _ if self.by_hand => Some(Installer::Person),
+            WaitingKind::UbuntuSecurity | WaitingKind::Postgresql => self.kept_database.as_ref().map(|names| {
+                if names.is_empty() {
+                    Installer::Server
+                } else {
+                    Installer::Person
+                }
+            }),
             WaitingKind::Other => Some(Installer::Person),
             WaitingKind::Unknown => None,
             _ => Some(Installer::Server),
@@ -354,6 +364,7 @@ mod tests {
             release: None,
             packages: 1,
             by_hand: false,
+            kept_database: None,
         }
     }
 
@@ -392,6 +403,19 @@ mod tests {
             ..fine()
         };
         assert_eq!(status.state(0), UpdatesState::Unknown);
+    }
+
+    #[test]
+    fn an_older_agent_cannot_promise_a_database_update() {
+        for kind in ["ubuntu_security", "postgresql"] {
+            let read = |fields: serde_json::Value| serde_json::from_value::<WaitingUpdate>(fields).unwrap().installer();
+            let mut update = serde_json::json!({"kind": kind, "packages": 1});
+            assert_eq!(read(update.clone()), None);
+            update["kept_database"] = serde_json::json!([]);
+            assert_eq!(read(update.clone()), Some(Installer::Server));
+            update["kept_database"] = serde_json::json!(["postgresql-16"]);
+            assert_eq!(read(update), Some(Installer::Person));
+        }
     }
 
     #[test]

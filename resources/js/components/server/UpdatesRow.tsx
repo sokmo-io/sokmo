@@ -74,6 +74,7 @@ function sourceStates(source: UpdateSource): State[] {
 function waitingState(update: WaitingUpdate, silent: boolean): string {
     const many = update.packages > 1 && /^\d/.test(waitingName(update));
     if (silent || !update.installer) return many ? 'wait' : 'waits';
+    if (update.kept_database?.length) return 'Sokmo leaves this database alone. Install its updates yourself.';
     if (update.installer === 'person') return `install ${many ? 'them' : 'it'} yourself`;
     if (update.kind === 'kernel') return 'installs by itself, then needs a restart of the server';
     return `${many ? 'install by themselves' : 'installs by itself'}, within about a day`;

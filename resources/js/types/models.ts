@@ -191,6 +191,8 @@ export interface WaitingUpdate {
     program?: string | null;
     release?: string | null;
     packages: number;
+    /** Database packages left out of nightly updates. */
+    kept_database?: string[];
     /** A server without it is behind. */
     fix: boolean;
     /** Null when nobody knows. */
@@ -1464,6 +1466,9 @@ export interface LogLine {
 }
 
 export interface DeploymentCause {
+    /** null when only the failed step is known. */
+    error_line?: number | null;
+    message?: string;
     summary: string;
     migration_failure?: string;
     detail?: string | null;

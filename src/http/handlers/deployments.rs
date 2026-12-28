@@ -8,7 +8,6 @@ use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 use laravel::time::{Dates, Timestamp};
 use serde::{Deserialize, Serialize};
-use sokmo_engine::laravel_php;
 use sokmo_engine::php::extensions::Extension;
 
 use crate::actions::deployments::{AFTER_LIVE, BEFORE_LIVE, rollback_target};
@@ -20,6 +19,7 @@ use crate::models::{
     Deployment, DeploymentPolicy, DeploymentStatus, DeploymentStep, OUT_OF_REACH, Project, Runtime, Site, SitePolicy,
     StepStatus, Team, Trigger, User,
 };
+use crate::services::{deploy_errors, step_log};
 
 #[derive(Serialize)]
 struct DeploymentDetail {
@@ -147,6 +147,9 @@ struct ListedSite {
 /// Why a deploy did not succeed, for the page's "Cause" box...
 #[derive(Serialize)]
 struct Cause {
+    error_line: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message: Option<String>,
     summary: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     migration_failure: Option<&'static str>,
@@ -379,7 +382,7 @@ pub async fn show(
 
     let steps = redacted_steps(&deployment, &deployment.site).await?;
     let log = log(&deployment, &steps);
-    let cause = cause(&deployment, &steps);
+    let cause = cause(&deployment, &steps, &log);
     let warnings = warnings(&deployment, &steps);
     let build = Box::pin(DeploymentBuild::load(&user, &deployment, &deployment.site)).await?;
     let deploy_site = deployment.site.clone();
@@ -430,7 +433,7 @@ pub async fn show(
     ))
 }
 
-/// Send a snapshot: a running step can replace output and a failure reclassifies earlier lines as errors.
+/// Send a snapshot: a running step can replace output and a failure can reveal earlier diagnostics.
 fn log(deployment: &Deployment, steps: &[DeploymentStep]) -> Vec<LogLine> {
     let Some(started_at) = deployment.started_at else {
         return Vec::new();
@@ -470,23 +473,17 @@ fn log(deployment: &Deployment, steps: &[DeploymentStep]) -> Vec<LogLine> {
             push(start, format!("{}: skipped", step.label), kind);
             // A trial that the server could not run began, and says why it was left out.
             if (step.key == "rollback" && stayed) || step.started_at.is_some() {
-                push(start, step.output.trim().to_owned(), LogKind::Warn);
+                push(start, step_log::plain_output(step.output.trim()), LogKind::Warn);
             }
             continue;
         }
-
-        let output_kind = if step.status == StepStatus::Failed {
-            LogKind::Err
-        } else {
-            LogKind::Info
-        };
 
         // A step that failed before it ran anything (no GitHub App, say) has no command to show.
         if !step.command.trim().is_empty() {
             push(start, format!("$ {}", step.command), LogKind::Info);
         }
-        for line in step.output.lines().filter(|line| !line.trim().is_empty()) {
-            push(start, line.to_owned(), output_kind);
+        for (line, kind) in output_lines(step.status, &step.output, &step.command) {
+            push(start, line.to_owned(), kind);
         }
 
         match step.status {
@@ -495,13 +492,30 @@ fn log(deployment: &Deployment, steps: &[DeploymentStep]) -> Vec<LogLine> {
                 format!("{} done in {:.1}s", step.label, duration_ms as f64 / 1000.0),
                 LogKind::Ok,
             ),
-            StepStatus::Failed => push(end, format!("{} failed", step.label), LogKind::Err),
+            StepStatus::Failed => push(end, format!("{} failed", step.label), LogKind::Warn),
             StepStatus::Skipped => push(end, format!("{} stopped", step.label), LogKind::Warn),
             _ => {}
         }
     }
 
     lines
+}
+
+fn output_lines<'a>(status: StepStatus, output: &'a str, command: &'a str) -> impl Iterator<Item = (&'a str, LogKind)> {
+    // Without boundaries an older log may include errors from a successful migration.
+    let ambiguous = (command.contains("artisan optimize") || command.contains("artisan storage:link"))
+        && !output.lines().any(|line| line == sokmo_engine::step::NEXT_COMMAND);
+    step_log::lines(output)
+        .filter(|(line, _)| !line.trim().is_empty())
+        .map(move |(line, last)| {
+            let line = line.trim_end_matches(['\r', '\n']);
+            let kind = if status == StepStatus::Failed && !ambiguous && last && deploy_errors::is_error(line) {
+                LogKind::Err
+            } else {
+                LogKind::Info
+            };
+            (line, kind)
+        })
 }
 
 /// Fall back to elapsed durations for deployments recorded before steps had timestamps.
@@ -641,8 +655,8 @@ fn warnings(deployment: &Deployment, steps: &[DeploymentStep]) -> Vec<&'static s
     }
 }
 
-/// The failed step, and the last thing it printed...
-fn cause(deployment: &Deployment, steps: &[DeploymentStep]) -> Option<Cause> {
+/// The first diagnostic in the failed step, numbered after redaction and blank line removal.
+fn cause(deployment: &Deployment, steps: &[DeploymentStep], log: &[LogLine]) -> Option<Cause> {
     if !matches!(
         deployment.status,
         DeploymentStatus::Failed | DeploymentStatus::RolledBack
@@ -653,15 +667,13 @@ fn cause(deployment: &Deployment, steps: &[DeploymentStep]) -> Option<Cause> {
 
     let step = steps.iter().find(|step| step.status == StepStatus::Failed)?;
 
-    let detail = step.output.lines().rev().map(str::trim).find(|line| !line.is_empty());
+    let error = log
+        .iter()
+        .find(|line| line.step_key == step.key && matches!(line.kind, LogKind::Err));
     let migration_failure = (step.key == "migrate")
         .then(|| sokmo_engine::deploy::migration_failure(&step.command))
         .flatten();
-    let detail = match (migration_failure, detail) {
-        // An own command with the same words is hidden in the sentence, so it is not compared.
-        (Some(_), Some(line)) => line.split_once(" Error: ").map(|(_, detail)| detail),
-        _ => detail,
-    };
+    let (message, detail) = failure_text(&step.output, error.map(|line| line.msg.trim()), migration_failure);
     let has = deployment.site.chosen_extensions().on;
     let lacked = |name: String| {
         let known = Extension::of_composer(&name).filter(|known| known.offered());
@@ -671,7 +683,7 @@ fn cause(deployment: &Deployment, steps: &[DeploymentStep]) -> Option<Cause> {
             name: known.map_or(name, |known| known.called().to_owned()),
         }
     };
-    let extensions = laravel_php::missing(detail.unwrap_or_default())
+    let extensions = deploy_errors::extensions(detail.or(message).unwrap_or_default())
         .into_iter()
         .map(lacked)
         .collect();
@@ -679,12 +691,30 @@ fn cause(deployment: &Deployment, steps: &[DeploymentStep]) -> Option<Cause> {
     // Laravel says `Nothing to migrate.` when there was none.
     let ran = |step: &DeploymentStep| step.key == "migrate" && step.output.contains("Running migrations.");
     Some(Cause {
+        error_line: error.map(|line| line.n),
+        message: message.map(str::to_owned),
         migrated: step.key == BEFORE_LIVE.0 && steps.iter().any(ran),
         summary: format!("{} failed", step.label),
         migration_failure,
         detail: detail.map(str::to_owned),
         extensions,
     })
+}
+
+fn failure_text<'a>(
+    output: &'a str,
+    diagnostic: Option<&'a str>,
+    migration_failure: Option<&str>,
+) -> (Option<&'a str>, Option<&'a str>) {
+    let last = step_log::last_line(output);
+    let message = last.and_then(step_log::explanation);
+    let detail = diagnostic.or_else(|| match (message, migration_failure) {
+        // Older deployments saved the explanation as an unmarked last line.
+        (None, _) => last,
+        (Some(text), Some(_)) => Some(text.split_once(" Error: ")?.1),
+        _ => None,
+    });
+    (message, detail)
 }
 
 impl ListedDeployment {
@@ -748,7 +778,79 @@ impl From<Deployment> for DeploymentDetail {
 
 #[cfg(test)]
 mod tests {
-    use super::median;
+    use super::{LogKind, StepStatus, median, output_lines};
+
+    fn errors(output: &str) -> Vec<&str> {
+        output_lines(StepStatus::Failed, output, "")
+            .filter_map(|(line, kind)| matches!(kind, LogKind::Err).then_some(line.trim()))
+            .collect()
+    }
+
+    #[test]
+    fn only_the_diagnostics_of_a_failed_command_are_errors() {
+        for (output, number) in [
+            (include_str!("../../../tests/fixtures/step-errors/composer.txt"), 7),
+            (include_str!("../../../tests/fixtures/step-errors/php.txt"), 1),
+            (include_str!("../../../tests/fixtures/step-errors/sqlstate.txt"), 1),
+            (include_str!("../../../tests/fixtures/step-errors/npm.txt"), 1),
+            (include_str!("../../../tests/fixtures/step-errors/cargo.txt"), 1),
+            (include_str!("../../../tests/fixtures/step-errors/go.txt"), 1),
+        ] {
+            let expected = output.lines().nth(number - 1).unwrap().trim();
+            let saved = format!("{output}[Sokmo] A command of the build failed. The log says why.\n");
+            assert_eq!(errors(&saved), [expected]);
+        }
+    }
+
+    #[test]
+    fn explanations_are_plain_text_in_the_log() {
+        let output = "[Sokmo] Error: no access.\n[Sokmo] Check the GitHub App.\n";
+        let lines: Vec<_> = output_lines(StepStatus::Failed, output, "")
+            .map(|(line, _)| line)
+            .collect();
+        assert_eq!(lines, ["Error: no access.", "Check the GitHub App."]);
+        assert!(errors(output).is_empty());
+    }
+
+    #[test]
+    fn only_the_last_command_can_explain_the_failure() {
+        let output = "sokmo:next\nError: handled\nsokmo:next\n";
+        assert!(errors(output).is_empty());
+        assert_eq!(errors(&format!("{output}Error: bad route\n")), ["Error: bad route"]);
+    }
+
+    #[test]
+    fn an_older_log_cannot_blame_a_migration_that_succeeded() {
+        let output = "Error: handled\nphp artisan optimize failed. php artisan migrate ended well before it.\n";
+        let all = "php8.5 artisan migrate --force; php8.5 artisan optimize; php8.5 artisan storage:link --force";
+        for command in ["php artisan optimize", all] {
+            assert!(output_lines(StepStatus::Failed, output, command).all(|(_, kind)| !matches!(kind, LogKind::Err)));
+        }
+    }
+
+    #[test]
+    fn an_old_explanation_keeps_its_words_and_extensions() {
+        let old = "`ln -s` failed with exit status 1: This release needs PHP extensions that PHP 8.4 on this server does not have: zend-acme, imagick.";
+        let (_, detail) = super::failure_text(old, None, None);
+        assert_eq!(detail, Some(old));
+        assert_eq!(
+            super::deploy_errors::extensions(detail.unwrap()),
+            ["zend-acme", "imagick"]
+        );
+    }
+
+    #[test]
+    fn unknown_and_empty_steps_have_no_error_line() {
+        assert!(errors(include_str!("../../../tests/fixtures/step-errors/unknown.txt")).is_empty());
+        assert!(errors("").is_empty());
+        assert!(errors("[Sokmo] A command failed. Error: SQLSTATE[HY000]: no such table").is_empty());
+    }
+
+    #[test]
+    fn errors_stay_in_order_before_a_trace() {
+        let output = "Checking MAIL_HOST\nMAIL_HOST isn’t set\nStack trace:\n#0 {main}\nPHP Parse error: syntax error";
+        assert_eq!(errors(output), ["MAIL_HOST isn’t set", "PHP Parse error: syntax error"]);
+    }
 
     #[test]
     fn the_median_takes_the_middle_or_the_mean_of_the_two_middles() {

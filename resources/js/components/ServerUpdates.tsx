@@ -12,6 +12,7 @@ const NAMED = 3;
 
 /** What waits, in a person's words: "PHP 8.4.29", "4 Ubuntu security packages". */
 export function waitingName(update: WaitingUpdate): string {
+    if (update.kept_database?.length) return formatList(update.kept_database);
     switch (update.kind) {
         case 'php':
             return update.release || update.program
@@ -142,7 +143,7 @@ export function RestartOldFiles({
 }
 
 const notes: Record<UpdatesNote, { text: string; title: string; className?: string }> = {
-    waiting: { text: 'updates wait', title: 'The server installs them by itself, within about a day.' },
+    waiting: { text: 'updates wait', title: 'Open Updates on the server to see who installs them.' },
     by_hand: {
         text: 'updates wait for you',
         title: 'Some of them do not install by themselves. Open the server and press Updates.',

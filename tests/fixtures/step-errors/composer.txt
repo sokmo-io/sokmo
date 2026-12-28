@@ -1,0 +1,8 @@
+Loading composer repositories with package information
+Updating dependencies
+Your requirements could not be resolved to an installable set of packages.
+
+  Problem 1
+    - Root composer.json requires example/package ^1 -> satisfiable by example/package[1.0].
+    - Root composer.json requires PHP extension ext-example * but it is missing from your system. Install or enable PHP's example extension.
+

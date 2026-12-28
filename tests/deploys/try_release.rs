@@ -210,7 +210,7 @@ async fn a_release_that_fails_its_trial_never_replaces_the_live_one(app: Applica
         assert_eq!(steps[3].status, StepStatus::Failed);
         assert!(steps[4..].iter().all(|step| step.status == StepStatus::Skipped));
         let said = steps[3].output.trim().lines().last().unwrap_or_default();
-        assert!(said.starts_with("/up answered 500"), "{said}");
+        assert!(said.starts_with("[Sokmo] /up answered 500"), "{said}");
         assert!(
             said.contains("Visitors did not see this. Its migrations have already run and were not reversed"),
             "{said}"
@@ -389,5 +389,37 @@ async fn going_back_to_a_release_that_does_not_answer_changes_nothing(app: Appli
             .exists()
             .await?
     );
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_page_points_to_the_missing_key_before_the_trace(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (user, site, releases) = shop(Runtime::Php, "0.16.0").await?;
+    let runner = support::FakeRemote::new().install(&app);
+    answers(&runner, "0.16.0", &releases[0].sha, PASSED);
+    let output = include_str!("../fixtures/step-errors/php.txt");
+    let mut failed = FakeResponse::exit(81).stdout("Checking MAIL_HOST");
+    for line in output.lines() {
+        failed = failed.stderr(line);
+    }
+    runner.on_key("deploy.migrate", failed);
+    let deploy = deployments::deploy(&site, &releases[1], Trigger::Manual, Actor::User(&user)).await?;
+    let (deploy, _) = run(&app, &deploy).await?;
+    let page = app
+        .get(format!("/deployments/{}", deploy.public_id))
+        .acting_as(&user)
+        .await;
+    let props = page.assert_ok().assert_inertia().page().props.clone();
+    let errors: Vec<_> = props["log"]
+        .as_array()
+        .or_abort(500)?
+        .iter()
+        .filter(|line| line["kind"] == "err")
+        .collect();
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0]["msg"], output.lines().next().unwrap());
+    assert_eq!(props["cause"]["detail"], errors[0]["msg"]);
+    assert_eq!(props["cause"]["error_line"], errors[0]["n"]);
     Ok(())
 }
