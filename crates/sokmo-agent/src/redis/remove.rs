@@ -201,6 +201,9 @@ pub fn take_away(host: &impl Host, id: u64, site: &SiteTarget) -> Result<()> {
     let (unit, path) = (redis::unit(slug), redis::unit_path(slug));
     if host.exists(&path)? {
         host.exec(SYSTEMCTL, &["disable", "--now", &unit])?;
+    } else {
+        // systemd can still know it and start it again and again, and each start makes the folder. 5: it does not know it.
+        host.run(SYSTEMCTL, &["stop", &unit], &[], &[0, 5])?;
     }
     // In one step, so that a cut leaves data that can be counted, or none.
     let (data, gone) = (redis::data(slug), redis::given_up(slug));

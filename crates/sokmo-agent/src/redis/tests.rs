@@ -1409,6 +1409,22 @@ fn a_start_without_the_settings_does_not_keep_a_removal_from_its_end() {
 }
 
 #[test]
+fn a_unit_without_its_file_stops_before_the_data_goes() {
+    let server = Server::new();
+    server.set(1, 64).unwrap();
+    // systemd still knows the unit then, and can start it again and again.
+    server.cut.set("daemon-reload");
+    assert!(server.remove(1).0.is_err());
+    server.revive();
+    assert_eq!(server.file(&redis::unit_path(&server.slug(1))), None);
+    server.put(&redis::data(&server.slug(1)), "");
+    server.calls.borrow_mut().clear();
+    server.go_on_removing(1).unwrap();
+    assert!(server.position(&format!("{SYSTEMCTL} stop {}", server.unit(1))) < server.position("/usr/bin/mv"));
+    assert_eq!(server.file(&redis::data(&server.slug(1))), None);
+}
+
+#[test]
 fn a_redis_that_starts_in_an_empty_folder_is_counted_first() {
     let server = Server::new();
     server.set(1, 64).unwrap();

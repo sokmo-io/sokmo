@@ -5,7 +5,7 @@
 //! whole before them Valkey leaves out itself (`aof-load-truncated`).
 //!
 //! Only the last file of its list is mended. When an earlier one lost its end, the commands of the next would run on
-//! data that is not theirs, so Valkey must refuse that.
+//! data that is not theirs, so this must not hide it. With zeros in an earlier one, Valkey refuses to start.
 
 use std::ffi::OsStr;
 use std::fs::{self, File};
