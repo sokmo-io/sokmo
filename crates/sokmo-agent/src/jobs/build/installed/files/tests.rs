@@ -113,6 +113,7 @@ fn only_a_lock_file_that_says_all_about_every_package_is_enough() {
         ("node_modules/../../x", script(""), Err(Unclear)),
         ("node_modules/@acme", script(""), Err(Unclear)),
         ("node_modules/", script(""), Err(Unclear)),
+        ("node_modules/../../x", good(""), Err(Unclear)),
         // Not what it should be.
         ("node_modules/x", "7".into(), Err(Unclear)),
         ("node_modules/x", good(r#","os":"linux""#), Err(Unclear)),
@@ -124,6 +125,114 @@ fn only_a_lock_file_that_says_all_about_every_package_is_enough() {
         let expected = expected.map(|names| names.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>());
         assert_eq!(found, expected, "{place} {package}");
     }
+}
+
+/// As the kits have it: the package for WebAssembly brings others, and none of them is for a server.
+#[test]
+fn only_packages_that_belong_on_this_server_have_to_be_there() {
+    let cpu = if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" };
+    let expected = |packages: serde_json::Value| {
+        let mut all = serde_json::json!({ "": {
+            "dependencies": { "vite": "8" }, "devDependencies": { "oxide": "4" }, "optionalDependencies": { "sharp": "1" }
+        } });
+        for (place, about) in packages.as_object().unwrap() {
+            all[place] = about.clone();
+        }
+        let lock = serde_json::json!({ "lockfileVersion": 3, "packages": all }).to_string();
+        parse::<PackageLock>(lock.as_bytes()).unwrap().expected().unwrap()
+    };
+    let there = expected(serde_json::json!({
+        "node_modules/vite": { "dependencies": { "a": "1", "b": "1" }, "peerDependencies": { "peer": "1", "absent": "1" } },
+        "node_modules/a": { "dependencies": { "b": "2", "vite": "8" } },
+        "node_modules/a/node_modules/b": { "dependencies": { "c": "1" } },
+        "node_modules/b": {},
+        "node_modules/c": {},
+        "node_modules/peer": { "os": ["!win32"] },
+        "node_modules/oxide": { "optionalDependencies": { "gnu": "4", "musl": "4", "wasm": "4", "mac": "4" } },
+        "node_modules/gnu": { "optional": true, "os": ["linux"], "cpu": [cpu], "libc": ["glibc"] },
+        "node_modules/musl": { "optional": true, "os": ["linux"], "cpu": [cpu], "libc": ["musl"] },
+        "node_modules/mac": { "optional": true, "os": ["darwin"] },
+        "node_modules/wasm": { "optional": true, "cpu": ["wasm32"], "dependencies": { "core": "1", "runtime": "1" } },
+        "node_modules/wasm/node_modules/core": { "optional": true, "inBundle": true },
+        "node_modules/runtime": { "optional": true, "dependencies": { "core": "1" } },
+        "node_modules/core": { "optional": true },
+        "node_modules/sharp": { "optional": true },
+    }));
+    let names = [
+        "a",
+        "a/node_modules/b",
+        "b",
+        "c",
+        "gnu",
+        "oxide",
+        "peer",
+        "sharp",
+        "vite",
+    ];
+    let mut names = names.map(|name| format!("node_modules/{name}"));
+    names.sort();
+    assert_eq!(there, names);
+
+    let dir = tempfile::tempdir().unwrap();
+    for name in &there {
+        assert!(!lock::are_there(dir.path(), &there), "{name}");
+        fs::create_dir_all(dir.path().join(name)).unwrap();
+        fs::write(dir.path().join(name).join("package.json"), "").unwrap();
+    }
+    assert!(lock::are_there(dir.path(), &there));
+
+    // Without the app in it, nobody knows where to begin.
+    let lock = r#"{"lockfileVersion":3,"packages":{}}"#;
+    let found = npm_of(&[("package.json", "{}"), ("package-lock.json", lock)]);
+    assert_eq!(found, Err(Packages::Unclear));
+}
+
+#[test]
+fn settings_that_nobody_looked_at_keep_nothing() {
+    let good = lock("node_modules/x", &format!("{{{GOOD}}}"));
+    for (settings, is_known) in [
+        ("", true),
+        ("ignore-scripts=true\n", true),
+        ("; a note\n# another\n\n  audit = false \r\nfund=false", true),
+        (
+            "@acme:registry=https://npm.example.com/\n//npm.example.com/:_authToken=${TOKEN}",
+            true,
+        ),
+        ("legacy-peer-deps", true),
+        // Packages for another computer.
+        ("cpu=arm64", false),
+        ("audit=false\nos=darwin", false),
+        ("libc = musl", false),
+        ("audit=false\rcpu=arm64", false),
+        ("\"cpu\"=arm64", false),
+        ("cpu[]=arm64", false),
+        // Fewer packages, or in other places.
+        ("omit=dev", false),
+        ("include[]=optional", false),
+        ("install-strategy=linked", false),
+        ("extension-file=own.mjs", false),
+        ("[cpu]", false),
+        ("a-later-setting=1", false),
+        ("@acme:cpu=arm64", false),
+    ] {
+        let found = npm_of(&[
+            ("package.json", "{}"),
+            ("package-lock.json", &good),
+            (".npmrc", settings),
+        ]);
+        assert_eq!(
+            found.map(drop),
+            if is_known { Ok(()) } else { Err(Packages::Unclear) },
+            "{settings:?}"
+        );
+    }
+}
+
+#[test]
+fn a_file_that_cannot_be_looked_at_is_not_one_that_is_absent() {
+    let dir = app(&[("file", "")]);
+    assert!(read_all(dir.path(), &[".npmrc"]).unwrap().is_empty());
+    assert_eq!(read_all(&dir.path().join("file"), &[".npmrc"]), Err(Packages::Unclear));
 }
 
 #[test]
@@ -187,6 +296,23 @@ fn an_app_whose_own_code_has_a_part_in_the_install_keeps_nothing() {
                 (".npmrc", "ignore-scripts=true\nignore-scripts=false"),
             ],
             Err(Scripts),
+        ),
+        // npm 12 changes packages with it, and compares it with the lock file.
+        (
+            vec![
+                ("package.json", "{}"),
+                ("package-lock.json", good),
+                (".npm-extension.mjs", ""),
+            ],
+            Err(OwnFiles),
+        ),
+        (
+            vec![
+                ("package.json", "{}"),
+                ("package-lock.json", good),
+                (".npm-extension.cjs", ""),
+            ],
+            Err(OwnFiles),
         ),
         // Written in another way, npm reads it and not the agent.
         (

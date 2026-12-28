@@ -101,9 +101,15 @@ fn only_steps_without_code_of_the_app_or_a_package_write_what_is_kept() {
         let writes = |unit: &&String| unit.contains(&format!(":{}", installed::NEW));
         for unit in units.iter().filter(writes) {
             assert!(
-                unit.contains("--no-scripts --no-plugins") || unit.contains("npm ci --ignore-scripts"),
+                unit.contains("tar --format=pax -cf - ") && !unit.contains("npm") && !unit.contains("composer install"),
                 "{unit}"
             );
+            // It cannot change what the build goes on with.
+            assert!(
+                unit.contains("--property=BindReadOnlyPaths=") && unit.contains(":/var/build/app"),
+                "{unit}"
+            );
+            assert_eq!(unit.matches("--property=BindPaths=").count(), 1, "{unit}");
         }
         assert_eq!(units.iter().filter(writes).count(), writers);
         for unit in &units {
@@ -347,17 +353,58 @@ fn kept_packages_that_do_not_work_are_installed_again_in_the_same_build() {
     }
     assert_eq!(machine.good(), (Packages::Unusable, Packages::Unusable));
     assert_eq!(machine.said("because the kept packages did not work"), 2);
+    // Nobody was told before that they were used.
+    assert_eq!(machine.said("Used the installed packages"), 0, "{:?}", machine.log());
     assert_eq!(machine.good(), BOTH);
+}
 
-    // The script of a package fails with them. Then npm also gets its chance in the app, where it fails too.
-    fs::write(machine.fakes("no-rebuild"), "").unwrap();
-    let status = machine.deploy();
-    assert_eq!(status.problem, None, "{:?}", machine.log());
-    assert_eq!(packages(&status).1, Packages::Unusable);
-    assert_eq!(machine.said("npm installs them in the app now"), 1);
-    assert!(machine.installed("frontend").is_empty());
-    assert_eq!(machine.good(), (Packages::Kept, Packages::NothingKept));
-    assert!(machine.installed("frontend").is_empty());
+/// It can have changed files of the app, so a second try would build something else.
+#[test]
+fn a_script_of_a_package_that_fails_ends_the_build() {
+    for (is_kept, before) in [(false, Packages::NothingKept), (true, Packages::Kept)] {
+        let machine = Machine::real();
+        if is_kept {
+            machine.good();
+        }
+        fs::write(machine.fakes("no-rebuild"), "").unwrap();
+        let status = machine.deploy();
+        assert_eq!(status.problem, Some(JobProblem::FrontendPackagesFailed));
+        assert_eq!(packages(&status).1, before);
+        assert_eq!(
+            (machine.said("npm rebuild"), machine.said("npm ci |")),
+            (2, 0),
+            "{:?}",
+            machine.log()
+        );
+        // Whatever the reason was, the next build does not begin with the same ones.
+        assert!(machine.installed("frontend").is_empty());
+        fs::remove_file(machine.fakes("no-rebuild")).unwrap();
+        assert_eq!(machine.good().1, Packages::NothingKept);
+        assert_eq!(machine.good(), BOTH);
+    }
+}
+
+/// npm goes on without an optional package that it could not get.
+#[test]
+fn packages_without_one_that_belongs_here_are_not_kept() {
+    let machine = Machine::real();
+    let mut lock: serde_json::Value = serde_json::from_str(&lock("1.0.0")).unwrap();
+    lock["packages"][""]["optionalDependencies"] = serde_json::json!({ "sharp": "1", "fsevents": "1" });
+    for (name, os) in [("sharp", "linux"), ("fsevents", "darwin")] {
+        lock["packages"][format!("node_modules/{name}")] = serde_json::json!({
+            "resolved": "https://registry.example.com/x.tgz", "integrity": "sha512-planted", "optional": true, "os": [os]
+        });
+    }
+    machine.has("package-lock.json", &lock.to_string());
+    for _ in 0..2 {
+        assert_eq!(machine.good().1, Packages::NothingKept);
+        assert_eq!(machine.said("because an optional one could not be installed"), 1);
+        assert!(machine.installed("frontend").is_empty());
+    }
+    let sharp = "mkdir node_modules/sharp; echo '{}' >node_modules/sharp/package.json";
+    fs::write(machine.fakes("after"), sharp).unwrap();
+    assert_eq!(machine.good().1, Packages::NothingKept);
+    assert_eq!(machine.good(), BOTH);
 }
 
 #[test]
@@ -581,16 +628,15 @@ fn what_was_packed_comes_back_whole() {
 fn packages_that_are_too_large_are_left_out_and_the_build_goes_on() {
     let dir = tempfile::tempdir().unwrap();
     fs::create_dir_all(dir.path().join("app/node_modules")).unwrap();
-    fs::create_dir(dir.path().join("keep")).unwrap();
     let noise: Vec<u8> = (0..200_000_u32)
         .flat_map(|n| Sha256::digest(n.to_le_bytes())[..4].to_vec())
         .collect();
     fs::write(dir.path().join("app/node_modules/noise"), noise).unwrap();
     let limit = format!("ulimit -f {};", KEPT_INSTALLED * 1024);
-    let script = Part::Frontend
-        .pack()
-        .replace(installed::NEW, dir.path().join("keep").to_str().unwrap());
     for (blocks, kept) in [(2000, 1), (100, 0)] {
+        let keep = dir.path().join(format!("keep-{blocks}"));
+        fs::create_dir(&keep).unwrap();
+        let script = Part::Frontend.pack().replace(installed::NEW, keep.to_str().unwrap());
         assert!(script.contains(&limit));
         let script = script.replace(&limit, &format!("ulimit -f {blocks};"));
         let mut shell = std::process::Command::new("/bin/bash");
@@ -600,7 +646,7 @@ fn packages_that_are_too_large_are_left_out_and_the_build_goes_on() {
             .output()
             .unwrap();
         assert!(done.status.success());
-        assert_eq!(list(&dir.path().join("keep")).unwrap().len(), kept);
+        assert_eq!(list(&keep).unwrap().len(), kept);
         assert_eq!(String::from_utf8_lossy(&done.stdout).contains("not kept"), kept == 0);
     }
 }
@@ -632,6 +678,50 @@ fn a_disk_with_little_room_keeps_nothing_and_still_builds() {
     let status = machine.deploy();
     assert_eq!(status.problem, None, "{:?}", machine.log());
     assert_eq!(packages(&status), (Packages::Changed, Packages::DiskSpace));
+}
+
+/// A tenth of the disk stays free: 5120 MB. Packed packages can have 250 MB.
+#[test]
+fn a_disk_that_gets_short_costs_the_kept_packages_and_not_the_build() {
+    const ENOUGH: &str = "100000";
+    for (what, install, packing, build, left) in [
+        ("after the install", "echo 5320 >../../../free", "", "", 0),
+        (
+            "while they are packed",
+            "",
+            "echo 100 >../../../free; echo 100000 >../../../free-later",
+            "",
+            0,
+        ),
+        (
+            "in the build script",
+            "",
+            "",
+            "echo 100 >../../../free; echo 100000 >../../../free-later",
+            0,
+        ),
+        ("never", "", "", "", 4),
+    ] {
+        let machine = Machine::real();
+        fs::write(machine.dir.path().join("free"), ENOUGH).unwrap();
+        machine.real.install.set(install);
+        machine.real.build.set(build);
+        let zstd = format!("#!/bin/bash\n{packing}\nexec {} \"$@\"\n", really::program("zstd"));
+        fs::write(machine.fakes("zstd"), zstd).unwrap();
+        fs::set_permissions(machine.fakes("zstd"), Permissions::from_mode(0o755)).unwrap();
+        let status = machine.deploy();
+        assert_eq!(status.problem, None, "{what}: {:?}", machine.log());
+        assert_eq!(packages(&status), FIRST, "{what}");
+        assert_eq!(
+            machine.said("not kept for the next build, because the disk has too little room") > 0,
+            left == 0,
+            "{what}: {:?}",
+            machine.log()
+        );
+        let frontend = machine.installed("frontend").len();
+        assert_eq!(frontend, if left == 0 { 0 } else { 2 }, "{what}");
+        assert!(machine.left("work").is_empty(), "{what}");
+    }
 }
 
 #[test]

@@ -130,7 +130,8 @@ impl Machine {
         }
         let closed: Vec<_> = places
             .iter()
-            .filter(|(.., writes)| !writes)
+            // The step that packs the app would pack the rights along, which a real unit does not change.
+            .filter(|(inside, _, writes)| !writes && inside != APP)
             .map(|(_, outside, _)| outside)
             .collect();
         let lock = |mode: &str| {
@@ -159,6 +160,12 @@ impl Machine {
         lock("u+w");
         Ok(done?.0.code())
     }
+}
+
+/// Where a program of this computer is.
+pub fn program(name: &str) -> String {
+    let found = Command::new("/usr/bin/which").arg(name).output().unwrap().stdout;
+    String::from_utf8(found).unwrap().trim().to_owned()
 }
 
 /// A lock file with one package that has an install script.

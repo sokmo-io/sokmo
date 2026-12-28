@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::path::Path;
 
 use serde::Deserialize;
@@ -15,6 +15,10 @@ use sha2::{Digest, Sha256};
 use sokmo_engine::build::{Frontend, PackageManager, Packages};
 
 use super::super::{Php, hex, plain_file};
+use lock::PackageLock;
+
+pub mod lock;
+mod npmrc;
 
 /// A lock file of a very large app has a few MB.
 const LARGEST: u64 = 16 * 1024 * 1024;
@@ -39,6 +43,8 @@ pub struct NpmApp {
     pub files: Vec<(&'static str, Vec<u8>)>,
     /// The packages whose own scripts have to run in each build.
     pub scripts: Vec<String>,
+    /// Where the packages are that have to be there, or nothing is kept.
+    pub expected: Vec<String>,
 }
 
 /// The versions that install the packages of PHP.
@@ -50,7 +56,7 @@ pub struct Composer<'a> {
 
 /// Before any code of the app ran. `Err` says why nothing is kept or used.
 pub fn php(app: &Path, composer: &Composer<'_>) -> Result<Wanted, Packages> {
-    if fs::symlink_metadata(app.join("vendor")).is_ok() {
+    if is_there(&app.join("vendor"))? {
         return Err(Packages::OwnFiles);
     }
     let files = read_all(app, &["composer.json", "composer.lock", "auth.json"])?;
@@ -100,6 +106,16 @@ pub fn npm(app: &Path, frontend: &Frontend, node: &str) -> Result<NpmApp, Packag
     if about.workspaces.is_some() {
         return Err(Packages::OwnFiles);
     }
+    // npm 12 changes packages with it. Its name in `.npmrc` can be another one, and that is no known setting.
+    for name in [".npm-extension.mjs", ".npm-extension.cjs"] {
+        if is_there(&app.join(name))? {
+            return Err(Packages::OwnFiles);
+        }
+    }
+    let settings = file(&files, ".npmrc").unwrap_or_default();
+    if !npmrc::is_known(settings) {
+        return Err(Packages::Unclear);
+    }
     // Which one npm reads when both are there depends on its version.
     let lock = match (file(&files, "package-lock.json"), file(&files, "npm-shrinkwrap.json")) {
         (Some(lock), None) | (None, Some(lock)) => parse::<PackageLock>(lock)?,
@@ -107,10 +123,10 @@ pub fn npm(app: &Path, frontend: &Frontend, node: &str) -> Result<NpmApp, Packag
         (Some(_), Some(_)) => return Err(Packages::Unclear),
     };
     let mut scripts = lock.scripts()?;
-    if file(&files, ".npmrc").is_some_and(ignores_scripts) {
+    if npmrc::ignores_scripts(settings) {
         scripts.clear();
     } else if about.scripts.keys().any(|event| OWN_EVENTS.contains(&event.as_str()))
-        || fs::symlink_metadata(app.join("binding.gyp")).is_ok()
+        || is_there(&app.join("binding.gyp"))?
     {
         return Err(Packages::Scripts);
     }
@@ -124,6 +140,7 @@ pub fn npm(app: &Path, frontend: &Frontend, node: &str) -> Result<NpmApp, Packag
             ),
         },
         files,
+        expected: lock.expected()?,
         scripts,
     })
 }
@@ -196,123 +213,8 @@ struct PackageJson {
     workspaces: Option<IgnoredAny>,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PackageLock {
-    lockfile_version: u32,
-    packages: BTreeMap<String, Locked>,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-struct Locked {
-    link: bool,
-    in_bundle: bool,
-    resolved: Option<String>,
-    integrity: Option<String>,
-    has_install_script: bool,
-    optional: bool,
-    os: Vec<String>,
-    cpu: Vec<String>,
-    /// npm changed the package with a file of the app.
-    patched: Option<IgnoredAny>,
-    npm_extension_applied: Option<IgnoredAny>,
-}
-
-impl PackageLock {
-    /// The packages here whose scripts run, when the lock file alone says what every package is.
-    fn scripts(&self) -> Result<Vec<String>, Packages> {
-        // Version 1 does not say which packages have scripts.
-        if !matches!(self.lockfile_version, 2 | 3) {
-            return Err(Packages::Unclear);
-        }
-        let mut scripts = Vec::new();
-        for (place, package) in self.packages.iter().filter(|(place, _)| !place.is_empty()) {
-            let from = package.resolved.as_deref();
-            if package.link
-                || !place.starts_with("node_modules/")
-                || from.is_some_and(|from| from.starts_with("file:"))
-                || package.patched.is_some()
-                || package.npm_extension_applied.is_some()
-            {
-                return Err(Packages::OwnFiles);
-            }
-            let is_fixed = package.integrity.as_deref().is_some_and(is_sum);
-            if !package.in_bundle && !(is_fixed && from.is_none_or(is_web_address)) {
-                return Err(Packages::Unclear);
-            }
-            if !package.has_install_script || !package.is_for_here() {
-                continue;
-            }
-            let name = place.rsplit("node_modules/").next().unwrap_or_default();
-            // npm removes an optional package whose script fails, and only while it installs.
-            if package.optional || package.in_bundle || !is_package_name(name) {
-                return Err(Packages::Unclear);
-            }
-            scripts.push(name.to_owned());
-        }
-        scripts.sort_unstable();
-        scripts.dedup();
-        Ok(scripts)
-    }
-}
-
-impl Locked {
-    fn is_for_here(&self) -> bool {
-        let cpu = match std::env::consts::ARCH {
-            "x86_64" => "x64",
-            "aarch64" => "arm64",
-            other => other,
-        };
-        allows(&self.os, "linux") && allows(&self.cpu, cpu)
-    }
-}
-
-/// As npm reads such a list: `!darwin` is everything but that.
-fn allows(list: &[String], here: &str) -> bool {
-    let not = |entry: &String| entry.strip_prefix('!').map(str::to_owned);
-    if list.iter().filter_map(not).any(|entry| entry == here) {
-        return false;
-    }
-    list.iter().all(|entry| entry.starts_with('!')) || list.iter().any(|entry| entry == here || entry == "any")
-}
-
-/// npm passes over one of a kind that it does not know.
-fn is_sum(integrity: &str) -> bool {
-    ["sha512-", "sha384-", "sha256-", "sha1-"]
-        .iter()
-        .any(|kind| integrity.starts_with(kind))
-}
-
 fn is_web_address(url: &str) -> bool {
     url.starts_with("https://") || url.starts_with("http://")
-}
-
-/// A name that npm takes for nothing but a name. It becomes an argument.
-fn is_package_name(name: &str) -> bool {
-    let part = |part: &str| {
-        part.starts_with(|char: char| char.is_ascii_alphanumeric())
-            && part
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-    };
-    match name.strip_prefix('@') {
-        Some(name) => name
-            .split_once('/')
-            .is_some_and(|(scope, name)| part(scope) && part(name)),
-        None => part(name),
-    }
-}
-
-/// Whether `.npmrc` turns off every script. A line that is written in another way does not count: then the
-/// scripts run through npm, which reads the file itself.
-fn ignores_scripts(settings: &[u8]) -> bool {
-    let settings = String::from_utf8_lossy(settings);
-    let mut values = settings.lines().filter_map(|line| {
-        let (name, value) = line.split_once('=')?;
-        (name.trim() == "ignore-scripts").then(|| value.trim() == "true")
-    });
-    values.next_back().unwrap_or_default()
 }
 
 fn parse<T: DeserializeOwned>(text: &[u8]) -> Result<T, Packages> {
@@ -324,12 +226,21 @@ fn file<'a>(files: &'a [(&'static str, Vec<u8>)], name: &str) -> Option<&'a [u8]
     Some(text)
 }
 
+/// A disk that does not answer is no reason to take it for absent.
+fn is_there(path: &Path) -> Result<bool, Packages> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        Err(_) => Err(Packages::Unclear),
+    }
+}
+
 /// Those of these files that the app has.
 fn read_all(app: &Path, names: &[&'static str]) -> Result<Vec<(&'static str, Vec<u8>)>, Packages> {
     let mut files = Vec::new();
     for name in names {
         let path = app.join(name);
-        if fs::symlink_metadata(&path).is_err() {
+        if !is_there(&path)? {
             continue;
         }
         let mut text = Vec::new();

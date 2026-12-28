@@ -15,9 +15,10 @@ use sokmo_engine::job::JobProblem;
 
 use super::{GET, INSTALL_ENDS, KEPT, MANAGER, install_problem, with_node};
 use crate::host::Host;
+use crate::jobs::build::installed::files::lock::are_there;
 use crate::jobs::build::installed::files::{self, NpmApp};
 use crate::jobs::build::installed::steps::Start;
-use crate::jobs::build::installed::{NEW, NOT_UNPACKED, PACKED, Part, move_into};
+use crate::jobs::build::installed::{NOT_UNPACKED, PACKED, Part, move_into};
 use crate::jobs::build::running::{Ended, Place, Running, Tools};
 use crate::jobs::build::sandbox::Step;
 use crate::jobs::build::{APP, make_for_builds, out_of_memory, text_of};
@@ -72,28 +73,41 @@ impl<H: Host> Running<'_, '_, H> {
         };
         let mut start = self.start_with(Part::Frontend, &npm.wanted, place)?;
         if let Start::Unpack(packed) = &start {
-            let ended = self.unpack(install, text_of(packed), &npm.scripts)?;
+            let ended = self.unpack(install, text_of(packed))?;
+            if self.unpacked(Part::Frontend, &ended) && ended.code == Some(0) {
+                return self.scripts(install, ended, &npm.scripts).map(Some);
+            }
             if self.is_the_end(&ended)? {
                 return Ok(Some(ended));
             }
             start = self.start_anew(Part::Frontend, Packages::Unusable, place)?;
         }
-        let Start::Install(made) = start else {
+        let Start::Install = start else {
             return Ok(None);
         };
-        let ended = self.install_alone(install, npm, made)?;
+        let ended = self.install_alone(install, &npm)?;
+        if ended.code == Some(0) {
+            let alone = place.folder.join("alone");
+            if are_there(&alone, &npm.expected) {
+                let around = (install.tools, place, install.begun);
+                self.pack_installed(Part::Frontend, npm.wanted, &alone, around)?;
+            } else {
+                self.not_kept("an optional one could not be installed");
+            }
+            move_into(&place.folder.join("app"), &alone.join(Part::Frontend.folder()))?;
+            return self.scripts(install, ended, &npm.scripts).map(Some);
+        }
         if self.is_the_end(&ended)? {
             return Ok(Some(ended));
         }
-        self.ready.retain(|ready| !ready.is(Part::Frontend));
         self.say("That did not work with the packages alone, so npm installs them in the app now.");
         Ok(None)
     }
 
-    /// Whether this is the end of the step: it went well, or for a reason that the usual way has too.
+    /// Whether a step without any script ended for a reason that the usual way has too.
     fn is_the_end(&self, ended: &Ended) -> Result<bool> {
         Ok(match ended.code {
-            Some(0) | None => true,
+            None => true,
             Some(NOT_UNPACKED) => false,
             Some(_) => {
                 install_problem(ended) != JobProblem::FrontendPackagesFailed
@@ -102,16 +116,15 @@ impl<H: Host> Running<'_, '_, H> {
         })
     }
 
-    fn unpack(&mut self, install: &Install<'_, H>, packed: String, scripts: &[String]) -> Result<Ended> {
+    fn unpack(&mut self, install: &Install<'_, H>, packed: String) -> Result<Ended> {
         let script = format!("package=$1\n{}\n{GET}", Part::Frontend.unpack());
         let mut step = install.step(&script, &install.package(), install.place.app().0);
         step.write.extend(install.folders());
         step.read.push((packed, PACKED.into()));
-        let ended = self.step_since(install.begun, &step, install.place.sandbox, install.place.watch, &[])?;
-        self.scripts(install, ended, scripts)
+        self.step_since(install.begun, &step, install.place.sandbox, install.place.watch, &[])
     }
 
-    fn install_alone(&mut self, install: &Install<'_, H>, npm: NpmApp, made: PathBuf) -> Result<Ended> {
+    fn install_alone(&mut self, install: &Install<'_, H>, npm: &NpmApp) -> Result<Ended> {
         let place = install.place;
         let alone = place.folder.join("alone");
         make_for_builds(self.build.host, &alone)?;
@@ -126,26 +139,17 @@ export npm_config_cache=$kept
 version=$(cd / && npm --version) || {INSTALL_ENDS}
 echo \"npm $version\"
 echo '$ npm ci'
-npm ci --ignore-scripts </dev/null || exit 1
-{}",
-            Part::Frontend.pack()
+npm ci --ignore-scripts </dev/null || exit 1"
         );
         let mut step = install.step(&script, &install.package(), text_of(&alone));
         step.write.extend(install.folders());
-        step.write.push((text_of(&made), NEW));
-        let ended = self.step_since(install.begun, &step, place.sandbox, place.watch, &[])?;
-        if ended.code != Some(0) {
-            return Ok(ended);
-        }
-        let packages = alone.join(Part::Frontend.folder());
-        self.will_keep(Part::Frontend, npm.wanted, &packages, made);
-        move_into(&place.folder.join("app"), &packages)?;
-        self.scripts(install, ended, &npm.scripts)
+        self.step_since(install.begun, &step, place.sandbox, place.watch, &[])
     }
 
-    /// Runs the scripts of packages, after a step that went well.
+    /// Runs the scripts of packages, after a step that went well. When one fails, the build ends: it can have changed
+    /// files of the app, and a second try would not begin with the code of the commit.
     fn scripts(&mut self, install: &Install<'_, H>, ended: Ended, names: &[String]) -> Result<Ended> {
-        if ended.code != Some(0) || names.is_empty() {
+        if names.is_empty() {
             return Ok(ended);
         }
         let script = "echo \"$ npm rebuild $*\"\nnpm rebuild -- \"$@\" </dev/null || exit 1";
@@ -156,6 +160,11 @@ npm ci --ignore-scripts </dev/null || exit 1
         step.read.push((manager, inside.into()));
         step.environment.retain(|value| !value.starts_with("npm_config_cache="));
         step.environment.push(format!("npm_config_cache={OWN_CACHE}"));
-        self.step_since(install.begun, &step, place.sandbox, place.watch, &[])
+        let ended = self.step_since(install.begun, &step, place.sandbox, place.watch, &[])?;
+        if ended.code != Some(0) {
+            // The packages can be the reason, so the next build gets new ones.
+            place.installed.forget(Part::Frontend)?;
+        }
+        Ok(ended)
     }
 }

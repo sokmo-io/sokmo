@@ -23,7 +23,7 @@ pub enum Packages {
     OwnCommand,
     /// pnpm, Yarn and Bun, which are fast with the downloads that they keep, or an npm that nobody compared.
     PackageManager,
-    /// The app brings packages in its own code, such as a workspace.
+    /// The app brings packages in its own code, such as a workspace, or changes them with it.
     OwnFiles,
     /// The app runs commands of its own while its packages are installed.
     Scripts,
@@ -51,9 +51,9 @@ impl Packages {
             Self::NoLockFile => "Installed anew, because the app has no lock file.",
             Self::OwnCommand => "Installed anew, because the site has its own install command.",
             Self::PackageManager => "Installed anew, from the downloads that the package manager keeps.",
-            Self::OwnFiles => "Installed anew, because the app brings some packages in its own code.",
+            Self::OwnFiles => "Installed anew, because code of the app has a part in its packages.",
             Self::Scripts => "Installed anew, because the app runs its own commands during the install.",
-            Self::Unclear => "Installed anew, because the lock file is of a kind that is not reused.",
+            Self::Unclear => "Installed anew, because a setting or the lock file is of a kind that is not reused.",
             Self::Asked => "Installed anew, because this build was asked to use nothing kept.",
             Self::DiskSpace => "Installed anew, because the disk has too little room to keep packages.",
             Self::Unusable => "Installed anew, because the kept packages did not work.",

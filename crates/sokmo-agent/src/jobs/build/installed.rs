@@ -3,7 +3,7 @@
 //! `installed/<site>` has one packed file for PHP and one for the frontend. Beside each stands `<part>.json`,
 //! which comes last and names the file by its sum. So a cut at any moment leaves the old one or the new one.
 //! The file is root's, and a build only ever reads it. Each was packed before any code of the app or of a
-//! package ran, see [`super::packages`] and `frontend/clean.rs`.
+//! package ran, see [`super::packages`] and `frontend/clean.rs`, in a step that does nothing else.
 
 use std::fs::{self, File, Permissions};
 use std::io::{self, BufReader, Read};
@@ -58,12 +58,13 @@ impl Part {
         }
     }
 
-    /// Unpacks what is kept in the place of what is there.
+    /// Unpacks what is kept in the place of what is there, and says it.
     pub fn unpack(self) -> String {
         let folder = self.folder();
         format!(
             "(set -o pipefail; rm -rf {folder} && mkdir {folder} && cd {folder} && \
-             zstd -dcq {PACKED} | /usr/sbin/sokmo-agent build unpack) || exit {NOT_UNPACKED}"
+             zstd -dcq {PACKED} | /usr/sbin/sokmo-agent build unpack) || exit {NOT_UNPACKED}\necho '{}'",
+            Packages::Kept.message()
         )
     }
 

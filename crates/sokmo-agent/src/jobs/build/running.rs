@@ -144,6 +144,7 @@ impl<H: Host> Running<'_, '_, H> {
             reserve,
             peak: Cell::new(0),
             short: Cell::new(None),
+            spare: RefCell::default(),
         };
         let place = Place {
             site: work.site,

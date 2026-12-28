@@ -1,6 +1,8 @@
 //! The packages of PHP. Composer gets them without any script or plugin, so `vendor` is clean then: it can be
 //! kept for the next build, and Composer looks at what a build got from there like at anything else.
 
+use std::time::Instant;
+
 use anyhow::Result;
 use sokmo_engine::build::{BuildWork, Packages};
 use sokmo_engine::job::JobProblem;
@@ -8,7 +10,7 @@ use sokmo_engine::laravel_php::MAX_MISSING;
 
 use super::installed::files::{self, Composer};
 use super::installed::steps::Start;
-use super::installed::{NEW, NOT_UNPACKED, PACKED, Part};
+use super::installed::{PACKED, Part};
 use super::running::{Ended, Place, Running, Tools};
 use super::{DOWNLOAD, KEPT, text_of};
 use crate::host::Host;
@@ -69,29 +71,25 @@ impl<H: Host> Running<'_, '_, H> {
             }
         };
         let mut step = tools.step(&[], vec![place.app(), (text_of(place.kept), KEPT)]);
+        let begun = Instant::now();
         let mut start = self.start_with(Part::Php, &wanted, place)?;
         if let Start::Unpack(packed) = &start {
             step.command = shell(format!("{}\n{DOWNLOAD} {LATER}", Part::Php.unpack()));
             step.read.push((text_of(packed), PACKED.into()));
             let ended = self.step(&step, place.sandbox, place.watch, sign_in.as_bytes())?;
-            if ended.code != Some(NOT_UNPACKED) {
+            if self.unpacked(Part::Php, &ended) {
                 return Ok(Some(ended));
             }
             step.read.pop();
             start = self.start_anew(Part::Php, Packages::Unusable, place)?;
         }
-        let Start::Install(made) = start else {
+        let Start::Install = start else {
             return Ok(None);
         };
-        step.write.push((text_of(&made), NEW));
-        step.command = shell(format!(
-            "rm -rf vendor\n{} {LATER} || exit\n{}",
-            DOWNLOAD.replace("exec composer", "composer"),
-            Part::Php.pack()
-        ));
-        let ended = self.step(&step, place.sandbox, place.watch, sign_in.as_bytes())?;
+        step.command = shell(format!("rm -rf vendor\n{DOWNLOAD} {LATER}"));
+        let ended = self.step_since(begun, &step, place.sandbox, place.watch, sign_in.as_bytes())?;
         if ended.code == Some(0) {
-            self.will_keep(Part::Php, wanted, &place.folder.join("app/vendor"), made);
+            self.pack_installed(Part::Php, wanted, &place.folder.join("app"), (tools, place, begun))?;
         }
         Ok(Some(ended))
     }

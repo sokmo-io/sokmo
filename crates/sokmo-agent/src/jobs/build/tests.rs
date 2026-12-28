@@ -252,6 +252,12 @@ impl Host for Machine {
     /// A step changes it with a file of its own, in MiB.
     fn room(&self, _: &str) -> Result<Room> {
         let mut room = self.room.get();
+        let work = self.dir.path().join("work").join(ID);
+        let packed = |part: &str| work.join(format!("keep-{part}/packages.tar.zst")).exists();
+        if self.dir.path().join("free-later").exists() && !packed("vendor") && !packed("node_modules") {
+            // What was packed for the next build is gone, and gave its room back.
+            fs::rename(self.dir.path().join("free-later"), self.dir.path().join("free"))?;
+        }
         if let Ok(free) = fs::read_to_string(self.dir.path().join("free")) {
             room.free = free.trim().parse::<u64>()? * MIB;
         }

@@ -297,6 +297,8 @@ struct Watch<'a, H> {
     reserve: u64,
     peak: Cell<u64>,
     short: Cell<Option<Short>>,
+    /// Folders that the build can do without. They go before it fails for want of room.
+    spare: RefCell<Vec<PathBuf>>,
 }
 
 /// What the disk has too little of.
@@ -322,6 +324,22 @@ fn short(room: &Room, needed: u64, files: u64) -> Option<Short> {
 }
 
 impl<H: Host> Watch<'_, H> {
+    /// For a step that the build can do without: a disk that gets short meanwhile ends only that step.
+    fn apart(&self) -> Self {
+        Watch {
+            host: self.host,
+            folder: self.folder.clone(),
+            reserve: self.reserve,
+            peak: Cell::new(0),
+            short: Cell::new(None),
+            spare: RefCell::default(),
+        }
+    }
+
+    fn can_go(&self, folder: PathBuf) {
+        self.spare.borrow_mut().push(folder);
+    }
+
     fn look(&self) {
         self.peak.set(self.peak.get().max(used_memory(self.host)));
         // When the disk does not answer or the step does not end, the next look tries again.
@@ -334,7 +352,14 @@ impl<H: Host> Watch<'_, H> {
     /// The build then ends with that reason, so this is for what it cannot do without.
     fn is_short(&self, more: u64) -> Result<bool> {
         if self.short.get().is_none() {
-            self.short.set(self.lacks(more)?);
+            let mut short = self.lacks(more)?;
+            let spare = if short.is_some() { self.spare.take() } else { Vec::new() };
+            if !spare.is_empty() {
+                // What does not go changes nothing, and the second look says so.
+                spare.iter().for_each(|folder| drop(remove_folder(folder)));
+                short = self.lacks(more)?;
+            }
+            self.short.set(short);
         }
         Ok(self.short.get().is_some())
     }
