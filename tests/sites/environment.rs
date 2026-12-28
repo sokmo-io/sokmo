@@ -1,3 +1,4 @@
+use crate::site_setup_job::{NEW_URL, live_with_remote_database, stdin};
 use crate::support;
 use crate::support::SignsIn as _;
 
@@ -13,7 +14,10 @@ use laravel::model::{create, update};
 use laravel::queue;
 use laravel::testing::prelude::*;
 use laravel::time::ToSpan;
-use sokmo_engine::{FakeHealthChecker, FakeResponse};
+use sokmo_engine::{
+    ENV_NOT_REPLACED, ENV_UNCHANGED, FakeHealthChecker, FakeResponse, FakeRunner, RemoteCommand, Runner, RunnerError,
+    RunningCommand,
+};
 
 async fn live() -> laravel::Result<(User, Site)> {
     let (owner, team) = support::owner().await?;
@@ -375,6 +379,274 @@ async fn an_update_restarts_the_app_after_the_restart_that_runs(app: Application
 }
 
 #[laravel::test]
+async fn a_save_without_restart_waits_for_the_workers(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, site) = live().await?;
+    let mut remote = support::FakeRemote::new();
+    let pause = remote.pause("site.restart");
+    let connections = remote.connections.clone();
+    let runner = remote.install(&app);
+    runner.on_key("site.restart", FakeResponse::ok().stdout("active"));
+    let mut restart = Box::pin(
+        app.post(format!("/sites/{}/restart", site.public_id))
+            .acting_as(&owner)
+            .json(json!({}))
+            .into_future(),
+    );
+    let workers = async {
+        pause.started.notified().await;
+        pause.resume.notify_one();
+        pause.started.notified().await;
+    };
+    tokio::select! {
+        _ = &mut restart => panic!("the workers did not pause"),
+        () = workers => {}
+    }
+    let job = save(&app, &owner, &site, false).await?;
+    let mut saving = Box::pin(app.job(job).into_future());
+    let connected = || connections.load(std::sync::atomic::Ordering::Relaxed);
+    let before = connected();
+    while connected() == before {
+        tokio::select! {
+            biased;
+            _ = &mut saving => panic!("the save finished before the workers restarted"),
+            () = tokio::task::yield_now() => {}
+        }
+    }
+    pause.resume.notify_one();
+    let (both, saved) = tokio::join!(restart, saving);
+    both.assert_redirect();
+    saved.assert_succeeded();
+    assert_eq!(
+        runner.keys(),
+        ["site.restart", "site.restart", "site.app_key", "site.env"]
+    );
+    assert_eq!(Site::find_or_fail(site.id).await?.environment_status(), Some("saved"));
+    Ok(())
+}
+
+async fn change_database(app: &Application, owner: &User, site: &Site) -> laravel::Result<PushEnvironment> {
+    app.post(format!("/sites/{}/environment", site.public_id))
+        .signed_in_as(owner)
+        .json(json!({"key": "DATABASE_URL", "value": NEW_URL}))
+        .await
+        .assert_redirect();
+    support::environment_job(site).await
+}
+
+async fn can_restart(site: &Site) -> laravel::Result<bool> {
+    let turn = laravel::cache::lock(&format!("site:restart:{}", site.id), 4.minutes())?;
+    if !turn.acquire().await? {
+        return Ok(false);
+    }
+    turn.release().await?;
+    Ok(true)
+}
+
+struct WriteError(FakeRunner, fn() -> RunnerError);
+
+#[async_trait::async_trait]
+impl Runner for WriteError {
+    async fn run(&self, command: &RemoteCommand) -> Result<RunningCommand, RunnerError> {
+        let answer = self.0.run(command).await?;
+        if command.key == "site.env" {
+            return Err((self.1)());
+        }
+        Ok(answer)
+    }
+}
+
+#[laravel::test(app = support::single_health_attempt)]
+async fn a_failed_first_write_closes_the_switch_only_if_the_file_is_unchanged(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let lost: fn() -> RunnerError = || RunnerError::Lost;
+    for (case, answer, open, restart) in [
+        ("timeout", Ok(FakeResponse::exit(124)), true, false),
+        ("connection lost", Ok(FakeResponse::exit(255)), true, false),
+        ("runner lost", Err(lost), true, false),
+        (
+            "runner timeout",
+            Err(|| RunnerError::Timeout(std::time::Duration::from_secs(60))),
+            true,
+            false,
+        ),
+        ("rename failed", Ok(FakeResponse::exit(1).stderr(NEW_URL)), true, true),
+        (
+            "unchanged",
+            Ok(FakeResponse::exit(1).stderr(ENV_UNCHANGED)),
+            false,
+            true,
+        ),
+        (
+            "incomplete",
+            Ok(FakeResponse::exit(4).stderr(ENV_NOT_REPLACED)),
+            false,
+            true,
+        ),
+        ("never ran", Err(|| RunnerError::Refused(NEW_URL.into())), false, true),
+    ] {
+        let site = live_with_remote_database(&team).await?;
+        let mut remote = support::FakeRemote::new();
+        match answer {
+            Ok(response) => {
+                remote.runner.on_key("site.env", response);
+            }
+            Err(error) => remote.custom_runner = Some(std::sync::Arc::new(WriteError(remote.runner(), error))),
+        }
+        let runner = remote.install(&app);
+        let job = change_database(&app, &owner, &site).await?;
+        Box::pin(app.job(job).into_future()).await.assert_succeeded();
+        assert_eq!(runner.keys(), ["site.app_key", "site.env"], "{case}");
+        assert!(stdin(&runner.history()[1]).contains(NEW_URL));
+        let failed = Site::find_or_fail(site.id).await?;
+        assert_eq!(failed.database_switch_open, open, "{case}");
+        assert!(failed.pending_database_url.is_some());
+        assert_eq!(failed.database_server_id, site.database_server_id);
+        assert_eq!(
+            failed.environment_changes.iter().any(|key| key == "DATABASE_URL"),
+            open,
+            "{case}"
+        );
+        let reason = failed.environment_error.unwrap();
+        assert!(!reason.contains(NEW_URL), "{case}");
+        assert_eq!(can_restart(&site).await?, restart, "{case}");
+
+        // The retry may go back only if the first write left the file alone.
+        if !restart {
+            app.travel(2.minutes());
+        }
+        let runner = support::FakeRemote::new()
+            .with_health(FakeHealthChecker::always(500))
+            .install(&app);
+        app.post(format!("/sites/{}/environment/apply", site.public_id))
+            .acting_as(&owner)
+            .await
+            .assert_redirect();
+        Box::pin(app.job(support::environment_job(&site).await?).into_future())
+            .await
+            .assert_succeeded();
+        assert!(runner.keys().iter().any(|key| key == "site.restart"), "{case}");
+        let restored = runner
+            .history()
+            .iter()
+            .any(|command| command.key == "site.env" && stdin(command).contains(support::DATABASE_URL));
+        assert_eq!(restored, !open, "{case}");
+        assert_eq!(Site::find_or_fail(site.id).await?.database_switch_open, open, "{case}");
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_lost_write_leaves_the_database_change_open_for_retry(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let site = live_with_remote_database(&team).await?;
+    let runner = support::FakeRemote::new().install(&app);
+    runner.on(
+        |command| command.key == "site.env" && stdin(command).contains(NEW_URL),
+        FakeResponse::exit(255).stderr(NEW_URL),
+    );
+    let job = change_database(&app, &owner, &site).await?;
+    Box::pin(app.job(job).into_future()).await.assert_succeeded();
+    assert_eq!(runner.keys(), ["site.app_key", "site.env"]);
+    assert!(stdin(&runner.history()[1]).contains(NEW_URL));
+    let failed = Site::find_or_fail(site.id).await?;
+    assert!(failed.database_switch_open && failed.pending_database_url.is_some());
+    assert_eq!(failed.database_server_id, site.database_server_id);
+    assert!(failed.environment_changes.iter().any(|key| key == "DATABASE_URL"));
+    let reason = failed.environment_error.unwrap();
+    assert!(reason.contains("may already") && reason.contains("Retry") && !reason.contains(NEW_URL));
+    assert!(!can_restart(&site).await?);
+
+    app.travel(2.minutes());
+    let runner = support::FakeRemote::new().install(&app);
+    app.post(format!("/sites/{}/environment/apply", site.public_id))
+        .acting_as(&owner)
+        .await
+        .assert_redirect();
+    Box::pin(app.job(support::environment_job(&site).await?).into_future())
+        .await
+        .assert_succeeded();
+    assert!(runner.keys().contains(&"database.revoke".to_owned()));
+    let saved = Site::find_or_fail(site.id).await?;
+    assert!(saved.environment_error.is_none() && !saved.database_switch_open);
+    assert!(saved.pending_database_url.is_none());
+    assert!(saved.environment.as_deref().unwrap().contains(NEW_URL));
+    Ok(())
+}
+
+#[laravel::test(app = support::single_health_attempt)]
+async fn losing_the_write_on_the_way_back_keeps_the_turn_and_the_switch_open(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let site = live_with_remote_database(&team).await?;
+    let runner = support::FakeRemote::new()
+        .with_health(FakeHealthChecker::always(500))
+        .install(&app);
+    runner.on(
+        |command| command.key == "site.env" && stdin(command).contains(support::DATABASE_URL),
+        FakeResponse::exit(255),
+    );
+    let job = change_database(&app, &owner, &site).await?;
+    Box::pin(app.job(job).into_future()).await.assert_succeeded();
+    assert_eq!(
+        runner.keys(),
+        [
+            "site.app_key",
+            "site.env",
+            "site.restart",
+            "site.app_key",
+            "site.env",
+            "site.status"
+        ]
+    );
+    let failed = Site::find_or_fail(site.id).await?;
+    assert!(failed.database_switch_open && failed.pending_database_url.is_some());
+    assert_eq!(failed.environment_changes.0, ["DATABASE_URL"]);
+    assert!(!can_restart(&site).await?);
+    Ok(())
+}
+
+#[laravel::test(app = support::single_health_attempt)]
+async fn restoring_the_old_database_waits_for_a_new_turn(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (owner, team) = support::owner().await?;
+    let site = live_with_remote_database(&team).await?;
+    let mut remote = support::FakeRemote::new().with_health(FakeHealthChecker::always(500));
+    let pause = remote.pause("site.restart");
+    let runner = remote.install(&app);
+    let job = change_database(&app, &owner, &site).await?;
+    let mut attempt = Box::pin(app.job(job).into_future());
+    tokio::select! {
+        _ = &mut attempt => panic!("the first restart did not pause"),
+        () = pause.started.notified() => {}
+    }
+    app.travel(9.minutes());
+    let other = laravel::cache::lock(&format!("site:restart:{}", site.id), 4.minutes())?;
+    assert!(other.acquire().await?);
+    pause.resume.notify_one();
+    tokio::select! {
+        biased;
+        _ = &mut attempt => panic!("the job ended during another restart"),
+        () = tokio::task::yield_now() => {}
+    }
+    assert_eq!(runner.keys(), ["site.app_key", "site.env", "site.restart"]);
+    other.release().await?;
+    tokio::select! {
+        _ = &mut attempt => panic!("the restart with the old address did not pause"),
+        () = pause.started.notified() => {}
+    }
+    assert!(!other.acquire().await?, "the second restart must hold the turn");
+    assert!(stdin(&runner.history()[4]).contains(support::DATABASE_URL));
+    pause.resume.notify_one();
+    attempt.await.assert_succeeded();
+    assert!(other.acquire().await?, "the new turn was not given back");
+    assert!(!Site::find_or_fail(site.id).await?.database_switch_open);
+    Ok(())
+}
+
+#[laravel::test]
 async fn an_update_says_when_nobody_knows_whether_the_app_restarted(app: Application) -> laravel::Result<()> {
     let _queue = queue::fake();
     let runner = support::FakeRemote::new().install(&app);
@@ -540,28 +812,36 @@ async fn save_and_restart_can_finish_while_the_polling_worker_is_stuck(app: Appl
 #[laravel::test]
 async fn a_connection_that_breaks_while_saving_says_what_happened_to_the_file(app: Application) -> laravel::Result<()> {
     let _queue = queue::fake();
-    for (answer, told) in [
+    for (answer, told, can_start) in [
         (
-            FakeResponse::exit(4).stderr(sokmo_engine::ENV_NOT_REPLACED),
+            FakeResponse::exit(4).stderr(ENV_NOT_REPLACED),
             "The connection broke while saving. The old .env is still in place.",
+            true,
         ),
         (
             FakeResponse::exit(255).stderr("client_loop: send disconnect: Broken pipe"),
             "The connection to the server broke while saving.",
+            false,
         ),
+        (FakeResponse::exit(124), "Could not write shared/.env.", false),
         (
             FakeResponse::exit(1).stderr(support::SECRET),
             "Could not write shared/.env.",
+            true,
         ),
     ] {
-        let runner = support::FakeRemote::new().install(&app);
-        runner.on_key("site.env", answer);
-        let (owner, site) = live().await?;
-        app.job(save(&app, &owner, &site, false).await?)
-            .await
-            .assert_succeeded();
-        let error = Site::find_or_fail(site.id).await?.environment_error.unwrap();
-        assert!(error.starts_with(told), "{error}");
+        for restart in [false, true] {
+            let runner = support::FakeRemote::new().install(&app);
+            runner.on_key("site.env", answer.clone());
+            let (owner, site) = live().await?;
+            app.job(save(&app, &owner, &site, restart).await?)
+                .await
+                .assert_succeeded();
+            let error = Site::find_or_fail(site.id).await?.environment_error.unwrap();
+            assert!(error.starts_with(told), "{error}");
+            assert_eq!(runner.keys(), ["site.app_key", "site.env"]);
+            assert_eq!(can_restart(&site).await?, can_start, "{answer:?}, restart={restart}");
+        }
     }
     Ok(())
 }

@@ -14,6 +14,7 @@ use laravel::model::update;
 use laravel::queue;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
+use laravel::time::ToSpan;
 use serde_json::Value;
 use sokmo_engine::{FakeHealth, FakeHealthChecker, FakeResponse, FakeRunner};
 
@@ -982,6 +983,7 @@ async fn an_answer_that_got_lost_ends_the_permission(app: Application) -> larave
         assert!(written(&runner).unwrap().contains(ENTERED), "{kind}");
         assert_eq!(site.environment_status(), Some("failed"), "{kind}");
 
+        app.travel(2.minutes());
         let other = json!({"key": "APP_TIMEZONE", "value": "UTC", "restart": false});
         save(&app, &user, &site, other).await.assert_redirect();
         let runner = server(&app);

@@ -261,7 +261,7 @@ pub struct FakeRemote {
     pub tried: std::sync::Arc<std::sync::Mutex<Vec<std::net::IpAddr>>>,
     pub connections: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     pub asked: std::sync::Arc<std::sync::Mutex<Vec<Asked>>>,
-    paused: Option<std::sync::Arc<PausedCommand>>,
+    pub custom_runner: Option<Arc<dyn sokmo_engine::Runner>>,
 }
 
 impl FakeRemote {
@@ -278,7 +278,7 @@ impl FakeRemote {
             tried: Default::default(),
             connections: Default::default(),
             asked: Default::default(),
-            paused: None,
+            custom_runner: None,
         }
     }
 
@@ -289,7 +289,7 @@ impl FakeRemote {
             started: tokio::sync::Notify::new(),
             resume: tokio::sync::Notify::new(),
         });
-        self.paused = Some(paused.clone());
+        self.custom_runner = Some(paused.clone());
         paused
     }
 
@@ -331,7 +331,7 @@ impl app::services::remote::Remote for FakeRemote {
         self.connections.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let asked = (server.ip_address.to_string(), server.ssh_port, server.host_key.clone());
         self.asked.lock().unwrap().push(asked);
-        if self.paused.is_some() {
+        if self.custom_runner.is_some() {
             assert!(!laravel::db::in_transaction()?, "SSH connection inside a transaction");
         }
         if let Some(delay) = self.connect_delay {
@@ -353,7 +353,7 @@ impl app::services::remote::Remote for FakeRemote {
             web_server: server.web_server.engine(),
         };
 
-        let runner: std::sync::Arc<dyn sokmo_engine::Runner> = match &self.paused {
+        let runner: std::sync::Arc<dyn sokmo_engine::Runner> = match &self.custom_runner {
             Some(command) => command.clone(),
             None if self.rebuilt == Some(server.id) => std::sync::Arc::new(Rebuilt(target.host.clone())),
             None => std::sync::Arc::new(self.runner.clone()),

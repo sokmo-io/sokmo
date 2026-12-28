@@ -79,6 +79,7 @@ struct NoAnswer;
 pub(crate) struct Turn {
     lock: cache::Lock,
     lost: bool,
+    lost_write: bool,
 }
 
 impl Turn {
@@ -86,6 +87,9 @@ impl Turn {
     const MINUTES: i64 = 8;
     /// What a job waits for the restart of somebody else.
     const WAIT: Duration = Duration::from_secs(4 * 60);
+    /// A write of `.env` without an answer waits up to 50 seconds for another one, and is done a moment later. Shorter
+    /// than `WAIT`, so that the next job gets its turn.
+    const AFTER_LOST_WRITE: i64 = 90;
 
     // Not `Lock::get`: it gives the lock back when the request ends early, and the server is still busy then.
     async fn take(site: &Site) -> laravel::Result<Self> {
@@ -93,7 +97,11 @@ impl Turn {
         if !lock.acquire().await? {
             return Err(RestartBusy.into());
         }
-        Ok(Self { lock, lost: false })
+        Ok(Self {
+            lock,
+            lost: false,
+            lost_write: false,
+        })
     }
 
     /// For a job, which has the time to wait.
@@ -112,6 +120,11 @@ impl Turn {
     /// Before each further restart in the same turn. `false`: it is over, and may be with somebody else.
     pub(crate) async fn keep(&self) -> bool {
         self.lock.refresh_for(Self::MINUTES.minutes()).await.unwrap_or(false)
+    }
+
+    /// Surely over. A cache that does not answer says nothing, and this turn lasts for minutes.
+    pub(crate) async fn is_over(&self) -> bool {
+        matches!(self.lock.refresh_for(Self::MINUTES.minutes()).await, Ok(false))
     }
 
     pub(crate) async fn run(&mut self, runner: &dyn Runner, command: &RemoteCommand) -> laravel::Result<Captured> {
@@ -136,6 +149,11 @@ impl Turn {
         }
     }
 
+    /// `.env` can still change on the server, so nothing restarts for a moment.
+    pub(crate) fn lose_write(&mut self) {
+        self.lost_write = true;
+    }
+
     /// The last restart ended without an answer, or an earlier one of this turn did.
     pub(crate) fn lost(&self) -> bool {
         self.lost
@@ -144,6 +162,9 @@ impl Turn {
     /// Without an answer, the turn ends by itself. What was done counts, also when the lock stays.
     pub(crate) async fn give_back(self) {
         if self.lost {
+            return;
+        }
+        if self.lost_write && self.lock.refresh_for(Self::AFTER_LOST_WRITE.seconds()).await.is_ok() {
             return;
         }
         if let Err(error) = self.lock.release().await {
