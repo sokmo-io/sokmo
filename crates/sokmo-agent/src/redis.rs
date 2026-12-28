@@ -239,7 +239,7 @@ fn status(host: &impl Host, records: &[Record], id: u64, question: Option<&Redis
     };
     let socket = redis::socket(site.slug());
     let cache = question.and_then(|question| question.cache_database);
-    let queues = jobs::by_queue(host, &socket, record.uid, cache, JOBS).ok();
+    let queues = jobs::by_queue(host, &socket, record.uid, jobs::For::Status { cache }, JOBS).ok();
     Ok(RedisStatus {
         running: true,
         version: Some(told.version),

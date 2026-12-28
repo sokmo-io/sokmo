@@ -934,5 +934,7 @@ pub(crate) fn reconcile(
         }
         Ok(())
     };
-    install_site(host, record, &mut updated, &files, legacy.as_deref(), apply, undo)
+    crate::excess::end_before(host, &site, || {
+        install_site(host, record, &mut updated, &files, legacy.as_deref(), apply, undo)
+    })
 }

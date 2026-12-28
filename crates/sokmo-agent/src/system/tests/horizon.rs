@@ -138,3 +138,67 @@ fn a_change_to_horizon_can_be_cut_off_anywhere() -> Result<()> {
     }
     Ok(())
 }
+
+/// Where the first call with this is.
+fn place(host: &Machine, call: &str) -> usize {
+    let calls = host.calls.borrow();
+    let found = calls.iter().position(|one| one.contains(call));
+    found.unwrap_or_else(|| panic!("no {call} in {calls:#?}"))
+}
+
+/// The agent can be killed at any moment, and anybody can let systemd load the file then. The first worker would
+/// start again as Horizon beside the others.
+#[test]
+fn the_other_workers_end_before_the_file_changes() -> Result<()> {
+    let (stop, file) = (
+        "stop app-1-worker@2.service",
+        "write /etc/systemd/system/app-1-worker@.service",
+    );
+    let host = server()?;
+    crate::apply(&host, wanted(false), &[])?;
+    host.calls.take();
+    crate::apply(&host, wanted(true), &host.records()?)?;
+    assert!(place(&host, stop) < place(&host, file));
+
+    // An older agent was here, and the newer one configures the server.
+    let old = registry::Record::decode(&host.config(&registry::path(1))?.unwrap(), None)?;
+    let beside = host.config(&registry::horizon_path(1))?;
+    configure_server(&host, ProvisionRole::App, Ok((vec![old], None)));
+    host.install(&registry::horizon_path(1), beside.as_deref())?;
+    host.calls.take();
+    configure_server(&host, ProvisionRole::App, Ok((host.records()?, None)));
+    assert!(place(&host, stop) < place(&host, file));
+    assert!(unit(&host).contains(" horizon; fi; "));
+    Ok(())
+}
+
+#[test]
+fn a_change_to_horizon_that_fails_brings_the_other_workers_back() -> Result<()> {
+    let host = server()?;
+    crate::apply(&host, wanted(false), &[])?;
+    let before = unit(&host);
+    for fails in ["stop app-1-worker@2.service", "disable --now app-1-worker@2.service"] {
+        host.calls.take();
+        host.reject.set(fails);
+        assert!(crate::apply(&host, wanted(true), &host.records()?).is_err());
+        host.reject.set("");
+        assert_eq!(unit(&host), before);
+        assert!(!host.records()?[0].site.horizon);
+        let failed = place(&host, fails);
+        assert!(failed < place(&host, "enable app-1-worker@2.service"));
+        assert!(failed < place(&host, "start app-1-worker@2.service"));
+    }
+    Ok(())
+}
+
+#[test]
+fn another_site_with_the_same_number_does_not_get_horizon() -> Result<()> {
+    let host = server()?;
+    crate::apply(&host, wanted(true), &[])?;
+    // An older agent removed the site, and an older copy of the panel gave its number again.
+    host.install(&registry::horizon_path(1), Some("owner-2"))?;
+    assert!(!host.records()?[0].site.horizon && !registry::one(&host, 1)?.unwrap().site.horizon);
+    crate::apply(&host, wanted(true), &host.records()?)?;
+    assert!(host.records()?[0].site.horizon);
+    Ok(())
+}

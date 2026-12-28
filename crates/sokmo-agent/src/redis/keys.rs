@@ -35,7 +35,7 @@ pub fn others(
     let ask = |commands: &[&[&str]]| host.redis(socket, owner, commands, left(give_up)?);
     let info = ask(&[&["INFO", "keyspace"]]).ok()?;
     let mut others = OtherKeys { count: 0, whole: true };
-    for database in databases(info.first()?.text().ok()?) {
+    for (database, keys) in databases(info.first()?.text().ok()?) {
         if question.cache_database == Some(database) {
             continue;
         }
@@ -47,7 +47,8 @@ pub fn others(
                 found.add(key)
             }
         });
-        others.count += u64::try_from(found.sums.len()).unwrap_or(u64::MAX);
+        // The app can give a key another name during the look.
+        others.count += u64::try_from(found.sums.len()).unwrap_or(u64::MAX).min(keys);
         if seen.is_err() {
             others.whole = false;
             break;
@@ -81,12 +82,13 @@ impl Names {
     }
 }
 
-/// `db0:keys=5,expires=0,avg_ttl=0`
-pub fn databases(info: &str) -> Vec<u16> {
-    let lines = info.lines();
-    lines
-        .filter_map(|line| line.strip_prefix("db")?.split(':').next()?.parse().ok())
-        .collect()
+/// The number of each database and how many keys it has, from `db0:keys=5,expires=0,avg_ttl=0`.
+pub fn databases(info: &str) -> Vec<(u16, u64)> {
+    let lines = info.lines().filter_map(|line| {
+        let (number, rest) = line.strip_prefix("db")?.split_once(":keys=")?;
+        Some((number.parse().ok()?, rest.split(',').next()?.parse().ok()?))
+    });
+    lines.collect()
 }
 
 fn each_key(

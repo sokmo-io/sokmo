@@ -4,7 +4,7 @@ Accepted, 2026-12-28 ([#49](https://github.com/sokmo-io/sokmo/issues/49)). For a
 
 ## The choice
 
-**Horizon runs in the unit of the site's first worker**, `<site>-worker@1.service`. Only the command in it changes. The other workers of the site stop first and stay off. So systemd itself makes sure that a site never has both, and everything that knows the workers goes on as it is: a deploy, a new environment, an update of PHP or Redis, the log, the diagnosis, the removal, and the order in which a server stops.
+**Horizon runs in the unit of the site's first worker**, `<site>-worker@1.service`. Only the command in it changes. The other workers of the site stop before the file of the unit changes, and stay off. So a site never has both, also when the agent is killed in the middle. If the change fails, they start again. Everything that knows the workers goes on as it is: a deploy, a new environment, an update of PHP or Redis, the log, the diagnosis, the removal, and the order in which a server stops.
 
 **Only the first worker can start Horizon.** All workers of a site share one file. After a power cut between the new file and the end of the others, systemd would start each of them with it. So the file has a condition (`ExecCondition`) that passes only for number 1. systemd passes over the others, which is no failure, and the next try turns them off.
 
@@ -12,7 +12,7 @@ Accepted, 2026-12-28 ([#49](https://github.com/sokmo-io/sokmo/issues/49)). For a
 
 **The panel says whether a site has Horizon** (`horizon` in what it sends with the site), for PHP only. Without that word the files of a site are the same as before, to the byte. The panel always sends the whole wish for a site, and its own column for Horizon comes before 0.19.0 goes out, so a request without the word means the usual workers.
 
-**The word stands beside the record**, in `/var/lib/sokmo/sites/<id>.horizon`, as `<id>.arrival` and `<id>.redis` do. An older agent refuses a record with a word that it does not know, and with it every site of the server. After a step back to 0.18.0 the sites work, and a site with Horizon has its usual workers until the newer agent is back.
+**The word stands beside the record**, in `/var/lib/sokmo/sites/<id>.horizon`, as `<id>.arrival` and `<id>.redis` do. An older agent refuses a record with a word that it does not know, and with it every site of the server. After a step back to 0.18.0 the sites work, and from the next restart of its workers on, a site with Horizon has the usual ones until the newer agent is back. The file has the owner of the site in it, so another site that gets the same number later does not get Horizon.
 
 ## How Horizon ends
 

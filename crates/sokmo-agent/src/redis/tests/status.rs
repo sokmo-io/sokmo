@@ -80,19 +80,50 @@ fn a_queue_may_end_like_the_word_before_it() {
     assert_eq!(server.status(1).queues, Some(vec![mine]));
 }
 
+/// `myqueues:notify` is a queue too, and its jobs are in the list that wakes the workers of `myqueues`.
+#[test]
+fn a_job_between_two_marks_is_not_removed() {
+    for size in [3, 25_000] {
+        let server = Server::holding(&[("queues:myqueues:notify", "mixed", size)]);
+        let (result, left) = server.remove(1);
+        assert_eq!(problem(result), JobProblem::RedisInUse);
+        assert_eq!(left, Some(size.unsigned_abs()));
+        let server = Server::holding(&[("queues:myqueues:notify", "wake", size)]);
+        assert_eq!(server.remove(1).1, None);
+        assert!(!server.exists(&registry::redis_path(1)).unwrap());
+    }
+}
+
+#[test]
+fn the_word_of_the_app_is_not_told_as_a_queue() {
+    let server = Server::holding(&[("customer42-queues:delayed", "zset", 2)]);
+    let rest = QueueJobs {
+        later: 2,
+        ..QueueJobs::default()
+    };
+    assert_eq!(server.status(1).queues, Some(vec![rest]));
+}
+
 /// More than one answer of Redis may have.
 #[test]
 fn long_names_that_are_no_queue_keep_nobody_from_a_removal() {
     let long = "x".repeat(2048);
     let names: Vec<_> = (0..10_000).map(|n| format!("queues:{n}:{long}")).collect();
     let mut keys: Vec<_> = names.iter().map(|name| (name.as_str(), "string", 1)).collect();
-    let server = Server::holding(&keys);
-    assert_eq!(server.status(1).jobs, Some(0));
-    assert!(server.remove(1).0.is_ok());
-    keys.push(("queues:default", "list", 7));
-    let server = Server::holding(&keys);
-    assert_eq!(server.status(1).jobs, Some(7));
-    assert_eq!(server.remove(1).1, Some(7));
+    for kind in ["string", "zset"] {
+        keys.iter_mut().for_each(|key| key.1 = kind);
+        let server = Server::holding(&keys);
+        assert_eq!(server.status(1).jobs, Some(0));
+        assert!(server.remove(1).0.is_ok());
+        let queue = [
+            ("queues:a", "list", 4),
+            ("queues:a:delayed", "zset", 2),
+            ("queues:a:reserved", "zset", 1),
+        ];
+        let server = Server::holding(&[&keys[..], &queue].concat());
+        assert_eq!(server.status(1).jobs, Some(7));
+        assert_eq!(server.remove(1).1, Some(7));
+    }
 }
 
 #[test]
@@ -147,6 +178,16 @@ fn only_what_nobody_knows_is_another_key() {
     // Time is up after the first of two looks.
     server.slow.set(true);
     assert_eq!(server.others(&RedisQuestion::default()), others(1, false));
+}
+
+#[test]
+fn there_are_never_more_other_keys_than_keys() {
+    let server = Server::holding(&[("cart", "text", 1), ("price", "text", 1), ("visits", "text", 1)]);
+    // The app gives them other names during the look.
+    server.again.set(true);
+    server.renames.set(true);
+    let three = OtherKeys { count: 3, whole: true };
+    assert_eq!(server.others(&RedisQuestion::default()), Some(three));
 }
 
 #[test]

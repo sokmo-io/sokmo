@@ -324,7 +324,7 @@ fn postgres_receives_only_checked_sql_over_stdin() {
 fn downsizing_batches_all_stops_and_budgets_for_the_restart() {
     let host = FakeHost::default();
     let site = spec(1).target().unwrap();
-    stop_excess(&host, &site).unwrap();
+    crate::excess::stop(&host, &site).unwrap();
     let calls = host.0.borrow();
     let stops: Vec<_> = calls.iter().filter(|c| c.contains("disable --now")).collect();
     assert_eq!(stops.len(), 1);
@@ -338,7 +338,7 @@ fn downsizing_batches_all_stops_and_budgets_for_the_restart() {
         php: Some(sokmo_engine::php::PhpVersion::V8_5),
         ..spec(1)
     };
-    stop_excess(&host, &horizon.target().unwrap()).unwrap();
+    crate::excess::stop(&host, &horizon.target().unwrap()).unwrap();
     let calls = host.0.borrow();
     let stop = calls.iter().find(|c| c.contains("disable --now")).unwrap();
     assert!(stop.contains("app-1-worker@2.service app-1-worker@3.service") && !stop.contains("@1."));

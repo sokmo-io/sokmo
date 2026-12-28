@@ -15,27 +15,35 @@ use crate::host::Host;
 /// How many keys Redis looks at before it serves the app again. That takes about a millisecond.
 const LOOKS_AT: &str = "10000";
 
+/// How many entries of one list Redis tells at once.
+const ENTRIES: usize = 10_000;
+
+/// What a count is for.
+#[derive(Clone, Copy)]
+pub enum For {
+    /// People read it. Nobody looks into the database that has only the cache, which is often the largest.
+    Status { cache: Option<u16> },
+    /// Without a job all of it goes. So what is not sure counts as a job.
+    Removal,
+}
+
 /// The jobs of all these queues.
 pub fn all(queues: &[QueueJobs]) -> u64 {
     queues.iter().map(QueueJobs::jobs).fold(0, u64::saturating_add)
 }
 
 /// Those with the most jobs first. The names come from the app, so one that no worker could look at is not told.
-/// Nobody looks into the database that has only the `cache`, which is often the largest.
-pub fn by_queue(
-    host: &impl Host,
-    socket: &str,
-    owner: u32,
-    cache: Option<u16>,
-    limit: Duration,
-) -> Result<Vec<QueueJobs>> {
+pub fn by_queue(host: &impl Host, socket: &str, owner: u32, what: For, limit: Duration) -> Result<Vec<QueueJobs>> {
     let give_up = Instant::now() + limit;
     let ask = |commands: &[&[&str]]| host.redis(socket, owner, commands, left(give_up)?);
     let info = ask(&[&["INFO", "keyspace"]])?;
     let info = info.first().context("No answer")?.text()?;
-    let databases = super::keys::databases(info)
-        .into_iter()
-        .filter(|number| cache != Some(*number));
+    let (cache, sure) = match what {
+        For::Status { cache } => (cache, false),
+        For::Removal => (None, true),
+    };
+    let databases = super::keys::databases(info).into_iter().map(|(number, _)| number);
+    let databases = databases.filter(|number| cache != Some(*number));
     let mut queues: BTreeMap<Option<String>, QueueJobs> = BTreeMap::new();
     for database in databases.map(|number| number.to_string()) {
         let choose: &[&str] = &["SELECT", &database];
@@ -44,7 +52,7 @@ pub fn by_queue(
         for some in names.iter().map(String::as_str).collect::<Vec<_>>().chunks(1000) {
             for (key, kind) in some.iter().zip(of_each(&ask, choose, "TYPE", some)?) {
                 let kind = kind.text()?.to_owned();
-                if has_jobs(key, &kind) && !(kind == "list" && only_wakes(&ask, choose, key)?) {
+                if has_jobs(key, &kind) && !(kind == "list" && only_wakes(&ask, choose, key, sure)?) {
                     keys.push((*key, kind));
                 }
             }
@@ -71,13 +79,17 @@ const MOST: usize = 16 * 1024 * 1024;
 fn names(ask: &impl Fn(&[&[&str]]) -> Result<Vec<Reply>>, choose: &[&str]) -> Result<BTreeSet<String>> {
     // One look at a million names is quicker than one for each type, and most often it does.
     let mut keys = BTreeSet::new();
-    if look(ask, choose, LOOKS_AT, None, &mut keys).is_ok() {
+    if look(ask, choose, ["*queues:*", "COUNT", LOOKS_AT], None, &mut keys).is_ok() {
         return Ok(keys);
     }
     // The app has many long names that are no queue. Then Redis leaves them out itself, in smaller steps.
     keys.clear();
-    for kind in ["list", "zset"] {
-        look(ask, choose, "1000", Some(kind), &mut keys)?;
+    for (names, kind) in [
+        ("*queues:*", "list"),
+        ("*queues:*delayed", "zset"),
+        ("*queues:*reserved", "zset"),
+    ] {
+        look(ask, choose, [names, "COUNT", "1000"], Some(kind), &mut keys)?;
     }
     Ok(keys)
 }
@@ -86,14 +98,14 @@ fn names(ask: &impl Fn(&[&[&str]]) -> Result<Vec<Reply>>, choose: &[&str]) -> Re
 fn look(
     ask: &impl Fn(&[&[&str]]) -> Result<Vec<Reply>>,
     choose: &[&str],
-    count: &str,
+    [names, count, looks_at]: [&str; 3],
     kind: Option<&str>,
     keys: &mut BTreeSet<String>,
 ) -> Result<()> {
     let mut cursor = "0".to_owned();
     let mut size = 0;
     loop {
-        let mut words = vec!["SCAN", &cursor, "MATCH", "*queues:*", "COUNT", count];
+        let mut words = vec!["SCAN", &cursor, "MATCH", names, count, looks_at];
         words.extend(kind.map(|kind| ["TYPE", kind]).into_iter().flatten());
         let answer = ask(&[choose, &words])?;
         let Some(Reply::List(parts)) = answer.get(1) else {
@@ -129,14 +141,35 @@ fn of_each(
     Ok(answers.split_off(1))
 }
 
-/// Whether this list has no jobs and only wakes the workers.
-fn only_wakes(ask: &impl Fn(&[&[&str]]) -> Result<Vec<Reply>>, choose: &[&str], key: &str) -> Result<bool> {
+/// Whether this list has no jobs and only wakes the workers. With `sure`, after a look at all of it.
+fn only_wakes(ask: &impl Fn(&[&[&str]]) -> Result<Vec<Reply>>, choose: &[&str], key: &str, sure: bool) -> Result<bool> {
     if !may_wake(key) {
         return Ok(false);
     }
     let ends = ask(&[choose, &["LINDEX", key, "0"], &["LINDEX", key, "-1"]])?;
     // A job is JSON.
-    Ok(ends.iter().skip(1).all(|end| *end == Reply::Text("1".into())))
+    let wakes = |entry: &Reply| *entry == Reply::Text("1".into());
+    if !ends.iter().skip(1).all(wakes) {
+        return Ok(false);
+    }
+    // Jobs of a queue with such a name can stand between two that only wake.
+    for first in (0..).step_by(ENTRIES).take_while(|_| sure) {
+        let (from, to) = (first.to_string(), (first + ENTRIES - 1).to_string());
+        // Entries that are too long for an answer are no marks.
+        let Ok(answer) = ask(&[choose, &["LRANGE", key, &from, &to]]) else {
+            return Ok(false);
+        };
+        let Some(Reply::List(entries)) = answer.get(1) else {
+            bail!("Redis gave no list")
+        };
+        if !entries.iter().all(wakes) {
+            return Ok(false);
+        }
+        if entries.len() < ENTRIES {
+            break;
+        }
+    }
+    Ok(true)
 }
 
 fn add(queues: &mut BTreeMap<Option<String>, QueueJobs>, key: &str, kind: &str, jobs: u64) {
@@ -148,8 +181,9 @@ fn add(queues: &mut BTreeMap<Option<String>, QueueJobs>, key: &str, kind: &str, 
             None => (key.strip_suffix(":reserved").unwrap_or(key), Some(false)),
         },
     };
-    let name = key.rsplit_once("queues:").map_or(key, |(_, name)| name);
-    let queue = queues.entry(is_queue_name(name).then(|| name.to_owned())).or_default();
+    let name = key.rsplit_once("queues:").map(|(_, name)| name);
+    let name = name.filter(|name| is_queue_name(name)).map(str::to_owned);
+    let queue = queues.entry(name).or_default();
     let count = match later {
         None => &mut queue.waiting,
         Some(true) => &mut queue.later,

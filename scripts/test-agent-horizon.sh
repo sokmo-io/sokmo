@@ -403,17 +403,35 @@ to_usual() {
     check "a panel that knows it" apply 3 false
     once "the change"
 }
-cut_off() { # the agent ends after the new template and before it turns workers 2 and 3 off. So would a power cut
-    local writer end=$((SECONDS + 60))
-    echo "== The agent ends in the middle of the change to Horizon"
-    apply 3 false
-    agent unit 71 start all </dev/null >/dev/null
+kill_the_change() { # the agent ends after the new template and before it turns workers 2 and 3 off
+    local writer end=$((SECONDS + 200))
     under_load
     apply 3 true >/dev/null 2>&1 &
     writer=$!
     until grep -q horizon "$units/acme-worker@.service" || ((SECONDS > end)); do :; done
     pkill -KILL -f "^$program site apply" || true
     wait "$writer" || true
+}
+usual_workers() { [[ $(pgrep -u acme -cf '^/usr/bin/php[0-9.]+ .*artisan queue:work') == "$1" ]]; }
+interrupted() {
+    echo "== The agent is killed in the middle of the change to Horizon, and the server stays up"
+    kill_the_change
+    systemctl daemon-reload # As a change of another site does.
+    kill -TERM "$(property MainPID $worker)" # As it ends by itself every hour.
+    check "the first worker starts again as Horizon" wait_for 60 pgrep -u acme -f 'artisan horizon$'
+    check "with no usual worker beside it" usual_workers 0
+    once "the kill of the agent"
+    check "the next try goes on" apply 3 true
+    check "Horizon runs" wait_for 20 runs horizon
+    same "workers 2 and 3 are off now" "$(systemctl is-enabled 'acme-worker@2.service' 'acme-worker@3.service' | tr '\n' ' ')" "disabled disabled "
+    check "the usual workers again" apply 3 false
+    check "three of them run" wait_for 20 usual_workers 3
+}
+cut_off() { # as a power cut would
+    echo "== The agent ends in the middle of the change to Horizon"
+    apply 3 false
+    agent unit 71 start all </dev/null >/dev/null
+    kill_the_change
     check "the template has Horizon" grep -q horizon "$units/acme-worker@.service"
     same "workers 2 and 3 are still on" "$(systemctl is-enabled 'acme-worker@2.service' 'acme-worker@3.service' | tr '\n' ' ')" "enabled enabled "
 }
@@ -445,10 +463,12 @@ older() { # <program>
     check "Horizon runs" wait_for 20 runs horizon
     cp "$units/acme-worker@.service" "$work/horizon.service"
     check "the older one changes the second site" other_site timeout 600 "$1"
-    check "and restarts the workers of the first" timeout 600 "$1" unit 71 restart workers </dev/null
     check "and is configured" timeout 600 "$1" configure </dev/null
+    check "and restarts the workers of the first" timeout 600 "$1" unit 71 restart workers </dev/null
     check "and reads the job of the newer one" old_job "$1"
     check "with the usual workers" cmp "$units/acme-worker@.service" "$work/before.service"
+    check "three of them run" wait_for 20 usual_workers 3
+    same "and no Horizon" "$(pgrep -u acme -cf 'artisan horizon')" 0
     put 5 0 default
     once "with the older one"
     check "the newer one is configured" agent configure </dev/null
@@ -564,6 +584,7 @@ all)
     watch &
     watcher=$!
     usual
+    interrupted
     to_horizon
     deploys
     new_environment

@@ -304,9 +304,9 @@ impl Host for Machine {
             .map(|text| {
                 let id = registry::Record::decode(text, None)?.site.id;
                 let beside = files.get(&registry::arrival_path(id));
-                let mut record = registry::Record::decode(text, beside.map(String::as_str))?;
-                record.site.horizon = files.contains_key(&registry::horizon_path(id));
-                Ok(record)
+                let record = registry::Record::decode(text, beside.map(String::as_str))?;
+                let beside = files.get(&registry::horizon_path(id));
+                Ok(record.with_horizon(beside.map(String::as_str)))
             })
             .collect()
     }
