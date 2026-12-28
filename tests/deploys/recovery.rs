@@ -1124,11 +1124,18 @@ async fn a_deploy_that_could_not_be_told_is_told_later_and_once(app: Application
         assert_eq!(meta["deployment_id"], json!(deployment.id));
         assert_eq!(meta["step"], "health_check");
         assert!(
-            meta["reason"].as_str().is_some_and(|reason| !reason.is_empty()),
+            meta["reason"]
+                .as_str()
+                .is_some_and(|reason| reason.starts_with("Original failure: ") && reason.contains("500")),
             "{meta}"
         );
         assert_eq!(messages.len(), 2);
         assert!(messages.iter().all(|sent| sent.event == EventType::DeployRolledBack));
+        let text = &messages[0].message.text;
+        assert!(
+            text.contains("the check of the restored release failed. Original failure: "),
+            "{text}"
+        );
     }
     Ok(())
 }

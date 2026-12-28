@@ -21,6 +21,17 @@ const LATE_AFTER_MINUTES: i64 = 2;
 /// An older message helps nobody. The Diary gets its line all the same.
 const LATE_UNTIL_HOURS: i64 = 24;
 
+/// Only a release that went live can have this warning.
+pub(crate) fn failed_after_live_step(deployment: &Deployment, steps: &[DeploymentStep]) -> Option<i16> {
+    if !deployment.has_worked() {
+        return None;
+    }
+    steps
+        .iter()
+        .find(|step| step.key == deployments::AFTER_LIVE.0 && step.status == StepStatus::Failed)
+        .map(|step| step.position)
+}
+
 /// Where a deploy stopped, and why.
 #[derive(Default)]
 pub struct Stopped {
@@ -30,14 +41,19 @@ pub struct Stopped {
 
 impl Stopped {
     /// What the saved steps say about it.
-    fn read(steps: &[DeploymentStep]) -> Self {
+    fn read(deployment: &Deployment, steps: &[DeploymentStep]) -> Self {
         let Some(step) = steps.iter().find(|step| step.status == StepStatus::Failed) else {
             return Self::default();
         };
+        let reason = step_log::last_line(&step.output).map(|line| step_log::explanation(line).unwrap_or(line));
+        // The way back failed too, and this step is not the one.
+        let earlier = deployment.restored_healthy == Some(false);
         Self {
             step: Some(step.key.clone()),
-            reason: step_log::last_line(&step.output)
-                .map(|line| step_log::explanation(line).unwrap_or(line).to_owned()),
+            reason: reason.map(|reason| match earlier {
+                true => format!("Original failure: {reason}"),
+                false => reason.to_owned(),
+            }),
         }
     }
 }
@@ -66,7 +82,7 @@ pub async fn tell(id: u64, stopped: Option<Stopped>) -> laravel::Result<()> {
         let release = Release::find_or_fail(deployment.release_id).await?;
         let steps = deployment.steps().order_by(DeploymentStep::position).get().await?;
         let is_rollback = deployments::is_rollback(&steps);
-        let Stopped { step, reason } = stopped.unwrap_or_else(|| Stopped::read(&steps));
+        let Stopped { step, reason } = stopped.unwrap_or_else(|| Stopped::read(&deployment, &steps));
         create!(AuditLog {
             team_id: deployment.team_id,
             actor_type: ActorType::Sokmo,
@@ -98,6 +114,7 @@ pub async fn tell(id: u64, stopped: Option<Stopped>) -> laravel::Result<()> {
                 is_rollback,
                 step.as_deref(),
                 reason.as_deref(),
+                failed_after_live_step(&deployment, &steps),
             ))
             .await?;
         }

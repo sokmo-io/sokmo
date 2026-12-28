@@ -204,7 +204,7 @@ export const wentLive = ({ status, cause }: Pick<DeploymentRow, 'status' | 'caus
     status === 'succeeded' || cause === 'domain';
 
 /**
- * A deployment's look. A rollback that brought back a release which is failing too is not a
+ * A deployment's look. A rollback that brought back a release whose check fails too is not a
  * calm amber "Rolled back": the site is still down, so it says so in red.
  */
 export function deploymentLook(deployment: {

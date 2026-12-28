@@ -7,6 +7,10 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**Deploy messages say why a release was rolled back or kept.** If the check after a rollback fails, the
+message and site card say so without guessing why. If the command after going live fails, the message and
+the deploy list link to that step ([#926](https://github.com/sokmo-io/sokmo/issues/926)).
+
 **A failed public check names the public address even with an older agent.** The finding says what to check
 when the address gives no answer or stops answering, without blaming the app. If it returns 204, the finding
 explains that a deploy needs a 200. The deploy banner keeps the migration warning beside the finding

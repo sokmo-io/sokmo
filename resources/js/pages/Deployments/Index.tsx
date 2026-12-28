@@ -387,6 +387,14 @@ function DeployRow({ deployment, changed, ...keys }: DeployRowProps) {
                 >
                     {firstLine(deployment.message) || 'Commit message unavailable'}
                 </Link>
+                {deployment.failed_after_live_step != null && (
+                    <Link
+                        href={`/deployments/${deployment.id}#step-${deployment.failed_after_live_step}`}
+                        className="tap-compact relative mt-0.5 block w-fit text-[12px] text-attention-fg underline underline-offset-2"
+                    >
+                        The command after going live failed
+                    </Link>
+                )}
                 <small className="mt-0.5 block font-mono text-[11px] text-fg-subtle [overflow-wrap:anywhere] max-sm:sr-only">
                     <span className="text-fg-2">{deployment.sha}</span> · {site.branch} ·{' '}
                     {byWhom(deployment.trigger, deployment.actor)}

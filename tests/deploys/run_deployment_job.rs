@@ -158,7 +158,7 @@ async fn a_failed_health_check_rolls_the_site_back(app: Application) -> laravel:
     assert!(steps[6].output.contains("answered 500"));
     // The restored release answers 500 too, so the site is down, and the log says so.
     assert!(
-        steps[7].output.contains("the previous release is failing too"),
+        steps[7].output.contains("the check of the restored release failed"),
         "{}",
         steps[7].output
     );

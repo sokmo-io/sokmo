@@ -99,6 +99,21 @@ it('puts the chosen filters in the address, each beside the other', () => {
     expect(get.mock.lastCall?.[1]).toEqual({ site: shop.id });
 });
 
+it('marks the failed command on the deploy that went live and links to its step', () => {
+    show({
+        deployments: [
+            deploy('live', 'succeeded', { serving: true, failed_after_live_step: 9 }),
+            deploy('older', 'succeeded'),
+        ],
+    });
+
+    const warning = document.querySelector('a[href="/deployments/live#step-9"]');
+    expect(warning).not.toBeNull();
+    expect(warning?.textContent).toContain('The command after going live failed');
+    expect(warning?.closest('tr')?.textContent).toContain('Serving');
+    expect(document.querySelectorAll('a[href*="#step-"]')).toHaveLength(1);
+});
+
 it('clears the filters when nothing matches', () => {
     const get = vi.spyOn(router, 'get').mockImplementation(() => {});
     show({ filters: { site: docs.id, result: 'rolled_back' } });

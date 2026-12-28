@@ -193,18 +193,44 @@ async fn a_rolled_back_deploy_says_so(app: Application) -> laravel::Result<()> {
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].event, EventType::DeployRolledBack);
     assert_eq!(sent[0].title, format!("Rolled back {}", site.name));
-    // The previous release answers 500 too, so the site is down: the message says so.
     assert_eq!(sent[0].message.severity, Severity::Danger);
-    assert!(
-        sent[0]
-            .message
-            .text
-            .contains("Rolled back, but the previous release is failing too: the server may be the problem"),
-        "{}",
-        sent[0].message.text
-    );
+    let text = &sent[0].message.text;
+    let failed = "Rolled back, but the check of the restored release failed.";
+    assert!(text.starts_with(failed) && text.contains("answered 500"), "{text}");
     assert!(sent[0].message.text.contains("Started by a push from GitHub"));
 
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_rollback_hides_secrets_before_shortening_the_reason(_app: Application) -> laravel::Result<()> {
+    let (_, team) = support::owner().await?;
+    let (mut site, releases) = support::site_with_releases(&team, 2).await?;
+    support::seed_secrets(&mut site).await?;
+    let mut deployment = support::deployed(&site, &releases[1], DeploymentStatus::RolledBack).await?;
+    update!(deployment {
+        finished_at: laravel::now(),
+        restored_healthy: true
+    })
+    .await?;
+    let channel = slack_channel(&team, "rollbacks", vec![EventType::DeployRolledBack]).await?;
+    let _http = slack_fake();
+
+    let stopped = actions::deploy_news::Stopped {
+        step: Some("health_check".into()),
+        reason: Some(format!(
+            "Connection refused for {} {}",
+            support::SECRET,
+            "x".repeat(500)
+        )),
+    };
+    actions::deploy_news::tell(deployment.id, Some(stopped)).await?;
+    let sent = deliveries(&channel).await?;
+    let text = &sent[0].message.text;
+    assert!(text.contains("Connection refused for [redacted]"));
+    assert!(!text.contains(support::SECRET));
+    assert!(text.contains('…'));
+    assert!(text.contains("The previous release is back"));
     Ok(())
 }
 
@@ -688,7 +714,10 @@ async fn a_server_problem_notification_includes_findings_and_next_steps(app: App
         agent_private_key: keys.private_key
     })
     .await?;
-    runner.on_key("deploy.restart", FakeResponse::exit(1));
+    runner.on_key(
+        "deploy.restart",
+        FakeResponse::exit(1).stderr("the unit would not start"),
+    );
     let report = include_str!("../../crates/sokmo-engine/src/diagnosis/healthy.json").replace("true", "false");
     runner.on_key("site.diagnose", FakeResponse::ok().stdout(report));
     let channel = slack_channel(&team, "failures", vec![EventType::DeployFailed]).await?;
@@ -700,8 +729,9 @@ async fn a_server_problem_notification_includes_findings_and_next_steps(app: App
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].message.severity, Severity::Warning);
     let text = &sent[0].message.text;
+    assert_eq!(text.matches("the unit would not start").count(), 1, "{text}");
     assert!(text.contains("Not rolled back: the server has a problem"));
-    assert!(text.contains("PostgreSQL is not running"));
+    assert_eq!(text.matches("PostgreSQL is not running").count(), 1);
     assert!(text.contains("Start PostgreSQL"));
     Ok(())
 }

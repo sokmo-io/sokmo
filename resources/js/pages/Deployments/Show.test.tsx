@@ -111,6 +111,33 @@ it('has only the first line of the commit as its title, in every state', () => {
     }
 });
 
+it('opens a successful deploy at the command that failed after going live', () => {
+    window.location.hash = '#step-9';
+    try {
+        act(() =>
+            root.render(
+                <DeploymentShow
+                    deployment={{ ...deployment, status: 'succeeded' }}
+                    site={site}
+                    steps={[
+                        { position: 8, key: 'health_check', label: 'Check', status: 'ok', duration_ms: 1 },
+                        { position: 9, key: 'after_live', label: 'Run it', status: 'failed', duration_ms: 1 },
+                    ]}
+                    log={[
+                        { msg: 'Healthy', step_key: 'health_check' } as never,
+                        { msg: 'Command failed', step_key: 'after_live' } as never,
+                    ]}
+                    can_deploy
+                />,
+            ),
+        );
+        expect(window.location.hash).toBe('#L2');
+        expect(document.body.textContent).toContain('Command failed');
+    } finally {
+        window.location.hash = '';
+    }
+});
+
 it('opens the log at a step of the build, which comes before the first one', () => {
     window.location.hash = '#step--2';
     act(() =>

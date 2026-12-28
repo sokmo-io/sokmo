@@ -616,6 +616,10 @@ async fn a_warning_after_going_live_is_on_the_page_of_the_deploy(app: Applicatio
         let warning = "The command after going live failed. The release went live. The log says why.";
         assert_eq!(page["warnings"][0] == warning, warned, "{cause:?}");
         assert_eq!(page["deployment"]["status"], json!(status));
+        let list = props(&app, &user, "/deployments").await;
+        let row = &list["deployments"][0];
+        assert_eq!(row["id"], json!(deployment.public_id));
+        assert_eq!(row["failed_after_live_step"], json!(warned.then_some(last.position)));
     }
     Ok(())
 }

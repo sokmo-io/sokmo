@@ -1,5 +1,7 @@
 //! What a site serves, and how its last deploy went.
 
+use sokmo_engine::deploy::RESTORED_FAILED;
+
 use crate::models::{DeploymentStatus, Site};
 
 pub fn release_sha(site: &Site) -> Option<String> {
@@ -27,9 +29,7 @@ pub(super) fn note(site: &Site) -> String {
     match deployment.status {
         DeploymentStatus::Queued | DeploymentStatus::Running => format!("Deploying {sha}"),
         _ if deployment.build_stopped => format!("The build of {sha} was stopped"),
-        _ if deployment.restored_healthy == Some(false) => {
-            "Rolled back, but the previous release is failing too".into()
-        }
+        _ if deployment.restored_healthy == Some(false) => RESTORED_FAILED.into(),
         DeploymentStatus::Failed
             if deployment.cause.as_deref() == Some("server")
                 && site.current_release_id == Some(deployment.release_id) =>

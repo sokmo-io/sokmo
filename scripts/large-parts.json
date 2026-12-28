@@ -77,7 +77,6 @@
         "src/actions/what_changed.rs > other": 110,
         "src/console/mod.rs > schedule": 220,
         "src/http/handlers/backups.rs > index": 110,
-        "src/http/handlers/deployments.rs > index": 120,
         "src/http/handlers/github_webhooks.rs > store": 140,
         "src/http/handlers/notification_channels.rs > update": 120,
         "src/http/handlers/notification_settings.rs > show": 120,
@@ -97,8 +96,7 @@
         "src/mcp/new_sites.rs > fill_in": 170,
         "src/notifications/digest.rs > day": 200,
         "src/notifications/digest.rs > digest": 140,
-        "src/notifications/events.rs": 1300,
-        "src/notifications/events.rs > deploy_finished": 150,
+        "src/notifications/events.rs": 1100,
         "src/notifications/monitor.rs > record": 120,
         "src/routes/web.rs > routes": 560
     },

@@ -1,5 +1,4 @@
-//! The notices for each event, in plain words. Reasons quoted from logs pass through the site's
-//! [`Redactor`] first, so a `.env` value never reaches a channel.
+//! The notices for each event, in plain words.
 
 use std::time::Duration;
 
@@ -9,23 +8,14 @@ use sokmo_engine::database::DatabaseKind;
 use sokmo_engine::protection::Check;
 use sokmo_engine::{DomainTrouble, ProvisionOutcome};
 
-use crate::actions::build_frontends::FRONTEND_STEPS;
-use crate::actions::deployments::{AFTER_LIVE, BEFORE_LIVE, DEPLOY_STEPS, ROLLBACK_STEPS, TRY_NEW};
 use crate::actions::domain_way::Told;
 use crate::actions::panel_updates;
-use crate::actions::server_builds::BUILD_STEPS;
 use crate::actions::server_changes;
 use crate::actions::site_protection::thousands;
 use crate::actions::what_changed::WhatChanged;
-use crate::models::{
-    DatabaseMonitor, Deployment, DeploymentStatus, LostService, PROVISION_STEPS, ProtectionAlert, Release, Server,
-    ServerChange, Site, SiteStatus, Trigger,
-};
-use crate::notifications::{
-    Ended, EventType, Fact, Message, Notice, Severity, notify, notify_quietly, panel_url, truncate,
-};
+use crate::models::{DatabaseMonitor, LostService, ProtectionAlert, Server, ServerChange, Site, SiteStatus};
+use crate::notifications::{Ended, EventType, Fact, Message, Notice, Severity, notify_quietly, panel_url, truncate};
 use crate::services::release_signature::SecurityFix;
-use crate::support::redact::Redactor;
 
 pub fn environment_failure(site: &Site, reason: &str) -> Notice {
     Notice {
@@ -155,174 +145,6 @@ fn protection_notice(site: &Site, title: String, text: String, severity: Severit
             picture: None,
         },
     }
-}
-
-pub async fn deploy_start_failed(site: &Site, sha: &str, reason: &str) {
-    notify_quietly(Notice {
-        team_id: site.team_id,
-        event: EventType::DeployFailed,
-        also: None,
-        message: Message {
-            title: format!("Could not deploy {sha} to {}", site.name),
-            text: reason.to_owned(),
-            severity: Severity::Danger,
-            url: Some(panel_url(&format!("/sites/{}", site.public_id))),
-            facts: vec![Fact::new("Site", &site.domain), Fact::new("Release", sha)],
-            picture: None,
-        },
-    })
-    .await;
-}
-
-/// Tells the team how a deploy or rollback ended. `site` is the site as the run left it, unless a newer
-/// deploy has run since: then the message says nothing about how the site stands.
-pub async fn deploy_finished(
-    deployment: &Deployment,
-    site: &Site,
-    release: &Release,
-    is_rollback: bool,
-    failed_step: Option<&str>,
-    reason: Option<&str>,
-) -> laravel::Result<()> {
-    let name = &site.name;
-    let sha = release.short_sha();
-    let by = started_by(deployment);
-    let health = &site.health_path;
-    let step = failed_step.map(step_label).unwrap_or_else(|| "a step".to_owned());
-    let reason = reason
-        .map(|reason| truncate(Redactor::for_deploy(site, deployment).redact(reason).trim(), 300))
-        .unwrap_or_else(|| "no reason was given".to_owned());
-    let site_up = site.status == SiteStatus::Up;
-    // A switch can work although its answer never came.
-    let went_live = site.current_release_id == Some(deployment.release_id)
-        && deployment.previous_release_id != Some(deployment.release_id);
-    let overtaken = Deployment::query()
-        .filter(Deployment::site_id.eq(site.id) & Deployment::id.gt(deployment.id))
-        .filter(Deployment::started_at.is_not_null())
-        .order_by(Deployment::id)
-        .value(Deployment::id)
-        .await?
-        .is_some();
-
-    // What kept visitors away then says nothing about now.
-    let over = deployment.out_of_reach() && (overtaken || site_up || deployment.reached_at.is_some());
-
-    let (event, title, mut text, severity) = match (deployment.status, is_rollback) {
-        (DeploymentStatus::Succeeded, false) => (
-            EventType::DeploySucceeded,
-            format!("Deployed {sha} to {name}"),
-            format!("{health} answered 200. {by}."),
-            Severity::Success,
-        ),
-        (DeploymentStatus::Succeeded, true) => (
-            EventType::DeployRolledBack,
-            format!("{name} is back on {sha}"),
-            format!("The rollback finished and {health} answers 200. {by}."),
-            Severity::Info,
-        ),
-        (_, _) if deployment.restored_healthy == Some(false) => (
-            if is_rollback {
-                EventType::DeployFailed
-            } else {
-                EventType::DeployRolledBack
-            },
-            format!("Rolled back {name}"),
-            format!("Rolled back, but the previous release is failing too: the server may be the problem. {by}."),
-            Severity::Danger,
-        ),
-        (DeploymentStatus::Failed, true) if deployment.restored_healthy == Some(true) => (
-            EventType::DeployFailed,
-            format!("{name} is back on {sha}"),
-            format!("The previous release is healthy again, but {step} failed: {reason}. {by}."),
-            Severity::Warning,
-        ),
-        // A release that did not pass its trial was never live.
-        (DeploymentStatus::Failed, false)
-            if deployment.cause.as_deref() == Some("server") && failed_step != Some(TRY_NEW.0) =>
-        {
-            (
-                EventType::DeployFailed,
-                format!("Deploy of {sha} to {name} failed"),
-                format!("Not rolled back: the server has a problem. {by}."),
-                Severity::Warning,
-            )
-        }
-        (DeploymentStatus::Failed, _) if over => (
-            EventType::DeployFailed,
-            format!("Visitors did not reach {name}"),
-            format!("{sha} worked on its server, so Sokmo kept it live. {by}."),
-            Severity::Warning,
-        ),
-        (DeploymentStatus::Failed, _) if deployment.out_of_reach() => (
-            EventType::DeployFailed,
-            format!("Visitors do not reach {name}"),
-            format!("{sha} is live and works on its server, so Sokmo kept it live. {by}."),
-            Severity::Danger,
-        ),
-        (DeploymentStatus::RolledBack, _) => (
-            EventType::DeployRolledBack,
-            format!("Rolled back {name}"),
-            format!("{sha} failed at {step}. The previous release is back, and it answers {health} again. {by}."),
-            Severity::Warning,
-        ),
-        (_, rollback) => (
-            EventType::DeployFailed,
-            if rollback {
-                format!("Rolling {name} back to {sha} failed")
-            } else {
-                format!("Deploy of {sha} to {name} failed")
-            },
-            if overtaken {
-                format!("It stopped at {step}: {reason}. {by}.")
-            } else if site.release_unknown() {
-                format!(
-                    "It stopped at {step}: {reason}. The live release is unknown. Check current on the server. {by}."
-                )
-            } else if site_up && site.running_release.is_some() {
-                format!(
-                    "It stopped at {step}: {reason}. The site answers, but a part of the app still runs another release than the live one. Restart it on the page of the site. {by}."
-                )
-            } else if site_up && went_live {
-                format!("It stopped at {step}: {reason}. {sha} is live all the same, and {health} answers 200. {by}.")
-            } else if site_up {
-                format!("It stopped at {step}: {reason}. The release that was live still is. {by}.")
-            } else {
-                format!("It stopped at {step}: {reason}. The site isn't answering {health}. {by}.")
-            },
-            Severity::Danger,
-        ),
-    };
-
-    if overtaken {
-        text.push_str(" A newer deploy has run since.");
-    } else if over && site_up {
-        text.push_str(" The site answers now.");
-    }
-    if let Some(findings) = deployment.findings.as_ref().filter(|_| !over) {
-        for finding in findings.iter() {
-            text.push_str(&format!(" {}. {}", finding.message, finding.action));
-        }
-    }
-    let mut facts = vec![Fact::new("Site", site.domain.as_str()), Fact::new("Release", sha)];
-    if let Some(step) = failed_step {
-        facts.push(Fact::new("Step", step_label(step)));
-    }
-
-    notify(Notice {
-        team_id: deployment.team_id,
-        event,
-        also: (deployment.trigger == Trigger::Mcp).then_some(EventType::AgentDeploy),
-        message: Message {
-            title,
-            text,
-            severity,
-            url: Some(panel_url(&format!("/deployments/{}", deployment.public_id))),
-            facts,
-            picture: None,
-        },
-    })
-    .await?;
-    Ok(())
 }
 
 /// Tells the team a server finished provisioning, or where it stopped.
@@ -1218,28 +1040,6 @@ pub fn test_message(channel_name: &str) -> Message {
         facts: Vec::new(),
         picture: None,
     }
-}
-
-fn started_by(deployment: &Deployment) -> String {
-    match deployment.trigger {
-        Trigger::Push => format!("Started by a push from {}", deployment.actor),
-        Trigger::Manual => format!("Started by {} in the panel", deployment.actor),
-        Trigger::Mcp => format!("Started by the AI client {} through MCP", deployment.actor),
-    }
-}
-
-/// A provisioning, deploy or rollback step's label.
-fn step_label(key: &str) -> String {
-    PROVISION_STEPS
-        .iter()
-        .chain(DEPLOY_STEPS.iter())
-        .chain(ROLLBACK_STEPS.iter())
-        .chain(BUILD_STEPS.iter())
-        .chain(FRONTEND_STEPS.iter())
-        .chain([&TRY_NEW, &BEFORE_LIVE, &AFTER_LIVE])
-        .find(|(step, _)| *step == key)
-        .map(|(_, label)| (*label).to_owned())
-        .unwrap_or_else(|| key.replace(['_', '-'], " "))
 }
 
 pub(super) fn minutes(duration: Duration) -> String {
