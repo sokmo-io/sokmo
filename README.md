@@ -2,7 +2,7 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/banner-dark.png">
     <source media="(prefers-color-scheme: light)" srcset="docs/images/banner-light.png">
-    <img src="docs/images/banner-light.png" alt="Sokmo: a site with its health, uptime and last deploy on a desktop, and the site list on a phone" width="900">
+    <img src="docs/images/banner-light.png" alt="Sokmo: your servers, your apps, one panel. Deploy Laravel apps in PHP, Rust and Go. Free and open source." width="900">
   </picture>
 </p>
 
