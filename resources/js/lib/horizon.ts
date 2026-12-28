@@ -153,7 +153,9 @@ export function horizonNews(
             tone: 'ok',
             title: `Horizon is running with ${plural(now.processes, 'process', 'processes')}.`,
             text: `${now.processes === 1 ? 'It takes' : 'They take'} about ${memoryOf(now.processes)} of memory.${
-                now.queues.length ? ` ${now.processes === 1 ? 'It does' : 'They do'} the jobs of ${formatList(now.queues)}.` : ''
+                now.queues.length
+                    ? ` ${now.processes === 1 ? 'It does' : 'They do'} the jobs of ${formatList(now.queues)}.`
+                    : ''
             }`,
         };
     if (!now.quiet) return { tone: 'busy', title: 'Horizon is starting.', text: 'This takes a few seconds.' };
