@@ -339,6 +339,19 @@ When the GitHub App may not read that number any more, `sites.repository_lost_at
 the deploy page use `Deployment::live_at`. For PHP this is the end of the switch. For Rust and Go it is the end
 of the restart. Older deploys without that step time use the end of the deploy. A deploy’s start time stays separate.
 
+**Release downloads.** For builds made elsewhere, the server asks for the first 256 KiB so it can start
+the rest before GitHub’s signed address expires. A 200 supplies the whole file. If a 206 lacks a total
+or starts after byte zero, the server asks once for the whole file. Other HTTP statuses stop the deploy.
+
+The server measures the first part from first byte to last. At 1 MiB/s or faster, curl makes one request
+per 64 MiB left, and below that speed one per 256 KiB, rounding up. Every server allows up to 32 parallel
+requests because GitHub delivered only about 130 KB/s per connection in Singapore. On one processor,
+47 MB took 14–19 s with 32 requests, 22–28 s with 16 and 33–45 s with 8, without delaying visitors.
+
+Sites have CPU priority while curl downloads the parts and `cat` joins them. The log counts the first
+part and shows curl errors. The signed address stays out of the log and process list. Before unpacking,
+the server checks the size and SHA-256 when available. A failed download leaves the live release in place.
+
 These follow `docs/deployment.md` in laravel-rust 0.5.0 and go.laravel.com 0.4.0.
 
 1. Download the artifact into `releases/<sha>/`, or take the release that the server built.

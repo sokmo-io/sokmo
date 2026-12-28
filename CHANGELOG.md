@@ -7,6 +7,9 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**Downloading a release from a fast store no longer takes the processor away from the sites.**
+The deploy log shows how many parts arrived or why the download failed ([#1114](https://github.com/sokmo-io/sokmo/issues/1114)).
+
 **A link to a page in another of your teams offers to switch.** You see the team’s name and can open the
 link with one press. Only members see the offer ([#883](https://github.com/sokmo-io/sokmo/issues/883)).
 

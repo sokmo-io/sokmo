@@ -65,15 +65,6 @@ pub use migrate::migration_failure;
 
 pub use reach::{DomainProblem, DomainTrouble};
 
-/// The most byte ranges an artifact downloads in at once.
-const DOWNLOAD_PARTS: u32 = 32;
-
-/// An artifact gets one range for each 256 KiB, up to [`DOWNLOAD_PARTS`].
-const DOWNLOAD_PART: u64 = 256 * 1024;
-
-/// Artifacts at least this big (1 MiB) download in parallel ranges; smaller ones in one request.
-const PARALLEL_DOWNLOAD_FROM: u64 = 1024 * 1024;
-
 /// Settings for a deploy. The defaults follow the PRD.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeployOptions {
@@ -1828,53 +1819,7 @@ chmod 0755 "$tmp/$bin"
         };
         let source = match built_here {
             Some(_) => FROM_BUILD.to_owned(),
-            None => format!(
-                r#"echo "Downloading the artifact"
-# The signed URL arrives on standard input as curl config. It stays in a file only the app user
-# can read, inside the partial release, and goes once the download is done.
-src="$tmp/.source"
-(umask 077; cat > "$src")
-get() {{ curl --disable --fail --silent --show-error --location --proto {scheme} --proto-redir {scheme} --retry 3 --connect-timeout 15 --config "$src" "$@"; }}
-# One connection to GitHub's artifact storage can be slow from far away (about 180 KB/s from
-# Singapore), so an artifact downloads in parallel byte ranges when the storage serves them.
-size=$(get --range 0-0 --output /dev/null --dump-header - | tr -d '\r' | awk 'tolower($1) == "content-range:" {{ n = split($3, a, "/"); print a[n] }}' | tail -n 1)
-case "$size" in ''|*[!0-9]*) size=0 ;; esac
-parts=$(( size / {part} ))
-[ "$parts" -le {parts} ] || parts={parts}
-if [ "$size" -ge {parallel_from} ]; then
-  echo "Downloading $size bytes in $parts parts"
-  chunk=$(( (size + parts - 1) / parts ))
-  i=0
-  pids=""
-  while [ "$i" -lt "$parts" ]; do
-    from=$(( i * chunk ))
-    to=$(( from + chunk - 1 ))
-    [ "$to" -lt "$size" ] || to=$(( size - 1 ))
-    get --range "$from-$to" --output "$tmp/.part$i" &
-    pids="$pids $!"
-    i=$(( i + 1 ))
-  done
-  for pid in $pids; do
-    wait "$pid" || fail "A part of the artifact download failed."
-  done
-  : > "$tmp/.artifact"
-  i=0
-  while [ "$i" -lt "$parts" ]; do
-    cat "$tmp/.part$i" >> "$tmp/.artifact"
-    rm -f -- "$tmp/.part$i"
-    i=$(( i + 1 ))
-  done
-  [ "$(wc -c < "$tmp/.artifact" | tr -d ' ')" -eq "$size" ] || fail "The artifact download came back with the wrong size."
-else
-  get --output "$tmp/.artifact"
-fi
-rm -f -- "$src"
-"#,
-                scheme = quote(scheme),
-                part = DOWNLOAD_PART,
-                parts = DOWNLOAD_PARTS,
-                parallel_from = PARALLEL_DOWNLOAD_FROM,
-            ),
+            None => include_str!("deploy/download.sh").replace("{scheme}", scheme),
         };
         let body = format!(
             r#"{header}{BUILT_WITH}{PRUNE_NOT_LIVE}mkdir -p releases shared/storage

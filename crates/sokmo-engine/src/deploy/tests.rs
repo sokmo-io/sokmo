@@ -8,6 +8,7 @@ use crate::runner::{FakeResponse, FakeRunner, LocalRunner};
 use crate::step::{StepEvent, StepStatus};
 
 mod built;
+mod download;
 mod php;
 mod trial;
 
@@ -717,7 +718,7 @@ fn the_plan_has_8_steps_and_hides_the_signed_url() {
     let stdin = String::from_utf8(download.stdin.clone().expect("the URL on stdin")).unwrap();
     assert_eq!(stdin, "url = \"https://artifacts.example.net/a.zip?sig=s3cret\"\n");
     let script = unwrapped(&download.script);
-    assert!(script.contains("--proto '=https'"));
+    assert!(script.contains("scheme='=https'") && script.contains(r#"--proto "$scheme" --proto-redir "$scheme""#));
     // curl reads it from a file only the app user can read, which the download removes.
     assert!(script.contains("(umask 077; cat > \"$src\")"));
     assert!(script.contains("--config \"$src\""));
@@ -2393,65 +2394,6 @@ fn the_url_config_line_escapes_quotes_and_backslashes() {
     assert_eq!(
         curl_url_config(r#"https://x.test/a"b\c?sig=1"#),
         "url = \"https://x.test/a\\\"b\\\\c?sig=1\"\n"
-    );
-}
-
-#[tokio::test]
-async fn a_large_artifact_downloads_in_parallel_ranges_and_arrives_whole() {
-    downloads_in_parts("ranges", 9, 32).await;
-}
-
-#[tokio::test]
-async fn a_small_artifact_downloads_in_fewer_ranges() {
-    downloads_in_parts("fewer-ranges", 3, 12).await;
-}
-
-async fn downloads_in_parts(name: &str, mebibytes: usize, parts: usize) {
-    let lab = Lab::new(name);
-    // curl over file:// takes byte ranges but sends no Content-Range, so this curl answers the
-    // size probe as a storage server does and passes every other call to the real curl.
-    let calls = lab.root.join("curl-calls");
-    write_exec(
-        &lab.root.join("bin/curl"),
-        &format!(
-            "#!/bin/sh\necho \"$*\" >> '{calls}'\nprobe=\nprev=\ncfg=\nfor a in \"$@\"; do\n  [ \"$a\" = --dump-header ] && probe=1\n  [ \"$prev\" = --config ] && cfg=$a\n  prev=$a\ndone\nif [ -n \"$probe\" ]; then\n  file=$(sed -n 's/^url = \"file:\\/\\/\\(.*\\)\"$/\\1/p' \"$cfg\")\n  printf 'HTTP/1.1 206 Partial Content\\r\\nContent-Range: bytes 0-0/%s\\r\\n\\r\\n' \"$(wc -c < \"$file\" | tr -d ' ')\"\n  exit 0\nfi\nexec /usr/bin/curl \"$@\"\n",
-            calls = calls.display()
-        ),
-    );
-    // Bytes that do not compress, so the artifact is as big as they are.
-    let sha = sha(1);
-    let big = lab.root.join("staging").join(&sha).join("public/build/big.bin");
-    std::fs::create_dir_all(big.parent().unwrap()).unwrap();
-    let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
-    let bytes: Vec<u8> = (0..mebibytes * 1024 * 1024)
-        .map(|_| {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            (state >> 24) as u8
-        })
-        .collect();
-    std::fs::write(&big, &bytes).unwrap();
-    let release = lab.artifact(&sha, Runtime::Rust, true);
-
-    let plan = lab.plan(Runtime::Rust, release, fast());
-    let mut lines = Vec::new();
-    let outcome = run_deploy(&plan, &lab.runner(), &FakeHealthChecker::always(200), &mut |e| {
-        lines.push(e)
-    })
-    .await;
-
-    assert!(matches!(outcome, DeployOutcome::Succeeded { .. }), "{lines:#?}");
-    let arrived = std::fs::read(lab.root.join("site/releases").join(&sha).join("public/build/big.bin")).unwrap();
-    assert!(arrived == bytes, "the parts join back into the same bytes");
-    let calls = std::fs::read_to_string(&calls).unwrap();
-    let ranges = calls.lines().filter(|call| call.contains("--range")).count();
-    assert_eq!(ranges, 1 + parts, "one size probe and the parts:\n{calls}");
-    assert!(
-        !std::fs::read_dir(lab.root.join("site/releases"))
-            .unwrap()
-            .any(|entry| entry.unwrap().file_name().to_string_lossy().starts_with(".partial")),
-        "no partial download or URL file is left behind"
     );
 }
 
