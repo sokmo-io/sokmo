@@ -206,6 +206,7 @@ pub fn build(
             install: commands.and_then(|commands| commands.install.clone()),
             used_mib,
             frontend,
+            fresh: false,
         }),
         limits: JobLimits {
             memory_mib,

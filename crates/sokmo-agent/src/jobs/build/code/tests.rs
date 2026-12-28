@@ -65,7 +65,7 @@ impl Pack {
         let around = tempfile::tempdir().unwrap();
         let folder = around.path().join("app");
         fs::create_dir(&folder).unwrap();
-        let result = unpack(self.packed().as_slice(), &folder, limits);
+        let result = unpack(GzDecoder::new(self.packed().as_slice()), &folder, limits);
         // Whatever an archive tries, nothing appears beside the folder.
         assert_eq!(fs::read_dir(around.path()).unwrap().count(), 1);
         (result, around)
@@ -155,7 +155,11 @@ fn nothing_is_written_through_a_link_and_nothing_strange_is_made() {
 
 #[test]
 fn too_much_code_ends_before_it_fills_the_disk() {
-    let small = Limits { bytes: 4000, files: 3 };
+    let small = Limits {
+        bytes: 4000,
+        files: 3,
+        repository: true,
+    };
     assert!(Pack::default().laravel().within(small).0.is_ok());
     let one_more = Pack::default().laravel().file("README.md", "");
     assert_eq!(one_more.within(small).0, Err(JobProblem::CodeTooLarge));
@@ -172,7 +176,7 @@ fn code_that_breaks_off_or_is_damaged_is_not_used() {
     let whole = Pack::default().laravel().packed();
     let unpack = |data: &[u8]| {
         let folder = tempfile::tempdir().unwrap();
-        unpack(data, folder.path(), LIMITS)
+        super::unpack(GzDecoder::new(data), folder.path(), LIMITS)
     };
     assert!(unpack(&whole).is_ok());
     for end in [0, 1, whole.len() / 2, whole.len() - 4] {
@@ -327,7 +331,7 @@ fn an_archive_of_git_is_read_whole() {
     let archive = git(&["archive", "--format=tar.gz", "--prefix=acme-shop-1/", "HEAD"]).unwrap();
     let app = folder.path().join("app");
     fs::create_dir(&app).unwrap();
-    unpack(archive.stdout.as_slice(), &app, LIMITS).unwrap();
+    unpack(GzDecoder::new(archive.stdout.as_slice()), &app, LIMITS).unwrap();
     assert_eq!(fs::read_to_string(app.join(&long)).unwrap(), "long");
     assert_eq!(fs::read_link(app.join("link")).unwrap(), Path::new("artisan"));
     assert_eq!(look(&app, false), Ok(()));

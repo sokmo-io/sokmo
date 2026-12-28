@@ -30,6 +30,7 @@ fn work(frontend: Option<Frontend>) -> BuildWork {
         install: None,
         used_mib: None,
         frontend,
+        fresh: false,
     }
 }
 

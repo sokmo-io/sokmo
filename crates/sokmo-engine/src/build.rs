@@ -16,8 +16,10 @@ use crate::job::{JobProblem, JobStep, START_LIMIT, job_id_time};
 use crate::{RemoteCommand, ValidationError};
 
 pub mod frontend;
+pub mod packages;
 
 pub use frontend::{Frontend, NODE_AGENT, PackageManager};
+pub use packages::Packages;
 
 /// The first sokmo-agent that builds. An older one answers "Unknown operation".
 pub const BUILD_AGENT: (u64, u64, u64) = (0, 17, 0);
@@ -67,6 +69,10 @@ pub struct BuildWork {
     /// The frontend, when the app has one. Only an agent from [`NODE_AGENT`] on takes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frontend: Option<Frontend>,
+    /// Uses nothing that earlier builds of the site kept, and removes it. Only an agent from [`NODE_AGENT`] on takes
+    /// it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fresh: bool,
 }
 
 impl BuildWork {
@@ -179,6 +185,12 @@ pub struct BuildReport {
     /// has none. Absent: no frontend, an own install command, or the build ended before it looked.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lock_file: Option<String>,
+    /// Where the packages of PHP came from. Absent: the agent is older, or the build ended before it looked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub php_packages: Option<Packages>,
+    /// The same for the JavaScript packages. Absent also without a frontend.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frontend_packages: Option<Packages>,
     /// The steps that ended, in their order.
     pub steps: Vec<StepTime>,
     /// The most memory it used at once, in MiB. It is looked at a few times in a second.
@@ -305,6 +317,7 @@ mod tests {
             install: None,
             used_mib: None,
             frontend: None,
+            fresh: false,
         }
     }
 
@@ -330,6 +343,14 @@ mod tests {
         assert_eq!(status(ID).unwrap().script, format!("{HELPER} build status {ID}"));
         assert_eq!(log(ID, 12).unwrap().script, format!("{HELPER} build log {ID} 12"));
         assert!(log("1; id", 0).is_err() && stop("").is_err());
+    }
+
+    #[test]
+    fn a_build_that_uses_nothing_kept_says_so_and_every_other_request_stays_the_same() {
+        let sent = |fresh| serde_json::to_string(&BuildWork { fresh, ..work() }).unwrap();
+        assert!(sent(true).ends_with(r#","fresh":true}"#), "{}", sent(true));
+        assert!(!sent(false).contains("fresh"), "{}", sent(false));
+        assert!(!serde_json::from_str::<BuildWork>(&sent(false)).unwrap().fresh);
     }
 
     #[test]

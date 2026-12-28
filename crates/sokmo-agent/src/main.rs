@@ -78,6 +78,10 @@ fn main() -> Result<()> {
         ensure!(unsafe { libc::geteuid() } != 0, "Only a build runs this");
         std::process::exit(jobs::build::code::fetch(frontend)?);
     }
+    if std::env::args().skip(1).eq(["build", "unpack"]) {
+        ensure!(unsafe { libc::geteuid() } != 0, "Only a build runs this");
+        std::process::exit(jobs::build::installed::unpack());
+    }
     // This binary never starts a thread. Reset inherited state before spawning anything.
     unsafe {
         for (name, _) in std::env::vars_os() {

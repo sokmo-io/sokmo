@@ -108,9 +108,10 @@ For [#1082](https://github.com/sokmo-io/sokmo/issues/1082). The agent can build 
 - **`node_modules` is not in the release**, also not one in a folder of the app, such as `frontend/node_modules`. In `vendor` and `public` it stays: a package of PHP can publish such a folder there, and the app serves it.
 - **A build without a lock file** runs `npm install`, and can get other versions each time. The report says so (`lock_file`), because a person who begins does not know what is missing.
 - **Scripts of packages run while they are installed.** Composer has a step without them, because that step may read a secret. Here no secret is there, and the build script runs the same code a moment later. When a sign-in for these packages comes, the step has to be split.
-- **What is kept** belongs to one site and one package manager, up to 1,000 MB. Only the step that installs can write there, so the code of the app does not change the packages of the next build. npm loses the oldest files over the limit. The others lose all of it, because they do not notice that a single file is missing. The folder gets another name before it goes, so a power cut leaves no half store that counts.
+- **What was installed** is kept too, for npm and Composer, and the next build unpacks it: [0042](0042-installed-packages.md).
+- **What is kept** of the downloads belongs to one site and one package manager, up to 1,000 MB. Only the step that installs can write there, not the build script. With the usual way of npm, scripts of packages run in that step. npm loses the oldest files over the limit. The others lose all of it, because they do not notice that a single file is missing. The folder gets another name before it goes, so a power cut leaves no half store that counts.
 - **Values for the browser** go to the build script alone, on standard input. The agent refuses a name that does not begin with `VITE_`. They are not taken out of the log: every visitor can read them.
-- **Memory.** With 600 MB the kit for React builds, and those for Vue and Svelte do not. All three do with 1 GB.
+- **Memory.** With 600 MB the kit for React builds, and those for Vue and Svelte do not. All three do with 1 GB. On a server with 2 GB or less the build script begins with values that need less: [0042](0042-installed-packages.md#less-memory-on-a-small-server).
 
 ## Turned down
 

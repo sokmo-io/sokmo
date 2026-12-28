@@ -61,6 +61,7 @@ Your sites come first. A build gets the processor and the disk when they leave s
 | Disk | A tenth of the disk stays free, at least 1 GB and at most 5 GB |
 | Time | 15 minutes |
 | Kept packages | 500 MB of PHP packages and 1,000 MB of JavaScript packages for each site, so the next build is faster |
+| Installed packages | Up to 250 MB of each kind, packed. When a push changes no package, the next build unpacks them in a second or two and does not install them again. Only with npm and Composer |
 
 When memory or disk gets short, the build ends and no site does. The page says what was missing and has one button for it,
 such as more memory and the same commit again.

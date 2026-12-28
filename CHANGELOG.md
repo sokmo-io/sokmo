@@ -2387,6 +2387,15 @@ and jobs stay. `redis status` says how much it holds and how many jobs wait. The
   `node_modules` of the app is not in the release, also not one in a folder such as `frontend/`. A build without a frontend
   is the same as before. The request can also name the oldest release of a major version that will do (`node_from`), and
   then no older one is used that is still on the server ([#1082](https://github.com/sokmo-io/sokmo/issues/1082)).
+- **A build with the same packages as the last good one does not install them again** ([#1082](https://github.com/sokmo-io/sokmo/issues/1082)).
+  The agent keeps what Composer and npm installed, packed, as it was before any code of the app or of a package ran. The
+  next build unpacks it when the lock file, the settings and the versions are the same. With the starter kits a build
+  went from 25, 34 and 40 seconds to 15, 17 and 31. Each site keeps at most 250 MB of each kind, and a server short of
+  disk keeps nothing. The report says for both kinds whether they were used, or why not (`php_packages`,
+  `frontend_packages`). A request with `fresh` uses nothing that is kept. With pnpm, Yarn, Bun or an own install command
+  everything is as before.
+- On a server with 2 GB of memory or less, the build script of a frontend begins with settings that need about a fifth
+  less memory and a tenth more time. A value that the app or the build command sets counts more.
 
 ### 0.18.0 — 2026-12-27
 

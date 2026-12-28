@@ -508,6 +508,7 @@ fn a_build_has_its_own_lane_and_its_unit_may_write_only_there() {
             install: Some("planted".into()),
             used_mib: None,
             frontend: None,
+            fresh: false,
         }),
         limits: JobLimits::BUILD,
     };
