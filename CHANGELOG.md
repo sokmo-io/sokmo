@@ -22,6 +22,10 @@ clearer name, such as "Low disk space" and "No recent backup" ([#1135](https://g
 
 **Horizon, Octane and Reverb have their own logos** in the list of what an app is made of.
 
+**The form for a new site does not add a second database to a server that nobody measured yet.** It suggests
+the one that is there. What the app names in its files still comes first, and you can choose another
+([#1137](https://github.com/sokmo-io/sokmo/issues/1137)).
+
 **Deploy messages say why a release was rolled back or kept.** If the check after a rollback fails, the
 message and site card say so without guessing why. If the command after going live fails, the message and
 the deploy list link to that step ([#926](https://github.com/sokmo-io/sokmo/issues/926)).

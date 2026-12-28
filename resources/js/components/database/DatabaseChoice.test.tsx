@@ -50,7 +50,7 @@ vi.mock('../SiteSource', async (importOriginal) => ({
 
 const missing = { value: null, certainty: 'not_found' as const, file: null };
 const versions = [{ version: '8.5', state: 'suggested' as const, all_until: '2027-12-31', until: '2029-12-31' }];
-const laravel = (database: AppDatabase): Detection => ({
+const laravel = (database: AppDatabase | null): Detection => ({
     runtime: 'php',
     binary: null,
     go_command: null,
@@ -74,7 +74,7 @@ const laravel = (database: AppDatabase): Detection => ({
         frontend: missing,
         package_manager: missing,
         node: missing,
-        database: { value: database, certainty: 'found', file: '.env.example' },
+        database: database ? { value: database, certainty: 'found', file: '.env.example' } : missing,
         running: [],
         environment: null,
         unread: [],
@@ -172,6 +172,64 @@ function create() {
     const { database, database_server_id, database_kind, database_version } = mock.sent ?? {};
     return { database, database_server_id, database_kind, database_version };
 }
+
+it('suggests the running program before the first memory reading and lets you choose another', () => {
+    mock.detection = laravel(null);
+    open({ databases: host({ memory: null }) });
+    const postgres = input('database_kind', 'postgresql')!;
+    expect(postgres.checked).toBe(true);
+    expect(postgres.closest('label')!.textContent).toContain('Suggested');
+    expect(box.textContent).toContain('PostgreSQL is on the server already');
+    expect(create()).toMatchObject({ database_kind: 'postgresql', database_version: undefined });
+    press(input('database_kind', 'mysql'));
+    expect(create()).toMatchObject({ database_kind: 'mysql', database_version: '9.7' });
+});
+
+it('suggests MySQL for PHP once the database server reports enough memory', () => {
+    mock.detection = laravel(null);
+    open({ role: 'app' }, [{ ...keeper, databases: host({ memory: null }) }]);
+    expect(input('database_kind', 'postgresql')!.checked).toBe(true);
+    open({ role: 'app' });
+    expect(input('database_kind', 'mysql')!.checked).toBe(true);
+    expect(create()).toMatchObject({ database_server_id: 'db', database_kind: 'mysql' });
+});
+
+it('keeps PostgreSQL when the first reading rules out a second program', () => {
+    mock.detection = laravel(null);
+    const memory = { ...host().memory!, total: 1024, offered: [] };
+    const reason = 'needs a server with 2 GB of memory, and app-1 has less.';
+    open({ databases: host({ memory, refusals: { mysql: `MySQL ${reason}`, mariadb: `MariaDB ${reason}` } }) });
+    expect(input('database_kind', 'mysql')!.disabled).toBe(true);
+    expect(create()).toMatchObject({ database_kind: 'postgresql' });
+});
+
+it('suggests MySQL before the first memory reading when the app names it', () => {
+    mock.detection = laravel('mysql');
+    open({ databases: host({ memory: null }) });
+    expect(input('database_kind', 'mysql')!.checked).toBe(true);
+    expect(box.textContent).toContain('Your app uses it');
+    expect(create()).toMatchObject({ database_kind: 'mysql', database_version: '9.7' });
+});
+
+it('suggests nothing from a server that nobody chose yet', () => {
+    mock.detection = laravel(null);
+    open({ role: 'app' }, [{ ...keeper, databases: host({ memory: null }) }]);
+    expect(input('database_kind', 'postgresql')!.closest('label')!.textContent).toContain('Suggested');
+    press(button('A database somewhere else, or none'));
+    press(input('database_place', 'none'));
+    expect(input('database_kind', 'postgresql')!.closest('label')!.textContent).not.toContain('Suggested');
+});
+
+it('suggests only a running program the app can use before the first reading', () => {
+    mock.detection = laravel(null);
+    const databases = host({
+        memory: null,
+        programs: [program('mariadb', '12.3'), program('postgresql', '18')],
+        refusals: { mysql: 'MariaDB is on this server already.' },
+    });
+    open({ role: 'app', guest_refusals: { mariadb: 'Update the app server first.' } }, [{ ...keeper, databases }]);
+    expect(input('database_kind', 'postgresql')!.closest('label')!.textContent).toContain('Suggested');
+});
 
 it('chooses MySQL for an app that uses it, with a version when the server lacks it', () => {
     open();

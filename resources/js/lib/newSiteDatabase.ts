@@ -21,19 +21,21 @@ interface Facts {
     reserved: string[];
 }
 
+function databaseOptions({ data, project, runtime, server }: Facts, keeper: Facts['host']) {
+    const guest = keeper === server ? undefined : server?.guest_refusals;
+    const cards = offeredDatabases(project, runtime).map((one) =>
+        databaseCard(one, keeper && (keeper.databases ?? { programs: [], memory: null, refusals: {} }), project, guest),
+    );
+    // Without a database, another server is only the first of several, so what it has says nothing yet.
+    const guessed = data.database === 'none' && keeper !== server;
+    const unread = !guessed && !keeper?.databases?.memory;
+    const wish = suggestedDatabase(project, runtime, unread ? cards : []);
+    return { cards, wish };
+}
+
 /** The database that a new site gets: what somebody chose, and what Sokmo suggests for the rest. */
-export function databaseFor({
-    data,
-    name,
-    project,
-    runtime,
-    server,
-    host,
-    database_servers,
-    newPrograms,
-    reserved,
-}: Facts) {
-    const wish = suggestedDatabase(project, runtime);
+export function databaseFor(facts: Facts) {
+    const { data, name, server, host, database_servers, newPrograms, reserved } = facts;
     const own = server?.role !== 'app';
     const places: DatabasePlace[] = own
         ? ['local', ...(database_servers.length ? ['server' as const] : []), 'none']
@@ -41,10 +43,7 @@ export function databaseFor({
     const place = data.database;
     // Without a database the cards still show its usual place, and choosing one goes back to it.
     const keeper = place === 'local' || (place === 'none' && own) ? server : (host ?? database_servers[0]);
-    const guest = keeper === server ? undefined : server?.guest_refusals;
-    const cards = offeredDatabases(project, runtime).map((one) =>
-        databaseCard(one, keeper && (keeper.databases ?? { programs: [], memory: null, refusals: {} }), project, guest),
-    );
+    const { cards, wish } = databaseOptions(facts, keeper);
     const kind = place === 'none' ? null : chosenDatabase(cards, data.database_kind, wish);
     const database = cards.find((card) => card.kind === kind);
     /** Its server has to get the program first. */
