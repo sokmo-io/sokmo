@@ -1,5 +1,6 @@
 import { Check, ChevronDown, ChevronUp, Clock, Copy, Download, Search, WrapText, X } from '@/components/icons';
 import { stripAnsi, tokensFor } from './logTokens';
+import { useLogMatches } from './useLogMatches';
 import {
     memo,
     useCallback,
@@ -156,23 +157,6 @@ function buildRows(
 
 function rowHas(row: Row, index: number): boolean {
     return row.type === 'line' ? row.index === index : row.indices.includes(index);
-}
-
-function countIn(text: string, query: string): number {
-    if (!query) {
-        return 0;
-    }
-    const haystack = stripAnsi(text).toLowerCase();
-    let count = 0;
-    let from = 0;
-    for (;;) {
-        const at = haystack.indexOf(query, from);
-        if (at === -1) {
-            return count;
-        }
-        count++;
-        from = at + query.length;
-    }
 }
 
 /** The text with every match marked; `current` is the occurrence (0-based) that is the current match. */
@@ -579,22 +563,9 @@ export const LogViewer = memo(function LogViewer({
         [lines, level, pick],
     );
 
-    // Every occurrence of the query, in reading order.
-    const matches = useMemo(() => {
-        const found: { index: number; nth: number }[] = [];
-        if (!q) {
-            return found;
-        }
-        for (const index of indices) {
-            const count = countIn(lines[index].msg, q);
-            for (let nth = 0; nth < count; nth++) {
-                found.push({ index, nth });
-            }
-        }
-        return found;
-    }, [indices, lines, q]);
-
-    const current = matches.length > 0 ? matches[Math.min(matchIndex, matches.length - 1)] : null;
+    const { matches, matchesPerLine } = useLogMatches(lines, indices, q);
+    const currentIndex = Math.min(matchIndex, matches.length - 1);
+    const current = matches[currentIndex] ?? null;
 
     const reveal = useMemo(() => {
         const set = new Set<number>();
@@ -623,14 +594,6 @@ export const LogViewer = memo(function LogViewer({
         const first = all.findIndex((line) => line.kind === 'err');
         return errorLine ?? (first >= 0 ? lineNumber(all, first) : null);
     }, [all, errorLine]);
-
-    const matchesPerLine = useMemo(() => {
-        const map = new Map<number, number>();
-        for (const match of matches) {
-            map.set(match.index, (map.get(match.index) ?? 0) + 1);
-        }
-        return map;
-    }, [matches]);
 
     /** Where the row that holds `line` (a number) is in the box's content. */
     const placeOf = useCallback(
@@ -845,7 +808,7 @@ export const LogViewer = memo(function LogViewer({
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [current?.index, current?.nth, q]);
 
-    useEffect(() => setMatchIndex(0), [q, level]);
+    useEffect(() => setMatchIndex(0), [q, level, pick?.id]);
 
     // A tail opens at its newest line, unless the address points at one.
     useLayoutEffect(() => {
@@ -951,7 +914,7 @@ export const LogViewer = memo(function LogViewer({
         if (matches.length === 0) {
             return;
         }
-        setMatchIndex((index) => (index + delta + matches.length) % matches.length);
+        setMatchIndex((currentIndex + delta + matches.length) % matches.length);
     }
 
     function onSearchKey(event: ReactKeyboardEvent<HTMLInputElement>) {
@@ -1039,11 +1002,7 @@ export const LogViewer = memo(function LogViewer({
         : rows.length;
     const shown = rows.slice(start, end);
 
-    const matchText = q
-        ? matches.length > 0
-            ? `${Math.min(matchIndex, matches.length - 1) + 1} of ${matches.length}`
-            : 'No matches'
-        : '';
+    const matchText = q ? (current ? `${currentIndex + 1} of ${matches.length}` : 'No matches') : '';
     const levels: { key: Level; label: string; count: number }[] = [
         { key: 'all', label: 'All', count: counts.all },
         { key: 'warn', label: 'Warnings', count: counts.warn },

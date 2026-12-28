@@ -202,6 +202,18 @@ export function wordScore(words: Vocabulary, typed: string): number {
     );
 }
 
+/** In "restart shop", score the action and leave the name for the site or server search. */
+export function actionScore(words: Vocabulary, typed: string[], saysKind: (word: string) => boolean) {
+    const rest: string[] = [];
+    let best = 0;
+    for (const word of typed) {
+        const found = wordScore(words, word);
+        if (found === 0 && !saysKind(word)) rest.push(word);
+        best += found;
+    }
+    return { best, rest };
+}
+
 /** How well a typed word fits a name or its address, 0 for not at all. */
 export function nameScore(name: string, address: string, typed: string): number {
     const at = name.indexOf(typed);

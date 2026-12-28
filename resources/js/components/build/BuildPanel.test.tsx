@@ -326,10 +326,10 @@ it('says about the last good build why it was quick or not', async () => {
     expect(document.querySelector('dl')).toBeNull();
 });
 
-it('stands below Settings: Back goes there and Settings stays marked', () => {
+it('stands below Settings: Settings stays marked, and the menu leads out of the site', () => {
     act(() => root.render(<SitePlace site={site} tab="build" back={{ href: '/sites', label: 'Sites' }} />));
     const links = [...document.querySelectorAll('a')];
-    expect(links[0].getAttribute('href')).toBe('/sites/shop/settings');
+    expect(links[0].getAttribute('href')).toBe('/sites');
     const marked = document.querySelectorAll('[aria-current]');
     expect([...marked].map((one) => one.textContent)).toEqual(['Settings']);
     expect(links.some((one) => one.textContent === 'Build')).toBe(false);

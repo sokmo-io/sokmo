@@ -100,6 +100,27 @@ it('shows Back on a page below another one, also after a direct visit, and never
     expect(render(<PageHeader title="Sites" />)).not.toContain('Back to');
 });
 
+it('has Back to the part of a place on a page below it, wherever somebody came from', () => {
+    const crumbs = [{ label: 'Deployments', href: '/sites/shop/deployments' }, { label: 'a133255' }];
+    const backs = (href?: string, label = 'Overview') =>
+        [
+            ...render(
+                <CameFrom.Provider value={href ? { href, label, scroll: 0 } : null}>
+                    <PageHeader within title={<>A new headline</>} crumbs={crumbs} />
+                </CameFrom.Provider>,
+            ).matchAll(/href="([^"]+)" aria-label="Back to ([^"]+)"/g),
+        ].map((found) => found.slice(1));
+    expect(backs()).toEqual([['/sites/shop/deployments', 'Deployments']]);
+    expect(backs('/')).toEqual([['/sites/shop/deployments', 'Deployments']]);
+    // The list keeps the page and the filters that somebody chose.
+    expect(backs('/sites/shop/deployments?page=2', 'Deployments')).toEqual([
+        ['/sites/shop/deployments?page=2', 'Deployments'],
+    ]);
+    // The menu beside a part of the place has it already.
+    const part = render(<PageHeader title="Shop" part="Logs" crumbs={[{ label: 'Sites', href: '/sites' }]} />);
+    expect(part).not.toContain('Back to');
+});
+
 it('names where Back goes when the breadcrumb beside it says something else', () => {
     const html = render(
         <CameFrom.Provider value={{ href: '/', label: 'Overview', scroll: 0 }}>

@@ -163,7 +163,20 @@ it('has the same menu on every page of a site and on its deploys', () => {
     open('Deployments/Show', '/deployments/one', { site });
     expect(place('site')).toBe(menu);
     expect(current()).toEqual(['Deployments', 'true']);
-    expect(menu!.querySelector('a')?.getAttribute('href')).toBe('/sites/shop/deployments');
+    // The page of the deploy has the way to the deployments, so the menu leads out of the site.
+    expect(menu!.querySelector('a')?.getAttribute('aria-label')).toBe('Back to Sites');
+});
+
+it.each([
+    ['/sites/shop/deployments?page=2', 'Deployments', 'Sites', '/sites'],
+    ['/sites/shop/environment', 'Environment of shop', 'Environment', '/sites/shop/environment'],
+    ['/servers/one', 'web', 'web', '/servers/one'],
+])('leads from a deploy to where somebody came from, when that is not the page above (%s)', (href, label, says, to) => {
+    const stops = [{ href, label, scroll: 0 }];
+    sessionStorage.setItem('sokmo:trail', JSON.stringify({ to: '/deployments/one', workspace: 'ada:team', stops }));
+    open('Deployments/Show', '/deployments/one', { site });
+    const back = place('site')!.querySelector('a')!;
+    expect([back.getAttribute('aria-label'), back.getAttribute('href')]).toEqual([`Back to ${says}`, to]);
 });
 
 it('has no second menu for a site that is being deleted', () => {

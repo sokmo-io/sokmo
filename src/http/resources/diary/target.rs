@@ -94,17 +94,17 @@ impl AuditTarget {
         Ok(resolved)
     }
 
-    /// An entry whose own record is gone, such as an old deploy, still leads to the site it names.
+    /// An old deploy whose record is gone still leads to the site it names.
     async fn link_to_sites(team_id: u64, entries: &[AuditLog], resolved: &mut [Self]) -> laravel::Result<()> {
-        let domains: Vec<&str> = entries
+        let unlinked: Vec<_> = entries
             .iter()
-            .zip(&*resolved)
-            .filter(|(_, target)| target.target_url.is_none())
-            .map(|(entry, _)| entry.target.as_str())
+            .zip(resolved)
+            .filter(|(entry, target)| target.target_url.is_none() && is_about_a_site(entry))
             .collect();
-        if domains.is_empty() {
+        if unlinked.is_empty() {
             return Ok(());
         }
+        let domains: Vec<&str> = unlinked.iter().map(|(entry, _)| entry.target.as_str()).collect();
         // Only these columns: a site whose environment nobody can read any more still has a page.
         let team = i64::try_from(team_id).unwrap_or(i64::MAX);
         let sites: Vec<(String, Uuid)> = db::table("sites")
@@ -113,12 +113,9 @@ impl AuditTarget {
             .get()
             .await?;
         let sites: HashMap<String, Uuid> = sites.into_iter().collect();
-        for (entry, target) in entries.iter().zip(resolved) {
-            if target.target_url.is_none() {
-                target.target_url = match sites.get(&entry.target) {
-                    Some(site) => url_for(TargetKind::Site, Some(*site))?,
-                    None => None,
-                };
+        for (entry, target) in unlinked {
+            if let Some(site) = sites.get(&entry.target) {
+                target.target_url = url_for(TargetKind::Site, Some(*site))?;
             }
         }
         Ok(())

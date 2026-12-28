@@ -7,12 +7,24 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**A project in the Diary no longer leads to a site with the same name.** Old deploys still lead to the site
+when their own record is gone ([#1024](https://github.com/sokmo-io/sokmo/issues/1024)).
+
+**Next and Previous in a log move from the match you see.** Choosing a time or a message starts the search at
+the first match in that part of the log ([#1023](https://github.com/sokmo-io/sokmo/issues/1023)).
+
+**The command palette finds the first five sites that fit both the name and the action.** A search for PHP settings
+now skips over sites that do not run PHP ([#1022](https://github.com/sokmo-io/sokmo/issues/1022)).
+
 **A Laravel app with a React, Vue or Svelte frontend builds on its own server.** Such an app no longer needs GitHub
 Actions. Sokmo reads the Node.js version and the package manager from your code, and takes Node.js 26 and npm when it
 finds nothing. You can change both, and the two commands, in **Settings → Build**. The deploy page shows the two new
 steps with their times, and a failed build says the one thing to do. Values that begin with `VITE_` go into the build,
 and the Environment page says which ones every visitor can read. The server needs sokmo-agent 0.19.0 and 1 GB of
 memory for a build ([#1082](https://github.com/sokmo-io/sokmo/issues/1082)).
+
+**Back stands at the same spot on every page below another one.** The page of a deploy and the pages inside the
+settings of a site had it only in the menu of the site ([#1103](https://github.com/sokmo-io/sokmo/issues/1103)).
 
 **The page of a deploy says why its build was quick or not.** One sentence each for PHP and JavaScript packages: the
 server used those of an earlier build, or this build had to install all of them, and why. When a package is missing
