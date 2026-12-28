@@ -46,6 +46,9 @@ export function Overview({
             'contents',
             'answer_times',
             'deploys_per_day',
+            // No event says that a site went down or that the checks stopped.
+            'sites',
+            'fleet',
             ...(wantsWeek ? ['metrics_week'] : []),
         ],
         'pause',

@@ -263,6 +263,8 @@ it('does not say on an open overview that a server is away and answers again', (
     const asks = polled.find((only) => only.includes('outage'))!;
     // The bars beside the sentence about a full disk come from the reading.
     expect(asks).toContain('reading');
+    // A site that went down, and checks that stopped, show without a reload.
+    expect(asks).toEqual(expect.arrayContaining(['sites', 'fleet']));
     const back = { ...away, server, outage: { ...outage, answers_since: at } };
     const fresh = Object.fromEntries(Object.entries(back).filter(([key]) => asks.includes(key)));
     const open = says({ ...away, ...fresh });

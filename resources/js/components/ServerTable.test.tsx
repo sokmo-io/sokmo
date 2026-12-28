@@ -7,6 +7,7 @@ import Servers from '@/pages/Servers/Index';
 import type { ServerSummary, SiteUnit } from '@/types/models';
 import type { ServersIndexPageProps } from '@/types/pages';
 
+const reload = vi.hoisted(() => vi.fn());
 const props = vi.hoisted(() => ({
     team: { id: 'a', name: 'Team' },
     teams: [{ id: 'a', name: 'Team', role: 'admin' }],
@@ -19,7 +20,13 @@ vi.mock('@inertiajs/react', async (original) => ({
     ...(await original<typeof import('@inertiajs/react')>()),
     Link: 'a',
     usePage: () => ({ props, component: 'Servers/Index', url: '/servers' }),
-    usePoll: () => ({ start: vi.fn(), stop: vi.fn() }),
+    usePoll: (interval: number, ask: () => object, options: { background: string }) => {
+        let timer: ReturnType<typeof setInterval>;
+        return {
+            start: () => (timer = setInterval(() => reload(ask(), options.background), interval)),
+            stop: () => clearInterval(timer),
+        };
+    },
 }));
 
 let root: Root;
@@ -33,6 +40,8 @@ afterEach(() => {
     document.body.replaceChildren();
     window.localStorage.clear();
     window.history.replaceState(null, '', '/');
+    vi.useRealTimers();
+    reload.mockReset();
     vi.unstubAllGlobals();
 });
 
@@ -116,6 +125,30 @@ const site = (n: number, more: Partial<SiteUnit> = {}): SiteUnit => ({
 const cards = (servers: ServerSummary[], sites: SiteUnit[] = []) =>
     show(servers, { site_counts: undefined, sites, project: { id: 'p1', name: 'Shop' } });
 const text = () => document.body.textContent!.replace(/\s/g, ' ');
+
+it('keeps asking about checks every 15 seconds after setup and pauses in the background', () => {
+    vi.useFakeTimers();
+    const wait = (seconds: number) => act(() => void vi.advanceTimersByTime(seconds * 1000));
+    cards([server(1, { status: 'provisioning' })]);
+    wait(4);
+    expect(reload).toHaveBeenCalledTimes(1);
+
+    reload.mockClear();
+    cards([server(1)], [site(1)]);
+    wait(14);
+    expect(reload).not.toHaveBeenCalled();
+    wait(1);
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(reload).toHaveBeenCalledWith(
+        expect.objectContaining({ only: ['sites', 'sites_total', 'read_at', 'servers', 'site_counts', 'fleet'] }),
+        'pause',
+    );
+    expect(text()).not.toContain('Not checked');
+    reload.mockImplementationOnce(() => cards([server(1)], [site(1, { status: 'unchecked' })]));
+    wait(15);
+    expect(reload).toHaveBeenCalledTimes(2);
+    expect(text()).toContain('Not checked');
+});
 
 it('gives one server the whole width, with its sites by name and the ones with a problem first', () => {
     cards(

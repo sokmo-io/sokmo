@@ -7,6 +7,9 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**A Servers page that stays open says when the health checks stopped.** So does the page of one server. Before,
+both went on showing every site as healthy ([#668](https://github.com/sokmo-io/sokmo/issues/668)).
+
 **The list of servers says less, and what it says is for you.** A card speaks of updates only when you have
 to act. A server in setup shows where its site and numbers will be. The top bar no longer repeats the title
 below it ([#1134](https://github.com/sokmo-io/sokmo/issues/1134)).
