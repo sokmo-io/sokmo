@@ -438,6 +438,7 @@ async fn the_sites_pages_list_and_show_sites(app: Application) -> laravel::Resul
                 .equals("findings", json!(null))
                 .equals("restored_healthy", json!(null))
                 .equals("duration_ms", 7970)
+                .has("went_back_at")
                 .has("created_at")
         })
         .has_count("daemons", 3)

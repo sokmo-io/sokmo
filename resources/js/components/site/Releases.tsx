@@ -109,7 +109,7 @@ function ReleaseLineage({
                                 </small>
                             </Cell>
                             <Cell className="num text-right text-[11px] text-fg-subtle @max-[36rem]:col-start-3 @max-[36rem]:row-start-1">
-                                <Time at={deployment.created_at} mode="short" />
+                                <Time at={deployment.live_at ?? deployment.created_at} mode="short" />
                             </Cell>
                         </Row>
                     );

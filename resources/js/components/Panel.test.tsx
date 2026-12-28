@@ -125,19 +125,17 @@ it.each([
     expect(html.match(/<button/g)).toHaveLength(1);
 });
 
-it('counts only HTTP 200 and groups deploys at the first check after each request', () => {
+it('counts only HTTP 200 and groups deploys at the first check after each release change', () => {
     const pulse = [
         { checked_at: '2026-01-01T00:00:00Z', status_code: 200 },
         { checked_at: '2026-01-01T00:01:00Z', status_code: 302 },
     ];
     expect(pulse.filter(passed)).toEqual([pulse[0]]);
     const checks = markDeploys(pulse, [
-        { created_at: '2025-12-31T23:59:00Z', sha: 'old' },
-        { created_at: '2026-01-01T00:00:10Z', sha: 'abc1234567' },
-        { created_at: '2026-01-01T00:01:00Z', sha: 'def56789' },
-        { created_at: '2026-01-01T00:02:00Z', sha: 'future' },
+        { at: '2025-12-31T23:59:00Z', label: 'first' },
+        { at: '2026-01-01T00:00:10Z', label: 'one' },
+        { at: '2026-01-01T00:01:00Z', label: 'two' },
+        { at: '2026-01-01T00:02:00Z', label: 'future' },
     ]);
-    expect(checks[0].deploy).toBeUndefined();
-    expect(checks[1].deploy).toMatch(/abc1234 .*def5678 /);
-    expect(checks[1].deploy).not.toMatch(/old|future/);
+    expect(checks.map((check) => check.deploy)).toEqual(['first', 'one, two']);
 });

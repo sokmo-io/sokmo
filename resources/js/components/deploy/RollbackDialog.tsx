@@ -45,7 +45,7 @@ export function RollbackDialog({ site, target, live, busy, close, restore }: Rol
                             title="Serving now"
                             sha={site.release_sha ? shortSha(site.release_sha) + number(target.live_id) : null}
                             message={live?.message}
-                            note={live && <Time at={live.created_at} prefix="live since " />}
+                            note={live?.live_at && <Time at={live.live_at} prefix="live since " />}
                         />
                         <Arrow />
                         <ReleaseBox

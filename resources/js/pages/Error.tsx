@@ -1,8 +1,12 @@
+import { router } from '@inertiajs/react';
+import { useState } from 'react';
+
 import { CopyButton } from '@/components/Actions';
 import { AuthFrame } from '@/components/AuthFrame';
 import { Button } from '@/components/Button';
 import { EmptyArt } from '@/components/illustrations';
 import type { ErrorPageProps } from '@/types/pages';
+import type { Team } from '@/types/shared';
 
 interface ErrorCopy {
     title: string;
@@ -44,7 +48,9 @@ function copyFor(status: number): ErrorCopy {
     }
 }
 
-export default function Error({ error, request_id }: ErrorPageProps) {
+export default function Error(props: ErrorPageProps | { other_team: Team }) {
+    if ('other_team' in props) return <SwitchTeam team={props.other_team} />;
+    const { error, request_id } = props;
     const code = error.status;
     const copy = copyFor(code);
 
@@ -78,5 +84,48 @@ function RequestId({ id }: { id: string }) {
                 <CopyButton value={id} label="Copy ID" />
             </div>
         </div>
+    );
+}
+
+function SwitchTeam({ team }: { team: Team }) {
+    const [busy, setBusy] = useState(false);
+    function switchTeam() {
+        const link = location.pathname + location.search + location.hash;
+        let switched = false;
+        setBusy(true);
+        router.post(
+            `/teams/${team.id}/switch`,
+            {},
+            {
+                replace: true,
+                onSuccess: ({ props }) => {
+                    switched = props.team?.id === team.id;
+                },
+                // A visit before the end would stop this one, and other tabs would not hear of the switch.
+                onFinish: () => {
+                    setBusy(false);
+                    if (switched) router.visit(link);
+                },
+            },
+        );
+    }
+    return (
+        <AuthFrame aside={false}>
+            <section className="flex min-w-0 flex-col items-center gap-5 text-center">
+                <h1 className="text-display text-balance [overflow-wrap:anywhere]">
+                    This page is in another of your teams
+                </h1>
+                <p className="text-ui text-fg-muted">
+                    Switch to <strong className="text-fg [overflow-wrap:anywhere]">{team.name}</strong> to open it. Your
+                    other tabs switch too.
+                </p>
+                <Button className="max-w-full" loading={busy} loadingText="Switching teams" onClick={switchTeam}>
+                    <span className="block max-w-[min(60vw,32rem)] truncate">Switch to {team.name}</span>
+                </Button>
+                <Button href="/" variant="invisible">
+                    Back to the overview
+                </Button>
+            </section>
+        </AuthFrame>
     );
 }

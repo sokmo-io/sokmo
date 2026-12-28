@@ -208,7 +208,7 @@ export function ReleaseTrack({
                         <span className="mt-1 line-clamp-2 block text-fg-2">{firstLine(about.message)}</span>
                         <span className="mt-1 block text-fg-muted">
                             {about.duration_ms ? `${formatDuration(about.duration_ms)} · ` : ''}
-                            <Time at={about.created_at} mode="short" />
+                            <Time at={about.live_at ?? about.created_at} mode="short" />
                         </span>
                     </Tooltip>
                 )}

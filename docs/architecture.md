@@ -333,6 +333,10 @@ When the GitHub App may not read that number any more, `sites.repository_lost_at
 
 ## Deploy steps
 
+**When a release went live.** Overview, the rollback window, the last hour of answer times, the site log and
+the deploy page use `Deployment::live_at`. For PHP this is the end of the switch. For Rust and Go it is the end
+of the restart. Older deploys without that step time use the end of the deploy. A deploy’s start time stays separate.
+
 These follow `docs/deployment.md` in laravel-rust 0.5.0 and go.laravel.com 0.4.0.
 
 1. Download the artifact into `releases/<sha>/`, or take the release that the server built.

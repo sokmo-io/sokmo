@@ -328,6 +328,9 @@ pub async fn show(
     config: Section<Sokmo>,
     request: Request,
 ) -> laravel::Result<Response> {
+    if let Some(page) = super::team_switches::offer(&user, server.team_id, &request).await? {
+        return Ok(page.into_response());
+    }
     user.authorize(ServerPolicy::view, &server).await?;
     if page.tab == Some(ServerTab::Logs) {
         user.authorize(ServerPolicy::provision, &server).await?;
