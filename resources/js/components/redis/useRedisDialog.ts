@@ -7,15 +7,16 @@ import type { SiteRedis } from '@/types/redis';
  * and a yes is never for the new one. So the dialog closes then, and what it sends names the Redis it was about.
  */
 export function useRedisDialog(page: SiteRedis) {
-    const [about, setAbout] = useState<number | null>(null);
+    /** Undefined while it is closed, null while the site has none. */
+    const [about, setAbout] = useState<number | null>();
     const redis = page.redis?.id ?? null;
-    if (about !== null && about !== redis) setAbout(null);
+    if (about !== undefined && about !== redis) setAbout(undefined);
     return {
-        open: about !== null,
+        open: about !== undefined,
         /** The Redis that it is about, while it is open. */
         redis: about ?? 0,
         ask: () => setAbout(redis),
-        close: () => setAbout(null),
+        close: () => setAbout(undefined),
     };
 }
 

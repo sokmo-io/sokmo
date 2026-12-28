@@ -348,6 +348,15 @@ it('names a queue that no worker looks at before the queue moves', () => {
     expect(dialog()).toContain('Your app puts new jobs in the queue mails, and your workers look only at emails.');
 });
 
+it('takes no key of the settings for the name of a queue', () => {
+    show({ ...works, unwatched: 'REDIS_QUEUE' }, { site: { ...site, queues: ['emails'] } });
+    press('Move to Redis');
+    const dialog = document.querySelector('dialog[open]')!.textContent;
+    expect(dialog).toContain('REDIS_QUEUE on the page Environment says where your app puts new jobs');
+    expect(dialog).toContain('your workers look only at emails.');
+    expect(dialog).not.toContain('Name that queue in Settings');
+});
+
 it('names a queue that no worker looks at before the removal too', () => {
     const page = { ...works, places: { cache: true, queue: true, sessions: false } };
     const mails = { ...site, queues: ['mails'] } as SiteDetail;
@@ -383,8 +392,40 @@ it('finishes a setup with what somebody chose for it', () => {
     show(half, { now: now({ status: down }), change: chosen });
     const after = document.querySelector('[aria-labelledby=redis-changes]')!.textContent;
     expect(after).toContain('RedisQueueMySQL');
+    expect(text()).toContain('Redis takes over the queue right away.');
+    expect(text()).not.toContain('takes over the cache');
     press('Finish setup');
     expect(router.post.mock.calls[0][1]).toEqual({ redis: 7, limit_mb: 64, queue: true, replaces: [] });
+});
+
+it('leaves the queue of an unfinished setup when no worker looks where it would go', () => {
+    const chosen = change({ state: 'failed', places: { cache: true, queue: true, sessions: false } });
+    const more = { now: now({ status: down }), change: chosen, site: { ...site, queues: ['default'] } };
+    show({ ...half, unwatched: 'emails' }, more);
+    expect(text()).toContain('Your app puts new jobs in the queue emails, and your workers look only at default.');
+    press('Finish setup');
+    expect(router.post.mock.calls[0][1]).toEqual({ redis: 7, limit_mb: 64, cache: true, replaces: [] });
+});
+
+it('asks again when another Redis came while somebody read which settings are replaced', () => {
+    const connection = [line('REDIS_CLIENT', 'predis', 'phpredis', 'your_value')];
+    const page = { ...half, settings: { ...half.settings, connection } };
+    const open = () => document.querySelector('dialog[open]');
+    const more = { now: now({ status: down }) };
+    for (const [before, after] of [
+        [page, { ...page, redis: { ...half.redis, id: 8 } }],
+        [page, { ...page, redis: null }],
+        [{ ...page, redis: null }, page],
+    ]) {
+        show(before, more);
+        press(before.redis ? 'Finish setup' : 'Add Redis');
+        expect(open()).not.toBeNull();
+        show(before, more);
+        expect(open()).not.toBeNull();
+        show(after, more);
+        expect(open()).toBeNull();
+    }
+    expect(router.post).not.toHaveBeenCalled();
 });
 
 it('calls a Redis that answers no unfinished setup', () => {

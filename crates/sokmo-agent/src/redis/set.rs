@@ -7,7 +7,7 @@ use sokmo_engine::job::JobProblem;
 use sokmo_engine::redis::{self, RedisReady};
 use sokmo_engine::restore::Space;
 
-use super::{Kept, Told, ask, find, hold, limits, packages, runs, set_limit, share_memory, start, take_away};
+use super::{Kept, Told, ask, find, hold, limits, packages, remove, set_limit, share_memory, start};
 use crate::SYSTEMCTL;
 use crate::change;
 use crate::host::Host;
@@ -40,17 +40,14 @@ pub fn set(
     refuse(host, wanted, &site, space)?;
     packages::install(host, php).map_err(php::with_reason)?;
     php::go_on()?;
+    finish_removal(host, wanted)?;
 
     let mut before = None;
     let (own, record, site, first) = hold(host, wanted.site, wanted.owner, |_, site| {
         // Another job can have taken the room meanwhile.
         refuse(host, wanted, site, space)?;
         before = Kept::read(host, wanted.site)?;
-        // One that runs again can have new jobs.
-        if before.is_some_and(|kept| kept.removing) && !runs(host, site.slug())? {
-            take_away(host, wanted.site, site)?;
-            before = None;
-        }
+        ensure!(!before.is_some_and(|kept| kept.removing), JobProblem::SiteBusy);
         // A smaller limit comes only after Redis let go of what is above it.
         let first = before.map_or(wanted.limit_mb, |kept| kept.limit_mb.max(wanted.limit_mb));
         if before.is_none_or(|kept| kept.limit_mb != wanted.limit_mb) {
@@ -88,6 +85,17 @@ pub fn set(
         limit_mb: wanted.limit_mb,
         socket: redis::socket(slug),
     })
+}
+
+/// What a removal left behind goes first, so the new one begins empty. One that has jobs since stays, and gets the limit.
+fn finish_removal(host: &impl Host, wanted: &Wanted) -> Result<()> {
+    if !Kept::read(host, wanted.site)?.is_some_and(|kept| kept.removing) {
+        return Ok(());
+    }
+    match remove(host, wanted.site, wanted.owner, true, &mut None) {
+        Err(error) if error.downcast_ref() == Some(&JobProblem::RedisInUse) => Ok(()),
+        done => done,
+    }
 }
 
 /// Everything that can say no, before anything changes.

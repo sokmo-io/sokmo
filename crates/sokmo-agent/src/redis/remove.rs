@@ -10,7 +10,7 @@ use sokmo_engine::redis;
 use super::{Kept, ask, hold, jobs, runs, share_memory, start, tell};
 use crate::SYSTEMCTL;
 use crate::change;
-use crate::host::{self, Host};
+use crate::host::{self, Host, Lock};
 use crate::registry::{self, Record};
 
 /// How long Redis takes no write of the app, while its jobs are counted and it stops. A write waits meanwhile, without
@@ -37,44 +37,66 @@ pub(super) fn remove_within(
     let (own, record, site, kept) = hold(host, id, owner, |_, _| Kept::read(host, id))?;
     let Some(kept) = kept else { return Ok(()) };
     let slug = site.slug();
-    // Somebody can have started it again since the mark. It then has a new life, and the mark goes at once: a stop by
-    // hand would otherwise pass for ours.
-    let counted = kept.removing && !runs(host, slug)?;
-    if kept.removing && !counted {
-        serves(host, id, kept)?;
+    // Somebody started it again since the mark, so it serves the app and that removal is off.
+    let serving = kept.removing && runs(host, slug)?;
+    if serving {
+        serves(host, id, slug, kept)?;
     }
-    if !counted {
-        // That removal is over, or it is off because Redis serves the app.
-        if only_begun {
-            return Ok(());
+    let goes_on = kept.removing && !serving;
+    if only_begun && !goes_on {
+        return Ok(());
+    }
+    // Its first job was cut off before the unit, or a removal after the data. systemd makes that folder at the first
+    // start. While it is there it is counted, also after the mark: Redis can have run between two looks.
+    let empty = !host.exists(&redis::data(slug))? && (goes_on || !host.exists(&redis::unit_path(slug))?);
+    let all = if empty {
+        let all = host::site_locks(host)?;
+        // Redis can have run during that wait too, and then the folder is back.
+        if host.exists(&redis::data(slug))? {
+            serves(host, id, slug, kept)?;
+            return Err(JobProblem::RedisInUse.into());
         }
-        let was = !never_was(host, slug)?;
-        if was {
-            close(host, &record, slug, left, pause).map_err(|error| change::or(error, JobProblem::NotStarted))?;
+        all
+    } else {
+        match close(host, &record, slug, left, pause) {
+            Ok(all) => all,
+            Err(error) => {
+                let error = change::or(error, JobProblem::NotStarted);
+                if goes_on && error.downcast_ref() == Some(&JobProblem::RedisInUse) {
+                    serves(host, id, slug, kept)?;
+                }
+                return Err(error);
+            }
         }
-        // It is empty and down, also when this is cut off and nobody can count again.
+    };
+    if !goes_on {
+        // It is empty and down, also when this is cut off.
         let mark = Kept { removing: true, ..kept }.save(host, id);
-        if was && mark.is_err() {
+        if !empty && mark.is_err() {
             serve_again(host, slug, record.uid);
         }
         mark?;
     }
-    {
-        let _all = host::site_locks(host)?;
-        // The wait for the locks can be long enough for a start by hand.
-        if runs(host, slug)? {
-            serves(host, id, kept)?;
-            return Err(JobProblem::RedisInUse.into());
-        }
-        take_away(host, id, &site)?;
+    // Nothing waits since the count, but somebody can start it at any moment.
+    if runs(host, slug)? {
+        serves(host, id, slug, kept)?;
+        return Err(JobProblem::RedisInUse.into());
     }
+    take_away(host, id, &site)?;
+    drop(all);
     drop(own);
     share_memory(host);
     Ok(())
 }
 
-/// Takes the mark away.
-fn serves(host: &impl Host, id: u64, kept: Kept) -> Result<()> {
+/// Takes the mark away. The removal had disabled it, so it would not come back after a restart of the server. What was
+/// moved away before was counted, and goes.
+fn serves(host: &impl Host, id: u64, slug: &str, kept: Kept) -> Result<()> {
+    start(host, slug)?;
+    let gone = redis::given_up(slug);
+    if host.exists(&gone)? {
+        delete(host, &gone)?;
+    }
     Kept {
         removing: false,
         ..kept
@@ -82,18 +104,22 @@ fn serves(host: &impl Host, id: u64, kept: Kept) -> Result<()> {
     .save(host, id)
 }
 
-/// Its first job was cut off before the unit. systemd makes the folder of the data at the first start.
-fn never_was(host: &impl Host, slug: &str) -> Result<bool> {
-    Ok(!host.exists(&redis::unit_path(slug))? && !host.exists(&redis::data(slug))?)
-}
-
 /// Stops it for good when it has no jobs. An app that got an `OK` for a job finds it there, or this fails and Redis
-/// goes on. So the count and the stop are in one pause.
-fn close(host: &impl Host, record: &Record, slug: &str, left: &mut Option<u64>, pause: Duration) -> Result<()> {
+/// goes on. So the count and the stop are in one pause. The locks of all sites come before it, and stay until the data
+/// is gone: a wait for them after the count would leave time for a start by hand, another job and a stop. systemd
+/// forgets a disabled unit that is down, so nothing would tell of that.
+fn close(
+    host: &impl Host,
+    record: &Record,
+    slug: &str,
+    left: &mut Option<u64>,
+    pause: Duration,
+) -> Result<(Lock, Lock)> {
     start(host, slug)?;
     ask(host, slug, record.uid)?;
     // Most often the answer is here already, and no write has to wait.
     no_jobs(host, record, slug, left)?;
+    let all = host::site_locks(host)?;
     let process = started(host, slug)?;
     let begun = Instant::now();
     let closed = (|| {
@@ -110,7 +136,7 @@ fn close(host: &impl Host, record: &Record, slug: &str, left: &mut Option<u64>, 
     if closed.is_err() {
         serve_again(host, slug, record.uid);
     }
-    closed
+    closed.map(|()| all)
 }
 
 fn no_jobs(host: &impl Host, record: &Record, slug: &str, left: &mut Option<u64>) -> Result<()> {
@@ -151,6 +177,11 @@ fn serve_again(host: &impl Host, slug: &str, owner: u32) {
     }
 }
 
+fn delete(host: &impl Host, folder: &str) -> Result<()> {
+    host.exec("/usr/bin/rm", &["-rf", "--one-file-system", "--", folder])
+        .map(drop)
+}
+
 /// The unit, the settings and the data. The caller has the locks. A site without a Redis costs one look.
 pub fn take_away(host: &impl Host, id: u64, site: &SiteTarget) -> Result<()> {
     if !host.exists(&registry::redis_path(id))? {
@@ -161,7 +192,15 @@ pub fn take_away(host: &impl Host, id: u64, site: &SiteTarget) -> Result<()> {
     if host.exists(&path)? {
         host.exec(SYSTEMCTL, &["disable", "--now", &unit])?;
     }
-    host.exec("/usr/bin/rm", &["-rf", "--one-file-system", "--", &redis::data(slug)])?;
+    // In one step, so that a cut leaves data that can be counted, or none.
+    let (data, gone) = (redis::data(slug), redis::given_up(slug));
+    if host.exists(&data)? {
+        if host.exists(&gone)? {
+            delete(host, &gone)?;
+        }
+        host.exec("/usr/bin/mv", &["-T", "--", &data, &gone])?;
+    }
+    delete(host, &gone)?;
     host.install(&redis::config_path(slug), None)?;
     host.install(&path, None)?;
     host.exec(SYSTEMCTL, &["daemon-reload"])?;

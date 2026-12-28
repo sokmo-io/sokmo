@@ -223,6 +223,34 @@ fn clearing_the_cache_may_delete_nothing_else() {
             );
         }
     }
+    // Laravel for PHP makes nothing of these words, and nothing is database 0 and the connection "default". The other
+    // two take their usual value.
+    for nothing in ["", "null", "(NULL)", "empty", "EMPTY", "(empty)"] {
+        for (key, for_php) in [
+            ("REDIS_DB", None),
+            ("REDIS_CACHE_DB", Some(Unfit::OneDatabase)),
+            ("REDIS_CACHE_CONNECTION", Some(Unfit::OneConnection)),
+            ("REDIS_QUEUE_CONNECTION", None),
+        ] {
+            let line = format!("{key}={nothing}\n");
+            assert_eq!(php(&line).unfit(NOTHING), for_php, "{line}");
+            for runtime in [Runtime::Rust, Runtime::Go] {
+                assert_eq!(app(runtime, &line).unfit(NOTHING), None, "{runtime:?} {line}");
+            }
+        }
+    }
+    // Its manager takes "default" for every name that PHP reads as false. For the other two they are names.
+    for no_name in ["false", "(FALSE)", "0"] {
+        let line = format!("REDIS_CACHE_CONNECTION={no_name}\n");
+        assert_eq!(php(&line).unfit(NOTHING), Some(Unfit::OneConnection), "{line}");
+        assert_eq!(
+            php(&format!("REDIS_QUEUE_CONNECTION={no_name}\n")).queue_elsewhere(),
+            None
+        );
+        for runtime in [Runtime::Rust, Runtime::Go] {
+            assert_eq!(app(runtime, &line).unfit(NOTHING), None, "{runtime:?} {line}");
+        }
+    }
     // This connection counts only while the sign-ins are in Redis.
     let sessions = |lines: &str, places| php(&format!("SESSION_CONNECTION={lines}\n")).unfit(places);
     assert_eq!(sessions("cache", EVERYTHING), Some(Unfit::OneConnection));
@@ -349,16 +377,36 @@ fn a_queue_without_a_name_gets_one() {
             let set = app.moved(QUEUE, true);
             assert_eq!(new(&set, "REDIS_QUEUE"), line("emails"), "{runtime:?} {nothing}");
             assert_eq!(app.unwatched(true, &["emails".into()]), None, "{runtime:?} {nothing}");
-            let lines = format!("REDIS_QUEUE={nothing}\n");
-            let without = super::App {
-                environment: &lines,
-                ..app
-            };
-            assert_eq!(
-                without.unwatched(true, &["default".into()]),
-                None,
-                "{runtime:?} {nothing}"
-            );
         }
     }
+}
+
+/// Laravel for PHP would put the jobs into a queue without a name, and a worker for "default" does not look there.
+#[test]
+fn php_gets_the_usual_name_where_the_new_place_has_an_empty_one() {
+    for nothing in ["", "null", "empty"] {
+        for (from, to, to_redis) in [("DB_QUEUE", "REDIS_QUEUE", true), ("REDIS_QUEUE", "DB_QUEUE", false)] {
+            for named in ["", "default"] {
+                let mut lines = format!("{to}={nothing}\n");
+                if !named.is_empty() {
+                    lines.push_str(&format!("{from}={named}\n"));
+                }
+                let app = php(&lines);
+                assert_eq!(new(&app.moved(QUEUE, to_redis), to), line("default"), "{lines}");
+                assert_eq!(app.unwatched(to_redis, &["default".into()]), None, "{lines}");
+                for runtime in [Runtime::Rust, Runtime::Go] {
+                    let app = super::App { runtime, ..php(&lines) };
+                    assert_eq!(new(&app.moved(QUEUE, to_redis), to), None, "{runtime:?} {lines}");
+                    assert_eq!(
+                        app.unwatched(to_redis, &["default".into()]),
+                        None,
+                        "{runtime:?} {lines}"
+                    );
+                }
+            }
+        }
+    }
+    // Only the app can read the old name, so nobody knows where the jobs go.
+    let app = php("DB_QUEUE=${NAME}\nREDIS_QUEUE=\n");
+    assert_eq!(app.unwatched(true, &["default".into()]).as_deref(), Some("REDIS_QUEUE"));
 }

@@ -375,6 +375,43 @@ async fn the_queue_moves_only_when_it_is_empty(app: Application) -> laravel::Res
     Ok(())
 }
 
+/// The page of an unfinished setup leaves such a queue out. This one was open while somebody changed the workers.
+#[laravel::test]
+async fn an_unfinished_setup_moves_no_queue_away_from_the_workers(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (user, mut site) = live().await?;
+    let runner = support::FakeRemote::new().install(&app);
+    agent(&runner);
+    in_the_database(&runner, 0);
+    let down =
+        json!({ "running": false, "version": null, "used_bytes": null, "limit_bytes": 67_108_864, "jobs": null });
+    runner.on_key("redis.status", FakeResponse::ok().stdout(down.to_string()));
+    let redis = create!(SiteRedis {
+        site_id: site.id,
+        limit_mb: 64,
+    })
+    .await?;
+    let environment = format!("{}REDIS_QUEUE=emails\n", site.environment.as_ref().unwrap().as_str());
+    update!(site {
+        environment,
+        queues: vec!["default".to_owned()]
+    })
+    .await?;
+    let text = refused(&add(&app, &user, &site, json!({ "redis": redis.id })).await);
+    assert!(text.contains("do not look at the queue"), "{text}");
+    assert_eq!(SiteRedisChange::query().count().await?, 0);
+
+    update!(site {
+        queues: vec!["default".to_owned(), "emails".to_owned()]
+    })
+    .await?;
+    add(&app, &user, &site, json!({ "redis": redis.id }))
+        .await
+        .assert_redirect();
+    assert!(change(&site).await?.places.queue);
+    Ok(())
+}
+
 #[laravel::test]
 async fn a_job_that_comes_in_before_the_change_keeps_the_queue(app: Application) -> laravel::Result<()> {
     let _queue = queue::fake();

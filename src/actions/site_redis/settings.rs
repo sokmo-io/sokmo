@@ -126,6 +126,26 @@ impl App<'_> {
         last_value(self.environment, key).is_some_and(|value| !is_blank(value.as_deref()))
     }
 
+    /// Whether it is there with a word for nothing, and the app takes that. Only Laravel for PHP does: the usual value of
+    /// its config counts for a line that is not there. The other two take it here too.
+    fn is_nothing(&self, key: &str) -> bool {
+        self.runtime == Runtime::Php && self.has(key) && !self.is_set(key)
+    }
+
+    /// The name of a connection. For PHP, Laravel takes "default" for every name that PHP reads as false.
+    fn connection_name(&self, key: &str, usual: &str) -> String {
+        let named = self.is_set(key).then(|| self.value(key).unwrap_or_default());
+        let no_name = |name: &String| {
+            let words = ["false", "(false)", "0"];
+            self.runtime == Runtime::Php && words.iter().any(|word| name.eq_ignore_ascii_case(word))
+        };
+        if self.is_nothing(key) || named.as_ref().is_some_and(no_name) {
+            "default".to_owned()
+        } else {
+            named.unwrap_or_else(|| usual.to_owned())
+        }
+    }
+
     pub(super) fn is(&self, key: &str, wanted: &str) -> bool {
         self.value(key).as_deref() == Some(wanted)
     }
@@ -187,7 +207,8 @@ impl App<'_> {
             _ => return Ok(None),
         };
         if !self.is_set(key) {
-            return Ok(Some(usual));
+            // PHP makes a 0 of it.
+            return Ok(Some(if self.is_nothing(key) { 0 } else { usual }));
         }
         self.value(key)
             .and_then(|number| number.parse().ok())
@@ -197,7 +218,7 @@ impl App<'_> {
 
     /// Whether the queue is in a connection that only the config of the app knows, perhaps to another Redis.
     pub(super) fn names_own_queue_connection(&self) -> bool {
-        self.is_set(QUEUE_CONNECTION) && !matches!(self.value(QUEUE_CONNECTION).as_deref(), Some("default" | "cache"))
+        !matches!(&*self.connection_name(QUEUE_CONNECTION, "default"), "default" | "cache")
     }
 
     /// Why the queue cannot move to Redis. In there, nobody could count its jobs or move it back.
@@ -214,19 +235,12 @@ impl App<'_> {
         if self.link() == Link::Ours && self.value(URL).is_some_and(|url| url.contains("db=")) {
             return Some(Unfit::OneDatabase);
         }
-        let named = |key: &str, usual: &str| {
-            if self.is_set(key) {
-                self.value(key).unwrap_or_default()
-            } else {
-                usual.to_owned()
-            }
-        };
-        let cache_connection = named(CACHE_CONNECTION, "cache");
+        let cache_connection = self.connection_name(CACHE_CONNECTION, "cache");
         let cache = self.database(&cache_connection);
-        let mut others = vec!["default".to_owned(), named(QUEUE_CONNECTION, "default")];
+        let mut others = vec!["default".to_owned(), self.connection_name(QUEUE_CONNECTION, "default")];
         // Elsewhere it is a connection of the database.
         if sessions {
-            others.push(named(SESSION_CONNECTION, "default"));
+            others.push(self.connection_name(SESSION_CONNECTION, "default"));
         }
         // Also one that only the app knows.
         if others.contains(&cache_connection) {
@@ -340,8 +354,13 @@ impl App<'_> {
             let time = (self.runtime == Runtime::Php).then_some(time);
             for (database, redis, why) in time.into_iter().chain([name]) {
                 let (from, to) = if to_redis { (database, redis) } else { (redis, database) };
-                let along = self.value(from).filter(|_| self.is_set(from) && !self.is_set(to));
-                if let Some(value) = along.filter(|value| value != USUAL_NAME) {
+                let along = if self.is_set(from) {
+                    self.value(from)
+                } else {
+                    (from == NAME_DATABASE || from == NAME_REDIS).then(|| USUAL_NAME.to_owned())
+                };
+                let along = along.filter(|value| !self.is_set(to) && (value != USUAL_NAME || self.is_nothing(to)));
+                if let Some(value) = along {
                     let mut line = self.change(to, Some(value), Some(why));
                     line.new_hidden = self.is_secret(from);
                     settings.push(line);
@@ -362,9 +381,10 @@ impl App<'_> {
         let key = if to_redis { NAME_REDIS } else { NAME_DATABASE };
         let name = match last_value(&moved, key) {
             None => USUAL_NAME.to_owned(),
-            Some(name) if is_blank(name.as_deref()) => USUAL_NAME.to_owned(),
-            Some(Some(name)) => name,
-            Some(None) => return Some(key.to_owned()),
+            Some(name) if is_blank(name.as_deref()) && self.runtime != Runtime::Php => USUAL_NAME.to_owned(),
+            Some(Some(name)) if !is_blank(Some(&name)) => name,
+            // Only the app can read it, or it has no name.
+            Some(_) => return Some(key.to_owned()),
         };
         let secret = self.is_secret(NAME_DATABASE) || self.is_secret(NAME_REDIS);
         (!looked_at.contains(&name)).then(|| if secret { key.to_owned() } else { name })
