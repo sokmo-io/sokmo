@@ -174,6 +174,10 @@ it('is one step without the menu while a second factor is missing, and says wher
     act(() => root.render(null));
     step({ next: '/sites/0197/backups' });
     expect(text()).toContain('Then Sokmo opens the page you asked for.');
+
+    act(() => root.render(null));
+    step({ next: '/agents' });
+    expect(text()).toContain('Then Sokmo opens AI clients.');
 });
 
 it('goes back from the QR code to the two ways, and to the same code again', () => {

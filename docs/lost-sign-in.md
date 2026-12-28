@@ -36,8 +36,8 @@ The command also works while the panel's web server is stopped. The link needs a
 | The new password is saved | The password is new. Every session and every remembered browser of the account ends. With `--second-factor`, all passkeys, the authenticator app and the recovery codes are removed |
 
 - A link works once, for 15 minutes. A new link, a new password or **Sign out everywhere** ends it earlier.
-- Access tokens and connected apps go on working. The command says how many there are. Look at them on the **Agents** page
-  when you think that somebody else had the account.
+- Access tokens and connected apps go on working. The command says how many there are. Look at them under
+  **Connections → AI clients** when you think that somebody else had the account.
 - When somebody else is signed in to the panel in the browser that opens the link, saving signs them out there. The page
   says so before you save. Everybody else stays signed in, and no role changes.
 - A person who is in no team can be helped as well. After the sign-in they can start a team or open an invitation.

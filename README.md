@@ -23,8 +23,9 @@ Applications run as systemd services behind Nginx or Caddy, without containers. 
 
 - **Servers:** setup of existing servers and new DigitalOcean droplets, with key-only SSH, a firewall and fail2ban
 - **Deployments:** [builds on your own server](docs/builds.md) for Laravel (PHP), also with a React, Vue or Svelte frontend, or with GitHub Actions, health checks and automatic rollback
-- **Sites:** logs, environment variables, queue workers, scheduled tasks, PHP settings and SSH access
+- **Sites:** live logs, environment variables, queue workers, scheduled tasks, PHP 8.3 to 8.6 with settings and extensions, and SSH access
 - **Databases:** PostgreSQL, MySQL or MariaDB, on the application server or a separate database server
+- **[Redis](docs/redis.md):** a separate Redis for each site, for the cache and the queue, and Laravel Horizon in place of the usual queue workers
 - **[Backups](docs/backups.md):** encryption on the server, storage in your own S3-compatible bucket and weekly restore tests
 - **Monitoring:** health checks, server metrics and [status pages](docs/status-pages.md)
 - **[Notifications](docs/notifications.md):** email, Slack, Discord, Telegram and webhooks
@@ -36,10 +37,11 @@ Applications run as systemd services behind Nginx or Caddy, without containers. 
 
 1. The server downloads the build from GitHub, or builds the app itself, and unpacks the release next to the current one.
 2. Sokmo runs the database migrations. If one fails, the deployment stops and the current release stays active.
-3. The site switches to the new release.
-4. Sokmo requests the health check path (`/up` by default) on the server itself, then at the public address of the site.
+3. For Laravel (PHP), Sokmo starts the new release beside the current one and requests its health check path. If it does not answer, the deployment stops and visitors never see it. A server with very little free memory leaves this step out.
+4. The site switches to the new release.
+5. Sokmo requests the health check path (`/up` by default) on the server itself, then at the public address of the site.
 
-If the health check fails, Sokmo restores the previous release, unless the server itself has a problem, such as a full disk, or the new release works and only the way to it is broken, such as a DNS record that leads elsewhere. A rollback does not reverse database migrations, so write them to work with the previous release as well.
+If this last health check fails, Sokmo restores the previous release, unless the server itself has a problem, such as a full disk, or the new release works and only the way to it is broken, such as a DNS record that leads elsewhere. A rollback does not reverse database migrations, so write them to work with the previous release as well.
 
 ## Limitations
 
@@ -50,7 +52,7 @@ If the health check fails, Sokmo restores the previous release, unless the serve
 
 ## Running Sokmo locally
 
-The installer will be available with v0.2. To run Sokmo from source, you need Rust 1.99 or later, Node.js 24.11 or later and PostgreSQL.
+The installer will be available with v0.2. To run Sokmo from source, you need Rust 1.99 or later, Node.js 24.11 (or 26 and later) and PostgreSQL.
 
 ```shell
 git clone https://github.com/sokmo-io/sokmo.git

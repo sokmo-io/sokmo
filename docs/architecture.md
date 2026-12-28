@@ -1,7 +1,5 @@
 # Architecture
 
-> Draft, 2026-12-19. This document follows the PRD ([`prd/sokmo-v0.1.md`](prd/sokmo-v0.1.md)).
-
 ## Parts
 
 ```
@@ -12,11 +10,11 @@
                          └─ MCP endpoint (rmcp)
                                │ SSH (pinned host key, per-server identity)
                                ▼
-                         App server (Ubuntu 24.04)
+                         App server (Ubuntu 24.04 or 26.04)
                          ├─ Web server :443 ─▶ 127.0.0.1:<port>
                          ├─ systemd: <site>-web, <site>-worker@1…N
                          ├─ systemd timer → scheduler oneshot every minute
-                         └─ PostgreSQL (app data)
+                         └─ PostgreSQL, MySQL or MariaDB (app data)
 
  GitHub push ─▶ Actions builds binary + public/ ─▶ artifact
             └─▶ webhook to Sokmo ─▶ deploy job

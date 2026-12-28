@@ -8,10 +8,15 @@ All of it targets **Ubuntu 24.04 LTS (noble) and 26.04 LTS (resolute) on x86_64*
 ops/
   provision/01-connect.sh … 08-agent.sh   one script per provision step
   provision/health/*.sh                    read-only checks the panel runs later (disk, memory, reboot)
-  sokmo-agent                             Linux x86_64 binary added when packaging the panel
+  provision/site-account.sh                the Linux account of a site
+  provision/sokmo-archive-keyring.asc      public key of apt.sokmo.io
+  connect.sh                               the command that adds a server to the panel
   templates/                               systemd services, scheduler timer and the site files of each web server
   install.sh                               one-line installer for the panel itself
   update.sh                                the root half of "Update now" in the panel
+  restore.sh                               takes the panel back to the backup of an upgrade
+  sokmo-release-key.asc                    public key that signs the releases of the panel
+  sync-ubuntu-check.sh                     copies the shared Ubuntu check into the other scripts
   github-actions/deploy-rust.yml           release build workflow for Laravel for Rust apps
   github-actions/deploy-go.yml             release build workflow for Laravel for Go apps
   github-actions/deploy-php.yml            release build workflow for Laravel PHP apps
@@ -45,7 +50,7 @@ Choose a role before setup starts. The panel keeps all eight positions and marks
 | `app` | The web server, skips step 5 | SSH, HTTP, HTTPS |
 | `database` | PostgreSQL, skips step 7 | SSH only |
 
-The connect report records the first RFC1918 IPv4 address on an active interface without a default route. On a database-only server, step 5 adds this address (`SOKMO_PRIVATE_IPV4`) to localhost if available. Client authentication remains local and step 6 never opens port 5432. Only combined servers accept new sites until remote databases are supported.
+The connect report records the first RFC1918 IPv4 address on an active interface without a default route. On a database-only server, step 5 adds this address (`SOKMO_PRIVATE_IPV4`) to localhost if available. The setup keeps client authentication local, and step 6 never opens port 5432. When a site on another server gets its database here, the agent allows that server only.
 
 Step 8 saves the role in `/var/lib/sokmo/role.json` before installing the agent. App-only and database-only servers need sokmo-agent 0.7.5 or later. Upgrades on existing machines without this file keep the combined role. The agent applies PostgreSQL peer rules and tuning only on servers running PostgreSQL, and checks Caddy and the sites slice only on app hosts.
 
@@ -610,7 +615,7 @@ A Laravel for Go app has its translations inside the binary and needs nothing.
 
 The archive holds the app with `vendor/`, and leaves out `.git`, `.github`, `node_modules`, `storage`, every `.env`, `auth.json` and `public/hot`. The server has its own `storage` and `.env`.
 
-v0.1 does not run an Inertia SSR process; the workflows package `bootstrap/ssr/` so a later unit can.
+Sokmo does not run an Inertia SSR process yet; the workflows package `bootstrap/ssr/` so a later unit can.
 
 ### Your app sits behind the web server
 
@@ -646,7 +651,7 @@ Use a disposable x86-64 droplet with at least 1 GB RAM and 2 GB free. Choose an 
    systemctl show -p ActiveState -p Listen ssh.socket
    ```
 
-2. **Connect** from Servers → Add a server. Leave PostgreSQL at 18. Run the one-time command on the droplet. Confirm the Ubuntu and mirror checks pass, all eight steps finish, step 2 says "Restarted once to use the updates" when Ubuntu asked for it, the server is Ready without "needs a restart", and the SSH user is `sokmo`. Open another SSH session with your original key before closing the first. Confirm your key remains and the temporary `sokmo@bootstrap` key is gone.
+2. **Connect** from Servers → Add a server. Leave PostgreSQL at 18 and the web server at Nginx. Run the one-time command on the droplet. Confirm the Ubuntu and mirror checks pass, all eight steps finish, step 2 says "Restarted once to use the updates" when Ubuntu asked for it, the server is Ready without "needs a restart", and the SSH user is `sokmo`. Open another SSH session with your original key before closing the first. Confirm your key remains and the temporary `sokmo@bootstrap` key is gone.
 
 3. **Check the host** as root. Expect `resolute-pgdg`, PostgreSQL 18 on loopback, key-only SSH, an active SSH jail, the actual SSH port and web ports allowed, and a configured agent with zero tuning errors. Expect only the agent as root and dash as site users in the sudo listing. The sudoers file should be `0:440` and the key file `0:644`. Review any restart or clock warnings. The guard is a oneshot unit, so check its enabled state and live rules.
 
@@ -659,7 +664,7 @@ Use a disposable x86-64 droplet with at least 1 GB RAM and 2 GB free. Choose an 
    grep -c 'sokmo@bootstrap' /root/.ssh/authorized_keys
    ufw status
    fail2ban-client status sshd
-   systemctl is-active ssh.service caddy cron unattended-upgrades postgresql@18-main
+   systemctl is-active ssh.service nginx cron unattended-upgrades postgresql@18-main
    systemctl is-enabled sokmo-guard.service
    nft list table inet sokmo_guard
    timedatectl show -p NTPSynchronized
@@ -693,10 +698,10 @@ Use a disposable x86-64 droplet with at least 1 GB RAM and 2 GB free. Choose an 
 
 ## Checks run on these files
 
-- `bash -n` and ShellCheck 0.12.0 on every script: no findings with the default checks (`shellcheck ops/install.sh ops/provision/*.sh ops/provision/health/*.sh`). CI (`.github/workflows/ci.yml`, job "Server scripts and templates") runs both on every push, but its globs do not cover `ops/provision/health/` yet.
-- The health scripts' parsing was run on macOS against fixture `df`, `/proc/meminfo`, `/proc/loadavg`, `reboot-required.pkgs` and `apt-check` output (a `/home` mount with a space, btrfs-style `-` inode counts, duplicate and malformed package names). The provision additions (unattended-upgrades check, needrestart, journald, swap, fail2ban, Caddy log check) have only been checked with ShellCheck and `bash -n`; the needrestart file was checked with `perl -c`.
+- `bash -n` and ShellCheck 0.12.0 on every script: no findings with the default checks (`shellcheck ops/install.sh ops/provision/*.sh ops/provision/health/*.sh`). CI (`.github/workflows/ci.yml`, job "Server scripts and templates") runs both on every push, also for the health scripts.
+- The health scripts' parsing was run on macOS against fixture `df`, `/proc/meminfo`, `/proc/loadavg`, `reboot-required.pkgs` and `apt-check` output (a `/home` mount with a space, btrfs-style `-` inode counts, duplicate and malformed package names). The needrestart file was checked with `perl -c`.
 - The Caddy templates (`Caddyfile.site`, the main Caddyfile that step 7 writes with and without an email, with an empty `sites/` directory, and the installer's panel block): `caddy adapt --validate` and `caddy validate` with Caddy 2.11. A local run behind `reverse_proxy` confirmed that `?Referrer-Policy` keeps the app's own header, HSTS is added, and `Server` is removed.
 - The systemd units: `systemd-analyze verify` runs in CI on Ubuntu 24.04 against the rendered templates (it cannot run on macOS, where these were written).
 - `scripts/test-installer-recovery.sh` runs the panel installer and the updater in a temporary directory with stubbed `systemctl`, `psql`, `pg_dump`, `curl`, `caddy` and `nginx`. It stops a first install, an upgrade and an update from the panel at every command, with `KILL` and with `TERM`, and checks that a rerun finishes with the same credentials, that the previous build keeps running and that the update's status is final and true. It also covers an install behind Nginx, wrong requests, bad releases, failed backups, planted symlinks, somebody's own file beside the panel's site and a power cut, also one after which the web server refuses the new site. On Linux it also checks the health check against the real `ss` and `/proc`. CI runs it on Ubuntu 24.04 for every 10th command; it needs bash 5, flock, gpg and the GNU tools.
 - The panel installer and the updater ran on two real servers, Ubuntu 24.04 and 26.04, with test releases signed by a test key (22 December 2026). That covers a first install, good updates, wrong requests, releases with a bad signature, a failing migration, a web server that does not start, a failed backup, a process killed or stopped while preparing, migrating and checking health, a reboot and a power cut during the migration and the health check, and restoring a backup. The previous release served again after every failure. The power cuts showed that the recorded step could be one behind, which is fixed.
-- The scripts for managed servers have not been run on a real server as a whole. The panel installer runs only the provision steps it needs.
+- The scripts for managed servers ran as a whole on real servers with Ubuntu 24.04 and 26.04, set up through the panel (28 December 2026). `scripts/test-postgresql-on-server.sh` checks each version of PostgreSQL on such a server before a release. The panel installer runs only the provision steps it needs.
