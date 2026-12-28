@@ -472,16 +472,18 @@ async fn an_agent_that_names_no_place_hears_where_the_app_can_be_built(app: Appl
     let files = json!([
         {"type":"file","name":"composer.json","size":90}, {"type":"file","name":"package.json","size":90}
     ]);
-    let holds_a_frontend = || {
+    let holds_a_frontend = |package: &str| {
         agent
             .http
             .respond(201, TOKEN)
             .respond(200, files.to_string())
             .respond(200, LARAVEL_13)
-            .respond(200, r#"{"scripts":{"build":"vite build"}}"#)
+            .respond(200, package)
             .respond(404, "");
     };
-    holds_a_frontend();
+    let plain = r#"{"scripts":{"build":"vite build"}}"#;
+    let vue = r#"{"scripts":{"build":"vite build"},"dependencies":{"vue":"^3.5"}}"#;
+    holds_a_frontend(plain);
     let mut node = whole("three");
     node["builds_on"] = json!("server");
     let refused = agent.refusal("create_site", node.clone()).await;
@@ -494,20 +496,26 @@ async fn an_agent_that_names_no_place_hears_where_the_app_can_be_built(app: Appl
         agent_version: Some("0.19.0")
     })
     .await?;
-    holds_a_frontend();
+    holds_a_frontend(plain);
     agent.answer("create_site", node).await;
     // Without a word about it, a server with too little memory is not suggested.
-    let mut small = whole("four");
-    small["server_id"] = json!(server.id);
     create!(ServerMetric {
         server_id: server.id,
         mem_total_bytes: Some(1024 * 1024 * 1024),
         captured_at: laravel::now(),
     })
     .await?;
-    holds_a_frontend();
-    agent.answer("create_site", small).await;
-    for (name, builds_on) in [("three", BuildsOn::Server), ("four", BuildsOn::Github)] {
+    for (name, package) in [("four", vue), ("five", plain)] {
+        let mut small = whole(name);
+        small["server_id"] = json!(server.id);
+        holds_a_frontend(package);
+        agent.answer("create_site", small).await;
+    }
+    for (name, builds_on) in [
+        ("three", BuildsOn::Server),
+        ("four", BuildsOn::Github),
+        ("five", BuildsOn::Server),
+    ] {
         let made = Site::first_where(Site::name.eq(name)).await?.or_abort(404)?;
         assert_eq!(made.builds_on, builds_on, "{name}");
     }

@@ -107,6 +107,12 @@ mod tests {
     }
 
     #[test]
+    fn the_adapter_of_inertia_names_the_library() {
+        let vue = r#"{"scripts":{"build":"vite build"},"dependencies":{"@inertiajs/vue3":"^3.0"}}"#;
+        assert_eq!(app(&[("package.json", vue)]).unwrap().library, Some(Library::Vue));
+    }
+
+    #[test]
     fn a_frontend_is_what_the_build_script_makes() {
         let react =
             r#"{"scripts":{"build":"vite build"},"devDependencies":{"react":"^19.0"},"engines":{"node":">=22"}}"#;

@@ -486,8 +486,8 @@ async fn a_small_server_says_it_before_the_build(app: Application) -> laravel::R
     let url = format!("/sites/{}/build", site.public_id);
     let mut read = create!(ServerMetric {
         server_id: site.server_id,
-        mem_total_bytes: Some(957 * 1024 * 1024),
-        mem_available_bytes: Some(400 * 1024 * 1024),
+        mem_total_bytes: Some(458 * 1024 * 1024),
+        mem_available_bytes: Some(200 * 1024 * 1024),
         captured_at: laravel::now(),
     })
     .await?;
@@ -500,12 +500,7 @@ async fn a_small_server_says_it_before_the_build(app: Application) -> laravel::R
     .await?;
     let page = props(&app, &user, &url).await["build"].clone();
     let text = page["too_small"].as_str().unwrap();
-    for part in [
-        "needs 1 GB of memory",
-        "has 1 GB in all",
-        "GitHub Actions",
-        "a server with 2 GB",
-    ] {
+    for part in ["a server with 1 GB of memory", "has less", "GitHub Actions"] {
         assert!(text.contains(part), "{text}");
     }
     assert_eq!(page["refusal"], Value::Null);

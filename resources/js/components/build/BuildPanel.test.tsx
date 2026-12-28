@@ -125,7 +125,7 @@ it('saves only what changed, all in one', async () => {
 });
 
 it('says before the switch that a server cannot build a frontend, or has little memory for it', async () => {
-    const small = 'This app needs 1 GB of memory to build. fra-app-1 has 1 GB in all, and your sites use a part of it.';
+    const small = 'This app needs a server with 1 GB of memory to build, and fra-app-1 has less.';
     const old = 'fra-app-1 needs sokmo-agent 0.19.0 to build an app with a frontend.';
     const github = { builds_on: 'github' as const, frontend_refusal: old, too_small: small };
     await show(github);

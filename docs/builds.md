@@ -15,7 +15,8 @@ use it.
 | App | On its server |
 |---|---|
 | Laravel PHP, the frontend needs no build | Yes |
-| Laravel PHP with a `build` script in `package.json`, such as React, Vue or Svelte | Yes, on a server with 2 GB of memory |
+| Laravel PHP with React, or another `build` script in `package.json` | Yes. A server with 1 GB of memory is enough for the React starter kit, and a large app can need more |
+| Laravel PHP with Vue or Svelte | Yes, on a server with 2 GB of memory. On 1 GB the starter kits come close to the limit |
 | Laravel PHP in a folder of the repository | Not yet |
 | Rust and Go | No. A compiler needs more memory than most sites have |
 
@@ -142,9 +143,10 @@ When your code has a lock file, Sokmo fills in `npm ci`, or the same for pnpm, Y
 
 ### A server with little memory
 
-A frontend needs about 1 GB of memory to build, beside what your sites use. A server with 1 GB in all is too small for it,
-above all for Vue and Svelte. Sokmo says so before the first build. Build with GitHub Actions then, or use a server with
-2 GB. You can still choose the server and try it: when the memory is not enough, the build ends and the live site stays.
+The React starter kit builds on a server with 1 GB of memory. Vue and Svelte need more: on 1 GB their starter kits come
+close to the limit, so Sokmo suggests GitHub Actions or a server with 2 GB before the first build. A large app can need more
+than its starter kit. You can still choose the server and try it: when the memory is not enough, the build ends and the
+live site stays.
 
 ## What a build cannot reach
 
