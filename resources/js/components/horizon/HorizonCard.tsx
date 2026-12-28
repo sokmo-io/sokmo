@@ -1,5 +1,6 @@
 import { Button } from '@/components/Button';
 import { Card, CardHeader } from '@/components/Card';
+import { HorizonLogo } from '@/components/icons/Logos';
 import { Skeleton } from '@/components/Skeleton';
 import { StateLine } from '@/components/StateLine';
 import { horizonNews } from '@/lib/horizon';
@@ -20,7 +21,7 @@ export function HorizonCard({
     const news = horizonNews(site, choice, now);
     return (
         <Card as="section">
-            <CardHeader title="Horizon" icon="worker" description="Updates every 15 seconds" />
+            <CardHeader title="Horizon" icon={HorizonLogo} description="Updates every 15 seconds" />
             <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3 px-4 pb-4">
                 {news ? (
                     <StateLine {...news} />

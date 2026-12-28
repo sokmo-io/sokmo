@@ -8,7 +8,11 @@ A site can have its database in **MariaDB**, on its own server or on a database 
 
 **One server has MySQL or MariaDB, not both.** They use the same folder, the same port and the same names of files, and their packages remove each other. The card of the other one is off and says which one is there.
 
-**What the files of the app name comes first**: `DB_CONNECTION=mariadb`, or `mariadb` in a compose file. A Laravel PHP app that does not say gets MySQL as the suggestion, and Rust and Go get PostgreSQL. The form, the panel and the MCP tools follow the same rule. An agent of an AI client has no form in front of it. So for an app that does not say, the tool asks and creates nothing: it never has a program installed that nobody named.
+**What the files of the app name comes first**, for example `DB_CONNECTION=mariadb` or `mariadb` in a compose file. If the app does not say, the usual suggestion is MySQL for PHP and PostgreSQL for Rust and Go.
+
+**Before the first memory reading**, a second program might need more memory than the server has. If the app names no database, the new site form suggests a program already running on the chosen database server that the app can use. You can still choose another available program ([#1137](https://github.com/sokmo-io/sokmo/issues/1137)).
+
+An agent of an AI client has no form in front of it. So for an app that does not say, the tool asks and creates nothing: it never has a program installed that nobody named.
 
 **Laravel on PHP needs version 11.** Older versions have no driver with the name `mariadb`, and Sokmo writes that name into the `.env`. The card is off for them and says so. A locked version counts, or else the lower end of what `composer.json` asks for; with several ranges it is the newest one. With only an upper end it is the newest version below that, so `<11.0` is Laravel 10. When none of these is there, such as with `*`, Sokmo does not guess and says nothing. `create_site` reads the repository for this, also when the call gives everything else. If GitHub does not answer, the site is made and the answer says that nobody checked.
 

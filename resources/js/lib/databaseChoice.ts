@@ -25,9 +25,13 @@ export interface AppDatabaseWish {
 
 /**
  * What fits the app best. SQLite in `.env.example` is only what every new Laravel app starts with. When the
- * app does not say, it is what most people use: MySQL for PHP, PostgreSQL for Rust and Go.
+ * app does not say, prefer a running program until the first memory reading.
  */
-export function suggestedDatabase(project: Project | null | undefined, runtime: Runtime | null): AppDatabaseWish {
+export function suggestedDatabase(
+    project: Project | null | undefined,
+    runtime: Runtime | null,
+    beforeReading: DatabaseCard[] = [],
+): AppDatabaseWish {
     const kind = runtime === 'php' ? 'mysql' : 'postgresql';
     const usual = runtime === 'php' ? 'Most Laravel apps on PHP use MySQL' : '';
     const { value = null, certainty, file = null } = project?.database ?? {};
@@ -36,8 +40,17 @@ export function suggestedDatabase(project: Project | null | undefined, runtime: 
         return { ...says, kind: value, reason: 'Your app uses it' };
     }
     if (value === 'sqlite' && certainty === 'found') return { ...says, kind: 'sqlite', reason: 'Your app uses it' };
+    if (value && value !== 'sqlite') return { ...says, kind, reason: `Sokmo has no ${databaseNames[value]}` };
+    const ready = beforeReading.filter((card) => card.state === 'ready' && !card.refusal);
+    const running = ready.find((card) => card.kind === kind) ?? ready[0];
+    if (running) {
+        return {
+            ...says,
+            kind: running.kind,
+            reason: `${newDatabaseNames[running.kind]} is on the server already`,
+        };
+    }
     if (value === 'sqlite') return { ...says, kind, reason: usual || 'Every new Laravel app starts with SQLite' };
-    if (value) return { ...says, kind, reason: `Sokmo has no ${databaseNames[value]}` };
     return { ...says, kind, reason: usual };
 }
 
