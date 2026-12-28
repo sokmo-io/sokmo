@@ -1,3 +1,7 @@
+mod tabs;
+
+use tabs::{SiteAddress, SiteTab, moved};
+
 use std::collections::{BTreeSet, HashMap};
 use std::slice::from_mut;
 use std::sync::Arc;
@@ -10,7 +14,7 @@ use laravel::prelude::*;
 use laravel::str::Uuid;
 use laravel::time::Timestamp;
 use laravel::validation::{Sometimes, invalid};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::json;
 use tokio::sync::OnceCell;
 
@@ -36,7 +40,7 @@ use crate::actions::sites::{check_hostnames, check_name, check_port};
 use crate::actions::what_changed::WhatChanged;
 use crate::actions::{
     app_readings, build_memory, deploy_changes, failed_builds, php_versions, projects, restores, server_builds,
-    server_composers, site_changes, site_data, site_protection, sites, status_pages,
+    server_composers, site_changes, site_data, sites, status_pages,
 };
 use crate::http::answers::{AnswerTimes, Range};
 use crate::http::changes::Changes;
@@ -62,10 +66,10 @@ use crate::http::server_programs::{DatabaseHost, SetupDatabase};
 use crate::http::site_protection::SiteProtection;
 use crate::jobs::SetUpSite;
 use crate::models::{
-    AuditLog, Daemon, DaemonKind, Deployment, DeploymentStatus, DeploymentStep, GitHubApp, HealthCheck, KeptDatabase,
-    OUT_OF_REACH, PULSE_LENGTH, Project, Runtime, Server, ServerComposer, ServerMetric, ServerPair, ServerStatus,
-    SetupStatus, Site, SiteDatabaseLogin, SitePolicy, SiteStatus, StorageOption, Team, TeamRole, Trigger, User,
-    VisitorAnswer, short_sha, shown_teams,
+    AuditLog, Daemon, DaemonKind, Deployment, DeploymentStatus, GitHubApp, HealthCheck, KeptDatabase, OUT_OF_REACH,
+    PULSE_LENGTH, Project, Runtime, Server, ServerComposer, ServerMetric, ServerPair, ServerStatus, SetupStatus, Site,
+    SiteDatabaseLogin, SitePolicy, SiteStatus, StorageOption, Team, TeamRole, Trigger, User, VisitorAnswer, short_sha,
+    shown_teams,
 };
 use crate::support::writes::boxed_transaction;
 
@@ -287,6 +291,9 @@ struct DeploymentRow {
     /// When its release went live. Only on a deploy that worked.
     #[serde(skip_serializing_if = "Option::is_none")]
     live_at: Option<Timestamp>,
+    /// When the release from before was back. Only on a deploy that was rolled back.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    went_back_at: Option<Timestamp>,
     created_at: Timestamp,
 }
 
@@ -768,75 +775,6 @@ pub async fn store(
     Ok(redirect!(show, &site))
 }
 
-/// A part of the site page with an address of its own. The page itself is the overview.
-#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SiteTab {
-    #[serde(skip_deserializing)]
-    Overview,
-    Deployments,
-    Logs,
-    Environment,
-    Database,
-    Backups,
-    Queue,
-    Php,
-    Redis,
-    Protection,
-    Settings,
-    /// A page of the settings. Only a Laravel PHP site has it.
-    Build,
-}
-
-impl SiteTab {
-    fn title(self, site: &str) -> String {
-        let part = match self {
-            Self::Overview => return site.to_owned(),
-            Self::Deployments => "Deployments",
-            Self::Logs => "Logs",
-            Self::Environment => "Environment",
-            Self::Database => "Database",
-            Self::Backups => "Backups",
-            Self::Queue => "Queue",
-            Self::Php => "PHP",
-            Self::Redis => "Redis",
-            Self::Protection => "Protection",
-            Self::Settings => "Settings",
-            Self::Build => "Build",
-        };
-        format!("{part} of {site}")
-    }
-}
-
-#[derive(Deserialize)]
-pub struct SiteAddress {
-    site: String,
-    tab: Option<SiteTab>,
-}
-
-/// Where a link from before the tabs had addresses goes: `?tab=logs&source=web` is `/logs?source=web`.
-fn moved(site: Uuid, request: &Request) -> Option<Redirect> {
-    let mut query: Vec<(String, String)> = url::form_urlencoded::parse(request.uri().query()?.as_bytes())
-        .into_owned()
-        .collect();
-    let at = query.iter().position(|(name, _)| name == "tab")?;
-    let (_, tab) = query.remove(at);
-    let known = serde_json::from_value::<SiteTab>(json!(tab)).is_ok();
-    let mut to = format!("/sites/{site}");
-    if known {
-        to.push('/');
-        to.push_str(&tab);
-    }
-    if !query.is_empty() {
-        let query = url::form_urlencoded::Serializer::new(String::new())
-            .extend_pairs(query)
-            .finish();
-        to.push('?');
-        to.push_str(&query);
-    }
-    Some(Redirect::to(to))
-}
-
 pub async fn show(
     Authenticated(user): Authenticated<User>,
     Params(address): Params<SiteAddress>,
@@ -852,6 +790,9 @@ pub async fn show(
         }
         return Err(laravel::abort(404));
     };
+    if let Some(page) = super::team_switches::offer(&user, site.team_id, &request).await? {
+        return Ok(page.into_response());
+    }
     user.authorize(SitePolicy::view, &site).await?;
     if address.tab.is_none()
         && let Some(moved) = moved(id, &request)
@@ -863,13 +804,7 @@ pub async fn show(
     }
 
     let tab = address.tab.unwrap_or(SiteTab::Overview);
-    if matches!(tab, SiteTab::Php | SiteTab::Build) && site.runtime != Runtime::Php {
-        return Err(laravel::abort(404));
-    }
-    if matches!(tab, SiteTab::Protection) {
-        let server = Server::find_or_fail(site.server_id).await?;
-        site_protection::shown_mode(&site, &server).or_abort(404)?;
-    }
+    tab.check(&site).await?;
     head::merge(Head::new().title(tab.title(&site.name)));
 
     let site_id = site.id;
@@ -895,13 +830,11 @@ pub async fn show(
             })),
             deployments => inertia::lazy(async move || {
                 let recent = recent_deployments(site_id).await?;
-                let switched = live_times(&recent, runtime).await?;
+                let ids = recent.iter().map(|deployment| deployment.id).collect();
+                let steps = Deployment::live_steps(ids, runtime).await?;
                 let rows = recent.iter().map(|deployment| {
                     let mut row = DeploymentRow::from(deployment);
-                    if deployment.has_worked() {
-                        // A deploy from before the steps were kept has only its end.
-                        row.live_at = switched.get(&deployment.id).copied().or(deployment.finished_at);
-                    }
+                    row.live_at = deployment.live_at(runtime, &steps);
                     row
                 });
                 Ok::<_, laravel::Error>(rows.collect::<Vec<_>>())
@@ -1185,27 +1118,6 @@ async fn recent_deployments(site_id: u64) -> laravel::Result<Arc<Vec<Deployment>
     Ok(Arc::new(recent))
 }
 
-/// When visitors got each release, by the ID of the deploy. PHP reads the new files after the switch. A
-/// compiled program of the old release answers until its restart.
-async fn live_times(deployments: &[Deployment], runtime: Runtime) -> laravel::Result<HashMap<u64, Timestamp>> {
-    let step = if runtime == Runtime::Php {
-        sokmo_engine::deploy::keys::SWITCH
-    } else {
-        sokmo_engine::deploy::keys::RESTART
-    };
-    let ids: Vec<u64> = deployments.iter().map(|deployment| deployment.id).collect();
-    let steps = DeploymentStep::query()
-        .filter(DeploymentStep::deployment_id.is_in(ids))
-        .filter(DeploymentStep::key.eq(step))
-        .filter(DeploymentStep::finished_at.is_not_null())
-        .get()
-        .await?;
-    Ok(steps
-        .into_iter()
-        .filter_map(|step| Some((step.deployment_id, step.finished_at?)))
-        .collect())
-}
-
 async fn daemons(site_id: u64) -> laravel::Result<Vec<DaemonRow>> {
     let daemons: Vec<DaemonRow> = Daemon::query()
         .filter(Daemon::site_id.eq(site_id))
@@ -1421,6 +1333,9 @@ impl From<&Deployment> for DeploymentRow {
             reached: deployment.reached_at.is_some(),
             build_stopped: deployment.build_stopped,
             live_at: None,
+            went_back_at: deployment
+                .finished_at
+                .filter(|_| deployment.status == DeploymentStatus::RolledBack),
             created_at: deployment.created_at,
         }
     }

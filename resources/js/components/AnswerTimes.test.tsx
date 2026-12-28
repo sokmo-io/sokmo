@@ -4,6 +4,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
+import { formatTime } from '@/lib/format';
 import type { DeploymentRow, SiteAnswerTimes } from '@/types/models';
 
 import { AnswerTimes, useAnswerRange } from './AnswerTimes';
@@ -173,12 +174,11 @@ it('shows a bar for the first check, and an hour of failures as a table too', ()
 });
 
 it('counts the same checks and names the same deploys in the figures, the bars and the table', () => {
-    const deploy = (sha: string, status: string, minutes: number) =>
-        ({
-            sha,
-            status,
-            created_at: new Date(Date.parse(at) - minutes * 60_000 - 15_000).toISOString(),
-        }) as DeploymentRow;
+    const deploy = (sha: string, status: string, minutes: number) => {
+        const created_at = new Date(Date.parse(at) - minutes * 60_000 - 15_000).toISOString();
+        const went_back_at = status === 'rolled_back' ? created_at : undefined;
+        return { sha, status, created_at, went_back_at } as DeploymentRow;
+    };
     const deployments = [deploy('aaaaaaa1', 'failed', 20), deploy('bbbbbbb2', 'rolled_back', 40)];
     // The oldest failed in the same second as the edge of the hour, a moment before it.
     const day = { ...kept(24), at: at.replace('00Z', '00.900Z') };
@@ -208,4 +208,39 @@ it('keeps the focus on the range that was pressed, also while a longer one loads
     show({ day: kept(24), week: kept(168, 168) });
     expect(text()).toContain('Typical, with a band');
     expect(document.activeElement).toBe(loading);
+});
+
+it('marks the first check after the release reached visitors, even if the build started before the hour', () => {
+    const deploy = {
+        sha: 'abc1234',
+        status: 'succeeded',
+        created_at: '2026-12-22T10:25:00Z',
+        live_at: '2026-12-22T10:33:00Z',
+    } as DeploymentRow;
+    show({ day: kept(0), deployments: [deploy] });
+    expect.soft(text()).toContain('Ticks mark deploys');
+    choose('Table');
+    expect(text()).toContain(`Deploy abc1234 · ${formatTime(pulse[3].checked_at)}`);
+});
+
+it('dates a rollback from its end, and gives no check a release that came after it', () => {
+    const last = pulse[pulse.length - 1].checked_at;
+    const deployments = [
+        {
+            sha: 'def5678',
+            status: 'succeeded',
+            created_at: pulse[50].checked_at,
+            live_at: new Date(Date.parse(last) + 20_000).toISOString(),
+        },
+        {
+            sha: 'abc1234',
+            status: 'rolled_back',
+            created_at: '2026-12-22T10:25:00Z',
+            went_back_at: '2026-12-22T10:34:00Z',
+        },
+    ] as DeploymentRow[];
+    show({ day: kept(0), deployments });
+    choose('Table');
+    expect(text()).toContain(`abc1234 went back · ${formatTime(pulse[4].checked_at)}`);
+    expect(text()).not.toContain('def5678');
 });

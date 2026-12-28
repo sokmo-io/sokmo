@@ -141,3 +141,74 @@ async fn a_team_needs_a_name(app: Application) -> laravel::Result<()> {
 
     Ok(())
 }
+
+#[laravel::test]
+async fn a_link_to_another_team_waits_for_the_member_to_switch(app: Application) -> laravel::Result<()> {
+    use app::models::{DeploymentStatus, Server, StatusPage};
+    use laravel::model::create;
+
+    let (user, own) = support::owner().await?;
+    let (_, other) = support::owner().await?;
+    join(&user, &other, TeamRole::Deployer).await?;
+    let (site, releases) = support::site_with_releases(&other, 1).await?;
+    let server = Server::find_or_fail(site.server_id).await?;
+    let deploy = support::deployed(&site, &releases[0], DeploymentStatus::Succeeded).await?;
+    let status = create!(StatusPage {
+        team_id: other.id,
+        name: "Shop",
+        slug: "shop",
+    })
+    .await?;
+    let link = format!("/sites/{}/logs?source=scheduler", site.public_id);
+
+    for path in [
+        link.clone(),
+        format!("/servers/{}", server.public_id),
+        format!("/deployments/{}", deploy.public_id),
+        format!("/sites/{}/backups", site.public_id),
+        format!("/servers/{}/backups", server.public_id),
+        format!("/status-pages/{}?tell={}", status.public_id, site.public_id),
+    ] {
+        app.get(&path)
+            .acting_as(&user)
+            .await
+            .assert_ok()
+            .assert_inertia()
+            .component("Error")
+            .equals("team.id", own.public_id)
+            .equals("other_team", json!({"id": other.public_id, "name": other.name}))
+            .missing("site")
+            .missing("server")
+            .missing("deployment")
+            .missing("incidents");
+    }
+    assert_eq!(User::find_or_fail(user.id).await?.current_team_id, own.id);
+
+    let rollback = format!("/sites/{}/rollback", site.public_id);
+    app.get(&rollback).acting_as(&user).await.assert_not_found();
+    app.post(&rollback)
+        .acting_as(&user)
+        .form([("sha", "abc")])
+        .await
+        .assert_not_found();
+    app.get(&link)
+        .acting_as(&user)
+        .header("accept", "application/json")
+        .await
+        .assert_not_found();
+
+    app.post(format!("/teams/{}/switch", other.public_id))
+        .acting_as(&user)
+        .await
+        .assert_redirect_to("/");
+    let switched = User::find_or_fail(user.id).await?;
+    app.get(&link)
+        .acting_as(&switched)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Sites/Show")
+        .equals("team.id", other.public_id)
+        .equals("tab", "logs");
+    Ok(())
+}

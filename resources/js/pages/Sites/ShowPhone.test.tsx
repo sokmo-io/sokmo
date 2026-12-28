@@ -301,3 +301,25 @@ it('waits for setup when the server says the site is not ready, even without the
     show({ tab: 'overview', site: first });
     expect(document.body.textContent).not.toContain('Deploy now');
 });
+
+it('dates the serving release and the rollback dialog from the switch after the build', () => {
+    const live_at = '2026-12-22T11:08:00Z';
+    const deployment = {
+        id: 'current',
+        release_id: 2,
+        status: 'succeeded',
+        sha: 'abc',
+        message: 'Search',
+        created_at: '2026-12-22T11:00:00Z',
+        live_at,
+    };
+    show({
+        tab: 'overview',
+        site: { ...site, release_id: 2 },
+        deployments: [deployment] as SiteShowPageProps['deployments'],
+        rollback_target: { release_id: 1, live_id: 2, sha: 'def', message: 'Before' },
+    });
+    expect.soft(document.querySelector('[data-item="current"] time')?.getAttribute('datetime')).toBe(live_at);
+    press('Roll back');
+    expect(sheet()?.querySelector('time')?.getAttribute('datetime')).toBe(live_at);
+});

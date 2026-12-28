@@ -12,7 +12,6 @@ import { announce } from '@/lib/announce';
 import { answersNow } from '@/lib/answersNow';
 import { formatDateTime, formatLatency, formatNumber, formatTime, plural, shortSha } from '@/lib/format';
 import { inLastHour, markDeploys, passed } from '@/lib/health';
-import { wentLive } from '@/lib/status';
 import type { DeploymentRow, HealthCheck, SiteAnswerTimes, SiteStatus } from '@/types/models';
 
 const ranges = ['1h', '24h', '7d', '30d'] as const;
@@ -183,14 +182,20 @@ function LastHour({
 }) {
     if (checks.length === 0) return <Quiet>{children}</Quiet>;
     // One that failed before it touched the live release changed nothing for a visitor.
-    const touched = deployments.filter((deploy) => wentLive(deploy) || deploy.status === 'rolled_back');
-    if (!table) return <CheckBars checks={markDeploys(checks, touched)} path={path} height={HEIGHT - 6} />;
-    const points: LinePoint[] = checks.map((check) => ({
+    const touched = deployments.flatMap(({ sha, live_at, went_back_at }) => {
+        const moment = went_back_at ?? live_at;
+        if (!moment || Date.parse(moment) < Date.parse(hourBefore(at))) return [];
+        return [markOf(moment, sha, 1, Boolean(went_back_at))];
+    });
+    const marked = markDeploys(checks, touched.reverse());
+    if (!table) return <CheckBars checks={marked} path={path} height={HEIGHT - 6} />;
+    const points: LinePoint[] = marked.map((check) => ({
         t: check.checked_at,
         v: passed(check) ? check.response_ms : null,
         status: check.status_code ? `HTTP ${check.status_code}` : undefined,
         missing: check.status_code ? 'failed' : 'no answer',
         fault: true,
+        deploy: check.deploy,
     }));
     const good = points.filter((point) => typeof point.v === 'number').length;
     return (
@@ -208,9 +213,6 @@ function LastHour({
             from={hourBefore(at)}
             to={at}
             since={checks[0].checked_at}
-            marks={touched
-                .map((deploy) => markOf(deploy.created_at, deploy.sha, 1, deploy.status === 'rolled_back'))
-                .reverse()}
             table={table}
         />
     );

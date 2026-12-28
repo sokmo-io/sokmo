@@ -358,6 +358,26 @@ async fn a_deploy_that_was_replaced_says_by_which(app: Application) -> laravel::
     assert_eq!(said["next"]["id"], json!(new.public_id));
     assert_eq!(said["next"]["sha"], shop.releases[2].short_sha());
     assert_eq!(said["live_until"], json!(new.finished_at));
+
+    let switched = new.finished_at.unwrap().minus(5.seconds());
+    create!(DeploymentStep {
+        deployment_id: new.id,
+        position: 3,
+        key: "restart",
+        label: "Restart",
+        command: "",
+        status: StepStatus::Ok,
+        finished_at: switched,
+    })
+    .await?;
+    let said = shop.changes(&app, &old).await;
+    assert_eq!(said["live_until"], json!(switched));
+    let next = shop.changes(&app, &new).await;
+    assert_eq!(next["live_from"], said["live_until"]);
+    assert_eq!(
+        next["before"]["live_ms"],
+        json!(switched.duration_since(old.finished_at.unwrap()).as_millis())
+    );
     Ok(())
 }
 

@@ -7,6 +7,12 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**A link to a page in another of your teams offers to switch.** You see the team’s name and can open the
+link with one press. Only members see the offer ([#883](https://github.com/sokmo-io/sokmo/issues/883)).
+
+**The time a release went live agrees with the site log.** Overview, the rollback window, the last hour of answer
+times and the deploy page all use the minute visitors got the release ([#925](https://github.com/sokmo-io/sokmo/issues/925)).
+
 **Calmer Settings of a site.** The card at the side that repeated the page is gone, each setting takes one line, and
 the fields stand side by side. Notifications lost its side card too ([#224](https://github.com/sokmo-io/sokmo/issues/224)).
 

@@ -1321,6 +1321,8 @@ export interface DeploymentRow {
     duration_ms?: number | null;
     /** When its release went live. Only on a deploy that worked. */
     live_at?: Timestamp;
+    /** When the release from before was back. Only on a deploy that was rolled back. */
+    went_back_at?: Timestamp;
     created_at: Timestamp;
 }
 
