@@ -4,6 +4,7 @@ use sokmo_engine::build::frontend::FRONTEND_MEMORY;
 use sokmo_engine::build::{LEAST_MEMORY, MEMORY};
 
 use crate::models::{BuildState, Server, ServerMetric, Site, SiteBuild};
+use crate::services::recognise::Library;
 
 const MIB: i64 = 1024 * 1024;
 
@@ -12,9 +13,21 @@ pub const fn memory_for(frontend: bool) -> u32 {
     if frontend { FRONTEND_MEMORY } else { MEMORY }
 }
 
-/// Why this server is too small for a build with a frontend, as far as its memory was measured.
-pub fn too_small(server: &Server, memory: Memory) -> Option<String> {
+/// The frontends that need the most to build. A small server with a limit that fits it cannot build them.
+pub const HEAVY: [Library; 2] = [Library::Vue, Library::Svelte];
+
+/// Why this server is too small for a build with such a frontend, as far as its memory was measured. A person can still
+/// choose it.
+pub fn too_small(server: &Server, memory: Memory, library: Option<Library>) -> Option<String> {
     let total = memory.total.filter(|_| memory.suggested(true) < FRONTEND_MEMORY)?;
+    if library.is_some_and(|library| HEAVY.contains(&library)) {
+        return Some(format!(
+            "Vue and Svelte need a server with 2 GB of memory to build, and {} has {}. Let GitHub Actions build it \
+             instead. You can still try it here.",
+            server.name,
+            sold_as(total)
+        ));
+    }
     Some(format!(
         "This app needs 1 GB of memory to build. {} has {} in all, and your sites use a part of it. Build with GitHub \
          Actions, or use a server with 2 GB.",
@@ -86,14 +99,20 @@ pub async fn memory_limit(site: &Site, frontend: bool) -> laravel::Result<i32> {
     Ok(memory.limit(site.build_memory_mib, frontend).try_into()?)
 }
 
-/// The most memory that the last build of the site used, when it went well.
-pub async fn last_peak(site_id: u64) -> laravel::Result<Option<i32>> {
-    Ok(SiteBuild::query()
-        .filter(SiteBuild::site_id.eq(site_id) & SiteBuild::state.eq(BuildState::Built))
+/// So many of the last good builds say how much memory the next one can need. An app changes, so old ones do not count.
+const MEASURED: u64 = 5;
+
+/// The most memory that one of the last good builds of the site used, because a build with kept packages takes less
+/// than one without. The server wants this much free before the next one begins, and the page shows it.
+pub async fn highest_peak(site_id: u64) -> laravel::Result<Option<i32>> {
+    let good = SiteBuild::site_id.eq(site_id) & SiteBuild::state.eq(BuildState::Built);
+    let peaks: Vec<Option<i32>> = SiteBuild::query()
+        .filter(good & SiteBuild::peak_mib.is_not_null())
         .order_by(SiteBuild::id.desc())
-        .first()
-        .await?
-        .and_then(|build| build.peak_mib))
+        .limit(MEASURED)
+        .pluck(SiteBuild::peak_mib)
+        .await?;
+    Ok(peaks.into_iter().flatten().max())
 }
 
 #[cfg(test)]

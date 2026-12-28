@@ -132,3 +132,27 @@ it('keeps the live output first for a deploy that did not go live', () => {
     expect(text()).not.toContain('What changed');
     expect(document.querySelector('#log-title')).not.toBeNull();
 });
+
+it('says where the packages came from, and keeps the second way to build in the menu', () => {
+    const kept = 'Used the packages kept from an earlier build.';
+    const build = {
+        state: 'built',
+        packages: [{ kind: 'php', kept: true, text: kept }],
+        can_build_fresh: true,
+    } as unknown as DeploymentShowPageProps['build'];
+    const entries = () => {
+        act(() => document.querySelector<HTMLElement>('[aria-label="More deployment actions"]')!.click());
+        return [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].map((one) => one.textContent);
+    };
+    show({ build });
+    expect(text()).toContain(kept);
+    expect(text()).not.toContain('Build without kept packages');
+    const [again, fresh] = entries();
+    expect(again).toContain('Deploy again');
+    expect(fresh).toContain('Build without kept packages');
+    act(() => root.unmount());
+    root = createRoot(document.body.appendChild(document.createElement('div')));
+    show();
+    expect(document.querySelector('dl')).toBeNull();
+    expect(entries().join(' ')).not.toContain('kept packages');
+});

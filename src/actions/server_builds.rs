@@ -15,14 +15,15 @@ use laravel::model::{create, update};
 use laravel::prelude::*;
 use laravel::str::Uuid;
 use laravel::time::Timestamp;
-use sokmo_engine::build::{BuildReport, LogLine, MEMORY};
+use sokmo_engine::build::{BuildReport, LogLine, PACKAGES_AGENT};
 use sokmo_engine::job::{JobAnswer, JobProblem, JobState, JobStatus, JobStep};
 use sokmo_engine::php::extensions::{Extension, ExtensionKind};
 
 use super::build_frontends::{self, FRONTEND_STEPS};
-use super::build_memory::{last_peak, memory_limit};
+use super::build_memory::{highest_peak, memory_limit};
 use super::deploy_news::{self, Stopped};
 use super::deployments::{self, Actor, NotSetUp, SiteBusy};
+use super::kept_packages;
 use super::php_versions::{self, News};
 use super::site_changes;
 use super::{agent_updates, log_sources};
@@ -69,13 +70,16 @@ pub fn cannot_build(server: &Server, frontend: bool) -> Option<String> {
     if let Some(newer) = server.newer_agent() {
         return Some(newer);
     }
-    let needed @ (major, minor, patch) = build_frontends::agent_for(frontend);
+    let what = if frontend {
+        "build an app with a frontend"
+    } else {
+        "build"
+    };
+    too_old_to(what, server, build_frontends::agent_for(frontend))
+}
+
+fn too_old_to(what: &str, server: &Server, needed @ (major, minor, patch): (u64, u64, u64)) -> Option<String> {
     (!log_sources::has_agent(server, needed)).then(|| {
-        let what = if frontend {
-            "build an app with a frontend"
-        } else {
-            "build"
-        };
         format!(
             "{} needs sokmo-agent {major}.{minor}.{patch} to {what}. Update it on the server page.",
             server.name
@@ -334,6 +338,7 @@ pub async fn begin(site_id: u64) -> laravel::Result<()> {
             actor: Actor::GitHub,
             newest: true,
             help: Help::Nothing,
+            without_kept: false,
         };
         let deployment = Box::pin(place(&server, site.clone(), want)).await?;
         if !given_up {
@@ -417,6 +422,8 @@ struct Want<'a> {
     /// It is the newest commit of the branch, so no push has to wait any more.
     newest: bool,
     help: Help,
+    /// It uses none of the packages that the server keeps.
+    without_kept: bool,
 }
 
 /// What a build gets that the one before did not have.
@@ -427,6 +434,8 @@ pub enum Help {
     Memory(u32),
     /// A PHP extension, which is being added. The build waits for it.
     Extension,
+    /// All packages installed again, and none of those that the server keeps.
+    Fresh,
 }
 
 /// GitHub told of a push after it had said what the newest commit is.
@@ -449,6 +458,7 @@ pub async fn deploy(site: &Site, commit: NextPush, trigger: Trigger, actor: Acto
         actor,
         newest: true,
         help: Help::Nothing,
+        without_kept: false,
     };
     under_lock(site, async |server, locked| {
         if (&locked.branch, &locked.repository) != (&site.branch, &site.repository) || !builds_here(&locked) {
@@ -482,7 +492,7 @@ pub async fn again(
     actor: Actor<'_>,
     help: Help,
 ) -> laravel::Result<Deployment> {
-    let want = Want {
+    let mut want = Want {
         commit: NextPush {
             sha: release.sha.clone(),
             message: release.message.clone(),
@@ -493,9 +503,14 @@ pub async fn again(
         actor,
         newest: false,
         help,
+        without_kept: false,
     };
     under_lock(site, async |server, locked| {
+        if builds_here(site) && !builds_here(&locked) {
+            return Err(SiteChanged.into());
+        }
         same_release(&locked, site)?;
+        want.without_kept = kept_packages::leaves_out(help == Help::Fresh, release, &locked, &server).await?;
         Box::pin(place(&server, locked, want)).await
     })
     .await
@@ -566,6 +581,7 @@ async fn place(server: &Server, mut site: Site, want: Want<'_>) -> laravel::Resu
         site_id: site.id,
         server_id: server.id,
         memory_mib: memory_limit(&site, frontend).await?,
+        without_kept: want.without_kept,
     })
     .await?;
     deployments::record_queued(&site, &release, &deployment, want.actor, "deploy", false).await?;
@@ -769,11 +785,24 @@ pub(super) fn no_agent_answer(server: &Server) -> String {
 }
 
 /// Updates the agent when it is too old for the build. The inner error is what a person reads.
-async fn agent_for_it(connection: &Connection, server: &mut Server, frontend: bool) -> Result<(), String> {
-    let needed = build_frontends::agent_for(frontend);
+async fn agent_for_it(
+    connection: &Connection,
+    server: &mut Server,
+    frontend: bool,
+    without_kept: bool,
+) -> Result<(), String> {
+    let mut needed = build_frontends::agent_for(frontend);
+    if without_kept {
+        needed = needed.max(PACKAGES_AGENT);
+    }
     match Box::pin(agent_updates::keep_current_now(connection, server, needed)).await {
         Ok(Some(has)) if has >= needed => Ok(()),
-        Ok(_) => Err(cannot_build(server, frontend)
+        Ok(_) => Err(server
+            .newer_agent()
+            .or_else(|| {
+                let without = without_kept.then(|| too_old_to("build without kept packages", server, needed));
+                without.unwrap_or_else(|| cannot_build(server, frontend))
+            })
             .unwrap_or_else(|| format!("{} did not say which agent it has. Try again.", server.name))),
         // Every later build of the server waits behind this one.
         Err(error) => {
@@ -784,7 +813,7 @@ async fn agent_for_it(connection: &Connection, server: &mut Server, frontend: bo
 }
 
 /// The code of a commit, for a server whose agent can build it. The link ends after five minutes, so nothing slow comes
-/// after it. It is never saved and never logged. `kept` is what GitHub said about the same commit when the build was sent
+/// after it. It is never saved and never logged. `build` has what GitHub said about the same commit when it was sent
 /// before.
 async fn code_for(
     connection: &Connection,
@@ -792,19 +821,23 @@ async fn code_for(
     site: &Site,
     server: &mut Server,
     sha: &str,
-    kept: Option<FoundFrontend>,
+    build: &SiteBuild,
 ) -> Result<CodeToBuild, (TroubleCode, String)> {
     let old_agent = |text| (TroubleCode::Server, text);
     let no_code = |error| (TroubleCode::Code, format!("GitHub did not give the code. {error}"));
     // What the site had before says nothing about this commit.
-    agent_for_it(connection, server, false).await.map_err(old_agent)?;
+    agent_for_it(connection, server, false, build.without_kept)
+        .await
+        .map_err(old_agent)?;
     let mut code = github.code_to_build(site, sha).await.map_err(no_code)?;
-    code.frontend = code.frontend.or(kept);
+    code.frontend = code.frontend.or_else(|| build.frontend.as_deref().cloned());
     if !code.builds_a_frontend() || cannot_build(server, true).is_none() {
         return Ok(code);
     }
     // A new agent can take longer than the link lives. What the commit says does not change.
-    agent_for_it(connection, server, true).await.map_err(old_agent)?;
+    agent_for_it(connection, server, true, build.without_kept)
+        .await
+        .map_err(old_agent)?;
     let link = github.link_to(site, sha).await.map_err(no_code)?;
     Ok(CodeToBuild { link, ..code })
 }
@@ -829,8 +862,8 @@ async fn send(
         }
     };
     // Read after the deploy, so it is of its commit. Or a newer one took the place, and then this one is never sent.
-    let kept = SiteBuild::find_or_fail(build.id).await?.frontend.map(|found| found.0);
-    let code = match Box::pin(code_for(&connection, github, site, &mut server, &release.sha, kept)).await {
+    let now = SiteBuild::find_or_fail(build.id).await?;
+    let code = match Box::pin(code_for(&connection, github, site, &mut server, &release.sha, &now)).await {
         Ok(code) => code,
         Err((code, text)) => return not_sent(code, text),
     };
@@ -842,8 +875,8 @@ async fn send(
         &site,
         deployment.build_commands.as_deref(),
         code.link.expose(),
-        build.memory_mib.try_into().unwrap_or(MEMORY),
-        last_peak(site.id).await?.and_then(|peak| peak.try_into().ok()),
+        &build,
+        highest_peak(site.id).await?.and_then(|peak| peak.try_into().ok()),
         build_frontends::request(&site, &build, deployment).await?,
     );
     let failed = |code, text: String| Ok(Err((Of::Job(job), End::failed(code, text))));
@@ -1208,6 +1241,7 @@ async fn note_progress(build: &SiteBuild, job: Uuid, status: &JobStatus) -> lara
             })
             .await?;
         }
+        kept_packages::note(&mut build, &report).await?;
         if let Some(composer) = &status.composer {
             super::server_composers::remember(build.server_id, composer).await?;
         }
@@ -1650,6 +1684,8 @@ pub async fn stop(remote: &dyn Remote, user: &User, deployment: &Deployment) -> 
                     Box::pin(note(remote, Some(connection), &build, job, &status, &site, &server)).await?;
                     break;
                 }
+                // Nobody asks the server again.
+                Box::pin(note_progress(&build, job, &status)).await?;
                 packed = (status.state == JobState::Succeeded).then_some((connection, job));
             }
         }

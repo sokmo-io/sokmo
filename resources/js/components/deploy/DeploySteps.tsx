@@ -1,5 +1,6 @@
 import { Fragment, useState } from 'react';
 
+import { PackagesUsed } from '@/components/build/PackagesUsed';
 import { Card, CardHeader } from '@/components/Card';
 import { Roll } from '@/components/charts';
 import { ChevronDown } from '@/components/icons';
@@ -7,7 +8,7 @@ import { ReleaseMark, type ReleaseState } from '@/components/Release';
 import { StepIcon, type StepState } from '@/components/Steps';
 import { cn } from '@/lib/cn';
 import { stepName } from '@/lib/status';
-import type { DeploymentStep } from '@/types/models';
+import type { DeploymentStep, PackagesOrigin } from '@/types/models';
 
 import { StepTimeline } from './StepTimeline';
 
@@ -72,12 +73,14 @@ export function DeploySteps({
     releases,
     onSelect,
     hasLog,
+    packages,
 }: {
     /** In order. */
     steps: DeploymentStep[];
     releases: TouchedRelease[];
     onSelect: (position: number) => void;
     hasLog: (position: number) => boolean;
+    packages?: PackagesOrigin[];
 }) {
     const [open, setOpen] = useState(false);
     const done = steps.filter((step) => step.status === 'ok').length;
@@ -123,6 +126,7 @@ export function DeploySteps({
                     Waiting in the queue. The steps appear as soon as the deploy starts.
                 </p>
             )}
+            <PackagesUsed packages={packages} />
         </Card>
     );
 }

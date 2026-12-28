@@ -47,7 +47,8 @@ pub(super) async fn of(site: &Site) -> Result<Build> {
     let refusal = build_settings::refusal(&site.server, site.runtime, found.is_some());
     Ok(Build {
         builds_on: told(site.builds_on),
-        server_needs: refusal.or_else(|| found.and_then(|_| build_memory::too_small(&site.server, memory))),
+        server_needs: refusal
+            .or_else(|| found.and_then(|found| build_memory::too_small(&site.server, memory, found.library))),
         memory_mib: memory.limit(site.build_memory_mib, found.is_some()),
         memory_chosen: site.build_memory_mib.is_some(),
         frontend: found.map(|found| frontend(found, &own.frontend)),

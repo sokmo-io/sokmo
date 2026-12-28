@@ -183,7 +183,13 @@ impl App {
             return Ok(old);
         }
         let memory = Memory::of(server.id).await.map_err(internal)?;
-        Ok(too_small(server, memory))
+        let library = self
+            .found
+            .server_build
+            .frontend
+            .as_ref()
+            .and_then(|found| found.library);
+        Ok(too_small(server, memory, library))
     }
 
     /// Why there can be no site. `None` also when a file could not be read, because a person may know more.

@@ -9,6 +9,8 @@ import { cn } from '@/lib/cn';
 import { formatDateTime, formatDuration, shortSha, timeAgo } from '@/lib/format';
 import type { LastBuild } from '@/types/models';
 
+import { PackagesUsed } from './PackagesUsed';
+
 const said: Record<LastBuild['state'], string> = {
     waiting: 'waits for its turn',
     running: 'is on its way',
@@ -94,6 +96,7 @@ export function LastBuilds({ builds }: { builds: LastBuild[] }) {
                     <Legend />
                 </p>
             </CardBody>
+            <PackagesUsed packages={last?.packages} />
         </Card>
     );
 }

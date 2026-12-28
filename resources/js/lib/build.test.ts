@@ -18,7 +18,9 @@ import {
     keptDraft,
     buildParts,
     buildSummary,
+    memoryUsed,
     memoryWarning,
+    placeAdvice,
     savedDraft,
     wayOfPush,
 } from './buildSettings';
@@ -71,6 +73,23 @@ describe('a new site', () => {
         expect(suggestedPlace(app({}), small)).toBe('server');
         expect(suggestedPlace(withOne, small)).toBe('github');
         expect(suggestedPlace(withOne, server)).toBe('server');
+    });
+
+    it('asks for a server with 2 GB only for Vue and Svelte', () => {
+        const small = { build_problem: null, too_small: 'This app.', too_small_for_heavy: '2 GB.' } as ServerOption;
+        const made = (library: string | null) =>
+            app({ server_build: { possible: true, reason: null, frontend: { library, node: '26', manager: 'npm' } } });
+        for (const [library, said] of [
+            ['vue', '2 GB.'],
+            ['svelte', '2 GB.'],
+            ['react', 'This app.'],
+            [null, 'This app.'],
+        ])
+            expect(buildWarning(made(library), small)).toBe(said);
+        expect(buildWarning(made('vue'), server)).toBeNull();
+        expect(buildWarning(app({}), small)).toBeNull();
+        // A warning is no refusal: a person can still choose the server.
+        expect(buildRefusal(made('vue'), small)).toBeNull();
     });
 
     it('says the reason of the app before the one of the server', () => {
@@ -411,6 +430,7 @@ const settings = (more: Partial<SiteBuild> = {}): SiteBuild => ({
     frontend: null,
     frontend_refusal: null,
     too_small: null,
+    too_small_for_heavy: null,
     commands: {
         install: { value: 'composer install', suggestion: 'composer install', custom: false },
         before_live: { value: null, suggestion: null, custom: false },
@@ -487,6 +507,44 @@ describe('the build settings', () => {
         );
         const unknown = settings({ memory: { ...settings().memory, peak_mib: null, free_mib: null } });
         expect(memoryWarning(unknown, 4096, 'fra-app-1')).toBeNull();
+    });
+
+    it('says what recent builds used, and not how many of them were counted', () => {
+        const used = (more?: Partial<SiteBuild>) => memoryUsed(settings(more)).replaceAll('\u00a0', ' ');
+        expect(used()).toBe('Recent builds used up to 340 MB');
+        // The list shows fewer good builds than the server looked at.
+        expect(used({ last: [last({ state: 'failed', peak_mib: 600 }), last({ peak_mib: 210 })] })).toBe(
+            'Recent builds used up to 340 MB',
+        );
+        expect(used({ memory: { ...settings().memory, peak_mib: null } })).toBe('No build was measured yet.');
+    });
+
+    it('asks for 2 GB only for Vue and Svelte, whoever says which library it is', () => {
+        const small = { too_small: 'This app.', too_small_for_heavy: '2 GB.' };
+        const found = (library: string | null) =>
+            ({ state: 'found', library }) as unknown as NonNullable<SiteBuild['frontend']>;
+        const branch = (library: 'react' | 'vue' | 'svelte' | null) => ({
+            possible: true,
+            reason: null,
+            frontend: { library, node: '26', manager: 'npm' as const },
+        });
+        const cases: ['react' | 'vue' | 'svelte' | null, string][] = [
+            ['vue', '2 GB.'],
+            ['svelte', '2 GB.'],
+            ['react', 'This app.'],
+            [null, 'This app.'],
+        ];
+        for (const [library, said] of cases) {
+            expect(placeAdvice(settings({ ...small, frontend: found(library) })).said).toBe(said);
+            // No build has read the code yet, and the branch says it.
+            expect(placeAdvice(settings(small), branch(library)).said).toBe(said);
+            expect(placeAdvice(settings(small), branch(library)).refused).toBe(false);
+        }
+        // The code of the branch changed since the last build.
+        expect(placeAdvice(settings({ ...small, frontend: found('react') }), branch('vue')).said).toBe('2 GB.');
+        expect(placeAdvice(settings({ ...small, frontend: found('vue') }), branch('react')).said).toBe('This app.');
+        expect(placeAdvice(settings(small)).said).toBeNull();
+        expect(placeAdvice(settings({ frontend: found('vue') })).said).toBeNull();
     });
 
     it('draws the way of a push as it really is', () => {

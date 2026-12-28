@@ -58,6 +58,35 @@ const tooSmall = (server) =>
 const oldAgent = (server) =>
     `${server} needs sokmo-agent 0.19.0 to build an app with a frontend. Update it on the server page.`;
 
+const smallForVue = (server) =>
+    `Vue and Svelte need a server with 2 GB of memory to build, and ${server} has 1 GB. Let GitHub Actions build it instead. You can still try it here.`;
+
+/** What the agent says about the packages of a build, for each of the two kinds. */
+export const origins = {
+    kept: ['php', 'frontend'].map((kind) => ({
+        kind,
+        kept: true,
+        text: 'Used the packages kept from an earlier build, because none changed. That saves time.',
+    })),
+    changed: [
+        {
+            kind: 'php',
+            kept: true,
+            text: 'Used the packages kept from an earlier build, because none changed. That saves time.',
+        },
+        {
+            kind: 'frontend',
+            kept: false,
+            text: 'This build had to install all packages, because the files that list them changed.',
+        },
+    ],
+    longest: ['php', 'frontend'].map((kind) => ({
+        kind,
+        kept: false,
+        text: 'This build had to install all packages, because a setting or the lock file leaves open whether the kept ones still fit.',
+    })),
+};
+
 /** The steps of a build with a frontend, in place of those without one. */
 export const frontendSteps = [
     ['build_node', 'Install JavaScript packages', 21_000],
@@ -66,14 +95,32 @@ export const frontendSteps = [
 const times = { build_node: 21_000, build_frontend: 9300 };
 
 /** The new site: what Sokmo found, and what the server needs for it. `page` and the rest come from buildStates.mjs. */
-export function createPages(page, longServer) {
+export function createPages(page, longServer, databases) {
+    /** The same server with 1 GB. */
+    const small = {
+        databases: {
+            ...databases,
+            memory: {
+                ...databases.memory,
+                total: 961,
+                kept: 320,
+                programs: [{ kind: 'postgresql', now: 90, most: 240 }],
+            },
+        },
+        too_small: tooSmall('fra-app-1'),
+        too_small_for_heavy: smallForVue('fra-app-1'),
+    };
     const source = { server_build: { possible: true, reason: null, frontend: found('react', '26') } };
     return [
         page('frontend', { source }),
         page('frontend-exact', {
             source: { server_build: { ...source.server_build, frontend: found('svelte', '24.11.1', 'pnpm') } },
         }),
-        page('frontend-small', { source, from: { too_small: tooSmall('fra-app-1') } }),
+        page('frontend-small', { source, from: small }),
+        page('frontend-small-vue', {
+            source: { server_build: { ...source.server_build, frontend: found('vue', '26') } },
+            from: small,
+        }),
         page('frontend-old-agent', {
             source,
             from: { name: longServer, frontend_refusal: oldAgent(longServer) },
@@ -95,6 +142,10 @@ export function settingsPages(page, { settings, custom, long, longServer }) {
     const change = (name) => ({ press: [`Change ${name}`] });
     return [
         state('', {}),
+        ...Object.entries(origins).map(([name, packages]) =>
+            state(`packages-${name}`, {}, { last: last.map((one) => ({ ...one, packages })) }),
+        ),
+        state('small-vue', { library: 'vue' }, { too_small_for_heavy: smallForVue('fra-app-1') }),
         state('chosen', chosen),
         state('nothing-said', { ...silent, library: null }),
         state('range', { library: 'vue', node: { automatic: '26', asked: { text: '>=22', file: 'package.json' } } }),

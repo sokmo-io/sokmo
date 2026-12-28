@@ -19,7 +19,7 @@ pub mod frontend;
 pub mod packages;
 
 pub use frontend::{Frontend, NODE_AGENT, PackageManager};
-pub use packages::Packages;
+pub use packages::{PACKAGES_AGENT, Packages};
 
 /// The first sokmo-agent that builds. An older one answers "Unknown operation".
 pub const BUILD_AGENT: (u64, u64, u64) = (0, 17, 0);
@@ -63,14 +63,15 @@ pub struct BuildWork {
     /// The command after the download of the packages. Absent, it is [`INSTALL`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub install: Option<String>,
-    /// How much memory the last build of the site used, in MiB. With less than this, the build does not begin.
+    /// The most memory that one of the last good builds of the site used, in MiB. With less than this,
+    /// the build does not begin.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub used_mib: Option<u32>,
     /// The frontend, when the app has one. Only an agent from [`NODE_AGENT`] on takes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frontend: Option<Frontend>,
-    /// Uses nothing that earlier builds of the site kept, and removes it. Only an agent from [`NODE_AGENT`] on takes
-    /// it.
+    /// Uses nothing that earlier builds of the site kept, and removes it. Only an agent from
+    /// [`PACKAGES_AGENT`] on takes it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fresh: bool,
 }

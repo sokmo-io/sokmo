@@ -2,14 +2,18 @@
 
 use serde::{Deserialize, Serialize};
 
+/// The first agent that keeps installed packages, says where those of a build came from, and builds without them when it
+/// is asked to.
+pub const PACKAGES_AGENT: (u64, u64, u64) = (0, 19, 0);
+
 /// The most one site keeps of each kind of installed packages (PHP, JavaScript), packed, in MiB.
 pub const KEPT_INSTALLED: u32 = 250;
 
-/// Where the packages of a build came from: [`Self::Kept`], or why they were installed anew.
+/// Where the packages of a build come from: [`Self::Kept`], or why it installs them anew.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Packages {
-    /// They are those of the last good build, as they were before any code of the app or of a package ran.
+    /// They are those of an earlier good build, as they were before any code of the app or of a package ran.
     Kept,
     /// No good build before this one left any, or the server needed the room.
     NothingKept,
@@ -41,23 +45,40 @@ pub enum Packages {
 }
 
 impl Packages {
-    /// One sentence for the log and the page.
+    /// One sentence for the log and the page. A person reads it who never heard of kept packages. It says what was
+    /// decided: the install comes after it, and can fail.
     pub fn message(self) -> &'static str {
         match self {
-            Self::Kept => "Used the installed packages of the last good build.",
-            Self::NothingKept => "Installed anew, because no packages of an earlier build are here.",
-            Self::Changed => "Installed anew, because the packages of the app changed.",
-            Self::Versions => "Installed anew, because a version on the server or the sign-in changed.",
-            Self::NoLockFile => "Installed anew, because the app has no lock file.",
-            Self::OwnCommand => "Installed anew, because the site has its own install command.",
-            Self::PackageManager => "Installed anew, from the downloads that the package manager keeps.",
-            Self::OwnFiles => "Installed anew, because code of the app has a part in its packages.",
-            Self::Scripts => "Installed anew, because the app runs its own commands during the install.",
-            Self::Unclear => "Installed anew, because a setting or the lock file is of a kind that is not reused.",
-            Self::Asked => "Installed anew, because this build was asked to use nothing kept.",
-            Self::DiskSpace => "Installed anew, because the disk has too little room to keep packages.",
-            Self::Unusable => "Installed anew, because the kept packages did not work.",
-            Self::Other => "Installed anew.",
+            Self::Kept => "Used the packages kept from an earlier build, because none changed. That saves time.",
+            Self::NothingKept => "This build had to install all packages, because none are kept from an earlier build.",
+            Self::Changed => "This build had to install all packages, because the files that list them changed.",
+            Self::Versions => {
+                "This build had to install all packages, because PHP, Node.js, another tool or the sign-in for packages changed."
+            }
+            Self::NoLockFile => {
+                "This build had to install all packages, because the app has no lock file with their exact versions."
+            }
+            Self::OwnCommand => "This build had to install all packages, because the site has its own install command.",
+            Self::PackageManager => {
+                "This build had to install all packages, from the downloads that the package manager keeps."
+            }
+            Self::OwnFiles => {
+                "This build had to install all packages, because some of them are part of the code of the app."
+            }
+            Self::Scripts => {
+                "This build had to install all packages, because the app runs its own commands while they are installed."
+            }
+            Self::Unclear => {
+                "This build had to install all packages, because a setting or the lock file leaves open whether the kept ones still fit."
+            }
+            Self::Asked => {
+                "This build had to install all packages, because somebody asked for a build without kept packages."
+            }
+            Self::DiskSpace => {
+                "This build had to install all packages, because the disk has too little room to keep them."
+            }
+            Self::Unusable => "This build had to install all packages, because the kept packages did not work.",
+            Self::Other => "This build had to install all packages.",
         }
     }
 }
@@ -65,6 +86,35 @@ impl Packages {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The agent says it before the packages are there, and then the install can still fail.
+    #[test]
+    fn no_sentence_says_that_an_install_went_well_or_which_build_kept_the_packages() {
+        for packages in [
+            Packages::Kept,
+            Packages::NothingKept,
+            Packages::Changed,
+            Packages::Versions,
+            Packages::NoLockFile,
+            Packages::OwnCommand,
+            Packages::PackageManager,
+            Packages::OwnFiles,
+            Packages::Scripts,
+            Packages::Unclear,
+            Packages::Asked,
+            Packages::DiskSpace,
+            Packages::Unusable,
+            Packages::Other,
+        ] {
+            let text = packages.message();
+            assert!(
+                !text.contains("Installed") && !text.contains("last good build"),
+                "{text}"
+            );
+            // A script of the agent says it in quotes.
+            assert!(!text.contains('\'') && text.ends_with('.'), "{text}");
+        }
+    }
 
     #[test]
     fn each_word_is_read_back_and_one_of_a_newer_agent_is_no_error() {

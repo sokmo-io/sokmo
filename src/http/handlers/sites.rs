@@ -229,6 +229,9 @@ struct ServerOption {
     /// It can build a frontend, and has too little memory for it.
     #[serde(skip_serializing_if = "Option::is_none")]
     too_small: Option<String>,
+    /// The same for Vue and Svelte, whose builds need more.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    too_small_for_heavy: Option<String>,
     composer: Option<BuildComposer>,
 }
 
@@ -576,13 +579,6 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
             continue;
         }
         let sites = &server.sites;
-
-        let users_refusal = (server.ssh_user != sokmo_engine::agent::USER).then(|| {
-            format!(
-                "Sokmo still works over root on {}. Switch it on its server page first.",
-                server.name
-            )
-        });
         let used = || {
             let newest = sites
                 .iter()
@@ -595,6 +591,7 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
         let reading = server.latest_metric.as_ref();
         let fresh =
             reading.filter(|metric| !unreachable && metric.captured_at.diff_in_seconds(&now) <= METRICS_FRESH_SECONDS);
+        let memory = reading.map(build_memory::Memory::read).unwrap_or_default();
         let build_problem = server_builds::cannot_build(&server, false);
         let composer = composers.iter().find(|composer| composer.server_id == server.id);
         let second = programs
@@ -613,7 +610,8 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
                 .is_none()
                 .then(|| BuildComposer::of(composer, newest_composer.as_deref())),
             frontend_refusal: server_builds::cannot_build(&server, true),
-            too_small: build_memory::too_small(&server, reading.map(build_memory::Memory::read).unwrap_or_default()),
+            too_small: build_memory::too_small(&server, memory, None),
+            too_small_for_heavy: build_memory::too_small(&server, memory, Some(build_memory::HEAVY[0])),
             build_problem,
             databases,
             guest_refusals: guest_refusals(&server),
@@ -635,7 +633,7 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
             private_ip_address: server.private_ip_address,
             database_server_id: database_server.and_then(|id| public_ids.get(&id).copied()),
             site_users: shared_users(&server),
-            users_refusal,
+            users_refusal: users_refusal(&server),
             taken_slugs: sites.iter().map(|site| site.slug.clone()).collect(),
             taken_names,
             ip_address: server.ip_address,
@@ -658,6 +656,16 @@ pub async fn create(Authenticated(user): Authenticated<User>) -> laravel::Result
             reserved_names => sokmo_engine::target::reserved_names()
         },
     ))
+}
+
+/// Why no site of this server can share its Linux user.
+fn users_refusal(server: &Server) -> Option<String> {
+    (server.ssh_user != sokmo_engine::agent::USER).then(|| {
+        format!(
+            "Sokmo still works over root on {}. Switch it on its server page first.",
+            server.name
+        )
+    })
 }
 
 /// The Linux users that a new site can share, with the sites that use each of them.

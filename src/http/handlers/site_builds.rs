@@ -14,10 +14,13 @@ use crate::actions::build_frontends::{FRONTEND_STEPS, MANAGERS};
 use crate::actions::build_memory::{self, Memory};
 use crate::actions::build_settings::{self, Changes};
 use crate::actions::frontend_choice::FrontendChanges;
+use crate::actions::kept_packages::{self, PackagesUsed};
 use crate::actions::server_builds;
 use crate::actions::{build_frontends, deployments, server_composers};
 use crate::http::resources::SiteFrontend;
-use crate::models::{BuildsOn, NextPush, Runtime, Server, ServerComposer, Site, SitePolicy, User, short_sha};
+use crate::models::{
+    BuildPackages, BuildState, BuildsOn, NextPush, Runtime, Server, ServerComposer, Site, SitePolicy, User, short_sha,
+};
 
 #[laravel::input]
 #[validate(authorize(SitePolicy::update, route))]
@@ -116,6 +119,8 @@ pub struct SiteBuildSettings {
     frontend_refusal: Option<String>,
     /// It can, and has too little memory for it.
     too_small: Option<String>,
+    /// The same for Vue and Svelte. The branch can say which library it is before any build has read the code.
+    too_small_for_heavy: Option<String>,
     /// The sign-in itself never leaves the panel.
     has_composer_auth: bool,
     memory: BuildMemory,
@@ -157,6 +162,7 @@ struct BuildMemory {
     limit_mib: u32,
     suggested_mib: u32,
     custom: bool,
+    /// The most of the last few good builds. One with kept packages can need less than the next one without.
     peak_mib: Option<i32>,
     free_mib: Option<u32>,
 }
@@ -165,11 +171,12 @@ struct BuildMemory {
 struct LastBuild {
     deployment_id: Uuid,
     sha: String,
-    state: String,
+    state: BuildState,
     at: Timestamp,
     total_ms: Option<i64>,
     peak_mib: Option<i32>,
     steps: Map<String, Value>,
+    packages: Vec<PackagesUsed>,
 }
 
 impl LastBuild {
@@ -182,12 +189,14 @@ impl LastBuild {
 struct LastRow {
     deployment_id: Uuid,
     sha: String,
-    state: String,
+    state: BuildState,
     at: Timestamp,
     total_ms: Option<i64>,
     peak_mib: Option<i32>,
     #[db(json)]
     steps: Map<String, Value>,
+    #[db(json)]
+    packages: Option<BuildPackages>,
 }
 
 /// As many of the last builds as the page lists.
@@ -219,11 +228,13 @@ impl SiteBuildSettings {
         let last = last_builds(site.id).await?;
         // A build that went well knows more than a rule.
         let worked = last.iter().any(LastBuild::made_a_frontend);
+        let too_small = |library| build_memory::too_small(server, memory, library).filter(|_| !worked);
         Ok(Some(Self {
             builds_on: site.builds_on,
             refusal,
             frontend_refusal: server_builds::cannot_build(server, true),
-            too_small: build_memory::too_small(server, memory).filter(|_| !worked),
+            too_small: too_small(None),
+            too_small_for_heavy: too_small(Some(build_memory::HEAVY[0])),
             commands: Commands {
                 install: Command::of(own.install, Some(INSTALL), can_manage),
                 before_live: Command::of(own.before_live, None, can_manage),
@@ -236,7 +247,7 @@ impl SiteBuildSettings {
                 limit_mib: memory.limit(site.build_memory_mib, has_frontend),
                 suggested_mib: memory.suggested(has_frontend),
                 custom: site.build_memory_mib.is_some(),
-                peak_mib: build_memory::last_peak(site.id).await?,
+                peak_mib: build_memory::highest_peak(site.id).await?,
                 free_mib: memory.free,
             },
             waiting_push: site.next_push.as_ref().map(|push| NextPush {
@@ -256,7 +267,7 @@ async fn last_builds(site_id: u64) -> laravel::Result<Vec<LastBuild>> {
     let rows: Vec<LastRow> = db::query!(
         "SELECT deployments.public_id AS deployment_id, releases.sha, builds.state, builds.created_at AS at,
             round(extract(epoch FROM builds.finished_at - builds.sent_at) * 1000)::bigint AS total_ms,
-            builds.peak_mib,
+            builds.peak_mib, builds.packages,
             COALESCE((
                 SELECT jsonb_object_agg(steps.key, steps.duration_ms) FROM deployment_steps AS steps
                 WHERE steps.deployment_id = builds.deployment_id AND steps.position <= 0 AND steps.status = 'ok'
@@ -283,6 +294,7 @@ async fn last_builds(site_id: u64) -> laravel::Result<Vec<LastBuild>> {
                 at: row.at,
                 total_ms: row.total_ms,
                 peak_mib: row.peak_mib,
+                packages: kept_packages::used(row.state, row.packages.as_ref()),
                 steps,
             }
         })
