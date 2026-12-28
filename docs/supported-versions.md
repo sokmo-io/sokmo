@@ -24,8 +24,8 @@ From version 1 on, this page will name an end date for each version.
 | Newer than the panel | It works. What the panel does not know, it leaves out or names as unknown, and it asks you to update Sokmo. Nothing that runs on the server ends because of it. One exception so far: a panel from before agent 0.17.0 cannot delete a site together with its database on a server with that agent or a newer one. Nothing is deleted then. Update Sokmo and press **Retry deletion** |
 | With a higher protocol number than the panel's, which is 1 | It asks the agent only for its version until you update Sokmo, and every action on the server says so. The sites go on. No agent has a higher one yet |
 
-The answers of the agents 0.16.0, 0.17.0 and 0.18.0 are kept, and today's panel is tested with them. For older agents there is no
-such test. Before a new agent is published, the last released panel reads its answers too, from the first panel release on.
+The answers of the agents from 0.16.0 to 0.19.0 are kept, and today's panel is tested with them. For older agents there
+is no such test. Before a new agent is published, the last released panel reads its answers too, from the first panel release on.
 
 Found a weakness? Report it in private: the [security policy](../SECURITY.md#reporting-a-vulnerability) says how, and what
 to send.

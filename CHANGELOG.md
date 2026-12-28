@@ -2428,7 +2428,7 @@ is older than the version it needs and records each update in the Diary.
 
 Each published version is also a [release on GitHub](https://github.com/sokmo-io/sokmo/releases).
 
-### 0.19.0 — not published
+### 0.19.0 — 2026-12-28
 
 **A site can have a Redis of its own** ([#49](https://github.com/sokmo-io/sokmo/issues/49)). The jobs `set_redis` and
 `remove_redis` do all of it: they install Valkey from Ubuntu, which speaks the language of Redis, with its own service masked before, and give the site a server that only
