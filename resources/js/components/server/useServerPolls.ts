@@ -23,7 +23,7 @@ export function useServerPolls(
     useLivePoll(
         status === 'ready' && !switching_agent && Boolean(tab) && tab !== 'overview',
         60_000,
-        ['server', 'reading'],
+        ['server', 'reading', 'fleet'],
         'pause',
     );
 

@@ -12,7 +12,7 @@ import {
 import { cn } from '@/lib/cn';
 import { placeOf } from '@/lib/places';
 import { listedLook } from '@/lib/serverState';
-import { siteCellState, siteRank } from '@/lib/siteState';
+import { siteCellState, siteRank, siteSegments } from '@/lib/siteState';
 import type { IconName, Tone } from '@/lib/status';
 import type { ServerSummary } from '@/types/models';
 
@@ -148,7 +148,6 @@ export function ServerWide({ server }: { server: RackServer }) {
     // The levels below say the size with what is used of it.
     const size = server.mem_bytes ? null : formatServerSize(server.size_label);
     const sites = [...server.sites].sort((a, b) => siteRank(a) - siteRank(b) || a.name.localeCompare(b.name));
-    const count = (state: string) => sites.filter((site) => siteCellState(site) === state).length;
     const users = new Set(server.hosted?.map((link) => link.site_id)).size;
     const measured = [server.cpu_percent, server.mem_used_percent, server.disk_used_percent].some(
         (percent) => typeof percent === 'number',
@@ -230,19 +229,7 @@ export function ServerWide({ server }: { server: RackServer }) {
                                     <SegBar
                                         label={`Sites on ${server.name}`}
                                         className="gap-2"
-                                        segments={[
-                                            { key: 'bad', label: 'Down', value: count('bad'), tone: 'bad' },
-                                            { key: 'warn', label: 'Slow', value: count('warn'), tone: 'warn' },
-                                            {
-                                                key: 'failed',
-                                                label: 'Deploy failed',
-                                                value: count('failed'),
-                                                tone: 'warn',
-                                            },
-                                            { key: 'info', label: 'Deploying', value: count('info'), tone: 'info' },
-                                            { key: 'ok', label: 'Healthy', value: count('ok'), tone: 'ok' },
-                                            { key: 'off', label: 'No data', value: count('off'), tone: 'off' },
-                                        ]}
+                                        segments={siteSegments(sites.map(siteCellState))}
                                     />
                                 </div>
                             )}

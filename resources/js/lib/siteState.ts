@@ -31,7 +31,7 @@ export const cellLabel: Record<SiteCellState, string> = {
 };
 
 /** The tone of each cell state, for dots and words beside a cell. */
-export const cellTone: Record<SiteCellState, Tone> = {
+export const cellTone = {
     ok: 'ok',
     warn: 'warn',
     failed: 'warn',
@@ -39,4 +39,13 @@ export const cellTone: Record<SiteCellState, Tone> = {
     bad: 'bad',
     unchecked: 'neutral',
     off: 'neutral',
-};
+} satisfies Record<SiteCellState, Tone>;
+
+/** Every site is in one part of the bar, so a bar that is green all the way means that all of them work. */
+export const siteSegments = (states: SiteCellState[]) =>
+    (['bad', 'warn', 'failed', 'info', 'ok', 'unchecked', 'off'] as const).map((state) => ({
+        key: state,
+        label: cellLabel[state],
+        value: states.filter((one) => one === state).length,
+        tone: cellTone[state] === 'neutral' ? ('off' as const) : cellTone[state],
+    }));

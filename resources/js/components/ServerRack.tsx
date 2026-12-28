@@ -25,13 +25,13 @@ import { handoff, type InstallCommand } from '@/lib/installCommand';
 import { Icon } from '@/components/Icon';
 import { RoleChip } from '@/components/ServerRole';
 import { countSites, listedLook, listedLooks, listedOf } from '@/lib/serverState';
-import { cellLabel, cellTone, siteCellState, siteRank } from '@/lib/siteState';
+import { cellLabel, cellTone, siteCellState, siteRank, siteSegments } from '@/lib/siteState';
 import { lookFor, provisionLabels, runtimeLabel, siteStatus, tidyNote, type Tone } from '@/lib/status';
 import type { PublicId, ServerSummary, SiteUnit } from '@/types/models';
 import type { Project } from '@/types/shared';
 
 import { Button } from './Button';
-import { SegBar, type Cell, type CellState } from './charts';
+import { SegBar, type Cell } from './charts';
 import { Checkbox } from './Checkbox';
 import { ProviderChip, ProviderMark, providerName } from './icons/Chips';
 import { Flag } from './icons/Flag';
@@ -314,21 +314,13 @@ function ServerSites({ server, cells, named }: { server: ServerSummary; cells: C
             </ul>
         );
     }
-    const count = (state: CellState) => cells.filter((cell) => cell.state === state).length;
     const problems = cells.filter((cell) => ['bad', 'warn', 'failed'].includes(cell.state));
     return (
         <>
             <SegBar
                 label={`Sites on ${server.name}`}
                 className="gap-2 pt-1.5 pb-1"
-                segments={[
-                    { key: 'bad', label: 'Down', value: count('bad'), tone: 'bad' },
-                    { key: 'warn', label: 'Slow', value: count('warn'), tone: 'warn' },
-                    { key: 'failed', label: 'Deploy failed', value: count('failed'), tone: 'warn' },
-                    { key: 'info', label: 'Deploying', value: count('info'), tone: 'info' },
-                    { key: 'ok', label: 'Healthy', value: count('ok'), tone: 'ok' },
-                    { key: 'off', label: 'No data', value: count('off'), tone: 'off' },
-                ]}
+                segments={siteSegments(cells.map((cell) => cell.state))}
             />
             <ul>
                 {problems.slice(0, 1).map((cell) => (

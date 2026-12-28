@@ -258,11 +258,19 @@ it('does not say on an open overview that a server is away and answers again', (
     const says = (now: ServerShowPageProps) => renderToStaticMarkup(<Show {...now} />).replace(/<[^>]+>/g, ' ');
     polled.length = 0;
     expect(says(away)).toContain('Check first that it runs');
+    const all = (status: 'up' | 'unchecked') => away.sites.map((site) => ({ ...site, status }));
+    expect(says({ ...away, sites: all('up') })).toContain('Its site is not down.');
+    // Nobody knows that once the checks stopped.
+    expect(says({ ...away, sites: all('unchecked') })).not.toContain('not down');
+    polled.length = 0;
+    says(away);
 
     // A poll brings only what it asks for. The rest of the page stays as it was.
     const asks = polled.find((only) => only.includes('outage'))!;
     // The bars beside the sentence about a full disk come from the reading.
     expect(asks).toContain('reading');
+    // A site that went down, and checks that stopped, show without a reload.
+    expect(asks).toEqual(expect.arrayContaining(['sites', 'lists', 'fleet']));
     const back = { ...away, server, outage: { ...outage, answers_since: at } };
     const fresh = Object.fromEntries(Object.entries(back).filter(([key]) => asks.includes(key)));
     const open = says({ ...away, ...fresh });
@@ -476,7 +484,7 @@ it('asks for a restart in every state but a silent one, and counts it', () => {
     const updates = page('updates', 1, { reading, server: { ...server, unreachable_since: at } });
     // Whether it needs a restart comes with the reading too, and that it answers again with the server.
     expect(polled.find((only) => only.includes('snapshot'))).toContain('reading');
-    expect(polled).toContainEqual(['server', 'reading']);
+    expect(polled).toContainEqual(['server', 'reading', 'fleet']);
     expect(updates.textContent).toMatch(/Needs a restart\s*Not known/);
     expect(updates.textContent).not.toContain('Get the restart command');
 });
