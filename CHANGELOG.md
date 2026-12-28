@@ -7,6 +7,9 @@ has an entry under [sokmo-agent](#sokmo-agent) and a GitHub release, and CI refu
 
 ## [Unreleased]
 
+**Going back to a backup clears the old update report.** A restored panel can no longer mistake that
+report for proof that the newer version is running ([#634](https://github.com/sokmo-io/sokmo/issues/634)).
+
 **A Servers page that stays open says when the health checks stopped.** So does the page of one server. Before,
 both went on showing every site as healthy. The bar of a server with many sites now counts the ones that nobody
 checks, and a server that does not answer no longer says that its site is not down when nobody knows

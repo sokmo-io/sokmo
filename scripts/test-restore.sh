@@ -33,6 +33,9 @@ if [[ ${1:-} == stubs ]]; then
                     # With the restored database only when nothing takes it away again.
                     elif ((sites == 1)) && grep -qs '^stage=switching' "$ROOT/var/lib/sokmo-installer/restoring"; then
                         echo "$unit is open to people, and what they do can still be undone" >>"$ROOT/mixed"
+                    # A new update could write its report now, and going on after a stop would clear it.
+                    elif ((sites == 1)) && grep -qs '^stage=opening' "$ROOT/var/lib/sokmo-installer/restoring"; then
+                        echo "$unit starts while the update report can still go" >>"$ROOT/mixed"
                     fi
                     # Nothing starts with work of then.
                     if ((sites == 1)) && [[ ! -f $app_dir/current/from-before && $(psql -XAtd sokmo -c 'SELECT count(*) FROM waiting') != 0 ]]; then
@@ -115,6 +118,9 @@ grep -q '^source "$SELF" stubs$' "$work/ops/install.sh"
 sed -E -e 's#/(etc/systemd|etc/cron.d|run/systemd)#$ROOT/\1#g' -e 's/\$EUID -eq 0/0 -eq 0/' ops/restore.sh >"$work/ops/restore.sh"
 cp ops/update.sh "$work/ops/"
 settings=$ROOT/var/lib/sokmo-installer/settings
+report=$ROOT/var/lib/sokmo-update/status.json
+success='{"state":"succeeded","serving":"v0.2.0"}'
+echo "$success" >"$report"
 printf 'domain=panel.example.com\nemail=\nversion=v0.2.0\n' >"$settings"
 touch "$ROOT/etc/cron.d/sokmo-panel"
 panel=$ROOT/home/sokmo-panel/panel backups=$ROOT/var/backups/sokmo
@@ -184,6 +190,11 @@ runs() {
     done
     [[ $(ls "$ROOT/etc/cron.d") == sokmo-panel ]] || die "the scheduler is off ($2)"
     grep -qx "version=${1%-*}" "$settings" || die "the updater does not know of $1 ($2)"
+    if [[ $1 == "$old" ]]; then
+        [[ ! -e $report ]] || die "the report from before the restore stays ($2)"
+    else
+        [[ $(cat "$report") == "$success" ]] || die "an undone restore changed the report ($2)"
+    fi
     ! compgen -G "$ROOT/var/lib/sokmo-installer/*restor*" >/dev/null || die "a note is left ($2)"
     [[ ! -e $ROOT/mixed ]] || die "a service ran at the wrong time ($2): $(cat "$ROOT/mixed")"
     [[ ! -e $ROOT/running/sokmo-restore.service && ! -e $ROOT/run/systemd/system/sokmo-restore.service ]] || die "the check goes on ($2)"
@@ -309,6 +320,7 @@ back_to_new() {
     sql postgres "ALTER DATABASE $kept RENAME TO sokmo"
     ln -sfn "releases/$new" "$panel/current"
     sed -i 's/^version=.*/version=v0.2.0/' "$settings"
+    echo "$success" >"$report"
     start_new
 }
 # Stopped at any command, the panel runs one version with its own database. After KILL the server starts again,
@@ -388,6 +400,9 @@ echo "ok: goes back to a backup, keeps the database from before, and gives no nu
 sql postgres 'DROP DATABASE sokmo_before_restore'
 back_to_new
 touch "$panel/releases/$old/from-before"
+# There may never have been an update from the panel on this server.
+rm "$report"
+rmdir "${report%/*}"
 restore $backup || die "a version from before the command"
 runs $old "a version from before the command"
 grep -Fq 'Sokmo v0.1.0 goes on with work that was unfinished in the backup' "$work/log" || die "it does not say that work goes on"
