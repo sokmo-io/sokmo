@@ -13,7 +13,7 @@ import { buildEnded } from '@/lib/buildTrack';
 import { cn } from '@/lib/cn';
 import { formatList, shortSha } from '@/lib/format';
 import { siteTabHref } from '@/lib/siteParts';
-import { isFine, siteState, type DeployStory, type StoryStep } from '@/lib/siteStory';
+import { isFine, siteState, unknownError, type DeployStory, type StoryStep } from '@/lib/siteStory';
 import type { DeploymentBuild, DeploymentCause, DeploymentDetail, DeploymentStep, SiteDetail } from '@/types/models';
 
 import { startBuild, type BuildWish } from './startBuild';
@@ -26,6 +26,11 @@ const headings: Partial<Record<StoryStep['kind'], string>> = {
     server: 'Look at the server first',
     'host-key': 'Look at the server first',
 };
+
+function heading(step: StoryStep | null, cause?: DeploymentCause | null) {
+    if (step?.kind === 'log-line' && cause?.error_line === null) return 'Check the failed step';
+    return step && headings[step.kind];
+}
 
 /** Why the deploy after a good build failed. */
 function deployReason({
@@ -61,7 +66,6 @@ export function BuildStory({
     steps,
     story,
     cause,
-    line,
     newest,
     canDeploy,
     canManage,
@@ -75,7 +79,6 @@ export function BuildStory({
     /** What today's deploy page says about it. */
     story: DeployStory;
     cause?: DeploymentCause | null;
-    line: number | null;
     newest: boolean;
     canDeploy: boolean;
     canManage: boolean;
@@ -134,13 +137,14 @@ export function BuildStory({
                     build={build}
                     deployment={deployment}
                     site={site}
-                    line={line}
+                    cause={cause}
+                    story={story}
                     repair={buildRepair({ build, sha: deployment.sha, site, canDeploy, canManage })}
                     onLogLine={onLogLine}
                 />
             ) : (
                 <Block
-                    title={story.step && headings[story.step.kind]}
+                    title={heading(story.step, cause)}
                     text={
                         <>
                             {story.facts.slice(1).join(' ')}{' '}
@@ -184,18 +188,26 @@ export function BuildStory({
     );
 }
 
+function buildActions(story: DeployStory) {
+    return [story.step, ...story.more].filter(
+        (step): step is StoryStep => step?.kind === 'log-line' || step?.kind === 'extensions',
+    );
+}
+
 function BuildRepair({
     build,
     deployment,
     site,
-    line,
+    cause,
+    story,
     repair,
     onLogLine,
 }: {
     build: DeploymentBuild;
     deployment: DeploymentDetail;
     site: SiteDetail;
-    line: number | null;
+    cause?: DeploymentCause | null;
+    story: DeployStory;
     repair: Repair;
     onLogLine: (line: number) => void;
 }) {
@@ -206,10 +218,14 @@ function BuildRepair({
         startBuild(deployment.id, wish, () => setBusy(null));
     }
     const { does, again } = repair;
+    // A sentence that only points to the log explains nothing when no line of it is known.
+    const said = story.said?.endsWith('The log says why.') ? null : story.said;
+    const unknown = does?.kind === 'log' && cause?.error_line === null && !said;
     return (
         <Block
-            title={repair.title}
-            text={repair.text}
+            title={unknown ? 'Check the failed step' : repair.title}
+            text={unknown ? unknownError : repair.text}
+            said={cause?.error_line === null ? said : null}
             picture={pictureOf(build, deployment.sha, site.server_name)}
             actions={
                 (does || again) && (
@@ -224,11 +240,17 @@ function BuildRepair({
                                 Build again
                             </Button>
                         )}
-                        {does?.kind === 'log' && line !== null && (
-                            <Button variant="primary" icon="logs" onClick={() => onLogLine(line)}>
-                                See the error
-                            </Button>
-                        )}
+                        {does?.kind === 'log' &&
+                            buildActions(story).map((step) => (
+                                <StepButton
+                                    key={step.kind}
+                                    step={step}
+                                    size="md"
+                                    variant={step === story.step ? 'primary' : 'default'}
+                                    siteId={site.id}
+                                    actions={{ onLogLine }}
+                                />
+                            ))}
                         {does?.kind === 'settings' && (
                             <Button variant="primary" href={siteTabHref(site.id, does.tab)}>
                                 {does.label}

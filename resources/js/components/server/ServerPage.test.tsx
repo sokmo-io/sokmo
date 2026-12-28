@@ -702,6 +702,11 @@ it('promises only what the server installs, and hands over the command for the r
     expect(said(waiting(php, caddy, agent))).toContain(
         'PHP 8.4.29 waits. The server installs it by itself, within about a day. Caddy 2.11.9 waits for you to install it.',
     );
+    const kept = { ...caddy, kind: 'ubuntu_security' as const, kept_database: ['mariadb-server'] };
+    expect(said(waiting(kept, php))).toContain('mariadb-server waits for you to install it.');
+    const older = { kind: 'ubuntu_security', packages: 1, fix: true, installer: null } as const;
+    expect(said(waiting(older))).toContain('1 Ubuntu security package waits.');
+    expect(said(waiting(older))).not.toContain('by itself');
     expect(said(waiting(agent))).not.toContain('sokmo-agent');
 
     const renamed = {

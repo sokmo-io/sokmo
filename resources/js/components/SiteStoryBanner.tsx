@@ -80,7 +80,7 @@ function look(step: StoryStep, siteId: string, actions: StoryActions): StepLook 
             };
         case 'log-line':
             return {
-                label: `See line ${step.line} of the log`,
+                label: step.label ?? `See line ${step.line} of the log`,
                 icon: 'logs',
                 onClick: () => actions.onLogLine?.(step.line),
             };

@@ -13,6 +13,12 @@ link with one press. Only members see the offer ([#883](https://github.com/sokmo
 **The time a release went live agrees with the site log.** Overview, the rollback window, the last hour of answer
 times and the deploy page all use the minute visitors got the release ([#925](https://github.com/sokmo-io/sokmo/issues/925)).
 
+**The server page names database updates you need to install yourself.** They still count as security updates
+and keep their names even when nightly updates are off ([#770](https://github.com/sokmo-io/sokmo/issues/770)).
+
+**See the error goes to the first error Sokmo recognises in the command that failed.** Without a clear error
+line, the page keeps the explanation and links to the start of the step ([#923](https://github.com/sokmo-io/sokmo/issues/923)).
+
 **Calmer Settings of a site.** The card at the side that repeated the page is gone, each setting takes one line, and
 the fields stand side by side. Notifications lost its side card too ([#224](https://github.com/sokmo-io/sokmo/issues/224)).
 
@@ -2421,6 +2427,8 @@ and jobs stay. `redis status` says how much it holds and how many jobs wait. The
   one or the other, never both, and each start looks into the live release: one without Horizon gets a usual worker, so
   no job waits after a roll back. Running jobs end first, also with `fast_termination`. An older agent can still
   read what stands on the server, and gives such a site its usual workers from their next restart on.
+- `updates` names the packages of a database that the nightly updates leave alone, also when those updates are off. They
+  still count as security fixes ([#770](https://github.com/sokmo-io/sokmo/issues/770)).
 - `redis status` counts the jobs of each queue. For a site with Horizon it says what runs, with how many processes and
   for which queues. When the panel asks, it also counts the keys that are not of the cache, the queues or Horizon. It
   never names them, and after a second it says "at least". A million keys are no problem.

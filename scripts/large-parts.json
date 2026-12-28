@@ -212,7 +212,7 @@
         "resources/js/lib/security.ts > saySecurity": 25,
         "resources/js/lib/serverState.ts > serverAnswer": 40,
         "resources/js/lib/serverState.ts > serverTrouble": 25,
-        "resources/js/lib/siteStory.ts > deployStory": 80,
+        "resources/js/lib/siteStory.ts > deployStory": 75,
         "resources/js/lib/siteStory.ts > siteStory": 100,
         "resources/js/lib/theme.ts > derive": 35,
         "resources/js/lib/theme.ts > parseTheme": 45,

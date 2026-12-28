@@ -224,6 +224,13 @@ async fn a_command_that_fails_without_a_word_gets_no_reason_from_the_one_before(
         stopped(&outcome, "migrate"),
         "php artisan optimize failed. php artisan migrate ended well before it."
     );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, StepEvent::NextCommand { .. }))
+            .count(),
+        2
+    );
     // The whole output is in the log.
     assert!(events.iter().any(|event| matches!(
         event,

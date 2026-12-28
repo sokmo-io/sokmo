@@ -14,6 +14,7 @@ use crate::models::{
     ActorType, AuditLog, Deployment, DeploymentStatus, DeploymentStep, Release, Site, SiteStatus, StepStatus,
 };
 use crate::notifications;
+use crate::services::step_log;
 
 /// The job says it itself within seconds.
 const LATE_AFTER_MINUTES: i64 = 2;
@@ -33,10 +34,10 @@ impl Stopped {
         let Some(step) = steps.iter().find(|step| step.status == StepStatus::Failed) else {
             return Self::default();
         };
-        let last = step.output.lines().rev().map(str::trim).find(|line| !line.is_empty());
         Self {
             step: Some(step.key.clone()),
-            reason: last.map(str::to_owned),
+            reason: step_log::last_line(&step.output)
+                .map(|line| step_log::explanation(line).unwrap_or(line).to_owned()),
         }
     }
 }

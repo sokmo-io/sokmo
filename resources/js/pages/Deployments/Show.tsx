@@ -30,7 +30,7 @@ import { formatClock, formatDuration, plural, shortSha } from '@/lib/format';
 import { changesLayout } from '@/lib/deployChanges';
 import { canMove } from '@/lib/motion';
 import { siteTabHref, siteTabLabel } from '@/lib/siteParts';
-import { deployStory, errorLine } from '@/lib/siteStory';
+import { deployStory, failedLog } from '@/lib/siteStory';
 import { deploymentLook, stepStatusLabel } from '@/lib/status';
 import type { DeploymentDetail, DeploymentStep, LogLine, SiteDetail } from '@/types/models';
 
@@ -251,7 +251,7 @@ export default function DeploymentsShow({
     const started = parse(deployment.started_at) ?? parse(deployment.created_at);
     const startedAt = lineClock(log[0]) ?? (started ? formatClock(started) : null);
     const slices = sliceLog(ordered, log);
-    const line = broken ? errorLine(log, cause, ordered.find((step) => step.status === 'failed')?.key) : null;
+    const { line, error } = broken ? failedLog(log, cause, ordered) : { line: null, error: null };
     const story = deployStory({
         deployment,
         site,
@@ -396,7 +396,7 @@ export default function DeploymentsShow({
                         live={live}
                         quiet
                         flush
-                        errorLine={line}
+                        errorLine={error}
                         fileName={`${site.domain}-${shortSha(deployment.sha)}.log`}
                     />
                 )}
@@ -654,7 +654,6 @@ export default function DeploymentsShow({
                     steps={ordered}
                     story={story}
                     cause={cause}
-                    line={line}
                     newest={newest}
                     canDeploy={canDeploy}
                     canManage={manage}

@@ -557,3 +557,31 @@ async fn a_restart_during_an_installation_says_when_to_try_again(app: Applicatio
     }
     Ok(())
 }
+
+#[laravel::test]
+async fn a_database_excluded_from_nightly_updates_is_named_beside_an_automatic_fix(
+    app: Application,
+) -> laravel::Result<()> {
+    let (owner, team) = support::owner().await?;
+    let server = server(&team, Some("0.18.0")).await?;
+    let report = with(json!({"waiting": [
+        {"kind":"ubuntu_security", "packages":1, "kept_database":["mariadb-server"], "by_hand":true},
+        {"kind":"ubuntu_security", "packages":1, "kept_database":[]},
+    ]}));
+    store(&server, report, 0).await?;
+    assert_eq!(
+        says(&app, &owner, &server).await,
+        (json!("behind"), Value::Null, json!("by_hand"))
+    );
+    let page = app
+        .get(format!("/servers/{}", server.public_id))
+        .acting_as(&owner)
+        .await;
+    page.assert_inertia()
+        .equals("updates.waiting.0.fix", true)
+        .equals("updates.waiting.0.installer", "person")
+        .equals("updates.waiting.0.kept_database.0", "mariadb-server")
+        .equals("updates.waiting.1.fix", true)
+        .equals("updates.waiting.1.installer", "server");
+    Ok(())
+}

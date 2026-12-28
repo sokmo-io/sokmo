@@ -558,6 +558,7 @@ async fn a_rolled_back_deployment_explains_the_cause(app: Application) -> larave
         .scope("cause", |cause| {
             cause
                 .equals("summary", "Check the site is up failed")
+                .equals("error_line", json!(null))
                 .equals("detail", "No 200 from https://shop.example.com/up within 30 seconds")
         });
 

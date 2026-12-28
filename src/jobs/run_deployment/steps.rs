@@ -4,7 +4,7 @@ use laravel::model::{create, update};
 use sokmo_engine::PlannedStep;
 
 use crate::models::{DeploymentStep, Release, StepStatus};
-use crate::services::step_log::StepSink;
+use crate::services::step_log::{StepSink, failure_message};
 use crate::support::redact::Redactor;
 
 /// The deployment's step rows, updated as the engine reports.
@@ -91,7 +91,7 @@ impl DeploymentSteps {
         let reason = self.redactor.redact(reason);
         for step in &mut self.steps {
             let (status, output) = if step.position == 1 {
-                (StepStatus::Failed, format!("{reason}\n"))
+                (StepStatus::Failed, format!("{}\n", failure_message(&reason)))
             } else {
                 (StepStatus::Skipped, "An earlier step failed.\n".to_owned())
             };
@@ -108,6 +108,8 @@ impl DeploymentSteps {
 }
 
 impl StepSink for DeploymentSteps {
+    const MARK_FAILURE: bool = true;
+
     async fn started(&mut self, position: i16, label: &str, command: &str) -> laravel::Result<()> {
         if let Some(step) = self.step(position) {
             update!(step {

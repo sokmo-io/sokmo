@@ -71,6 +71,11 @@ pub enum StepEvent {
         /// The line.
         line: OutputLine,
     },
+    /// Output from here belongs to another command of this step.
+    NextCommand {
+        /// The step's place, from 1.
+        position: u8,
+    },
     /// One command of a step with several commands failed.
     FailedCommand {
         /// The step's place, from 1.
@@ -123,7 +128,7 @@ impl<F: FnMut(StepEvent) + Send> Observer for F {
 pub(crate) const CONTROL_PREFIX: &str = "sokmo:";
 
 /// Between the commands of one step. What the one before said is no reason for a failure of the next.
-pub(crate) const NEXT_COMMAND: &str = "sokmo:next";
+pub const NEXT_COMMAND: &str = "sokmo:next";
 
 /// Sokmo's scripts print a handful of control lines, and one for each SSH key of a server. Of more than
 /// this, as many of the first and of the last stay: a script says both how it began and how it ended.
@@ -239,6 +244,9 @@ async fn run(
                 {
                     if line.text == NEXT_COMMAND {
                         tail.clear();
+                        observer.on_event(StepEvent::NextCommand {
+                            position: step.position,
+                        });
                         continue;
                     }
                     if control.len() == 2 * CONTROL_LINES {

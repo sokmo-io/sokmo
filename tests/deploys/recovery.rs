@@ -64,7 +64,9 @@ async fn a_deploy_lost_by_a_dead_worker_is_failed_and_unblocks_the_site(_app: Ap
     let steps = lost.steps().order_by(DeploymentStep::position).get().await?;
     assert_eq!(steps[0].status, StepStatus::Failed);
     assert!(
-        steps[0].output.contains("The panel stopped while this was running"),
+        steps[0]
+            .output
+            .contains("[Sokmo] The panel stopped while this was running"),
         "{}",
         steps[0].output
     );

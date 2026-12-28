@@ -35,6 +35,7 @@ use crate::models::{
 use crate::services::github::{CodeToBuild, GitHub};
 use crate::services::jobs::{self, Next};
 use crate::services::remote::{Connection, Remote};
+use crate::services::step_log::failure_message;
 use crate::support::redact::Redactor;
 use crate::support::writes::won;
 
@@ -1596,7 +1597,7 @@ async fn close_steps(deployment_id: u64, failed: Option<&str>, reason: &str) -> 
     for mut step in steps {
         if Some(step.id) == at {
             key.clone_from(&step.key);
-            let output = format!("{}{reason}\n", step.output);
+            let output = format!("{}{}\n", step.output, failure_message(reason));
             let began = step.started_at.unwrap_or(now);
             update!(step {
                 status: StepStatus::Failed,

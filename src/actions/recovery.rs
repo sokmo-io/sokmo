@@ -240,7 +240,7 @@ async fn end_lost(deployment: &Deployment) -> laravel::Result<bool> {
         for mut step in steps {
             match step.status {
                 StepStatus::Running => {
-                    let output = format!("{}{LOST}\n", step.output);
+                    let output = format!("{}{}\n", step.output, crate::services::step_log::failure_message(LOST));
                     update!(step {
                         status: StepStatus::Failed,
                         output: output.as_str(),

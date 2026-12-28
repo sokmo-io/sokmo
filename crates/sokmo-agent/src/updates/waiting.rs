@@ -50,7 +50,7 @@ pub fn count(host: &impl Host) -> Result<Vec<WaitingUpdate>> {
         .filter(|&at| packages[at].kind == WaitingKind::Other)
         .collect();
     if hidden.is_empty() && plan.kept_back.is_empty() {
-        return by_hand(host, group(packages));
+        return by_hand(host, packages);
     }
     let mut args = vec!["policy", "--"];
     args.extend(hidden.iter().map(|&at| packages[at].name.as_str()));
@@ -64,22 +64,60 @@ pub fn count(host: &impl Host) -> Result<Vec<WaitingUpdate>> {
     for name in &plan.kept_back {
         packages.push(candidate(&output, name, ours)?);
     }
-    by_hand(host, group(packages))
+    by_hand(host, packages)
 }
 
 /// Marks the fixes that nothing installs at night, by the settings that apt has in force.
-fn by_hand(host: &impl Host, mut updates: Vec<WaitingUpdate>) -> Result<Vec<WaitingUpdate>> {
-    if updates.iter().any(|update| update.kind.is_fix()) {
-        let rules = if crate::security::automatic_updates(host)? {
-            host.exec("/usr/bin/apt-config", &["dump", "Unattended-Upgrade"])?
-        } else {
-            String::new()
-        };
-        for update in &mut updates {
-            update.by_hand = update.kind.is_fix() && !installs(&rules, update.kind);
-        }
+fn by_hand(host: &impl Host, packages: Vec<Package>) -> Result<Vec<WaitingUpdate>> {
+    let fixes = packages.iter().any(|package| package.kind.is_fix());
+    let nightly = fixes && crate::security::automatic_updates(host)?;
+    let rules = if fixes {
+        host.exec("/usr/bin/apt-config", &["dump", "Unattended-Upgrade"])?
+    } else {
+        String::new()
+    };
+    Ok(group(packages, &rules, nightly))
+}
+
+fn group(packages: Vec<Package>, rules: &str, nightly: bool) -> Vec<WaitingUpdate> {
+    // Setup excludes package prefixes. Grouping first would lose their names and mix them with ordinary fixes.
+    let families: Vec<_> = rules.lines().filter_map(database_rule).collect();
+    let (kept, rest): (Vec<_>, Vec<_>) = packages.into_iter().partition(|package| {
+        matches!(package.kind, WaitingKind::UbuntuSecurity | WaitingKind::Postgresql)
+            && families.iter().any(|family| package.name.starts_with(family))
+    });
+    // A person can leave out more of this source than the database itself.
+    let (held, rest): (Vec<_>, Vec<_>) = rest
+        .into_iter()
+        .partition(|package| package.kind == WaitingKind::Postgresql && is_left_out(rules, &package.name));
+    let mut updates = by_program(rest, false);
+    for update in &mut updates {
+        update.by_hand = update.kind.is_fix() && (!nightly || !installs(rules, update.kind));
     }
-    Ok(updates)
+    for mut update in by_program(held, false) {
+        update.by_hand = true;
+        updates.push(update);
+    }
+    updates.extend(by_program(kept, true));
+    updates.sort_by(|a, b| (a.kind, &a.program).cmp(&(b.kind, &b.program)));
+    updates
+}
+
+/// Each entry is a pattern for the start of a name. One with more than plain letters matches nothing here.
+fn is_left_out(rules: &str, name: &str) -> bool {
+    rules.lines().filter_map(left_out).any(|start| name.starts_with(start))
+}
+
+fn left_out(line: &str) -> Option<&str> {
+    let start = line
+        .strip_prefix("Unattended-Upgrade::Package-Blacklist:: \"")?
+        .strip_suffix("\";")?;
+    Some(start.strip_prefix('^').unwrap_or(start)).filter(|start| !start.is_empty())
+}
+
+/// The four prefixes written by keep_from_nightly_updates in 02-packages.sh.
+fn database_rule(line: &str) -> Option<&str> {
+    left_out(line).filter(|family| matches!(*family, "mysql" | "mariadb" | "percona" | "postgresql"))
 }
 
 /// Whether unattended-upgrades takes packages of this kind. Its lists name an origin, `origin=nginx,…` or
@@ -108,7 +146,9 @@ fn installs(rules: &str, kind: WaitingKind) -> bool {
             continue;
         };
         let fits = match list {
-            "Package-Blacklist" if value.trim_start_matches('^') == package => return false,
+            "Package-Blacklist" if kind != WaitingKind::Postgresql && value.trim_start_matches('^') == package => {
+                return false;
+            }
             "Allowed-Origins" => value.split(':').next() == Some(origin),
             "Origins-Pattern" => value.split(',').any(|part| match part.trim().split_once('=') {
                 Some(("origin" | "o", found)) => found == origin,
@@ -373,7 +413,7 @@ fn program(package: &Package) -> Option<&str> {
     is_version(found).then_some(found)
 }
 
-fn group(packages: Vec<Package>) -> Vec<WaitingUpdate> {
+fn by_program(packages: Vec<Package>, kept: bool) -> Vec<WaitingUpdate> {
     let mut groups: Vec<WaitingUpdate> = Vec::new();
     for package in &packages {
         let program = program(package);
@@ -397,6 +437,9 @@ fn group(packages: Vec<Package>) -> Vec<WaitingUpdate> {
             .find(|group| group.kind == package.kind && group.program.as_deref() == program)
         {
             Some(group) => {
+                if kept {
+                    group.kept_database.get_or_insert_default().push(package.name.clone());
+                }
                 group.packages += 1;
                 group.release = group.release.take().or(release);
             }
@@ -405,7 +448,12 @@ fn group(packages: Vec<Package>) -> Vec<WaitingUpdate> {
                 program: program.map(String::from),
                 release,
                 packages: 1,
-                by_hand: false,
+                by_hand: kept,
+                kept_database: match package.kind {
+                    _ if kept => Some(vec![package.name.clone()]),
+                    WaitingKind::UbuntuSecurity | WaitingKind::Postgresql => Some(Vec::new()),
+                    _ => None,
+                },
             }),
         }
     }
@@ -417,13 +465,15 @@ fn group(packages: Vec<Package>) -> Vec<WaitingUpdate> {
         if let Some(at) = shared
             && groups.iter().any(|group| group.kind == kind && group.program.is_some())
         {
-            let count = groups.remove(at).packages;
+            let shared = groups.remove(at);
             if let Some(group) = groups.iter_mut().find(|group| group.kind == kind) {
-                group.packages += count;
+                group.packages += shared.packages;
+                if let Some(names) = shared.kept_database {
+                    group.kept_database.get_or_insert_default().extend(names);
+                }
             }
         }
     }
-    groups.sort_by(|a, b| (a.kind, &a.program).cmp(&(b.kind, &b.program)));
     groups
 }
 

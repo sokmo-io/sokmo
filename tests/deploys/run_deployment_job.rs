@@ -678,7 +678,7 @@ async fn a_rollback_that_never_began_can_be_tried_again(app: Application) -> lar
     assert!(left.iter().all(|step| step.started_at.is_none()));
     assert_eq!(
         left[0].output,
-        "The server did not answer, so nothing was changed. \
+        "[Sokmo] The server did not answer, so nothing was changed. \
          ssh: connect to host 203.0.113.10 port 22: Connection timed out\n"
     );
 

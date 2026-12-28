@@ -253,3 +253,15 @@ it('adds nothing to a list when all is fine', () => {
     // A word from a newer panel, while an old page is still open.
     expect(renderToStaticMarkup(<ServerUpdatesNote note={'later' as never} />)).toBe('');
 });
+
+it('names excluded database packages apart from automatic security updates', () => {
+    const database = waits('ubuntu_security', { installer: 'person', kept_database: ['mariadb-server'] });
+    const { summary, rows } = shown({ state: 'behind', waiting: [waits('ubuntu_security'), database] });
+    expect(summary).toBe('2 updates wait, 1 for you');
+    expect(rows[0]).toContain('mariadb-server');
+    expect(rows[0]).toContain('Sokmo leaves this database alone. Install its updates yourself.');
+    expect(rows[0]).not.toContain('by itself');
+    expect(rows[1]).toBe('1 Ubuntu security packageInstalls by itself, within about a day');
+    const old = waits('ubuntu_security', { installer: null });
+    expect(shown({ state: 'behind', waiting: [old] }).rows).toEqual(['1 Ubuntu security packageWaits']);
+});

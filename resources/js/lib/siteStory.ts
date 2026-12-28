@@ -39,7 +39,7 @@ export type StoryStep =
     | { kind: 'redeploy' }
     | { kind: 'github' }
     | { kind: 'change'; change: SiteChange }
-    | { kind: 'log-line'; line: number };
+    | { kind: 'log-line'; line: number; label?: string };
 
 export interface SiteStory {
     /** It follows the title: `ok` only when the site is fine, `warn` only when the title names what needs a look. */
@@ -357,8 +357,8 @@ export function siteStory({
  * returns null.
  */
 export function missingEnvKey(cause: DeploymentCause): string | null {
-    const text = `${cause.summary} ${cause.detail ?? ''}`;
-    if (!/\b(isn[’']t set|is not set|not set|missing|undefined|empty|required)\b/i.test(text)) {
+    const text = `${cause.summary} ${cause.detail ?? cause.message ?? ''}`;
+    if (!/\b(isn[’']t set|is not set|not set|missing|undefined|empty|is required)\b/i.test(text)) {
         return null;
     }
     const keys = new Set(text.match(/\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b/g) ?? []);
@@ -366,12 +366,25 @@ export function missingEnvKey(cause: DeploymentCause): string | null {
     return keys.size === 1 && !checkEnvKey(key) ? key : null;
 }
 
-/**
- * The one log line that shows why a deploy failed, as its number: the line with the missing key, else the line the
- * cause quotes, else the first error. Every link to "the error" on the page goes there.
- */
+export const unknownError = 'Sokmo could not tell which line explains the failure.';
+
+function logStep(line: number, cause?: DeploymentCause | null): StoryStep {
+    if (cause?.error_line === undefined) return { kind: 'log-line', line };
+    return { kind: 'log-line', line, label: cause.error_line === null ? 'See the failed step' : 'See the error' };
+}
+
+export function failedLog(log: LogLine[], cause: DeploymentCause | null | undefined, steps: DeploymentStep[]) {
+    const key = failedStep(steps)?.key;
+    const line = errorLine(log, cause, key);
+    return { line, error: cause?.error_line === null ? null : line };
+}
+
+/** Start at the failed step when none of its lines explains the failure. */
 export function errorLine(log: LogLine[], cause?: DeploymentCause | null, stepKey?: string | null): number | null {
     const at = (index: number) => (index < 0 ? null : (log[index].n ?? index + 1));
+    if (cause?.error_line !== undefined) {
+        return cause.error_line ?? at(log.findIndex((line) => line.step_key === stepKey));
+    }
     // A step that went well can print an error too: the step that failed goes first.
     const find = (test: (line: LogLine) => boolean) => {
         const own = stepKey ? log.findIndex((line) => line.step_key === stepKey && test(line)) : -1;
@@ -404,6 +417,18 @@ export interface DeployStory extends SiteStory {
     said: string | null;
 }
 
+function failureText(steps: DeploymentStep[], cause?: DeploymentCause | null) {
+    const quote = cause?.detail?.trim() || cause?.message?.trim() || null;
+    const text = `${cause?.summary ?? ''} ${quote ?? ''}`;
+    const key = cause && !failedStep(steps)?.key?.startsWith('build_') ? missingEnvKey(cause) : null;
+    return {
+        text,
+        key,
+        said: quote === cause?.migration_failure ? null : quote,
+        unknown: cause?.error_line === null && !quote,
+    };
+}
+
 /** The banner of a deploy that failed or was rolled back, or null for any other. */
 export function deployStory({
     deployment,
@@ -434,8 +459,7 @@ export function deployStory({
     if (deployment.status !== 'failed' && deployment.status !== 'rolled_back') return null;
     const down = siteDown(site);
     const restored = deployment.status === 'rolled_back' || deployment.restored_healthy != null;
-    const said = `${cause?.summary ?? ''} ${cause?.detail ?? ''}`;
-    const key = cause ? missingEnvKey(cause) : null;
+    const { text, key, said, unknown } = failureText(steps, cause);
     const again = newest && deployment.release_id != null && deployment.release_id === site.release_id;
     const another = down && newest && deployment.reached;
     const facts = [
@@ -451,7 +475,7 @@ export function deployStory({
         facts.push('A newer deploy came after this one.');
     } else {
         if (down && deployment.restored_healthy === false && !deployment.findings?.length) facts.push(MAYBE_SERVER);
-        const hostKey = isHostKeyMismatch(said);
+        const hostKey = isHostKeyMismatch(text);
         const keyIsSet = key !== null && envKeys.includes(key);
         // The server can have it already: the panel takes its copy only after a deploy that succeeded.
         const ownKey = key === 'APP_KEY';
@@ -482,10 +506,11 @@ export function deployStory({
                     label: `Add ${add.length > 1 ? plural(add.length, 'extension') : add[0].name}`,
                 },
             lacked.length > 0 && lacked.every(({ on }) => on) && canDeploy && { kind: 'redeploy' },
-            key === null && canManage && /github app/i.test(said) && { kind: 'github' },
+            key === null && canManage && /github app/i.test(text) && { kind: 'github' },
         );
     }
-    if (line !== null) wanted.push({ kind: 'log-line', line });
+    if (line !== null) wanted.push(logStep(line, cause));
+    if (unknown) facts.push(unknownError);
 
     const [step = null, ...more] = wanted.filter((entry): entry is StoryStep => Boolean(entry));
     const fine = isFine(site);
@@ -496,7 +521,7 @@ export function deployStory({
         title: serverTrouble ? SERVER_TROUBLE : siteState(site),
         facts,
         ...(fine && !serverTrouble && { news: deployNews(deployment) }),
-        said: key || lacked.length > 0 || deployment.findings?.length ? null : cause?.detail?.trim() || null,
+        said: key || lacked.length > 0 || deployment.findings?.length ? null : said,
         step,
         more,
     };

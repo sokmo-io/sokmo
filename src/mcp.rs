@@ -37,6 +37,7 @@ use crate::models::{
 };
 use crate::services::remote::Remote;
 use crate::services::site_data::{JobId, QueueAction};
+use crate::services::step_log::plain_output;
 use crate::support::redact::Redactor;
 use crate::support::writes::once;
 
@@ -1509,7 +1510,7 @@ impl PanelApi for Panel {
                                 StepStatus::Failed => sokmo_mcp::StepStatus::Failed,
                                 StepStatus::Skipped => sokmo_mcp::StepStatus::Skipped,
                             },
-                            output: redactor.redact(&step.output),
+                            output: plain_output(&redactor.redact(&step.output)),
                             duration_ms: step.duration_ms.and_then(|ms| u64::try_from(ms).ok()),
                         })
                         .collect(),

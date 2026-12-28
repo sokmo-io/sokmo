@@ -10,6 +10,7 @@ use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use sokmo_engine::step::NEXT_COMMAND;
 use sokmo_engine::{Observer, StepEvent, StepStatus as EngineStatus};
 use tokio::sync::Notify;
 
@@ -23,6 +24,9 @@ const LEFT_OUT: &str = "[Sokmo left out lines here: this output is too long, and
 
 /// Where step updates go: `deployment_steps` or `provision_steps`.
 pub trait StepSink {
+    /// Deployment logs distinguish the engine's explanation from the command's output.
+    const MARK_FAILURE: bool = false;
+
     /// The step started running the command shown.
     fn started(&mut self, position: i16, label: &str, command: &str) -> impl Future<Output = laravel::Result<()>>;
 
@@ -82,19 +86,22 @@ impl Queue {
     }
 }
 
+impl Waiting {
+    fn output(&mut self, position: u8, line: &str) {
+        let position = i16::from(position);
+        match self.events.back_mut() {
+            Some(Waits::Output(same, text)) if *same == position => push_line(text, line),
+            _ => self.events.push_back(Waits::Output(position, format!("{line}\n"))),
+        }
+    }
+}
+
 impl Observer for ChannelObserver {
     fn on_event(&mut self, event: StepEvent) {
         let mut waiting = self.0.lock();
         match event {
-            StepEvent::Output { position, line, .. } => {
-                let position = i16::from(position);
-                match waiting.events.back_mut() {
-                    Some(Waits::Output(same, text)) if *same == position => push_line(text, &line.text),
-                    _ => waiting
-                        .events
-                        .push_back(Waits::Output(position, format!("{}\n", line.text))),
-                }
-            }
+            StepEvent::Output { position, line, .. } => waiting.output(position, &line.text),
+            StepEvent::NextCommand { position } => waiting.output(position, NEXT_COMMAND),
             event => waiting.events.push_back(Waits::Event(event)),
         }
         drop(waiting);
@@ -168,7 +175,7 @@ pub async fn record<S: StepSink>(mut events: Events, sink: &mut S) -> laravel::R
                     outputs.insert(position, String::new());
                     sink.started(position, label, &command).await
                 }
-                StepEvent::Output { .. } => Ok(()),
+                StepEvent::Output { .. } | StepEvent::NextCommand { .. } => Ok(()),
                 StepEvent::FailedCommand { position, command } => {
                     sink.failed_command(position.into(), command);
                     Ok(())
@@ -184,7 +191,11 @@ pub async fn record<S: StepSink>(mut events: Events, sink: &mut S) -> laravel::R
                     pending_output.retain(|pending| *pending != position);
                     let output = outputs.entry(position).or_default();
                     if let Some(message) = message {
-                        push_line(output, &message);
+                        if S::MARK_FAILURE && status == EngineStatus::Failed {
+                            push_line(output, &failure_message(&message));
+                        } else {
+                            push_line(output, &message);
+                        }
                     }
                     let duration_ms = i32::try_from(duration.as_millis()).unwrap_or(i32::MAX);
                     sink.finished(position, status_of(status), output, duration_ms).await
@@ -203,6 +214,45 @@ pub async fn record<S: StepSink>(mut events: Events, sink: &mut S) -> laravel::R
     }
 
     first_error.map_or(Ok(()), Err)
+}
+
+const EXPLANATION: &str = "[Sokmo] ";
+
+pub(crate) fn explanation(line: &str) -> Option<&str> {
+    line.strip_prefix(EXPLANATION)
+}
+
+pub(crate) fn last_line(output: &str) -> Option<&str> {
+    output
+        .lines()
+        .rev()
+        .map(str::trim_start)
+        .find(|line| *line != NEXT_COMMAND && !explanation(line).unwrap_or(line).trim().is_empty())
+        .map(str::trim_end)
+}
+
+pub(crate) fn plain_output(output: &str) -> String {
+    lines(output).map(|(line, _)| line).collect()
+}
+
+/// Visible text with line endings, and whether the last command printed it.
+pub(crate) fn lines(output: &str) -> impl Iterator<Item = (&str, bool)> {
+    let boundary = |line: &str| line.trim_end() == NEXT_COMMAND;
+    let mut remaining = output.lines().filter(|line| boundary(line)).count();
+    output.split_inclusive('\n').filter_map(move |line| {
+        if boundary(line) {
+            remaining -= 1;
+            return None;
+        }
+        Some(match explanation(line) {
+            Some(message) => (message, false),
+            None => (line, remaining == 0),
+        })
+    })
+}
+
+pub(crate) fn failure_message(message: &str) -> String {
+    format!("{EXPLANATION}{}", message.replace('\n', &format!("\n{EXPLANATION}")))
 }
 
 fn keep_first(first: &mut Option<laravel::Error>, result: laravel::Result<()>) {
@@ -250,6 +300,8 @@ mod tests {
     struct Seen(Vec<String>);
 
     impl StepSink for Seen {
+        const MARK_FAILURE: bool = true;
+
         async fn started(&mut self, position: i16, _: &str, _: &str) -> laravel::Result<()> {
             self.0.push(format!("started {position}"));
             Ok(())
@@ -267,6 +319,32 @@ mod tests {
             ));
             Ok(())
         }
+    }
+
+    #[test]
+    fn saved_explanations_are_plain_in_alerts_and_logs() {
+        let output = "sokmo:next\nDone\n[Sokmo] No access.\n[Sokmo] Check the app.\n[Sokmo] \n";
+        assert_eq!(last_line(output).and_then(explanation), Some("Check the app."));
+        assert_eq!(plain_output(output), "Done\nNo access.\nCheck the app.\n\n");
+    }
+
+    #[tokio::test]
+    async fn a_failure_without_output_keeps_the_explanation_distinct() {
+        let (mut observer, events) = channel();
+        observer.on_event(StepEvent::Finished {
+            position: 1,
+            key: "build",
+            status: EngineStatus::Failed,
+            duration: std::time::Duration::ZERO,
+            message: Some("A command of the build failed. The log says why.".into()),
+        });
+        drop(observer);
+        let mut seen = Seen::default();
+        record(events, &mut seen).await.unwrap();
+        assert_eq!(
+            seen.0,
+            ["finished 1 [Sokmo] A command of the build failed. The log says why."]
+        );
     }
 
     #[tokio::test]
@@ -311,23 +389,38 @@ mod tests {
         assert_eq!(seen.0, expected);
     }
 
+    struct Text(String);
+    impl StepSink for Text {
+        async fn started(&mut self, _: i16, _: &str, _: &str) -> laravel::Result<()> {
+            Ok(())
+        }
+
+        async fn output(&mut self, _: i16, output: &str) -> laravel::Result<()> {
+            output.clone_into(&mut self.0);
+            Ok(())
+        }
+
+        async fn finished(&mut self, _: i16, _: StepStatus, _: &str, _: i32) -> laravel::Result<()> {
+            Ok(())
+        }
+    }
+    #[tokio::test]
+    async fn an_earlier_command_stays_in_the_log_but_cannot_explain_a_silent_failure() {
+        let (mut observer, events) = channel();
+        observer.on_event(StepEvent::Output {
+            position: 1,
+            key: "migrate",
+            line: sokmo_engine::OutputLine::stdout("Error: handled"),
+        });
+        observer.on_event(StepEvent::NextCommand { position: 1 });
+        drop(observer);
+        let mut text = Text(String::new());
+        record(events, &mut text).await.unwrap();
+        assert_eq!(lines(&text.0).collect::<Vec<_>>(), [("Error: handled\n", false)]);
+    }
+
     #[tokio::test]
     async fn empty_lines_stay_when_the_output_pauses() {
-        struct Text(String);
-        impl StepSink for Text {
-            async fn started(&mut self, _: i16, _: &str, _: &str) -> laravel::Result<()> {
-                Ok(())
-            }
-
-            async fn output(&mut self, _: i16, output: &str) -> laravel::Result<()> {
-                output.clone_into(&mut self.0);
-                Ok(())
-            }
-
-            async fn finished(&mut self, _: i16, _: StepStatus, _: &str, _: i32) -> laravel::Result<()> {
-                Ok(())
-            }
-        }
         let (mut observer, events) = channel();
         let mut text = Text(String::new());
         let prints = async move {

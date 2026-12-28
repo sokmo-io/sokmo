@@ -542,6 +542,8 @@ describe('the line with the error', () => {
         expect(missingEnvKey({ summary: 'APP_KEY is not set' })).toBe('APP_KEY');
         expect(missingEnvKey({ summary: 'APP_KEY or DB_URL is missing' })).toBeNull();
         expect(missingEnvKey({ summary: 'APP_KEY was read' })).toBeNull();
+        expect(missingEnvKey({ summary: 'Checking required environment variable MAIL_HOST ... OK' })).toBeNull();
+        expect(missingEnvKey({ summary: 'MAIL_HOST is required' })).toBe('MAIL_HOST');
         // The server takes 128 characters.
         const long = `PAYMENTS_${'X'.repeat(119)}`;
         expect(missingEnvKey({ summary: `${long} is not set` })).toBe(long);

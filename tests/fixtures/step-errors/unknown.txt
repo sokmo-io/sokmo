@@ -1,0 +1,4 @@
+Preparing the app
+Checking MAIL_HOST
+Stack trace:
+#0 {main}

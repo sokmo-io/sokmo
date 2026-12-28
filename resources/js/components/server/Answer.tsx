@@ -107,7 +107,8 @@ function Waiting({ updates, serverId }: Pick<ServerShowPageProps, 'updates'> & {
     };
     const byItself = fixes.filter((update) => update.installer === 'server');
     const byHand = fixes.filter((update) => update.installer === 'person');
-    const [server, person] = [named(byItself), named(byHand)];
+    const unknown = fixes.filter((update) => update.installer === null);
+    const [server, person, other] = [named(byItself), named(byHand), named(unknown)];
     return (
         <>
             {byItself.length > 0 && (
@@ -121,6 +122,12 @@ function Waiting({ updates, serverId }: Pick<ServerShowPageProps, 'updates'> & {
                 <>
                     {' '}
                     {person.names} {person.one ? 'waits' : 'wait'} for you to install {person.one ? 'it' : 'them'}.
+                </>
+            )}
+            {unknown.length > 0 && (
+                <>
+                    {' '}
+                    {other.names} {other.one ? 'waits' : 'wait'}.
                 </>
             )}
         </>

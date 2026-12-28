@@ -3,6 +3,7 @@ pub mod build_file;
 pub mod commands;
 pub mod confirmation;
 pub mod cookies;
+pub(crate) mod deploy_errors;
 pub mod digitalocean;
 pub mod dns;
 pub mod github;

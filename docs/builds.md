@@ -37,6 +37,11 @@ It also leaves out what your `.gitattributes` marks with `export-ignore`.
 Then the deploy goes on as always: migrate, switch, restart, health check, and back when the check fails. Until the switch,
 visitors have the old release. You see each step and what it prints on the page of the deploy.
 
+**See the error** takes you to the first error Sokmo recognises in the command that failed. The **Errors**
+filter leaves out progress messages, stack frames and Sokmo’s own explanation. If no line explains the failure,
+the page still shows Sokmo’s explanation when it has one. **See the failed step** takes you to the beginning
+of that step. Only a deploy can offer **Add to environment**, because a build cannot read the site’s `.env`.
+
 For a PHP app, **Run migrations and optimize** runs `php artisan migrate`, `php artisan optimize` and
 `php artisan storage:link` in order. If a command fails, the deploy page, the message, the Diary and the log for agents
 name it. When one of the last two fails, `php artisan migrate` had ended well, and what it changed in the database

@@ -1,0 +1,5 @@
+SQLSTATE[HY000]: General error: 1 no such table: users in Command line code:1
+Stack trace:
+#0 Command line code(1): PDO->query('SELECT * FROM u...')
+#1 {main}
+  thrown in Command line code on line 1

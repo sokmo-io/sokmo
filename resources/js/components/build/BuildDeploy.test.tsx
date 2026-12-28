@@ -324,3 +324,68 @@ it('says before a deploy that the server builds first', async () => {
     expect(text()).toContain('fra-app-1 builds it first.');
     expect(text()).not.toContain('Visitors stay');
 });
+
+it('shows the explanation when there is no diagnostic line', () => {
+    const message = 'The GitHub App has no access to this repository.';
+    for (const build of [{ state: 'failed' } as const, { state: 'built' } as const, null]) {
+        const step_key = build?.state === 'failed' ? 'build_code' : 'migrate';
+        show(build, {
+            steps: steps(step_key),
+            cause: { summary: 'Step failed', message, error_line: null },
+            log: [{ n: 1, t: at, msg: 'Step failed', kind: 'warn', step_key }],
+        });
+        expect(text()).toContain(message);
+        expect(text()).not.toContain('Sokmo could not tell which line explains the failure.');
+        expect(button('See the failed step')).toBeDefined();
+    }
+});
+
+it('takes an unknown error to the beginning of the failed step, even without output', () => {
+    for (const build of [{ state: 'failed' } as const, { state: 'built' } as const, null]) {
+        const step_key = build?.state === 'failed' ? 'build_packages' : 'migrate';
+        show(build, {
+            steps: steps(step_key),
+            cause: {
+                summary: 'Step failed',
+                message: build?.state === 'failed' ? 'A command of the build failed. The log says why.' : undefined,
+                error_line: null,
+            },
+            log: [
+                { n: 1, t: at, msg: 'Done', kind: 'ok', step_key: 'build_code' },
+                { n: 2, t: at, msg: '$ run', kind: 'info', step_key },
+                { n: 3, t: at, msg: 'Step failed', kind: 'warn', step_key },
+            ],
+        });
+        expect(button('See the error')).toBeUndefined();
+        expect(text()).toContain('Sokmo could not tell which line explains the failure.');
+        window.history.replaceState(null, '', '/deployments/run');
+        act(() => button('See the failed step')!.click());
+        expect(window.location.hash).toBe('#L2');
+    }
+});
+
+it.each(['built', 'failed'] as const)(
+    'jumps to the missing key and offers the editor only during deploy (%s)',
+    (state) => {
+        const detail = 'PHP Fatal error: Uncaught RuntimeException: MAIL_HOST is not set';
+        const step_key = state === 'built' ? 'migrate' : 'build_packages';
+        show(
+            { state },
+            {
+                steps: steps(step_key),
+                cause: { summary: 'Run migrations failed', detail, error_line: 2 },
+                log: [
+                    { n: 1, t: at, msg: 'Checking MAIL_HOST', kind: 'info', step_key },
+                    { n: 2, t: at, msg: detail, kind: 'err', step_key },
+                    { n: 3, t: at, msg: 'Stack trace:', kind: 'info', step_key },
+                ],
+            },
+        );
+        const editor = button('Add to environment');
+        if (state === 'built') expect(editor?.getAttribute('href')).toContain('key=MAIL_HOST');
+        else expect(editor).toBeUndefined();
+        window.history.replaceState(null, '', '/deployments/run');
+        act(() => button('See the error')!.click());
+        expect(window.location.hash).toBe('#L2');
+    },
+);
