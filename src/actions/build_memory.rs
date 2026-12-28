@@ -16,6 +16,9 @@ pub const fn memory_for(frontend: bool) -> u32 {
 /// The frontends that need the most to build. A small server with a limit that fits it cannot build them.
 pub const HEAVY: [Library; 2] = [Library::Vue, Library::Svelte];
 
+/// A server that is sold with 1 GB says at least this, in MiB.
+const SOLD_WITH_1_GB: u32 = 900;
+
 /// Why this server is too small for a build with such a frontend, as far as its memory was measured. A person can still
 /// choose it.
 pub fn too_small(server: &Server, memory: Memory, library: Option<Library>) -> Option<String> {
@@ -28,12 +31,13 @@ pub fn too_small(server: &Server, memory: Memory, library: Option<Library>) -> O
             sold_as(total)
         ));
     }
-    Some(format!(
-        "This app needs 1 GB of memory to build. {} has {} in all, and your sites use a part of it. Build with GitHub \
-         Actions, or use a server with 2 GB.",
-        server.name,
-        sold_as(total)
-    ))
+    // The React starter kit was built in 573 MB on servers that are sold with 1 GB (#1136).
+    (total < SOLD_WITH_1_GB).then(|| {
+        format!(
+            "This app needs a server with 1 GB of memory to build, and {} has less. Let GitHub Actions build it instead.",
+            server.name
+        )
+    })
 }
 
 /// A server that is sold with 1 GB says a little less.

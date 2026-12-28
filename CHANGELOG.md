@@ -17,6 +17,9 @@ clearer name, such as "Low disk space" and "No recent backup" ([#1135](https://g
 
 **Horizon, Octane and Reverb have their own logos** in the list of what an app is made of.
 
+**A server with 1 GB of memory is enough to build a React app.** The form no longer asks for 2 GB. Vue and
+Svelte still get that advice ([#1136](https://github.com/sokmo-io/sokmo/issues/1136)).
+
 **The form for a new site does not add a second database to a server that nobody measured yet.** It suggests
 the one that is there. What the app names in its files still comes first, and you can choose another
 ([#1137](https://github.com/sokmo-io/sokmo/issues/1137)).

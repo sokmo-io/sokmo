@@ -8,7 +8,7 @@ use sokmo_engine::php::{Day, PhpDates, PhpState, PhpVersion};
 use super::constraint::allows;
 use super::{
     Answer, COMPOSER, COMPOSER_LOCK, Certainty, Feature, Files, Frontend, PACKAGE, PHP_PACKAGE, Pages, Project, code,
-    inertia_library, library_of, run, short,
+    library_of, run, short,
 };
 
 /// One PHP version that Sokmo installs, for this app.
@@ -179,9 +179,7 @@ pub fn describe(files: &Files, composer: &Value, today: Day, project: &mut Proje
 
 fn frontend(files: &Files, composer: &Value) -> Answer<Frontend> {
     let package = files.json(PACKAGE);
-    let library = package
-        .as_ref()
-        .and_then(|json| inertia_library(json).or_else(|| library_of(json)));
+    let library = package.as_ref().and_then(library_of);
     let page = |pages| Frontend { pages, library };
     if requires(composer, "inertiajs/inertia-laravel") {
         return Answer::found(page(Pages::Inertia), COMPOSER);

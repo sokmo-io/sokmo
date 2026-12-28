@@ -590,23 +590,28 @@ fn asks_for(package: &Value, name: &str) -> bool {
 }
 
 fn inertia_library(package: &Value) -> Option<Library> {
-    [
+    let adapters = [
         ("@inertiajs/react", Library::React),
         ("@inertiajs/vue3", Library::Vue),
         ("@inertiajs/svelte", Library::Svelte),
-    ]
-    .into_iter()
-    .find_map(|(name, library)| asks_for(package, name).then_some(library))
+    ];
+    first_asked_for(package, adapters)
 }
 
+/// The adapter of Inertia says it best, and an app can have only that.
 fn library_of(package: &Value) -> Option<Library> {
-    [
+    let libraries = [
         ("react", Library::React),
         ("vue", Library::Vue),
         ("svelte", Library::Svelte),
-    ]
-    .into_iter()
-    .find_map(|(name, library)| asks_for(package, name).then_some(library))
+    ];
+    inertia_library(package).or_else(|| first_asked_for(package, libraries))
+}
+
+fn first_asked_for(package: &Value, names: [(&str, Library); 3]) -> Option<Library> {
+    names
+        .into_iter()
+        .find_map(|(name, library)| asks_for(package, name).then_some(library))
 }
 
 const LOCKS: [(&str, PackageManager); 6] = [

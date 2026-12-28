@@ -341,8 +341,13 @@ async fn vue_and_svelte_ask_for_a_server_with_2_gb(app: Application) -> laravel:
     for (library, total, says) in [
         (Some(Library::Vue), 957, Some("Vue and Svelte need a server with 2 GB")),
         (Some(Library::Svelte), 1450, Some("has 1.5 GB")),
-        (Some(Library::React), 957, Some("This app needs 1 GB")),
-        (None, 957, Some("This app needs 1 GB")),
+        (Some(Library::React), 957, None),
+        (None, 957, None),
+        (
+            Some(Library::React),
+            458,
+            Some("needs a server with 1 GB of memory to build, and"),
+        ),
         (Some(Library::Vue), 1967, None),
         (Some(Library::Svelte), 3900, None),
     ] {
@@ -375,7 +380,7 @@ async fn vue_and_svelte_ask_for_a_server_with_2_gb(app: Application) -> laravel:
     .await?;
     for page in pages().await {
         let said = |key: &str| page[key].as_str().unwrap_or_default().to_owned();
-        assert!(said("too_small").starts_with("This app needs 1 GB"), "{page}");
+        assert!(page["too_small"].is_null(), "{page}");
         assert!(
             said("too_small_for_heavy").starts_with("Vue and Svelte need a server with 2 GB"),
             "{page}"
