@@ -216,8 +216,7 @@ pub async fn found(site: &Site) -> laravel::Result<Option<FoundFrontend>> {
 }
 
 /// Saves what the code of a build says, before it is sent. The site and its build are locked. Until now the steps and
-/// the memory could only follow the commit before. `said` is `None` when GitHub did not answer: a build that was sent
-/// before keeps its answer from then, because its commit is the same.
+/// the memory could only follow the commit before. `said` is `None` when GitHub never answered for this commit.
 pub(super) async fn learn(
     site: &mut Site,
     build: &mut SiteBuild,
@@ -230,8 +229,8 @@ pub(super) async fn learn(
             frontend: Some(Json(found.clone()))
         })
         .await?;
-        // An old release can come from a branch that the site no longer follows.
-        if release.branch.as_ref().is_none_or(|branch| *branch == site.branch) {
+        // Somebody can build an old release again, also one of a branch that the site no longer follows.
+        if !release.outdated && release.branch.as_ref().is_none_or(|branch| *branch == site.branch) {
             update!(site {
                 frontend_found: Some(Json(found.clone()))
             })
@@ -271,6 +270,16 @@ pub(super) async fn request(
     Ok(Some(plan.request(values.given)))
 }
 
+/// The server did not take the build, so nothing ran and what [`request`] wrote in its log is no longer true: a newer
+/// commit can take its place. The next request writes it again.
+pub(super) async fn take_back(deployment_id: u64) -> laravel::Result<()> {
+    let steps = DeploymentStep::query()
+        .filter(DeploymentStep::deployment_id.eq(deployment_id))
+        .filter(DeploymentStep::key.is_in(FRONTEND_STEPS.map(|(key, _)| key)));
+    update!(steps { output: "" }).await?;
+    Ok(())
+}
+
 /// When the server began with the build that made the JavaScript of this release. `None` when no build of it did: then
 /// the files are the ones of the commit.
 pub async fn made_at(release_id: u64) -> laravel::Result<Option<Timestamp>> {
@@ -295,6 +304,18 @@ pub async fn made_at(release_id: u64) -> laravel::Result<Option<Timestamp>> {
 fn chosen(deployment: &Deployment) -> FrontendChoice {
     let own = deployment.build_commands.as_ref();
     own.map(|own| own.frontend.clone()).unwrap_or_default()
+}
+
+/// The file that named the Node.js of this build. `None` when somebody chose it, or no file asks for one that Sokmo knows.
+pub fn node_file(build: &SiteBuild, deployment: &Deployment) -> Option<String> {
+    let (found, choice) = (made_by(build)?, chosen(deployment));
+    let plan = Plan::new(found, &choice);
+    let follows_it = plan.chosen_node().is_none() && plan.asked_node().is_some();
+    found
+        .node
+        .as_ref()
+        .filter(|_| follows_it)
+        .map(|asked| asked.file.clone())
 }
 
 /// The log of a build says it when the app has no lock file, because a person who begins does not know what is missing.

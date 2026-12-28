@@ -565,9 +565,7 @@ async fn save_checked(
                 })
                 .await?;
             }
-            let mut kinds = BTreeMap::new();
-            // Which of the removed ones were Secret. Nothing else says it afterwards.
-            let mut secrets = Vec::new();
+            let mut noted = Noted::default();
             let old = contents(&latest).to_owned();
             for input in changes {
                 input.check_app_key(&latest)?;
@@ -576,16 +574,13 @@ async fn save_checked(
                     .any(|line| environment_key(line) == Some(input.key.as_str()));
                 let secret = !latest.environment_config_keys.contains(&input.key);
                 let changed = input.store(&mut latest).await?;
-                if changed {
-                    kinds.insert(input.key.as_str(), input.kind_of_change(known));
-                    if input.remove && secret {
-                        secrets.push(input.key.as_str());
-                    }
-                }
+                let secret = (secret, !latest.environment_config_keys.contains(&input.key));
+                noted.add(input, known, changed, secret);
                 if changed && !keys.contains(&input.key) {
                     keys.push(input.key.clone());
                 }
             }
+            let Noted { kinds, secrets, types } = noted;
             if storage.is_none() && !kinds.is_empty() {
                 let had = format!("{old}\n{}", before(&latest));
                 Box::pin(super::storage::check_change(latest.team_id, &had, contents(&latest))).await?;
@@ -617,6 +612,7 @@ async fn save_checked(
                 if queue { "queued" } else { "succeeded" },
                 Some(json!({
                     "site_id": latest.id, "key":names, "kinds": kinds, "removed":removed, "removed_secrets": secrets,
+                    "types": types,
                     "restart":queue && restart, "restarted":false,
                 })),
             )
@@ -749,6 +745,32 @@ fn with_retired<'a>(site: &Site, gone: impl IntoIterator<Item = &'a str>) -> Opt
     });
     let first = lines.len() - newest.count();
     (first < lines.len()).then(|| lines[first..].join("\n"))
+}
+
+/// What the Diary keeps of one change: names, and never a value.
+#[derive(Default)]
+struct Noted<'a> {
+    kinds: BTreeMap<&'a str, KeyChange>,
+    /// Which of the removed ones were Secret. Nothing else says it afterwards.
+    secrets: Vec<&'a str>,
+    /// Those that became Secret or Config.
+    types: Vec<&'a str>,
+}
+
+impl<'a> Noted<'a> {
+    /// `known`: the key was there before. `secret` is before and now.
+    fn add(&mut self, input: &'a UpdateEnvironment, known: bool, changed: bool, secret: (bool, bool)) {
+        let key = input.key.as_str();
+        if changed {
+            self.kinds.insert(key, input.kind_of_change(known));
+            if input.remove && secret.0 {
+                self.secrets.push(key);
+            }
+        }
+        if known && !input.remove && secret.0 != secret.1 {
+            self.types.push(key);
+        }
+    }
 }
 
 impl UpdateEnvironment {

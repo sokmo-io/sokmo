@@ -35,22 +35,43 @@ export interface Repair {
     again?: boolean;
 }
 
+/** `file` asks for the version that does not exist, so Automatic would take the same one again. */
+function nodeVersionText(file: string | null | undefined, inSettings: boolean, canManage: boolean): string {
+    if (file) {
+        if (!inSettings) return `${file} asks for it. Correct it there and push.`;
+        const choose = canManage
+            ? 'choose a version in the build settings and build again'
+            : 'ask an owner or admin of the team to choose one';
+        return `${file} asks for it. Correct it there and push, or ${choose}.`;
+    }
+    return canManage
+        ? 'Automatic takes the newest one that fits your code. Save it, then build again.'
+        : 'An owner or admin of the team can do this.';
+}
+
 /** The problems of a frontend that one step puts right. */
 function frontendRepair(
     said: string | undefined,
-    { server, canDeploy, canManage }: { server: string; canDeploy: boolean; canManage: boolean },
+    {
+        server,
+        file,
+        inSettings,
+        canDeploy,
+        canManage,
+    }: { server: string; file?: string | null; inSettings: boolean; canDeploy: boolean; canManage: boolean },
 ): Repair | null {
     switch (said) {
         case 'node_version':
+            // An older commit had a frontend, and the site has none now.
+            if (!inSettings && !file) return null;
             return {
-                title: 'Choose another Node.js version',
-                text: canManage
-                    ? 'Automatic takes the newest one that fits your code. Save it, then build again.'
-                    : 'An owner or admin of the team can do this.',
-                does: canManage
-                    ? { kind: 'settings', label: 'Open the build settings', tab: 'build' }
-                    : { kind: 'log' },
-                again: canDeploy,
+                title: file ? 'Correct the Node.js version' : 'Choose another Node.js version',
+                text: nodeVersionText(file, inSettings, canManage),
+                does:
+                    canManage && inSettings
+                        ? { kind: 'settings', label: 'Open the build settings', tab: 'build' }
+                        : { kind: 'log' },
+                ...(inSettings && { again: canDeploy }),
             };
         case 'node_library':
             return {
@@ -79,7 +100,7 @@ export function buildRepair({
 }: {
     build: DeploymentBuild;
     sha: string;
-    site: Pick<SiteDetail, 'server_name' | 'builds_on'>;
+    site: Pick<SiteDetail, 'server_name' | 'builds_on' | 'builds_frontend'>;
     canDeploy: boolean;
     canManage: boolean;
 }): Repair {
@@ -137,7 +158,13 @@ export function buildRepair({
             does: canManage ? { kind: 'settings', label: 'Open the build settings', tab: 'build' } : null,
         };
     }
-    const known = frontendRepair(problem?.said, { server, canDeploy, canManage });
+    const known = frontendRepair(problem?.said, {
+        server,
+        file: build.node_file,
+        inSettings: Boolean(site.builds_frontend),
+        canDeploy,
+        canManage,
+    });
     if (known) return known;
     if (problem?.code === 'php') {
         return {

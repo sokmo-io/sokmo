@@ -199,6 +199,30 @@ describe('a value that waits for the next build', () => {
         expect(show({}, [], [{ key: 'VITE_CODE', type: 'config' }])).toContain('Take it out of the build file.');
     });
 
+    it('says that a value which became Secret is still in the live JavaScript, and what to do', () => {
+        const as = (type: 'config' | 'secret') => [{ key: 'VITE_APP_NAME', type }];
+        const here = { builds_on: 'server', builds_frontend: true };
+        // The type from the live build stands in the list of the changes.
+        const text = show(here, as('secret'), as('config'), { VITE_APP_NAME: 'secret' });
+        expect(text).toContain('VITE_APP_NAME can still be in the live JavaScript');
+        expect(text).toContain('Deploy again. Visitors may have read it');
+        expect(text).not.toContain('after the live build');
+        expect([...document.querySelectorAll('button')].some((one) => one.textContent === 'Deploy')).toBe(true);
+        // GitHub takes the values from the build file.
+        const github = show({}, as('secret'), as('config'));
+        expect(github).toContain('VITE_APP_NAME can still be in the live JavaScript');
+        expect(github).toContain('Take it out of the build file and deploy again.');
+        expect(lines()).toBeNull();
+
+        const back = show(here, as('config'), as('secret'));
+        expect(back).toContain('VITE_APP_NAME changed after the live build');
+        expect(back).toContain('A new build brings the change to the browser.');
+        expect(back).not.toContain('can still be');
+        // It was Secret all the time, so no build of the server had it.
+        const secret = show(here, as('secret'), as('secret'), { VITE_APP_NAME: 'secret' });
+        expect(secret).not.toMatch(/can still be|after the live build/);
+    });
+
     it('promises no step and no build that it does not know', () => {
         const text = show({}, ['VITE_API_URL'], ['VITE_API_URL']);
         expect(text).not.toMatch(/Build frontend|starts the build/);

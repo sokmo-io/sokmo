@@ -391,9 +391,13 @@ fn run(feature: Feature, certainty: Certainty, file: impl Into<String>) -> Runni
 
 /// A version, a range or a name from a repository: one short line of plain characters, or nothing.
 fn short(text: &str) -> Option<String> {
+    plain_line(text, 64)
+}
+
+fn plain_line(text: &str, longest: usize) -> Option<String> {
     let text = text.trim();
     let plain = |c: char| c.is_ascii_alphanumeric() || " .-+_/^~<>=|*!,@:".contains(c);
-    (!text.is_empty() && text.len() <= 64 && text.chars().all(plain)).then(|| text.to_owned())
+    (!text.is_empty() && text.len() <= longest && text.chars().all(plain)).then(|| text.to_owned())
 }
 
 /// Whether the name of a file or folder is only a name, and no sentence: text for an assistant has no other names
@@ -621,16 +625,22 @@ fn package_manager(files: &Files, package: Option<&Value>) -> Answer<PackageMana
     }
 }
 
+/// The files that ask for a Node.js, with their words as they are. The first one that can be read counts.
+fn node_words<'a>(files: &'a Files, package: Option<&'a Value>) -> impl Iterator<Item = (&'static str, &'a str)> {
+    let own = [".nvmrc", ".node-version"].into_iter();
+    let own = own.filter_map(|file| Some((file, files.text(file)?)));
+    let engines = package.and_then(|json| json["engines"]["node"].as_str());
+    own.chain(engines.map(|words| (PACKAGE, words)))
+        .filter(|(_, words)| !words.trim().is_empty())
+}
+
 fn node(files: &Files, package: Option<&Value>) -> Answer<String> {
-    for file in [".nvmrc", ".node-version"] {
-        if let Some(version) = files.text(file).and_then(short) {
-            return Answer::found(version.trim_start_matches('v').to_owned(), file);
-        }
+    let read = |(file, words)| Some((file, plain_line(words, node::LONGEST)?));
+    match node_words(files, package).find_map(read) {
+        Some((PACKAGE, version)) => Answer::found(version, PACKAGE),
+        Some((file, version)) => Answer::found(version.trim_start_matches('v').to_owned(), file),
+        None => Answer::default(),
     }
-    package
-        .and_then(|json| short(json["engines"]["node"].as_str()?))
-        .map(|version| Answer::found(version, PACKAGE))
-        .unwrap_or_default()
 }
 
 fn database(name: &str) -> Option<Database> {

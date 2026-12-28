@@ -162,7 +162,7 @@ pub async fn settings(site: &Site, since: Timestamp, until: Timestamp) -> larave
 const FOR_THE_BROWSER: &str = "VITE_";
 
 /// The keys for the browser that people changed after the live release was built, so its JavaScript has the
-/// values from before. A removed one has the type that it had.
+/// values from before. One that was removed, or is Secret or Config since then, has the type that it had.
 pub async fn after_the_build(site: &Site) -> laravel::Result<Vec<EnvKey>> {
     // Two of them when nobody knows which is live. The older one says more.
     let mut built: Option<Timestamp> = None;
@@ -192,13 +192,14 @@ pub async fn after_the_build(site: &Site) -> laravel::Result<Vec<EnvKey>> {
         .filter(AuditLog::action.eq("env.update") & AuditLog::created_at.gt(built))
         // Only an entry of a change has the kinds. A result of the worker and a restart have none. Without a limit: a
         // key that somebody changes often must not push out one that was removed.
-        .filter(db::raw!("meta->>'kinds' ~ {for_the_browser}"))
+        .filter(db::raw!("concat(meta->>'kinds', meta->>'types') ~ {for_the_browser}"))
         .order_by(AuditLog::created_at)
         .order_by(AuditLog::id)
         .pluck(AuditLog::meta)
         .await?;
     let mut changed = BTreeMap::new();
     let mut were_secret = BTreeSet::new();
+    let mut retyped = BTreeSet::new();
     for meta in entries.into_iter().flatten() {
         for (name, what) in named(&meta) {
             if (name.starts_with(FOR_THE_BROWSER) || made_of.values().any(|others| others.contains(&name)))
@@ -207,22 +208,46 @@ pub async fn after_the_build(site: &Site) -> laravel::Result<Vec<EnvKey>> {
                 changed.insert(name, what);
             }
         }
-        let secrets = meta["removed_secrets"].as_array().into_iter().flatten();
-        were_secret.extend(secrets.filter_map(Value::as_str).map(str::to_owned));
+        let names = |list: &str| {
+            let names = meta[list].as_array().into_iter().flatten();
+            names.filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>()
+        };
+        were_secret.extend(names("removed_secrets"));
+        for name in names("types") {
+            // The second time, it is as it was.
+            if !retyped.remove(&name) {
+                retyped.insert(name);
+            }
+        }
     }
     let through = made_of
         .iter()
         .filter(|(_, others)| others.iter().any(|name| changed.contains_key(name)))
         .map(|(name, _)| name.clone());
-    let names: BTreeSet<String> = through
-        .chain(changed.keys().filter(|name| name.starts_with(FOR_THE_BROWSER)).cloned())
-        .collect();
     let now = environments::keys(site);
+    // A value that became Secret can be in the live JavaScript. One that became Config is missing only where a build of
+    // the server left it out. The keys that take them have the same value as before.
+    let is_secret = |name: &String| {
+        now.iter()
+            .any(|entry| entry.key == *name && entry.kind == EnvType::Secret)
+    };
+    let other_type = retyped.iter().filter(|name| here || is_secret(name));
+    let names: BTreeSet<String> = through
+        .chain(
+            changed
+                .keys()
+                .chain(other_type)
+                .filter(|name| name.starts_with(FOR_THE_BROWSER))
+                .cloned(),
+        )
+        .collect();
     Ok(names
         .into_iter()
         .map(|key| {
             let kind = match now.iter().find(|entry| entry.key == key) {
-                Some(entry) => entry.kind,
+                Some(entry) if !retyped.contains(&key) => entry.kind,
+                Some(entry) if entry.kind == EnvType::Config => EnvType::Secret,
+                Some(_) => EnvType::Config,
                 None if were_secret.contains(&key) => EnvType::Secret,
                 None => EnvType::Config,
             };

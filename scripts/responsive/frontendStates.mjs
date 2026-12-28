@@ -100,6 +100,7 @@ export function settingsPages(page, { settings, custom, long, longServer }) {
         state('range', { library: 'vue', node: { automatic: '26', asked: { text: '>=22', file: 'package.json' } } }),
         state('narrow', { node: { automatic: '24.11.0', asked: { text: '~24.11', file: '.nvmrc' } } }),
         state('no-version', { node: { automatic: '26', asked: { text: 'lts/argon', file: '.nvmrc' }, unmet: true } }),
+        state('unread-version', { node: { automatic: '26', asked: { text: '', file: '.nvmrc' }, unmet: true } }),
         state(
             'no-version-node',
             { node: { automatic: '26', asked: { text: 'lts/argon', file: '.nvmrc' }, unmet: true } },

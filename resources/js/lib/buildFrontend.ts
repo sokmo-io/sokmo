@@ -107,6 +107,8 @@ export function managerNote({ manager }: FoundFrontend, draft: FrontendDraft): s
 /** What "Automatic" means for this code. */
 export function automaticNode({ node: { asked, automatic, unmet } }: FoundFrontend): string {
     if (!asked) return `Your code names no version, so it takes the newest long-term one, now ${automatic}.`;
+    if (!asked.text)
+        return `Sokmo cannot read the version in ${asked.file}, so it takes the newest long-term one, now ${automatic}.`;
     const asks = `${asked.file} asks for ${asked.text}`;
     if (unmet) return `${asks}. Sokmo found no version for it, so it takes the newest long-term one, now ${automatic}.`;
     if (asked.text.replace(/^v/, '') === automatic) return `Follows your code: ${asks}.`;

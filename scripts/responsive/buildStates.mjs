@@ -268,6 +268,7 @@ export function buildDeployPages(id) {
             repeated_releases: [],
             server_name: 'fra-app-1',
             builds_on: 'server',
+            builds_frontend: true,
             ...more.site,
         },
         deployment: {
@@ -308,7 +309,13 @@ export function buildDeployPages(id) {
     const failed = Object.entries(failures).map(([name, [why, offer, step = 'build_packages', status = 'failed']]) =>
         page(
             name,
-            { state: 'failed', problem: why, offer, ...(stepsOf(step) === withFrontend && { memory_mib: 1024 }) },
+            {
+                state: 'failed',
+                problem: why,
+                offer,
+                node_file: why.said === 'node_version' ? '.nvmrc' : null,
+                ...(stepsOf(step) === withFrontend && { memory_mib: 1024 }),
+            },
             stepsTo(step, status),
             {
                 log: log([step, 'err', why.text]),

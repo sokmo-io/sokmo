@@ -14,7 +14,8 @@ pub struct Release {
     /// [`SiteBuild`](crate::models::SiteBuild).
     #[default]
     pub built_here: bool,
-    /// Newer code was live or on its way when GitHub had it ready, so only a person chooses it.
+    /// Newer code was live or on its way when GitHub had it ready, so only a person chooses it. Or somebody had its
+    /// server build an older commit again.
     #[default]
     #[serde(skip)]
     pub outdated: bool,

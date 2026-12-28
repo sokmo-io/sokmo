@@ -520,3 +520,45 @@ async fn a_small_server_says_it_before_the_build(app: Application) -> laravel::R
     assert_eq!(build_frontends::made_at(release.id).await?, None);
     Ok(())
 }
+
+/// Automatic would ask for the same version again when a file names it.
+#[laravel::test]
+async fn a_version_that_does_not_exist_is_put_right_where_it_is_written(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (user, team) = team().await?;
+    let (hub, http) = github(&app);
+    for (nvmrc, chosen, file) in [
+        (Some("24.99.0"), None, json!(".nvmrc")),
+        (Some("24.99.0"), Some("24"), Value::Null),
+        // The build took the newest one then.
+        (Some("no version"), None, Value::Null),
+        (None, None, Value::Null),
+    ] {
+        let mut site = shop(&team).await?;
+        on_agent(site.server_id, "0.19.0").await?;
+        update!(site {
+            build_commands: Some(BuildCommands {
+                frontend: FrontendChoice {
+                    node: chosen.map(str::to_owned),
+                    ..FrontendChoice::default()
+                },
+                ..BuildCommands::default()
+            }),
+        })
+        .await?;
+        let remote = FakeRemote::new();
+        takes(&remote.runner, []);
+        let build = queued(&site, FIRST).await?;
+        code(&http);
+        holds(&http, &["package.json"], Some(REACT), nvmrc);
+        server_builds::advance(&remote, &hub, build.id).await?;
+        let ended = answer("failed", "installing_frontend", json!({ "problem": "node_version" }));
+        takes(&remote.runner, [("build.status", ended)]);
+        assert_eq!(server_builds::advance(&remote, &hub, build.id).await?, Next::Over);
+        let deployment = deploy_of(&build).await?;
+        let page = props(&app, &user, &format!("/deployments/{}", deployment.public_id)).await;
+        assert_eq!(page["build"]["problem"]["said"], "node_version");
+        assert_eq!(page["build"].get("node_file"), Some(&file), "{nvmrc:?} {chosen:?}");
+    }
+    Ok(())
+}

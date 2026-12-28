@@ -122,6 +122,8 @@ pub struct DeploymentBuild {
     peak_mib: Option<i32>,
     problem: Option<BuildTrouble>,
     offer: Option<Offer>,
+    /// The file that asks for a Node.js version that does not exist. Automatic would take the same one again.
+    node_file: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -170,7 +172,9 @@ impl DeploymentBuild {
             Some(trouble) => offer(trouble, &build, site, Memory::of(build.server_id).await?),
             None => None,
         };
+        let no_such_node = problem.as_ref().and_then(|trouble| trouble.said) == Some(JobProblem::NodeVersion);
         Ok(Some(Self {
+            node_file: build_frontends::node_file(&build, deployment).filter(|_| no_such_node),
             can_stop: build.is_open() && user.can(SitePolicy::deploy, site).await?,
             state: build.state,
             waits_for,

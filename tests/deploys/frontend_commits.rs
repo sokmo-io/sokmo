@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use app::actions::deployments::Actor;
 use app::actions::server_builds::{self, Help};
-use app::models::{BuildState, BuildsOn, FoundFrontend, Release, Site, Trigger};
+use app::models::{BuildState, BuildsOn, DeploymentStep, FoundFrontend, NextPush, Release, Site, SiteBuild, Trigger};
 use app::services::jobs::Next;
 use laravel::db::Json;
 use laravel::model::{create, update};
@@ -259,5 +259,181 @@ async fn an_answer_about_the_branch_before_is_not_saved(app: Application) -> lar
     // The second try is about the new branch.
     save(&app, &user, &kept, wish).await.assert_redirect();
     assert_eq!(Site::find_or_fail(site.id).await?.builds_on, BuildsOn::Server);
+    Ok(())
+}
+
+fn busy() -> (&'static str, FakeResponse) {
+    let answer = json!({ "answer": "busy", "running": laravel::str::uuid7().to_string() });
+    ("build.start", FakeResponse::ok().stdout(answer.to_string()))
+}
+
+/// Somebody put the server back to an older copy of its disk while the build waited.
+#[laravel::test]
+async fn what_the_commit_said_before_needs_the_newer_agent_too(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, team) = team().await?;
+    let site = shop(&team).await?;
+    on_agent(site.server_id, "0.19.0").await?;
+    let (hub, http) = github(&app);
+    let remote = FakeRemote::new();
+    takes(&remote.runner, [busy()]);
+    let build = queued(&site, FIRST).await?;
+    code(&http);
+    holds(&http, &["package.json"], Some(REACT), None);
+    server_builds::advance(&remote, &hub, build.id).await?;
+    assert_eq!(build_of(&site).await?.state, BuildState::Waiting);
+    assert_eq!(count(&remote, "build.start"), 1);
+
+    on_agent(site.server_id, "0.18.0").await?;
+    takes(&remote.runner, [agent("0.18.0")]);
+    code(&http);
+    http.respond(500, "");
+    http.respond(500, "");
+    assert_eq!(server_builds::advance(&remote, &hub, build.id).await?, Next::Over);
+    assert_eq!(count(&remote, "build.start"), 1);
+    let problem = build_of(&site).await?.problem.unwrap();
+    assert!(problem.text.contains("0.19.0"), "{}", problem.text);
+    Ok(())
+}
+
+/// The log of a build is about its own commit, also when an earlier one was sent already.
+#[laravel::test]
+async fn a_newer_commit_does_not_get_the_log_of_the_one_before(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, team) = team().await?;
+    let mut site = shop(&team).await?;
+    update!(site {
+        environment: "VITE_PRIVATE_TOKEN=hush"
+    })
+    .await?;
+    on_agent(site.server_id, "0.19.0").await?;
+    let (hub, http) = github(&app);
+    let remote = FakeRemote::new();
+    let log = async |build: &SiteBuild| -> laravel::Result<String> {
+        let steps = deploy_of(build).await?.steps().order_by(DeploymentStep::position);
+        Ok(steps.pluck(DeploymentStep::output).await?.concat())
+    };
+    takes(&remote.runner, [busy()]);
+    let build = queued(&site, FIRST).await?;
+    code(&http);
+    holds(&http, &["package.json"], Some(REACT), Some("~24.11"));
+    server_builds::advance(&remote, &hub, build.id).await?;
+    assert_eq!(build_of(&site).await?.state, BuildState::Waiting);
+    assert_eq!(log(&build).await?, "");
+
+    assert_eq!(queued(&site, SECOND).await?.id, build.id);
+    takes(&remote.runner, []);
+    code(&http);
+    holds(&http, &["package.json"], Some(REACT), Some("22"));
+    assert_eq!(server_builds::advance(&remote, &hub, build.id).await?, Next::Ask);
+    assert_eq!(frontend(&sent(&remote).0).node, "22");
+    let log = log(&build).await?;
+    assert!(!log.contains("24.11") && log.contains("VITE_PRIVATE_TOKEN"), "{log}");
+    Ok(())
+}
+
+/// Its steps can have words from before the panel took them back itself.
+#[laravel::test]
+async fn a_commit_that_takes_the_place_begins_with_an_empty_log(_app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (_, team) = team().await?;
+    let mut site = shop(&team).await?;
+    had(&mut site, json!({ "builds": true })).await?;
+    let build = queued(&site, FIRST).await?;
+    let steps = async || -> laravel::Result<_> { Ok(deploy_of(&build).await?.steps()) };
+    update!(steps().await?.filter(DeploymentStep::key.eq("build_node")) { output: "exactly 24.11.0\n" }).await?;
+    assert_eq!(queued(&site, SECOND).await?.id, build.id);
+    assert_eq!(steps().await?.pluck(DeploymentStep::output).await?.concat(), "");
+    Ok(())
+}
+
+/// The pages of the site are about the newest commit of its branch, whatever somebody builds again.
+#[laravel::test]
+async fn a_build_of_an_older_commit_does_not_change_the_site(app: Application) -> laravel::Result<()> {
+    let _queue = queue::fake();
+    let (user, team) = team().await?;
+    let site = shop(&team).await?;
+    on_agent(site.server_id, "0.19.0").await?;
+    let (hub, http) = github(&app);
+    let remote = FakeRemote::new();
+    // Every one of them fails. `None`: GitHub does not say what is in the commit.
+    let fails = async |build: &SiteBuild, react: Option<bool>| -> laravel::Result<Option<bool>> {
+        takes(&remote.runner, []);
+        code(&http);
+        match react {
+            Some(true) => holds(&http, &["package.json"], Some(REACT), None),
+            Some(false) => holds(&http, &["composer.json"], None, None),
+            None => {
+                http.respond(500, "");
+                http.respond(500, "");
+            }
+        }
+        assert_eq!(
+            Box::pin(server_builds::advance(&remote, &hub, build.id)).await?,
+            Next::Ask
+        );
+        let ended = answer("failed", "installing_packages", json!({ "problem": "packages_failed" }));
+        takes(&remote.runner, [("build.status", ended)]);
+        assert_eq!(
+            Box::pin(server_builds::advance(&remote, &hub, build.id)).await?,
+            Next::Over
+        );
+        let found = Site::find_or_fail(site.id).await?.frontend_found;
+        Ok(found.map(|found| found.builds))
+    };
+    let again = async |build: &SiteBuild| -> laravel::Result<SiteBuild> {
+        let release = Release::find_or_fail(deploy_of(build).await?.release_id).await?;
+        let site = Site::find_or_fail(site.id).await?;
+        let actor = Actor::User(&user);
+        Box::pin(server_builds::again(
+            &site,
+            &release,
+            Trigger::Manual,
+            actor,
+            Help::Nothing,
+        ))
+        .await?;
+        build_of(&site).await
+    };
+    let deploy_now = async |sha: &str| -> laravel::Result<SiteBuild> {
+        let site = Site::find_or_fail(site.id).await?;
+        let commit = NextPush {
+            sha: sha.to_owned(),
+            message: "A change".to_owned(),
+            unsure_since: None,
+        };
+        Box::pin(server_builds::deploy(
+            &site,
+            commit,
+            Trigger::Manual,
+            Actor::User(&user),
+        ))
+        .await?;
+        build_of(&site).await
+    };
+    let first = Box::pin(queued(&site, FIRST)).await?;
+    assert_eq!(Box::pin(fails(&first, Some(false))).await?, Some(false));
+    let second = Box::pin(queued(&site, SECOND)).await?;
+    assert_eq!(Box::pin(fails(&second, None)).await?, Some(false));
+
+    // The older one once more, before GitHub said what is in the newest one.
+    let first = Box::pin(again(&first)).await?;
+    assert_eq!(Box::pin(fails(&first, Some(false))).await?, Some(false));
+    let second = Box::pin(again(&second)).await?;
+    assert_eq!(Box::pin(fails(&second, Some(true))).await?, Some(true));
+    let first = Box::pin(again(&first)).await?;
+    assert_eq!(Box::pin(fails(&first, Some(false))).await?, Some(true));
+    // Its own steps are the ones of its commit.
+    assert_eq!(keys(&first).await?.len(), 4);
+
+    // The branch goes back to it: by a push, or without a message about that.
+    let back = Box::pin(queued(&site, FIRST)).await?;
+    assert_eq!(Box::pin(fails(&back, Some(false))).await?, Some(false));
+    let second = Box::pin(again(&second)).await?;
+    assert_eq!(Box::pin(fails(&second, Some(true))).await?, Some(false));
+    let forward = Box::pin(deploy_now(SECOND)).await?;
+    assert_eq!(Box::pin(fails(&forward, Some(true))).await?, Some(true));
+    let back = Box::pin(deploy_now(FIRST)).await?;
+    assert_eq!(Box::pin(fails(&back, Some(false))).await?, Some(false));
     Ok(())
 }

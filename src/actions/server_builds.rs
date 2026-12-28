@@ -398,6 +398,7 @@ async fn replace(
         frontend: None::<Json<FoundFrontend>>,
     })
     .await?;
+    build_frontends::take_back(deployment.id).await?;
     // Nothing was ever made of it.
     Release::query().filter(Release::id.eq(before)).delete().await?;
     Ok(release.id)
@@ -538,7 +539,13 @@ async fn place(server: &Server, mut site: Site, want: Want<'_>) -> laravel::Resu
         })
         .await?;
     }
-    let release = new_release(&site, &want.commit, want.branch).await?;
+    let of_the_branch = Release::branch.eq(site.branch.as_str()) & Release::outdated.eq(false);
+    let newest = site.releases().filter(of_the_branch).order_by(Release::id.desc());
+    let newest = newest.value(Release::sha).await?;
+    let mut release = new_release(&site, &want.commit, want.branch).await?;
+    if !want.newest && newest.is_some_and(|sha| sha != release.sha) {
+        update!(release { outdated: true }).await?;
+    }
     let deployment = create!(Deployment {
         team_id: site.team_id,
         site: &site,
@@ -776,19 +783,22 @@ async fn agent_for_it(connection: &Connection, server: &mut Server, frontend: bo
 }
 
 /// The code of a commit, for a server whose agent can build it. The link ends after five minutes, so nothing slow comes
-/// after it. It is never saved and never logged.
+/// after it. It is never saved and never logged. `kept` is what GitHub said about the same commit when the build was sent
+/// before.
 async fn code_for(
     connection: &Connection,
     github: &GitHub,
     site: &Site,
     server: &mut Server,
     sha: &str,
+    kept: Option<FoundFrontend>,
 ) -> Result<CodeToBuild, (TroubleCode, String)> {
     let old_agent = |text| (TroubleCode::Server, text);
     let no_code = |error| (TroubleCode::Code, format!("GitHub did not give the code. {error}"));
     // What the site had before says nothing about this commit.
     agent_for_it(connection, server, false).await.map_err(old_agent)?;
-    let code = github.code_to_build(site, sha).await.map_err(no_code)?;
+    let mut code = github.code_to_build(site, sha).await.map_err(no_code)?;
+    code.frontend = code.frontend.or(kept);
     if !code.builds_a_frontend() || cannot_build(server, true).is_none() {
         return Ok(code);
     }
@@ -817,7 +827,9 @@ async fn send(
             return not_sent(TroubleCode::Server, text);
         }
     };
-    let code = match Box::pin(code_for(&connection, github, site, &mut server, &release.sha)).await {
+    // Read after the deploy, so it is of its commit. Or a newer one took the place, and then this one is never sent.
+    let kept = SiteBuild::find_or_fail(build.id).await?.frontend.map(|found| found.0);
+    let code = match Box::pin(code_for(&connection, github, site, &mut server, &release.sha, kept)).await {
         Ok(code) => code,
         Err((code, text)) => return not_sent(code, text),
     };
@@ -959,6 +971,7 @@ async fn wait_again(build: &SiteBuild, job: Uuid) -> laravel::Result<Result<Next
                 started_at: None::<Timestamp>,
             })
             .await?;
+            build_frontends::take_back(build.deployment_id).await?;
         }
         Ok(None)
     })
