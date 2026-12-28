@@ -428,6 +428,32 @@ describe('the banner of a deploy', () => {
         });
     });
 
+    it.each([
+        ['app', 'The new release answered 5xx'],
+        [null, 'The public address answered 502'],
+        ['server', 'The disk is full'],
+        ['domain', 'The domain has no DNS record yet'],
+    ] as const)('keeps the migration warning beside a finding with cause %s', (cause, message) => {
+        const warning = 'Its migrations have already run and were not reversed';
+        const run = { ...deployment, cause, findings: [{ message, action: 'Check the log.' }] };
+        const step = { summary: 'Check the site is up failed', message: `No 200 from /up. ${warning}` };
+        for (const reason of [
+            step,
+            { ...step, detail: 'An earlier error' },
+            { summary: step.summary, detail: step.message },
+        ]) {
+            const told = tell({ deployment: run, cause: reason });
+            expect(told?.facts).toContain(`${message}. Check the log.`);
+            expect(told?.facts.join(' ')).toContain(warning);
+            expect(told?.said).toBeNull();
+        }
+        const rollback = { ...run, status: 'rolled_back' as const, restored_healthy: true };
+        expect(tell({ deployment: rollback, cause: step })?.facts.join(' ')).toContain(warning);
+        expect(
+            tell({ deployment: run, cause: { ...step, message: 'No 200 from /up' } })?.facts.join(' '),
+        ).not.toContain(warning);
+    });
+
     it('offers the rollback first while the failed release is live and down', () => {
         const told = tell({ site: live, cause: missing, rollbackSha: 'b7e21d0' });
         expect(told?.tone).toBe('bad');

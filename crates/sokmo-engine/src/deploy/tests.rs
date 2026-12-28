@@ -4,11 +4,12 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use super::*;
 use crate::HealthError;
 use crate::health::{FakeHealth, FakeHealthChecker, HealthResponse};
-use crate::runner::{FakeResponse, FakeRunner, LocalRunner};
+use crate::runner::{FakeResponse, FakeRunner, LocalRunner, OutputStream};
 use crate::step::{StepEvent, StepStatus};
 
 mod built;
 mod download;
+mod health;
 mod php;
 mod trial;
 
@@ -383,6 +384,7 @@ async fn another_server_that_answers_does_not_make_a_deploy_green() {
     assert_eq!((step, restored.as_str()), ("health_check", OLD));
     assert!(!restored_healthy, "the release from before does not answer either");
     assert!(reason.contains("The app itself did not answer 200"), "{reason}");
+    assert!(said(&events).iter().any(|line| line == "The new release answered 5xx"));
     assert!(health.requests().is_empty(), "it says nothing about this app");
 }
 
@@ -2572,7 +2574,7 @@ async fn a_failing_previous_release_gets_a_fresh_diagnosis() {
     assert!(
         events
             .iter()
-            .any(|e| matches!(e, StepEvent::Output { line, .. } if line.text == "The new release answered 5xx"))
+            .any(|e| matches!(e, StepEvent::Output { line, .. } if line.text == "The public address answered 503"))
     );
     assert!(
         runner
@@ -2610,10 +2612,10 @@ async fn a_running_previous_release_with_stale_failures_reports_only_the_health_
     assert!(!restored_healthy);
     assert_eq!(
         cause,
-        Cause::App(vec![Finding {
-            message: "/up answered 404".into(),
-            action: "Check the site's health path and that the app serves it.".into(),
-        }])
+        Cause::Public(Some(Finding {
+            message: "The public address answered 404".into(),
+            action: "Check that the public address serves /up without a redirect or sign-in.".into(),
+        }))
     );
     assert!(events.iter().any(|event| matches!(event, StepEvent::Output { line, .. }
         if line.text == "The new release crashed on start (exit status 3)")));
@@ -2632,8 +2634,10 @@ async fn rollback_uses_the_last_http_answer_even_if_later_requests_time_out() {
         FakeHealth::Error("timed out".into()),
     ]);
     let outcome = run_rollback(&plan, &runner, &health, &mut |_| {}).await;
-    assert!(matches!(outcome, RollbackOutcome::Failed {cause: Cause::App(items), ..}
-        if items.len() == 1 && items[0].message == "/ready answered 401"));
+    assert!(
+        matches!(outcome, RollbackOutcome::Failed {cause: Cause::Public(Some(item)), ..}
+        if item.message == "The public address answered 401" && item.action.contains("/ready"))
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -2780,7 +2784,7 @@ async fn a_database_on_another_server_never_keeps_a_broken_release() {
             matches!(
                 outcome,
                 DeployOutcome::RolledBack {
-                    cause: Cause::App(_),
+                    cause: Cause::Public(Some(_)),
                     ..
                 }
             )

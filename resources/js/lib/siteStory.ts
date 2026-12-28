@@ -129,8 +129,14 @@ function outcome(
     return tried ? `${failed}, so Sokmo did not switch to it.` : `${failed}.`;
 }
 
-const findings = (deployment: Pick<DeploymentRow, 'findings'>) =>
-    (deployment.findings ?? []).map(({ message, action }) => `${message}. ${action}`);
+function findings(deployment: Pick<DeploymentRow, 'findings'>, cause?: DeploymentCause | null) {
+    const facts = (deployment.findings ?? []).map(({ message, action }) => `${message}. ${action}`);
+    const warning = 'Its migrations have already run and were not reversed';
+    if (facts.length && (cause?.message?.includes(warning) || cause?.detail?.includes(warning))) {
+        facts.push(`${warning}.`);
+    }
+    return facts;
+}
 
 const RESTARTED = 'The deploy stopped before the restart. Sokmo restarted the app once, and that did not help.';
 const LOOKED = 'Sokmo went back to an older copy of itself, so it did not restart the app. Look at the server first.';
@@ -464,7 +470,7 @@ export function deployStory({
     const another = down && newest && deployment.reached;
     const facts = [
         cause?.migration_failure ?? outcome(deployment, steps, restored ? deployment.previous_sha : null, again),
-        ...(another ? ['Visitors reached it later, so this is another outage.'] : findings(deployment)),
+        ...(another ? ['Visitors reached it later, so this is another outage.'] : findings(deployment, cause)),
     ];
     const wanted: Array<StoryStep | null | false | undefined> = [];
     const lacked = cause?.extensions ?? [];

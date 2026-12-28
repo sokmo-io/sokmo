@@ -908,12 +908,19 @@ async fn a_postgresql_that_the_site_does_not_use_keeps_no_broken_release(app: Ap
 
         let deployment = Deployment::find_or_fail(deployment.id).await?;
         let (status, cause) = if goes_back {
-            (DeploymentStatus::RolledBack, "app")
+            (DeploymentStatus::RolledBack, None)
         } else {
-            (DeploymentStatus::Failed, "server")
+            (DeploymentStatus::Failed, Some("server"))
         };
         assert_eq!(deployment.status, status, "{database}");
-        assert_eq!(deployment.cause.as_deref(), Some(cause), "{database}");
+        assert_eq!(deployment.cause.as_deref(), cause, "{database}");
+        if goes_back {
+            assert_eq!(
+                deployment.findings.as_ref().or_abort(500)?[0].message,
+                "The public address answered 500"
+            );
+            assert!(!deployment.has_worked());
+        }
         let said = json!(deployment.findings).to_string();
         assert_eq!(
             said.contains("PostgreSQL is not running"),
@@ -1511,7 +1518,8 @@ async fn a_deploy_whose_app_answered_names_the_domain_as_the_reason(app: Applica
             .await?;
         let Some(reason) = reason else {
             assert_eq!(message, ordinary, "{told}");
-            assert_eq!(deployment.cause.as_deref(), Some("app"), "{told}");
+            assert_eq!(deployment.cause, None, "{told}");
+            assert!(!deployment.has_worked(), "{told}");
             continue;
         };
         let action = findings[0]["action"].as_str().unwrap();

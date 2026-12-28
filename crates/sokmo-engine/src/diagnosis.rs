@@ -267,6 +267,8 @@ pub enum Cause {
     Server(Vec<Finding>),
     /// The release failed without evidence of a server problem.
     App(Vec<Finding>),
+    /// A failed public check alone cannot say whose fault it was. A refusal needs only its step reason.
+    Public(Option<Finding>),
     /// The app answers on its server, and visitors do not reach it there. Handled like `Unknown`, unless going back
     /// to the release before cannot help.
     Domain(DomainProblem),
@@ -274,43 +276,70 @@ pub enum Cause {
     Unknown,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum HealthTarget {
+    App,
+    PublicAfterApp,
+    PublicOnly,
+}
+
 impl Cause {
     /// Findings in display order.
     pub fn findings(&self) -> &[Finding] {
         match self {
             Self::Server(items) | Self::App(items) => items,
+            Self::Public(finding) => finding.as_slice(),
             Self::Domain(problem) => std::slice::from_ref(&problem.finding),
             Self::Unknown => &[],
         }
     }
 
-    /// `path` is what the release was asked for. Without one only the public address gave this status, right after
-    /// the app itself had answered. A failure of the app that is found after that explains it.
-    pub(crate) fn add_health_response(&mut self, path: Option<&str>, status: u16) {
-        let finding = match (status, path) {
-            (200..=299, _) => return,
-            (_, None) if matches!(self, Self::Unknown) => Finding::new(
-                format!("The public address answered {status}"),
-                "The app itself answered on its server, so check the DNS record, the web server and any proxy in front \
-                 of it.",
-            ),
-            (_, None) => return,
-            (500..=599, _) => Finding::new(
+    pub(crate) fn add_health_response(&mut self, target: HealthTarget, path: &str, status: Option<u16>) {
+        let finding = match (target, status) {
+            (HealthTarget::App, None | Some(200)) => return,
+            (HealthTarget::App, Some(500..=599)) => Finding::new(
                 "The new release answered 5xx",
                 "Check the app log for the failing request.",
             ),
-            (_, Some(path)) if matches!(self, Self::Unknown) => Finding::new(
-                format!("{path} answered {status}"),
-                "Check the site's health path and that the app serves it.",
-            ),
-            _ => return,
+            _ if !matches!(self, Self::Unknown) => return,
+            _ => health_failure(target, path, status),
         };
         match self {
-            Self::Server(_) | Self::Domain(_) => {}
+            Self::Server(_) | Self::Domain(_) | Self::Public(_) => {}
             Self::App(items) => items.push(finding),
-            Self::Unknown => *self = Self::App(vec![finding]),
+            Self::Unknown => {
+                *self = match target {
+                    HealthTarget::App => Self::App(vec![finding]),
+                    HealthTarget::PublicOnly | HealthTarget::PublicAfterApp => Self::Public(Some(finding)),
+                }
+            }
         }
     }
+}
+
+fn health_failure(target: HealthTarget, path: &str, status: Option<u16>) -> Finding {
+    let subject = match target {
+        HealthTarget::App => path,
+        HealthTarget::PublicOnly | HealthTarget::PublicAfterApp => "The public address",
+    };
+    let message = match status {
+        Some(200) => format!("{subject} answered 200, but not often enough in a row"),
+        Some(status) => format!("{subject} answered {status}"),
+        None => format!("{subject} did not answer"),
+    };
+    let mut action = match status {
+        Some(201..=299) => format!("A deploy needs a 200. Check that {path} returns that status."),
+        _ if matches!(target, HealthTarget::App) => {
+            "Check the site's health path and that the app serves it.".to_owned()
+        }
+        None => "Check the DNS record, the certificate and any proxy in front of the site.".to_owned(),
+        Some(300..=499) => format!("Check that the public address serves {path} without a redirect or sign-in."),
+        _ => "Check the DNS record, the web server and any proxy in front of it.".to_owned(),
+    };
+    if matches!(target, HealthTarget::PublicAfterApp) {
+        action.insert_str(0, "The app itself answered on its server. ");
+    }
+    Finding { message, action }
 }
 
 const FIRST_FILE: &str = "PHP cannot load the file that the app names in public/.user.ini";
@@ -937,16 +966,29 @@ mod tests {
     fn health_path_advice_only_applies_when_no_other_finding_explains_the_failure() {
         for status in [301, 401, 404] {
             let mut cause = Cause::Unknown;
-            cause.add_health_response(Some("/ready"), status);
+            cause.add_health_response(HealthTarget::App, "/ready", Some(status));
             assert_eq!(cause.findings()[0].message, format!("/ready answered {status}"));
         }
         let mut cause = Cause::Unknown;
-        cause.add_health_response(Some("/ready"), 204);
+        cause.add_health_response(HealthTarget::App, "/ready", Some(200));
         assert_eq!(cause, Cause::Unknown);
-        cause.add_health_response(Some("/ready"), 503);
-        cause.add_health_response(Some("/ready"), 404);
+        cause.add_health_response(HealthTarget::App, "/ready", Some(503));
+        cause.add_health_response(HealthTarget::App, "/ready", Some(404));
         assert_eq!(cause.findings().len(), 1);
         assert_eq!(cause.findings()[0].message, "The new release answered 5xx");
+    }
+
+    #[test]
+    fn a_non_200_success_from_the_app_names_the_health_path() {
+        for status in [201, 204, 299] {
+            let mut cause = Cause::Unknown;
+            cause.add_health_response(HealthTarget::App, "/ready", Some(status));
+            let [finding] = cause.findings() else {
+                panic!("expected one finding for {status}: {cause:?}");
+            };
+            assert_eq!(finding.message, format!("/ready answered {status}"));
+            assert!(finding.action.contains("200"), "{finding:?}");
+        }
     }
 
     /// The app answered at first and crashed then. That explains the public address, and the proxy does not.
@@ -959,7 +1001,7 @@ mod tests {
         d.web.exec_main_status = 11;
         let crashed = classify(&d);
         let mut cause = crashed.clone();
-        cause.add_health_response(None, 502);
+        cause.add_health_response(HealthTarget::PublicAfterApp, "/up", Some(502));
         assert_eq!(cause, crashed);
         assert!(matches!(crashed, Cause::App(_)), "{crashed:?}");
     }
